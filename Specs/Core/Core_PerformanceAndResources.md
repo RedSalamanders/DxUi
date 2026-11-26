@@ -374,8 +374,9 @@ snapshot, delta and receipt.
   all bytes copied, strings, spans, runs, records and source formats included (`semanticBytesCopied`). A build that reused blocks counts
   `semanticIncrementalBuilds`; every other build counts exactly one cause: `semanticFullBuildNoPrevious`, `Presentation`,
   `Footnotes`, `References`, `FrontMatter`, `Abbreviations`, `Capacity` or `Structure`. `identityMapNodes` counts nodes or
-  boxes inserted into an identity map to pair one revision with the next: the parser's old-node map (until incremental
-  parse reuse replaces it); semantic projection and semantic geometry pair by block range and order and add none.
+  boxes inserted into an identity map to pair one revision with the next. None remains: the parser pairs the old nodes
+  outside its imported subtrees by their index gaps and source start, and semantic projection and semantic geometry pair
+  by block range and order; each adds none.
 - **UI Automation.** Each whole-window snapshot build counts `snapshotBuilds`, its control records (`snapshotNodes`) and
   the heap bytes the snapshot holds (`snapshotBytes`: everything a generation holds, each block once, as UI_InputAndAccessibility's
   record build cost describes; the retained-cache row `Accessibility.snapshot` counts the same). It counts the same builds as

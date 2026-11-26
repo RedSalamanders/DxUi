@@ -72,7 +72,7 @@ developer decided it; "assumed" means the plan chose it and the developer can ch
 | `A5` | Compositor layers need `CompositionSwapChain` presentation. The default native mode stays `HwndSwapChain` until the `W0.9` comparison has been reviewed. | Open: the default is the developer's decision after `W0.9` | Until then `W5.9`–`W5.11` require selecting composition mode explicitly, and API revision 6 does not change the default. | `W0.9` is reviewed. |
 | `A6` | A timing verdict needs a hardware GPU. Reference machines: the developer workstation that produced the existing receipts, and one integrated-GPU laptop if available. WARP is used for pixel determinism and counters only. | Assumed | Timing budgets (`G4`–`G8`) are judged on the reference machines; with one machine, claims are limited to its GPU class. `W0.7` needs a session allowed to run kernel tracing, which the workstation has refused so far (`docs/performance.md`), and `W0.10` needs a 120 Hz display. | Other reference hardware is named, or tracing stays unavailable. |
 | `A7` | Budgets `G1`–`G15` are targets until a `W0` receipt confirms or replaces them. | Assumed | No item is accepted on a target alone; a budget that proves wrong is changed in §1 with the receipt that showed it. | A receipt contradicts a target. |
-| `A8` | One compile-breaking API revision 6 carries the embedded animation request (`W3.5`), pointer identity in embedded dispatch (`W5.8`) and `PaintRetention` (`W4.1`). Its whole surface is declared in one change at `W3.5`; the other two items implement behind it. | Set, 12 November 2026 | Consumers migrate once. Everything else in this plan is additive or private. | Another source break proves unavoidable. |
+| `A8` | One compile-breaking API revision 6 carries the embedded animation request (`W3.5`), pointer identity in embedded dispatch (`W5.8`), `PaintRetention` (`W4.1`) and, widened by the developer on 26 November 2026, the block-shared Markdown syntax and semantic document views (`W7.1`). The first three are declared in one change at `W3.5`, the other two items implementing behind it; `W7.1` declares its own. | Set, 12 November 2026; widened 26 November 2026 | Consumers migrate once. Everything else in this plan is additive or private. | Another source break proves unavoidable. |
 | `A9` | The rich-document cap stays 65,536 UTF-16 units (`include/DxUi/RichDocument.h:127`). | Assumed | `W7` optimizes within the cap; raising it is separate qualification. | Larger documents become a requirement. |
 | `A10` | DxUi owns no worker but may borrow an application-supplied scheduler. | Set, 12 November 2026 | `W10.2`; the default stays cooperative slicing on the owner thread. | — |
 | `A11` | Motion and material changes are design-system changes. | Assumed | Each lands with tokens in `Specs/DesignSystem/tokens.json`, a guideline in the design system and harness gallery captures; reduced motion and High Contrast keep their semantics. | The developer wants a different visual direction for a control. |
@@ -1418,6 +1418,9 @@ in [performance and resources](../../Core/Core_PerformanceAndResources.md) updat
   - **Gate**: `FX8` 100 inserts: elements built and display units written per insert ≤ those of the edited block;
     multimap nodes 0; map bytes at the cap ≤ display text plus spans; seeded edit fuzz equal to a fresh build.
   - **Needs**: `W0.1`, `W0.5`. **Size**: L.
+  - Decided by the developer on 26 November 2026: "for W7.1 is more break now fix and clode": break the public
+    Markdown syntax and semantic document types in API revision 6, remove the whole-document copies per keystroke, and
+    close `W7.1` in this pull request.
 
 - [x] **W7.2 Incremental parse reuse.**
   - **Why**: each parse builds a new `MarkdownSyntax` owning a full source copy (`DxUi.MarkdownSyntax.cpp:135`) with
@@ -1935,7 +1938,7 @@ Decisions taken in the archived documents that still bind, and where each now li
 | Composition presentation by default | Not decided; evidence requested | `A5`, `W0.9` |
 | DxUi owns no worker but may borrow a scheduler | 12 November 2026 | `A10`, `W10.2` |
 | `WM_POINTER`, pen and DirectManipulation in native hosts; pointer identity in embedded dispatch | 12 November 2026 | `A13`, `W5.8`, `W5.10` |
-| API revision 6 content | 12 November 2026 | `A8`, `W3.5` |
+| API revision 6 content | 12 November 2026; widened 26 November 2026 | `A8`, `W3.5`, `W7.1` |
 | A DxUi-owned GPU backend only under an entry condition | 12 November 2026 | `W10.4` |
 | A popup keeps publishing every row to UI Automation | 7 November 2026 | `W8.2` keeps it; publication becomes incremental |
 | Minimum system Windows 11 version 25H2 | 13 November 2026 | `A1` |

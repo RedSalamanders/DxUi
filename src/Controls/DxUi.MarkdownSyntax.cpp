@@ -10,7 +10,6 @@
 #include <DxUi/MarkdownSyntax.h>
 #include <atomic>
 #include <iterator>
-#include <map>
 #include <stdexcept>
 
 namespace DxUi::RichText
@@ -485,10 +484,18 @@ struct MarkdownParser::Preparation
     std::shared_ptr<const MarkdownSyntax> previous;
     std::optional<SourceSnapshot> snapshot;
     std::optional<SourceChangeRange> change;
-    using NodeKey = std::tuple<std::uint64_t, std::size_t, std::size_t, MarkdownBlockKind>;
-    // Generated missing table cells can have identical empty source ranges.
-    // Preserve their insertion order and consume each old identity only once.
-    std::multimap<NodeKey, std::size_t> oldNodes;
+    // Old-to-new identity pairing by block range (W7.1): the old nodes that imported subtrees did not carry form a few
+    // contiguous index gaps (the reparse window's old blocks, plus any nodes appended after their siblings). A new node
+    // looks its old twin up in those gaps by source start, without an identity map. Generated missing table cells can
+    // have identical empty source ranges: the first unconsumed one in old index order wins, and each old identity is
+    // consumed only once.
+    struct OldGap
+    {
+        std::size_t first{}, last{}, consumed{}; // Old node indices [first, last); consumed indexes oldConsumed.
+        bool ordered = true;                     // Source starts never decrease, so a binary search finds the twins.
+    };
+    std::vector<OldGap> oldGaps   = std::vector<OldGap>(0u);
+    std::vector<bool> oldConsumed = std::vector<bool>(0u);
     std::size_t commonFirst{}, commonOldEnd{}, commonNewEnd{}, identityCursor{}, oldIndexCursor{};
     std::size_t lexicalPrefixLimit{}, lexicalPrefixIndex{}, lexicalSuffixIndex = MarkdownNoNode, lexicalSuffixStart{};
     bool copyingLexicalSuffix{};
@@ -629,6 +636,41 @@ struct MarkdownParser::Preparation
                 syntax->diagnostics_.push_back({found->code, node.block.content, nodeIndex});
         ++::DxUi::Detail::Work().rich.markdownFrontMatterValidationsReused;
     }
+    // The first unconsumed old node, in old index order, with this parent identity, source range and kind; MarkdownNoNode
+    // when none. Ordered gaps are binary-searched by source start; an unordered gap is read in full (it is part of the
+    // reparse window, so it is bounded by the edited block and its neighbour).
+    std::size_t FindOldTwin(std::uint64_t parentIdentity, std::size_t first, std::size_t last, MarkdownBlockKind kind) const noexcept
+    {
+        const auto& nodes = previous->Nodes();
+        for (const auto& gap : oldGaps)
+        {
+            auto index = gap.first;
+            if (gap.ordered)
+                index = static_cast<std::size_t>(std::partition_point(nodes.begin() + static_cast<std::ptrdiff_t>(gap.first),
+                                                                      nodes.begin() + static_cast<std::ptrdiff_t>(gap.last),
+                                                                      [first](const MarkdownNode& item) { return item.block.source.first < first; }) -
+                                                 nodes.begin());
+            for (; index < gap.last && (! gap.ordered || nodes[index].block.source.first == first); ++index)
+            {
+                const auto& old = nodes[index];
+                if (oldConsumed[gap.consumed + (index - gap.first)] || old.block.source.first != first || old.block.source.last != last ||
+                    old.block.kind != kind)
+                    continue;
+                if ((old.parent == MarkdownNoNode ? 0u : nodes[old.parent].identity) == parentIdentity)
+                    return index;
+            }
+        }
+        return MarkdownNoNode;
+    }
+    void ConsumeOldTwin(std::size_t index) noexcept
+    {
+        for (const auto& gap : oldGaps)
+            if (gap.first <= index && index < gap.last)
+            {
+                oldConsumed[gap.consumed + (index - gap.first)] = true;
+                return;
+            }
+    }
     void IdentityUnit()
     {
         if (previous && ! discardOldIdentities && oldIndexCursor < previous->Nodes().size())
@@ -641,11 +683,15 @@ struct MarkdownParser::Preparation
                 oldIndexCursor = importedSubtrees[oldSkip].oldFirst + importedSubtrees[oldSkip].count;
                 return;
             }
-            const auto& oldNode = previous->Nodes()[oldIndexCursor];
-            const auto& block   = oldNode.block;
-            const auto parent   = oldNode.parent == MarkdownNoNode ? 0u : previous->Nodes()[oldNode.parent].identity;
-            oldNodes.emplace(NodeKey{parent, block.source.first, block.source.last, block.kind}, oldIndexCursor++);
-            ++::DxUi::Detail::Work().rich.identityMapNodes;
+            // One old node per unit joins the current gap (or opens the next one); nothing is indexed.
+            const auto& oldNodes = previous->Nodes();
+            if (oldGaps.empty() || oldGaps.back().last != oldIndexCursor)
+                oldGaps.push_back({oldIndexCursor, oldIndexCursor, oldConsumed.size()});
+            auto& gap = oldGaps.back();
+            if (gap.last > gap.first && oldNodes[oldIndexCursor].block.source.first < oldNodes[gap.last - 1u].block.source.first)
+                gap.ordered = false;
+            gap.last = ++oldIndexCursor;
+            oldConsumed.push_back(false);
             return;
         }
         if (identityCursor == syntax->nodes_.size())
@@ -731,17 +777,17 @@ struct MarkdownParser::Preparation
             const auto parentIdentity = node.parent == MarkdownNoNode ? 0u : syntax->nodes_[node.parent].identity;
             const auto reuseIdentity  = [&](std::size_t candidateFirst, std::size_t candidateLast)
             {
-                const auto found = oldNodes.find(NodeKey{parentIdentity, candidateFirst, candidateLast, node.block.kind});
-                if (found == oldNodes.end())
+                const auto found = FindOldTwin(parentIdentity, candidateFirst, candidateLast, node.block.kind);
+                if (found == MarkdownNoNode)
                     return std::uint64_t{};
-                const auto& old   = previous->Nodes()[found->second];
+                const auto& old   = previous->Nodes()[found];
                 const bool parent = node.parent == MarkdownNoNode
                                         ? old.parent == MarkdownNoNode
                                         : old.parent != MarkdownNoNode && syntax->nodes_[node.parent].identity == previous->Nodes()[old.parent].identity;
                 if (! parent)
                     return std::uint64_t{};
                 const auto identity = old.identity;
-                oldNodes.erase(found);
+                ConsumeOldTwin(found);
                 return identity;
             };
             node.identity = reuseIdentity(first, last);

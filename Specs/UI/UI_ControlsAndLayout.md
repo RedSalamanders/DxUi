@@ -1830,7 +1830,10 @@ copies its inline forest, shifted, unless the document's effective link
 reference definitions (first definition per normalized label) differ from the
 previous parse, in which case every leaf is parsed again and counted, or the old
 forest holds a footnote reference. Imported nodes keep their previous identities;
-only nodes outside the imported subtrees enter identity reconciliation. A closed
+only nodes outside the imported subtrees enter identity reconciliation, and it builds no identity map: the old nodes
+outside them form a few contiguous index gaps (the window's old blocks), and a new node finds its twin there by binary
+search on source start (a gap whose starts are not in order, such as nodes appended after their siblings, is read in
+full), taking the first unconsumed match in old index order, so each old identity is used once. A closed
 front-matter envelope imported unchanged carries its previous validation result
 and is not validated again; creating, editing, unclosing or destroying the
 envelope validates it. Node-capacity admission counts a copied leaf's previous

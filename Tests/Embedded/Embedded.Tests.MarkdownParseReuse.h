@@ -181,6 +181,7 @@ inline void TestFx8ParserInsertKinds()
     {
         Check(kind.overBound == 0u, "FX8 one-character inserts re-lex no more than the enclosing block plus the next, in every scan");
         Check(kind.frontMatterValidations == 0u, "FX8 inserts past a closed front-matter fence validate no YAML or TOML");
+        Check(kind.identityMapNodes == 0u, "FX8 inserts pair old and new nodes by block range, with no identity map (W7.1)");
     }
 }
 
@@ -209,7 +210,7 @@ inline void TestFx8ParseWorkPerInsert()
         };
         const auto run        = PerformanceFixtures::RunEmbedded(definition, variant);
         std::size_t overBound = 0u, unparsed = 0u;
-        std::uint64_t frontMatter = 0u;
+        std::uint64_t frontMatter = 0u, identityMapNodes = 0u;
         for (const auto& site : sites)
         {
             // The block grows by one unit per insert; the bound grants the phase's every insert from the start.
@@ -226,6 +227,7 @@ inline void TestFx8ParseWorkPerInsert()
                              work.markdownRootTriviaUnitsScanned > bound || work.markdownReferenceUnitsRead > bound;
                 unparsed += work.markdownParses == 0u;
                 frontMatter += work.markdownFrontMatterValidations;
+                identityMapNodes += work.identityMapNodes;
             }
             std::cout << std::format("  W7.2 FX8 {} {}: {} steps; scanned per insert max: block {}, lexical {}, inline {}; bound {} units\n",
                                      variant.name,
@@ -239,6 +241,7 @@ inline void TestFx8ParseWorkPerInsert()
         Check(unparsed == 0u, "every FX8 insert step parses the edited document");
         Check(overBound == 0u, "FX8 inserts re-lex no more than the enclosing block plus the next, in every scan");
         Check(frontMatter == 0u, "FX8 inserts validate no front matter");
+        Check(identityMapNodes == 0u, "FX8 insert steps build no identity map of old nodes (W7.1)");
     }
 }
 } // namespace MarkdownParseReuseFx8

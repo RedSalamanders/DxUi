@@ -1202,7 +1202,8 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
         text.insert(editAt + static_cast<std::size_t>(insert), 1u, L'q');
         DxUi::Detail::WorkCounterScope parseScope;
         const auto syntax = parse();
-        parseMapNodes += parseScope.Delta().rich.identityMapNodes; // The parser's map remains until incremental parse reuse (W7.2).
+        parseMapNodes += parseScope.Delta().rich.identityMapNodes;
+        Require(parseScope.Delta().rich.identityMapNodes == 0u, "the parser pairs old and new nodes by block range, with no identity map (W7.1)");
         DxUi::Detail::WorkCounterScope scope;
         document         = SemanticProjectionTests::CompleteBuild(builder, syntax, 1u << 20u);
         const auto delta = scope.Delta().rich;
