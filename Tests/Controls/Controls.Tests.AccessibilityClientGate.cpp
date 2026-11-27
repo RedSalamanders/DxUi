@@ -1165,6 +1165,69 @@ void TestAccessibilityClientGateEmbeddedFirstRequestRaisesAtTheNextUpdateOnce()
     });
 }
 
+// The last listener leaves (W9.7): a first request that built a recorded update while the client listened owes the delta, and
+// holds the generation before as the event baseline. The client unsubscribes; the next provider call makes the baseline the
+// published generation, so the library holds one generation. A change made while nobody listens is not heard; a client that
+// subscribes again hears the change made after it, once, and neither the change owed to the listener that left nor the one
+// made unheard.
+void TestAccessibilityClientGateEmbeddedLastListenerLeavesReleasesTheBaseline()
+{
+    RunEmbeddedGateCase("run the embedded listener-cycle case",
+                        [](DxUi::EmbeddedHost& view)
+    {
+        const SystemListeners nobody(false);
+        TwoFields fields;
+        fields.Build(view.Controls());
+        constexpr UINT kWidth = 320u, kHeight = 200u;
+        RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare the fields");
+        EmbeddedUiaTest::Bridge bridge(view, kWidth, kHeight);
+        RequireSucceeded(bridge.Attach(false, 0x4658360Full), "attach the fields' accessibility");
+        fields.first->SetText(L"y");
+        RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare the recorded change");
+        Require(bridge.Update() == S_OK, "the change is recorded");
+        const auto held = [&]
+        {
+            const auto generations = DxUi::DebugGetAccessibilityHeldGenerationsForTest(view.Controls());
+            return std::pair{generations.current != nullptr, generations.eventBaseline != nullptr && generations.eventBaseline != generations.current};
+        };
+        DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+        UiaTest::Client client(bridge.Hwnd(), {}, [&bridge] { bridge.Pump(); });
+        SubscribeToFieldChanges(client);
+        static_cast<void>(client.WaitOutTheStream());
+        const UiaTest::ElementId first = FindNamed(client, client.Root(), L"First");
+        Require(first != 0u && client.StringProperty(first, UIA_ValueValuePropertyId) == L"y", "the first request builds the recorded update");
+        Require(held().second, "with a listener the baseline is the generation before the request's");
+        // The listener leaves: UI Automation announces nothing, the client's handlers are gone and the desktop reports none.
+        RequireSucceeded(client.Perform("unsubscribe", [](UiaTest::Session& session) { return session.automation->RemoveAllEventHandlers(); }), "unsubscribe");
+        static_cast<void>(client.WaitOutTheStream());
+        DxUi::DebugSetAccessibilitySystemListenersForTest(false);
+        Require(client.StringProperty(first, UIA_ValueValuePropertyId) == L"y", "a provider call after the listener left reads the state");
+        Require(! held().second, "when the listener left, the library holds the published generation alone");
+        fields.second->SetText(L"z");
+        RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare the unheard change");
+        Require(bridge.Update() == S_OK, "the requested view builds the unheard change");
+        Require(! held().second, "an update without a listener keeps one generation");
+        // A listener returns and hears what changes after it, once.
+        DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+        SubscribeToFieldChanges(client);
+        static_cast<void>(client.WaitOutTheStream());
+        const size_t mark = client.Mark();
+        fields.second->SetText(L"w");
+        RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare the heard change");
+        Require(bridge.Update() == S_OK, "the listening update publishes the change");
+        Require(HeardFrom(client, mark, L"Second", UiaTest::EventKind::Property, UIA_ValueValuePropertyId, L"w"),
+                "the returned client hears the change made after it");
+        static_cast<void>(client.WaitOutTheStream());
+        Require(PropertyEventsFrom(client, mark, L"Second", L"z") == 0u && PropertyEventsFrom(client, mark, L"First", L"y") == 0u,
+                "it hears neither the change made unheard nor the one owed to the listener that left");
+        const size_t afterRaise = client.Mark();
+        Require(bridge.Update() == S_FALSE, "the update after it is unchanged");
+        client.Settle(300u);
+        Require(PropertyEventsFrom(client, afterRaise, L"Second", L"w") == 0u, "the change is raised once");
+        Require(! held().second, "after the cycle one generation is held");
+    });
+}
+
 // A listener that appears before any provider call reaches the view makes the next changed update build and raise the whole
 // delta from the last built snapshot: the change recorded unheard and the new one.
 void TestAccessibilityClientGateEmbeddedListenerBeforeAnyRequestRaisesTheWholeDelta()

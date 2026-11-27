@@ -1715,6 +1715,23 @@ void DebugResetAccessibilityIncrementalVerificationForTest() noexcept;
 // one line per record (name, value, range value, focus), and count the records two held snapshots share.
 [[nodiscard]] std::shared_ptr<const void> DebugHoldAccessibilitySnapshotForTest(ControlHost& host) noexcept;
 void DebugDescribeAccessibilitySnapshotForTest(const std::shared_ptr<const void>& held, std::vector<std::wstring>& lines);
+// W9.7: every generation an embedded view's accessibility target holds (the published one, the event baseline, a root-swap
+// stand-in, a queued structure notification's), each null when not held, and the bytes AccessibilitySnapshotHeapBytes reports
+// for one.
+struct AccessibilityHeldGenerationsForTest final
+{
+    std::shared_ptr<const void> current, eventBaseline, diffBaseline, structureNotification;
+};
+[[nodiscard]] AccessibilityHeldGenerationsForTest DebugGetAccessibilityHeldGenerationsForTest(ControlHost& host);
+[[nodiscard]] uint64_t DebugGetAccessibilityGenerationBytesForTest(const std::shared_ptr<const void>& held) noexcept;
+// Where a generation's bytes go: the records (cores, parts, spine and chunks), the strings they own (names, help text, item
+// status, automation ids), the bounding rectangles and scroll scopes, the path index, the address, ordinal and fragment tables,
+// and the label index.
+struct AccessibilityGenerationBreakdownForTest final
+{
+    uint64_t total = 0u, records = 0u, strings = 0u, rectangles = 0u, paths = 0u, addressAndOrdinal = 0u, labelIndex = 0u;
+};
+[[nodiscard]] AccessibilityGenerationBreakdownForTest DebugGetAccessibilityGenerationBreakdownForTest(const std::shared_ptr<const void>& held) noexcept;
 // W8.3: a record without parts, and a read of each of its five parts as a UI Automation read makes one (Part(), noexcept),
 // returning how many items they hold. Reading a part a record does not have allocates nothing, from the program's start.
 // W8.3: a whole build of an embedded view's tree that is never published, held, and the bytes AccessibilitySnapshotHeapBytes

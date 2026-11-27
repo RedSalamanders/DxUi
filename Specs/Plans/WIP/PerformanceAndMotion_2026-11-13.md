@@ -1715,7 +1715,7 @@ are hand counts until the `W9.1` probes exist. Exit: `G13` met.
     receipt records the figure for developer advice.
   - **Needs**: `W9.1`. **Size**: M.
 
-- [ ] **W9.7 Accessibility snapshot residency.**
+- [x] **W9.7 Accessibility snapshot residency.**
   - **Why**: with a client, a snapshot is about 0.9 MiB per 1,000 controls (≈ 936 B records, hand count) plus strings,
     held two or three times (current, event baseline, previous): 1–2 MB per 1,000 controls; a 64 Ki-unit text control
     adds 128–256 KiB of retained copies (`DxUi.Accessibility.cpp:2410, 2423`).

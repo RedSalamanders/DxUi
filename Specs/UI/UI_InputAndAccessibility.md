@@ -807,7 +807,29 @@ index. Nothing reachable from a published generation is written again. A provide
 generation exactly as it was published, whatever the owner publishes after it; a record, chunk or table lives as long as any
 generation holding it does: the published one, the event baseline, a root-swap stand-in, a queued notification or a client's
 provider or text range. A block of records from a whole build stays alive while any of its records is still shared, so
-replacing records one by one holds at most one older copy of each until the next whole build.
+replacing records one by one holds at most one older copy of each until the next whole build; a record that owns heavy
+storage (a text, grid, tree or tab part, a shared text buffer, a string of more than 256 units) is therefore allocated on
+its own at the whole build and is not part of the block, so a replaced field record goes, with the text it owns, with the
+last generation that reads it (performance plan `W9.7`).
+
+What the library holds, and until when (performance plan `W9.7`). Beside the published generation, which UI Automation
+threads read through the atomic pointer, the library holds the event baseline (the generation the next raise diffs against),
+a root-swap stand-in until the publication after the swap, and a window host's queued notification until it is delivered; a
+client holds a generation through each embedded provider and text range it keeps (they pin the generation they were created
+from; a window host's providers pin none). In steady state the event baseline is the published generation itself: an embedded
+view makes it so at every `UpdateAccessibility`, a window host when its queued publication drains. UI Automation announces no
+listener leaving, so an embedded view reads it where it next acts, at a provider call or at `UpdateAccessibility`: when no
+client of the desktop listens (the client gate's answer), the owed delta from the baseline to the published generation, which
+belonged to a listener that is gone, is dropped, and the baseline becomes the published generation, so the older generation
+is held by no more than the clients that kept a provider or range of it. A listener that returns reads the state through its
+queries and hears what changes after it, once; what changed while nobody listened, and what was owed to the listener that
+left, is not raised. This runs on the owner thread, which owns the baseline; it never touches the published pointer, so a
+read on another thread keeps the generation it loaded, and a provider or text range handed out earlier keeps answering
+from the generation it pinned or from the current one, as before. A window host does not collapse its baseline this way:
+its drain raises from it and advances it (`W8.1`'s older case, a lost event after another process listened and stopped, is
+unchanged). With one client, after one value change on `FX12`'s 10,000-control form, all generations held together are
+1.001 times one generation (6,588,281 B; the generation before adds 6,055 B if a client holds it), and a 64 Ki-unit text
+field whose text is in the whole build and then changes leaves no copy of the old text in the published generation.
 
 What a change marks for the next publication of its host (owner thread):
 
@@ -971,6 +993,11 @@ What a build reads per control is bounded by that control (performance plan `W8.
   text buffer counts where the generation alone holds it (one its control still shows is the control's), a buffer two fields
   of a record share once; a rich editor's semantic document and a tree's prepared rows are their controls'. On x64 Release the
   count equals the bytes the heap frees when the generation goes; Debug containers add their proxies, which it leaves out.
+  Two figures per control, never one: a non-text record's own bytes, its hot core and the parts it holds (none), are 376 B
+  (gate `W9.7`: at most 512 B); what a non-text control costs in a generation all-in is 574 B on `FX12`'s form (655 B averaged
+  over the whole form, whose text fields add about 990 B each): the record 376 B and the rest of its share of the record
+  block, spine and chunks, the name strings, the bounding rectangles and scroll scopes, the path index and the address,
+  ordinal and fragment tables, which the receipt lists per control. The 376 B is not what a control costs.
 - Container-relative bounds. A fragment's rectangle is kept in the content coordinates of its scroll scope, the content of
   the nearest `ScrollPanel` around it (scope 0 is the window), as its control reports it. Each scope holds the translation from
   its content to the window and the clip of every viewport it is drawn through, as the build met them. A `PopupLayer`'s

@@ -101,6 +101,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.PopupSurfaces.h"
 // After the performance fixtures: the W2.1 gate drives FX5.
 #include "Embedded.Tests.AccessibilityBuildCost.h"
+#include "Embedded.Tests.AccessibilityResidency.h"
 #include "Embedded.Tests.CaretFlipRegions.h"
 #include "Embedded.Tests.IncrementalPublication.h"
 #include "Embedded.Tests.PaintRegions.h"
@@ -1948,6 +1949,12 @@ __declspec(noinline) static int RunFunctionalTests()
         AccessibilityBuildCost::Run();
         return 0;
     }
+    // The UI Automation snapshot residency gate alone (W9.7); the Embedded suite also runs it.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-accessibility-residency")
+    {
+        AccessibilityResidency::Run();
+        return 0;
+    }
     // The publication cost of a layout that moves every control (W8.2), at 2,000 and 10,000 controls; Release for its figures.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-incremental-publication")
     {
@@ -2565,6 +2572,7 @@ __declspec(noinline) static int RunFunctionalTests()
     AccessibilityTextProvider::Run();
     IncrementalPublication::Run();
     AccessibilityBuildCost::Run();
+    AccessibilityResidency::Run();
     TestRichFlatProjectionFailureAtomicity();
     TestRichProjectionPreparationAllocationFailureAtomicity();
     TestRichProjectionRetainedStorageBudget();

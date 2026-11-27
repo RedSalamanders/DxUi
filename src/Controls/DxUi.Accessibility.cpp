@@ -1577,21 +1577,48 @@ public:
             Failure::FailContract(E_UNEXPECTED);
         return _building;
     }
-    // One allocation for the records' block, one per chunk of the spine; the records do not move.
+    // Whether a record owns storage that a stale copy must not pin (W9.7): a text, grid, tree or tab part, a shared text buffer or a
+    // string of more than 256 units. The block of a whole build lives as long as any record in it is shared, so a record
+    // replaced by a successor stays in it, with everything it owns, until the next whole build; such a record is allocated on
+    // its own, and goes with the last generation that reads it.
+    [[nodiscard]] static bool OwnsHeavyStorage(const Record& record) noexcept
+    {
+        constexpr size_t kLightUnits = 256u;
+        return record.text.Present() || record.grid.Present() || record.tree.Present() || record.tabs.Present() ||
+               record.controlAccessibleValue.Shared() != nullptr || record.controlAccessibleValue.View().size() > kLightUnits ||
+               record.controlAccessibleName.capacity() > kLightUnits || record.controlAccessibleHelpText.capacity() > kLightUnits ||
+               record.controlAccessibleItemStatus.capacity() > kLightUnits || record.controlAutomationId.capacity() > kLightUnits;
+    }
+    // One allocation for the light records' block, one for each record that owns heavy storage, one per chunk of the spine; the
+    // records do not move.
     void Seal()
     {
         if (_sealed)
             return;
-        const auto block = std::make_shared<const std::vector<Record>>(std::move(_building));
-        _building        = {};
+        const size_t total = _building.size();
+        size_t light       = 0u;
+        for (const Record& record : _building)
+            light += OwnsHeavyStorage(record) ? 0u : 1u;
+        std::vector<Record> lightRecords;
+        lightRecords.reserve(light);
+        std::vector<std::shared_ptr<const Record>> heavyRecords(total);
+        for (size_t ordinal = 0u; ordinal < total; ++ordinal)
+            if (OwnsHeavyStorage(_building[ordinal]))
+                heavyRecords[ordinal] = std::make_shared<const Record>(std::move(_building[ordinal]));
+            else
+                lightRecords.push_back(std::move(_building[ordinal]));
+        std::vector<Record>().swap(_building); // not `= {}`, which empties the vector and keeps its storage
+        const auto block = std::make_shared<const std::vector<Record>>(std::move(lightRecords));
         _block           = block;
-        _size            = block->size();
+        _size            = total;
         _chunks.reserve((_size + kChunkSize - 1u) / kChunkSize);
+        size_t nextLight = 0u;
         for (size_t first = 0u; first < _size; first += kChunkSize)
         {
             auto chunk = std::make_shared<Chunk>();
             for (size_t ordinal = first; ordinal < _size && ordinal < first + kChunkSize; ++ordinal)
-                chunk->records[ordinal - first] = std::shared_ptr<const Record>(block, &(*block)[ordinal]);
+                chunk->records[ordinal - first] =
+                    heavyRecords[ordinal] ? std::move(heavyRecords[ordinal]) : std::shared_ptr<const Record>(block, &(*block)[nextLight++]);
             _chunks.push_back(std::move(chunk));
         }
         _sealed = true;
@@ -3320,6 +3347,26 @@ void VerifyAccessibilitySuccessor(
     return InvokeNativeUia(UiaClientsAreListening) != FALSE;
 }
 
+// W9.7: when no client of the desktop listens any more (UI Automation announces no departure, so this is read where an embedded
+// view next acts: a provider call or UpdateAccessibility), an embedded view's event baseline stops being an older generation.
+// What it was kept for, the events from it to the published snapshot, is owed to a listener, and none is left; a listener that
+// arrives later reads the state through its queries and hears what changes after it, as it does after a view that no client
+// ever listened to. So the baseline becomes the published generation itself, which holds no bytes of its own, and an owed raise
+// (embeddedRaisePending) is dropped. The older generation then lives only as long as a provider, a text range or a queued
+// notification of a client still holds it. Owner thread only, like the baseline: UI Automation threads read the published
+// snapshot through the atomic pointer, which this never touches, and a reference they hold is theirs. A window host is not
+// collapsed here: its baseline is advanced by the drain of the publication that made it, which raises from it.
+void ReleaseUnheardEmbeddedBaseline(WindowHostAccessibilityTarget& target) noexcept
+{
+    if (! target.embedded || target.threadId != GetCurrentThreadId() || (! target.eventBaseline && ! target.embeddedRaisePending))
+        return;
+    if (SystemClientsAreListening())
+        return;
+    target.embeddedRaisePending = false;
+    if (target.eventBaseline)
+        target.eventBaseline = target.snapshot.load(std::memory_order_acquire);
+}
+
 // An embedded view's first provider call latches it as requested for the attachment, and builds the update its last changed
 // UpdateAccessibility only recorded, when the view's geometry is still prepared at that update's placement (a pure check: a
 // query never cancels a gesture). Without a listener that snapshot becomes the event baseline silently: nobody had asked or
@@ -3331,6 +3378,7 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
     if (! target.embedded || target.threadId != GetCurrentThreadId() || ! target.embeddedOwner || target.embeddedRaising)
         return;
     target.embeddedRequested = true;
+    ReleaseUnheardEmbeddedBaseline(target);
     if (! target.embeddedPublicationDeferred || target.publishing ||
         ! EmbeddedAccessibilityAccess::GeometryIsPreparedAt(*target.embeddedOwner, target.deferredPlacement))
         return;
@@ -17519,6 +17567,7 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         // A first request built a recorded update while a client listened and raised nothing on its provider call's stack:
         // the events it owes, from the event baseline to the snapshot it published, are raised here, before anything else.
         bool raisedOwed = false;
+        ReleaseUnheardEmbeddedBaseline(*target); // Nobody listens any more: nothing is owed, and the baseline is the published generation.
         if (std::exchange(target->embeddedRaisePending, false))
         {
             const auto published = target->snapshot.load(std::memory_order_acquire);
@@ -17898,6 +17947,47 @@ std::shared_ptr<const void> DebugHoldAccessibilitySnapshotForTest(ControlHost& h
     }
     auto* const target = static_cast<WindowHostAccessibilityTarget*>(EmbeddedAccessibilityAccess::Target(host));
     return target ? std::shared_ptr<const void>(target->snapshot.load(std::memory_order_acquire)) : nullptr;
+}
+
+AccessibilityHeldGenerationsForTest DebugGetAccessibilityHeldGenerationsForTest(ControlHost& host)
+{
+    AccessibilityHeldGenerationsForTest held;
+    auto* const target = static_cast<WindowHostAccessibilityTarget*>(EmbeddedAccessibilityAccess::Target(host));
+    if (! target)
+        return held;
+    held.current       = target->snapshot.load(std::memory_order_acquire);
+    held.eventBaseline = target->eventBaseline;
+    held.diffBaseline  = target->diffBaseline;
+    {
+        const std::scoped_lock lock(target->structureNotificationMutex);
+        held.structureNotification = target->structureNotificationSnapshot;
+    }
+    return held;
+}
+
+uint64_t DebugGetAccessibilityGenerationBytesForTest(const std::shared_ptr<const void>& held) noexcept
+{
+    const auto* const snapshot = static_cast<const AccessibilitySnapshot*>(held.get());
+    return snapshot ? AccessibilitySnapshotHeapBytes(*snapshot) : 0u;
+}
+
+AccessibilityGenerationBreakdownForTest DebugGetAccessibilityGenerationBreakdownForTest(const std::shared_ptr<const void>& held) noexcept
+{
+    AccessibilityGenerationBreakdownForTest parts;
+    const auto* const snapshot = static_cast<const AccessibilitySnapshot*>(held.get());
+    if (! snapshot)
+        return parts;
+    parts.total             = AccessibilitySnapshotHeapBytes(*snapshot);
+    parts.rectangles        = snapshot->pointHitRecords.HeapBytes() + snapshot->scrollScopes.HeapBytes();
+    parts.paths             = snapshot->controlRecordsByPath.HeapBytes();
+    parts.addressAndOrdinal = snapshot->controlsByAddress.HeapBytes() + snapshot->pointHitsByFragment.HeapBytes() + snapshot->semanticControlOrder.HeapBytes();
+    parts.labelIndex        = snapshot->labelLinks.HeapBytes();
+    for (const AccessibilityControlNavigationSnapshot& record : snapshot->controlNavigationRecords)
+        parts.strings += AccessibilityStringBytes(record.controlAccessibleName) + AccessibilityStringBytes(record.controlAccessibleHelpText) +
+                         AccessibilityStringBytes(record.controlAccessibleItemStatus) + AccessibilityStringBytes(record.controlAutomationId);
+    const uint64_t others = parts.rectangles + parts.paths + parts.addressAndOrdinal + parts.labelIndex + parts.strings;
+    parts.records         = parts.total > others ? parts.total - others : 0u; // the records, their parts, spine and chunks, the snapshot object
+    return parts;
 }
 
 void DebugDescribeAccessibilitySnapshotForTest(const std::shared_ptr<const void>& held, std::vector<std::wstring>& lines)

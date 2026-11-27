@@ -12126,6 +12126,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedUnpreparedTextHasCurrentRangeBounds);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedFirstRequestBeforePrepareReadsTheLastBuild);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedFirstRequestRaisesAtTheNextUpdateOnce);
+    DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedLastListenerLeavesReleasesTheBaseline);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedListenerBeforeAnyRequestRaisesTheWholeDelta);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedReattachStartsUnrequested);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedResizedFirstRequestIsRepairedByTheNextUpdate);
