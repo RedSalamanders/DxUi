@@ -7,7 +7,9 @@
 #include <wil/resource.h>
 #pragma warning(pop)
 
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 
 namespace DxUi::TestSupport
 {
@@ -78,6 +80,36 @@ public:
         return _protectedTopLevelWindowCount;
     }
 
+    // What the hook refused, for a failure message: the first kMaxRecordedEvents activation and focus transfers.
+    struct BlockedEvent
+    {
+        int code                    = 0;       // HCBT_ACTIVATE or HCBT_SETFOCUS
+        HWND window                 = nullptr; // the window gaining activation or focus
+        HWND other                  = nullptr; // the active window of the activation, or the window losing focus
+        HWND foreground             = nullptr; // GetForegroundWindow() at the event
+        DWORD windowThreadId        = 0u;
+        DWORD windowProcessId       = 0u;
+        bool windowExists           = false;
+        wchar_t className[64]       = {};
+        wchar_t foregroundClass[64] = {};
+    };
+    static constexpr size_t kMaxRecordedEvents = 8u;
+
+    [[nodiscard]] size_t RecordedEventCount() const noexcept
+    {
+        return _recordedEventCount;
+    }
+
+    [[nodiscard]] const BlockedEvent& RecordedEvent(size_t index) const noexcept
+    {
+        return _events[index];
+    }
+
+    [[nodiscard]] DWORD OwnerThreadId() const noexcept
+    {
+        return _ownerThreadId;
+    }
+
     [[nodiscard]] static bool IsActiveForCurrentThread() noexcept
     {
         return s_activeBlocker != nullptr && s_activeBlocker->_ownerThreadId == GetCurrentThreadId();
@@ -109,6 +141,9 @@ private:
             return CallNextHookEx(nullptr, code, wParam, lParam);
         }
 
+        if (code == HCBT_ACTIVATE || code == HCBT_SETFOCUS)
+            blocker->Record(code, wParam, lParam);
+
         if (code == HCBT_ACTIVATE)
         {
             ++blocker->_blockedActivationCount;
@@ -126,6 +161,33 @@ private:
         return CallNextHookEx(nullptr, code, wParam, lParam);
     }
 
+    void Record(int code, WPARAM wParam, LPARAM lParam) noexcept
+    {
+        if (_recordedEventCount >= kMaxRecordedEvents)
+            return;
+        BlockedEvent& event = _events[_recordedEventCount++];
+        event.code          = code;
+        event.window        = reinterpret_cast<HWND>(wParam);
+        if (code == HCBT_ACTIVATE)
+        {
+            const auto* const activate = reinterpret_cast<const CBTACTIVATESTRUCT*>(lParam);
+            event.other                = activate != nullptr ? activate->hWndActive : nullptr;
+        }
+        else
+        {
+            event.other = reinterpret_cast<HWND>(lParam);
+        }
+        event.foreground   = GetForegroundWindow();
+        event.windowExists = IsWindow(event.window) != FALSE;
+        if (event.windowExists)
+        {
+            event.windowThreadId = GetWindowThreadProcessId(event.window, &event.windowProcessId);
+            static_cast<void>(GetClassNameW(event.window, event.className, static_cast<int>(std::size(event.className))));
+        }
+        if (event.foreground != nullptr)
+            static_cast<void>(GetClassNameW(event.foreground, event.foregroundClass, static_cast<int>(std::size(event.foregroundClass))));
+    }
+
     inline static thread_local ScopedWindowActivationBlocker* s_activeBlocker = nullptr;
 
     wil::unique_hhook _hook;
@@ -133,5 +195,7 @@ private:
     uint64_t _blockedActivationCount       = 0u;
     uint64_t _blockedFocusCount            = 0u;
     uint64_t _protectedTopLevelWindowCount = 0u;
+    BlockedEvent _events[kMaxRecordedEvents]{};
+    size_t _recordedEventCount = 0u;
 };
 } // namespace DxUi::TestSupport

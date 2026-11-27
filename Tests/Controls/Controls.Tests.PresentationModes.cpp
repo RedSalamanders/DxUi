@@ -792,12 +792,16 @@ struct ModeResult
     bool clearTypeSetting       = false;
     uint64_t activationsBlocked = 0u;
     uint64_t focusBlocked       = 0u;
+    // The activation and focus transfers the hook refused (first few), one line each, for the failure message.
+    std::string activationEvents;
     // This mode's sections of the case document, already JSON.
     std::string pixelsJson;
     std::string costJson;
     std::string behaviorJson;
     std::string memoryJson;
     size_t calibrationDifferences = 0u;
+    // Reads it took for the presented image over black, white and the window background to equal the back buffer (see MeasurePixels).
+    std::array<uint32_t, 3> captureReads{};
     // Behaviour cases that ran, simulated, or did not run (names), for the tests.
     std::vector<std::pair<std::string, std::string>> behaviorStatus;
 };
@@ -884,6 +888,46 @@ struct TruthCheck
     return check;
 }
 
+// One read of the presented image over `backdrop`, repeated until it equals `back` composed over that backdrop the way the mode
+// composes it (at most kMaxReads; each read costs one compositor frame, and nothing else bounds the wait). A read that never
+// matches is returned as it is: its remaining difference is the test's failure.
+struct VerifiedRead
+{
+    uint32_t reads            = 0u;
+    size_t firstReadDiffering = 0u;
+    size_t differing          = 0u; // after the last read; SIZE_MAX when the sizes differ
+};
+
+[[nodiscard]] PresentedCaptureStatus CapturePresentedVerified(
+    ModeContext& m, COLORREF backdrop, const DxUi::WindowHostBitmapCapture& back, PresentedWindowImage& image, VerifiedRead& read)
+{
+    const PresentedWindowImage expected = DxUi::TestSupport::ComposeOverBackdrop(back.widthPx, back.heightPx, back.bgraPixels, m.composition, backdrop);
+    for (uint32_t attempt = 1u; attempt <= kMaxReads; ++attempt)
+    {
+        const PresentedCaptureStatus status = CapturePresented(m, backdrop, image);
+        if (status != PresentedCaptureStatus::Captured)
+            return status;
+        const ImageComparison comparison = CompareImages(image, expected, nullptr);
+        read.reads                       = attempt;
+        read.differing                   = comparison.sameSize ? comparison.differing : SIZE_MAX;
+        if (attempt == 1u)
+            read.firstReadDiffering = read.differing;
+        if (read.differing == 0u)
+            break;
+    }
+    return PresentedCaptureStatus::Captured;
+}
+
+void WriteVerifiedRead(Json& json, const char* key, const VerifiedRead& read)
+{
+    json.Key(key)
+        .Begin()
+        .Field("readsUntilThePresentedImageEqualedTheBackBuffer", read.reads)
+        .Field("pixelsDifferingOnTheFirstRead", read.firstReadDiffering)
+        .Field("pixelsDifferingAfterTheLastRead", read.differing)
+        .End();
+}
+
 void WriteTruth(Json& json, const TruthCheck& check)
 {
     json.Begin().Field("read", check.ok).Field("captureStatus", DxUi::TestSupport::DescribePresentedCaptureStatus(check.status));
@@ -926,11 +970,16 @@ void MeasurePixels(ModeContext& m)
     PresentedWindowImage overBlack;
     PresentedWindowImage overWhite;
     PresentedWindowImage overBackground;
-    PresentedCaptureStatus status = CapturePresented(m, RGB(0, 0, 0), overBlack);
+    // Each read repeats until it equals the back buffer composed over its backdrop: the compositor shows a changed backdrop some
+    // compositor frames late, and a stale read over black or white would make the recovered alpha, or the calibration, wrong.
+    VerifiedRead readBlack;
+    VerifiedRead readWhite;
+    VerifiedRead readBackground;
+    PresentedCaptureStatus status = CapturePresentedVerified(m, RGB(0, 0, 0), backBuffer, overBlack, readBlack);
     if (status == PresentedCaptureStatus::Captured)
-        status = CapturePresented(m, RGB(255, 255, 255), overWhite);
+        status = CapturePresentedVerified(m, RGB(255, 255, 255), backBuffer, overWhite, readWhite);
     if (status == PresentedCaptureStatus::Captured)
-        status = CapturePresented(m, m.windowBackground, overBackground);
+        status = CapturePresentedVerified(m, m.windowBackground, backBuffer, overBackground, readBackground);
     result.captureStatus = status;
     Json json;
     json.Begin();
@@ -1004,7 +1053,12 @@ void MeasurePixels(ModeContext& m)
     const PresentedWindowImage expected =
         DxUi::TestSupport::ComposeOverBackdrop(backBuffer.widthPx, backBuffer.heightPx, backBuffer.bgraPixels, m.composition, m.windowBackground);
     const ImageComparison calibration = CompareImages(overBackground, expected, nullptr);
-    result.calibrationDifferences     = calibration.sameSize ? calibration.differing : SIZE_MAX;
+    // The worst remaining difference of the three reads (each already repeated until it matched or the reads ran out).
+    result.calibrationDifferences = std::max({calibration.sameSize ? calibration.differing : SIZE_MAX, readBlack.differing, readWhite.differing});
+    result.captureReads           = {readBlack.reads, readWhite.reads, readBackground.reads};
+    WriteVerifiedRead(json, "presentedOverBlackRead", readBlack);
+    WriteVerifiedRead(json, "presentedOverWhiteRead", readWhite);
+    WriteVerifiedRead(json, "presentedOverWindowBackgroundRead", readBackground);
     json.Key("captureCalibration")
         .Begin()
         .Field("presentedOverWindowBackgroundVsBackBufferComposed", calibration.sameSize ? calibration.differing : static_cast<size_t>(0u));
@@ -1805,6 +1859,7 @@ void WriteMemoryTimeline(Json& json, const std::vector<std::pair<std::string, Me
                 Fail(result, "no interactive window station: there is no compositor to read");
                 return;
             }
+            uintptr_t sessionHwnd = 0u;
             std::vector<std::pair<std::string, MemorySnapshot>> snapshots;
             const wil::com_ptr<IDXGIAdapter3> adapter3 = OpenAdapterForMemory(hardware);
             snapshots.emplace_back("beforeTheHost", TakeMemory(adapter3.get()));
@@ -1842,6 +1897,7 @@ void WriteMemoryTimeline(Json& json, const std::vector<std::pair<std::string, Me
                                     variant.dpi,
                                     ToColorRef(host.GetTheme().windowBackground)};
                 result.compositionReported = host.GetPresentationMode() == Mode::CompositionSwapChain;
+                sessionHwnd                = reinterpret_cast<uintptr_t>(session->Hwnd());
                 MeasurePixels(context);
                 MeasureCost(context);
                 snapshots.emplace_back("afterTheFrames", TakeMemory(adapter3.get()));
@@ -1855,6 +1911,23 @@ void WriteMemoryTimeline(Json& json, const std::vector<std::pair<std::string, Me
             result.memoryJson         = memory.Text();
             result.activationsBlocked = blocker.BlockedActivationCount();
             result.focusBlocked       = blocker.BlockedFocusCount();
+            for (size_t index = 0u; index < blocker.RecordedEventCount(); ++index)
+            {
+                const auto& event = blocker.RecordedEvent(index);
+                const bool own    = event.windowExists && event.windowProcessId == GetCurrentProcessId() && event.windowThreadId == blocker.OwnerThreadId();
+                result.activationEvents += std::format(
+                    "      {} {} window=0x{:X} class='{}' exists={} {} comparisonSessionWindow={} other=0x{:X} foreground=0x{:X} foregroundClass='{}'\n",
+                    ModeName(mode),
+                    event.code == HCBT_ACTIVATE ? "HCBT_ACTIVATE" : "HCBT_SETFOCUS",
+                    reinterpret_cast<uintptr_t>(event.window),
+                    AsciiOf(event.className),
+                    event.windowExists ? 1 : 0,
+                    own ? "ownedByTheComparisonThread" : "NOT-owned-by-the-comparison-thread",
+                    reinterpret_cast<uintptr_t>(event.window) == sessionHwnd ? 1 : 0,
+                    reinterpret_cast<uintptr_t>(event.other),
+                    reinterpret_cast<uintptr_t>(event.foreground),
+                    AsciiOf(event.foregroundClass));
+            }
         }
         catch (const std::exception&)
         {
@@ -2227,6 +2300,12 @@ void RequireCaseStructure(const CaseResult& result, bool hardware)
         // The capture is calibrated against the back buffer each run: an unexplained difference is the test's failure.
         Require(mode.calibrationDifferences == 0u, "the presented image over the window background equals the composed back buffer");
         Require(! mode.pixelsJson.empty() && ! mode.costJson.empty() && ! mode.behaviorJson.empty() && ! mode.memoryJson.empty(), "all four parts are written");
+        if (mode.activationsBlocked != 0u || mode.focusBlocked != 0u)
+            std::cerr << std::format("    [ACTIVATION] {}: {} activations and {} focus moves were refused; the first ones:\n{}",
+                                     ModeName(mode.mode),
+                                     mode.activationsBlocked,
+                                     mode.focusBlocked,
+                                     mode.activationEvents);
         Require(mode.activationsBlocked == 0u && mode.focusBlocked == 0u, "the comparison never tried to activate or focus a window");
         // Every behaviour case is accounted for: run, simulated, or named as not run.
         const std::array<const char*, 8> names{
@@ -2387,6 +2466,22 @@ void RunComparisonCases(bool hardware)
                                  first.modes[1].alphaSummary.transparent,
                                  first.modes[1].alphaSummary.partial,
                                  first.counterDifferences.size());
+        // Reads until the presented image equalled the back buffer: black/white/window background, per mode, hwnd-first then composition-first.
+        std::cerr << std::format("    [READS] {} {}: hwnd-first Hwnd {}/{}/{} Composition {}/{}/{}; composition-first Hwnd {}/{}/{} Composition {}/{}/{}\n",
+                                 id,
+                                 hardware ? "hardware" : "warp",
+                                 first.modes[0].captureReads[0],
+                                 first.modes[0].captureReads[1],
+                                 first.modes[0].captureReads[2],
+                                 first.modes[1].captureReads[0],
+                                 first.modes[1].captureReads[1],
+                                 first.modes[1].captureReads[2],
+                                 second.modes[0].captureReads[0],
+                                 second.modes[0].captureReads[1],
+                                 second.modes[0].captureReads[2],
+                                 second.modes[1].captureReads[0],
+                                 second.modes[1].captureReads[1],
+                                 second.modes[1].captureReads[2]);
     }
 }
 } // namespace
