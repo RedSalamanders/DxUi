@@ -15,7 +15,8 @@ until when") and [record build cost](../../../Specs/UI/UI_InputAndAccessibility.
 
 ## Clause 1: at most 512 B per non-text control record
 
-Two figures, never one. The gate is judged on the record's own bytes (the developer's reading, recorded in the plan):
+Two figures, never one. The gate is judged on the record's own bytes (a reading made during the implementation, not a decision of the developer;
+recorded as such in the plan):
 
 | | Bytes |
 | --- | --- |
