@@ -1594,16 +1594,20 @@ struct AccessibilityRecordMarks final
     uint64_t hitRevision         = 0u;
     // Coalescing of geometry-only publications (W8.2): at most one per kGeometryPublicationIntervalMs on the host's clock,
     // plus one when the layout settles: an embedded view's next update with no geometry mark since the deferral, a window
-    // host's schedule wake kGeometrySettleMs after the last deferral (its flushes follow every frame of marks).
+    // host's schedule wake kGeometrySettleMs after the last deferral (its flushes follow every frame of marks). A deferral
+    // made while the clock holds at a wake's time (between the dispatcher's periodic ticks, every reading is the last tick's)
+    // is dated at the host's next wake with a later clock: the deferral happened at an unknown time after that reading.
     static constexpr uint64_t kGeometryPublicationIntervalMs = 100u;
     static constexpr uint64_t kGeometrySettleMs              = 32u;
     uint64_t geometryMarks                                   = 0u;    // Moves on every geometry mark.
     uint64_t geometryMarksAtDeferral                         = 0u;    // geometryMarks when the last geometry-only publication was deferred.
     uint64_t geometryDeferredAtMs                            = 0u;    // The host's clock at that deferral.
-    uint64_t lastGeometryPublicationMs                       = 0u;    // The host's clock at the last publication that carried a geometry mark.
-    bool geometryPublished                                   = false; // lastGeometryPublicationMs is set.
-    bool geometryDeferred                                    = false; // A geometry-only publication waits for the interval or the settle.
-    bool geometryDue                                         = false; // The next publication carries the deferred geometry, whatever the interval.
+    uint64_t geometryWakeMs                                  = 0u;    // The latest clock a wake of the host's schedule ran at.
+    bool geometryDeferralUndated                             = false; // That deferral read a held clock: the next later wake dates it.
+    uint64_t lastGeometryPublicationMs = 0u; // The host's clock at the last publication that carried a geometry mark, one made for a client's request included.
+    bool geometryPublished             = false; // lastGeometryPublicationMs is set.
+    bool geometryDeferred = false; // A geometry-only publication waits for the interval or the settle; a client's request that published it spends it.
+    bool geometryDue      = false; // The next publication carries the deferred geometry, whatever the interval.
 };
 } // namespace Detail
 // Marks `control`'s record for the next publication of its host (owner thread). A whole-window publication covers any mark.
@@ -1632,6 +1636,9 @@ void ResetAccessibilityRecordMarks(const ControlHost& host) noexcept;
 // minimized, hidden through an ancestor, no dispatcher): its schedule is held, so it never holds a geometry deferral. False for
 // an embedded view, whose frames are the application's.
 [[nodiscard]] bool HostPresentsNoFrame(const ControlHost& host) noexcept;
+// Whether the thread's animation clock reads `tickMs` because it holds at its last periodic tick (W8.2): while the periodic
+// timer runs, every reading between two ticks is the earlier tick's time, however much real time has passed since.
+[[nodiscard]] bool AnimationClockHoldsAtTick(uint64_t tickMs) noexcept;
 // A wake of a window host's schedule at `nowTickMs`: a deferred geometry-only publication whose layout settled (no deferral
 // for kGeometrySettleMs) or whose interval passed becomes due, and the host posts its flush; with `now`, whatever the time
 // (a wake that finds the host hidden, which then holds no wake for it). An embedded view decides at its next update.

@@ -2177,6 +2177,7 @@ struct AccessibilitySnapshotBuild
 
 HRESULT FlushNativeAccessibilitySnapshot(WindowHostAccessibilityTarget& target) noexcept;
 void DrainNativeAccessibilityPublication(WindowHostAccessibilityTarget& target) noexcept;
+void FlushForClientRequest(WindowHostAccessibilityTarget& target) noexcept;
 [[nodiscard]] bool AppendRequestedGridRows(ControlHost& host,
                                            WindowHostAccessibilityTarget& target,
                                            AccessibilitySnapshot& snapshot,
@@ -2574,6 +2575,19 @@ struct WindowHostSnapshotChanges
                                  was.viewport.height == now.viewport.height && was.hasKeyboardFocus == now.hasKeyboardFocus);
 }
 
+// A publication that was not deferred: one that carried a geometry mark is the host's last geometry publication (the interval
+// runs from it), and it spends any deferral it published.
+void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAccessibilityTarget& target, uint64_t now, bool anyGeometry) noexcept
+{
+    if (anyGeometry)
+    {
+        marks.geometryPublished         = true;
+        marks.lastGeometryPublicationMs = now;
+    }
+    marks.geometryDeferred = false;
+    target.geometryDeferredForQuery.store(false, std::memory_order_release);
+}
+
 // Coalescing of geometry-only publications (W8.2): called where a publication is about to follow from marks (a window host's
 // posted flush, an embedded UpdateAccessibility), never for a client's query. A publication whose marks are all geometry
 // and that would be incremental waits when the last geometry publication is less than kGeometryPublicationIntervalMs old on
@@ -2612,6 +2626,9 @@ struct WindowHostSnapshotChanges
         const bool wasDeferred         = std::exchange(marks->geometryDeferred, true);
         marks->geometryMarksAtDeferral = marks->geometryMarks;
         marks->geometryDeferredAtMs    = now;
+        // A clock still at the time of the host's last wake, or of the dispatcher's last periodic tick, holds a frame's time:
+        // the deferral is later than it reads, so the next wake dates it (SettleAccessibilityGeometry).
+        marks->geometryDeferralUndated = now == marks->geometryWakeMs || AnimationClockHoldsAtTick(now);
         ++Detail::Work().accessibility.geometryPublicationsDeferred;
         // A client's query off the owner thread reads the published snapshot: it asks the owner for a publication instead.
         if (! target.embedded)
@@ -2624,14 +2641,29 @@ struct WindowHostSnapshotChanges
         }
         return true;
     }
-    if (anyGeometry)
-    {
-        marks->geometryPublished         = true;
-        marks->lastGeometryPublicationMs = now;
-    }
-    marks->geometryDeferred = false;
-    target.geometryDeferredForQuery.store(false, std::memory_order_release);
+    NoteGeometryPublished(*marks, target, now, anyGeometry);
     return false;
+}
+
+// A client's request (a root provider request, a query on the owner thread, a query from another thread that asked the owner to publish) publishes the pending
+// marks at once: such a publication is never coalesced (W8.2) and is counted apart (accessibility.queryPublications). One that carried a geometry change is the
+// host's last geometry publication, so the interval runs from it, and it spends a deferral it published (the publication itself also ends the deferral and the
+// due flag; the schedule needs no notice, as on the flush side).
+void FlushForClientRequest(WindowHostAccessibilityTarget& target) noexcept
+{
+    ControlHost* const host                       = target.embedded ? nullptr : target.ResolveHost();
+    Detail::AccessibilityRecordMarks* const marks = host ? EmbeddedAccessibilityAccess::Marks(*host) : nullptr;
+    bool anyGeometry                              = false;
+    if (marks && host)
+        for (size_t index = 0u; index < marks->count; ++index)
+            anyGeometry = anyGeometry || (marks->marks[index].aspects & static_cast<uint8_t>(AccessibilityRecordAspect::Geometry)) != 0u;
+    const uint64_t published = target.publishedRevision;
+    static_cast<void>(FlushNativeAccessibilitySnapshot(target));
+    if (target.publishedRevision == published)
+        return;
+    ++Detail::Work().accessibility.queryPublications;
+    if (marks && host && target.ResolveHost() == host)
+        NoteGeometryPublished(*marks, target, host->GetAnimationTickMs(), anyGeometry);
 }
 
 // The path of `control` below `root` through the live tree, and whether every ancestor is enabled. False when it is not there.
@@ -3428,7 +3460,7 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
     if (target->embedded)
         RequestEmbeddedAccessibility(*target);
     else if (target->threadId == GetCurrentThreadId())
-        FlushNativeAccessibilitySnapshot(*target);
+        FlushForClientRequest(*target);
     else if (target->geometryDeferredForQuery.load(std::memory_order_acquire) && ! target->queryFlushPosted.exchange(true, std::memory_order_acq_rel))
     {
         // W8.2: this query reads the bounds published before a deferred geometry-only publication; it asks the owner thread
@@ -8488,7 +8520,7 @@ private:
         // A flush that cannot finish (a throwing model getter, allocation failure, or state that changes during every
         // attempt) keeps the last coherent snapshot published. The root reads the published snapshot at each call, so it
         // still answers from that snapshot; the next state change or queued flush publishes again.
-        static_cast<void>(FlushNativeAccessibilitySnapshot(*target));
+        FlushForClientRequest(*target);
     }
     wil::com_ptr_nothrow<IRawElementProviderSimple> cached;
     {
@@ -16079,6 +16111,7 @@ void ResetAccessibilityRecordMarks(const ControlHost& host) noexcept
     marks->geometryPublished = false;
     marks->geometryDeferred  = false;
     marks->geometryDue       = false;
+    marks->geometryWakeMs    = 0u;
     ++marks->epoch;
 }
 
@@ -16097,7 +16130,21 @@ void SettleAccessibilityGeometry(ControlHost& host, uint64_t nowTickMs, bool now
 {
     Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
     HWND const hwnd                               = host.GetHwnd();
-    if (! marks || ! marks->geometryDeferred || host.IsEmbedded() || ! hwnd)
+    if (! marks || host.IsEmbedded() || ! hwnd)
+        return;
+    if (! now)
+    {
+        // A deferral that read a held clock happened after that reading, at most at this wake: it is dated here, so the settle
+        // counts from a time no earlier than the deferral's (between periodic ticks, a deferral read at the earlier tick
+        // settled at the next tick 32 ms later while the layout still moved every few milliseconds).
+        if (marks->geometryDeferred && marks->geometryDeferralUndated && nowTickMs > marks->geometryDeferredAtMs)
+        {
+            marks->geometryDeferredAtMs    = nowTickMs;
+            marks->geometryDeferralUndated = false;
+        }
+        marks->geometryWakeMs = (std::max)(marks->geometryWakeMs, nowTickMs);
+    }
+    if (! marks->geometryDeferred)
         return;
     const std::optional<uint64_t> due = AccessibilityGeometryWakeDueTickMs(host);
     if (! now && (! due || nowTickMs < *due))
@@ -16458,9 +16505,13 @@ bool TryHandleWindowHostAccessibilityMessage(HWND hwnd, UINT msg, WPARAM wp, LPA
                         marks->geometryDue = true;
                 }
             // A geometry-only publication within the interval waits for the host's next frame (W8.2 coalescing).
+            const uint64_t publishedBefore = target.get()->publishedRevision;
             if (owner && target.get()->threadId == GetCurrentThreadId() && DeferGeometryOnlyPublication(*target.get(), *owner))
                 return true;
             DrainNativeAccessibilityPublication(*target.get());
+            // A publication a client's query from another thread asked the owner for is counted like the other requests.
+            if (queried && target.get()->publishedRevision != publishedBefore)
+                ++Detail::Work().accessibility.queryPublications;
         }
         return true;
     }

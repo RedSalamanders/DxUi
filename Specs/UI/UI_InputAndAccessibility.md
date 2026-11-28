@@ -879,7 +879,11 @@ Geometry-only publications are coalesced in time. A publication that follows fro
 embedded `UpdateAccessibility`), would be incremental, and whose marks are all geometry is published at most once per 100 ms
 of the host's clock (the dispatcher's on a window host, the application's on an embedded view), plus once when the layout
 settles; the others are deferred (`accessibility.geometryPublicationsDeferred`). A name, value, focus, state or structure
-change publishes at once and carries the deferred geometry with it. No timer is added: a deferral asks the host's existing
+change publishes at once and carries the deferred geometry with it, as does a client's request (a root provider request, a
+query on the owner thread, a query from another thread that asked the owner to publish): it is answered from current state, never deferred, and counted apart
+(`accessibility.queryPublications`). One that carried a geometry change counts as the host's last geometry publication (the
+100 ms run from it) and spends the deferral it published
+(`TestAccessibilityIncrementalClientRequestAnchorsTheInterval`). No timer is added: a deferral asks the host's existing
 frame schedule for a wake.
 
 - A window host defers only while it presents frames, by the frame schedule's own predicate (`HostPresentsNoFrame`: no
@@ -890,8 +894,14 @@ frame schedule for a wake.
   explicitly; no wake is held for it (`TestAccessibilityIncrementalNoFrameHoldsNoDeferral`,
   `TestAccessibilityIncrementalNativeGeometryCoalescing`). A presenting host wakes at the earlier of 32 ms after its last
   deferral (its flushes follow every frame of marks, so 32 ms without one is a settled layout) and 100 ms after its last
-  geometry publication, and posts its flush then. A hidden window with a listening client therefore pays a publication for
-  every move the application makes (about 11 ms each at 2,000 controls with one client): it presents no frame to coalesce
+  geometry publication, and posts its flush then. A deferral is dated by the host's clock when it is made, except that a
+  clock still reading the time of the host's last wake or of the dispatcher's last periodic tick (between periodic ticks every
+  reading is the earlier tick's) dates it at the host's next wake with a later clock: the deferral happened after that
+  reading, so a tick gap of 32 ms or more never settles a layout that moved in it. Such a settle comes up to one wake
+  interval later than 32 ms after the deferral (a frame on a paced host, a periodic tick on an unpaced one), never later than
+  the 100 ms interval's wake (`TestAccessibilityIncrementalPacedAnimationCoalescesGeometry`). A hidden window with a listening
+  client therefore pays a publication for every move the application makes (about 11 ms each at 2,000 controls with one
+  client): it presents no frame to coalesce
   against and its schedule does not wake, and a deferral it held would leave a client reading stale bounds for as long as
   it stays hidden, which can be indefinitely. Moves an application makes while its window is hidden are rare (a layout
   before the first show, a restore), so correctness wins there.

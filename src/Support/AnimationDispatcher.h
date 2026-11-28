@@ -125,6 +125,13 @@ public:
         return IdleTickMs();
     }
 
+    // Whether GetCurrentTickMs reads `tickMs` because it holds at the last periodic tick: while the periodic timer runs,
+    // every reading between two ticks is the earlier tick's time (W8.2 dates a deferral read so at the next wake).
+    [[nodiscard]] bool HoldsAtPeriodicTick(uint64_t tickMs) const noexcept
+    {
+        return _hasTickTimestamp && _timerRunning && tickMs == _lastTickMs;
+    }
+
     // Native frame pacing (W3.6). While a paced host animates, its frames advance the same timeline as the periodic timer,
     // to the compositor's predicted present time instead of the time the tick runs. The timeline stays monotonic: a paced
     // sample may run up to one frame ahead of uptime, and the idle clock never reads less than the last sample.

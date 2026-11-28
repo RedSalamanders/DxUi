@@ -204,6 +204,7 @@
     X(accessibility, mutations)          /* Accessibility mutations controls raised (RefreshWindowHostAccessibilitySnapshot with a host), built or not. */     \
     X(accessibility, pathChildReads)     /* Children read to find a re-read or marked control's path (W8.3: its depth, not its siblings). */                   \
     X(accessibility, pointHitRebuilds)   /* Successor generations that rebuilt every bounding rectangle for a marked geometry change (W8.2). */                \
+    X(accessibility, queryPublications)  /* Client-forced publications (root request, owner-thread query, off-thread query): never coalesced. */               \
     X(accessibility, recordsCloned)      /* Records a successor generation re-read from their controls; every other record is shared (W8.2). */                \
     X(accessibility, recordsMarked)      /* Record marks noted for the next publication (name, value, focus or geometry; W8.2). */                             \
     X(accessibility, scrollScopeUpdates) /* Successor generations that only moved their scroll scopes for a scroll, sharing every rectangle (W8.3). */         \

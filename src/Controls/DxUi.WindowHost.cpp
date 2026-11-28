@@ -2644,6 +2644,12 @@ bool HostPresentsNoFrame(const ControlHost& host) noexcept
     return FrameScheduleAccess::PresentsNoFrame(host);
 }
 
+bool AnimationClockHoldsAtTick(uint64_t tickMs) noexcept
+{
+    const auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+    return dispatcher && dispatcher->HoldsAtPeriodicTick(tickMs);
+}
+
 void ControlHost::OnFrameScheduleChanged() noexcept
 {
     if (_embedded)

@@ -384,7 +384,9 @@ snapshot, delta and receipt.
   the heap bytes the snapshot holds (`snapshotBytes`: everything a generation holds, each block once, as UI_InputAndAccessibility's
   record build cost describes; the retained-cache row `Accessibility.snapshot` counts the same). It counts the same builds as
   the diagnostic `DebugGetAccessibilitySnapshotBuildCountForTest`, which remains. Text-range movement by word counts the
-  UTF-16 units it steps over (`wordUnitsVisited`), the enclosing-word search's walk from offset 0 included.
+  UTF-16 units it steps over (`wordUnitsVisited`), the enclosing-word search's walk from offset 0 included. A publication
+  a client's request forces (a root provider request, a query on the owner thread, a query from another thread that asked the owner to publish) counts `queryPublications`;
+  it is never coalesced.
 - **Layout.** Each `Control::Measure` with valid input counts a `measureCacheHits` (answered from the control's
   [measure cache](../UI/UI_ControlsAndLayout.md#measure-cache)) or a `measureCacheMisses`; each miss counts one
   `measureOverrideExecutions`. `measureCacheEvictions` counts misses that displaced a slot still valid for the control's

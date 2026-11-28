@@ -16,6 +16,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2581,31 +2582,51 @@ public:
 };
 } // namespace
 
-// W8.2's coalescing rule on a host animating through paced frames (W3.6 review E2): over one second of a field moving every
-// 10 ms or so, geometry-only publications stay within one per 100 ms plus one when the layout settles, on a host that does not
-// animate and on one whose animation ticks every frame without repainting, paced exactly as unpaced (the dispatcher's periodic
-// timer). Each judged run proves it deferred, so the bound is not vacuous. An animation that repaints at every tick is measured
-// too and printed, not judged: there W8.2 publishes about once per tick paced and unpaced alike (its successor test fails at
-// each animated frame), which W8.2 owns.
+// W8.2's coalescing rule on a host animating through paced frames (W3.6 review E2): while a field moves every 8 ms, geometry-only
+// publications come at most once per 100 ms, plus once each time the layout settles (no move for 32 ms), on a host that does not
+// animate (deadline wakes), on one whose animation ticks every frame without repainting through the dispatcher's periodic timer
+// (unpaced) and on one ticking through paced frames. The judged runs are on the test's clock (DebugSetAnimationClockForTest, held
+// 10 minutes ahead so the dispatcher's own wakes never come due), with each host's wakes driven through DebugAnimationTickForTest
+// as that host's clock behaves: a deadline host wakes when its schedule is due; an unpaced host's clock holds at its last periodic
+// tick between ticks (every 16 ms, every fourth period missed as a loaded timer misses it, and one hitch at the 50 ms clamp), so a
+// move between two ticks reads the earlier tick's time; a paced host's clock runs on between frames. Every publication is then
+// checked against the rule itself: 100 ms or more after the one before it, or with no move in the 32 ms before it. Before W8.2
+// dated a deferral read on a held clock at the next wake, an unpaced host settled at every 32 ms tick gap while the field still
+// moved (13 to 17 publications in a second where 12 were allowed). Each judged run proves it deferred, so the bound is not
+// vacuous. The same moves are then run for one second of wall time on all five hosts and printed, never judged: a loaded machine
+// moves the wakes. An animation that repaints at every tick publishes about once per tick paced and unpaced alike (its successor
+// test fails at each animated frame), which W8.2 owns. A UI Automation client running on the machine can ask the test's window
+// for its provider at any time; such a request publishes at once by contract, so those publications are counted apart
+// (accessibility.queryPublications) from the ones the coalescing rule governs, and printed, not judged; a publication the rule
+// governs is judged against the latest earlier publication of either kind, since one that carried a geometry change starts the interval.
+// A publication made for a client's request publishes whatever was pending, so "was published" (the pause's layout, the last move)
+// is judged over both kinds, by the number of moves made when it was noted.
 void TestAccessibilityIncrementalPacedAnimationCoalescesGeometry()
 {
     const SystemListeners nobody(false);
+    enum class Clock : uint8_t
+    {
+        Deadline,
+        Periodic,
+        Paced,
+        WallOnly,
+    };
     struct Case
     {
         const char* name;
         bool animate;
         bool paced;
         bool repaint;
-        bool judged;
+        Clock clock;
     };
     constexpr std::array<Case, 5u> cases{{
-        {"still", false, true, false, true},
-        {"unpaced, ticking", true, false, false, true},
-        {"paced, ticking", true, true, false, true},
-        {"unpaced, repainting", true, false, true, false},
-        {"paced, repainting", true, true, true, false},
+        {"still", false, true, false, Clock::Deadline},
+        {"unpaced, ticking", true, false, false, Clock::Periodic},
+        {"paced, ticking", true, true, false, Clock::Paced},
+        {"unpaced, repainting", true, false, true, Clock::WallOnly},
+        {"paced, repainting", true, true, true, Clock::WallOnly},
     }};
-    for (const Case& test : cases)
+    const auto run = [](const Case& test, auto body)
     {
         auto root         = std::make_unique<DxUi::Panel>();
         auto* field       = root->AddChild<DxUi::TextField>(L"Value");
@@ -2628,51 +2649,397 @@ void TestAccessibilityIncrementalPacedAnimationCoalescesGeometry()
         while (GetTickCount64() - warm < 200u)
             window.PumpMessages(10u);
         Require(host.DebugGetFramePacerStateForTest().continuous == (test.animate && test.paced), "the animation is served as the case says");
-        const VerifiedPublications verified;
-        const uint64_t before = Publications();
-        const size_t ticks    = animator->ticks;
-        const DxUi::Detail::WorkCounterScope work;
-        // A pause of the moves longer than W8.2's settle time (32 ms) lets the layout settle, which publishes legitimately: each
-        // such pause is allowed one publication more.
-        LARGE_INTEGER frequency{}, last{}, now{};
-        QueryPerformanceFrequency(&frequency);
-        QueryPerformanceCounter(&last);
-        size_t moves = 0u, pauses = 0u;
-        const ULONGLONG started = GetTickCount64();
-        for (int step = 1; GetTickCount64() - started < 1'000u; ++step)
-        {
-            const float top = 40.0f + static_cast<float>((step * 40) % 200);
-            field->SetBounds(D2D1::RectF(8.0f, top, 240.0f, top + 28.0f));
-            QueryPerformanceCounter(&now);
-            pauses += (now.QuadPart - last.QuadPart) * 1'000 >= frequency.QuadPart * 30 ? 1u : 0u;
-            last = now;
-            ++moves;
-            window.PumpMessages(5u);
-        }
-        const uint64_t moving = Publications() - before;
-        // The layout settles: one more publication at most.
-        const ULONGLONG settle = GetTickCount64();
-        while (GetTickCount64() - settle < 300u)
-            window.PumpMessages(10u);
-        const uint64_t published = Publications() - before;
-        const uint64_t deferred  = work.Delta().accessibility.geometryPublicationsDeferred;
-        const size_t allowed     = 1'000u / 100u + 2u + pauses;
-        std::cerr << "    [W3.6+W8.2] " << test.name << " host, a field moving for 1 s: " << moving << " publications while moving, " << published
-                  << " with the settle (" << allowed << " allowed), " << deferred << " deferred, " << animator->ticks - ticks << " ticks, " << moves
-                  << " moves, " << pauses << " pauses over 30 ms, " << work.Delta().accessibility.undeclaredInvalidations << " undeclared invalidations, "
-                  << work.Delta().accessibility.snapshotBuilds << " whole builds, " << work.Delta().accessibility.incrementalPublications << " incremental"
-                  << (test.judged ? "" : " (not judged)") << '\n';
-        verified.RequireNoDifference("the coalesced publications equal whole builds");
-        if (test.judged)
-        {
-            Require(deferred >= 1u, "the moving layout deferred geometry-only publications");
-            Require(published <= allowed, "at most one geometry-only publication per 100 ms, plus one each time the layout settles");
-        }
+        body(window, host, *field, *animator);
         host.CancelAnimation(*animator);
         ShowWindow(window.Hwnd(), SW_HIDE);
         window.PumpMessages();
+    };
+    const auto move = [](DxUi::TextField& field, uint64_t step)
+    {
+        const float top = 40.0f + static_cast<float>((step * 40u) % 200u);
+        field.SetBounds(D2D1::RectF(8.0f, top, 240.0f, top + 28.0f));
+    };
+
+    // The judged schedule, in ms of the test's clock from the first move: a move every 8 ms until 1,000, none in [500, 600) (a
+    // pause longer than the settle), then wakes only until 1,300.
+    constexpr uint64_t kMoveEveryMs = 8u, kPauseFromMs = 500u, kPauseToMs = 600u, kMovesEndMs = 1'000u, kQuietEndMs = 1'300u;
+    constexpr uint64_t kIntervalMs = 100u, kSettleMs = 32u;
+    const auto isMove = [](uint64_t at) { return at % kMoveEveryMs == 0u && at < kMovesEndMs && (at < kPauseFromMs || at >= kPauseToMs); };
+    // What the rule allows: in each stretch of moves, one publication per 100 ms from its first move, and one when it settles.
+    constexpr uint64_t kLastBeforePauseMs = (kPauseFromMs - 1u) / kMoveEveryMs * kMoveEveryMs;
+    constexpr uint64_t kLastMoveMs        = (kMovesEndMs - 1u) / kMoveEveryMs * kMoveEveryMs;
+    constexpr uint64_t kAllowed           = (kLastBeforePauseMs / kIntervalMs + 2u) + ((kLastMoveMs - kPauseToMs) / kIntervalMs + 2u);
+    static_assert(kAllowed == 11u);
+    for (const Case& test : cases)
+    {
+        if (test.clock == Clock::WallOnly)
+            continue;
+        run(test,
+            [&](AttachedHostWindow& window, DxUi::WindowHost& host, DxUi::TextField& field, ReportedAnimator&)
+        {
+            const uint64_t held     = GetTickCount64() + 600'000u;
+            const auto restoreClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+            // The unpaced host's periodic ticks: every 16 ms, every fourth period missed, one hitch of 50 ms (the clamp).
+            std::vector<uint64_t> periodic;
+            for (uint64_t at = 0u, index = 0u; at <= kQuietEndMs; ++index)
+            {
+                periodic.push_back(at);
+                at += index == 20u ? 50u : (index % 4u == 3u ? 32u : 16u);
+            }
+            const auto isTick = [&](uint64_t at)
+            {
+                if (test.clock == Clock::Periodic)
+                    return std::find(periodic.begin(), periodic.end(), at) != periodic.end();
+                return test.clock == Clock::Paced && at % 16u == 5u; // a paced frame every 16 ms
+            };
+            const VerifiedPublications verified;
+            const DxUi::Detail::WorkCounterScope work;
+            uint64_t counted = Publications(), lastTick = 0u, lastMove = 0u, step = 0u;
+            std::vector<uint64_t> published, forced; // the test clock at each publication the rule governs, and at each a client's request forced
+            std::vector<uint64_t> before;            // for each published one, the latest earlier publication of either kind (the interval runs from it)
+            std::vector<uint64_t> movesWhenNoted;    // for each publication of either kind, how many moves had been made when it was noted
+            uint64_t queriesSeen = 0u, latest = (std::numeric_limits<uint64_t>::max)();
+            const auto note = [&](uint64_t at)
+            {
+                // Of the publications that appeared in this step, as many as the query counter advanced are a client's request's.
+                const uint64_t queries = work.Delta().accessibility.queryPublications;
+                const uint64_t fresh   = Publications() - counted;
+                Require(queries - queriesSeen <= fresh, "a publication forced by a client's request is a publication");
+                for (uint64_t index = 0u; index < fresh; ++index)
+                {
+                    movesWhenNoted.push_back(step);
+                    if (index < queries - queriesSeen)
+                    {
+                        forced.push_back(at);
+                        latest = host.GetAnimationTickMs() - held; // the host's clock, held at the last periodic tick between ticks
+                    }
+                    else
+                    {
+                        published.push_back(at);
+                        before.push_back(latest);
+                        latest = at;
+                    }
+                }
+                counted += fresh;
+                queriesSeen = queries;
+            };
+            const auto wake = [&](uint64_t at)
+            {
+                host.DebugSetAnimationClockForTest(held + at);
+                static_cast<void>(host.DebugAnimationTickForTest(held + at));
+                window.PumpMessages();
+                note(at);
+            };
+            host.DebugSetAnimationClockForTest(held);
+            for (uint64_t at = 0u; at <= kQuietEndMs; ++at)
+            {
+                if (test.clock == Clock::Deadline)
+                {
+                    const auto due = host.DebugGetFrameScheduleWakeForTest();
+                    if (due.kind == 2u && due.dueTickMs <= held + at)
+                        wake(at);
+                }
+                else if (isTick(at))
+                {
+                    lastTick = at;
+                    wake(at);
+                }
+                if (! isMove(at))
+                    continue;
+                // Between periodic ticks the unpaced host's clock reads the last tick's time; the others read the move's.
+                host.DebugSetAnimationClockForTest(held + (test.clock == Clock::Periodic ? lastTick : at));
+                move(field, ++step);
+                lastMove = at;
+                window.PumpMessages();
+                note(at);
+            }
+            const uint64_t deferred = work.Delta().accessibility.geometryPublicationsDeferred;
+            // Each publication against the rule: 100 ms or more after the one before it, or the layout still for 32 ms.
+            size_t violations = 0u;
+            std::ostringstream times;
+            for (size_t index = 0u; index < published.size(); ++index)
+            {
+                const uint64_t at = published[index];
+                uint64_t moved    = 0u; // the last move at or before the publication
+                for (uint64_t back = at + 1u; back-- > 0u;)
+                    if (isMove(back))
+                    {
+                        moved = back;
+                        break;
+                    }
+                const bool interval = before[index] == (std::numeric_limits<uint64_t>::max)() || at - before[index] >= kIntervalMs;
+                const bool settled  = at - moved >= kSettleMs;
+                violations += interval || settled ? 0u : 1u;
+                times << (index == 0u ? "" : ", ") << at << (interval ? "" : settled ? " (settled)" : " (TOO SOON)");
+            }
+            std::cerr << "    [W3.6+W8.2] " << test.name << " host on the test's clock: " << published.size() << " publications (" << kAllowed << " allowed), "
+                      << deferred << " deferred, " << step << " moves, at " << times.str() << ", " << forced.size()
+                      << " forced by a client's request (not judged)";
+            for (size_t index = 0u; index < forced.size(); ++index)
+                std::cerr << (index == 0u ? " at " : ", ") << forced[index];
+            std::cerr << '\n';
+            verified.RequireNoDifference("the coalesced publications equal whole builds");
+            Require(deferred >= 1u, "the moving layout deferred geometry-only publications");
+            Require(violations == 0u, "each geometry-only publication comes 100 ms after the one before it, or once the layout settled");
+            Require(published.size() <= kAllowed, "at most one geometry-only publication per 100 ms, plus one each time the layout settles");
+            // "Was published" is judged over both kinds: a client's request publishes whatever was pending. Moves are counted rather
+            // than times, since a wake and a move can be noted at the same millisecond.
+            constexpr uint64_t kMovesBeforePause = kLastBeforePauseMs / kMoveEveryMs + 1u;
+            Require(std::find(movesWhenNoted.begin(), movesWhenNoted.end(), kMovesBeforePause) != movesWhenNoted.end(),
+                    "the layout that settled in the pause was published");
+            Require(! movesWhenNoted.empty() && std::find(movesWhenNoted.begin(), movesWhenNoted.end(), step) != movesWhenNoted.end(),
+                    "the last move is published once the layout settles");
+        });
+    }
+
+    // The same moves for one second of wall time, as a loaded or idle machine delivers the wakes: evidence, not judged.
+    for (const Case& test : cases)
+    {
+        run(test,
+            [&](AttachedHostWindow& window, DxUi::WindowHost&, DxUi::TextField& field, ReportedAnimator& animator)
+        {
+            const VerifiedPublications verified;
+            const uint64_t before = Publications();
+            const size_t ticks    = animator.ticks;
+            const DxUi::Detail::WorkCounterScope work;
+            LARGE_INTEGER frequency{}, last{}, now{};
+            QueryPerformanceFrequency(&frequency);
+            QueryPerformanceCounter(&last);
+            size_t moves = 0u, pauses = 0u;
+            const ULONGLONG started = GetTickCount64();
+            for (uint64_t step = 1u; GetTickCount64() - started < 1'000u; ++step)
+            {
+                move(field, step);
+                QueryPerformanceCounter(&now);
+                pauses += (now.QuadPart - last.QuadPart) * 1'000 >= frequency.QuadPart * 30 ? 1u : 0u;
+                last = now;
+                ++moves;
+                window.PumpMessages(5u);
+            }
+            const uint64_t moving  = Publications() - before;
+            const ULONGLONG settle = GetTickCount64();
+            while (GetTickCount64() - settle < 300u)
+                window.PumpMessages(10u);
+            std::cerr << "    [W3.6+W8.2] " << test.name << " host, a field moving for 1 s of wall time (not judged): " << moving
+                      << " publications while moving, " << Publications() - before << " with the settle, "
+                      << work.Delta().accessibility.geometryPublicationsDeferred << " deferred, " << animator.ticks - ticks << " ticks, " << moves << " moves, "
+                      << pauses << " pauses over 30 ms, " << work.Delta().accessibility.snapshotBuilds << " whole builds, "
+                      << work.Delta().accessibility.queryPublications << " forced by a client's request, " << work.Delta().accessibility.incrementalPublications
+                      << " incremental\n";
+            verified.RequireNoDifference("the coalesced publications equal whole builds");
+        });
     }
 }
+// A client's request for the window's root provider publishes what a deferral holds at once, and counts as a publication forced
+// by a client's request, not as a deferral (W8.2): the still host of the judged test above, on the test's clock, with one
+// geometry publication made and the next held for the interval.
+void TestAccessibilityIncrementalClientRequestPublishesAtOnce()
+{
+    const SystemListeners nobody(false);
+    auto root      = std::make_unique<DxUi::Panel>();
+    auto* field    = root->AddChild<DxUi::TextField>(L"Value");
+    auto* animator = root->AddChild<ReportedAnimator>();
+    field->SetBounds(D2D1::RectF(8.0f, 40.0f, 240.0f, 68.0f));
+    field->SetAccessibleName(L"Entry");
+    animator->SetBounds(D2D1::RectF(250.0f, 8.0f, 270.0f, 28.0f));
+    InterestedWindow interested(std::move(root));
+    AttachedHostWindow& window = interested.Window();
+    auto& host                 = window.Host();
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    const uint64_t held     = GetTickCount64() + 600'000u;
+    const auto restoreClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    const auto move         = [&](float top)
+    {
+        field->SetBounds(D2D1::RectF(8.0f, top, 240.0f, top + 28.0f));
+        window.PumpMessages();
+    };
+    const VerifiedPublications verified;
+    const DxUi::Detail::WorkCounterScope work;
+    // The provider a client holds, obtained before any deferral is pending (the request itself would publish one).
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the client obtains the window's root provider");
+    wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
+    Require(SUCCEEDED(rootProvider.query_to(fragment.put())) && fragment != nullptr, "the root provider is a fragment");
+
+    // A UI Automation client running on the machine can ask the window for its provider at any moment, which publishes the held
+    // move: an attempt that the query counter shows a request the test did not make in is made again, 10 s later on the
+    // test's clock, at most five times.
+    uint64_t slot      = 0u;
+    const auto attempt = [&](auto request)
+    {
+        for (size_t tries = 0u; tries < 5u; ++tries)
+        {
+            const uint64_t base     = held + ++slot * 10'000u;
+            const uint64_t queries0 = work.Delta().accessibility.queryPublications;
+            host.DebugSetAnimationClockForTest(base);
+            move(80.0f + static_cast<float>(slot)); // the first geometry publication comes at once
+            host.DebugSetAnimationClockForTest(base + 8u);
+            const uint64_t published0 = Publications(), deferred0 = work.Delta().accessibility.geometryPublicationsDeferred;
+            move(120.0f + static_cast<float>(slot)); // within the interval: held
+            if (work.Delta().accessibility.queryPublications != queries0)
+                continue; // a client's request the test did not make
+            Require(work.Delta().accessibility.geometryPublicationsDeferred == deferred0 + 1u && Publications() == published0,
+                    "the second move within the interval is held");
+            request();
+            if (work.Delta().accessibility.queryPublications > queries0 + 1u)
+                continue; // another client's request came in with it
+            Require(Publications() == published0 + 1u, "the request publishes the held geometry at once, exactly once");
+            Require(work.Delta().accessibility.queryPublications == queries0 + 1u, "the publication is counted as forced by a client's request");
+            Require(work.Delta().accessibility.geometryPublicationsDeferred == deferred0 + 1u, "the request defers nothing");
+            return;
+        }
+        Require(false, "a UI Automation client on the machine kept interfering with the held move");
+    };
+    // A root provider request on the owner thread.
+    attempt([&]
+    {
+        wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> again;
+        again.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+        Require(again != nullptr, "the client obtains the window's root provider again");
+    });
+    // A query from another thread: it reads the published bounds and asks the owner to publish; the owner pumps.
+    attempt([&]
+    {
+        std::atomic<bool> done{false};
+        std::atomic<HRESULT> result{E_PENDING};
+        std::thread client([&]
+        {
+            UiaRect rectangle{};
+            result.store(fragment->get_BoundingRectangle(&rectangle), std::memory_order_release);
+            done.store(true, std::memory_order_release);
+        });
+        const ULONGLONG started = GetTickCount64();
+        while (! done.load(std::memory_order_acquire) && GetTickCount64() - started < 5'000u)
+            window.PumpMessages(10u);
+        window.PumpMessages(50u);
+        client.join();
+        Require(SUCCEEDED(result.load(std::memory_order_acquire)), "the other thread's query is answered");
+    });
+    verified.RequireNoDifference("the forced publications equal whole builds");
+}
+
+// A publication made for a client's request that carried a geometry change is the host's last geometry publication: the 100 ms
+// interval runs from it, and it spends the deferral it published (W8.2). The judged test's unpaced, ticking host on the test's
+// clock (periodic ticks every 16 ms, the clock held at the last tick between ticks, a move every 8 ms from 0 to 600), with a
+// client's request for the window's provider after the moves at 376, 384, 408, 488 and 496. Each publication that no client's
+// request forced comes 100 ms or more after the previous publication of either kind, or with no move in the 32 ms before it.
+void TestAccessibilityIncrementalClientRequestAnchorsTheInterval()
+{
+    const SystemListeners nobody(false);
+    auto root         = std::make_unique<DxUi::Panel>();
+    auto* field       = root->AddChild<DxUi::TextField>(L"Value");
+    auto* animator    = root->AddChild<ReportedAnimator>();
+    animator->repaint = false;
+    field->SetBounds(D2D1::RectF(8.0f, 40.0f, 240.0f, 68.0f));
+    field->SetAccessibleName(L"Entry");
+    animator->SetBounds(D2D1::RectF(250.0f, 8.0f, 270.0f, 28.0f));
+    InterestedWindow interested(std::move(root));
+    AttachedHostWindow& window = interested.Window();
+    auto& host                 = window.Host();
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    Require(host.DebugGetFramePacerStateForTest().paced, "the shown host is paced");
+    host.DebugSetFramePacerWaitableForTest(nullptr); // unpaced: the dispatcher's periodic timer serves the animation
+    host.RequestAnimation(*animator);
+    const ULONGLONG warm = GetTickCount64();
+    while (GetTickCount64() - warm < 200u)
+        window.PumpMessages(10u);
+    const auto cancel = wil::scope_exit([&]
+    {
+        host.CancelAnimation(*animator);
+        ShowWindow(window.Hwnd(), SW_HIDE);
+        window.PumpMessages();
+    });
+
+    constexpr uint64_t kMoveEveryMs = 8u, kMovesEndMs = 600u, kEndMs = 900u, kIntervalMs = 100u, kSettleMs = 32u;
+    constexpr std::array<uint64_t, 5u> kRequests{376u, 384u, 408u, 488u, 496u};
+    const auto isMove = [](uint64_t at) { return at % kMoveEveryMs == 0u && at <= kMovesEndMs; };
+    std::vector<uint64_t> periodic;
+    for (uint64_t at = 0u, index = 0u; at <= kEndMs; ++index)
+    {
+        periodic.push_back(at);
+        at += index == 20u ? 50u : (index % 4u == 3u ? 32u : 16u);
+    }
+    const uint64_t held     = GetTickCount64() + 600'000u;
+    const auto restoreClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    const VerifiedPublications verified;
+    const DxUi::Detail::WorkCounterScope work;
+    struct Published
+    {
+        uint64_t at;
+        bool forced;
+    };
+    std::vector<Published> all;
+    uint64_t counted = Publications(), queriesSeen = 0u, lastTick = 0u, step = 0u;
+    const auto note = [&](uint64_t at)
+    {
+        const uint64_t queries = work.Delta().accessibility.queryPublications;
+        const uint64_t fresh   = Publications() - counted;
+        Require(queries - queriesSeen <= fresh, "a publication forced by a client's request is a publication");
+        // The interval runs on the host's clock, which an unpaced host holds at its last periodic tick between ticks: a
+        // publication a client's request forced is dated by what the host's clock read.
+        const uint64_t clock = host.GetAnimationTickMs() - held;
+        for (uint64_t index = 0u; index < fresh; ++index)
+            all.push_back({index < queries - queriesSeen ? clock : at, index < queries - queriesSeen});
+        counted += fresh;
+        queriesSeen = queries;
+    };
+    host.DebugSetAnimationClockForTest(held);
+    for (uint64_t at = 0u; at <= kEndMs; ++at)
+    {
+        if (std::find(periodic.begin(), periodic.end(), at) != periodic.end())
+        {
+            lastTick = at;
+            host.DebugSetAnimationClockForTest(held + at);
+            static_cast<void>(host.DebugAnimationTickForTest(held + at));
+            window.PumpMessages();
+            note(at);
+        }
+        if (! isMove(at))
+            continue;
+        // Between periodic ticks the unpaced host's clock reads the last tick's time.
+        host.DebugSetAnimationClockForTest(held + lastTick);
+        const float top = 40.0f + static_cast<float>((++step * 40u) % 200u);
+        field->SetBounds(D2D1::RectF(8.0f, top, 240.0f, top + 28.0f));
+        window.PumpMessages();
+        note(at);
+        if (std::find(kRequests.begin(), kRequests.end(), at) != kRequests.end())
+        {
+            wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+            rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+            Require(rootProvider != nullptr, "the client obtains the window's root provider");
+            rootProvider.reset();
+            note(at);
+        }
+    }
+    size_t violations = 0u, forced = 0u;
+    std::ostringstream times;
+    for (size_t index = 0u; index < all.size(); ++index)
+    {
+        const uint64_t at = all[index].at;
+        forced += all[index].forced ? 1u : 0u;
+        uint64_t moved = 0u; // the last move at or before the publication
+        for (uint64_t back = (std::min)(at, kMovesEndMs) + 1u; back-- > 0u;)
+            if (isMove(back))
+            {
+                moved = back;
+                break;
+            }
+        const bool interval = index == 0u || at - all[index - 1u].at >= kIntervalMs;
+        const bool settled  = at - moved >= kSettleMs;
+        const bool tooSoon  = ! all[index].forced && ! interval && ! settled;
+        violations += tooSoon ? 1u : 0u;
+        times << (index == 0u ? "" : ", ") << at << (all[index].forced ? " (forced)" : tooSoon ? " (TOO SOON)" : "");
+    }
+    std::cerr << "    [W8.2] client requests at 376, 384, 408, 488, 496 on the unpaced, ticking host: " << all.size() << " publications, " << forced
+              << " forced, " << work.Delta().accessibility.geometryPublicationsDeferred << " deferred, at " << times.str() << '\n';
+    verified.RequireNoDifference("the publications equal whole builds");
+    Require(forced >= 3u, "the client's requests found geometry to publish");
+    Require(violations == 0u, "each publication no client's request forced comes 100 ms after the one before it, of either kind, or once the layout settled");
+}
+
 // An AttestedInvalidation alive while its host is destroyed (application code run by the invalidation destroyed it) does
 // not write to the host's freed marks when it ends (W8.2 review; ASan reports the write without the guard).
 void TestAccessibilityAttestationOutlivesItsHost()

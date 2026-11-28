@@ -40,6 +40,8 @@ void TestAccessibilityIncrementalPageIndicatorBecomesPaged();
 void TestAccessibilityIncrementalNativeGeometryCoalescing();
 void TestAccessibilityIncrementalGeometryOnAPacedHost();
 void TestAccessibilityIncrementalPacedAnimationCoalescesGeometry();
+void TestAccessibilityIncrementalClientRequestPublishesAtOnce();
+void TestAccessibilityIncrementalClientRequestAnchorsTheInterval();
 void TestAccessibilityAttestationOutlivesItsHost();
 void TestAccessibilityIncrementalNoFrameHoldsNoDeferral();
 void TestAccessibilityIncrementalClientQueryDuringDeferral();
