@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
+#include <new>
 
 namespace DxUi::TestSupport
 {
@@ -102,7 +104,8 @@ public:
 
     [[nodiscard]] const BlockedEvent& RecordedEvent(size_t index) const noexcept
     {
-        return _events[index];
+        static const BlockedEvent none{};
+        return index < _recordedEventCount && _events ? _events[index] : none;
     }
 
     [[nodiscard]] DWORD OwnerThreadId() const noexcept
@@ -165,6 +168,12 @@ private:
     {
         if (_recordedEventCount >= kMaxRecordedEvents)
             return;
+        if (! _events)
+        {
+            _events.reset(new (std::nothrow) BlockedEvent[kMaxRecordedEvents]{});
+            if (! _events)
+                return; // no memory: record nothing
+        }
         BlockedEvent& event = _events[_recordedEventCount++];
         event.code          = code;
         event.window        = reinterpret_cast<HWND>(wParam);
@@ -195,7 +204,8 @@ private:
     uint64_t _blockedActivationCount       = 0u;
     uint64_t _blockedFocusCount            = 0u;
     uint64_t _protectedTopLevelWindowCount = 0u;
-    BlockedEvent _events[kMaxRecordedEvents]{};
+    // Allocated when the first event is recorded, so the guard (kept on the runner's stack for the whole run) stays small.
+    std::unique_ptr<BlockedEvent[]> _events;
     size_t _recordedEventCount = 0u;
 };
 } // namespace DxUi::TestSupport

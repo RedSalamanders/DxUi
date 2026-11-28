@@ -6307,6 +6307,8 @@ void TestNoninteractiveWindowActivationBlockerRejectsFocusStealing()
     {
         Require(localBlocker.ProtectedTopLevelWindowCount() >= 1u, "no-activation guard records protected top-level windows");
         Require(localBlocker.BlockedActivationCount() >= 1u, "no-activation guard records rejected activation attempts");
+        Require(localBlocker.RecordedEventCount() >= 1u && localBlocker.RecordedEvent(0u).window != nullptr,
+                "no-activation guard records the window of the first refused transfer");
     }
 }
 
