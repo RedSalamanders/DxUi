@@ -223,3 +223,140 @@ void TestUnseenMotionNativeCostOfUnseenWork()
         host.DebugSetCaretBlinkSettingsForTest(std::nullopt);
     }
 }
+
+// W3.4 review fix 2: a host hidden only through an ancestor latches that at a wake, and only a later wake releases the latch;
+// with only held loops nothing wakes it again (no probe). The catch-up reads the window's visibility now, never that latch:
+// after the ancestor shows, the frame that scrolls a held loop back catches it up and asks for the next frame. The wake that
+// sets the latch is driven here by DebugAnimationTickForTest.
+namespace
+{
+bool RunHiddenAncestorLatchCase(bool hideAncestor)
+{
+    wil::unique_hwnd parent(CreateWindowExW(
+        WS_EX_NOACTIVATE, L"STATIC", L"unseen motion parent", WS_OVERLAPPED, -32000, -32000, 360, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+    Require(parent != nullptr, "the parent window is created");
+    AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
+    SetWindowLongPtrW(window.Hwnd(), GWL_STYLE, WS_CHILD | WS_VISIBLE);
+    Require(SetParent(window.Hwnd(), parent.get()) != nullptr || GetLastError() == ERROR_SUCCESS, "the host window becomes a child");
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 320, 200, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    DxUi::WindowHost& host = window.Host();
+    EnableMotionForTest(host);
+    uint64_t clock = 70'000u;
+    host.DebugSetAnimationClockForTest(clock);
+    const auto releaseClock = wil::scope_exit([&host]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
+    auto root               = std::make_unique<DxUi::Panel>();
+    auto* scroll            = root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 280.0f, 140.0f));
+    auto* bar = scroll->AddChild<DxUi::ProgressBar>();
+    bar->SetBounds(D2D1::RectF(8.0f, 8.0f, 250.0f, 24.0f));
+    scroll->SetContentHeight(1'200.0f);
+    host.SetRoot(std::move(root));
+    ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+    bar->SetIndeterminate(true);
+    const auto render = [&]
+    {
+        window.PumpMessages(20u);
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture, true), "the window renders a frame");
+    };
+    const auto tickAt = [&](uint64_t at)
+    {
+        clock = at;
+        host.DebugSetAnimationClockForTest(clock);
+        static_cast<void>(host.DebugAnimationTickForTest(clock));
+    };
+    render();
+    for (uint64_t at = 70'016u; at <= 70'160u; at += 16u)
+        tickAt(at);
+    scroll->SetScrollOffset(600.0f);
+    render();
+    tickAt(70'176u);
+    Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "the scrolled-out loop is held and nothing is scheduled");
+    // The ancestor hides; one wake observes it.
+    if (hideAncestor)
+        ShowWindow(parent.get(), SW_HIDE);
+    tickAt(70'200u);
+    if (hideAncestor)
+        ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+    window.PumpMessages(50u);
+    // Scrolled back: the frame that shows the loop should tick it first and subscribe for the next frame.
+    for (uint64_t at = 70'216u; at <= 70'700u; at += 16u)
+    {
+        clock = at;
+        host.DebugSetAnimationClockForTest(clock);
+    }
+    scroll->SetScrollOffset(0.0f);
+    const WorkCounterScope shown;
+    render();
+    const WorkCounters work = shown.Delta();
+    const auto wake         = host.DebugGetFrameScheduleWakeForTest();
+    std::cout << "  native hidden-ancestor latch (ancestor hidden " << hideAncestor << "): " << work.frame.tickCatchUps << " catch-up(s), wake kind "
+              << static_cast<int>(wake.kind) << ", subscribed " << host.DebugHasActiveAnimationSubscription() << '\n';
+    const bool caughtUp = work.frame.tickCatchUps == 1u && wake.kind == 1u;
+    SetParent(window.Hwnd(), nullptr);
+    return caughtUp;
+}
+} // namespace
+
+void TestUnseenMotionNativeCatchUpAfterAnAncestorShowsAgain()
+{
+    Require(RunHiddenAncestorLatchCase(false), "control: without the ancestor's hide, the frame that scrolls the loop back catches it up");
+    Require(RunHiddenAncestorLatchCase(true),
+            "W3.4 review: after an ancestor's hide and show, the frame that scrolls a held loop back catches it up and asks for frames");
+}
+
+// W3.4 review (the native oracle's intermittent step-1 difference): a loop started before its bar had a host is seeded by its
+// first paint on the host's clock, so its phase never depends on when its first tick happens to come. Two hosts paint at the
+// same clock; one is ticked at that clock and 16 ms later, the other only 16 ms later (its first wake came late): the same
+// segment.
+void TestUnseenMotionNativeLoopPhaseDoesNotDependOnTheFirstTick()
+{
+    struct Scene
+    {
+        Scene()                        = default;
+        Scene(const Scene&)            = delete;
+        Scene& operator=(const Scene&) = delete;
+        Scene(Scene&&)                 = delete;
+        Scene& operator=(Scene&&)      = delete;
+        ~Scene()                       = default;
+        AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+        DxUi::ProgressBar* bar = nullptr;
+    };
+    Scene scenes[2];
+    for (Scene& scene : scenes)
+    {
+        DxUi::WindowHost& host = scene.window.Host();
+        EnableMotionForTest(host);
+        host.DebugSetAnimationClockForTest(90'000u);
+        auto root = std::make_unique<DxUi::Panel>();
+        scene.bar = root->AddChild<DxUi::ProgressBar>();
+        scene.bar->SetBounds(D2D1::RectF(8.0f, 8.0f, 250.0f, 24.0f));
+        scene.bar->SetIndeterminate(true); // no host yet: the loop has no start
+        host.SetRoot(std::move(root));
+        ShowWindow(scene.window.Hwnd(), SW_SHOWNOACTIVATE);
+        DxUi::WindowHostBitmapCapture capture;
+        Require(host.DebugCaptureBitmap(capture, true), "the loop's first frame renders at 90,000 ms");
+    }
+    const auto releaseClocks = wil::scope_exit([&scenes]() noexcept
+    {
+        for (Scene& scene : scenes)
+            scene.window.Host().DebugSetAnimationClockForTest(std::nullopt);
+    });
+    const auto tickAt        = [](Scene& scene, uint64_t at)
+    {
+        scene.window.Host().DebugSetAnimationClockForTest(at);
+        static_cast<void>(scene.window.Host().DebugAnimationTickForTest(at));
+    };
+    tickAt(scenes[0], 90'000u);
+    tickAt(scenes[0], 90'016u);
+    tickAt(scenes[1], 90'016u);
+    tickAt(scenes[0], 90'500u);
+    tickAt(scenes[1], 90'500u);
+    const DxUi::ThemePalette theme = scenes[0].window.Host().GetTheme();
+    const D2D1_RECT_F early        = scenes[0].bar->DebugGetIndeterminateSegmentRect(theme);
+    const D2D1_RECT_F late         = scenes[1].bar->DebugGetIndeterminateSegmentRect(theme);
+    std::cout << "  loop at 90,500 ms, first ticked at 90,000: (" << early.left << ", " << early.right << "); first ticked at 90,016: (" << late.left << ", "
+              << late.right << ")\n";
+    Require(early.left == late.left && early.right == late.right && early.right > early.left,
+            "W3.4 review: a loop's phase depends on the clock since its first paint, not on when its first tick came");
+}

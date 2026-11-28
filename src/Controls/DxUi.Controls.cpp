@@ -4397,6 +4397,26 @@ bool Button::Tick(ControlHost& host, uint64_t nowTickMs)
     return hoverAnimating || focusAnimating || disclosureAnimating;
 }
 
+void Button::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Transitions only (W3.4): hover and focus run linearly from their last tick, the chevron from its start on the clock.
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    for (const InteractionTransitionState* transition : {&_hoverTransition, &_focusTransition})
+    {
+        if (! transition->active)
+            continue;
+        const uint64_t fromMs = transition->anchored ? transition->lastTickMs : host.GetAnimationTickMs();
+        const auto remainingMs =
+            static_cast<uint64_t>(std::ceil(std::fabs(transition->target - transition->progress) * static_cast<float>(_interactionAnimationDurationMs))) + 1u;
+        settleTickMs = (std::max)(settleTickMs, fromMs + remainingMs);
+    }
+    if (_disclosureTransition.active)
+        settleTickMs = (std::max)(settleTickMs, _disclosureTransition.startTickMs + _disclosureAnimationDurationMs);
+}
+
 bool Button::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
     const std::wstring_view tooltipText = GetTooltipText();
@@ -5396,12 +5416,48 @@ void ProgressBar::SetIndeterminate(bool indeterminate) noexcept
     });
 }
 
-void ProgressBar::SeedPhase(uint64_t nowTickMs) noexcept
+void ProgressBar::SeedPhase(uint64_t nowTickMs) const noexcept
 {
-    // The epoch at which the loop was at phase 0, keeping the phase it shows now.
-    const auto offsetMs = static_cast<uint64_t>(std::clamp(_animationPhase, 0.0f, 1.0f) * static_cast<float>(kIndeterminateLoopMs));
-    _phaseEpochMs       = nowTickMs >= offsetMs ? nowTickMs - offsetMs : 0u;
-    _phaseSeeded        = true;
+    // The loop runs from now, starting at the phase it shows: a start and an offset, so a clock earlier than the offset keeps
+    // the phase (W3.4 review).
+    _phaseOffsetMs =
+        static_cast<uint64_t>(std::lround(std::clamp(_animationPhase, 0.0f, 1.0f) * static_cast<float>(kIndeterminateLoopMs))) % kIndeterminateLoopMs;
+    _phaseStartMs = nowTickMs;
+    _phaseSeeded  = true;
+}
+
+float ProgressBar::PhaseAt(uint64_t nowTickMs) const noexcept
+{
+    // Whole loops are dropped before converting, so any elapsed time advances the phase by less than one loop.
+    const uint64_t elapsedMs = nowTickMs >= _phaseStartMs ? nowTickMs - _phaseStartMs : 0u;
+    return static_cast<float>((elapsedMs % kIndeterminateLoopMs + _phaseOffsetMs) % kIndeterminateLoopMs) / static_cast<float>(kIndeterminateLoopMs);
+}
+
+void ProgressBar::FreezePhase(uint64_t nowTickMs) noexcept
+{
+    // A loop that stops (paused, disabled, hidden or out of motion) keeps the phase the clock gives it now, not the one its last
+    // tick left: a loop held while unseen was not ticked (W3.4 review).
+    if (_phaseSeeded && nowTickMs >= _phaseStartMs)
+        _animationPhase = PhaseAt(nowTickMs);
+    _phaseSeeded = false;
+}
+
+void ProgressBar::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    const D2D1_RECT_F bounds = GetBounds();
+    loop         = _indeterminate && ! _animationPaused && IsEnabled() && IsVisible() && ! host.GetTheme().reducedMotion && bounds.right > bounds.left &&
+                   bounds.bottom > bounds.top;
+    settleTickMs = 0u;
+}
+
+void ProgressBar::OnEnabledChanged(bool enabled) noexcept
+{
+    if (! enabled)
+    {
+        if (const ControlHost* host = GetHost())
+            FreezePhase(host->GetAnimationTickMs());
+    }
+    Control::OnEnabledChanged(enabled);
 }
 
 bool ProgressBar::IsIndeterminate() const noexcept
@@ -5416,7 +5472,9 @@ void ProgressBar::SetAnimationPaused(bool paused) noexcept
            Affects::Paint,
            [this, paused]() noexcept
     {
-        // A pause keeps the phase it shows; the loop resumes from it.
+        // A pause keeps the phase the clock gives it at the pause; the loop resumes from it.
+        if (const ControlHost* pausingHost = GetHost(); paused && pausingHost)
+            FreezePhase(pausingHost->GetAnimationTickMs());
         _phaseSeeded = false;
         if (! paused && _indeterminate && IsEnabled() && IsVisible())
         {
@@ -5486,6 +5544,10 @@ void ProgressBar::Paint(ControlHost& host) const
     if (_indeterminate && ! _animationPaused && IsEnabled() && IsVisible() && ! theme.reducedMotion && bounds.right > bounds.left && bounds.bottom > bounds.top)
     {
         MotionScheduleAccess::Request(host, *this, kMotionLoop);
+        // A loop started before the bar had a host starts when it is first painted, on the host's clock (W3.4 review): its phase
+        // never depends on when its first tick happens to come.
+        if (! _phaseSeeded)
+            SeedPhase(host.GetAnimationTickMs());
     }
 
     const ProgressTrack progressTrack = ComputeProgressTrack(bounds, _indeterminate, _trackHeightDip);
@@ -5563,18 +5625,17 @@ bool ProgressBar::Tick(ControlHost& host, uint64_t nowTickMs)
     if (! _indeterminate || _animationPaused || ! IsEnabled() || ! IsVisible() || host.GetTheme().reducedMotion || ! (bounds.right > bounds.left) ||
         ! (bounds.bottom > bounds.top))
     {
-        // A stopped loop keeps the phase it shows and resumes from it.
-        _phaseSeeded = false;
+        // A stopped loop keeps the phase the clock gives it now and resumes from it.
+        FreezePhase(nowTickMs);
         return false;
     }
 
     // The phase comes from the clock, not from the ticks it received (W3.4): a loop held while unseen resumes in phase. A loop
     // not yet seeded (no host when it started, or a pause) starts from the phase it shows; a clock that moves backwards
-    // re-seeds it instead of wrapping the elapsed time.
-    if (! _phaseSeeded || nowTickMs < _phaseEpochMs)
+    // re-seeds it at the phase it shows instead of wrapping the elapsed time.
+    if (! _phaseSeeded || nowTickMs < _phaseStartMs)
         SeedPhase(nowTickMs);
-    const uint64_t elapsed = nowTickMs - _phaseEpochMs;
-    _animationPhase        = static_cast<float>(elapsed % kIndeterminateLoopMs) / static_cast<float>(kIndeterminateLoopMs);
+    _animationPhase = PhaseAt(nowTickMs);
     Invalidate(host);
     return true;
 }
@@ -6525,6 +6586,22 @@ double ThroughputGraph::ResolveTransitionValueAt(
     return startValue + (targetValue - startValue) * (1.0 - std::pow(1.0 - linear, 3.0));
 }
 
+void ThroughputGraph::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Two value transitions, each from its start on the clock (W3.4); one not yet stamped runs from now.
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    const auto settle = [&](bool active, uint64_t startTickMs) noexcept
+    {
+        if (active)
+            settleTickMs = (std::max)(settleTickMs, (startTickMs != 0u ? startTickMs : host.GetAnimationTickMs()) + _transitionDurationMs);
+    };
+    settle(_transitionActive, _transitionStartTickMs);
+    settle(_currentValueTransitionActive, _currentValueTransitionStartTickMs);
+}
+
 bool ThroughputGraph::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     if (! _transitionActive && ! _currentValueTransitionActive)
@@ -7238,6 +7315,22 @@ void Slider::Paint(ControlHost& host) const
     {
         PaintFocusRing(host, chrome, chromeRadius);
     }
+}
+
+void Slider::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Transitions only, each from its start on the clock (W3.4).
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    for (const VisualTransitionState* transition : {&_hoverTransition, &_pressTransition, &_touchTransition})
+    {
+        if (transition->active)
+            settleTickMs = (std::max)(settleTickMs, transition->startTickMs + _interactionAnimationDurationMs);
+    }
+    if (_valueAnimationActive)
+        settleTickMs = (std::max)(settleTickMs, _valueAnimationStartTickMs + _valueAnimationDurationMs);
 }
 
 bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)

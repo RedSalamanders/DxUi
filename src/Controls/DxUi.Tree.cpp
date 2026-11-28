@@ -1598,18 +1598,31 @@ void Tree::Paint(ControlHost& host) const
     }
 }
 
-void Tree::RequestMotionTicks(ControlHost& host) const noexcept
+void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
 {
     // Every Tree motion is computed from its start on the host's clock and changes pixels only (W3.4): it lands when the last
-    // of them settles.
-    uint64_t settleTickMs = host.GetAnimationTickMs();
-    for (const ExpanderAnimationState& animation : _expanderAnimations)
-        settleTickMs = (std::max)(settleTickMs, animation.startTickMs + _treeExpanderAnimationDurationMs);
+    // of them settles. Chevrons count only while the last paint drew a turning one (Tick keeps no frames for the others).
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    if (_paintedTurningChevron)
+    {
+        for (const ExpanderAnimationState& animation : _expanderAnimations)
+            settleTickMs = (std::max)(settleTickMs, animation.startTickMs + _treeExpanderAnimationDurationMs);
+    }
     if (HasActiveTreeExpansionAnimation())
         settleTickMs = (std::max)(settleTickMs, _treeExpansionAnimation->startTickMs + _treeExpansionAnimationDurationMs);
     if (_verticalScrollbarAnimation.active)
         settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
-    MotionScheduleAccess::Request(host, *this, settleTickMs);
+}
+
+void Tree::RequestMotionTicks(ControlHost& host) const noexcept
+{
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    StateMotion(host, loop, settleTickMs);
+    MotionScheduleAccess::Request(host, *this, (std::max)(settleTickMs, host.GetAnimationTickMs()));
 }
 
 bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)

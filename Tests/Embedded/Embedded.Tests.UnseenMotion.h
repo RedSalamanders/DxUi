@@ -17,8 +17,16 @@
 // - TestCatchUpCostWithAThousandHeldRequests: frames test nothing while nothing that can show a control changed; a scroll
 //   tests every motion request once.
 // - TestUnseenCaretCost: what a focused caret scrolled out of view costs per flip today (W3.2's rules stay untouched).
+// - TestStoppedWhileUnseenFreezesAtTheClockPhase: a bar paused or disabled while held freezes at the clock's phase.
+// - TestSecondUnseenTransitionGetsItsDeadline: a landed transition's residue never hides a later transition's deadline.
+// - TestWholeTreeTickKeepsAHeldLoopHeld, TestTreeInstalledBySetRootIsHeld: the compatibility whole-tree walk (an anonymous
+//   RequestAnimation, an embedded root's discovery tick) keeps library motion tagged and held.
+// - TestScrollbarRetargetStartsFromTheClock: a scrollbar transition retargeted between ticks starts from the clock.
+// - TestLoneLoopShownAgainFollowsARunningApplicationClock: with a running application clock, a lone loop shown again shows
+//   the phase that clock gives.
 // - TestFx11UnseenMotionGate: FX11's gate clauses.
-// - TestUnseenMotionParity: the "unseen-motion" oracle script and its negative control.
+// - TestUnseenMotionParity: the "unseen-motion" oracle script and its negative control, which differs at step 5.
+// - MeasureUnseenMotionCost (--measure-unseen-motion-cost, not in the default list): wake cost with 1,000 held requests.
 #include "Controls/DxUi.Internal.h"
 #include "Support.Tests.UnseenMotion.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
@@ -470,6 +478,352 @@ inline void TestUnseenMotionParity(GraphicsFixture& gpu)
         RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<EmbeddedParity::EmbeddedParityScene>(), UnseenMotionScript::kUnseenMotionSeeds[0], make);
     std::cout << "  embedded unseen-motion negative control: " << difference << '\n';
     Check(difference.find("pixels differ") != std::string::npos, "W3.4: motion shown one frame late differs from a scene that ticked it all along");
+    // The first hold (scrolled out at step 3, held through step 4) is shown again at step 5: there the late frame must differ
+    // (W3.4 review: before the discovery walk kept motion tagged, nothing was held at steps 3-4 and the first difference was
+    // step 25).
+    Check(difference.starts_with("step 5 "), "W3.4: the negative control differs at the step that first shows held motion again");
+}
+
+// W3.4 review fix 4: a bar paused or disabled while held unseen freezes at the phase the clock gives it then, as a twin ticked
+// all along does; shown again it paints that phase, not the one it had when it went out of view.
+inline void TestStoppedWhileUnseenFreezesAtTheClockPhase()
+{
+    for (const bool disable : {false, true})
+    {
+        ScrolledView view;
+        ScrolledView twin;
+        auto* bar     = view.AddBar(*view.scroll, 8.0f);
+        auto* twinBar = twin.AddBar(*twin.scroll, 8.0f);
+        // Keepers outside the panel keep both timelines advancing alike.
+        static_cast<void>(view.AddBar(*view.scene.root, 150.0f));
+        static_cast<void>(twin.AddBar(*twin.scene.root, 150.0f));
+        view.Frame();
+        twin.Frame();
+        const DxUi::ThemePalette theme = view.Host().GetTheme();
+        uint64_t at                    = 2'000u;
+        for (; at <= 2'200u; at += 20u)
+        {
+            static_cast<void>(view.Advance(at));
+            static_cast<void>(twin.Advance(at));
+            view.Frame();
+            twin.Frame();
+        }
+        // Only the view's bar goes out of view; the twin's stays seen and is ticked all along (the oracle's reference).
+        view.scroll->SetScrollOffset(600.0f);
+        for (; at <= 2'900u; at += 20u)
+        {
+            static_cast<void>(view.Advance(at));
+            static_cast<void>(twin.Advance(at));
+            view.Frame();
+            twin.Frame();
+        }
+        if (disable)
+        {
+            bar->SetEnabled(false);
+            twinBar->SetEnabled(false);
+        }
+        else
+        {
+            bar->SetAnimationPaused(true);
+            twinBar->SetAnimationPaused(true);
+        }
+        view.scroll->SetScrollOffset(0.0f);
+        view.Frame();
+        twin.Frame();
+        const D2D1_RECT_F shown    = bar->DebugGetIndeterminateSegmentRect(theme);
+        const D2D1_RECT_F expected = twinBar->DebugGetIndeterminateSegmentRect(theme);
+        std::cout << "  " << (disable ? "disabled" : "paused") << " while unseen: shown segment (" << shown.left << ", " << shown.right
+                  << "), ticked-all-along twin (" << expected.left << ", " << expected.right << ")\n";
+        Check(SameSegment(shown, expected) && expected.right > expected.left,
+              disable ? "W3.4 review: a bar disabled while held unseen shows the phase the clock gave it at the disable"
+                      : "W3.4 review: a bar paused while held unseen shows the phase the clock gave it at the pause");
+    }
+    std::cout << "PASS a loop stopped while unseen freezes at the clock's phase\n";
+}
+
+// W3.4 review fix 3: a transition whose landing Tick asks for a final frame leaves a residue that is held, never woken for; a
+// second transition of the same control that starts while it is still unseen gets its own deadline and its one Tick there.
+inline void TestSecondUnseenTransitionGetsItsDeadline()
+{
+    ScrolledView view;
+    auto* slider = view.AddSlider(*view.scroll, 40.0f);
+    view.Frame();
+    view.scroll->SetScrollOffset(600.0f);
+    view.Frame();
+    Check(slider->RequestValue(view.Host(), 80.0), "a first unseen value animation starts");
+    DxUi::EmbeddedAnimationRequest request = view.Advance(5'000u);
+    const uint64_t due                     = request.dueTickMs;
+    request                                = view.Advance(due);
+    view.Frame();
+    Check(slider->DebugGetDisplayedValue() == 80.0 && request.kind == Kind::None,
+          "the first unseen transition lands at its settle time, and its residue wakes nothing");
+    Check(slider->RequestValue(view.Host(), 20.0), "a second unseen value animation starts");
+    request = view.View().GetAnimationRequest();
+    std::cout << "  second unseen transition: request kind " << static_cast<int>(request.kind) << " (0 None, 1 Continuous, 2 Deadline)\n";
+    Check(request.kind == Kind::Deadline, "W3.4 review: the second unseen transition asks for one deadline, its settle time");
+    // After the idle pause the first advance only takes the baseline; the deadline is then the second settle time.
+    request = view.Advance(due + 16u);
+    Check(request.kind == Kind::Deadline && request.dueTickMs > due + 16u, "the second deadline is its settle time on the application's clock");
+    uint64_t early = 0u, landing = 0u;
+    const uint64_t second = request.dueTickMs;
+    {
+        const WorkCounterScope scope;
+        for (uint64_t t = due + 32u; t < second; t += 16u)
+            static_cast<void>(view.Advance(t));
+        early = scope.Delta().frame.tickCalls;
+    }
+    {
+        const WorkCounterScope scope;
+        request = view.Advance(second);
+        landing = scope.Delta().frame.tickCalls;
+    }
+    std::cout << "  second unseen transition: " << early << " tick(s) before its settle time, " << landing << " at it; displayed "
+              << slider->DebugGetDisplayedValue() << '\n';
+    Check(early == 0u && landing == 1u && slider->DebugGetDisplayedValue() == 20.0 && request.kind == Kind::None,
+          "W3.4 review: the second unseen transition is ticked once, at its settle time, and lands");
+    std::cout << "PASS a later unseen transition keeps its own deadline\n";
+}
+
+// W3.4 review fix 1: the compatibility whole-tree tick (ControlHost::RequestAnimation() with no control) ticks a held loop; the
+// loop states its motion and stays held.
+inline void TestWholeTreeTickKeepsAHeldLoopHeld()
+{
+    ScrolledView view;
+    auto* bar = view.AddBar(*view.scroll, 8.0f);
+    view.Frame();
+    static_cast<void>(view.Advance(2'000u));
+    view.Frame();
+    view.scroll->SetScrollOffset(600.0f);
+    view.Frame();
+    DxUi::EmbeddedAnimationRequest request = view.Advance(2'016u);
+    Check(request.kind == Kind::None, "the scrolled-out loop is held");
+    view.Host().RequestAnimation();
+    static_cast<void>(view.Advance(2'032u));
+    uint64_t ticks = 0u;
+    {
+        const WorkCounterScope scope;
+        for (uint64_t at = 2'048u; at <= 2'208u; at += 16u)
+            request = view.Advance(at);
+        ticks = scope.Delta().frame.tickCalls;
+    }
+    std::cout << "  after one whole-tree tick, 11 advances while still unseen: " << ticks << " tick(s), request kind " << static_cast<int>(request.kind)
+              << '\n';
+    Check(ticks == 0u && request.kind == Kind::None && bar->IsIndeterminate(), "W3.4 review: a loop still unseen after a whole-tree tick stays held");
+    std::cout << "PASS a whole-tree tick keeps held motion held\n";
+}
+
+// W3.4 review fix 1: the ordinary application pattern, the tree built and then installed with SetRoot. The embedded root's
+// discovery tick walks it at the first advance; a loop scrolled out is held from then on, and a transition that starts unseen
+// before that advance gets its one Tick at its settle time.
+inline void TestTreeInstalledBySetRootIsHeld()
+{
+    Scene scene{1'000u};
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+    auto* bar = scroll->AddChild<DxUi::ProgressBar>();
+    bar->SetBounds(D2D1::RectF(8.0f, 8.0f, 280.0f, 24.0f));
+    bar->SetIndeterminate(true);
+    auto* slider = scroll->AddChild<DxUi::Slider>();
+    slider->SetBounds(D2D1::RectF(8.0f, 40.0f, 280.0f, 72.0f));
+    slider->SetMinimum(0.0);
+    slider->SetMaximum(100.0);
+    slider->SetValue(20.0);
+    scroll->SetContentHeight(1'000.0f);
+    scene.view.Controls().SetRoot(std::move(root));
+    Hr(scene.view.Prepare(kWidth, kHeight), "prepare the installed tree");
+    scroll->SetScrollOffset(600.0f);
+    Hr(scene.view.Prepare(kWidth, kHeight), "prepare the installed tree scrolled out");
+    Check(slider->RequestValue(scene.view.Controls(), 80.0), "an unseen value animation starts before the first advance");
+    // The first advance after the pause takes the baseline and walks the whole tree once (the discovery tick).
+    DxUi::EmbeddedAnimationRequest request = scene.view.AdvanceAnimation(2'000u);
+    std::cout << "  installed tree after its first advance: request kind " << static_cast<int>(request.kind) << ", due " << request.dueTickMs << '\n';
+    Check(request.kind == Kind::Deadline, "W3.4 review: after the discovery tick the installed tree asks only for the transition's deadline");
+    const uint64_t due = request.dueTickMs;
+    uint64_t early = 0u, landing = 0u, after = 0u;
+    {
+        const WorkCounterScope scope;
+        for (uint64_t at = 2'016u; at < due; at += 16u)
+        {
+            request = scene.view.AdvanceAnimation(at);
+            Hr(scene.view.Prepare(kWidth, kHeight), "prepare the installed tree");
+        }
+        early = scope.Delta().frame.tickCalls;
+    }
+    {
+        const WorkCounterScope scope;
+        request = scene.view.AdvanceAnimation(due);
+        Hr(scene.view.Prepare(kWidth, kHeight), "prepare the installed tree");
+        landing = scope.Delta().frame.tickCalls;
+    }
+    {
+        const WorkCounterScope scope;
+        for (uint64_t at = due + 16u; at <= due + 176u; at += 16u)
+            request = scene.view.AdvanceAnimation(at);
+        after = scope.Delta().frame.tickCalls;
+    }
+    std::cout << "  installed tree, scrolled out: " << early << " tick(s) before the settle time, " << landing << " at it, " << after << " after; request kind "
+              << static_cast<int>(request.kind) << ", bar seen " << DxUi::MotionScheduleAccess::IsSeen(scene.view.Controls(), *bar) << '\n';
+    Check(early == 0u && landing == 1u && slider->DebugGetDisplayedValue() == 80.0,
+          "W3.4 review: the unseen transition of an installed tree gets one Tick, at its settle time, where it lands");
+    Check(after == 0u && request.kind == Kind::None, "W3.4 review: the unseen loop of an installed tree is held from its first advance");
+    std::cout << "PASS a tree installed with SetRoot holds its unseen motion\n";
+}
+
+// W3.4 review fix 6: a scrollbar transition retargeted between ticks starts from where the clock puts it, as Button and Slider
+// transitions do: the Tree's track retargeted 24 ms after its last tick equals a twin that was ticked just before the retarget.
+inline void TestScrollbarRetargetStartsFromTheClock()
+{
+    float progress[2]{};
+    for (const bool tickedBeforeRetarget : {true, false})
+    {
+        ScrolledView view;
+        ChevronModel model;
+        view.scroll->SetVisible(false);
+        auto* tree = view.scene.root->AddChild<DxUi::Tree>();
+        tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+        tree->SetModel(&model);
+        tree->SetDelegate(&model);
+        model.tree = tree;
+        view.Frame();
+        const DxUi::ThemePalette theme             = view.Host().GetTheme();
+        const DxUi::TreeScrollbarVisualState state = tree->DebugGetScrollbarVisualState(theme);
+        Check(state.hasVerticalScrollbar, "the tree shows a vertical scrollbar");
+        const auto move = [&](float x, float y)
+        {
+            DxUi::PointerEvent event{DxUi::PointerAction::Move, x, y};
+            static_cast<void>(view.View().DispatchPointer(event));
+        };
+        const D2D1_RECT_F track = state.verticalTrackRect;
+        view.scene.clock.nowMs  = 6'000u;
+        static_cast<void>(view.Advance(6'000u));
+        move((track.left + track.right) * 0.5f, track.bottom - 4.0f);
+        static_cast<void>(view.Advance(6'000u)); // the baseline after the pause
+        view.scene.clock.nowMs = 6'016u;
+        static_cast<void>(view.Advance(6'016u));
+        view.scene.clock.nowMs = 6'040u;
+        if (tickedBeforeRetarget)
+            static_cast<void>(view.Advance(6'040u));
+        move(40.0f, 20.0f); // off the scrollbar: the track's transition turns back at 6,040
+        view.scene.clock.nowMs = 6'056u;
+        static_cast<void>(view.Advance(6'056u));
+        progress[tickedBeforeRetarget ? 0 : 1] = tree->DebugGetScrollbarVisualState(theme).verticalTrackHotProgress;
+    }
+    std::cout << "  scrollbar retarget at 6,040: ticked just before " << progress[0] << ", last ticked at 6,016 " << progress[1] << '\n';
+    Check(progress[0] > 0.0f && std::fabs(progress[0] - progress[1]) < 0.0005f,
+          "W3.4 review: a scrollbar transition retargeted between ticks starts from where the clock puts it");
+    std::cout << "PASS a scrollbar retarget starts from the clock\n";
+}
+
+// W3.4 review finding 7 (conductor's decision): the application's clock is the motion clock. A loop that was the view's only
+// motion, scrolled out while the application slept on None, is shown again by a preparation at the application's current time:
+// that frame's catch-up shows the phase the application's clock gives (no rebase was pending), as a twin ticked all along.
+inline void TestLoneLoopShownAgainFollowsARunningApplicationClock()
+{
+    ScrolledView view;
+    ScrolledView twin;
+    auto* bar     = view.AddBar(*view.scroll, 8.0f);
+    auto* twinBar = twin.AddBar(*twin.scroll, 8.0f);
+    view.Frame();
+    twin.Frame();
+    const DxUi::ThemePalette theme = view.Host().GetTheme();
+    const auto at                  = [&](uint64_t ms)
+    {
+        view.scene.clock.nowMs = ms;
+        twin.scene.clock.nowMs = ms;
+    };
+    uint64_t now = 2'000u;
+    for (; now <= 2'200u; now += 20u)
+    {
+        at(now);
+        static_cast<void>(view.Advance(now));
+        static_cast<void>(twin.Advance(now));
+        view.Frame();
+        twin.Frame();
+    }
+    view.scroll->SetScrollOffset(600.0f);
+    view.Frame();
+    at(now);
+    const DxUi::EmbeddedAnimationRequest request = view.Advance(now);
+    Check(request.kind == Kind::None, "the view's only loop is held: the application sleeps");
+    // The application sleeps; the twin is advanced on the same running clock.
+    for (now += 20u; now <= 2'930u; now += 20u)
+    {
+        at(now);
+        static_cast<void>(twin.Advance(now));
+        twin.Frame();
+    }
+    at(now);
+    view.scroll->SetScrollOffset(0.0f);
+    const WorkCounterScope shown;
+    view.Frame();
+    const D2D1_RECT_F caught = bar->DebugGetIndeterminateSegmentRect(theme);
+    static_cast<void>(twin.Advance(now));
+    twin.Frame();
+    const D2D1_RECT_F expected = twinBar->DebugGetIndeterminateSegmentRect(theme);
+    std::cout << "  lone loop shown again at " << now << " ms on a running application clock: segment (" << caught.left << ", " << caught.right
+              << "), ticked all along (" << expected.left << ", " << expected.right << ")\n";
+    Check(shown.Delta().frame.tickCatchUps == 1u && SameSegment(caught, expected),
+          "W3.4: the frame that shows a lone loop again catches it up to the application's clock");
+    std::cout << "PASS a lone loop shown again follows the application's clock\n";
+}
+
+// W3.4 review: what a wake and a smooth-scroll frame cost with 1,000 held requests below a ScrollPanel, each bar at depth 8
+// (measured, not judged; Release; `DxUi.EmbeddedTests.exe --measure-unseen-motion-cost`).
+inline int MeasureUnseenMotionCost()
+{
+    ScrolledView view;
+    for (size_t index = 0u; index < 1'000u; ++index)
+    {
+        DxUi::Panel* parent = view.scroll;
+        for (int depth = 0; depth < 7; ++depth)
+        {
+            auto* panel = parent->AddChild<DxUi::Panel>();
+            panel->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 1'000.0f));
+            parent = panel;
+        }
+        static_cast<void>(view.AddBar(*parent, 8.0f + static_cast<float>(index % 40u) * 20.0f));
+    }
+    static_cast<void>(view.AddBar(*view.scene.root, 150.0f));
+    view.Frame();
+    uint64_t at = 8'000u;
+    static_cast<void>(view.Advance(at));
+    view.Frame();
+    view.scroll->SetScrollOffset(880.0f);
+    view.Frame();
+    static_cast<void>(view.Advance(at += 16u));
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    const auto us        = [&](LONGLONG ticks) { return static_cast<double>(ticks) * 1'000'000.0 / static_cast<double>(frequency.QuadPart); };
+    constexpr int kWakes = 400;
+    LONGLONG wakeTicks   = 0;
+    for (int index = 0; index < kWakes; ++index)
+    {
+        LARGE_INTEGER begin{}, end{};
+        QueryPerformanceCounter(&begin);
+        static_cast<void>(view.Advance(at += 16u));
+        QueryPerformanceCounter(&end);
+        wakeTicks += end.QuadPart - begin.QuadPart;
+    }
+    // A smooth scroll that keeps them all out of view: every frame moves the hit revision, so every frame tests every request.
+    LONGLONG scrollTicks = 0;
+    uint64_t refreshes   = 0u;
+    for (int index = 0; index < kWakes; ++index)
+    {
+        view.scroll->SetScrollOffset(index % 2 == 0 ? 870.0f : 880.0f);
+        const WorkCounterScope scope;
+        LARGE_INTEGER begin{}, end{};
+        QueryPerformanceCounter(&begin);
+        static_cast<void>(view.Advance(at += 16u));
+        QueryPerformanceCounter(&end);
+        scrollTicks += end.QuadPart - begin.QuadPart;
+        refreshes += scope.Delta().frame.motionSeenRefreshes;
+    }
+    std::cout << "unseen-motion cost, 1,000 held loops at depth 8 below a ScrollPanel and one seen keeper:\n"
+              << "  wake with nothing moved: " << us(wakeTicks) / kWakes << " us\n"
+              << "  wake of a smooth-scroll frame (all retested): " << us(scrollTicks) / kWakes << " us (" << refreshes << " refreshes in " << kWakes
+              << " frames)\n";
+    return 0;
 }
 
 inline void RunAll(GraphicsFixture& gpu)
@@ -482,6 +836,12 @@ inline void RunAll(GraphicsFixture& gpu)
     TestTreeRowsOutOfViewNeedNoTicks();
     TestCatchUpCostWithAThousandHeldRequests();
     TestUnseenCaretCost();
+    TestStoppedWhileUnseenFreezesAtTheClockPhase();
+    TestSecondUnseenTransitionGetsItsDeadline();
+    TestWholeTreeTickKeepsAHeldLoopHeld();
+    TestTreeInstalledBySetRootIsHeld();
+    TestScrollbarRetargetStartsFromTheClock();
+    TestLoneLoopShownAgainFollowsARunningApplicationClock();
     TestFx11UnseenMotionGate();
     TestUnseenMotionParity(gpu);
 }

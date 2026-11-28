@@ -18,6 +18,15 @@
   the whole delta (clamp the deltas you pass for hitch protection). Untagged and unchanged: application controls,
   `PageHost` slides, carets, the rich editor's middle-button scrolling, the menu popup slider, the tooltip layer. New
   counters `tickHeldUnseen`, `tickCatchUps`, `motionSeenRefreshes`, `catchUpLayoutRepeats`; `FX11` gains an `unseen-60hz`
-  phase after its existing ones. Validation: `Controls.Tests.UnseenMotion.cpp`, `Embedded.Tests.UnseenMotion.h`, the
+  phase after its existing ones. Each tagged class states its own motion (whether it loops, when its transition in flight
+  settles) whenever a `Tick` of it asks for more, so the compatibility whole-tree tick (an anonymous `RequestAnimation()`, an
+  embedded root's discovery tick) keeps held motion held, and a tree built and then installed with `SetRoot` holds its unseen
+  motion from its first advance; a loop with a transition in flight is still woken once at the transition's settle time, and
+  the residue of a landed transition never hides a later transition's deadline. The catch-up of a native host reads its
+  window's visibility at the frame, so a host shown again after an ancestor's hide catches up what it shows. An indeterminate
+  `ProgressBar` paused, disabled or stopped keeps the phase the clock gives it then, keeps its phase when re-seeded at an
+  earlier clock, and a loop started before it had a host starts at its first paint; a retargeted scrollbar transition starts
+  from where the clock puts it. An embedded view's lone loop shown again shows the phase the application's clock gives,
+  unless a baseline is pending. Validation: `Controls.Tests.UnseenMotion.cpp`, `Embedded.Tests.UnseenMotion.h`, the
   `unseen-motion` incremental-versus-fresh script on both hosts with a negative control. Open: application controls cannot
   opt in (no public tag), a window covered by another window counts as seen, carets keep W3.2's rules.

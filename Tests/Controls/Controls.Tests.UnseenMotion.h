@@ -6,3 +6,5 @@
 void TestUnseenMotionNativeLoopHoldsAndCatchesUpBeforePaint();
 void TestUnseenMotionNativeDisclosureDoesNotJumpOnAHitchWhileSeen();
 void TestUnseenMotionNativeCostOfUnseenWork();
+void TestUnseenMotionNativeCatchUpAfterAnAncestorShowsAgain();
+void TestUnseenMotionNativeLoopPhaseDoesNotDependOnTheFirstTick();

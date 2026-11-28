@@ -199,7 +199,8 @@ Motion nobody can see costs you nothing: a library control scrolled out of every
 transition then asks for one deadline, when it settles; an indeterminate progress bar asks for nothing, so a view whose
 only motion is unseen reports `None` and you sleep. When it is seen again (a scroll, a tab selected again), `Prepare`
 ticks it to the view's time before painting it and calls `requestPreparation` if it needs frames again, so the first frame
-that shows it is never late and you never poll for it ([unseen motion](../Specs/Rendering/Rendering_Win32Host.md#unseen-motion)).
+that shows it is never late and you never poll for it. That time is your clock's at that preparation: a progress bar that
+was your view's only motion shows the phase your clock gives then, not the one it left with ([unseen motion](../Specs/Rendering/Rendering_Win32Host.md#unseen-motion)).
 Your clock is the motion clock, hitches included: a long gap between two advances moves every transition by the whole gap.
 To protect your users from a jump after a stall, clamp the delta you pass (for example to 50 ms, as the native host does).
 

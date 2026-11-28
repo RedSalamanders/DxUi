@@ -2358,12 +2358,14 @@ void ControlHost::BlankDueControl(const Control& control) noexcept
 
 void ControlHost::AddTickRequest(const Control& control, TickRequestKind kind, uint64_t dueTickMs) noexcept
 {
-    AddScheduleRequest(control, kind, dueTickMs, false, 0u);
+    AddScheduleRequest(control, kind, dueTickMs, false, false, 0u);
 }
 
 void ControlHost::AddScheduleRequest(
-    const Control& control, TickRequestKind kind, uint64_t dueTickMs, bool motion, uint64_t motionSettleTickMs, const bool* knownHeld) noexcept
+    const Control& control, TickRequestKind kind, uint64_t dueTickMs, bool motion, bool motionLoop, uint64_t motionSettleTickMs, const bool* knownHeld) noexcept
 {
+    // The earlier of two transition settle times; 0 is none (W3.4 review: a loop or a landed residue never hides a deadline).
+    const auto earlierSettle = [](uint64_t a, uint64_t b) noexcept { return a == 0u ? b : b == 0u ? a : (std::min)(a, b); };
     // A detaching host and a control of another host take no requests: the schedule names only this host's controls.
     if (_detachInProgress.load(std::memory_order_acquire) || control.GetHost() != this || ! IsScheduleCallerOnOwnerThread())
         return;
@@ -2382,19 +2384,24 @@ void ControlHost::AddScheduleRequest(
             request.kind               = TickRequestKind::Deadline;
             request.dueTickMs          = UINT64_MAX;
             request.motion             = motion;
+            request.motionLoop         = motion && motionLoop;
             request.motionSettleTickMs = motion ? motionSettleTickMs : 0u;
             request.motionHeld         = motion && ! MotionScheduleAccess::IsTickableAndSeen(*this, control);
         }
         else if (request.motion && motion)
         {
-            // Two motions of one control: it lands when the later one settles.
-            request.motionSettleTickMs = (std::max)(request.motionSettleTickMs, motionSettleTickMs);
+            // Two motions of one control: a loop stays a loop, and the earlier transition settle time is the next wake while
+            // held; the Tick there states what is left (MotionScheduleAccess::State), so each transition gets its tick.
+            request.motionLoop         = request.motionLoop || motionLoop;
+            request.motionSettleTickMs = earlierSettle(request.motionSettleTickMs, motionSettleTickMs);
         }
         else if (request.motion)
         {
             // Anything else the control asks for is ticked as asked, seen or not (W3.4: unknown work is never held).
-            request.motion     = false;
-            request.motionHeld = false;
+            request.motion             = false;
+            request.motionLoop         = false;
+            request.motionSettleTickMs = 0u;
+            request.motionHeld         = false;
         }
         if (rank(kind) >= rank(request.kind))
         {
@@ -2409,6 +2416,7 @@ void ControlHost::AddScheduleRequest(
     if (motion)
     {
         added.motion             = true;
+        added.motionLoop         = motionLoop;
         added.motionSettleTickMs = motionSettleTickMs;
         // A motion that starts unseen costs nothing from its start (W3.4). A request a wake puts back keeps what that wake
         // found, without testing again.
@@ -2425,11 +2433,24 @@ void ControlHost::AddScheduleRequest(
     OnFrameScheduleChanged();
 }
 
+void ControlHost::RequestAfterTick(const Control& control, uint64_t nowTickMs, const bool* knownHeld) noexcept
+{
+    // A library control that tags its motion states it (MotionScheduleAccess::State); a settle time already reached is none.
+    MotionScheduleAccess::Facts facts;
+    if (! MotionScheduleAccess::State(*this, control, facts))
+    {
+        AddTickRequest(control, TickRequestKind::Continuous, 0u);
+        return;
+    }
+    const uint64_t settleTickMs = facts.settleTickMs > nowTickMs ? facts.settleTickMs : 0u;
+    AddScheduleRequest(control, TickRequestKind::Continuous, 0u, true, facts.loop, settleTickMs, knownHeld);
+}
+
 void ControlHost::RestoreTickRequest(const TickRequest& request) noexcept
 {
     if (! request.control || request.lifetime.expired() || request.control->GetHost() != this)
         return;
-    AddScheduleRequest(*request.control, request.kind, request.dueTickMs, request.motion, request.motionSettleTickMs, &request.motionHeld);
+    AddScheduleRequest(*request.control, request.kind, request.dueTickMs, request.motion, request.motionLoop, request.motionSettleTickMs, &request.motionHeld);
 }
 
 bool ControlHost::ForgetControl(const Control& control) noexcept
@@ -2531,8 +2552,9 @@ ControlHost::FrameScheduleWake ControlHost::GetFrameScheduleWake() const noexcep
         uint64_t due = 0u;
         if (request.motion && request.motionHeld)
         {
-            // Unseen motion (W3.4): a loop wakes nothing; a transition wakes once, when it settles.
-            if (request.motionSettleTickMs == UINT64_MAX)
+            // Unseen motion (W3.4): a loop or a landed residue wakes nothing; a transition in flight wakes once, when it settles,
+            // loop or not (its tick releases what it holds).
+            if (request.motionSettleTickMs == 0u)
                 continue;
             due = request.kind == TickRequestKind::Deadline ? (std::max)(request.dueTickMs, request.motionSettleTickMs) : request.motionSettleTickMs;
         }
@@ -8766,7 +8788,7 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
         }
         // Unseen motion waits for its control to be seen (the catch-up before the frame that shows it), or for the time it
         // settles, when one Tick lands it; a loop never settles.
-        if (request.motion && request.motionHeld && request.motionSettleTickMs > nowTickMs)
+        if (request.motion && request.motionHeld && (request.motionSettleTickMs == 0u || request.motionSettleTickMs > nowTickMs))
             return false;
         _tickDue.push_back(request);
         return true;
@@ -8834,8 +8856,10 @@ bool ControlHost::TickTreeForSchedule(Control& control, uint64_t nowTickMs, cons
         return false;
     if (lifetime.expired() || control.GetHost() != this)
         return true;
+    // A library control states its own motion (W3.4 review): the walk keeps it tagged, so a held request stays held and a tree
+    // installed by SetRoot is held from its first advance. Anything else keeps a plain request.
     if (again)
-        AddTickRequest(control, TickRequestKind::Continuous, 0u);
+        RequestAfterTick(control, nowTickMs, nullptr);
     for (size_t childIndex = 0u; childIndex < control.GetLogicalChildCount(); ++childIndex)
     {
         Control* const child = const_cast<Control*>(static_cast<const Control&>(control).GetLogicalChild(childIndex));
@@ -8950,21 +8974,23 @@ ControlHost::DueTicksOutcome ControlHost::TickDueSnapshot(uint64_t nowTickMs, co
             continue;
         }
         ++Detail::Work().frame.tickCalls;
-        const bool motion           = _tickDue[index].motion;
-        const uint64_t settleTickMs = _tickDue[index].motionSettleTickMs;
-        bool again                  = false;
+        const bool motion = _tickDue[index].motion;
+        bool again        = false;
         static_cast<void>(TryControlCallback([&] { again = control->Tick(*this, nowTickMs); }));
         if (frame.abandoned)
             return DueTicksOutcome::Abandoned;
         // Whatever the request was, true asks for the next frame, unless the control was cancelled, forgotten or moved
-        // during its own Tick (its snapshot entry is blanked then). A motion Tick at or after its settle time that asks for
-        // more (a final repaint) has landed: what is left of it is held like a loop while unseen, never woken for again, and
-        // caught up when seen (W3.4: an unseen transition costs one Tick, at its settle time).
+        // during its own Tick (its snapshot entry is blanked then). A motion request is put back with what the control now
+        // states (W3.4 review): its next transition settle time, whether it loops; a Tick that asks for more with neither (a
+        // final repaint) has landed, and that residue is held while unseen, never woken for, caught up when seen, and replaced
+        // by the next transition's settle time.
         if (again && _tickDue[index].control == control && ! lifetime.expired() && control->GetHost() == this)
         {
-            const bool held           = motion && _tickDue[index].motionHeld;
-            const uint64_t nextSettle = settleTickMs > nowTickMs ? settleTickMs : kMotionLoop;
-            AddScheduleRequest(*control, TickRequestKind::Continuous, 0u, motion, nextSettle, motion ? &held : nullptr);
+            const bool held = motion && _tickDue[index].motionHeld;
+            if (motion)
+                RequestAfterTick(*control, nowTickMs, &held);
+            else
+                AddTickRequest(*control, TickRequestKind::Continuous, 0u);
         }
         if (frame.abandoned || _nativePresentationRevision != presentationRevision)
         {
@@ -9028,8 +9054,10 @@ bool ControlHost::CatchUpShownMotion(bool* ticked) noexcept
     if (_tickWakeFrame || _detachInProgress.load(std::memory_order_acquire))
         return true;
     // A native host that presents no frame (hidden, minimized, its presentation off) holds its whole schedule, motion included:
-    // a capture of it shows what it last ticked, and its first frame after the show catches up.
-    if (! _embedded && HostPresentsNoFrame(*this))
+    // a capture of it shows what it last ticked, and its first frame after the show catches up. Whether it is visible is read
+    // now, never from a latch only a wake clears (W3.4 review: a host hidden through an ancestor is shown again without a
+    // message, and the frame that shows it must still catch up).
+    if (! _embedded && (! _hwnd || ! _nativePresentationVisible || ! IsHostWindowEffectivelyVisible(_hwnd) || ! Ui::AnimationDispatcher::TryGetInstance()))
         return true;
     _tickDue.clear();
     if (! RefreshMotionSeen(true) || _tickDue.empty())

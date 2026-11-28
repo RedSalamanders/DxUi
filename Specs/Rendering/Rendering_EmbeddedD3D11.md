@@ -271,9 +271,11 @@ The view owns no timer or worker; the application decides when to call. Rules:
    advance takes the baseline.
 7. The view's clock is its timeline, and the application's clock is the motion clock: every library transition and loop
    is computed from its start on that timeline. The timeline moves only with the advances the view asked for and with the
-   stamps taken between them at the application's current time (rule 3), so a loop that was the view's only motion
-   continues, when it is seen again, from the view's time at that preparation, not from where it would be on a clock that
-   ran all along; and the view clamps no hitch: a
+   stamps taken between them at the application's current time (rule 3). The preparation that shows held motion again
+   catches it up to the clock: a loop that was the view's only motion shows, when it is seen again, the phase the
+   application's clock gives at that preparation (the catch-up's stamp moves the timeline to it), unless a baseline is
+   pending (after a hidden period, a zero size, a new attachment, or a request that started again after nothing was
+   requested), when it continues from where the timeline stood. The view clamps no hitch: a
    long delta between two advances moves every transition, the disclosure chevron included, by the whole delta. An
    application that wants hitch protection clamps the deltas it passes.
 

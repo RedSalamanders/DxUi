@@ -137,7 +137,11 @@ transitions, the hover and focus transitions and the disclosure chevron of `Butt
 `RadioButton`, `Tree` chevrons and expansion slides, `Grid` spinners, busy headers and sort glyph (a loop), and the
 scrollbar transitions of `Tree` and `Grid`. Only an exact library class is tagged (a derived class may override `Tick`), and
 only a `Tick` that changes pixels and runs no application code: model reads that the control's `Paint` also makes are the
-one exception (`Grid`). Untagged, and ticked as before whether seen or not: application controls, `PageHost` slides (the
+one exception (`Grid`). Each tagged class states its own motion: whether it loops, and when the transition it has in flight
+settles. The schedule asks it whenever a `Tick` of it asks for more, at a wake and in the compatibility walk of the whole tree
+(an anonymous `RequestAnimation()`, an embedded root's discovery tick), so such a walk never turns tagged motion into a
+plain request: a tree installed with `SetRoot` holds its unseen motion from its first advance, and a held control stays
+held. Untagged, and ticked as before whether seen or not: application controls, `PageHost` slides (the
 slide's end destroys the outgoing page, application controls included), carets (their [clock](#caret-clock) is unchanged),
 the rich editor's middle-button scrolling (it moves content and calls back), the menu popup's slider and the tooltip layer.
 
@@ -154,8 +158,13 @@ paint topology) or the view's size. Between such changes no frame and no wake te
 While its control is unseen or hidden, tagged motion is held: a transition wakes the host once, at its settle time, and that
 one `Tick` lands it (one invalidation, which adds nothing to the paint region of an unseen control), so whatever its landing
 does happens when it would have; a loop wakes nothing. A host whose only motion is held requests nothing: a native host leaves
-its dispatcher and pacer, an embedded view reports `None`. A `Tick` at or after the settle time that still asks for more has
-landed; what is left of it is held like a loop.
+its dispatcher and pacer, an embedded view reports `None`. "Loops" and "next settle time" are separate facts: a control
+that loops and has a transition in flight is still woken once at the transition's settle time, since that `Tick` releases
+what the transition holds (a `Tree`'s removed rows). A `Tick` that asks for more when its control states neither has landed:
+that residue is held, wakes nothing, is ticked when seen, and gives way to the next transition's settle time, so it never
+hides a later transition's deadline. A loop stopped while held (paused, disabled, out of motion) keeps the phase the clock
+gives it when it stops; a loop re-seeded at a clock earlier than its phase offset keeps its phase; and a retargeted scrollbar
+transition starts from where the clock puts it, as `Button` and `Slider` transitions do.
 
 Catch-up: tagged motion is computed from its start on the host's animation clock, not accumulated from the ticks it received,
 so a loop resumes in phase and a transition is where the clock puts it, finished or part way, never back at its start. When
@@ -177,8 +186,12 @@ Hosts: a native host's "visible" is the [frame schedule](#frame-schedule)'s (min
 or `SetNativePresentationVisible(false)` hold everything, and a settle that comes due meanwhile fires once on show); a window
 covered by another window is seen. An embedded view is visible while `SetVisible(true)` and sized. The native clock runs while
 nothing is requested, so a loop shown again is in phase with one that ticked all along; an embedded view's clock is its
-timeline, which does not run while nothing is requested, so a loop that was the view's only motion continues from where the
-timeline stood.
+timeline, which advances by no tick while nothing is requested but follows the application's clock at any stamp, so the
+preparation that shows again a loop that was the view's only motion catches it up to the phase the application's clock gives,
+unless a baseline is pending ([embedded contract](Rendering_EmbeddedD3D11.md), rules 6 and 7), when it continues from where
+the timeline stood. The frame that shows held motion again also catches it up when the host's own window was hidden only
+through an ancestor: the catch-up reads the window's visibility at that frame, not the latch the schedule keeps until its next
+wake.
 
 Work counters: `frame.tickHeldUnseen` (motion requests found unseen), `frame.tickCatchUps` (catch-up ticks before a frame
 paints), `frame.motionSeenRefreshes` (tests of every motion request after a revision moved), `frame.catchUpLayoutRepeats`.

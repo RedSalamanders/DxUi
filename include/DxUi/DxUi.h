@@ -2605,6 +2605,9 @@ private:
     void UpdateInteractionTransition(ControlHost& host, InteractionTransitionState& transition, float target) noexcept;
     [[nodiscard]] bool AdvanceInteractionTransition(const ControlHost& host, InteractionTransitionState& transition, uint64_t nowTickMs) noexcept;
     [[nodiscard]] bool AdvanceDisclosureTransition(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // Unseen motion (W3.4): hover, focus and chevron transitions, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
     [[nodiscard]] bool IsDropDownInvocationPoint(D2D1_POINT_2F point) const noexcept;
     [[nodiscard]] bool InvokeDropDown(ControlHost& host);
     [[nodiscard]] IDWriteTextFormat* ResolveContentTextFormat(const ControlHost& host, FontRole role, bool wrap = false) const noexcept;
@@ -2852,10 +2855,18 @@ private:
     bool _animationPaused               = false;
     float _trackHeightDip               = 0.0f;
     mutable float _animationPhase       = 0.0f;
-    // The loop's phase is computed from the clock (W3.4): the animation time at which it was at phase 0, while seeded.
-    uint64_t _phaseEpochMs = 0u;
-    bool _phaseSeeded      = false;
-    void SeedPhase(uint64_t nowTickMs) noexcept;
+    // The loop's phase is computed from the clock (W3.4): it runs from _phaseStartMs at offset _phaseOffsetMs, while seeded.
+    // Mutable: the first paint of a running loop seeds it, so its phase never depends on when its first tick came.
+    mutable uint64_t _phaseStartMs  = 0u;
+    mutable uint64_t _phaseOffsetMs = 0u;
+    mutable bool _phaseSeeded       = false;
+    void SeedPhase(uint64_t nowTickMs) const noexcept;
+    [[nodiscard]] float PhaseAt(uint64_t nowTickMs) const noexcept;
+    void FreezePhase(uint64_t nowTickMs) noexcept;
+    void OnEnabledChanged(bool enabled) noexcept override;
+    // Unseen motion (W3.4): what this bar's motion is now, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
     [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::ProgressBar};
 };
 #pragma warning(pop)
@@ -3044,6 +3055,8 @@ private:
     mutable bool _lastReducedMotion    = false;
     mutable bool _lastHighContrast     = false;
     mutable ThroughputGraphBandPaintMetrics _lastBandPaintMetrics{};
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
     [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::ThroughputGraph};
 };
 #pragma warning(pop)
@@ -3185,6 +3198,9 @@ private:
     float _dragThumbPointerOffsetDip                          = 0.0f;
     static constexpr uint64_t _interactionAnimationDurationMs = 100u;
     static constexpr uint64_t _valueAnimationDurationMs       = 167u;
+    // Unseen motion (W3.4): its transitions' settle time, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
 };
 #pragma warning(pop)
 
@@ -5811,6 +5827,7 @@ private:
     mutable bool _paintedTurningChevron = false;
     // The ticks of the Tree's motion: chevrons, the rows' expansion slide and the scrollbar, landing when the last settles.
     void RequestMotionTicks(ControlHost& host) const noexcept;
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
     friend struct RetainedCacheAccess;
     mutable std::vector<TreeBadgeWidthCacheEntry> _badgeWidthCache;
@@ -6352,6 +6369,10 @@ private:
     bool _headerBusy                               = false;
     mutable bool _lastPaintHadAnimatedVisibleCells = false;
     mutable bool _animatedVisibleCellStateValid    = false;
+    // What the last Tick found looping (spinners, busy headers, the sort glyph), stated to the frame schedule (W3.4).
+    bool _motionLooping = false;
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
     std::wstring _emptyStateText;
     // Keep test counters in the layout for all builds so ENABLE_TESTS only
     // affects helper APIs, not the object ABI across project boundaries.
@@ -7624,10 +7645,12 @@ private:
         uint64_t dueTickMs   = 0u;
         TickRequestKind kind = TickRequestKind::Deadline;
         // Unseen motion (W3.4; Specs/Rendering/Rendering_Win32Host.md, "Unseen motion"): a library control's pure visual
-        // motion, which lands at motionSettleTickMs (UINT64_MAX: a loop that never settles). While its control is unseen or
-        // hidden (motionHeld) it costs no frame: a transition is ticked once at its settle time, a loop not at all.
+        // motion: a transition in flight settles at motionSettleTickMs (0: none), and motionLoop says whether it also loops, two
+        // separate facts. While its control is unseen or hidden (motionHeld) it costs no frame: a transition is ticked once at
+        // its settle time, loop or not; a loop, or the residue of a landed transition, not at all.
         uint64_t motionSettleTickMs = 0u;
         bool motion                 = false;
+        bool motionLoop             = false;
         bool motionHeld             = false;
     };
     struct TickWakeFrame final
@@ -7648,9 +7671,18 @@ private:
         uint64_t dueTickMs = 0u;
     };
     void AddTickRequest(const Control& control, TickRequestKind kind, uint64_t dueTickMs) noexcept;
-    // Adds or merges a request; `motion` tags it as pure visual motion settling at `motionSettleTickMs` (W3.4).
-    void AddScheduleRequest(
-        const Control& control, TickRequestKind kind, uint64_t dueTickMs, bool motion, uint64_t motionSettleTickMs, const bool* knownHeld = nullptr) noexcept;
+    // Adds or merges a request; `motion` tags it as pure visual motion that loops (`motionLoop`) and/or has a transition settling
+    // at `motionSettleTickMs` (0: none) (W3.4).
+    void AddScheduleRequest(const Control& control,
+                            TickRequestKind kind,
+                            uint64_t dueTickMs,
+                            bool motion,
+                            bool motionLoop,
+                            uint64_t motionSettleTickMs,
+                            const bool* knownHeld = nullptr) noexcept;
+    // Puts back the request of a control whose Tick asked for more: a library control states its motion
+    // (MotionScheduleAccess::State) and stays tagged; anything else is a plain request (W3.4 review).
+    void RequestAfterTick(const Control& control, uint64_t nowTickMs, const bool* knownHeld) noexcept;
     // Puts back a request a wake took but did not tick, keeping its motion tag.
     void RestoreTickRequest(const TickRequest& request) noexcept;
     // Unseen motion (W3.4): whether the control's pixels can reach the view (MotionScheduleAccess::IsSeen), tested again for

@@ -611,6 +611,17 @@ inline constexpr uint64_t kMotionLoop = UINT64_MAX;
 struct MotionScheduleAccess final
 {
     static void Request(ControlHost& host, const Control& control, uint64_t settleTickMs) noexcept;
+    // What a control's motion is now, as the control itself states it (W3.4 review): whether it loops, and when the transition
+    // in flight settles (0: none). Only the exact tagged library classes state it (ProgressBar, Slider, ThroughputGraph, the
+    // Button family, Tree, Grid); false for anything else, a derived class included, whose requests stay plain. The frame
+    // schedule asks it when a Tick asks for more (a wake's put-back, the compatibility whole-tree walk), so a held request
+    // stays held and a later transition gets its own settle time.
+    struct Facts final
+    {
+        bool loop             = false;
+        uint64_t settleTickMs = 0u;
+    };
+    [[nodiscard]] static bool State(const ControlHost& host, const Control& control, Facts& facts) noexcept;
     // A Tree's motion (chevrons, expansion slide, scrollbar), landing when the last of them settles.
     static void RequestTree(ControlHost& host, const Tree& tree) noexcept;
     // Whether the control's own painted extent, mapped through its ancestors, meets the view. Unknown means seen: an

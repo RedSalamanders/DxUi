@@ -2194,6 +2194,13 @@ __declspec(noinline) static int RunFunctionalTests()
         UnseenMotionTests::RunAll(gpu);
         return 0;
     }
+    // W3.4 review: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-unseen-motion-cost")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "unseen motion cost WARP device");
+        return UnseenMotionTests::MeasureUnseenMotionCost();
+    }
     // Plan W2.9 alone: the pointer hit result gates, differential and lifetime on WARP.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-pointer-hit")
     {

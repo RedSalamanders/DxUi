@@ -1020,15 +1020,21 @@ void TestProgressBarPausedIndeterminatePreservesPhaseAndState()
     Require(! bar->Tick(host, 1000u) && ! bar->Tick(host, 1500u), "paused indeterminate ticks remain idle");
     Require(bar->IsIndeterminate() && bar->IsEnabled() && bar->GetValue() == 42.0, "pause preserves unknown progress, enabled state and value");
 
+    // The host's clock is the clock the ticks below read (W3.4: a pause freezes at the phase the host's clock gives).
+    host.DebugSetAnimationClockForTest(2'000u);
+    const auto releaseClock = wil::scope_exit([&host]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
     bar->SetAnimationPaused(false);
     Require(host.DebugHasActiveAnimationSubscription(), "resuming an attached indeterminate bar wakes its host");
-    Require(bar->Tick(host, 2000u) && bar->Tick(host, 2500u), "resumed motion advances");
+    Require(bar->Tick(host, 2000u), "resumed motion advances");
+    host.DebugSetAnimationClockForTest(2'500u);
+    Require(bar->Tick(host, 2500u), "resumed motion advances");
     const auto frozen = bar->DebugGetIndeterminateSegmentRect(host.GetTheme());
     bar->SetAnimationPaused(true);
     Require(! bar->Tick(host, 900000u), "pausing an already moving segment stops ticks");
     const auto held = bar->DebugGetIndeterminateSegmentRect(host.GetTheme());
     RequireFloatNear(held.left, frozen.left, 0.01f, "pause freezes the segment's leading edge");
     RequireFloatNear(held.right, frozen.right, 0.01f, "pause freezes the segment's trailing edge");
+    host.DebugSetAnimationClockForTest(950'000u);
     bar->SetAnimationPaused(false);
     Require(bar->Tick(host, 950000u), "resume re-seeds after a long paused interval");
     const auto resumed = bar->DebugGetIndeterminateSegmentRect(host.GetTheme());
@@ -1133,15 +1139,15 @@ void TestProgressBarIndeterminateTickSurvivesClockReset()
     RequireFloatNear(bar->DebugGetIndeterminateSegmentRect(theme).right, 70.0f, 0.01f, "a quarter loop shows the segment's leading 70 DIP");
 
     // A tick clock that restarts behind the previous tick re-seeds instead of wrapping to a huge elapsed time.
-    Require(bar->Tick(host, 1'300u), "a backwards tick keeps the indeterminate loop running");
+    Require(bar->Tick(host, 300u), "a backwards tick keeps the indeterminate loop running");
     RequireFloatNear(bar->DebugGetIndeterminateSegmentRect(theme).right, 70.0f, 0.01f, "a backwards tick leaves the segment in place");
-    Require(bar->Tick(host, 1'800u), "the re-seeded loop advances from the new clock");
+    Require(bar->Tick(host, 800u), "the re-seeded loop advances from the new clock");
     const D2D1_RECT_F centered = bar->DebugGetIndeterminateSegmentRect(theme);
     RequireFloatNear(centered.left, 60.0f, 0.01f, "half a loop centers the segment's leading edge");
     RequireFloatNear(centered.right, 140.0f, 0.01f, "half a loop centers the segment's trailing edge");
 
     // Whole loops drop out of any gap, however long.
-    Require(bar->Tick(host, 1'800u + (uint64_t{2000u} * 1'000'000'000'000u) + 500u), "a very long gap keeps the loop running");
+    Require(bar->Tick(host, 800u + (uint64_t{2000u} * 1'000'000'000'000u) + 500u), "a very long gap keeps the loop running");
     const D2D1_RECT_F late = bar->DebugGetIndeterminateSegmentRect(theme);
     RequireFloatNear(late.left, 130.0f, 0.01f, "a very long gap advances only by its remainder");
     RequireFloatNear(late.right, 200.0f, 0.01f, "the segment clips at the end of the track");

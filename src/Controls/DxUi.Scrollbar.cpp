@@ -66,8 +66,12 @@ void UpdateScrollbarAnimation(
     const ScrollbarAnimationTargets targets = ResolveScrollbarAnimationTargets(trackHovered, thumbHovered, thumbDragging);
     const bool targetTrackChanged           = std::fabs(animation.targetTrack - targets.track) > epsilon;
     const bool targetThumbChanged           = std::fabs(animation.targetThumb - targets.thumb) > epsilon;
-    animation.targetTrack                   = targets.track;
-    animation.targetThumb                   = targets.thumb;
+    // A transition retargeted while it runs is first brought to where the clock puts it, as Button and Slider do: one held
+    // while unseen was not ticked (W3.4 review).
+    if ((targetTrackChanged || targetThumbChanged) && animation.active && animation.anchored && ! host.GetTheme().reducedMotion)
+        static_cast<void>(AdvanceScrollbarAnimation(host, animation, host.GetAnimationTickMs()));
+    animation.targetTrack = targets.track;
+    animation.targetThumb = targets.thumb;
 
     const bool trackAtTarget = std::fabs(animation.trackProgress - animation.targetTrack) <= epsilon;
     const bool thumbAtTarget = std::fabs(animation.thumbProgress - animation.targetThumb) <= epsilon;

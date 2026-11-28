@@ -2188,13 +2188,37 @@ bool PaintExtentAccess::ViewExtent(const ControlHost& host, const Control& contr
 
 void MotionScheduleAccess::Request(ControlHost& host, const Control& control, uint64_t settleTickMs) noexcept
 {
-    // Exact library classes only: a derived class may override Tick with code of its own, which is never held.
-    if (! IsLibraryControlType(typeid(control)))
+    // Exact library classes that state their motion only (State): a derived class may override Tick with code of its own,
+    // which is never held.
+    if (Facts stated; ! State(host, control, stated))
     {
         host.RequestAnimation(control);
         return;
     }
-    host.AddScheduleRequest(control, ControlHost::TickRequestKind::Continuous, 0u, true, settleTickMs);
+    const bool loop = settleTickMs == kMotionLoop;
+    host.AddScheduleRequest(control, ControlHost::TickRequestKind::Continuous, 0u, true, loop, loop ? 0u : settleTickMs);
+}
+
+bool MotionScheduleAccess::State(const ControlHost& host, const Control& control, Facts& facts) noexcept
+{
+    // Exact library classes only, as Request: each tagged class states its own motion; a derived class is never asked.
+    facts                      = {};
+    const std::type_info& type = typeid(control);
+    if (type == typeid(ProgressBar))
+        static_cast<const ProgressBar&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Slider))
+        static_cast<const Slider&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(ThroughputGraph))
+        static_cast<const ThroughputGraph&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Button) || type == typeid(Toggle) || type == typeid(Checkbox) || type == typeid(RadioButton))
+        static_cast<const Button&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Tree))
+        static_cast<const Tree&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Grid))
+        static_cast<const Grid&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else
+        return false;
+    return true;
 }
 
 bool MotionScheduleAccess::IsSeen(const ControlHost& host, const Control& control) noexcept

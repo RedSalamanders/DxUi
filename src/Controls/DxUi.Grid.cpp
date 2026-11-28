@@ -5050,6 +5050,19 @@ void Grid::DebugSetScrollOffsets(float verticalScrollDip, float horizontalScroll
 }
 #endif
 
+void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // What the last Tick found looping (spinners, busy headers, the sort glyph), and the scrollbar transitions' settle time.
+    loop         = _motionLooping && ! host.GetTheme().reducedMotion;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    if (_verticalScrollbarAnimation.active)
+        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
+    if (_horizontalScrollbarAnimation.active)
+        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _horizontalScrollbarAnimation));
+}
+
 bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     const Failure::Scope outerFailureScope;
@@ -5076,6 +5089,8 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     }
     const bool ticking = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    // Spinners, busy headers and the sort glyph loop; the scrollbars are transitions (StateMotion, W3.4).
+    _motionLooping = headerBusy || animatedVisibleCells || sortGlyphAnimating;
     // Spinners, busy headers, the sort glyph and scrollbar transitions paint from the tick time. A sort glyph that
     // settles on this tick still needs its final frame, and this is the last tick the host issues for it.
     if (ticking || _sortGlyphTransition.active)

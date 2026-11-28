@@ -1699,6 +1699,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestUnseenMotionNativeLoopHoldsAndCatchesUpBeforePaint);
     DXUI_RUN_TEST(TestUnseenMotionNativeDisclosureDoesNotJumpOnAHitchWhileSeen);
     DXUI_RUN_TEST(TestUnseenMotionNativeCostOfUnseenWork);
+    DXUI_RUN_TEST(TestUnseenMotionNativeCatchUpAfterAnAncestorShowsAgain);
+    DXUI_RUN_TEST(TestUnseenMotionNativeLoopPhaseDoesNotDependOnTheFirstTick);
     DXUI_RUN_TEST(TestCaretClockSettingsCases);
     DXUI_RUN_TEST(TestCaretClockServesEveryCaretOwner);
     DXUI_RUN_TEST(TestCaretClockReadOnlyCaretIsSteady);
