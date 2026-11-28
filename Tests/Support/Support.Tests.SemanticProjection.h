@@ -5,7 +5,7 @@
 // SourceDisplayMap anchors to prove the sparse map answers the same.
 #include "Controls/DxUi.RichSemanticValues.h"
 #include "Controls/DxUi.SemanticExtensions.h"
-#include "Support.Tests.FailureReports.h"
+#include "Support.Tests.Revision5Shapes.h"
 #include "Support.Tests.RichSemanticDocument.h"
 #include "Support/WorkCounters.h"
 #include <chrono>
@@ -24,7 +24,7 @@ using RichSemanticTests::Check;
 [[noreturn]] inline void Fail(const std::string& message)
 {
     std::cerr << "FAIL semantic projection: " << message << '\n' << std::flush;
-    DxUiTestFailureReports::EndRunAfterFailedCheck();
+    std::exit(1);
 }
 inline void Expect(bool condition, const std::string& context, std::string_view what)
 {
@@ -95,7 +95,7 @@ inline void CheckSparseMapAgainstDense(const SourceDisplayMap& map, const std::s
     }
 }
 
-inline bool SameElement(const SemanticElement& a, const SemanticElement& b) noexcept
+inline bool SameElement(const Revision5Shapes::Element& a, const Revision5Shapes::Element& b) noexcept
 {
     return a.role == b.role && a.source == b.source && a.display == b.display && a.taskMarker == b.taskMarker && a.parent == b.parent &&
            a.firstChild == b.firstChild && a.nextSibling == b.nextSibling && a.blockIdentity == b.blockIdentity && a.syntaxNode == b.syntaxNode &&
@@ -139,50 +139,50 @@ inline bool SameGraph(const DxUi::RichText::Detail::FlowchartModel* a, const DxU
                       a->nodes.size() == b->nodes.size() && a->edges.size() == b->edges.size() && a->groups.size() == b->groups.size());
 }
 
-// Everything a SemanticDocument publishes, and every map query at every offset.
+// Everything a SemanticDocument publishes, and every map query at every offset. The published values are compared as
+// revision-5 shapes (Support.Tests.Revision5Shapes.h), so this judgement does not change with the public types (W7.1).
 inline void CompareDocuments(const SemanticDocument& incremental, const SemanticDocument& fresh, const std::string& context)
 {
     using Access = Detail::SemanticExtensionAccess;
     Expect(incremental.Syntax() == fresh.Syntax(), context, "both publications hold the same syntax");
     const auto& a = incremental.Map();
     const auto& b = fresh.Map();
-    Expect(a.Source() == b.Source() && a.Source().data() == incremental.Syntax()->Source().data(), context, "the map borrows the exact syntax source");
-    if (a.Display() != b.Display())
+    Expect(a.Source().data() == incremental.Syntax()->Source().data(), context, "the map borrows the exact syntax source");
+    const auto x = Revision5Shapes::Flatten(incremental), y = Revision5Shapes::Flatten(fresh);
+    Expect(x.source == y.source, context, "map source");
+    if (x.display != y.display)
     {
         std::size_t at = 0u;
-        while (at < a.Display().size() && at < b.Display().size() && a.Display()[at] == b.Display()[at])
+        while (at < x.display.size() && at < y.display.size() && x.display[at] == y.display[at])
             ++at;
-        Fail(std::format("{}: display text differs at unit {} (incremental {} units, fresh {} units)", context, at, a.Display().size(), b.Display().size()));
+        Fail(std::format("{}: display text differs at unit {} (incremental {} units, fresh {} units)", context, at, x.display.size(), y.display.size()));
     }
-    Expect(SameRange(a.Spans(), b.Spans(), SameSpan), context, "display spans");
-    Expect(SameRange(incremental.Runs(), fresh.Runs(), SameRun), context, "display style runs");
-    Expect(SameRange(incremental.SourceRuns(), fresh.SourceRuns(), SameRun), context, "source format runs");
-    if (! SameRange(incremental.Elements(), fresh.Elements(), SameElement))
+    Expect(SameRange<DisplaySpan>(x.spans, y.spans, SameSpan), context, "display spans");
+    Expect(SameRange<StyleRun>(x.runs, y.runs, SameRun), context, "display style runs");
+    Expect(SameRange<StyleRun>(x.sourceRuns, y.sourceRuns, SameRun), context, "source format runs");
+    if (! SameRange<Revision5Shapes::Element>(x.elements, y.elements, SameElement))
     {
         std::size_t at = 0u;
-        while (at < incremental.Elements().size() && at < fresh.Elements().size() && SameElement(incremental.Elements()[at], fresh.Elements()[at]))
+        while (at < x.elements.size() && at < y.elements.size() && SameElement(x.elements[at], y.elements[at]))
             ++at;
-        Fail(std::format("{}: elements differ at {} ({} vs {})", context, at, incremental.Elements().size(), fresh.Elements().size()));
+        Fail(std::format("{}: elements differ at {} ({} vs {})", context, at, x.elements.size(), y.elements.size()));
     }
-    Expect(SameRange(incremental.Paragraphs(), fresh.Paragraphs(), SameParagraph), context, "geometry paragraphs");
-    Expect(SameRange(incremental.Headings(),
-                     fresh.Headings(),
-                     [](const auto& x, const auto& y)
-    { return x.element == y.element && x.level == y.level && x.source == y.source && x.target == y.target && x.name == y.name && x.slug == y.slug; }),
+    Expect(SameRange<SemanticParagraph>(x.paragraphs, y.paragraphs, SameParagraph), context, "geometry paragraphs");
+    Expect(SameRange<Revision5Shapes::Heading>(x.headings,
+                                               y.headings,
+                                               [](const auto& p, const auto& q)
+    { return p.element == q.element && p.level == q.level && p.source == q.source && p.target == q.target && p.name == q.name && p.slug == q.slug; }),
            context,
            "heading index and slugs");
-    Expect(SameRange(incremental.Navigation(), fresh.Navigation(), [](const auto& x, const auto& y) { return x.element == y.element && x.target == y.target; }),
-           context,
-           "navigation targets");
-    Expect(SameRange(incremental.Diagnostics(),
-                     fresh.Diagnostics(),
-                     [](const auto& x, const auto& y) { return x.kind == y.kind && x.source == y.source && x.element == y.element; }),
+    Expect(
+        SameRange<SemanticNavigation>(x.navigation, y.navigation, [](const auto& p, const auto& q) { return p.element == q.element && p.target == q.target; }),
+        context,
+        "navigation targets");
+    Expect(SameRange<SemanticDiagnostic>(
+               x.diagnostics, y.diagnostics, [](const auto& p, const auto& q) { return p.kind == q.kind && p.source == q.source && p.element == q.element; }),
            context,
            "diagnostics");
-    Expect(incremental.HasCallouts() == fresh.HasCallouts() && incremental.HasPropertiesBody() == fresh.HasPropertiesBody() &&
-               incremental.SourceBlock() == fresh.SourceBlock(),
-           context,
-           "document flags");
+    Expect(x.hasCallouts == y.hasCallouts && x.hasPropertiesBody == y.hasPropertiesBody && x.sourceBlock == y.sourceBlock, context, "document flags");
     Expect(SameRange(Access::Maths(incremental),
                      Access::Maths(fresh),
                      [](const auto& x, const auto& y)
@@ -210,8 +210,8 @@ inline void CompareDocuments(const SemanticDocument& incremental, const Semantic
         std::size_t left{}, right{};
         for (const auto affinity : {MappingAffinity::Leading, MappingAffinity::Trailing})
         {
-            const auto x = a.TryToDisplay(offset, affinity, left), y = b.TryToDisplay(offset, affinity, right);
-            if (x != y || (x == SourceResult::Success && left != right))
+            const auto p = a.TryToDisplay(offset, affinity, left), q = b.TryToDisplay(offset, affinity, right);
+            if (p != q || (p == SourceResult::Success && left != right))
                 Fail(std::format("{}: ToDisplay({}) differs: {} vs {}", context, offset, left, right));
         }
     }
@@ -220,12 +220,12 @@ inline void CompareDocuments(const SemanticDocument& incremental, const Semantic
         std::size_t left{}, right{};
         for (const auto affinity : {MappingAffinity::Leading, MappingAffinity::Trailing})
         {
-            auto x = a.TryToSource(offset, affinity, left), y = b.TryToSource(offset, affinity, right);
-            if (x != y || (x == SourceResult::Success && left != right))
+            auto p = a.TryToSource(offset, affinity, left), q = b.TryToSource(offset, affinity, right);
+            if (p != q || (p == SourceResult::Success && left != right))
                 Fail(std::format("{}: ToSource({}) differs: {} vs {}", context, offset, left, right));
-            x = a.TrySnapDisplayBoundary(offset, affinity, left);
-            y = b.TrySnapDisplayBoundary(offset, affinity, right);
-            if (x != y || (x == SourceResult::Success && left != right))
+            p = a.TrySnapDisplayBoundary(offset, affinity, left);
+            q = b.TrySnapDisplayBoundary(offset, affinity, right);
+            if (p != q || (p == SourceResult::Success && left != right))
                 Fail(std::format("{}: SnapDisplayBoundary({}) differs", context, offset));
         }
     }
@@ -348,6 +348,7 @@ inline FuzzResult RunEditFuzz(
     std::wstring text = RichBase();
     MarkdownParser parser;
     SemanticBuilder incremental;
+    std::shared_ptr<const SemanticDocument> previous; // The last incremental publication, held across the next edit.
     FuzzResult result;
     std::uint64_t revision = 1u;
     const auto counters    = [] { return ::DxUi::Detail::Work().rich; };
@@ -410,6 +411,15 @@ inline FuzzResult RunEditFuzz(
         }
         if (trace)
             std::cout << std::format("    seed 0x{:X} edit {} ({}), {} units\n", seed, edit, operation, text.size()) << std::flush;
+        // Immutability (W7.1): the previous publication and its syntax read the same after the next parse and build. Every
+        // edit in Debug and ASan builds, one in 16 in Release.
+#ifdef _DEBUG
+        const bool immutability = previous != nullptr;
+#else
+        const bool immutability = previous != nullptr && edit % 16u == 0u;
+#endif
+        const auto previousDigest       = immutability ? Revision5Shapes::Hash(*previous) : 0u;
+        const auto previousSyntaxDigest = immutability ? Revision5Shapes::Hash(*previous->Syntax()) : 0u;
         parser.Begin(text, revision++, profile, extensions);
         while (parser.HasPendingPreparation())
             parser.Advance(4096u);
@@ -432,8 +442,12 @@ inline FuzzResult RunEditFuzz(
         const auto reference = CompleteBuild(fresh, syntax, 4096u);
         const auto context   = std::format("seed 0x{:016X} edit {} ({})", seed, edit, operation);
         Expect(static_cast<bool>(document) == static_cast<bool>(reference), context, "incremental and fresh builds both publish or both fail");
+        Expect(! immutability || (Revision5Shapes::Hash(*previous) == previousDigest && Revision5Shapes::Hash(*previous->Syntax()) == previousSyntaxDigest),
+               context,
+               "the previous publication and its syntax read the same after the next parse and build (immutability)");
         if (! document)
             continue;
+        previous = document;
         CompareDocuments(*document, *reference, context);
         if (edit % 16u == 0u)
             CheckSparseMapAgainstDense(document->Map(), context);

@@ -117,6 +117,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.RichSemanticResources.h"
 #include "Embedded.Tests.RichTextInputCopies.h"
 #include "Embedded.Tests.RichTextResources.h"
+#include "Embedded.Tests.SemanticConcurrentReads.h"
 #include "Embedded.Tests.SemanticProjection.h"
 #include "Embedded.Tests.TextFieldPaint.h"
 #include "Embedded.Tests.TextHistory.h"
@@ -2213,6 +2214,12 @@ __declspec(noinline) static int RunFunctionalTests()
         EmbeddedPointerHit::TestPointerHitEmbeddedEverySiteMovesTheRevision(gpu);
         return 0;
     }
+    // Plan W7.1 alone: held parses and semantic publications read the same from other threads.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-semantic-concurrent-reads")
+    {
+        SemanticConcurrentReads::TestHeldPublicationsReadTheSameFromOtherThreads();
+        return 0;
+    }
     // Plan W7.2 alone: the FX8 parse gates (parser per insert kind, then the fixture through the editor).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-markdown-parse-reuse")
     {
@@ -2495,6 +2502,7 @@ __declspec(noinline) static int RunFunctionalTests()
     RichReuseAcrossEditsEmbedded::TestRichObjectsOracleCatchesAWrongCarry(gpu);
     MarkdownParseReuseFx8::TestFx8ParserInsertKinds();
     MarkdownParseReuseFx8::TestFx8ParseWorkPerInsert();
+    SemanticConcurrentReads::TestHeldPublicationsReadTheSameFromOtherThreads();
     ChunkPlacementFx8::TestFx8ChunksPerEditAndViewportFirst();
     MathDiagramsFx8::Run();
     MathPaintAllocations::Run();

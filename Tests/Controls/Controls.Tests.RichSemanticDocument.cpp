@@ -1597,9 +1597,79 @@ void TestSemanticProjectionMalformedMapIsFatal()
     Require(DxUiFailureTests::ExpectFatalChild(L"semantic-map-defect"),
             "a malformed incremental semantic map is a fatal contract failure in every configuration");
 }
+// W7.1: the revision-5 shapes the equality oracles compare read every value a parse and a semantic publication publish.
+// While the public records keep their revision-5 layout the shapes have the same size field for field, so a field added to a
+// public record without a flattened twin fails to compile here; the values are compared one by one besides.
+void TestRevision5ShapesReadEveryPublishedValue()
+{
+    using namespace DxUi::RichText;
+    static_assert(sizeof(Revision5Shapes::Node) == sizeof(MarkdownNode), "every MarkdownNode field has a flattened twin");
+    static_assert(sizeof(Revision5Shapes::Inline) == sizeof(MarkdownInline), "every MarkdownInline field has a flattened twin");
+    static_assert(sizeof(Revision5Shapes::Footnote) == sizeof(MarkdownFootnote), "every MarkdownFootnote field has a flattened twin");
+    static_assert(sizeof(Revision5Shapes::Element) == sizeof(SemanticElement), "every SemanticElement field has a flattened twin");
+    static_assert(sizeof(Revision5Shapes::Heading) == sizeof(SemanticHeading), "every SemanticHeading field has a flattened twin");
+    MarkdownParser parser;
+    parser.Begin(SemanticProjectionTests::RichBase() + L"\n[^n]: note with [^n] reference\n\nText[^n] and <b>html</b>.\n", 1u, MarkdownProfile::RichMarkdown);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    const auto syntax = parser.Published();
+    Require(syntax != nullptr, "the shape document parses");
+    const auto flat = Revision5Shapes::Flatten(*syntax);
+    Require(flat.source == syntax->Source() && flat.nodes.size() == syntax->Nodes().size() && flat.inlines.size() == syntax->Inlines().size() &&
+                flat.lexemes.size() == syntax->Lexemes().size() && flat.blocks.size() == syntax->Blocks().size() &&
+                flat.emptyLines.size() == syntax->EmptyLines().size() && flat.diagnostics.size() == syntax->Diagnostics().size() &&
+                flat.footnotes.size() == syntax->Footnotes().size() && flat.footnoteReferences.size() == syntax->FootnoteReferences().size(),
+            "the flattened syntax holds every record");
+    Require(! syntax->Footnotes().empty(), "the shape document has footnotes");
+    for (std::size_t index = 0u; index < flat.nodes.size(); ++index)
+    {
+        const auto& a = flat.nodes[index];
+        const auto& b = syntax->Nodes()[index];
+        Require(a.block.source == b.block.source && a.block.kind == b.block.kind && a.identity == b.identity && a.parent == b.parent &&
+                    a.firstChild == b.firstChild && a.nextSibling == b.nextSibling && a.lines.size() == b.lines.size() && a.firstInline == b.firstInline &&
+                    a.label == b.label && a.destination == b.destination && a.title == b.title,
+                "a flattened node reads its node");
+    }
+    for (std::size_t index = 0u; index < flat.inlines.size(); ++index)
+    {
+        const auto& a = flat.inlines[index];
+        const auto& b = syntax->Inlines()[index];
+        Require(a.kind == b.kind && a.source == b.source && a.value == b.value && a.destination == b.destination && a.title == b.title &&
+                    a.filteredHtmlOpeners == b.filteredHtmlOpeners && a.firstChild == b.firstChild && a.nextSibling == b.nextSibling && a.wiki == b.wiki,
+                "a flattened inline reads its inline");
+    }
+    for (std::size_t index = 0u; index < flat.lexemes.size(); ++index)
+        Require(flat.lexemeValues[index] == syntax->LexemeValue(index), "a flattened lexeme carries its value");
+    SemanticBuilder builder;
+    const auto document = SemanticProjectionTests::CompleteBuild(builder, syntax, 4096u);
+    Require(document != nullptr, "the shape document builds");
+    const auto shape = Revision5Shapes::Flatten(*document);
+    Require(shape.display == document->Map().Display() && shape.spans.size() == document->Map().Spans().size() &&
+                shape.runs.size() == document->Runs().size() && shape.sourceRuns.size() == document->SourceRuns().size() &&
+                shape.elements.size() == document->Elements().size() && shape.paragraphs.size() == document->Paragraphs().size() &&
+                shape.headings.size() == document->Headings().size() && shape.navigation.size() == document->Navigation().size() &&
+                shape.diagnostics.size() == document->Diagnostics().size(),
+            "the flattened publication holds every record");
+    for (std::size_t index = 0u; index < shape.elements.size(); ++index)
+    {
+        const auto& a = shape.elements[index];
+        const auto& b = document->Elements()[index];
+        Require(a.role == b.role && a.source == b.source && a.display == b.display && a.parent == b.parent && a.firstChild == b.firstChild &&
+                    a.nextSibling == b.nextSibling && a.syntaxNode == b.syntaxNode && a.blockIdentity == b.blockIdentity && a.name == b.name &&
+                    a.destination == b.destination && a.title == b.title && a.rows == b.rows && a.columns == b.columns,
+                "a flattened element reads its element");
+    }
+    // The digest sees a change of one unit of one string.
+    auto changed = shape;
+    Require(! changed.elements.empty(), "the shape document has elements");
+    changed.elements.back().name += L'x';
+    Require(Revision5Shapes::Hash(changed) != Revision5Shapes::Hash(shape) && Revision5Shapes::Hash(*document) == Revision5Shapes::Hash(shape),
+            "the digest covers element names and reproduces itself");
+}
 void RunRichSemanticDocumentTests()
 {
     DXUI_RUN_TEST(TestSemanticProjectionMalformedMapIsFatal);
+    DXUI_RUN_TEST(TestRevision5ShapesReadEveryPublishedValue);
     DXUI_RUN_TEST(TestRichSemanticCalloutBodyLiteralHtml);
     DXUI_RUN_TEST(TestSemanticProjectionEditFuzzEqualsFreshBuild);
     DXUI_RUN_TEST(TestSemanticProjectionPerInsertWorkAtCapacity);
