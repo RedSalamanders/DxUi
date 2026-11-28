@@ -461,7 +461,7 @@ policy, erase its findings or close this section.
 ## D-CV1 — shared code conventions (RedHome CV-6-08)
 
 Step CV-6-08 of the cross-repository
-[convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/Specs/Plans/WIP/Convergence_2026-11-17.md)
+[convergence plan](https://github.com/RedSalamanders/RedHome/blob/main/wiki/Working-From-RedHome.md#plan-and-owner-decisions)
 gives each code convention one target in every repository (register section H). These rows move DxUi. One row per
 pull request with its `Changes/` fragment; the merge gate is RedHome decision D21: pull request checks pass and the
 six profiles build with zero warnings, with tests recorded as "tests deferred (D21)" until the global test pass.
