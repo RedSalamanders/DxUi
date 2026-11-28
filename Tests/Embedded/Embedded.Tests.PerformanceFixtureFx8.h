@@ -74,13 +74,15 @@ inline constexpr DocumentShape kSmallShape{8192u - 256u, 250u, 25u};
 // rendering, Subtle presentation): semantic geometry, no v0 chunks. W7.3 is about the v0 document layout, which runs only
 // without a semantic document: "source" is Source mode, laid out in v0 chunks of about 1,024 units at their own origins;
 // "multiplier" is Rich mode without Markdown rendering and a line-height multiplier of 1.5, laid out in the same v0
-// chunks, spaced uniformly with the whole document's inputs (no whole-document layout since W7.3). Each comes suite-sized
-// and full-sized.
+// chunks, spaced uniformly with the whole document's inputs (no whole-document layout since W7.3). "plain" is the rendered
+// semantic view in the Default Markdown presentation (W7.5: its tables are not measured, columns share the width equally,
+// and fences are not numbered). Each comes suite-sized and full-sized.
 enum class Presentation : uint8_t
 {
     Semantic,
     Source,
     Multiplier,
+    Plain,
 };
 
 inline constexpr std::array kVariants{
@@ -90,6 +92,8 @@ inline constexpr std::array kVariants{
     Variant{"source-full", 1280u, 720u, 96.0f, false, true},
     Variant{"multiplier", 800u, 600u, 96.0f, false},
     Variant{"multiplier-full", 1280u, 720u, 96.0f, false, true},
+    Variant{"plain", 800u, 600u, 96.0f, false},
+    Variant{"plain-full", 1280u, 720u, 96.0f, false, true},
 };
 
 [[nodiscard]] inline const DocumentShape& ShapeOf(const Variant& variant) noexcept
@@ -100,6 +104,7 @@ inline constexpr std::array kVariants{
 {
     return variant.name.starts_with("source")       ? Presentation::Source
            : variant.name.starts_with("multiplier") ? Presentation::Multiplier
+           : variant.name.starts_with("plain")      ? Presentation::Plain
                                                     : Presentation::Semantic;
 }
 
@@ -176,9 +181,11 @@ public:
         editor_                    = owned.get();
         editor_->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::RichMarkdown);
         const Presentation presentation = PresentationOf(context.variant);
-        editor_->SetMarkdownRenderingEnabled(presentation == Presentation::Semantic);
+        editor_->SetMarkdownRenderingEnabled(presentation == Presentation::Semantic || presentation == Presentation::Plain);
         auto appearance                 = editor_->GetAppearance();
-        appearance.markdownPresentation = DxUi::RichText::MarkdownPresentationStyle::Subtle; // numbered fences, measured tables
+        appearance.markdownPresentation = presentation == Presentation::Plain
+                                              ? DxUi::RichText::MarkdownPresentationStyle::Default
+                                              : DxUi::RichText::MarkdownPresentationStyle::Subtle; // numbered fences, measured tables
         if (presentation == Presentation::Multiplier)
             appearance.lineHeightMultiplier = 1.5f;
         editor_->SetAppearance(appearance);
@@ -306,7 +313,8 @@ inline constexpr Definition kDefinition{
                   "presentation, embedded host; each step is one action settled through every owner turn of its preparation. Variant full is the plan's document "
                   "(65,280 units); default keeps every object and action at 7,936 units, a 250-line fence and a 25-row table. Variants source and "
                   "multiplier (each with a -full form) lay the same document out through the v0 document layout: Source mode in chunks, and Rich mode "
-                  "without Markdown rendering at line height 1.5, also in chunks.",
+                  "without Markdown rendering at line height 1.5, also in chunks. Variants plain and plain-full render the document in the Default "
+                  "Markdown presentation (W7.5: tables not measured, fences not numbered).",
     .budgets    = kBudgets,
     .hosts      = kEmbedded,
     .variants   = kVariants,

@@ -9,6 +9,7 @@
 #include "Controls.Tests.RichSemanticDocument.h"
 #include "Controls.Tests.RichSemanticGeometry.h"
 #include "Controls.Tests.RichSourceChanges.h"
+#include "Controls.Tests.RichTables.h"
 #include "Controls.Tests.RichTextEditor.h"
 #include "Controls.Tests.RichTextInput.h"
 #include "Controls.Tests.RichTextLayout.h"
@@ -2082,6 +2083,7 @@ void RunEditorControlTests()
     RunRichTextLayoutTests();
     RunRichDocumentLayoutTests();
     RunRichCodeBlockTests();
+    RunRichTableTests();
     RunRichTextEditorTests();
     RunRichTextInputTests();
     RunRichTextStoreTests();

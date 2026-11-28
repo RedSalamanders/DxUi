@@ -99,6 +99,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.MathPaintAllocations.h"
 #include "Embedded.Tests.PointerHit.h"
 #include "Embedded.Tests.PopupSurfaces.h"
+#include "Embedded.Tests.TablesFx8.h"
 // After the performance fixtures: the W2.1 gate drives FX5.
 #include "Embedded.Tests.AccessibilityBuildCost.h"
 #include "Embedded.Tests.AccessibilityResidency.h"
@@ -2152,6 +2153,7 @@ __declspec(noinline) static int RunFunctionalTests()
         MathDiagramsFx8::Run();
         MathPaintAllocations::Run();
         CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
+        TablesFx8::TestFx8TableWorkPerEdit();
         PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
         return 0;
     }
@@ -2178,6 +2180,12 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-code-blocks")
     {
         CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
+        return 0;
+    }
+    // Plan W7.5 alone: the FX8 table gates (table layouts and units compared per edit, measurements per width step).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tables")
+    {
+        TablesFx8::TestFx8TableWorkPerEdit();
         return 0;
     }
     // W3.5 alone: the embedded animation request (API revision 6) and its application-wake gates on FX1, FX13 and FX14.
@@ -2507,6 +2515,7 @@ __declspec(noinline) static int RunFunctionalTests()
     MathDiagramsFx8::Run();
     MathPaintAllocations::Run();
     CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
+    TablesFx8::TestFx8TableWorkPerEdit();
     ComboBoxPopupLayoutTests::Run(gpu);
     PopupSurfaceTests::Run(gpu);
     TextFieldPaintTests::Run(gpu);

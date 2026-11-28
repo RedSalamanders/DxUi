@@ -1843,7 +1843,10 @@ task numbering stays visible. Subtle code language badges and line numbers use f
 Adjacent labeled links reserve measured text space between boxes and use that corridor directly in LR/RL/TB/BT
 diagrams. Branching links also reserve cross-axis room between sibling boxes. Dense joins that mix fan-in and
 fan-out retain distinct exterior label lanes, as do other complex routes. Subtle table cells have ten-DIP side insets
-when space permits; inline-code chips add three DIP at each text endpoint in native layout metrics.
+when space permits; inline-code chips add three DIP at each text endpoint in native layout metrics. A Subtle table's
+column measurements are kept from one preparation to the next: typing outside a table or resizing the editor does not
+measure its cells again (a resize lays out only the cells at their new widths), while editing the table or changing its
+font, DPI, direction or presentation measures it again.
 
 Task markers use the current theme accent, with foreground ink in high contrast. Set
 `RichTextEditorAppearance::strikeCompletedTasks` (or `RichText::LayoutOptions::strikeCompletedTasks`) to opt into

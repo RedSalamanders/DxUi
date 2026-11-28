@@ -3295,6 +3295,10 @@ native object's minimum and share remaining width according to their wrappable
 content. Only when the summed minima exceed the viewport are those minima reduced
 proportionally, allowing DirectWrite's emergency character breaks. Tables draw
 horizontal row rules without vertical cell borders.
+The natural and minimum measurements do not depend on the viewport width: an edit outside a table and a width change keep
+them from the previous publication, and only the column allocation and the cells' own layouts follow the new width. Any
+change of what a cell displays or of the typography, DPI, reading direction, alignment or presentation measures the table
+again ([performance and resources](../Core/Core_PerformanceAndResources.md)).
 Opt-in `tableOverflow` on the editor appearance or pure layout options preserves
 those minima even when they exceed the viewport. The retained width includes the
 complete table; both reading directions use nonnegative physical coordinates so

@@ -62,6 +62,9 @@ extern thread_local std::size_t testRichPreparationFailureAttempts;
 // W2.3 negative control: while set, a formula carries without comparing its source (a deliberately wrong key), so the
 // incremental-versus-fresh oracle and the geometry tests must report a difference after an edit inside a formula.
 extern thread_local bool testRichMathCarryIgnoresSource;
+// W7.5 negative control: while set, a table's sizing carries whatever the layout options (a deliberately wrong key), so
+// the never-stale test must find a geometry that differs from a fresh one.
+extern thread_local bool testRichTableCarryIgnoresOptions;
 #endif
 struct SourceCaretHit
 {

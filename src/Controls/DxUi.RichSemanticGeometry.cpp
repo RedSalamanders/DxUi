@@ -52,6 +52,7 @@ thread_local std::size_t testRichMathConstantReads{};
 thread_local std::size_t testRichMathPreparations{};
 thread_local std::size_t testRichLiveMathPreparations{};
 thread_local bool testRichMathCarryIgnoresSource{};
+thread_local bool testRichTableCarryIgnoresOptions{};
 thread_local std::size_t testRichMathTextFormats{};
 thread_local std::span<const std::uint8_t> testRichMathTableOverride{};
 thread_local IDWriteFontCollection* testRichMathCollection{};
@@ -888,6 +889,27 @@ void SemanticDisplayInput(const SemanticDocument& document, MarkdownRange range,
         projection.runs.push_back({begin - range.first, end - begin, run->flags, run->heading});
     }
 }
+// A Subtle table's column sizing (W7.5). The natural and minimum width of each column and the widest leading-aligned
+// cell's layout (its probe) are measured at a width no table reaches, so they do not depend on the document's width;
+// only the allocated widths do. The published geometry keeps the measurements, and the next preparation carries them
+// when nothing they are made from changed (Preparation::CarryTableSizing).
+struct TableSizing
+{
+    TableSizing() : preferred(0u), minimum(0u), widths(0u), probeWidths(0u), probeParagraphs(0u), probes(0u)
+    {
+    }
+    std::size_t table{}, columns{};
+    std::size_t widthIndex{};
+    std::size_t firstParagraph{}; // The paragraph of the table's first cell.
+    float indent{}, preferredTotal{}, minimumTotal{}, scale{};
+    bool compressMinimum{};
+    bool objects{}; // An image, formula or diagram lies in the table: its measurements are never carried.
+    bool carried{}; // Measurements carried from the published geometry: no cell is measured.
+    SemanticParagraph firstContent;
+    std::vector<float> preferred, minimum, widths, probeWidths;
+    std::vector<std::size_t> probeParagraphs;
+    std::vector<std::unique_ptr<SemanticBox>> probes;
+};
 } // namespace
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
@@ -970,6 +992,9 @@ struct PreparedSemanticGeometry::State
     std::vector<std::unique_ptr<SemanticBox>> boxes;
     std::unique_ptr<MarkdownDecorations> decorations;
     std::unique_ptr<std::vector<std::shared_ptr<const PreparedLayout>>> codeLabels; // Badges are shared through CodeLayoutCache (W7.6).
+    // The Subtle presentation's table sizing of this generation, in document order, which the next preparation may carry
+    // (W7.5): at most one natural and minimum width and one probe layout per column of each table. Null in Default.
+    std::unique_ptr<std::vector<std::unique_ptr<TableSizing>>> tableSizing;
     struct CodeNumber
     {
         std::shared_ptr<const PreparedLayout> layout; // Shared through CodeLayoutCache (W7.6): never prepared again.
@@ -1235,20 +1260,6 @@ struct PreparedSemanticGeometry::Preparation
     std::vector<CaretAnchor> caretAnchors;
     std::vector<CaretSite> caretSites;
     std::vector<std::size_t> sourceBoxes;
-    struct TableSizing
-    {
-        TableSizing() : preferred(0u), minimum(0u), widths(0u), probeWidths(0u), probeParagraphs(0u), probes(0u)
-        {
-        }
-        std::size_t table{}, columns{};
-        std::size_t widthIndex{};
-        float indent{}, preferredTotal{}, minimumTotal{}, scale{};
-        bool compressMinimum{};
-        SemanticParagraph firstContent;
-        std::vector<float> preferred, minimum, widths, probeWidths;
-        std::vector<std::size_t> probeParagraphs;
-        std::vector<std::unique_ptr<SemanticBox>> probes;
-    };
     // Stable owners avoid MSVC Debug's allocating noexcept vector moves when
     // another table grows this collection during an allocation sweep.
     std::unique_ptr<std::vector<std::unique_ptr<TableSizing>>> tableSizing;
@@ -1611,9 +1622,8 @@ struct PreparedSemanticGeometry::Preparation
         const auto& content = paragraphs[index];
         if (state->options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.table != MarkdownNoNode && ! markerTableMeasured)
         {
-            MeasureTableOne(index, content);
             markerTableMeasured = true;
-            return true;
+            return MeasureTableOne(index, content);
         }
         markerTableMeasured = false;
         ++markerIndex;
@@ -1708,7 +1718,144 @@ struct PreparedSemanticGeometry::Preparation
         const auto found   = std::ranges::find_if(tables, [table](const auto& sizing) { return sizing->table == table; });
         return found == tables.end() ? nullptr : found->get();
     }
-    void MeasureTableOne(std::size_t paragraphIndex, const SemanticParagraph& content)
+    // The published generation tables are carried from (W7.5): set by Begin only when it was prepared with the same factory,
+    // in the Subtle presentation, outside the oracle's fresh scene. Its options may differ from this preparation's.
+    const State* previousTableState{};
+    // A table's source is compared with the previous generation's once per preparation, and the result is recorded here
+    // for every cell's reuse check and for the carry of its sizing (W7.5). In table order.
+    struct TableMatch
+    {
+        std::size_t table = MarkdownNoNode, previous = MarkdownNoNode;
+        bool same{};
+    };
+    std::vector<TableMatch> tableMatches = std::vector<TableMatch>(0u);
+    const State* TablePrevious() const noexcept
+    {
+        return previousState ? previousState : previousTableState;
+    }
+    // Whether table `previous` of the previous generation and `table` of this one are the same table with the same source:
+    // the role, block identity and shape, then one comparison of the table's whole source, recorded on the table.
+    bool SameTableSource(std::size_t previous, std::size_t table)
+    {
+        const auto* old = TablePrevious();
+        if (! old || previous >= old->document->Elements().size() || table >= state->document->Elements().size())
+            return false;
+        const auto found = std::ranges::lower_bound(tableMatches, table, {}, &TableMatch::table);
+        if (found != tableMatches.end() && found->table == table && found->previous == previous)
+            return found->same;
+        const auto& left  = old->document->Elements()[previous];
+        const auto& right = state->document->Elements()[table];
+        bool same         = left.role == SemanticRole::Table && right.role == SemanticRole::Table && left.blockIdentity != 0u &&
+                            left.blockIdentity == right.blockIdentity && left.rows == right.rows && left.columns == right.columns;
+        // The same document holds the same table at the same index: nothing to compare.
+        if (same && (old->document != state->document || previous != table))
+        {
+            if (left.source.last - left.source.first == right.source.last - right.source.first)
+                DxUi::Detail::Work().rich.tableReuseUnitsCompared += right.source.last - right.source.first;
+            same = old->document->Syntax()->Slice(left.source) == state->document->Syntax()->Slice(right.source);
+        }
+        if (found != tableMatches.end() && found->table == table)
+            *found = {table, previous, same};
+        else
+            tableMatches.insert(found, {table, previous, same});
+        return same;
+    }
+    // The previous generation's element of `table` when the semantic builder took the top-level block holding it from the
+    // previous publication unchanged (W7.1), or MarkdownNoNode. The carry of a table's sizing (W7.5) rests on exactly this
+    // fact from the builder, read here and nowhere else: a block the projection index marks as reused from block `b` of the
+    // previous publication has the display text, the spans (their kinds decide the first-strong direction), the style runs
+    // and the enclosing list items' task states of that block, shifted only; its element indices move by the difference of
+    // the two cuts. Today the builder copies the block (SemanticBuilder CopyBlocks); whatever its storage becomes, this
+    // function must keep returning an element only when that holds, or the carried measurements could be stale.
+    std::size_t CopiedTable(std::size_t table) const noexcept
+    {
+        const auto* old = previousTableState;
+        if (old->document == state->document)
+            return table;
+        const auto* index    = SemanticExtensionAccess::ProjectionIndex(*state->document);
+        const auto* oldIndex = SemanticExtensionAccess::ProjectionIndex(*old->document);
+        if (! index || ! oldIndex || index->previousIdentity != old->document->Identity() || index->blocks.empty())
+            return MarkdownNoNode;
+        const auto block = std::upper_bound(index->blocks.begin(), index->blocks.end(), table, [](auto value, const auto& cut) { return value < cut.element; });
+        if (block == index->blocks.begin() || block == index->blocks.end() || std::prev(block)->reusedFrom >= oldIndex->blocks.size())
+            return MarkdownNoNode;
+        const auto& cut     = *std::prev(block);
+        const auto previous = table - cut.element + oldIndex->blocks[cut.reusedFrom].element;
+        return previous < old->document->Elements().size() ? previous : MarkdownNoNode;
+    }
+    // Whether an image, formula or diagram lies in the table's display: their sizes enter the measurement.
+    bool TableHasObjects(std::size_t table) const noexcept
+    {
+        const auto display = state->document->Elements()[table].display;
+        const auto inside  = [&](MarkdownRange range) noexcept { return range.first < display.last && range.last > display.first; };
+        if (state->images && std::ranges::any_of(state->images->placements, [&](const auto& image) { return inside(image.display); }))
+            return true;
+        return state->native && std::ranges::any_of(state->native->placements, [&](const auto& placement) {
+            return placement.display >= display.first && placement.display < display.last;
+        });
+    }
+    // Carries a table's sizing from the published generation (W7.5) when every input of its measurements is unchanged:
+    // the same factory (Begin), the same layout options apart from the width while both are below the measuring width,
+    // the same table source (recorded), a display copied unchanged by the semantic builder, and no inline object.
+    // Only the allocated widths and the drawn cells depend on the width; they are computed and laid again.
+    void CarryTableSizing(TableSizing& sizing)
+    {
+        const auto* old = previousTableState;
+        if (! old || ! old->tableSizing || sizing.objects)
+            return;
+        auto prior = old->options;
+        if (std::max(prior.widthDip, MeasuringWidth) != std::max(state->options.widthDip, MeasuringWidth))
+            return;
+        prior.widthDip   = state->options.widthDip;
+        bool sameOptions = SameOptions(prior, state->options);
+#if DXUI_ENABLE_DIAGNOSTICS
+        sameOptions = sameOptions || testRichTableCarryIgnoresOptions;
+#endif
+        if (! sameOptions)
+            return;
+        const auto previous = CopiedTable(sizing.table);
+        if (previous == MarkdownNoNode || ! SameTableSource(previous, sizing.table))
+            return;
+        const auto& tables = *old->tableSizing;
+        const auto found   = std::ranges::lower_bound(tables, previous, {}, [](const auto& entry) { return entry->table; });
+        if (found == tables.end() || (*found)->table != previous || (*found)->objects || (*found)->columns != sizing.columns)
+            return;
+        const auto& from      = **found;
+        const auto paragraphs = state->document->Paragraphs();
+        std::vector<std::size_t> probeParagraphs(sizing.columns, MarkdownNoNode);
+        for (std::size_t column = 0u; column < sizing.columns; ++column)
+        {
+            if (from.probeParagraphs[column] == MarkdownNoNode)
+                continue;
+            if (! from.probes[column] || from.probeParagraphs[column] < from.firstParagraph)
+                return;
+            const auto owner = from.probeParagraphs[column] - from.firstParagraph + sizing.firstParagraph;
+            if (owner >= paragraphs.size() || paragraphs[owner].table != sizing.table || paragraphs[owner].column != column)
+                return;
+            probeParagraphs[column] = owner;
+        }
+        sizing.preferred       = from.preferred;
+        sizing.minimum         = from.minimum;
+        sizing.preferredTotal  = from.preferredTotal;
+        sizing.minimumTotal    = from.minimumTotal;
+        sizing.probeWidths     = from.probeWidths;
+        sizing.probeParagraphs = std::move(probeParagraphs);
+        for (std::size_t column = 0u; column < sizing.columns; ++column)
+            if (sizing.probeParagraphs[column] != MarkdownNoNode)
+            {
+                auto probe            = std::make_unique<SemanticBox>();
+                probe->paragraph      = paragraphs[sizing.probeParagraphs[column]];
+                probe->width          = from.probes[column]->width;
+                probe->layout         = from.probes[column]->layout;
+                sizing.probes[column] = std::move(probe);
+            }
+        sizing.carried = true;
+    }
+    // Cells are measured unwrapped at this width (or the document's, if wider).
+    static constexpr float MeasuringWidth = 1048576.0f;
+    // Measures one cell for its table's column sizing; true when a layout was prepared. A carried table's cells take one
+    // block step each and prepare nothing.
+    bool MeasureTableOne(std::size_t paragraphIndex, const SemanticParagraph& content)
     {
         if (! content.columns || content.column >= content.columns || content.columns > SemanticDocument::MaximumParagraphs)
             Failure::FailContract(E_UNEXPECTED);
@@ -1718,10 +1865,11 @@ struct PreparedSemanticGeometry::Preparation
             if (! tableSizing)
                 Failure::FailContract(E_UNEXPECTED);
             tableSizing->push_back(std::make_unique<TableSizing>());
-            sizing               = tableSizing->back().get();
-            sizing->table        = content.table;
-            sizing->columns      = content.columns;
-            sizing->firstContent = content;
+            sizing                 = tableSizing->back().get();
+            sizing->table          = content.table;
+            sizing->columns        = content.columns;
+            sizing->firstContent   = content;
+            sizing->firstParagraph = paragraphIndex;
             sizing->preferred.assign(content.columns, 24.0f);
             sizing->preferredTotal = 24.0f * static_cast<float>(content.columns);
             sizing->minimum.assign(content.columns, 24.0f);
@@ -1729,19 +1877,24 @@ struct PreparedSemanticGeometry::Preparation
             sizing->probeWidths.assign(content.columns, -1.0f);
             sizing->probeParagraphs.assign(content.columns, MarkdownNoNode);
             sizing->probes.resize(content.columns);
+            sizing->objects = TableHasObjects(content.table);
+            CarryTableSizing(*sizing);
         }
         if (sizing->columns != content.columns)
             Failure::FailContract(E_UNEXPECTED);
+        if (sizing->carried)
+            return false;
         LayoutOptions options    = state->options;
         options.readingDirection = ParagraphDirection(*state->document, content, state->options);
-        options.widthDip         = std::max(state->options.widthDip, 1048576.0f);
+        options.widthDip         = std::max(state->options.widthDip, MeasuringWidth);
         options.textAlignment    = DWRITE_TEXT_ALIGNMENT_LEADING;
         PreparedLayoutAccess::SemanticInput projection;
         PrepareBodyInput(content, projection);
         PreparedLayout measured;
         nativeFailure = PreparedLayoutAccess::PrepareSemantic(measured, state->factory.get(), projection, options, true);
         if (FAILED(nativeFailure))
-            return;
+            return false;
+        ++DxUi::Detail::Work().rich.tableProbeLayouts;
         const auto textBounds         = PreparedLayoutAccess::HorizontalTextBounds(measured);
         float textWidth               = std::max(0.0f, textBounds.second);
         float minimumWidth            = PreparedLayoutAccess::MinimumTextWidth(measured);
@@ -1771,13 +1924,13 @@ struct PreparedSemanticGeometry::Preparation
             includeObjectWidth(state->document->Elements()[diagram->element].display, static_cast<float>(extent.width));
         }
         if (FAILED(nativeFailure))
-            return;
+            return false;
         const auto minimum = minimumWidth + 20.0f;
         const auto width   = std::max(textWidth + 20.0f, minimum);
         if (! std::isfinite(width) || ! std::isfinite(minimum) || width <= 0.0f)
         {
             nativeFailure = E_BOUNDS;
-            return;
+            return false;
         }
         const auto previous               = sizing->preferred[content.column];
         sizing->preferred[content.column] = std::max(previous, width);
@@ -1802,6 +1955,7 @@ struct PreparedSemanticGeometry::Preparation
             sizing->probeParagraphs[content.column] = paragraphIndex;
             sizing->probes[content.column]          = std::move(probe);
         }
+        return true;
     }
     void AllocateTableOne()
     {
@@ -2081,14 +2235,13 @@ struct PreparedSemanticGeometry::Preparation
                 return image.display.first >= content.display.first && image.display.last <= content.display.last;
             }));
             const bool ownsProbe        = sizing->probeParagraphs[content.column] == paragraph;
+            // The probe stays with the sizing, which the published generation keeps for the next one to carry (W7.5).
             if (ownsProbe && measured && measured->paragraph.display == content.display && ! hasInlineObjects && ! localRtl &&
                 options.textAlignment == DWRITE_TEXT_ALIGNMENT_LEADING && measured->width <= options.widthDip)
             {
-                box->layout = std::move(measured->layout);
+                box->layout = measured->layout;
                 box->height = box->layout.Height();
             }
-            if (ownsProbe)
-                measured.reset();
         }
         if (! box->layout.Ready())
         {
@@ -2164,16 +2317,10 @@ struct PreparedSemanticGeometry::Preparation
                                                       : right != MarkdownNoNode && left < oldNodes.size() && right < newNodes.size() &&
                                                             oldNodes[left].identity != 0u && oldNodes[left].identity == newNodes[right].identity;
                     };
+                    // The table's source is compared once per preparation, not once per cell (W7.5).
                     bool sameTable = old.paragraph.table == MarkdownNoNode && content.table == MarkdownNoNode;
-                    if (old.paragraph.table != MarkdownNoNode && content.table != MarkdownNoNode &&
-                        old.paragraph.table < previousState->document->Elements().size() && content.table < next.document->Elements().size())
-                    {
-                        const auto& left  = previousState->document->Elements()[old.paragraph.table];
-                        const auto& right = next.document->Elements()[content.table];
-                        sameTable         = left.role == SemanticRole::Table && right.role == SemanticRole::Table && left.blockIdentity != 0u &&
-                                            left.blockIdentity == right.blockIdentity && left.rows == right.rows && left.columns == right.columns &&
-                                            previousState->document->Syntax()->Slice(left.source) == next.document->Syntax()->Slice(right.source);
-                    }
+                    if (old.paragraph.table != MarkdownNoNode && content.table != MarkdownNoNode)
+                        sameTable = SameTableSource(old.paragraph.table, content.table);
                     bool sameNative = (! old.native && ! native);
                     if (old.native && native)
                     {
@@ -2252,6 +2399,8 @@ struct PreparedSemanticGeometry::Preparation
                 if (FAILED(nativeFailure))
                     return;
                 lastLayoutCalls = 1u;
+                if (table)
+                    ++DxUi::Detail::Work().rich.tableCellLayouts;
                 if (emptySite)
                 {
                     auto cached       = std::make_unique<EmptyLayout>();
@@ -2660,6 +2809,10 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     // all: IsFreshPreparationForTest is the seam W2.3 added for carrying (above), a thread-local flag read in every
     // configuration and set only by Detail::SetFreshPreparationForTest (not a public API, called by the oracle alone), so a
     // shipping process always uses the cache.
+    // A Subtle table's column sizing carries from the published generation, as the prepared objects above do (W7.5): with
+    // the same factory, never into the oracle's fresh scene; the options are compared per table, apart from the width.
+    if (carry && state_ && state_->factory.get() == factory && state_->tableSizing && options.markdownPresentation == MarkdownPresentationStyle::Subtle)
+        next->previousTableState = state_.get();
     if (options.markdownPresentation == MarkdownPresentationStyle::Subtle && ! IsFreshPreparationForTest())
     {
         if (! codeLayouts_)
@@ -3453,7 +3606,8 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                     return result;
                 }
                 work.state->BuildHoverIndex();
-                state_ = std::move(work.state);
+                work.state->tableSizing = std::move(work.tableSizing); // Carried by the next preparation (W7.5).
+                state_                  = std::move(work.state);
                 if (codeLayouts_)
                     codeLayouts_->Publish();
                 next_.reset();

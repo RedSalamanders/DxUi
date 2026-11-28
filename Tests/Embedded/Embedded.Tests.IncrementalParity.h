@@ -235,6 +235,7 @@ inline void TestEmbeddedIncrementalParityScripts(GraphicsFixture& gpu)
     RunParityScript(RichScript<EmbeddedParityScene>(), make, "embedded", kReplay);
     RunParityScript(RichBlocksScript<EmbeddedParityScene>(), make, "embedded", kReplay);
     RunParityScript(RichCodeBlocksScript<EmbeddedParityScene>(), make, "embedded", kReplay); // W7.6
+    RunParityScript(RichTablesScript<EmbeddedParityScene>(), make, "embedded", kReplay);     // W7.5
     RunParityScript(RichObjectsScript<EmbeddedParityScene>(), make, "embedded", kReplay);
     {
         // W6.3; Debug builds also compare every pruned preparation pass of both scenes with a whole layout.

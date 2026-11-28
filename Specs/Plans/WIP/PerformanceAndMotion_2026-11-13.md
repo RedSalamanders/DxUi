@@ -1467,7 +1467,7 @@ in [performance and resources](../../Core/Core_PerformanceAndResources.md) updat
     whole-document flattens on insert, arrow, Backspace, Ctrl+arrow, Ctrl+Backspace, Enter and double-click 0.
   - **Needs**: `W0.1`. **Size**: M.
 
-- [ ] **W7.5 Tables.**
+- [x] **W7.5 Tables.**
   - **Why**: table measurement runs only in the Subtle presentation (`DxUi.RichSemanticGeometry.cpp:1421`, `:1426`)
     with one layout per cell (`:1561-1562`), and is not carried across edits: about R·C = 1,000 layouts per prose edit
     for 200×5, and 2·R·C − C = 1,995 per resize step (`:2445-2446`). In every presentation, each cell's reuse check

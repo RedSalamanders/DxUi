@@ -366,7 +366,10 @@ snapshot, delta and receipt.
   each math font read from DirectWrite (`mathFontReads`; plan item `W7.7`).
   It counts each line number layout (`codeNumberLayouts`) and language badge layout (`codeBadgeLayouts`) of a numbered code
   fence that it builds rather than takes from the layout cache; a prepared text layout counts each DirectWrite
-  `HitTestTextPosition` call that reads a caret box (`caretHitTests`).
+  `HitTestTextPosition` call that reads a caret box (`caretHitTests`). For tables (plan item `W7.5`) it counts each
+  width-independent cell measurement of the Subtle column sizing it prepares rather than carries (`tableProbeLayouts`),
+  each table cell layout it prepares for drawing rather than reuses or carries (`tableCellLayouts`), and the source units
+  it compares to decide whether a table's cells may be reused or its sizing carried (`tableReuseUnitsCompared`).
   Document layout counts each text chunk it lays out rather than reuses (`chunksLaid`) and each whole-document layout it builds (`wholeLayoutsLaid`). Each owner turn of a
   `RichTextEditor`'s cooperative content preparation counts `preparationTurns`.
   A semantic build also counts the top-level blocks it reuses (`semanticBlocksReused`) and what it copies from the
@@ -2159,6 +2162,24 @@ prose insert, Enter, arrow key and insert next to the table are 0, and 0 per cha
 no new distinct number; a line added builds exactly the numbers no fence has yet,
 `TestRichCodeBlockLayoutsAreSharedAcrossEdits`); a width step builds no number layout and at most one badge layout per
 language (`Embedded.Tests.CodeBlocksFx8.h`).
+A table's cells are reused by a check that compares the table's source with the previous generation's once per preparation,
+not once per cell: the result is recorded for the table and every cell's check reads it, so a preparation compares at most
+the table's source length per table (`rich.tableReuseUnitsCompared`; on `FX8`'s 200x5 table 6,523 units per keystroke, where
+each of its 1,000 cells compared the whole table before, 6.5 million units). A Subtle table's column measurements (each
+column's natural and minimum width, measured unwrapped at 1,048,576 DIP, and the widest leading-aligned cell's layout, its
+probe) carry from the published generation into the next one, as prepared objects do: the published geometry keeps them
+(per column four widths and at most one probe layout, for its own generation only), the oracle's fresh scene carries
+nothing, and a carry needs the same DirectWrite factory, layout options equal apart from the width while both widths stay
+below the measuring width, a table whose top-level block the semantic builder reused from the previous publication (so its
+display text, spans, runs and enclosing task state are unchanged), the same recorded table source, and no image, formula or
+diagram inside the table. Otherwise the table is measured again (`rich.tableProbeLayouts`). A width step therefore measures
+no cell and lays only the drawn cells again (`rich.tableCellLayouts`; changing a layout's width costs as much as creating
+it on this Windows build, `W6.1`). Each change of an input is tested against a geometry prepared with no previous
+generation (`TestRichTableMeasurementsAreNeverStale`). A carried table's cells still take one block step each, so a turn
+stays bounded by its block steps (`TestRichTableTurnsAreBoundedWhenCarried`). On `FX8`, table layouts created per
+one-character insert or Enter outside the table are 0 in the Subtle presentation (1,005 measurements before), units
+compared are at most the table's length in Subtle and Default, and a width step measures nothing (1,005 before)
+(`Embedded.Tests.TablesFx8.h`).
 Count whole-layout work separately from chunk reuse. Owner preparation may construct that cache; cached
 embedded composition must allocate and prepare nothing. `PreparedDocumentLayout::Draw`
 uses only published reference/chunk layouts and never creates a compatibility layout,

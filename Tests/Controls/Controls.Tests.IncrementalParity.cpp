@@ -207,6 +207,13 @@ void TestNativeIncrementalParityRichCodeBlocks()
     RunParityScript(RichCodeBlocksScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
 }
 
+// W7.5: Subtle table measurements carried across edits and width steps against a fresh preparation that measures every
+// cell: pixels equal at 96, 120 and 144 DPI, with theme, zoom, width, prose and cell steps.
+void TestNativeIncrementalParityRichTables()
+{
+    RunParityScript(RichTablesScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
 // W2.3: formulas, diagrams, raster images and SVG rasters carried across edits against a fresh preparation of every object.
 // W7.3: position-independent v0 chunks against a fresh preparation with the same chunking, Source and multiplier.
 void TestNativeIncrementalParityRichChunks()
@@ -615,6 +622,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityRich);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichBlocks);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichCodeBlocks);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRichTables);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichObjects);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichObjectsDetectsAWrongCarry);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichChunks);

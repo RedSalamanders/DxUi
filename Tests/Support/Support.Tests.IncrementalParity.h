@@ -1270,6 +1270,89 @@ template <typename Scene> [[nodiscard]] ParityScript<Scene> RichCodeBlocksScript
 {
     return {"richCodeBlocks", kRichCodeBlocksSeeds, 28u, &BuildRichCodeBlocksScene<Scene>, &StepRichCodeBlocks<Scene>};
 }
+// Script "richTables" (W7.5): measured tables (the Subtle presentation) in a rich editor, a wide one and a narrow one, with
+// typing in prose and in a cell, Enter in prose, width changes (the measurements carry, the cells are laid again), DPI
+// changes, zoom (font size) changes and theme changes. The incremental scene carries the previous publication's column
+// measurements; the fresh scene measures every cell again.
+inline constexpr std::array<uint64_t, 2u> kRichTablesSeeds{0x5EED0121u, 0x5EED0122u};
+template <typename Scene> void BuildRichTablesScene(Scene& scene)
+{
+    BuildRichScene(scene);
+    auto* editor      = static_cast<DxUi::RichTextEditor*>(scene.slots[1]);
+    std::wstring text = L"# Tables\r\n\r\nProse before the tables.\r\n\r\n| Name | Kind | Note |\r\n| --- | :-: | --: |\r\n";
+    for (size_t row = 0u; row < 24u; ++row)
+        text +=
+            std::format(L"| item{} | k{} | {} |\r\n", row, row % 3u, row % 5u == 2u ? std::wstring(L"a longer note that wraps") : std::to_wstring(row * 7u));
+    text += L"\r\nBetween the tables.\r\n\r\n| x | y |\r\n| - | - |\r\n| short | a much longer cell of several words that wraps when narrow |\r\n"
+            L"| **bold** `code` | [link](https://example.test/) |\r\n\r\nLast paragraph.\r\n";
+    editor->SetText(text);
+    auto appearance                 = editor->GetAppearance();
+    appearance.markdownPresentation = DxUi::RichText::MarkdownPresentationStyle::Subtle;
+    editor->SetAppearance(appearance);
+    editor->SetBounds(D2D1::RectF(12, 12, 620, 440));
+}
+template <typename Scene> void StepRichTables(Scene& scene, Rng& rng, size_t /*step*/)
+{
+    auto* editor     = static_cast<DxUi::RichTextEditor*>(scene.slots[1]);
+    const auto place = [&](std::wstring_view marker, size_t after)
+    {
+        const std::wstring text = editor->GetText();
+        const size_t at         = text.find(marker);
+        if (at != std::wstring::npos)
+            editor->SetSelection({at + after, at + after});
+    };
+    switch (rng.Below(9u))
+    {
+        case 0u:
+        case 1u:
+            NoteStep("table prose character");
+            place(L"Prose before the tables.", 5u);
+            scene.Character(L"abc"[rng.Below(3u)]);
+            break;
+        case 2u:
+            NoteStep("table cell character");
+            place(L"| item7 |", 6u);
+            scene.Character(L"xyz"[rng.Below(3u)]);
+            break;
+        case 3u:
+            NoteStep("table prose enter");
+            place(L"Between the tables.", 7u);
+            scene.Key(VK_RETURN);
+            break;
+        case 4u:
+        case 5u:
+        {
+            NoteStep("table width");
+            D2D1_RECT_F bounds = editor->GetBounds();
+            bounds.right       = 200.0f + 420.0f * rng.Unit();
+            editor->SetBounds(bounds);
+            break;
+        }
+        case 6u:
+        {
+            NoteStep("table dpi");
+            constexpr std::array<UINT, 3u> dpis{96u, 120u, 144u};
+            scene.SetDpi(dpis[rng.Below(3u)]);
+            break;
+        }
+        case 7u:
+        {
+            NoteStep("table zoom");
+            auto appearance = editor->GetAppearance();
+            appearance.zoom = 0.85f + 0.4f * rng.Unit();
+            editor->SetAppearance(appearance);
+            break;
+        }
+        default:
+            NoteStep("table theme");
+            scene.Host().SetTheme(ParityTheme(! scene.Host().GetTheme().dark));
+            break;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> RichTablesScript() noexcept
+{
+    return {"richTables", kRichTablesSeeds, 28u, &BuildRichTablesScene<Scene>, &StepRichTables<Scene>};
+}
 
 // The registry's rows read populated before the drop on the controls and rich scenes together, except those the scenes
 // cannot populate (listed with the reason). A row that reads 0 on a scene that exercises it is not counting what it drops.

@@ -185,6 +185,9 @@
     X(rich, semanticFullBuildStructure)     /* Full semantic builds because a reused block's syntax nodes or identities did not pair. */                       \
     X(rich, semanticIncrementalBuilds)      /* Semantic builds that reused the previous publication's unchanged top-level blocks. */                           \
     X(rich, svgRasterizations)              /* SVG strips rasterized into image bitmaps (beside the testRichSvgRasterizations seam). */                        \
+    X(rich, tableCellLayouts)               /* Table cell layouts a semantic geometry prepared for drawing; reused and carried ones excluded (W7.5). */        \
+    X(rich, tableProbeLayouts)              /* Width-independent table cell measurements (Subtle column sizing) prepared; carried ones excluded (W7.5). */     \
+    X(rich, tableReuseUnitsCompared)        /* Source units compared to decide whether a table's cells may be reused or its sizing carried (W7.5). */          \
     X(rich, viewportPublications)           /* v0 document publications of the viewport's new chunks before the rest of a preparation is laid (W7.3). */       \
     X(rich, wholeLayoutsLaid)               /* Whole-document text layouts a document-layout preparation built (not reused). */
 

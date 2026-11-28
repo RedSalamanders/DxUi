@@ -19,7 +19,9 @@ inline void TestFx8ChunksPerEditAndViewportFirst()
     const auto& definition = PerformanceFixtures::Fx8::kDefinition;
     for (const auto& variant : PerformanceFixtures::Fx8::kVariants)
     {
-        if (variant.receiptOnly || PerformanceFixtures::Fx8::PresentationOf(variant) == PerformanceFixtures::Fx8::Presentation::Semantic)
+        const auto presentation = PerformanceFixtures::Fx8::PresentationOf(variant);
+        if (variant.receiptOnly || presentation == PerformanceFixtures::Fx8::Presentation::Semantic ||
+            presentation == PerformanceFixtures::Fx8::Presentation::Plain)
             continue;
         const auto run = PerformanceFixtures::RunEmbedded(definition, variant);
         {
