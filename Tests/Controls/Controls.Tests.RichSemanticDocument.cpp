@@ -2045,8 +2045,145 @@ void TestRevision5ShapesReadEveryPublishedValue()
     Require(Revision5Shapes::Hash(changed) != Revision5Shapes::Hash(shape) && Revision5Shapes::Hash(*document) == Revision5Shapes::Hash(shape),
             "the digest covers element names and reproduces itself");
 }
+// W7.1: an exact-source leaf (presented as its raw source) whose last line ends with a lone CR. The block-close separator
+// used to add a generated LF after that CR, forming one CRLF across two spans; no map admits a span edge inside CRLF, so
+// the builder failed its contract (E_UNEXPECTED) and the process ended. Each case is built in its three line-ending forms
+// (LF, CR LF, lone CR): every form publishes, with the same structure: the same display text once line ends are counted
+// as one break, the same spans, and the block's end in source mapping to the display offset just after its line break.
+void TestSemanticExactSourceLeafEndingInLoneCr()
+{
+    using namespace DxUi::RichText;
+    struct Case
+    {
+        const char* name;
+        std::wstring_view text; // \n marks every line end; the forms replace it.
+        enum class Mode
+        {
+            Rendered,
+            SourceBlock,
+            NativeFallback
+        } mode                       = Mode::Rendered;
+        MarkdownBlockKind sourceKind = MarkdownBlockKind::FencedCode;
+        bool raw                     = true; // Presented as exact source (normalized leaves turn CR LF into one transformed unit).
+    };
+    const Case cases[] = {
+        {"unclosed math fence at the end", L"Before\n\n$$\nx = \\frac{1\n"},
+        {"unsupported math fence, closed", L"Before\n\n$$\n\\unsupportedcommand{x}\n$$\n\nAfter\n"},
+        {"unsupported math fence at the end", L"Before\n\n$$\n\\unsupportedcommand{x}\n$$\n"},
+        {"unclosed math fence, no final line end", L"Before\n\n$$\nx"},
+        {"source-editing fenced code", L"Before\n\n```\ncode\n```\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::FencedCode},
+        {"source-editing fenced code at the end", L"Before\n\n```\ncode\n```\n", Case::Mode::SourceBlock, MarkdownBlockKind::FencedCode},
+        {"source-editing indented code", L"Before\n\n    code\n    more\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::IndentedCode},
+        {"source-editing HTML block", L"Before\n\n<div>\nhtml\n</div>\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::HtmlBlock},
+        {"source-editing front matter", L"---\ntitle: x\n---\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::FrontMatter},
+        {"native diagram fallback", L"Before\n\n```mermaid\nflowchart TD\nA-->B\n```\n\nAfter\n", Case::Mode::NativeFallback, MarkdownBlockKind::FencedCode},
+        {"native diagram fallback at the end", L"Before\n\n```mermaid\nflowchart TD\nA-->B\n```\n", Case::Mode::NativeFallback, MarkdownBlockKind::FencedCode},
+        {"rendered fenced code (normalized, never raw)", L"Before\n\n```\ncode\n```\n\nAfter\n", Case::Mode::Rendered, MarkdownBlockKind::FencedCode, false},
+        {"rendered HTML block (normalized)", L"Before\n\n<div>\nhtml\n</div>\n\nAfter\n", Case::Mode::Rendered, MarkdownBlockKind::FencedCode, false},
+        {"rendered front matter (normalized)", L"---\ntitle: x\n---\n\nAfter\n", Case::Mode::Rendered, MarkdownBlockKind::FencedCode, false},
+    };
+    constexpr std::wstring_view endings[] = {L"\n", L"\r\n", L"\r"};
+    constexpr const char* endingNames[]   = {"LF", "CRLF", "CR"};
+    // The display text with each line end (CRLF, CR or LF) written as one LF.
+    const auto breaks = [](const std::wstring& text)
+    {
+        std::wstring result;
+        for (std::size_t at = 0u; at < text.size(); ++at)
+        {
+            if (text[at] == L'\r')
+            {
+                result.push_back(L'\n');
+                if (at + 1u < text.size() && text[at + 1u] == L'\n')
+                    ++at;
+            }
+            else
+                result.push_back(text[at]);
+        }
+        return result;
+    };
+    const auto lineBreak = [](wchar_t unit) noexcept { return unit == L'\n' || unit == L'\r'; };
+    for (const auto& item : cases)
+    {
+        std::wstring reference;
+        std::size_t referenceSpans = 0u;
+        for (std::size_t form = 0u; form < std::size(endings); ++form)
+        {
+            std::wstring text;
+            for (const auto unit : item.text)
+                if (unit == L'\n')
+                    text += endings[form];
+                else
+                    text.push_back(unit);
+            MarkdownParser parser;
+            parser.Begin(text, 1u, MarkdownProfile::RichMarkdown);
+            while (parser.HasPendingPreparation())
+                parser.Advance(4096u);
+            const auto syntax = parser.Published();
+            Require(syntax != nullptr, "the lone-CR case parses");
+            std::size_t leaf = MarkdownNoNode;
+            for (std::size_t node = 0u; node < syntax->Nodes().size(); ++node)
+            {
+                const auto kind = syntax->Nodes()[node].block.kind;
+                if (item.mode == Case::Mode::Rendered ? kind == MarkdownBlockKind::FencedCode : kind == item.sourceKind)
+                {
+                    leaf = node;
+                    break;
+                }
+            }
+            SemanticBuilder builder;
+            if (item.mode == Case::Mode::SourceBlock)
+            {
+                Require(leaf != MarkdownNoNode, "the source-editing leaf exists");
+                builder.Begin(syntax, leaf);
+            }
+            else if (item.mode == Case::Mode::NativeFallback)
+            {
+                Require(leaf != MarkdownNoNode, "the diagram leaf exists");
+                const MarkdownRange fallback[] = {syntax->Nodes()[leaf].block.source};
+                Detail::SemanticExtensionAccess::BeginWithNativeFallbacks(builder, syntax, fallback);
+            }
+            else
+                builder.Begin(syntax);
+            while (builder.HasPendingPreparation())
+                builder.Advance(4096u);
+            const auto document = builder.Published();
+            Require(document != nullptr, "every line-ending form publishes");
+            const auto display = TextCopy(document->Map().Display());
+            const auto spans   = document->Map().Spans();
+            // The block's end: its leaf when it is one, else the document's last line break.
+            std::size_t end = text.size();
+            if (leaf != MarkdownNoNode && item.mode != Case::Mode::Rendered)
+                end = syntax->Nodes()[leaf].block.source.last;
+            const auto mapped = document->Map().ToDisplay(end, MappingAffinity::Leading);
+            std::string around;
+            for (auto at = mapped > 6u ? mapped - 6u : 0u; at < std::min(display.size(), mapped + 3u); ++at)
+                around += display[at] == L'\r'   ? std::string("\\r")
+                          : display[at] == L'\n' ? std::string("\\n")
+                                                 : std::string(1u, display[at] < 0x80 ? static_cast<char>(display[at]) : '?');
+            std::cout << std::format("  lone CR {} [{}]: display {} units, {} spans; block end {} -> display {} ({})\n",
+                                     item.name,
+                                     endingNames[form],
+                                     display.size(),
+                                     spans.size(),
+                                     end,
+                                     mapped,
+                                     around);
+            if (end < text.size() && end && lineBreak(text[end - 1u]))
+                Require(mapped && lineBreak(display[mapped - 1u]), "the block's end maps just after its line break");
+            if (! form)
+            {
+                reference      = breaks(display);
+                referenceSpans = spans.size();
+            }
+            else
+                Require(breaks(display) == reference && (! item.raw || spans.size() == referenceSpans),
+                        "every line-ending form has the same display structure (line breaks, text and spans)");
+        }
+    }
+}
 void RunRichSemanticDocumentTests()
 {
+    DXUI_RUN_TEST(TestSemanticExactSourceLeafEndingInLoneCr);
     DXUI_RUN_TEST(TestSemanticProjectionMalformedMapIsFatal);
     DXUI_RUN_TEST(TestMarkdownRecordReadsOutOfRangeAreFatal);
     DXUI_RUN_TEST(TestMarkdownRecordMemberReferencesOutliveTheExpression);

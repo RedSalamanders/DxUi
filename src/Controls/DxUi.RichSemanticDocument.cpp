@@ -3161,7 +3161,9 @@ struct SemanticBuilder::Preparation
                 paragraph.display.last = output.text.size();
                 CloseElement(visit.element);
                 const bool hasNextCell = visit.table != MarkdownNoNode && visit.column + 1u < visit.columns;
-                if (hasNextCell || output.text.empty() || output.text.back() != L'\n')
+                // An exact-source leaf already ends its line with its own CR (a CR-only line end): a generated LF after it
+                // would join the two into one CRLF across spans, which no map admits.
+                if (hasNextCell || output.text.empty() || (output.text.back() != L'\n' && output.text.back() != L'\r'))
                     output.Generated(hasNextCell ? L"\t" : L"\n", visit.exactSource ? node.block.source.last : node.block.content.last);
             }
             else
