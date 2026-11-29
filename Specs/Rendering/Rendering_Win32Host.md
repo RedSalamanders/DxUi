@@ -660,10 +660,60 @@ decides when to prepare again ([embedded contract](Rendering_EmbeddedD3D11.md)).
 drives the schedule from a test clock.
 Solid-color brushes are device-context resources: a swap-chain resize or a new target bitmap keeps the host's brush
 cache, and only a device change (`DiscardDeviceResources`, a shared-device generation change) clears it.
-A partial frame redraws only its dirty rectangle and presents it with `Present1`; the presented frame stays correct
+### Partial present
+
+Plan item `W4.9`. A window host paints and presents the [paint region](../Core/Core_PerformanceAndResources.md#paint-region)
+of plan item `W4.10`. An attributed invalidation gives the window's update region the region's rectangles (the whole client
+area when the region is full; one pixel when nothing visible joined it, so the frame still runs); an unattributed one
+(`Invalidate`) invalidates the whole client area as before. `WM_PAINT` reads the update region before `BeginPaint` validates
+it and folds its rectangles (up to 16, else its bounding box) into the paint region, so a frame repaints what DxUi changed and
+what Windows added (uncovering, `RedrawWindow`, `InvalidateRect` by anyone) together; an empty or unreadable update region with
+an empty paint region (a window off every monitor, whose damage Windows can clip away) repaints the whole window. A paint the
+pacer defers keeps its rectangles in the paint region, and the paced frame gives them back to the update region, so deferral
+never widens the region. The frame clears and repaints each rectangle, clamped to the back buffer and skipped when empty,
+under an aliased axis-aligned clip (its edges are whole pixels, so the clip covers exactly those pixels at any scale), culls
+the tree against it, and passes exactly those rectangles to `Present1` as dirty rectangles. A rectangle that meets a drawing
+whose pixels depend on the clip grows to it first (the paint region's rule).
+
+What the buffer holds (observed, below, and as the [DXGI 1.2 presentation model](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-1-2-presentation-improvements)
+states): with the host's two flip-sequential buffers the buffer drawn into holds the frame before last, complete except in the
+rectangles the last frame presented, and `Present1` copies those, outside this frame's, from the last frame. DxUi therefore
+assumes nothing about pixels outside the rectangles it presents: it never reads them and never draws there. An application can
+rely on this rule: the next native frame is whole (cleared and painted entirely, presented with `Present`) after a new swap
+chain (the first frame), a `ResizeBuffers` or a recreation, a device loss, a DPI change, a changed text antialias mode or
+rendering parameters, a show after a hide, a restore from minimized and `SetNativePresentationVisible(true)`, any present that
+did not return `S_OK` (a failure or a status such as `DXGI_STATUS_OCCLUDED`), any render that drew into the back buffer and
+presented nothing (no frame credit, a draw that failed or was aborted because the tree changed under it), an unattributed
+invalidation, a paint region above half the window, and a frame in which text newly escaped its control or a rectangle cut a
+clip-dependent drawing (that frame repaints whole at once). A frame whose caller reads the whole target is whole itself
+(`DebugCaptureBitmap`, and so would be a future own-surface blur); it presents nothing, and when its whole draw completes the
+buffer holds the current state outside the paint region, so it gives that region back to the next presented frame, which may
+still be partial (a draw that does not complete forces the next frame whole). The force clears only after an `S_OK` present. A failed `Present1` that is not a device loss
+keeps the frame credit (frame pacing) and invalidates the window, so the next paint, with that credit, is whole; a failed whole
+present only forces the next frame whole. A consumer that draws into the host's swap chain itself is outside this contract:
+DxUi neither reads nor preserves what it drew, and only a whole frame (`Invalidate`) repaints over it; a consumer that calls
+`RedrawWindow` or `InvalidateRect` gets the rectangles it invalidated repainted, and the whole window for a null rectangle.
+The scroll rectangle (`DXGI_PRESENT_PARAMETERS::pScrollRect`) is not used: the present parameters are built in one place, where
+it would join the dirty rectangles. Work counters: `frame.presentsPartial`, `frame.presentDirtyRects`, `frame.presentPixels`
+and one `frame.wholeFrames…` counter per reason above.
+
+The window frame verifier (test programs only, on the switch of the embedded one; [validation](../Testing/Testing_Validation.md#frame-verifier))
+checks every region frame before it presents: the scene painted whole with regions and culling off into a scratch target
+equals the back buffer inside the rectangles, and outside them the back buffer equals what it held before the frame drew. It
+keeps that whole frame, and a test compares the presented image with it after the present. A verified frame and its reference
+are painted at one clock reading: from the frame's first reading of the host's animation clock (`GetAnimationTickMs`, which
+between paced samples otherwise runs on at real time) until its reference is painted, the clock holds at that reading, unless a
+test clock already holds it. The hold takes no reading of its own: reading a paced clock raises its floor, so an earlier read
+would move the clock where an unverified frame does not. The one difference left: a later reading in the same frame (a
+catch-up tick, a control's `Paint` placing its motion) returns the first reading where an unverified frame would read a later
+time. The hold is keyed by host and restored on every exit from the frame, so another host's frame inside it reads its own clock.
+
+A partial frame redraws only its dirty rectangles and presents them with `Present1`; the presented frame stays correct
 because the runtime copies the previous frame's updated areas into the buffer being presented, and only a reader of the
-back buffer before `Present` (a debug capture) can see older content outside the rectangle.
-This is observed, not assumed. `TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnWarp` and
+back buffer before `Present` (a debug capture) can see older content outside the rectangles.
+This is observed, not assumed. `TestPartialPresentBufferHistoryOnWarp` and `...OnHardware` (WindowHost suite) present a full
+frame and then four partial frames over four disjoint rectangles: before each `Present` the back buffer is the frame before
+last, stale exactly in the rectangle the previous frame repainted, and after each the presented image has 0 differences. `TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnWarp` and
 `...OnHardware` (WindowHost suite) present a full frame, a partial frame over rectangle A and one over an overlapping
 rectangle B through `DebugRenderDirtyRectForTest`, and read the image the compositor shows with the non-activating
 presented-image capture (`Tests/Support/Support.Tests.PresentedWindowCapture.h`). In both presentation modes, on WARP

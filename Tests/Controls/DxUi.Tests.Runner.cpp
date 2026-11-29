@@ -619,6 +619,7 @@ int wmain(int argc, wchar_t** argv)
         std::cerr << "[W4.10-VERIFY] " << name << ": verified " << (framesAfter.verified - framesBefore.verified) << ", mismatches "
                   << (framesAfter.mismatches - framesBefore.mismatches) << '\n'
                   << std::flush;
+        FrameVerifier::PrintReferencePaintDrops(name); // W4.9 (noinline: adds nothing to this frame's stack)
         Require(framesAfter.mismatches == framesBefore.mismatches,
                 "W4.10: every region or culled frame equals the same scene painted whole with regions and culling off");
         if (DxUi::Detail::LayoutScopeVerificationEnabled())

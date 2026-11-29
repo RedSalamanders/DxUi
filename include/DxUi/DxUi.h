@@ -7489,10 +7489,17 @@ private:
     // Invalidate, naming why the frame is requested for the trace provider (src/Support/Trace.h, FrameReason). The next frame
     // repaints the whole view.
     void InvalidateFor(uint8_t traceFrameReason) const noexcept;
+    // W4.9 (Rendering_Win32Host.md, "Partial present"): the window's update region becomes the paint region's rectangles (the
+    // whole client area when it is full or empty); WM_PAINT reads the update region before BeginPaint and folds its rectangles
+    // into the paint region; RequireWholeFrame makes the next presented frame whole for `reason` (WindowHost.cpp, WholeFrame).
+    void InvalidatePaintRegion() const noexcept;
+    [[nodiscard]] int ReadUpdateRegion(HWND hwnd) noexcept;
+    void FoldUpdateRegion(int updateRegionType) noexcept;
+    void RequireWholeFrame(uint8_t reason) noexcept;
     // Paint region (W4.10; Core_PerformanceAndResources.md, "Paint region"): at most kPaintRegionRects rectangles in device
     // pixels of the view, snapped outward, that the next frame repaints; `full` repaints everything. Fixed storage: adding,
-    // merging and clearing do no heap work. An embedded preparation paints only the region; a native render still paints its
-    // whole window (or the system's damage) and discards it.
+    // merging and clearing do no heap work. An embedded preparation paints only the region; a native render paints and
+    // presents it (W4.9).
     static constexpr size_t kPaintRegionRects = 8u;
     struct PaintRegion final
     {
@@ -7501,6 +7508,22 @@ private:
         bool full     = true;
     };
     mutable PaintRegion _paintRegion;
+    // W4.9: drawings whose pixels depend on the paint clip (an effect drawn for each paint: a popup's shadow passes, a per-paint
+    // blur), recorded in device pixels of the view where they last drew. A region rectangle that meets one grows to it before a
+    // frame paints, so the clip never cuts such a drawing; `overflow` (more than kClipDependentExtents) repaints whole frames until
+    // the next whole frame records them again. While a region rectangle paints, `_paintAreaPx` is it; a clip-dependent drawing it
+    // does not enclose sets `_paintClipDependentCut`, and the frame repaints whole.
+    static constexpr size_t kClipDependentExtents = 4u;
+    struct ClipDependentExtents final
+    {
+        std::array<RECT, kClipDependentExtents> rects{};
+        uint8_t count = 0u;
+        bool overflow = false;
+    };
+    ClipDependentExtents _clipDependentExtents;
+    RECT _paintAreaPx{};
+    bool _paintAreaBounded      = false;
+    bool _paintClipDependentCut = false;
     // The paint clip in DIPs of the target (before the world transform), bounded only while a frame paints; Panel::Paint culls
     // children whose painted extent misses it. The control whose own Paint runs and its bounds plus reach, for text that
     // escapes it (ink escape, DxUi.Internal.h).
@@ -7551,6 +7574,10 @@ private:
 #if DXUI_ENABLE_DIAGNOSTICS
     void Render(const RECT* dirtyRectPx, WindowHostBitmapCapture* capture, bool allowHidden = false) noexcept;
     [[nodiscard]] bool CaptureCurrentBackBuffer(WindowHostBitmapCapture& out) noexcept;
+    // The window host's frame verifier (W4.9; RetainedCaches.Tests.Hooks.h): after a region frame drew and before it presents,
+    // the scene painted whole (`paintWhole`) with regions and culling off into a scratch target equals the back buffer inside
+    // `rects`, and the back buffer outside them equals `before` (nothing outside was touched).
+    void VerifyRegionFrame(const WindowHostBitmapCapture& before, std::span<const RECT> rects, bool (*paintWhole)(void*), void* context) noexcept;
 #endif
     void OnDpiChanged(HWND hwnd, UINT newDpi, const RECT* suggestedRect) noexcept;
     // Text antialiasing and rendering parameters (theme and typography contract): applied to the device context before a
@@ -7991,9 +8018,11 @@ private:
     uint64_t _sharedGraphicsGeneration     = 0u;
     uint64_t _resourceGeneration           = 1u;
     bool _forceFullPresentAfterBufferReset = false;
+    uint8_t _wholeFrameReason              = 0u; // W4.9: the first reason the next frame is whole (WindowHost.cpp, WholeFrame)
     bool _initialRootChildBatchPending     = false;
     // W9.2: a new composition chain becomes its visual's content (and is committed) only after its first presented frame.
     bool _compositionContentPending = false;
+    wil::unique_hrgn _updateRegion; // W4.9: WM_PAINT reads the window's update region into it (made once)
     // The delay of the next recovery retry (0 = the first, one frame) and whether one is armed.
     uint32_t _recoveryRetryNextDelayMs  = 0u;
     uint32_t _recoveryRetryArmedDelayMs = 0u;

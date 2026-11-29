@@ -1059,7 +1059,8 @@ void TestFramePacingSampleTimeIsTargetTimeOnHardware()
 }
 
 // A credit is spent by a frame that was queued, never by an attempt (review A1). A Present that fails with an error that is
-// not a device loss (here DXGI_ERROR_INVALID_CALL from a dirty rectangle beyond the buffer) queues no frame, so no unit will
+// not a device loss (here DXGI_ERROR_INVALID_CALL from a dirty rectangle beyond the buffer; the host clamps its rectangles since
+// W4.9, so a seam extends the one it passes) queues no frame, so no unit will
 // come back for it: the host keeps its credit and presents the next requested frame, without waiting for a resize. The
 // swap chain's present count shows that the failed call queued nothing. The same holds while the host animates through
 // paced frames: a failed present there neither stops the ticks nor the presents that follow.
@@ -1075,7 +1076,8 @@ void TestFramePacingFailedPresentKeepsTheCredit()
         DXGI_FRAME_STATISTICS displayed{};
         static_cast<void>(host.DebugGetPresentStatisticsForTest(countBefore, displayed));
         const auto width = static_cast<LONG>(host.DebugGetWidthPx());
-        host.DebugRenderDirtyRectForTest(RECT{width - 10, 0, width + 50, 20});
+        DxUi::Detail::SetNextPresentRectOutOfBufferForTest();
+        host.DebugRenderDirtyRectForTest(RECT{width - 10, 0, width, 20});
         const HRESULT failed = host.DebugGetLastPresentResult();
         static_cast<void>(host.DebugGetPresentStatisticsForTest(countAfter, displayed));
         const auto state = host.DebugGetFramePacerStateForTest();
@@ -1106,7 +1108,8 @@ void TestFramePacingFailedPresentKeepsTheCredit()
         Require(PumpUntil(10'000u, [&paced] { return paced.probe->ticks >= 3u; }), "the animation ticks through paced frames");
         Require(AwaitFrameCreditForTest(host), "a credit for the failing present");
         const auto width = static_cast<LONG>(host.DebugGetWidthPx());
-        host.DebugRenderDirtyRectForTest(RECT{width - 10, 0, width + 50, 20});
+        DxUi::Detail::SetNextPresentRectOutOfBufferForTest();
+        host.DebugRenderDirtyRectForTest(RECT{width - 10, 0, width, 20});
         Require(FAILED(host.DebugGetLastPresentResult()), "precondition: the present failed");
         const size_t ticks = paced.probe->ticks;
         const WorkCounterScope after;

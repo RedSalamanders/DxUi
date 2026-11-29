@@ -6,6 +6,7 @@
 #include <DxUi/Failure.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <exception>
 #include <new>
@@ -775,6 +776,15 @@ struct PaintExtentAccess final
     [[nodiscard]] static D2D1_RECT_F SnapOutward(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;
     // Adds a rectangle in DIPs of the view.
     static void AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) noexcept;
+    // Adds a rectangle in device pixels of the view, clamped to it (a window's update region, W4.9).
+    static void AddPx(const ControlHost& host, const RECT& rectPx) noexcept;
+    // W4.9, clip-dependent drawings (ControlHost::_clipDependentExtents): a library drawing whose pixels depend on the paint clip
+    // (an effect drawn for each paint) declares it as it draws, with its output bounds in the current world space under
+    // `transform`. Each region rectangle that meets a recorded drawing grows to it before the frame takes its region; a frame
+    // paints its region rectangles inside SetPaintArea (nullptr: a whole frame, which records them afresh).
+    static void NoteClipDependentDraw(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& boundsDip) noexcept;
+    static void GrowRegionForClipDependentDraws(const ControlHost& host) noexcept;
+    static void SetPaintArea(ControlHost& host, const RECT* areaPx) noexcept;
     static void MarkFull(const ControlHost& host) noexcept;
     // Culling: whether `extent` (in the current world space of `dc`) misses the paint clip.
     [[nodiscard]] static bool MissesClip(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& extent) noexcept;
@@ -879,6 +889,10 @@ namespace Detail
 // unchanged and its branch folds away.
 #if DXUI_ENABLE_DIAGNOSTICS
 inline thread_local bool g_paintVerificationActive = false;
+// W4.9: a verifier's reference paint changes nothing of the run it verifies. The schedule requests and invalidations a Paint
+// makes while it runs are dropped at the host's entry points and counted here (process totals, RetainedCaches.Tests.Hooks.h).
+inline std::atomic<uint64_t> g_referencePaintDroppedRequests{0u};
+inline std::atomic<uint64_t> g_referencePaintDroppedInvalidations{0u};
 #else
 inline constexpr bool g_paintVerificationActive = false;
 #endif
@@ -1187,6 +1201,9 @@ void DrawDropShadow(ControlHost& host,
                     float spreadDip    = 4.0f,
                     float outerOpacity = 0.24f,
                     float innerOpacity = 0.12f) noexcept;
+// W4.9: an effect about to be drawn into the frame's target at `offset` (local DIPs) whose pixels depend on the paint clip (a
+// shadow or blur drawn for each paint) declares its output bounds (PaintExtentAccess::NoteClipDependentDraw).
+void NoteClipDependentEffectDraw(ControlHost& host, ID2D1DeviceContext& dc, ID2D1Effect& effect, D2D1_POINT_2F offset) noexcept;
 
 // W2.4: the thread's shared native device stack (DxUi.WindowHost.cpp; Rendering_Win32Host.md, "Shared device stack") is kept
 // past its last native host or popup while an EmbeddedHost is attached on the thread. EmbeddedHost::Attach and Detach report

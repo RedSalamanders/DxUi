@@ -19,7 +19,9 @@ layout differs from revision 5's; rebuild every module that includes DxUi header
 A native host now presents a frame only when the previous one has left the swap chain's queue, so `UpdateWindow` on its
 window no longer guarantees a presented frame when it returns (see [hosting](hosting.md#native-hwnd-host)),
 and its paced frames arrive as a registered message on its window: forward every message to `HandleMessage`, as hosting
-already requires, and keep dispatching messages.
+already requires, and keep dispatching messages. It also presents only the rectangles that changed (partial present, see
+[hosting](hosting.md#native-hwnd-host)): an application that drew into the host's swap chain itself no longer has that drawing
+painted over at every frame, only at the host's next whole frame (`Invalidate`).
 
 UI Automation reads the kind each library control class records when it is constructed. `RadioButtons`, `ProgressBar`,
 `ThroughputGraph`, `ScrollPanel` and `RichTextEditor` record it through a member whose initializer runs where the code that

@@ -1386,8 +1386,8 @@ view, or on any invalidation it cannot attribute, the region is the whole view. 
   paint has recorded it (the paint did not run since focus, the rich editor shows a focused rendered element instead of
   the caret, its layout is not current), when the extent is unbounded (an open `ComboBox` popup), and for a control derived
   from a library editor. A flip changes nothing else the editor draws; everything that moves or resizes the caret (typing,
-  selection, scroll, layout, focus) invalidates the control as before. Both hosts take the rectangle; only the embedded host
-  paints the region until `W4.9`;
+  selection, scroll, layout, focus) invalidates the control as before. Both hosts take the rectangle, and both paint it (the
+  window host presents it, `W4.9`);
 - `SetBounds` adds the control's extent at its old bounds and at its new ones; a hover change adds the old and the new
   hovered control (the host's, and a `ScrollPanel`'s inner hover), which no control invalidates for, and every ancestor of
   them whose `Paint` draws a hover below it (`TagPicker`, from its inner `ComboBox`); a `ScrollPanel`'s offset change adds
@@ -1405,12 +1405,22 @@ does no heap work. The `frame.pixelsPainted` counter and the trace provider's pr
 area, so they no longer equal the surface for a partial preparation. A preparation that does not complete leaves the next
 one the whole view.
 
-The window host keeps painting whole frames (or the system's damage alone) until it presents the region (plan item `W4.9`):
-its children are culled against the window or the damage, and the region its invalidations build is discarded with each
-render.
+The window host paints the region in the same way and presents exactly its rectangles (plan item `W4.9`,
+[partial present](../Rendering/Rendering_Win32Host.md#partial-present)); the window's update region (what Windows itself
+damaged) joins the region first, and the whole-frame triggers of the swap chain are listed there.
+
+A drawing whose pixels depend on the paint clip declares it as it draws (plan item `W4.9`): Direct2D effects drawn into the
+frame for each paint, which are the shadow passes of `DrawDropShadow` and of a popup surface drawn over content (a `Solid`
+`ComboBox` list, a menu popup under a blurred backdrop) and a backdrop blur drawn per paint (the code before `W2.4`, kept for
+the oracle). A blurred backdrop drawn from its kept bitmap, a shadow drawn from its kept bitmap, layers, gradients, geometry
+and text do not depend on the clip. Each declaration records the drawing's output bounds, in device pixels of the view, in
+fixed storage of four per host (more: every frame is whole until the next whole frame records them again), and a whole frame
+records them afresh. Before a frame takes its region, a rectangle that meets a recorded drawing and does not enclose it grows to
+it (and merges as any rectangle does), so the clip never cuts such a drawing; a region frame in which a rectangle still cuts one
+(it draws there for the first time) repaints whole at once. Both hosts apply it.
 
 Caches that keep what the last paint drew keep, after a region frame, what the last whole paint drew: a frame that paints
-a region (embedded) or the system's damage alone (native) starts no new generation of the host's text layout table and no
+a region (on either host) starts no new generation of the host's text layout table and no
 new cache frame of its brush and format caches, and releases or trims nothing, so the entries of controls outside it stay;
 a whole frame releases what it did not draw, a control culled by a viewport included. The cached painted extent of a panel
 (`Panel._paintExtent`) is a registered retained cache; a tree change invalidates every one of a host's at once, and a change

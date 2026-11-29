@@ -1,9 +1,12 @@
 #pragma once
 #include <cstdint>
+
+#include <windows.h>
 namespace DxUi
 {
 class Control;
-}
+struct WindowHostBitmapCapture;
+} // namespace DxUi
 namespace DxUi::Detail
 {
 // Called with every control whose Paint a Panel dispatches, while set (W4.10's gate names the controls a frame paints);
@@ -38,6 +41,21 @@ void SetPaintRegionVerificationForTest(bool verify) noexcept;
 // Totals since the process started, never reset: what a test program verified and how many differed.
 void GetPaintRegionVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept;
 void SetPaintRegionMismatchObserverForTest(PaintRegionMismatchObserver observer) noexcept;
+// The window host's frame verifier (W4.9), on the same switch: every native frame that painted and presents a region is checked
+// after it drew and before it presents. The scene painted whole with regions and culling off into a scratch target equals the
+// back buffer inside the region's rectangles, and outside them the back buffer equals what it held before the frame drew
+// (the clip is exact: nothing there is touched). A checked frame counts in the totals above, a difference goes to the same
+// observer. The library calls NotePaintRegionVerificationForTest (nullptr: one frame verified).
+void NotePaintRegionVerificationForTest(const char* mismatch) noexcept;
+// The schedule requests and invalidations the verifiers' reference paints made and the host dropped (a reference paint changes
+// nothing of the run it verifies), since the process started.
+void GetReferencePaintDropsForTest(uint64_t& requests, uint64_t& invalidations) noexcept;
+// The window frames checked and those that differed, since the process started.
+void GetWindowFrameVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept;
+// The whole reference of the last region frame the verifier checked on `hwnd` (this thread), premultiplied BGRA as the back buffer
+// holds it: after that frame presents, the presented image must equal it (the second check, which tests make with the
+// presented-image capture). False when the last checked frame was another window's, or none was.
+[[nodiscard]] bool GetLastWindowFrameReferenceForTest(HWND hwnd, WindowHostBitmapCapture& reference);
 // W2.4's pixel oracle: while enabled on the calling thread, popup surfaces (ComboBox list, menu popup, transient-surface
 // backdrop) create every object for each paint, draw both shadow passes and blur the capture directly, and push a created
 // layer: exactly the code before W2.4. Their retained objects are neither used nor changed.

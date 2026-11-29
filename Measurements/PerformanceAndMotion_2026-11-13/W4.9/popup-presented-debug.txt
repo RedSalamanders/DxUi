@@ -1,0 +1,12 @@
+[W4.9] menu popup on WARP (owner's device; popups share the thread's device), shown at (40,40); pointer at (2855,1271) at the start and (2855,1271) at the end
+[W4.9] popup opened: hovered -1 keyboard -1; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at (first) pixels; since the open 2 renders, 1 presents, 0 partial
+[W4.9] popup keyboard on row 0: hovered -1 keyboard 0; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at 15595 pixels; since the open 4 renders, 2 presents, 0 partial
+[W4.9] popup keyboard on row 1: hovered -1 keyboard 1; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at 31190 pixels; since the open 6 renders, 3 presents, 0 partial
+[W4.9] popup keyboard on row 2: hovered -1 keyboard 2; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at 31190 pixels; since the open 8 renders, 4 presents, 0 partial
+[W4.9] popup fixture: 2 activation and 1 focus requests refused by the blocker; foreground window 0x104f4 before and 0x104f4 after
+[W4.9] menu popup on the default adapter (owner's device; popups share the thread's device), shown at (40,40); pointer at (2855,1271) at the start and (2855,1271) at the end
+[W4.9] popup opened: hovered -1 keyboard -1; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at (first) pixels; since the open 2 renders, 1 presents, 0 partial
+[W4.9] popup keyboard on row 0: hovered -1 keyboard 0; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at 15595 pixels; since the open 4 renders, 2 presents, 0 partial
+[W4.9] popup keyboard on row 1: hovered -1 keyboard 1; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at 31190 pixels; since the open 6 renders, 3 presents, 0 partial
+[W4.9] popup keyboard on row 2: hovered -1 keyboard 2; presented image captured (0 differences from the whole frame); whole frame differs from the previous state's at 31190 pixels; since the open 8 renders, 4 presents, 0 partial
+[W4.9] popup fixture: 2 activation and 1 focus requests refused by the blocker; foreground window 0x104f4 before and 0x104f4 after

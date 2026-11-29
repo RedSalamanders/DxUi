@@ -299,6 +299,16 @@ window shown after it shows its content. The paced frame is a message the host p
 wait; keep dispatching messages, as for every other host timer. Animations on the host advance to the compositor's
 predicted present time. An embedded view is unchanged: you decide when to advance, prepare and present.
 
+The host repaints and presents only what changed ([partial present](../Specs/Rendering/Rendering_Win32Host.md#partial-present)):
+an invalidation of a control puts its painted extent into the window's update region, and the frame clears and repaints
+those rectangles, together with anything Windows itself invalidated, and passes exactly them to `Present1`. Pixels outside
+the rectangles are never read or drawn, so do not draw into the host's swap chain yourself: only a whole frame
+(`ControlHost::Invalidate`) repaints over such drawing. `RedrawWindow` and `InvalidateRect` work as usual (the rectangles you
+name are repainted, the whole window for a null rectangle). The host presents a whole frame by itself whenever the swap
+chain's buffers may not hold the previous frame: the first frame, a resize, a device loss, a DPI change, a show or restore, a
+present that did not return `S_OK`, and a render that drew without presenting (a capture paints a whole frame of its own). Work counters and trace present events
+report which presents were partial.
+
 When the attached HWND is a child window, forward top-level ancestor movement
 (for example, from the owner's `WM_WINDOWPOSCHANGED` handler) with
 `host.NotifyTextInputLayoutChanged(host.GetFocusControl())`. Moving an ancestor

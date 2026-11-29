@@ -977,6 +977,8 @@ close as each one says below.
   - **Gate**: native `FX1`: dirty-rectangle area per caret flip ≤ caret ink + 2 px; `W0.6` presented-image readback
     after every partial present: 0 differences on WARP and one hardware adapter in both modes; with the scroll
     rectangle, `FX9` at 120 Hz: 0 missed frames (`G6`).
+  - **Open**: the scroll-rectangle clause. The partial present is built without `pScrollRect`; the clause waits for `W0.10`'s
+    judged band-repaint measurement on a quiet machine.
   - **Needs**: `W4.6`, `W4.8`, `W0.6`, `W0.10`. **Size**: L.
 
 - [x] **W4.10 Fallback if the spike says no.**

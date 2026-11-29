@@ -541,9 +541,12 @@ void TestPerformanceFixtureFrameworkOnWindowHost()
     for (const StepRecord& step : first.Phase("clean").steps)
         Require(step.work.frame.renders == 0u && step.work.frame.paintExecutions == 0u && DxUi::Detail::TotalCreated(step.work) == 0u,
                 "a clean self-test step renders nothing and creates nothing on the window host");
+    // W4.9: the window host paints the region as the embedded host does: the root and the label, the button culled.
+    constexpr uint64_t kTextPaints = SelfTest::kVisibleControls - 1u;
     for (const StepRecord& step : first.Phase("text").steps)
-        Require(step.work.frame.renders == 1u && step.work.frame.paintExecutions == SelfTest::kVisibleControls,
-                "a text change renders once and paints every visible control on the window host");
+        Require(step.work.frame.renders == 1u && step.work.frame.paintExecutions == kTextPaints && step.work.frame.paintCulled == 1u &&
+                    step.work.frame.presentsPartial == 1u,
+                "a text change renders once, paints the root and the label, culls the button and presents the region on the window host");
     Require(Summarize(first.Phase("hover"), "frame.treeVisitsHitTest").minimum > 0u, "every pointer step reaches the window host's hit test");
     std::ostringstream receipt;
     WriteReceiptJson(receipt, first);

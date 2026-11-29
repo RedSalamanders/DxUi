@@ -270,6 +270,20 @@ namespace
 
 } // namespace
 
+void NoteClipDependentEffectDraw(ControlHost& host, ID2D1DeviceContext& dc, ID2D1Effect& effect, D2D1_POINT_2F offset) noexcept
+{
+    D2D1_RECT_F bounds{};
+    wil::com_ptr<ID2D1Image> output;
+    effect.GetOutput(output.put());
+    // Bounds that cannot be read count as the whole view.
+    if (! output || FAILED(dc.GetImageLocalBounds(output.get(), &bounds)))
+        bounds = D2D1::RectF(-1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f);
+    bounds = D2D1::RectF(bounds.left + offset.x, bounds.top + offset.y, bounds.right + offset.x, bounds.bottom + offset.y);
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    PaintExtentAccess::NoteClipDependentDraw(host, transform, bounds);
+}
+
 namespace
 {
 // The capture's blur, made for one draw (the code before W2.4, and every popup not on the target's pixel grid).
@@ -397,6 +411,8 @@ void PaintPopupBackdropLayer(ControlHost& host,
     }
     else
     {
+        // A blur drawn for this paint depends on the paint clip (W4.9).
+        NoteClipDependentEffectDraw(host, dc, *blur.get(), targetOffset);
         dc.DrawImage(blur.get(), &targetOffset, &sourceRect, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         ++Detail::Work().popups.backdropBlurPasses;
     }
@@ -570,7 +586,8 @@ void DrawPopupShadowPass(ID2D1DeviceContext& dc, const PopupShadowPass& pass, fl
 }
 
 // Draws the prepared shadow: the bitmap over a cleared surface, else both passes.
-void DrawPreparedPopupShadow(ID2D1DeviceContext& dc, const PopupSurfaceCache& cache, float yOffsetDip, PopupShadowTarget shadowTarget) noexcept
+void DrawPreparedPopupShadow(
+    ControlHost& host, ID2D1DeviceContext& dc, const PopupSurfaceCache& cache, float yOffsetDip, PopupShadowTarget shadowTarget) noexcept
 {
     D2D1_MATRIX_3X2_F transform{};
     dc.GetTransform(&transform);
@@ -584,6 +601,10 @@ void DrawPreparedPopupShadow(ID2D1DeviceContext& dc, const PopupSurfaceCache& ca
         static_cast<void>(dc.Flush());
         return;
     }
+    // Shadow passes drawn into the frame depend on the paint clip (W4.9): the region grows to them.
+    for (const PopupShadowPass& pass : cache.passes)
+        if (pass.effect)
+            NoteClipDependentEffectDraw(host, dc, *pass.effect.get(), D2D1::Point2F(0.0f, yOffsetDip));
     DrawPopupShadowPass(dc, cache.passes[0], yOffsetDip);
     DrawPopupShadowPass(dc, cache.passes[1], yOffsetDip);
 }
@@ -740,7 +761,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
                            SameRoundedRect(cache.backdrop.clipShape, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip))));
     if (referenceFromRetained)
     {
-        DrawPreparedPopupShadow(*dc, cache, material.shadowYOffsetDip, hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget);
+        DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget);
         if (hasBackdrop)
         {
             PaintPopupBackdropLayer(host,
@@ -818,7 +839,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
         }
         else
         {
-            DrawPreparedPopupShadow(*dc, cache, material.shadowYOffsetDip, shadowFromBitmap);
+            DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, shadowFromBitmap);
             if (hasBackdrop)
             {
                 PaintPopupBackdropLayer(host,
@@ -2429,6 +2450,24 @@ void PaintExtentAccess::MarkFull(const ControlHost& host) noexcept
 
 void PaintExtentAccess::AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) noexcept
 {
+    if (host._paintRegion.full)
+        return;
+    const UINT width  = host._widthPx;
+    const UINT height = host._heightPx;
+    // Snapped outward to device pixels: every pixel the extent touches, partly or wholly. Antialiased coverage never reaches
+    // beyond the pixels a shape's geometry touches, and a text extent is its glyphs' ink (overhang metrics). The scale is the one
+    // the frame paints with (an embedded view's float DPI), so the rectangle is the pixels the paint clip later covers.
+    const float scale  = PixelScale(host);
+    const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    AddPx(host,
+          RECT{clampPx(std::floor(rectDip.left * scale), width),
+               clampPx(std::floor(rectDip.top * scale), height),
+               clampPx(std::ceil(rectDip.right * scale), width),
+               clampPx(std::ceil(rectDip.bottom * scale), height)});
+}
+
+void PaintExtentAccess::AddPx(const ControlHost& host, const RECT& rectPx) noexcept
+{
     ControlHost::PaintRegion& region = host._paintRegion;
     if (region.full)
         return;
@@ -2439,15 +2478,11 @@ void PaintExtentAccess::AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) no
         MarkFull(host);
         return;
     }
-    // Snapped outward to device pixels: every pixel the extent touches, partly or wholly. Antialiased coverage never reaches
-    // beyond the pixels a shape's geometry touches, and a text extent is its glyphs' ink (overhang metrics). The scale is the one
-    // the frame paints with (an embedded view's float DPI), so the rectangle is the pixels the paint clip later covers.
-    const float scale  = PixelScale(host);
-    const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
-    RECT rect{clampPx(std::floor(rectDip.left * scale), width),
-              clampPx(std::floor(rectDip.top * scale), height),
-              clampPx(std::ceil(rectDip.right * scale), width),
-              clampPx(std::ceil(rectDip.bottom * scale), height)};
+    // Clamped to the view: a window's update region can reach past it (W4.9).
+    RECT rect{(std::clamp)(rectPx.left, 0L, static_cast<LONG>(width)),
+              (std::clamp)(rectPx.top, 0L, static_cast<LONG>(height)),
+              (std::clamp)(rectPx.right, 0L, static_cast<LONG>(width)),
+              (std::clamp)(rectPx.bottom, 0L, static_cast<LONG>(height))};
     if (rect.right <= rect.left || rect.bottom <= rect.top)
         return;
     const auto area  = [](const RECT& r) noexcept { return int64_t(r.right - r.left) * int64_t(r.bottom - r.top); };
@@ -2512,6 +2547,90 @@ void PaintExtentAccess::AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) no
     // Above half the view a full repaint costs about as much and needs no clip per rectangle.
     if (covered * 2 > int64_t(width) * int64_t(height))
         MarkFull(host);
+}
+
+void PaintExtentAccess::NoteClipDependentDraw(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& boundsDip) noexcept
+{
+    // The verifier's whole reference paint changes nothing the frame keeps.
+    if (Detail::g_paintVerificationActive)
+        return;
+    const float scale     = PixelScale(host);
+    const D2D1_RECT_F box = TransformBox(transform, boundsDip);
+    const auto clampPx    = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    const RECT rect{clampPx(std::floor(box.left * scale), host._widthPx),
+                    clampPx(std::floor(box.top * scale), host._heightPx),
+                    clampPx(std::ceil(box.right * scale), host._widthPx),
+                    clampPx(std::ceil(box.bottom * scale), host._heightPx)};
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    // A region rectangle that does not enclose it cut it: the frame repaints whole (the next frame's region grows to it).
+    if (host._paintAreaBounded && (rect.left < host._paintAreaPx.left || rect.top < host._paintAreaPx.top || rect.right > host._paintAreaPx.right ||
+                                   rect.bottom > host._paintAreaPx.bottom))
+        host._paintClipDependentCut = true;
+    ControlHost::ClipDependentExtents& extents = host._clipDependentExtents;
+    for (size_t index = 0u; index < extents.count; ++index)
+    {
+        RECT& stored = extents.rects[index];
+        if (stored.left <= rect.left && stored.top <= rect.top && stored.right >= rect.right && stored.bottom >= rect.bottom)
+            return;
+        if (rect.left <= stored.left && rect.top <= stored.top && rect.right >= stored.right && rect.bottom >= stored.bottom)
+        {
+            stored = rect;
+            return;
+        }
+    }
+    if (extents.count == extents.rects.size())
+    {
+        extents.overflow = true;
+        return;
+    }
+    extents.rects[extents.count++] = rect;
+}
+
+void PaintExtentAccess::GrowRegionForClipDependentDraws(const ControlHost& host) noexcept
+{
+    ControlHost::PaintRegion& region                 = host._paintRegion;
+    const ControlHost::ClipDependentExtents& extents = host._clipDependentExtents;
+    if (region.full || region.count == 0u || (extents.count == 0u && ! extents.overflow))
+        return;
+    if (extents.overflow)
+    {
+        MarkFull(host);
+        return;
+    }
+    const auto meets    = [](const RECT& a, const RECT& b) noexcept { return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; };
+    const auto encloses = [](const RECT& a, const RECT& b) noexcept
+    { return a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom; };
+    // Each pass adds an extent some rectangle meets and none encloses; adding merges, so it ends after at most one pass per extent.
+    for (size_t pass = 0u; pass <= extents.count && ! region.full; ++pass)
+    {
+        bool grown = false;
+        for (size_t extent = 0u; extent < extents.count && ! grown; ++extent)
+        {
+            bool met = false, enclosed = false;
+            for (size_t index = 0u; index < region.count; ++index)
+            {
+                met      = met || meets(region.rects[index], extents.rects[extent]);
+                enclosed = enclosed || encloses(region.rects[index], extents.rects[extent]);
+            }
+            if (met && ! enclosed)
+            {
+                AddPx(host, extents.rects[extent]);
+                grown = true;
+            }
+        }
+        if (! grown)
+            return;
+    }
+}
+
+void PaintExtentAccess::SetPaintArea(ControlHost& host, const RECT* areaPx) noexcept
+{
+    host._paintAreaBounded = areaPx != nullptr;
+    host._paintAreaPx      = areaPx ? *areaPx : RECT{};
+    // A whole frame records every clip-dependent drawing afresh: one that no longer draws leaves none behind.
+    if (! areaPx && ! Detail::g_paintVerificationActive)
+        host._clipDependentExtents = ControlHost::ClipDependentExtents{};
 }
 
 bool PaintExtentAccess::MissesClip(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& extent) noexcept
@@ -2697,6 +2816,12 @@ PaintExtentAccess::OverlayScope::~OverlayScope()
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS
+void Detail::GetReferencePaintDropsForTest(uint64_t& requests, uint64_t& invalidations) noexcept
+{
+    requests      = g_referencePaintDroppedRequests.load(std::memory_order_relaxed);
+    invalidations = g_referencePaintDroppedInvalidations.load(std::memory_order_relaxed);
+}
+
 PaintExtentAccess::VerificationScope::VerificationScope(ControlHost& host) noexcept
     : _host(host),
       _work(Detail::Work()),

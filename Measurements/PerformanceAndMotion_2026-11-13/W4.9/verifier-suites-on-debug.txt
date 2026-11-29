@@ -1,0 +1,42 @@
+Rendering exit 0 seconds 254
+  [W4.10-VERIFY] Rendering: verified 4617, mismatches 0
+  [W4.9-VERIFY] Rendering: reference paints dropped 3152 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Rendering: verified 541, mismatches 0
+  All DxUi tests passed.
+  mismatch lines: 0
+Control exit 0 seconds 30
+  [W4.10-VERIFY] Control: verified 664, mismatches 0
+  [W4.9-VERIFY] Control: reference paints dropped 35 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Control: verified 28, mismatches 0
+  All DxUi tests passed.
+  mismatch lines: 0
+NewControls exit 0 seconds 4
+  [W4.10-VERIFY] NewControls: verified 0, mismatches 0
+  [W4.9-VERIFY] NewControls: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] NewControls: verified 0, mismatches 0
+  All DxUi tests passed.
+  mismatch lines: 0
+Tree exit 0 seconds 4
+  [W4.10-VERIFY] Tree: verified 0, mismatches 0
+  [W4.9-VERIFY] Tree: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Tree: verified 1, mismatches 0
+  All DxUi tests passed.
+  mismatch lines: 0
+Grid exit 0 seconds 6
+  [W4.10-VERIFY] Grid: verified 0, mismatches 0
+  [W4.9-VERIFY] Grid: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Grid: verified 0, mismatches 0
+  All DxUi tests passed.
+  mismatch lines: 0
+WindowHost exit 0 seconds 143
+  [W4.10-VERIFY] WindowHost: verified 846, mismatches 0
+  [W4.9-VERIFY] WindowHost: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] WindowHost: verified 14, mismatches 0
+  All DxUi tests passed.
+  mismatch lines: 0
+Animation exit 0 seconds 51
+  [W4.10-VERIFY] Animation: verified 52, mismatches 0
+  [W4.9-VERIFY] Animation: reference paints dropped 7 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Animation: verified 17, mismatches 0
+  All DxUi tests passed.
+  mismatch lines: 0

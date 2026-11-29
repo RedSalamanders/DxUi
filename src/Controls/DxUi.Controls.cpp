@@ -295,6 +295,8 @@ bool DrawShadowEffectPass(ControlHost& host, const D2D1_RECT_F& targetRect, floa
     shadowEffect->SetValue(D2D1_SHADOW_PROP_OPTIMIZATION, D2D1_SHADOW_OPTIMIZATION_QUALITY);
 
     const D2D1_POINT_2F shadowOffset = D2D1::Point2F(0.0f, yOffsetDip);
+    // A shadow drawn for each paint depends on the paint clip (W4.9): the region grows to it.
+    NoteClipDependentEffectDraw(host, *dc, *shadowEffect.get(), shadowOffset);
     dc->DrawImage(shadowEffect.get(), &shadowOffset, nullptr, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
     ++Detail::Work().frame.shadowPasses;
     return true;

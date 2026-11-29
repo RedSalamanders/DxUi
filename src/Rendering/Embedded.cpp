@@ -791,6 +791,17 @@ void SetPaintRegionMismatchObserverForTest(PaintRegionMismatchObserver observer)
 {
     g_paintRegionMismatchObserver.store(observer, std::memory_order_release);
 }
+void NotePaintRegionVerificationForTest(const char* mismatch) noexcept
+{
+    if (! mismatch)
+    {
+        g_paintRegionVerified.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+    g_paintRegionMismatches.fetch_add(1u, std::memory_order_relaxed);
+    if (const auto observer = g_paintRegionMismatchObserver.load(std::memory_order_acquire))
+        observer(mismatch);
+}
 } // namespace Detail
 #endif
 HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
@@ -1039,6 +1050,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         const bool textRenderingChanged = _host.ApplyTextRendering();
         // W4.10: the paint region this preparation repaints, taken now (after layout, whose moves joined it); invalidations from
         // here on belong to the next preparation. One that does not complete leaves the next one a whole repaint.
+        // W4.9: a rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
+        PaintExtentAccess::GrowRegionForClipDependentDraws(_host);
         ControlHost::PaintRegion region = _host._paintRegion;
         _host._paintRegion              = ControlHost::PaintRegion{.rects = {}, .count = 0u, .full = false};
         const bool partial              = Detail::PaintRegionsEnabled() && surfaceReusable && ! textRenderingChanged && ! region.full;
@@ -1103,20 +1116,25 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
 #endif
         if (partial)
         {
-            const float toDip = 96.0f / dpi;
+            const float toDip            = 96.0f / dpi;
+            _host._paintClipDependentCut = false;
+            const auto unboundPaintArea  = wil::scope_exit([&]() noexcept { _host._paintAreaBounded = false; });
             for (size_t index = 0u; index < region.count; ++index)
             {
                 const RECT& rect = region.rects[index];
+                PaintExtentAccess::SetPaintArea(_host, &rect);
                 if (! paintArea(D2D1::RectF(float(rect.left) * toDip, float(rect.top) * toDip, float(rect.right) * toDip, float(rect.bottom) * toDip), true))
                     return E_ABORT;
                 pixelsPainted += uint64_t(rect.right - rect.left) * uint64_t(rect.bottom - rect.top);
                 ++Detail::Work().frame.paintRegionRects;
             }
-            // Text that newly escaped its control's extent may reach outside the region: the surface repaints whole.
-            paintedWhole = _host._paintInkEscapedNew;
+            // Text that newly escaped its control's extent may reach outside the region, and a region rectangle may have cut a
+            // clip-dependent drawing (W4.9): the surface repaints whole.
+            paintedWhole = _host._paintInkEscapedNew || _host._paintClipDependentCut;
         }
         if (paintedWhole)
         {
+            PaintExtentAccess::SetPaintArea(_host, nullptr);
             if (! paintArea(surfaceDip, false))
                 return E_ABORT;
             pixelsPainted = uint64_t(width) * height;

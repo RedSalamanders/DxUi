@@ -108,6 +108,17 @@ private:
     bool _previous = false;
 };
 
+// W4.9: what the verifiers' reference paints asked of their hosts and were refused (schedule requests and invalidations a Paint
+// made), since the program started.
+__declspec(noinline) inline void PrintReferencePaintDrops(const char* name) noexcept
+{
+    uint64_t requests = 0u, invalidations = 0u;
+    DxUi::Detail::GetReferencePaintDropsForTest(requests, invalidations);
+    std::cerr << "[W4.9-VERIFY] " << name << ": reference paints dropped " << requests << " schedule requests and " << invalidations
+              << " invalidations (program totals)\n"
+              << std::flush;
+}
+
 // The program's totals since it started.
 struct Totals final
 {

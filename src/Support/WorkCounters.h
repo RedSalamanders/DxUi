@@ -55,7 +55,10 @@
     X(frame, pointerMovesNoFrame)    /* Pointer-move dispatches that left no frame owed: no update region and no deferred paint (W3.7). */                     \
     X(frame, preparationMembershipSearches) /* IsControlInTree searches started while a host preparation pass (PreparePendingPageLayout) runs. */              \
     X(frame, preparations)                  /* EmbeddedHost::Prepare calls that painted the surface. */                                                        \
+    X(frame, presentDirtyRects)             /* Dirty rectangles native partial presents passed to Present1 (W4.9). */                                          \
+    X(frame, presentPixels)                 /* Device pixels native presents declared changed: the dirty rectangles' area, or the whole buffer (W4.9). */      \
     X(frame, presents)                      /* Native swap-chain Present or Present1 calls. */                                                                 \
+    X(frame, presentsPartial)               /* Native presents made with dirty rectangles (Present1), the paint region of W4.10 (W4.9). */                     \
     X(frame, presentStatuses)               /* Native presents that returned a success status other than S_OK (W3.6: the credit is kept). */                   \
     X(frame, presentsWithoutCredit)         /* Native presents made while the paced host held no frame-latency credit; must stay 0 (W3.6). */                  \
     X(frame, renders)                       /* Native WindowHost render passes (BeginDraw to EndDraw). */                                                      \
@@ -78,7 +81,17 @@
     X(frame, treeVisitsPaint)          /* Controls a paint walk examined, visible or not. */                                                                   \
     X(frame, treeVisitsPreparation)    /* Controls a host preparation pass (PreparePendingPageLayout) entered, visible or not (W6.3). */                       \
     X(frame, treeVisitsStatistics)     /* Controls an EmbeddedHost::GetStatistics retained-resource walk examined. */                                          \
-    X(frame, treeVisitsTick)           /* Controls an animation tick walk examined, visible or not. */
+    X(frame, treeVisitsTick)           /* Controls an animation tick walk examined, visible or not. */                                                         \
+    X(frame, wholeFramesBufferReset)   /* Native whole frames forced by a new, resized or recovered swap chain: its buffers hold no frame (W4.9). */           \
+    X(frame, wholeFramesClipDependent) /* Native region frames repainted whole because a rectangle cut a drawing that depends on the clip (W4.9). */           \
+    X(frame, wholeFramesDpi)           /* Native whole frames forced by a DPI change (W4.9). */                                                                \
+    X(frame, wholeFramesInkEscape)     /* Native region frames repainted whole because text newly escaped its control's extent (W4.9). */                      \
+    X(frame, wholeFramesPresentFailed) /* Native whole frames forced because the previous present did not return S_OK (W4.9). */                               \
+    X(frame, wholeFramesRegion)        /* Native frames painted whole because the paint region was full: unattributed, over half the window (W4.9). */         \
+    X(frame, wholeFramesShown)         /* Native whole frames forced by a show after hide or a restore (W4.9). */                                              \
+    X(frame, wholeFramesTargetRead)    /* Native whole frames painted for a caller that reads the whole target (a capture), which presents nothing (W4.9). */  \
+    X(frame, wholeFramesTextRendering) /* Native whole frames forced by changed text antialiasing or rendering parameters (W4.9). */                           \
+    X(frame, wholeFramesUnpresented)   /* Native whole frames forced because a render drew into the back buffer without an S_OK present (W4.9). */
 
 // Wakes by source: each turn DxUi takes on the owner thread because something woke it.
 #define DXUI_WORK_COUNTERS_WAKES(X)                                                                                                                            \

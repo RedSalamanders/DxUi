@@ -41,6 +41,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/NativeRendering.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/Trace.h"
 #include "Support/WindowMessages.h"
 
@@ -205,26 +206,41 @@ struct WindowHostDirtyRectMetrics
     uint64_t areaPx     = 0u;
 };
 
-[[nodiscard]] WindowHostDirtyRectMetrics ResolveWindowHostDirtyRectMetrics(const RECT* dirtyRectPx, UINT widthPx, UINT heightPx) noexcept
+// W4.9: what Render receives from WM_PAINT: "the paint region" (the update region was already folded into it). Any other
+// rectangle is folded first; nullptr renders the whole window.
+constexpr RECT kPaintRegionFrame{};
+
+// W4.9: why the next native frame is whole (ControlHost::_wholeFrameReason; one work counter each).
+namespace WholeFrame
 {
-    if (! dirtyRectPx || dirtyRectPx->left >= dirtyRectPx->right || dirtyRectPx->top >= dirtyRectPx->bottom)
-    {
-        return {};
-    }
+constexpr uint8_t kBufferReset   = 1u; // a new, resized or recovered swap chain: its buffers hold no presented frame
+constexpr uint8_t kDpi           = 2u;
+constexpr uint8_t kTextRendering = 3u;
+constexpr uint8_t kShown         = 4u; // a show after hide, a restore from minimized
+constexpr uint8_t kPresentFailed = 5u; // the previous present returned something other than S_OK
+constexpr uint8_t kUnpresented   = 6u; // a render drew into the back buffer and presented nothing
+constexpr uint8_t kTargetRead    = 7u; // a caller read the target (a capture)
+} // namespace WholeFrame
 
-    const auto dirtyWidthPx  = static_cast<UINT>(dirtyRectPx->right - dirtyRectPx->left);
-    const auto dirtyHeightPx = static_cast<UINT>(dirtyRectPx->bottom - dirtyRectPx->top);
-    if (dirtyWidthPx >= widthPx && dirtyHeightPx >= heightPx)
+void CountWholeFrame(uint8_t reason) noexcept
+{
+    auto& frame = Detail::Work().frame;
+    switch (reason)
     {
-        return {};
+        case WholeFrame::kBufferReset: ++frame.wholeFramesBufferReset; break;
+        case WholeFrame::kDpi: ++frame.wholeFramesDpi; break;
+        case WholeFrame::kTextRendering: ++frame.wholeFramesTextRendering; break;
+        case WholeFrame::kShown: ++frame.wholeFramesShown; break;
+        case WholeFrame::kPresentFailed: ++frame.wholeFramesPresentFailed; break;
+        case WholeFrame::kUnpresented: ++frame.wholeFramesUnpresented; break;
+        case WholeFrame::kTargetRead: ++frame.wholeFramesTargetRead; break;
+        default: ++frame.wholeFramesBufferReset; break; // a flag set by a path that names no reason: treated as a reset
     }
-
-    return WindowHostDirtyRectMetrics{
-        .isPartialDirty = true,
-        .count          = 1u,
-        .areaPx         = static_cast<uint64_t>(dirtyWidthPx) * static_cast<uint64_t>(dirtyHeightPx),
-    };
 }
+
+// Test seam (FramePacing.Tests.Hooks.h): the next partial Present1 on this thread passes one rectangle reaching past the
+// buffer, so DXGI itself fails the call.
+thread_local bool t_nextPresentRectOutOfBufferForTest = false;
 
 void EmitWindowHostFrameMetrics(
     uint64_t totalUs, uint64_t updateUs, uint64_t renderUs, uint64_t presentUs, const WindowHostDirtyRectMetrics& dirtyMetrics) noexcept
@@ -2160,6 +2176,14 @@ void ControlHost::Invalidate() const noexcept
 
 void ControlHost::InvalidateFor(uint8_t traceFrameReason) const noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a verifier's reference paint invalidates nothing (its paint region is put back when it ends).
+    if (Detail::g_paintVerificationActive) [[unlikely]]
+    {
+        Detail::g_referencePaintDroppedInvalidations.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
     // An invalidation no control is named for repaints the whole view (W4.10).
     PaintExtentAccess::MarkFull(*this);
     ++Detail::Work().frame.invalidations;
@@ -2191,6 +2215,13 @@ void ControlHost::InvalidateFor(uint8_t traceFrameReason) const noexcept
 
 void ControlHost::RequestRegionFrame() const noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (Detail::g_paintVerificationActive) [[unlikely]] // W4.9, as InvalidateFor
+    {
+        Detail::g_referencePaintDroppedInvalidations.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
     ++Detail::Work().frame.invalidations;
     ++_frameInvalidationEpoch; // W2.4, as InvalidateFor
     // As InvalidateFor (W8.2): an invalidation no attestation declares may change what UI Automation reads.
@@ -2209,10 +2240,13 @@ void ControlHost::RequestRegionFrame() const noexcept
 #if DXUI_ENABLE_DIAGNOSTICS
     ++_debugInvalidateCount;
 #endif
-    // The window host paints whole frames until it presents the region (plan item W4.9).
+    // W4.9: the window's update region gets the region's rectangles, so WM_PAINT comes and the frame repaints them. Regions off
+    // (a test switch), the whole window, as before W4.10.
+    if (! Detail::PaintRegionsEnabled())
+        PaintExtentAccess::MarkFull(*this);
     if (_hwnd && _nativePresentationVisible && IsHostWindowEffectivelyVisible(_hwnd))
     {
-        InvalidateRect(_hwnd, nullptr, FALSE);
+        InvalidatePaintRegion();
         if (Detail::Trace::Listening()) [[unlikely]]
             Detail::Trace::FrameRequested(_trace, Detail::Trace::FrameReason::Invalidate);
     }
@@ -2247,7 +2281,7 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
     }
     else
     {
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kShown);
         ResumeScheduleAfterShow();
         Invalidate();
     }
@@ -2373,6 +2407,14 @@ void ControlHost::AddScheduleRequest(
 {
     // The earlier of two transition settle times; 0 is none (W3.4 review: a loop or a landed residue never hides a deadline).
     const auto earlierSettle = [](uint64_t a, uint64_t b) noexcept { return a == 0u ? b : b == 0u ? a : (std::min)(a, b); };
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a verifier's reference paint asks the schedule for nothing (the frame it verifies made its own requests).
+    if (Detail::g_paintVerificationActive) [[unlikely]]
+    {
+        Detail::g_referencePaintDroppedRequests.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
     // A detaching host and a control of another host take no requests: the schedule names only this host's controls.
     if (_detachInProgress.load(std::memory_order_acquire) || control.GetHost() != this || ! IsScheduleCallerOnOwnerThread())
         return;
@@ -2982,6 +3024,46 @@ void ControlHost::FollowEmbeddedApplicationClock() const noexcept
     _lastSuppliedAnimationTickMs = nowTickMs;
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
+namespace
+{
+// The animation clock of the frame the window verifier is checking on this thread (W4.9): the host, and the frame's first reading.
+struct VerifiedFrameClockHold
+{
+    const ControlHost* host = nullptr;
+    std::optional<uint64_t> tickMs;
+};
+thread_local VerifiedFrameClockHold t_verifiedFrameClockHold;
+
+// Opens a hold for `host`'s verified frame and, on every exit from the scope (a return, an aborted or failed frame, an
+// exception), restores the hold that was open before: a frame of another host that runs inside this one (a nested pump in a
+// paint) neither reads this host's hold, which is keyed by host, nor ends it.
+class VerifiedFrameClockHoldScope final
+{
+public:
+    VerifiedFrameClockHoldScope(const ControlHost* host, bool active) noexcept : _active(active)
+    {
+        if (! _active)
+            return;
+        _previous = std::exchange(t_verifiedFrameClockHold, VerifiedFrameClockHold{.host = host});
+    }
+    ~VerifiedFrameClockHoldScope()
+    {
+        if (_active)
+            t_verifiedFrameClockHold = _previous;
+    }
+    VerifiedFrameClockHoldScope(const VerifiedFrameClockHoldScope&)            = delete;
+    VerifiedFrameClockHoldScope& operator=(const VerifiedFrameClockHoldScope&) = delete;
+    VerifiedFrameClockHoldScope(VerifiedFrameClockHoldScope&&)                 = delete;
+    VerifiedFrameClockHoldScope& operator=(VerifiedFrameClockHoldScope&&)      = delete;
+
+private:
+    VerifiedFrameClockHold _previous;
+    bool _active = false;
+};
+} // namespace
+#endif
+
 uint64_t ControlHost::GetAnimationTickMs() const noexcept
 {
     if (_embedded)
@@ -2997,6 +3079,15 @@ uint64_t ControlHost::GetAnimationTickMs() const noexcept
         return *_animationClockForTest;
     }
     const auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+#if DXUI_ENABLE_DIAGNOSTICS
+    // A frame the window verifier checks (W4.9): its first reading is kept until its reference paint is done.
+    if (t_verifiedFrameClockHold.host == this) [[unlikely]]
+    {
+        if (! t_verifiedFrameClockHold.tickMs.has_value())
+            t_verifiedFrameClockHold.tickMs = dispatcher ? dispatcher->GetCurrentTickMs() : GetTickCount64();
+        return *t_verifiedFrameClockHold.tickMs;
+    }
+#endif
     return dispatcher ? dispatcher->GetCurrentTickMs() : GetTickCount64();
 }
 
@@ -4149,7 +4240,7 @@ bool ControlHost::DebugHasActiveAnimationSubscription() const noexcept
 namespace
 {
 // Defined with the frame pacing code below.
-void RestoreDeferredPaintWake(HWND hwnd, Detail::FramePacer& pacer) noexcept;
+[[nodiscard]] bool RestoreDeferredPaintWake(Detail::FramePacer& pacer) noexcept;
 void CheckFramePacerInvariant(const Detail::FramePacer& pacer) noexcept;
 } // namespace
 
@@ -4198,7 +4289,8 @@ bool ControlHost::DebugWaitForFrameCreditForTest(DWORD timeoutMs) noexcept
         return true;
     const bool credit = _framePacer->AcquireWithin(timeoutMs);
     // Taking the credit cancelled the wait a deferred paint relied on: give it its wake back (the pacer's invariant).
-    RestoreDeferredPaintWake(_hwnd, *_framePacer);
+    if (RestoreDeferredPaintWake(*_framePacer))
+        InvalidatePaintRegion();
     // W3.7: a pending pointer move is dispatched once the credit is held, as one arriving now would be; without a credit its
     // wait is armed again.
     if (credit)
@@ -4485,6 +4577,7 @@ void ControlHost::OnDpiChanged(HWND hwnd, UINT newDpi, const RECT* suggestedRect
     }
 
     _dpi = resolvedDpi;
+    RequireWholeFrame(WholeFrame::kDpi); // W4.9: the region was snapped at the old scale
     if (HitRevisionSiteLive(HitRevisionSite::HostDpi))
         AdvanceHitRevision(); // the same pixel is another DIP point; geometry may be arranged again
     if (_d2dContext)
@@ -4829,6 +4922,8 @@ try
             if (Detail::Trace::Listening()) [[unlikely]]
                 Detail::Trace::Wake(Detail::Trace::WakeSource::PaintMessage, Detail::Trace::HostIdOf(_trace));
             {
+                // W4.9: the update region (DxUi's own rectangles and what Windows added) is read before BeginPaint validates it.
+                const int updateRegionType = ReadUpdateRegion(hwnd);
                 PAINTSTRUCT paint{};
                 wil::unique_hdc_paint paintHdc = wil::BeginPaint(hwnd, &paint);
                 // W2.4: the frame presented for this show is still current: validated, nothing renders and no credit is taken.
@@ -4839,10 +4934,13 @@ try
                     return 0;
                 }
                 _frameReadyForShow.valid = false;
+                // The frame repaints the paint region: the host's own changes and the update region's rectangles. A deferred
+                // paint keeps them there for its paced frame.
+                FoldUpdateRegion(updateRegionType);
                 // W3.6: without a frame-latency credit the region is validated and rendered at the next paced frame.
                 if (paintHdc && PacedPaintMayRender(paint.rcPaint))
                 {
-                    Render(&paint.rcPaint);
+                    Render(&kPaintRegionFrame);
                 }
             }
             return 0;
@@ -4866,6 +4964,7 @@ try
             }
             else if ((wp == SIZE_RESTORED || wp == SIZE_MAXIMIZED) && _hwnd && IsHostWindowEffectivelyVisible(_hwnd) && _animationSuspendedWhileHidden)
             {
+                RequireWholeFrame(WholeFrame::kShown); // W4.9: a restore from minimized, as a show
                 ReleaseHiddenLatch();
             }
             return 0;
@@ -4879,6 +4978,8 @@ try
             // The swap chain is cleaned up on Detach() / WM_NCDESTROY.
             if (wp != FALSE)
             {
+                // W4.9: what the compositor shows after a hide is not known to be the last presented frame: the next frame is whole.
+                RequireWholeFrame(WholeFrame::kShown);
                 if (! HasActiveNativeTextInputSession() && GetFocus() == _hwnd && _focusedControl && _focusedControl->HasFocus() &&
                     _focusedControl->SupportsTextInput() && _widthPx != 0u && _heightPx != 0u)
                 {
@@ -6785,25 +6886,6 @@ void ControlHost::RecreateBrushCache() const
 
 // Diagnostics are fixed on (Configuration.h), so the capturing overload is the one render path.
 static_assert(DXUI_ENABLE_DIAGNOSTICS, "WindowHost renders through its capturing overload.");
-namespace
-{
-// The device pixels one native render pass clears and repaints: the dirty rectangle of a partial frame, else the window.
-[[nodiscard]] uint64_t WindowHostRenderPixels(const RECT* dirtyRectPx, UINT widthPx, UINT heightPx) noexcept
-{
-    if (dirtyRectPx)
-        return static_cast<uint64_t>((std::max)(dirtyRectPx->right - dirtyRectPx->left, 0L)) *
-               static_cast<uint64_t>((std::max)(dirtyRectPx->bottom - dirtyRectPx->top, 0L));
-    return static_cast<uint64_t>(widthPx) * heightPx;
-}
-
-// Work counters for one native render pass: the area it clears and repaints (the dirty rectangle of a partial frame).
-void CountWindowHostRender(const RECT* dirtyRectPx, UINT widthPx, UINT heightPx) noexcept
-{
-    auto& frame = Detail::Work().frame;
-    ++frame.renders;
-    frame.pixelsPainted += WindowHostRenderPixels(dirtyRectPx, widthPx, heightPx);
-}
-} // namespace
 
 void ControlHost::Render(const RECT* dirtyRectPx, bool allowHidden) noexcept
 {
@@ -6912,18 +6994,19 @@ thread_local HRESULT t_nextPresentResultForTest = S_OK;
 // Gives a deferred paint that lost its wake one again (the pacer's invariant, DxUi.FramePacer.h): with the credit held, the
 // region goes back to the window's update region and the next WM_PAINT renders it with that credit; without it, the wait is
 // armed. A paced frame running now renders what it holds itself.
-void RestoreDeferredPaintWake(HWND hwnd, Detail::FramePacer& pacer) noexcept
+// W4.9: the deferred region itself waits in the host's paint region; true when the caller must give the window's update
+// region its rectangles again (ControlHost::InvalidatePaintRegion).
+[[nodiscard]] bool RestoreDeferredPaintWake(Detail::FramePacer& pacer) noexcept
 {
     if (! pacer.HasDeferred() || pacer.IsWaitArmed() || pacer.framing)
-        return;
+        return false;
     if (! pacer.HasCredit())
     {
         static_cast<void>(pacer.Arm());
-        return;
+        return false;
     }
-    const RECT deferred = pacer.TakeDeferred();
-    if (hwnd)
-        static_cast<void>(InvalidateRect(hwnd, &deferred, FALSE));
+    static_cast<void>(pacer.TakeDeferred());
+    return true;
 }
 
 // Debug: after a pacer transition, a deferred paint has a wake (an armed wait, or the paced frame rendering it now).
@@ -6957,6 +7040,11 @@ constexpr uint64_t kFramePacerMaxPeriodMs      = 100u;
 void Detail::SetNextPresentResultForTest(HRESULT result) noexcept
 {
     t_nextPresentResultForTest = result;
+}
+
+void Detail::SetNextPresentRectOutOfBufferForTest() noexcept
+{
+    t_nextPresentRectOutOfBufferForTest = true;
 }
 
 void ControlHost::BindFramePacer() noexcept
@@ -7009,6 +7097,77 @@ void ControlHost::ReleaseFramePacerChain() noexcept
     // Until a new chain binds, every-frame requests go back to the dispatcher's periodic timer.
     if (wasContinuous && _hwnd && ! _detachInProgress.load(std::memory_order_acquire))
         OnFrameScheduleChanged();
+}
+
+// W4.9, native partial present (Rendering_Win32Host.md, "Partial present").
+void ControlHost::InvalidatePaintRegion() const noexcept
+{
+    if (! _hwnd)
+        return;
+    if (_paintRegion.full)
+    {
+        static_cast<void>(InvalidateRect(_hwnd, nullptr, FALSE));
+        return;
+    }
+    // A frame is asked for, but nothing visible joined the region (a change scrolled out of view): the frame still runs (layout,
+    // publication) and repaints one pixel.
+    if (_paintRegion.count == 0u)
+    {
+        constexpr RECT kOnePixel{0, 0, 1, 1};
+        static_cast<void>(InvalidateRect(_hwnd, &kOnePixel, FALSE));
+        return;
+    }
+    for (size_t index = 0u; index < _paintRegion.count; ++index)
+        static_cast<void>(InvalidateRect(_hwnd, &_paintRegion.rects[index], FALSE));
+}
+
+int ControlHost::ReadUpdateRegion(HWND hwnd) noexcept
+{
+    if (! _updateRegion)
+        _updateRegion.reset(CreateRectRgn(0, 0, 0, 0));
+    if (! _updateRegion)
+        return ERROR;
+    return GetUpdateRgn(hwnd, _updateRegion.get(), FALSE);
+}
+
+void ControlHost::FoldUpdateRegion(int updateRegionType) noexcept
+{
+    if (updateRegionType == SIMPLEREGION || updateRegionType == COMPLEXREGION)
+    {
+        // Up to 16 rectangles read without heap work; a region of more is taken as its bounding box.
+        struct RegionData final
+        {
+            RGNDATAHEADER header;
+            std::array<RECT, 16u> rects;
+        };
+        RegionData data{};
+        const DWORD needed = GetRegionData(_updateRegion.get(), 0u, nullptr);
+        if (needed != 0u && needed <= sizeof(data) && GetRegionData(_updateRegion.get(), sizeof(data), reinterpret_cast<RGNDATA*>(&data)) != 0u)
+        {
+            for (DWORD index = 0u; index < data.header.nCount && index < data.rects.size(); ++index)
+                PaintExtentAccess::AddPx(*this, data.rects[index]);
+            return;
+        }
+        RECT box{};
+        if (GetRgnBox(_updateRegion.get(), &box) != ERROR)
+        {
+            PaintExtentAccess::AddPx(*this, box);
+            return;
+        }
+        PaintExtentAccess::MarkFull(*this);
+        return;
+    }
+    // Nothing readable (a window off every monitor may see its update region clipped away): the host's own region alone, or the
+    // whole window when it holds nothing (as an empty rcPaint always did).
+    if (! _paintRegion.full && _paintRegion.count == 0u)
+        PaintExtentAccess::MarkFull(*this);
+}
+
+void ControlHost::RequireWholeFrame(uint8_t reason) noexcept
+{
+    _forceFullPresentAfterBufferReset = true;
+    if (_wholeFrameReason == 0u)
+        _wholeFrameReason = reason;
 }
 
 bool ControlHost::PacedPaintMayRender(const RECT& paintRectPx) noexcept
@@ -7201,7 +7360,8 @@ void ControlHost::AfterPacedPresent() noexcept
     {
         // The present did not return S_OK and kept the credit: nothing may wait for a unit no retirement may return. A deferred
         // paint goes back to the window's update region, and an animation ticks again a period later.
-        RestoreDeferredPaintWake(_hwnd, *_framePacer);
+        if (RestoreDeferredPaintWake(*_framePacer))
+            InvalidatePaintRegion();
         if (_framePacer->continuous)
             ArmPacedSkipTimer();
     }
@@ -7388,8 +7548,9 @@ void ControlHost::RunPacedFrame() noexcept
     {
         if (_framePacer->HasDeferred())
         {
-            const RECT deferred = _framePacer->TakeDeferred();
-            static_cast<void>(InvalidateRect(hwnd, &deferred, FALSE));
+            // W4.9: the deferred region waits in the paint region; its rectangles become the update region again.
+            static_cast<void>(_framePacer->TakeDeferred());
+            InvalidatePaintRegion();
         }
         _framePacer->framing = false;
         // WM_PAINT now, with the credit held: it renders and presents.
@@ -7546,6 +7707,180 @@ bool ControlHost::CaptureCurrentBackBuffer(WindowHostBitmapCapture& out) noexcep
     return true;
 }
 
+namespace
+{
+// W4.9: the window host's frame verifier keeps, per window, the whole reference of the last region frame it checked, for a test
+// that compares the presented image with it (GetLastWindowFrameReferenceForTest).
+struct WindowFrameReference final
+{
+    HWND hwnd = nullptr;
+    WindowHostBitmapCapture reference;
+};
+thread_local WindowFrameReference t_windowFrameReference;
+std::atomic<uint64_t> g_windowFramesVerified{0u};
+std::atomic<uint64_t> g_windowFrameMismatches{0u};
+
+[[nodiscard]] bool ReadTexture(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11Texture2D& texture, WindowHostBitmapCapture& out)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    texture.GetDesc(&desc);
+    desc.BindFlags      = 0u;
+    desc.MiscFlags      = 0u;
+    desc.Usage          = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    wil::com_ptr_nothrow<ID3D11Texture2D> staging;
+    if (FAILED(device.CreateTexture2D(&desc, nullptr, staging.put())) || ! staging)
+        return false;
+    context.CopyResource(staging.get(), &texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context.Map(staging.get(), 0u, D3D11_MAP_READ, 0u, &mapped)))
+        return false;
+    const auto unmap = wil::scope_exit([&]() noexcept { context.Unmap(staging.get(), 0u); });
+    out.widthPx      = desc.Width;
+    out.heightPx     = desc.Height;
+    out.bgraPixels.resize(static_cast<size_t>(desc.Width) * desc.Height * 4u);
+    for (UINT row = 0u; row < desc.Height; ++row)
+        std::copy_n(static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(mapped.RowPitch) * row,
+                    static_cast<size_t>(desc.Width) * 4u,
+                    out.bgraPixels.data() + static_cast<size_t>(row) * desc.Width * 4u);
+    return true;
+}
+} // namespace
+
+namespace Detail
+{
+bool GetLastWindowFrameReferenceForTest(HWND hwnd, WindowHostBitmapCapture& reference)
+{
+    if (! hwnd || t_windowFrameReference.hwnd != hwnd || t_windowFrameReference.reference.bgraPixels.empty())
+        return false;
+    reference = t_windowFrameReference.reference;
+    return true;
+}
+void GetWindowFrameVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept
+{
+    verified   = g_windowFramesVerified.load(std::memory_order_relaxed);
+    mismatches = g_windowFrameMismatches.load(std::memory_order_relaxed);
+}
+} // namespace Detail
+
+void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before, std::span<const RECT> rects, bool (*paintWhole)(void*), void* context) noexcept
+{
+    if (! _swapChain || ! _d3dDevice || ! _d3dContext || ! _d2dContext || ! _targetBitmap || before.bgraPixels.empty())
+        return;
+    // Neither its allocations nor its creations are the frame's (the test program's allocation counts leave it out).
+    if (const auto observer = Detail::verificationScopeObserver)
+        observer(true);
+    const auto leave = wil::scope_exit([]() noexcept
+    {
+        if (const auto observer = Detail::verificationScopeObserver)
+            observer(false);
+    });
+    try
+    {
+        WindowHostBitmapCapture frame, reference;
+        if (! CaptureCurrentBackBuffer(frame))
+            return;
+        {
+            const PaintExtentAccess::VerificationScope verifying(*this);
+            wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer;
+            if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) || ! backBuffer)
+                return;
+            D3D11_TEXTURE2D_DESC desc{};
+            backBuffer->GetDesc(&desc);
+            desc.BindFlags      = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags      = 0u;
+            desc.Usage          = D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags = 0u;
+            wil::com_ptr_nothrow<ID3D11Texture2D> scratch;
+            if (FAILED(_d3dDevice->CreateTexture2D(&desc, nullptr, scratch.put())) || ! scratch)
+                return;
+            wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
+            if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
+                return;
+            const auto dpi = static_cast<float>(_dpi);
+            const auto properties =
+                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, _targetBitmap->GetPixelFormat(), dpi, dpi);
+            wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+            if (FAILED(CountedCreateBitmapFromDxgiSurface(_d2dContext, scratchSurface.get(), &properties, bitmap.put())))
+                return;
+            _d2dContext->SetTarget(bitmap.get());
+            const auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
+            _d2dContext->BeginDraw();
+            _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+            const bool painted = paintWhole(context);
+            if (FAILED(Detail::EndDrawNative(_d2dContext.get())) || ! painted)
+                return;
+            if (! ReadTexture(*_d3dDevice, *_d3dContext, *scratch, reference))
+                return;
+        }
+        Detail::NotePaintRegionVerificationForTest(nullptr);
+        g_windowFramesVerified.fetch_add(1u, std::memory_order_relaxed);
+        if (frame.bgraPixels.size() != reference.bgraPixels.size() || frame.bgraPixels.size() != before.bgraPixels.size())
+            return;
+        const UINT width = frame.widthPx;
+        uint64_t inside = 0u, outside = 0u;
+        UINT left = frame.widthPx, top = frame.heightPx, right = 0u, bottom = 0u;
+        size_t first = SIZE_MAX;
+        for (UINT y = 0u; y < frame.heightPx; ++y)
+            for (UINT x = 0u; x < width; ++x)
+            {
+                const size_t offset = (static_cast<size_t>(y) * width + x) * 4u;
+                bool inRegion       = false;
+                for (const RECT& rect : rects)
+                    inRegion = inRegion || (static_cast<LONG>(x) >= rect.left && static_cast<LONG>(x) < rect.right && static_cast<LONG>(y) >= rect.top &&
+                                            static_cast<LONG>(y) < rect.bottom);
+                // Inside the rectangles the frame is the whole frame; outside them the buffer is as the frame found it.
+                const std::vector<uint8_t>& expected = inRegion ? reference.bgraPixels : before.bgraPixels;
+                if (std::memcmp(&frame.bgraPixels[offset], &expected[offset], 4u) == 0)
+                    continue;
+                ++(inRegion ? inside : outside);
+                if (first == SIZE_MAX)
+                    first = offset;
+                left   = (std::min)(left, x);
+                top    = (std::min)(top, y);
+                right  = (std::max)(right, x + 1u);
+                bottom = (std::max)(bottom, y + 1u);
+            }
+        t_windowFrameReference.hwnd      = _hwnd;
+        t_windowFrameReference.reference = std::move(reference);
+        if (inside == 0u && outside == 0u)
+            return;
+        g_windowFrameMismatches.fetch_add(1u, std::memory_order_relaxed);
+        const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
+        { return std::format("{:02X}{:02X}{:02X}{:02X}", pixels[offset], pixels[offset + 1u], pixels[offset + 2u], pixels[offset + 3u]); };
+        std::string list;
+        for (const RECT& rect : rects)
+            list += std::format(" [{},{},{},{})", rect.left, rect.top, rect.right, rect.bottom);
+        const std::string description = std::format(
+            "W4.9 window frame verifier: {} pixels inside the region differ from the whole frame and {} outside it changed, inside [{},{},{},{}) of a "
+            "{}x{} window frame at {} DPI (rectangles{}); first ({},{}) frame {} whole {} before {}",
+            inside,
+            outside,
+            left,
+            top,
+            right,
+            bottom,
+            frame.widthPx,
+            frame.heightPx,
+            _dpi,
+            list,
+            (first / 4u) % width,
+            (first / 4u) / width,
+            bgra(frame.bgraPixels, first),
+            bgra(t_windowFrameReference.reference.bgraPixels, first),
+            bgra(before.bgraPixels, first));
+        Detail::NotePaintRegionVerificationForTest(description.c_str());
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+}
+
 void ControlHost::Render(const RECT* dirtyRectPx, WindowHostBitmapCapture* capture, bool allowHidden) noexcept
 try
 {
@@ -7563,16 +7898,22 @@ try
         frame->flushesRemaining = 0u;
         return;
     }
-    // Trim over-bound caches before any brush or format is borrowed for this paint. A frame of the system's damage alone keeps
-    // the cache frame, as an embedded region frame does (W4.10): the controls outside it keep their entries.
-    TrimCaches(! (dirtyRectPx && ResolveWindowHostDirtyRectMetrics(dirtyRectPx, _widthPx, _heightPx).isPartialDirty && ! _forceFullPresentAfterBufferReset));
+    // W4.9: a region frame paints and presents the paint region (W4.10). WM_PAINT has folded the update region into it; a test's
+    // rectangle joins it here. nullptr is a whole frame.
+    const bool regionFrame = dirtyRectPx != nullptr;
+    if (regionFrame && dirtyRectPx != &kPaintRegionFrame)
+        PaintExtentAccess::AddPx(*this, *dirtyRectPx);
+    // Trim over-bound caches before any brush or format is borrowed for this paint. A frame likely to paint a region keeps the
+    // cache frame, as an embedded region frame does (W4.10): the controls outside it keep their entries; one that turns out
+    // whole after layout merely skips one trim.
+    TrimCaches(! (regionFrame && ! _paintRegion.full && ! _forceFullPresentAfterBufferReset));
     FrameClock frameClock;
-    FrameStage frameStage       = FrameStage::Idle;
-    const auto frameStartedAt   = frameClock.Now();
-    uint64_t updateUs           = 0u;
-    uint64_t renderUs           = 0u;
-    uint64_t presentUs          = 0u;
-    const auto dirtyRectMetrics = ResolveWindowHostDirtyRectMetrics(dirtyRectPx, _widthPx, _heightPx);
+    FrameStage frameStage     = FrameStage::Idle;
+    const auto frameStartedAt = frameClock.Now();
+    uint64_t updateUs         = 0u;
+    uint64_t renderUs         = 0u;
+    uint64_t presentUs        = 0u;
+    WindowHostDirtyRectMetrics dirtyRectMetrics{};
     const auto emitFrameMetrics = wil::scope_exit([&]
     { EmitWindowHostFrameMetrics(frameClock.ElapsedUs(frameStartedAt, frameClock.Now()), updateUs, renderUs, presentUs, dirtyRectMetrics); });
 
@@ -7629,24 +7970,85 @@ try
 
     // A changed text antialias mode or parameter set applies to the whole frame, never to a dirty rectangle alone.
     if (ApplyTextRendering())
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kTextRendering);
+    // A caller that reads the whole target (a capture) gets a whole frame (W4.9). It presents nothing, and its region waits for the
+    // next presented frame: a completed whole draw leaves the buffer at the current state outside that region, so the next
+    // frame may still be partial.
+    const bool captureOnly = _renderPresentMode == RenderPresentMode::CaptureOnly;
 
-    // Determine whether rcPaint describes a partial dirty region.
-    // A partial frame draws only the dirty rectangle into the back buffer. Present1 with that rectangle keeps the
-    // presented frame correct: the runtime copies the previous frame's updated areas into the buffer being presented.
-    // Only a reader of the back buffer before Present (a debug capture) can see older content outside the rectangle.
+    // W4.9 (Rendering_Win32Host.md, "Partial present"): with two flip-sequential buffers the buffer drawn into holds the frame
+    // before last, complete except in the rectangles the last frame presented; Present1 copies those (outside this frame's)
+    // from the last frame. So a region frame clears and repaints every pixel of each rectangle under an aliased clip, touches
+    // nothing else, and presents exactly those rectangles. Any state in which the buffer is not that frame (a new or resized
+    // chain, a draw that presented nothing, a present that did not return S_OK) makes the frame whole.
     const bool forceFullPresentAfterBufferReset = _forceFullPresentAfterBufferReset;
-    const bool isPartialDirty                   = dirtyRectMetrics.isPartialDirty && ! forceFullPresentAfterBufferReset;
+    const uint8_t wholeFrameReason              = _wholeFrameReason;
+    // The region this frame repaints, taken now (after layout, whose moves joined it); invalidations from here on belong to the
+    // next frame. A frame that presents nothing leaves the next one whole.
+    // A rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
+    PaintExtentAccess::GrowRegionForClipDependentDraws(*this);
+    const PaintRegion region = _paintRegion;
+    _paintRegion             = PaintRegion{.rects = {}, .count = 0u, .full = false};
+    bool isPartialDirty =
+        regionFrame && ! captureOnly && Detail::PaintRegionsEnabled() && ! forceFullPresentAfterBufferReset && ! region.full && region.count != 0u;
+    if (captureOnly)
+        ++Detail::Work().frame.wholeFramesTargetRead;
+    else if (regionFrame && ! isPartialDirty)
+    {
+        if (forceFullPresentAfterBufferReset)
+            CountWholeFrame(wholeFrameReason);
+        else
+            ++Detail::Work().frame.wholeFramesRegion;
+    }
+    else if (! regionFrame && forceFullPresentAfterBufferReset)
+        CountWholeFrame(wholeFrameReason);
+    // Whether anything reached the back buffer, and whether it was presented with S_OK: a draw that was not leaves the next
+    // frame whole, except a capture's completed whole draw, which gives its region back for the next presented frame.
+    bool drewIntoBackBuffer = false;
+    bool drawCompleted      = false;
+    bool presentedOk        = false;
+    const auto unpresented  = wil::scope_exit([&]() noexcept
+    {
+        if (! drewIntoBackBuffer || presentedOk)
+            return;
+        if (captureOnly && drawCompleted)
+        {
+            if (region.full)
+                PaintExtentAccess::MarkFull(*this);
+            for (size_t index = 0u; index < region.count && ! region.full; ++index)
+                PaintExtentAccess::AddPx(*this, region.rects[index]);
+            return;
+        }
+        RequireWholeFrame(WholeFrame::kUnpresented);
+        PaintExtentAccess::MarkFull(*this);
+    });
     paintPerf.SetDetail(isPartialDirty ? L"partial" : L"full");
 
-    D2D1_RECT_F clipDip{};
+    // The rectangles a region frame presents: the region's, clamped to the back buffer, empty ones skipped (W4.9).
+    std::array<RECT, kPaintRegionRects> presentRects{};
+    UINT presentRectCount = 0u;
     if (isPartialDirty)
     {
-        clipDip = D2D1::RectF(PixelsToDip(static_cast<float>(dirtyRectPx->left)),
-                              PixelsToDip(static_cast<float>(dirtyRectPx->top)),
-                              PixelsToDip(static_cast<float>(dirtyRectPx->right)),
-                              PixelsToDip(static_cast<float>(dirtyRectPx->bottom)));
+        const auto bufferWidth  = static_cast<LONG>(_swapChainWidthPx);
+        const auto bufferHeight = static_cast<LONG>(_swapChainHeightPx);
+        for (size_t index = 0u; index < region.count; ++index)
+        {
+            const RECT& rect = region.rects[index];
+            const RECT clamped{(std::clamp)(rect.left, 0L, bufferWidth),
+                               (std::clamp)(rect.top, 0L, bufferHeight),
+                               (std::clamp)(rect.right, 0L, bufferWidth),
+                               (std::clamp)(rect.bottom, 0L, bufferHeight)};
+            if (clamped.right > clamped.left && clamped.bottom > clamped.top)
+                presentRects[presentRectCount++] = clamped;
+        }
+        // Nothing left inside the buffer: a whole frame, never a whole Present of a buffer that holds an older frame.
+        if (presentRectCount == 0u)
+        {
+            isPartialDirty = false;
+            ++Detail::Work().frame.wholeFramesRegion;
+        }
     }
+    bool paintedWhole = ! isPartialDirty;
 
     HRESULT hrDraw       = S_OK;
     HRESULT hrCapture    = S_OK;
@@ -7655,21 +8057,39 @@ try
         FrameStageScope renderScope(frameStage, FrameStage::Render);
         const auto renderStartedAt = frameClock.Now();
         bool clipPushed            = false;
-        CountWindowHostRender(isPartialDirty ? dirtyRectPx : nullptr, _widthPx, _heightPx);
         // The prepare-end event pairs with this begin even if a session starts or stops in between.
         const bool tracedPrepare = Detail::Trace::Listening();
         if (tracedPrepare) [[unlikely]]
             Detail::Trace::PrepareBegin(_trace);
-        // One generation of the retained text layouts; the strings this paint does not draw release theirs when it ends. A frame
-        // of the system's damage alone starts none and releases nothing (W4.10).
+        // One generation of the retained text layouts; the strings this paint does not draw release theirs when it ends. A region
+        // frame starts none and releases nothing (W4.10).
         const TextLayoutPaintScope textLayoutPaint(*this, isPartialDirty);
-        // The paint clip children are culled against (W4.10): the damage, or the whole window. The window host still paints whole
-        // frames; the region an attributed invalidation built is not used before plan item W4.9 and is dropped with the frame.
+        // The paint clip children are culled against (W4.10): each region rectangle in turn, or the whole window.
         const PaintExtentAccess::ClipScope paintClip(*this);
-        PaintExtentAccess::SetClip(*this, isPartialDirty ? clipDip : GetClientBoundsDip());
-        _paintRegion = PaintRegion{.rects = {}, .count = 0u, .full = false};
+#if DXUI_ENABLE_DIAGNOSTICS
+        // The frame verifier (W4.9, RetainedCaches.Tests.Hooks.h): the back buffer before this frame draws, to show that a region
+        // frame touches nothing outside its rectangles.
+        const bool verifyRegion = isPartialDirty && Detail::GetPaintRegionVerificationForTest();
+        WindowHostBitmapCapture verifyBefore;
+        if (verifyRegion) [[unlikely]]
+        {
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(true);
+            static_cast<void>(CaptureCurrentBackBuffer(verifyBefore));
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(false);
+        }
+        // Between paced samples a native host's clock runs on at real time, and controls paint their motion at it: the frame and
+        // the verifier's reference paint, which comes after the read-backs, would sample different times. While a frame is
+        // verified the clock holds at the time the frame starts painting (test programs only).
+        // The hold starts at the frame's first reading, not here: reading a paced clock ratchets its floor, so an early read would
+        // move the clock where the unverified frame does not (after a stall, past the dispatcher's hitch clamp).
+        const VerifiedFrameClockHoldScope clockHold(this, verifyRegion && ! _animationClockForTest.has_value());
+#endif
+        ++Detail::Work().frame.renders;
         _d2dContext->BeginDraw();
-        auto endDrawGuard = wil::scope_exit([&]
+        drewIntoBackBuffer = true;
+        auto endDrawGuard  = wil::scope_exit([&]
         {
             if (clipPushed)
             {
@@ -7678,12 +8098,6 @@ try
             (void)Detail::EndDrawNative(_d2dContext.get());
         });
         _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
-
-        if (isPartialDirty)
-        {
-            _d2dContext->PushAxisAlignedClip(clipDip, D2D1_ANTIALIAS_MODE_ALIASED);
-            clipPushed = true;
-        }
 
         Control* const paintRoot           = _root.get();
         const auto rootLifetime            = paintRoot ? paintRoot->GetLifetimeToken() : std::weak_ptr<int>{};
@@ -7708,54 +8122,111 @@ try
             if (_initialRootChildBatchFrame == &initialBatchFrame)
                 _initialRootChildBatchFrame = nullptr;
         });
-        _d2dContext->Clear(_presentationMode == PresentationMode::CompositionSwapChain ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : _palette.windowBackground);
-        if (_root)
+        // Clears `clipDip` (the whole target when not clipped) and paints the tree, the smoke overlay, the overlays and the tooltip
+        // into it; false when the tree changed under the paint.
+        const auto paintArea = [&](const D2D1_RECT_F& clipDip, bool clipped)
         {
-            Detail::NotePaintDispatch();
-            const PaintExtentAccess::PaintingScope painting(*this, *_root);
-            _root->Paint(*this);
-        }
-        if (_initialRootChildBatchFrame == &initialBatchFrame)
-        {
-            hrBatchFlush                = initialBatchFrame.firstFlushFailure;
-            _initialRootChildBatchFrame = nullptr;
-        }
-        if (! treeStillCurrent())
+            if (clipped)
+            {
+                _d2dContext->PushAxisAlignedClip(clipDip, D2D1_ANTIALIAS_MODE_ALIASED);
+                clipPushed = true;
+            }
+            PaintExtentAccess::SetClip(*this, clipDip);
+            _d2dContext->Clear(_presentationMode == PresentationMode::CompositionSwapChain ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : _palette.windowBackground);
+            if (_root)
+            {
+                Detail::NotePaintDispatch();
+                const PaintExtentAccess::PaintingScope painting(*this, *_root);
+                _root->Paint(*this);
+            }
+            if (_initialRootChildBatchFrame == &initialBatchFrame)
+            {
+                hrBatchFlush                = initialBatchFrame.firstFlushFailure;
+                _initialRootChildBatchFrame = nullptr;
+            }
+            if (! treeStillCurrent())
+                return false;
+            if (_smokeOverlayVisible)
+            {
+                if (auto* brush = GetSolidBrush(_palette.smokeOverlay))
+                {
+                    _d2dContext->FillRectangle(GetClientBoundsDip(), brush);
+                }
+            }
+            if (_root)
+            {
+                const PaintExtentAccess::OverlayScope overlay(*this, *_root);
+                _root->PaintOverlay(*this);
+            }
+            if (! treeStillCurrent())
+                return false;
+            if (_tooltipLayer.HasTooltip())
+            {
+                _tooltipLayer.Paint(*this);
+            }
+            if (clipped)
+            {
+                _d2dContext->PopAxisAlignedClip();
+                clipPushed = false;
+            }
+            return true;
+        };
+        const auto abortFrame = [&]() noexcept
         {
             if (tracedPrepare) [[unlikely]]
                 Detail::Trace::PrepareEnd(_trace, E_ABORT, 0u);
             EmitPendingNativeTextInputPaintMetric(E_ABORT);
-            return;
-        }
-        if (_smokeOverlayVisible)
+        };
+        uint64_t pixelsPainted    = 0u;
+        _paintInkEscapedNew       = false;
+        const float dipPerPx      = 96.0f / static_cast<float>(_dpi);
+        const auto rectangleInDip = [dipPerPx](const RECT& rect) noexcept
         {
-            if (auto* brush = GetSolidBrush(_palette.smokeOverlay))
+            return D2D1::RectF(static_cast<float>(rect.left) * dipPerPx,
+                               static_cast<float>(rect.top) * dipPerPx,
+                               static_cast<float>(rect.right) * dipPerPx,
+                               static_cast<float>(rect.bottom) * dipPerPx);
+        };
+        if (isPartialDirty)
+        {
+            // W4.9: each rectangle cleared and painted under its own aliased clip, the tree culled against it (W4.10).
+            _paintClipDependentCut      = false;
+            const auto unboundPaintArea = wil::scope_exit([&]() noexcept { _paintAreaBounded = false; });
+            for (UINT index = 0u; index < presentRectCount; ++index)
             {
-                _d2dContext->FillRectangle(GetClientBoundsDip(), brush);
+                PaintExtentAccess::SetPaintArea(*this, &presentRects[index]);
+                if (! paintArea(rectangleInDip(presentRects[index]), true))
+                {
+                    abortFrame();
+                    return;
+                }
+                const RECT& rect = presentRects[index];
+                pixelsPainted += static_cast<uint64_t>(rect.right - rect.left) * static_cast<uint64_t>(rect.bottom - rect.top);
+            }
+            // Text that newly escaped its control's extent may reach outside the region: the frame repaints and presents whole.
+            if (_paintInkEscapedNew)
+            {
+                paintedWhole = true;
+                ++Detail::Work().frame.wholeFramesInkEscape;
+            }
+            // A rectangle cut a clip-dependent drawing the region had not grown to (it drew there for the first time): whole.
+            else if (_paintClipDependentCut)
+            {
+                paintedWhole = true;
+                ++Detail::Work().frame.wholeFramesClipDependent;
             }
         }
-        if (_root)
+        if (paintedWhole)
         {
-            const PaintExtentAccess::OverlayScope overlay(*this, *_root);
-            _root->PaintOverlay(*this);
+            PaintExtentAccess::SetPaintArea(*this, nullptr);
+            if (! paintArea(GetClientBoundsDip(), false))
+            {
+                abortFrame();
+                return;
+            }
+            pixelsPainted = static_cast<uint64_t>(_widthPx) * _heightPx;
         }
-        if (! treeStillCurrent())
-        {
-            if (tracedPrepare) [[unlikely]]
-                Detail::Trace::PrepareEnd(_trace, E_ABORT, 0u);
-            EmitPendingNativeTextInputPaintMetric(E_ABORT);
-            return;
-        }
-        if (_tooltipLayer.HasTooltip())
-        {
-            _tooltipLayer.Paint(*this);
-        }
-
-        if (clipPushed)
-        {
-            _d2dContext->PopAxisAlignedClip();
-            clipPushed = false;
-        }
+        Detail::Work().frame.pixelsPainted += pixelsPainted;
 
         endDrawGuard.release();
         const HRESULT actualEndDrawResult = Detail::EndDrawNative(_d2dContext.get());
@@ -7765,8 +8236,23 @@ try
             SUCCEEDED(actualEndDrawResult) && FAILED(injectedEndDrawResult))
             hrDraw = injectedEndDrawResult;
 #endif
+        drawCompleted = hrDraw == S_OK && hrBatchFlush == S_OK;
         if (tracedPrepare) [[unlikely]]
-            Detail::Trace::PrepareEnd(_trace, hrDraw, WindowHostRenderPixels(isPartialDirty ? dirtyRectPx : nullptr, _widthPx, _heightPx));
+            Detail::Trace::PrepareEnd(_trace, hrDraw, pixelsPainted);
+#if DXUI_ENABLE_DIAGNOSTICS
+        if (verifyRegion && ! paintedWhole && SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush)) [[unlikely]]
+        {
+            const auto paintWhole = [&]() { return paintArea(GetClientBoundsDip(), false); };
+            VerifyRegionFrame(verifyBefore, std::span<const RECT>(presentRects.data(), presentRectCount), [](void* context) {
+                return (*static_cast<decltype(paintWhole)*>(context))();
+            }, const_cast<void*>(static_cast<const void*>(&paintWhole)));
+            if (! treeStillCurrent())
+            {
+                abortFrame();
+                return;
+            }
+        }
+#endif
 
         if (capture && FAILED(hrBatchFlush))
         {
@@ -7794,23 +8280,34 @@ try
         const auto presentStartedAt = frameClock.Now();
         // W3.6: a present that returns S_OK spends the pacer's credit and any other result keeps it; without one the frame is
         // not presented (a capture never presents) (DxUi.FramePacer.h).
-        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && AcquirePresentCredit(isPartialDirty ? dirtyRectPx : nullptr))
+        // A render that painted a region but finds no credit presents nothing: the scope above makes the next frame whole.
+        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && AcquirePresentCredit(nullptr))
         {
             presented = true;
             if (_framePacer)
                 _framePacer->BeforePresent();
-            if (isPartialDirty)
+            const bool partialPresent = ! paintedWhole;
+            if (partialPresent)
             {
 #if DXUI_ENABLE_DIAGNOSTICS
                 ++_debugPartialPresentAttemptCount;
 #endif
-                // Tell the compositor only the dirty region changed, so it can
-                // skip recompositing the rest of the window.
-                RECT dirtyRect = *dirtyRectPx;
+                // W4.9: the rectangles this frame repainted, and nothing else, are what changed. The present parameters are the one
+                // place a scroll rectangle (pScrollRect, pScrollOffset; plan item W4.9's open clause) would join them.
+                if (std::exchange(t_nextPresentRectOutOfBufferForTest, false)) [[unlikely]]
+                    presentRects[0].right = static_cast<LONG>(_swapChainWidthPx) + 50;
                 DXGI_PRESENT_PARAMETERS params{};
-                params.DirtyRectsCount = 1;
-                params.pDirtyRects     = &dirtyRect;
-                ++Detail::Work().frame.presents;
+                params.DirtyRectsCount = presentRectCount;
+                params.pDirtyRects     = presentRects.data();
+                params.pScrollRect     = nullptr;
+                params.pScrollOffset   = nullptr;
+                auto& frameWork        = Detail::Work().frame;
+                ++frameWork.presents;
+                ++frameWork.presentsPartial;
+                frameWork.presentDirtyRects += presentRectCount;
+                for (UINT index = 0u; index < presentRectCount; ++index)
+                    frameWork.presentPixels += static_cast<uint64_t>(presentRects[index].right - presentRects[index].left) *
+                                               static_cast<uint64_t>(presentRects[index].bottom - presentRects[index].top);
                 hrPresent = _swapChain->Present1(1u, 0u, &params);
             }
             else
@@ -7819,7 +8316,18 @@ try
                 ++_debugFullPresentAttemptCount;
 #endif
                 ++Detail::Work().frame.presents;
-                hrPresent = _swapChain->Present(1u, 0u);
+                Detail::Work().frame.presentPixels += static_cast<uint64_t>(_swapChainWidthPx) * _swapChainHeightPx;
+                if (std::exchange(t_nextPresentRectOutOfBufferForTest, false)) [[unlikely]]
+                {
+                    // The test seam on a whole frame: the whole buffer as one rectangle, reaching past its right edge.
+                    RECT outside{0, 0, static_cast<LONG>(_swapChainWidthPx) + 50, static_cast<LONG>(_swapChainHeightPx)};
+                    DXGI_PRESENT_PARAMETERS params{};
+                    params.DirtyRectsCount = 1u;
+                    params.pDirtyRects     = &outside;
+                    hrPresent              = _swapChain->Present1(1u, 0u, &params);
+                }
+                else
+                    hrPresent = _swapChain->Present(1u, 0u);
             }
             if (const HRESULT injected = std::exchange(t_nextPresentResultForTest, S_OK); injected != S_OK) [[unlikely]]
                 hrPresent = injected;
@@ -7832,7 +8340,25 @@ try
             if (_framePacer)
                 _framePacer->AfterPresent(hrPresent);
             if (Detail::Trace::Listening()) [[unlikely]]
-                Detail::Trace::Presented(_trace, Detail::Trace::Event::Present, isPartialDirty, hrPresent);
+                Detail::Trace::Presented(_trace, Detail::Trace::Event::Present, partialPresent, hrPresent);
+            presentedOk = hrPresent == S_OK;
+            // W4.9: a present that did not return S_OK may have queued nothing, so the buffers no longer hold what the next
+            // partial present assumes: the next frame is whole. A failed partial present (a bad rectangle) leaves a partly
+            // painted buffer and the credit kept: the whole frame is asked for now. A failed whole present only forces it.
+            if (hrPresent != S_OK && ! IsDeviceLossHResult(hrPresent))
+            {
+                RequireWholeFrame(WholeFrame::kPresentFailed);
+                PaintExtentAccess::MarkFull(*this);
+                if (FAILED(hrPresent) && partialPresent && _hwnd)
+                    static_cast<void>(InvalidateRect(_hwnd, nullptr, FALSE));
+            }
+            if (partialPresent)
+            {
+                dirtyRectMetrics = WindowHostDirtyRectMetrics{.isPartialDirty = true, .count = presentRectCount, .areaPx = 0u};
+                for (UINT index = 0u; index < presentRectCount; ++index)
+                    dirtyRectMetrics.areaPx += static_cast<uint64_t>(presentRects[index].right - presentRects[index].left) *
+                                               static_cast<uint64_t>(presentRects[index].bottom - presentRects[index].top);
+            }
         }
 #if DXUI_ENABLE_DIAGNOSTICS
         if (presented)
@@ -7851,7 +8377,7 @@ try
         DiscardSizeDependentResources(L"render-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
         ScheduleRecoveryRetry();
         return;
     }
@@ -7864,6 +8390,7 @@ try
     if (presented && forceFullPresentAfterBufferReset && hrBatchFlush == S_OK && hrDraw == S_OK && hrPresent == S_OK)
     {
         _forceFullPresentAfterBufferReset = false;
+        _wholeFrameReason                 = 0u;
     }
     if (presented)
         AfterPacedPresent();

@@ -3,6 +3,7 @@
 #include "Controls.Tests.FramePacing.h"
 #include "Controls.Tests.HostControlRegressions.h"
 #include "Controls.Tests.NativeDevicePolicy.h"
+#include "Controls.Tests.PartialPresent.h"
 #include "Controls.Tests.PointerPacing.h"
 #include "Controls.Tests.PopupShow.h"
 #include "Controls.Tests.PresentationModes.h"
@@ -7855,6 +7856,15 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestWindowHostDeviceCreationPreservesHandledNativeExceptions);
     DXUI_RUN_TEST(TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnWarp);
     DXUI_RUN_TEST(TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnHardware);
+    DXUI_RUN_TEST(TestPartialPresentBufferHistoryOnWarp);
+    DXUI_RUN_TEST(TestPartialPresentBufferHistoryOnHardware);
+    DXUI_RUN_TEST(TestPartialPresentFx1CaretFlipOnWarp);
+    DXUI_RUN_TEST(TestPartialPresentFx1CaretFlipOnHardware);
+    DXUI_RUN_TEST(TestPartialPresentClipIsExactAtFractionalScales);
+    DXUI_RUN_TEST(TestPartialPresentSolidShadowRegionEqualsWholeFrame);
+    DXUI_RUN_TEST(TestPartialPresentDisclosureChevronStaysInItsReach);
+    DXUI_RUN_TEST(TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameAfterAnUnseenRelease);
     DXUI_RUN_TEST(TestPresentationModeAlphaRecoveryIsExact);
     DXUI_RUN_TEST(TestPresentationModeImageComparisonClassifiesPixels);
     DXUI_RUN_TEST(TestPresentationModeScopeAnchorsResolve);

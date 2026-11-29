@@ -134,8 +134,21 @@ the region's rectangles and the first pixel (`Tests/Support/Support.Tests.FrameV
 the Debug and ASan Debug test programs (`DxUi.EmbeddedTests.exe`, and per suite in `DxUi.ControlTests.exe`), which
 report `[W4.10-VERIFY] <program or suite>: verified N, mismatches M`; `DXUI_FRAME_VERIFY=report` logs every difference and
 runs on, `DXUI_FRAME_VERIFY=0` turns it off. Release builds the hook dormant, and outside a test program the embedded host
-owns nothing more. The window host, which paints whole frames but culls, is checked by the oracle, whose fresh scene paints
-with culling off.
+owns nothing more. On the same switch, every native frame that paints and presents a region (plan item `W4.9`) is checked
+after it drew and before it presents: the back buffer is read before the frame draws and after, the scene is painted whole with
+regions and culling off into a scratch texture of the back buffer's format, and inside the region's rectangles the back buffer
+must equal that reference while outside them it must equal what it held before (the clip is exact; nothing there was touched).
+A difference goes to the same observer and the same totals. While a frame is checked the host's animation clock holds at
+the frame's first reading of it (between paced samples a native clock runs on at real time, and the reference paint comes
+after the read-backs, so it would otherwise paint motion at a later time). The reference is kept per window (`GetLastWindowFrameReferenceForTest`)
+for the second check, which a test makes after the present with the presented-image capture: the image the compositor shows
+equals the reference. The first check costs three full-window read-backs and one whole paint per region frame; the second one
+`PrintWindow` per checked present and runs only in the `W4.9` tests (`Controls.Tests.PartialPresent.cpp`). Measured on
+29 November 2026 (x64 Debug, a shared, busy machine, so a rough figure): the Rendering suite's unseen-motion parity test takes
+10.7 s with the check on and 4.4 s with `DXUI_FRAME_VERIFY=0`, and the Control suite 30 s against 24 s (an earlier run: 67 s
+against 25 s); over the Rendering, Control, NewControls, Tree, Grid, WindowHost and Animation suites the difference was within
+the machine's noise (492 s with it, 487 s without). Whole native frames
+are checked by the incremental-versus-fresh oracle, whose fresh scene paints with culling off.
 
 ## Earlier review regression contracts
 
