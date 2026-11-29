@@ -95,6 +95,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.CodeBlocksFx8.h"
 #include "Embedded.Tests.ComboBoxPopupLayout.h"
 #include "Embedded.Tests.FrameAttribution.h"
+#include "Embedded.Tests.GridGlyphRuns.h"
 #include "Embedded.Tests.MathDiagramsFx8.h"
 #include "Embedded.Tests.MathPaintAllocations.h"
 #include "Embedded.Tests.PointerHit.h"
@@ -243,18 +244,21 @@ __declspec(noinline) static void TestHiddenViewReleasesGridLayouts(GraphicsFixtu
         Hr(scene.Initialize(gpu.device.get()), "hidden grid scene");
         Hr(scene.view.Prepare(1280, 720), "prepare grid scene");
         const auto shown = scene.grid->DebugGetTextLayoutStatistics();
-        Check(shown.retainedLayouts > 0 && shown.capacity > 0 && shown.tableBytes > 0, "a prepared view's grid holds layouts");
+        Check(shown.retainedLayouts + shown.glyphRunCells > 0 && shown.capacity > 0 && shown.tableBytes > 0,
+              "a prepared view's grid holds its cells (layouts, or single-line cells' glyph runs)");
         scene.view.SetVisible(false);
         const auto hidden = scene.grid->DebugGetTextLayoutStatistics();
-        Check(hidden.retainedLayouts == 0 && hidden.displayLayouts == 0 && hidden.capacity == 0 && hidden.displayCapacity == 0 && hidden.textUnits == 0 &&
-                  hidden.tableBytes == 0 && ! hidden.ellipsis,
+        Check(hidden.retainedLayouts == 0 && hidden.glyphRunCells == 0 && hidden.glyphRunSpares == 0 && hidden.glyphRunBytes == 0 &&
+                  hidden.displayLayouts == 0 && hidden.capacity == 0 && hidden.displayCapacity == 0 && hidden.textUnits == 0 && hidden.tableBytes == 0 &&
+                  ! hidden.ellipsis,
               "hiding the view returns its grid's layouts, key strings and tables");
         Check(scene.view.Prepare(1280, 720) == S_FALSE && scene.grid->DebugGetTextLayoutStatistics().lookups == shown.lookups,
               "a hidden view prepares nothing, so its grid asks for no layout");
         scene.view.SetVisible(true);
         Hr(scene.view.Prepare(1280, 720), "prepare after show");
         const auto restored = scene.grid->DebugGetTextLayoutStatistics();
-        Check(restored.retainedLayouts == shown.retainedLayouts && restored.layoutCreations - hidden.layoutCreations == shown.layoutCreations,
+        Check(restored.retainedLayouts == shown.retainedLayouts && restored.glyphRunCells == shown.glyphRunCells &&
+                  restored.layoutCreations - hidden.layoutCreations == shown.layoutCreations,
               "showing the view lays out only what its grid shows, as its first preparation did");
     }
 }
@@ -1701,6 +1705,16 @@ __declspec(noinline) static int RunFunctionalTests()
             TestFormClearPreparationRetirement(gpu);
         return 0;
     }
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-glyph-runs")
+    {
+        // W9.4 alone: the glyph-run draw against DrawTextLayout, the Grid scene and FX9 with and without glyph-run cells.
+        GraphicsFixture gpu;
+        Hr(gpu.Create(), "grid glyph-run WARP fixture");
+        GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
+        GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
+        GridGlyphRunTests::TestFx9GlyphRunCells();
+        return 0;
+    }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-incremental-parity")
     {
         // Replays the oracle alone; DXUI_PARITY_SEED selects one seed.
@@ -2493,6 +2507,9 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestFx5MatchesWorkCounterReceipt();
     PerformanceFixtures::TestFx5G13Budgets();
     PerformanceFixtures::TestFx13G13Budgets();
+    GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
+    GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
+    GridGlyphRunTests::TestFx9GlyphRunCells();
     TextHistoryTests::TestTextHistoryEntryCosts();
     TextHistoryTests::TestTextHistoryBudgetEvictsOldestFirst();
     TextHistoryTests::TestImeCommitIsOneUndoStep();

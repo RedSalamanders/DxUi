@@ -246,7 +246,9 @@ two preparations used). `retainedTextLayouts` and `retainedTextLayoutUnits` repo
 frames and the UTF-16 units they shape; `retainedBitmaps` and `retainedBitmapBytes` report kept bitmaps and decoded
 images other than the surface. These are counted when you call `GetStatistics`, so query them outside your frame
 loop's hot path; hiding a view returns a Grid's layouts and the surface. `DXUI_HAS_RETAINED_RESOURCE_STATISTICS` marks
-headers that have these fields. `retainedCacheEntries` and `retainedCacheBytes` total every cache DxUi keeps for the
+headers that have these fields. A Grid's single-line cells draw from the glyph runs captured from their layouts and keep
+no layout, so `retainedTextLayouts` does not count them; `retainedGlyphRunCells` does (`DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`
+marks headers that have it), and their storage is in `retainedCacheBytes`. `retainedCacheEntries` and `retainedCacheBytes` total every cache DxUi keeps for the
 view and its controls (bytes are the storage DxUi itself holds; DirectWrite and Direct2D objects are not included), and
 `largestTextHistoryBytes` reports the undo and redo history of the TextField or editable ComboBox that holds the most
 (each keeps at most 4 MiB, unless a single edit of a text over 2 Mi units needs more on its own); `DXUI_HAS_RETAINED_CACHE_STATISTICS`

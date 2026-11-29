@@ -397,6 +397,15 @@ inline void ReserveTextStorage(std::wstring& text, size_t size)
     return text.capacity() > std::wstring().capacity();
 }
 
+// Whether an entry draws its value: it holds a layout, or (a Grid cell entry, W9.4) the glyph runs captured from one.
+template <typename Entry> [[nodiscard]] bool IsTextLayoutEntryLive(const Entry& entry) noexcept
+{
+    if constexpr (requires { entry.IsLive(); })
+        return entry.IsLive();
+    else
+        return entry.layout != nullptr;
+}
+
 // Moves the entries into a table of entryCount entries: layouts the current paint uses first, so a smaller table only
 // drops older ones, then other layouts, then the string storage of released entries, which later keys reuse without
 // allocating.
@@ -406,18 +415,18 @@ template <typename Entry> void ResizeTextLayoutTable(std::vector<Entry>& table, 
     const auto place = [&resized, entryCount](Entry& entry)
     {
         const auto ways = std::span(resized).subspan(FindTextLayoutSetStart(entry.keyHash, entryCount), kTextLayoutWays);
-        const auto free = std::ranges::find_if(ways, [](const Entry& way) { return ! way.layout && ! HoldsTextStorage(way.text); });
+        const auto free = std::ranges::find_if(ways, [](const Entry& way) { return ! IsTextLayoutEntryLive(way) && ! HoldsTextStorage(way.text); });
         if (free != ways.end())
             *free = std::move(entry);
     };
     for (auto& entry : table)
-        if (entry.layout && entry.lastUse == generation)
+        if (IsTextLayoutEntryLive(entry) && entry.lastUse == generation)
             place(entry);
     for (auto& entry : table)
-        if (entry.layout)
+        if (IsTextLayoutEntryLive(entry))
             place(entry);
     for (auto& entry : table)
-        if (! entry.layout && HoldsTextStorage(entry.text))
+        if (! IsTextLayoutEntryLive(entry) && HoldsTextStorage(entry.text))
             place(entry);
     table.swap(resized);
 }
@@ -439,9 +448,9 @@ template <typename Entry, typename Matches>
         Entry* victim   = nullptr;
         for (auto& entry : ways)
         {
-            if (! entry.layout)
+            if (! IsTextLayoutEntryLive(entry))
             {
-                if (! victim || victim->layout || entry.text.capacity() > victim->text.capacity())
+                if (! victim || IsTextLayoutEntryLive(*victim) || entry.text.capacity() > victim->text.capacity())
                     victim = &entry;
                 continue;
             }
@@ -450,7 +459,7 @@ template <typename Entry, typename Matches>
                 hit = true;
                 return entry;
             }
-            if (entry.lastUse + 1u < generation && (! victim || (victim->layout && entry.lastUse < victim->lastUse)))
+            if (entry.lastUse + 1u < generation && (! victim || (IsTextLayoutEntryLive(*victim) && entry.lastUse < victim->lastUse)))
                 victim = &entry;
         }
         hit = false;
@@ -470,7 +479,7 @@ void EndTextLayoutPaint(std::vector<Entry>& table, uint64_t generation, size_t i
     size_t used = 0u;
     for (auto& entry : table)
     {
-        if (entry.layout && entry.lastUse == generation)
+        if (IsTextLayoutEntryLive(entry) && entry.lastUse == generation)
         {
             ++used;
             continue;

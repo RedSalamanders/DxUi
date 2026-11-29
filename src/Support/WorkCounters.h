@@ -95,6 +95,9 @@
     X(text, formatCacheOverBound)       /* TrimCaches passes that left the text-format map above its bound because every remaining entry was in use. */        \
     X(text, formatCacheTrims)           /* TrimCaches passes that evicted text formats above the key bound (unused by the last two frames). */                 \
     X(text, formatEvictions)            /* Configured text formats TrimCaches evicted. */                                                                      \
+    X(text, gridCellGlyphRunCaptures)   /* Single-line Grid cell layouts whose glyph runs a paint tried to capture, refusals included (W9.4). */               \
+    X(text, gridCellGlyphRunDraws)      /* DrawGlyphRun calls that drew single-line Grid cells from their captured runs (W9.4). */                             \
+    X(text, gridCellLayoutDraws)        /* DrawTextLayout calls that drew single-line Grid cells: refused, temporary or rebuilt layouts (W9.4). */             \
     X(text, lineMetricsHeapFallbacks)   /* Text measurements with more lines than the stack buffer, which read their line metrics into a heap buffer. */       \
     X(text, nativeTextInputStateCopies) /* Text-input states copied with their document (TryReadNativeTextInputState). */                                      \
     X(text, setTextRenderingParams)     /* ID2D1RenderTarget::SetTextRenderingParams calls a host made to bind or clear rendering parameters. */               \

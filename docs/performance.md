@@ -109,7 +109,9 @@ tables under a frame-rate-first priority, which the performance contract records
 [paired runs](../Measurements/ReviewFollowUps/2026-09-29/paired-local/README.md). The
 [reliability follow-ups](../Specs/Plans/Done/ReliabilityAndFollowUps_2026-09-30.md) release a grid's layouts when it
 stops painting; their [six-run paired set](../Measurements/ReliabilityAndFollowUps/2026-09-30/paired-local/README.md)
-is the first judged by the rank-test verdict.
+is the first judged by the rank-test verdict. Since plan item `W9.4`, a single-line cell keeps the glyph runs captured
+from its layout instead of the layout ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)): 575 B
+per visible cell on `FX9`, against 13,091 B before, with the same pixels and the same layouts created per frame.
 
 ## Run and compare
 

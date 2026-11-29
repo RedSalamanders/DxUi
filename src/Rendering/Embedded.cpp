@@ -2219,8 +2219,12 @@ struct RetainedResourceAccess final
         for (const auto& tail : grid._cellDisplayLayouts)
             AddLayout(stats, tail.layout.get(), tail.text.size());
         for (const auto& entry : grid._cellTextLayouts)
+        {
             if (entry.layout && ! (entry.truncated && sharedTail(entry.layout.get())))
                 AddLayout(stats, entry.layout.get(), entry.text.size());
+            if (entry.glyphRunsCaptured && entry.glyphRuns)
+                ++stats.retainedGlyphRunCells;
+        }
     }
     // An editor's undo and redo entries, their spans and the earlier text an open entry keeps beyond the current text: the
     // count the history's byte budget uses (TextEditHistory::Bytes).

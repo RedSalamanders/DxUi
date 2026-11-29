@@ -1433,6 +1433,16 @@ public:
 class Grid;
 class Tree;
 class NativeTextStoreTarget;
+namespace Detail
+{
+// A single-line Grid cell's captured glyph runs (src/Controls/DxUi.GridGlyphRuns.h, plan item W9.4); the Grid holds them
+// through this deleter, so the type stays private to the library.
+struct CellGlyphRuns;
+struct CellGlyphRunsDeleter
+{
+    void operator()(CellGlyphRuns* runs) const noexcept;
+};
+} // namespace Detail
 
 class IGridDelegate
 {
@@ -6036,8 +6046,16 @@ public:
         size_t textUnits         = 0u;    // UTF-16 units of heap storage the two tables' key strings and the scratch string hold.
         size_t tableBytes        = 0u;    // Bytes of the two tables' entries.
         bool ellipsis            = false; // The ellipsis trimming sign of the omitted tails, or its text format, is held.
+        size_t glyphRunCells     = 0u;    // Single-line entries drawn from captured glyph runs, their layouts released (W9.4).
+        size_t glyphRunRefusals  = 0u;    // Single-line entries whose layout could not be captured and is kept.
+        uint64_t glyphRunBytes   = 0u;    // Heap bytes of the captured runs and the spares, by capacity.
+        size_t glyphRunSpares    = 0u;    // Cleared run storage kept for the next captures (at most 64).
     };
     [[nodiscard]] GridDebugTextLayoutStatistics DebugGetTextLayoutStatistics() const noexcept;
+    // Test seam for this thread's grids (W9.4): false draws single-line cells from their retained layouts, as before the
+    // glyph-run cells, so a test compares both draws in one binary. Set it before the grids paint; true by default.
+    static void DebugSetGlyphRunCellsEnabled(bool enabled) noexcept;
+    [[nodiscard]] static bool DebugGlyphRunCellsEnabled() noexcept;
     // The entry ceiling of the layout tables: 16,384 by default, which no test window holds enough distinct cells to
     // reach. A smaller one (rounded down to a power of two of at least 32, the sizes the tables take) lets a few hundred
     // cells reach it; 0 restores the default. Tables already larger than the new ceiling keep their size until they halve.
@@ -6209,15 +6227,27 @@ private:
         std::wstring text;
         wil::com_ptr<IDWriteTextFormat> format;
         wil::com_ptr<IDWriteTextLayout> layout;
-        uint64_t keyHash   = 0u;
-        uint64_t lastUse   = 0u; // Paint generation of the latest paint or hover that used the entry.
-        float width        = 0.0f;
-        float height       = 0.0f;
-        float paintHeight  = 0.0f;
-        uint32_t lineClamp = 0u;
-        bool truncated     = false; // Paint cannot show the whole value; hover offers it in full.
-        bool prefixOnly    = false; // text is the shaped prefix of a longer value.
-        uint8_t breakShape = 0u;    // With prefixOnly: how that value continues (none, a line break, a CR LF pair).
+        // A single-line entry's glyph runs (W9.4): captured from its layout at its first paint, which then releases the
+        // layout. A released or re-keyed entry clears them and keeps their storage.
+        std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> glyphRuns;
+        uint64_t keyHash       = 0u;
+        uint64_t lastUse       = 0u; // Paint generation of the latest paint or hover that used the entry.
+        float width            = 0.0f;
+        float height           = 0.0f;
+        float paintHeight      = 0.0f;
+        uint32_t lineClamp     = 0u;
+        bool truncated         = false; // Paint cannot show the whole value; hover offers it in full.
+        bool prefixOnly        = false; // text is the shaped prefix of a longer value.
+        uint8_t breakShape     = 0u;    // With prefixOnly: how that value continues (none, a line break, a CR LF pair).
+        bool glyphRunsCaptured = false; // glyphRuns draw the cell; layout is released.
+        // The layout is not plain glyph runs (a colour font, an inline object, an underline, a drawing effect, sideways
+        // text): the entry keeps its layout and DrawTextLayout until it is released or re-keyed.
+        bool glyphRunsRefused = false;
+        // Live: the entry draws its cell, from its layout or from its captured runs. A moved-from entry has no runs.
+        [[nodiscard]] bool IsLive() const noexcept
+        {
+            return layout != nullptr || (glyphRunsCaptured && glyphRuns != nullptr);
+        }
     };
     // The layout of an omitted tail (the visible lines and the omission marker), shared by the values whose visible
     // text is the same.
@@ -6241,11 +6271,19 @@ private:
                                                   const D2D1_RECT_F& textRect,
                                                   const D2D1_RECT_F& viewportRect) const;
     // A single-line cell's caption layout, as DrawCenteredText lays it out, kept between paints in the same table as
-    // multiline layouts; paint and the hover check share it. Returns the retained or temporary entry, or nullptr.
-    [[nodiscard]] const CellTextLayoutCache* PrepareSingleLineCellLayout(const ControlHost& host,
-                                                                         const GridCellData& cellData,
-                                                                         const D2D1_RECT_F& textRect,
-                                                                         std::optional<CellTextLayoutCache>& temporary) const;
+    // multiline layouts; paint and the hover check share it. Returns the retained or temporary entry, or nullptr. A
+    // retained entry that paint drew from its glyph runs holds no layout (W9.4): the runs and the width they record.
+    [[nodiscard]] CellTextLayoutCache* PrepareSingleLineCellLayout(const ControlHost& host,
+                                                                   const GridCellData& cellData,
+                                                                   const D2D1_RECT_F& textRect,
+                                                                   std::optional<CellTextLayoutCache>& temporary) const;
+    // The layout of a cell drawn from glyph runs, rebuilt on demand for a draw the runs cannot make (a transform that is
+    // not axis-aligned); never retained.
+    [[nodiscard]] wil::com_ptr<IDWriteTextLayout> RebuildSingleLineCellLayout(const ControlHost& host,
+                                                                              const GridCellData& cellData,
+                                                                              const D2D1_RECT_F& textRect) const;
+    // An entry's runs no longer draw it: they are cleared, and returned to _cellGlyphRunSpares (or freed when it is full).
+    void RecycleCellGlyphRuns(CellTextLayoutCache& entry) const noexcept;
     [[nodiscard]] bool IsSingleLineCellTextClipped(const ControlHost& host,
                                                    const GridCellData& cellData,
                                                    const D2D1_RECT_F& textRect,
@@ -6258,6 +6296,9 @@ private:
     friend struct RetainedCacheAccess;
     mutable std::vector<CellTextLayoutCache> _cellTextLayouts;
     mutable std::vector<CellDisplayLayoutCache> _cellDisplayLayouts;
+    // Cleared run storage of released entries, at most kCellGlyphRunSpareLimit (W9.4): a newly shown cell captures into
+    // one without allocating, and a released entry keeps none of its own.
+    mutable std::vector<std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter>> _cellGlyphRunSpares;
     mutable std::wstring _cellVisibleText; // Scratch for an omitted tail's visible text.
     mutable uint64_t _cellTextPaintGeneration = 1u;
     mutable wil::com_ptr<IDWriteTextFormat> _cellEllipsisFormat;

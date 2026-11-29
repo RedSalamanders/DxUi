@@ -1,5 +1,6 @@
 #include "DxUi.RetainedCaches.h"
 
+#include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
 #include "DxUi.PreparedMath.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
@@ -471,16 +472,17 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
             const auto* tree = dynamic_cast<const Tree*>(&control);
             return tree ? VectorBytes(tree->_visibleIdIndexCache.ids) + VectorBytes(tree->_visibleIdIndexCache.rows) : 0u;
         }},
-            // Grid::_cellTextLayouts, _cellDisplayLayouts, _cellEllipsisFormat and _cellEllipsis.
+            // Grid::_cellTextLayouts (with the glyph runs single-line entries capture, W9.4), _cellGlyphRunSpares,
+            // _cellDisplayLayouts, _cellEllipsisFormat and _cellEllipsis.
             {"Grid._cellTextLayouts",
              [](const Control& control) noexcept
         {
             const auto* grid = dynamic_cast<const Grid*>(&control);
             if (! grid)
                 return size_t{0u};
-            const auto live = [](const auto& entry) { return entry.layout != nullptr; };
+            const auto live = [](const auto& entry) { return IsTextLayoutEntryLive(entry); };
             return static_cast<size_t>(std::ranges::count_if(grid->_cellTextLayouts, live) + std::ranges::count_if(grid->_cellDisplayLayouts, live)) +
-                   Present(grid->_cellEllipsis || grid->_cellEllipsisFormat);
+                   grid->_cellGlyphRunSpares.size() + Present(grid->_cellEllipsis || grid->_cellEllipsisFormat);
         },
              [](Control& control) noexcept
         {
@@ -494,9 +496,12 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
                 return uint64_t{0u};
             uint64_t bytes = VectorBytes(grid->_cellTextLayouts) + VectorBytes(grid->_cellDisplayLayouts);
             for (const auto& entry : grid->_cellTextLayouts)
-                bytes += StringBytes(entry.text);
+                bytes += StringBytes(entry.text) + (entry.glyphRuns ? entry.glyphRuns->ResidentBytes() : 0u);
             for (const auto& entry : grid->_cellDisplayLayouts)
                 bytes += StringBytes(entry.text);
+            bytes += VectorBytes(grid->_cellGlyphRunSpares);
+            for (const auto& spare : grid->_cellGlyphRunSpares)
+                bytes += spare->ResidentBytes();
             return bytes;
         }},
             // Grid::_groupLayoutCache (the model's groups and their collapsed-row prefix) and _columnDescCache (its column

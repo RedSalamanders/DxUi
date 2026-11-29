@@ -1668,7 +1668,7 @@ are hand counts until the `W9.1` probes exist. Exit: `G13` met.
     undo then redo restores identical text, caret and selection at every step.
   - **Needs**: `W9.1`. **Size**: M.
 
-- [ ] **W9.4 `Grid` cell footprint.**
+- [x] **W9.4 `Grid` cell footprint.**
   - **Decided by the developer** (26 November 2026): build it as restated below. Exact pixel parity with the current
     drawing is not mandatory if the memory and performance gains are real ("W9.4 parity and built it exact is not
     manadatory is gain and performance are really improve"); the differences and the gains are measured and recorded.

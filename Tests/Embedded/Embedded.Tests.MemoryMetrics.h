@@ -198,13 +198,13 @@ __declspec(noinline) inline void TestRetainedResourceStatistics()
     countAllocations       = false;
     Check(queryAllocs == 0u, "a statistics query allocates nothing");
     const auto grid = scene.grid->DebugGetTextLayoutStatistics();
-    // In FX5 only the Grid keeps layouts: its single-line cells, which share no omitted tails. Plain Labels draw
-    // without a retained layout, and Toggle, Slider, ProgressBar and Tree keep none.
-    std::cout << "FX5 retained: " << prepared.retainedTextLayouts << " text layouts of " << prepared.retainedTextLayoutUnits << " units ("
-              << grid.retainedLayouts << " Grid cells), " << prepared.retainedBitmaps << " bitmaps\n";
-    Check(grid.retainedLayouts > 0u && grid.displayLayouts == 0u, "FX5 grid retains single-line cell layouts");
-    Check(prepared.retainedTextLayouts == grid.retainedLayouts, "retained layouts count every Grid cell layout");
-    Check(prepared.retainedTextLayoutUnits >= prepared.retainedTextLayouts * std::wstring_view(L"Item 0").size(), "retained layout units cover the cell text");
+    // In FX5 only the Grid keeps cell text: its single-line cells, drawn from the glyph runs captured from their layouts,
+    // which they no longer hold (W9.4). Plain Labels draw without a retained layout, and Toggle, Slider, ProgressBar and
+    // Tree keep none.
+    std::cout << "FX5 retained: " << prepared.retainedTextLayouts << " text layouts of " << prepared.retainedTextLayoutUnits << " units, "
+              << prepared.retainedGlyphRunCells << " Grid cells from glyph runs (" << grid.glyphRunBytes << " B), " << prepared.retainedBitmaps << " bitmaps\n";
+    Check(grid.glyphRunCells > 0u && grid.retainedLayouts == 0u && grid.displayLayouts == 0u, "FX5 grid draws its single-line cells from glyph runs");
+    Check(prepared.retainedTextLayouts == 0u && prepared.retainedGlyphRunCells == grid.glyphRunCells, "the statistics count every Grid cell drawn from runs");
     Check(prepared.retainedBitmaps == 0u && prepared.retainedBitmapBytes == 0u, "FX5 retains no bitmaps besides its surface");
     gpu.Bind();
     Hr(scene.view.Composite(gpu.context.get(), gpu.Viewport()), "retained statistics composition");
@@ -213,11 +213,11 @@ __declspec(noinline) inline void TestRetainedResourceStatistics()
           "composition changes no retained resource");
     scene.view.SetVisible(false);
     const auto hidden = scene.view.GetStatistics();
-    Check(hidden.surfaceBytes == 0u && hidden.retainedTextLayouts == 0u && hidden.retainedTextLayoutUnits == 0u,
-          "hiding releases the surface and the Grid's layouts");
+    Check(hidden.surfaceBytes == 0u && hidden.retainedTextLayouts == 0u && hidden.retainedTextLayoutUnits == 0u && hidden.retainedGlyphRunCells == 0u,
+          "hiding releases the surface and the Grid's cells");
     scene.view.SetVisible(true);
     Hr(scene.view.Prepare(1280, 720), "retained statistics preparation after show");
-    Check(scene.view.GetStatistics().retainedTextLayouts == prepared.retainedTextLayouts, "showing rebuilds the same retained layouts");
+    Check(scene.view.GetStatistics().retainedGlyphRunCells == prepared.retainedGlyphRunCells, "showing rebuilds the same cells");
 
     // Controls outside FX5: a TextField keeps its single-line layout, a Label with a typography override keeps one and a
     // plain Label keeps none.

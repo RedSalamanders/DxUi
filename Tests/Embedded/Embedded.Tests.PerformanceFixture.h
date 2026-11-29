@@ -273,14 +273,33 @@ struct CacheRecord
     uint64_t bytes    = 0u;
 };
 
-// The Grid cell probe after the last phase (W9.1): every visible Grid is hidden, which releases its cell layouts, then
-// shown and rendered again, which rebuilds them. Recorded: the layouts released, the live heap bytes that fell on hiding
-// and those that rebuilding added. The rebuild is what the cells hold (DirectWrite's layout storage with DxUi's entries
-// and strings); hiding returns far less, because the released storage stays busy in the process heaps. Live heap bytes are
-// the busy blocks of every process heap: exact at the moment, but they include any concurrent allocation of another thread.
+// The Grid cell probe after the last phase (W9.1, restated by W9.4): first the G13 per-cell counter below, then every
+// visible Grid hidden and shown twice, a frame each time, each heap sample after a sweep of the run's resource tracker
+// (which otherwise keeps every layout created since its last sweep alive, so an unswept sample counts released layouts).
+// Recorded: the cell entries released (those holding a layout and the single-line cells drawn from captured glyph runs),
+// the live heap bytes the first hide returned and the bytes the second show added over the second hide (the cells' own
+// rebuild: their layouts or runs, entries and strings, after the first cycle filled what process-wide caches it fills).
+// Live heap bytes are the busy blocks of every process heap: exact at the moment, but they include any concurrent
+// allocation of another thread.
 struct GridCellRelease
 {
-    uint64_t layouts          = 0u;
+    uint64_t cells         = 0u; // layouts + glyphRunCells
+    uint64_t layouts       = 0u;
+    uint64_t glyphRunCells = 0u;
+    // The G13 per-cell counter (W9.4), sampled before the hide after a sweep of the run's resource tracker: the Grids'
+    // registry row bytes (entries, key strings, captured runs, spares), the value layouts they keep (refused and multiline
+    // cells) times DirectWrite's bytes per layout measured in this process, over the visible cells (rows times columns).
+    uint64_t visibleCells  = 0u;
+    uint64_t rowBytes      = 0u;
+    uint64_t keptLayouts   = 0u;
+    uint64_t refusedCells  = 0u;
+    int64_t bytesPerLayout = 0; // 0: not measurable here (the process heaps did not grow: AddressSanitizer)
+    [[nodiscard]] std::optional<uint64_t> RetainedBytesPerVisibleCell() const noexcept
+    {
+        if (visibleCells == 0u || (keptLayouts != 0u && bytesPerLayout <= 0))
+            return std::nullopt;
+        return (rowBytes + keptLayouts * static_cast<uint64_t>((std::max)(bytesPerLayout, int64_t{0}))) / visibleCells;
+    }
     int64_t releasedHeapBytes = 0;
     int64_t rebuiltHeapBytes  = 0;
 };
@@ -452,7 +471,9 @@ inline constexpr std::array kG13Lines{
                912u},
     BudgetLine{"per-grid-cell",
                "<= 1 KB per visible single-line Grid cell",
-               "live heap bytes that rebuilding every Grid's cell layouts adds after hiding released them, per cell layout",
+               "steady-state retained bytes per visible Grid cell after a tracker sweep: the registry row of the Grids' cell entries plus the "
+               "layouts they keep times DirectWrite's bytes per layout measured in this process (process-wide DirectWrite and Direct2D caches "
+               "not counted)",
                1'000u},
     BudgetLine{"text-history",
                "<= 4 MiB text history per editor",
@@ -510,7 +531,6 @@ inline constexpr std::array kG13Exceptions{
                     "12 controls, 1,324 B each (15,888 B in all, draw calls counted): the host attachment, at most 7,488 B, is shared by 12 controls"},
     BudgetException{
         "FX14", "per-control", "W9.6", "2 controls, 3,744 B each (7,488 B in all, draw calls counted): the host attachment is shared by 2 controls"},
-    BudgetException{"FX5", "per-grid-cell", "W9.4", "a single-line cell keeps a whole DirectWrite layout between paints"},
     BudgetException{"FX5", "minimized-video", "W9.2", "hiding releases the surface, yet the process's local video usage does not fall"},
     BudgetException{"FX13", "per-control", "W9.6", "35 controls (971 B each, 34,008 B in all): the host attachment, at most 7,488 B, is shared by 35 controls"},
     BudgetException{"FX13", "minimized-video", "W9.2", "the hidden 1080p view keeps the process's local video usage"},
@@ -583,15 +603,12 @@ struct BudgetResult
         }
         else if (id == "per-grid-cell")
         {
-            if (run.gridCells && run.gridCells->layouts && run.adapter.software)
-                result.reason = "software adapter: WARP's rasterizer threads allocate in the same heaps while the cells are rebuilt (hardware receipts "
-                                "measure this line)";
-            else if (run.gridCells && run.gridCells->layouts && run.gridCells->rebuiltHeapBytes > 0)
-                result.value = static_cast<uint64_t>(run.gridCells->rebuiltHeapBytes) / run.gridCells->layouts;
-            else if (run.gridCells && run.gridCells->layouts)
-                result.reason = "the process heaps did not grow when the cells were rebuilt (AddressSanitizer allocates outside them)";
+            if (run.gridCells && run.gridCells->visibleCells && run.gridCells->RetainedBytesPerVisibleCell())
+                result.value = run.gridCells->RetainedBytesPerVisibleCell();
+            else if (run.gridCells && run.gridCells->visibleCells)
+                result.reason = "a layout's DirectWrite bytes could not be measured: the process heaps did not grow (AddressSanitizer allocates outside them)";
             else
-                result.reason = run.gridCells ? "the fixture keeps no Grid cell layout" : "the run did not probe Grid cell release";
+                result.reason = run.gridCells ? "the fixture shows no Grid cell" : "the run did not probe Grid cell release";
         }
         else if (id == "text-history")
         {
@@ -777,8 +794,11 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
     if (run.controls)
         output << ",\"controls\":" << *run.controls;
     if (run.gridCells)
-        output << ",\"gridCellRelease\":{\"layouts\":" << run.gridCells->layouts << ",\"releasedHeapBytes\":" << run.gridCells->releasedHeapBytes
-               << ",\"rebuiltHeapBytes\":" << run.gridCells->rebuiltHeapBytes << '}';
+        output << ",\"gridCellRelease\":{\"cells\":" << run.gridCells->cells << ",\"layouts\":" << run.gridCells->layouts
+               << ",\"glyphRunCells\":" << run.gridCells->glyphRunCells << ",\"releasedHeapBytes\":" << run.gridCells->releasedHeapBytes
+               << ",\"rebuiltHeapBytes\":" << run.gridCells->rebuiltHeapBytes << ",\"visibleCells\":" << run.gridCells->visibleCells
+               << ",\"rowBytes\":" << run.gridCells->rowBytes << ",\"keptLayouts\":" << run.gridCells->keptLayouts
+               << ",\"refusedCells\":" << run.gridCells->refusedCells << ",\"bytesPerLayout\":" << run.gridCells->bytesPerLayout << '}';
     output << ",\"retainedCaches\":";
     WriteCachesJson(output, run);
     output << '}';

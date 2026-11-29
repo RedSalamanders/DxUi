@@ -127,6 +127,9 @@ struct EmbeddedStatistics
     // privately, so layout bytes are not observable: the UTF-16 units the layouts shape are the size that drives it.
     uint64_t retainedTextLayouts     = 0;
     uint64_t retainedTextLayoutUnits = 0;
+    // Single-line Grid cells drawn from the glyph runs captured from their layout, which they no longer hold (not counted
+    // in retainedTextLayouts); their run storage is in retainedCacheBytes.
+    uint64_t retainedGlyphRunCells = 0;
     // Retained Direct2D bitmaps and decoded images, the cached surface excluded, and their pixel bytes.
     uint64_t retainedBitmaps     = 0;
     uint64_t retainedBitmapBytes = 0;
@@ -144,6 +147,8 @@ struct EmbeddedStatistics
 #define DXUI_HAS_RETAINED_RESOURCE_STATISTICS 1
 // Header capability: EmbeddedStatistics reports retained cache entries and bytes and the largest text history.
 #define DXUI_HAS_RETAINED_CACHE_STATISTICS 1
+// Header capability: EmbeddedStatistics reports the Grid cells drawn from captured glyph runs.
+#define DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS 1
 
 // When the view next needs the application's clock (API revision 6). DxUi owns no timer and no worker: the application
 // reads the request, decides when to call AdvanceAnimation, and calls it then (docs/hosting.md, "Input, DPI and animation").

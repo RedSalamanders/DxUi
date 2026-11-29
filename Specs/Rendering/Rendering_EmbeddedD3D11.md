@@ -306,7 +306,7 @@ replacement peak, allocation/preparation/composition counts and the per-view cac
 nothing and never runs inside Composite, the text layouts the view's controls and tooltip keep between preparations
 (`retainedTextLayouts`, with the UTF-16 units they shape in `retainedTextLayoutUnits`) and their retained bitmaps and
 decoded images other than the surface (`retainedBitmaps`, `retainedBitmapBytes`). It covers Label, Button and its
-derived controls, TextField, ComboBox, Grid (an omitted tail shared by several cells counts once), RichTextEditor
+derived controls, TextField, ComboBox, Grid (an omitted tail shared by several cells counts once; a single-line cell drawn from its captured glyph runs keeps no layout and is counted in `retainedGlyphRunCells` instead, `DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), RichTextEditor
 images and the tooltip; RichTextEditor text layouts are not yet counted. In the same walk, which visits each control
 once, it sums every registered retained cache of the view, its controls and its tooltip (`retainedCacheEntries`, and
 `retainedCacheBytes`: the heap storage DxUi holds for them, never DirectWrite or Direct2D object storage and nothing for

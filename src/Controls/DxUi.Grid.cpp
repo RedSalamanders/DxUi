@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 
+#include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
 #include "Support/Diagnostics.h"
 
@@ -22,9 +23,21 @@
 
 namespace DxUi
 {
+void Detail::CellGlyphRunsDeleter::operator()(CellGlyphRuns* runs) const noexcept
+{
+    delete runs;
+}
+
 namespace
 {
 using GridModelQueryGuard = BorrowedControlModelGuard<Grid, IGridModel>;
+
+// Test seam (Grid::DebugSetGlyphRunCellsEnabled): false draws every single-line cell from its retained layout, as before
+// W9.4, so one binary can compare both draws, their work and their memory.
+thread_local bool g_glyphRunCellsEnabled = true;
+// Cleared run storage a Grid keeps for its next captures (Grid::_cellGlyphRunSpares): a scroll frame releases about as
+// many entries as it captures, so a few dozen let it capture without allocating; more would only hold memory.
+constexpr size_t kCellGlyphRunSpareLimit = 64u;
 
 constexpr float kHeaderResizeHitDip          = 4.0f;
 constexpr float kHeaderReorderStartDip       = 6.0f;
@@ -1703,6 +1716,7 @@ void Grid::ReleaseCellTextResources() noexcept
 {
     std::vector<CellTextLayoutCache>().swap(_cellTextLayouts);
     std::vector<CellDisplayLayoutCache>().swap(_cellDisplayLayouts);
+    decltype(_cellGlyphRunSpares)().swap(_cellGlyphRunSpares);
     std::wstring().swap(_cellVisibleText);
     _cellEllipsis.reset();
     _cellEllipsisFormat.reset();
@@ -4014,6 +4028,7 @@ const Grid::CellTextLayoutCache* Grid::PrepareCellTextLayout(
         cache.lastUse    = _cellTextPaintGeneration;
         cache.prefixOnly = measuredLength < content.size();
         cache.breakShape = cache.prefixOnly ? CellTextBreakShapeAt(content, measuredLength) : 0u;
+        RecycleCellGlyphRuns(cache);
     }
     cache.layout      = std::move(measured);
     cache.format      = format;
@@ -4165,10 +4180,58 @@ const Grid::CellTextLayoutCache* Grid::PrepareCellTextLayout(
     return &cache;
 }
 
-const Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& host,
-                                                                   const GridCellData& cellData,
-                                                                   const D2D1_RECT_F& textRect,
-                                                                   std::optional<CellTextLayoutCache>& temporary) const
+void Grid::RecycleCellGlyphRuns(CellTextLayoutCache& entry) const noexcept
+{
+    entry.glyphRunsCaptured = false;
+    entry.glyphRunsRefused  = false;
+    if (! entry.glyphRuns)
+        return;
+    entry.glyphRuns->Clear();
+    // The spares' storage is reserved at the first capture, so keeping one never allocates; beyond it the runs are freed.
+    if (_cellGlyphRunSpares.size() < _cellGlyphRunSpares.capacity())
+        _cellGlyphRunSpares.push_back(std::move(entry.glyphRuns));
+    entry.glyphRuns.reset();
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void Grid::DebugSetGlyphRunCellsEnabled(bool enabled) noexcept
+{
+    g_glyphRunCellsEnabled = enabled;
+}
+
+bool Grid::DebugGlyphRunCellsEnabled() noexcept
+{
+    return g_glyphRunCellsEnabled;
+}
+#endif
+
+wil::com_ptr<IDWriteTextLayout> Grid::RebuildSingleLineCellLayout(const ControlHost& host, const GridCellData& cellData, const D2D1_RECT_F& textRect) const
+{
+    // The whole caption at the cell's box, in the format PrepareSingleLineCellLayout uses: it draws and measures what the
+    // entry's layout (possibly of a shaped prefix) drew and measured.
+    auto* factory = host.GetWriteFactory();
+    auto* format =
+        host.GetTextFormat(_cellTextFontRole, cellData.textAlignment, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(GetFlowDirection()));
+    wil::com_ptr<IDWriteTextLayout> layout;
+    if (! factory || ! format || cellData.text.empty())
+        return layout;
+    ++_debugTextLayoutCreations;
+    _debugTextLayoutShapedUnits += cellData.text.size();
+    if (FAILED(CountedCreateTextLayout(factory,
+                                       cellData.text.data(),
+                                       static_cast<UINT32>(cellData.text.size()),
+                                       format,
+                                       textRect.right - textRect.left,
+                                       textRect.bottom - textRect.top,
+                                       layout.put())))
+        layout.reset();
+    return layout;
+}
+
+Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& host,
+                                                             const GridCellData& cellData,
+                                                             const D2D1_RECT_F& textRect,
+                                                             std::optional<CellTextLayoutCache>& temporary) const
 {
     const std::wstring_view text = cellData.text;
     const float width            = textRect.right - textRect.left;
@@ -4255,6 +4318,7 @@ const Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const Control
         cache.lastUse    = _cellTextPaintGeneration;
         cache.prefixOnly = false;
         cache.breakShape = 0u;
+        RecycleCellGlyphRuns(cache);
     }
     cache.layout      = std::move(layout);
     cache.format      = format;
@@ -4282,10 +4346,21 @@ bool Grid::IsSingleLineCellTextClipped(const ControlHost& host,
     // Paint's own layout: a prefix shaped for a caption the cell cannot hold is already wider than the cell.
     std::optional<CellTextLayoutCache> temporary;
     const CellTextLayoutCache* prepared = PrepareSingleLineCellLayout(host, cellData, textRect, temporary);
-    DWRITE_TEXT_METRICS metrics{};
-    if (! prepared || FAILED(prepared->layout->GetMetrics(&metrics)))
+    if (! prepared)
         return false;
-    const float textWidthDip = metrics.widthIncludingTrailingWhitespace;
+    // A cell drawn from its glyph runs answers with the width its layout measured when they were captured (W9.4).
+    float textWidthDip = 0.0f;
+    if (prepared->glyphRunsCaptured)
+    {
+        textWidthDip = prepared->glyphRuns->width;
+    }
+    else
+    {
+        DWRITE_TEXT_METRICS metrics{};
+        if (! prepared->layout || FAILED(prepared->layout->GetMetrics(&metrics)))
+            return false;
+        textWidthDip = metrics.widthIncludingTrailingWhitespace;
+    }
     if (textWidthDip > availableWidthDip + 0.5f)
         return true;
     // Paint places the caption inside the full text rectangle by its alignment; a scrolled viewport can hide either end.
@@ -4330,9 +4405,61 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
     if (! cellData.multiline)
     {
         std::optional<CellTextLayoutCache> temporary;
-        const CellTextLayoutCache* prepared = PrepareSingleLineCellLayout(host, cellData, bounds, temporary);
-        if (auto* brush = prepared ? host.GetSolidBrush(color) : nullptr)
-            dc->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), prepared->layout.get(), brush, kTextDrawOptions);
+        CellTextLayoutCache* prepared = PrepareSingleLineCellLayout(host, cellData, bounds, temporary);
+        auto* brush                   = prepared ? host.GetSolidBrush(color) : nullptr;
+        if (! brush)
+            return;
+        const D2D1_POINT_2F origin = D2D1::Point2F(bounds.left, bounds.top);
+        // A retained entry's first paint captures its layout's glyph runs and releases the layout (W9.4); this paint and
+        // the later ones draw the runs. A temporary layout (a caption over the retained bound), a refused capture and
+        // the test seam keep today's DrawTextLayout.
+        const bool retained = ! temporary.has_value();
+        if (retained && g_glyphRunCellsEnabled && ! prepared->glyphRunsCaptured && ! prepared->glyphRunsRefused && prepared->layout)
+        {
+            // Run storage comes from the spares released entries left, else is made; the spares are bounded here, once.
+            if (_cellGlyphRunSpares.capacity() == 0u)
+                _cellGlyphRunSpares.reserve(kCellGlyphRunSpareLimit);
+            if (! prepared->glyphRuns && ! _cellGlyphRunSpares.empty())
+            {
+                prepared->glyphRuns = std::move(_cellGlyphRunSpares.back());
+                _cellGlyphRunSpares.pop_back();
+            }
+            if (! prepared->glyphRuns)
+                prepared->glyphRuns.reset(new Detail::CellGlyphRuns());
+            ++Detail::Work().text.gridCellGlyphRunCaptures;
+            if (Detail::CaptureCellGlyphRuns(*prepared->layout, *prepared->glyphRuns, prepared->text.size()))
+            {
+                prepared->glyphRunsCaptured = true;
+                prepared->layout.reset();
+            }
+            else
+            {
+                // A refused entry keeps its layout and its refusal; its run storage goes back to the spares.
+                RecycleCellGlyphRuns(*prepared);
+                prepared->glyphRunsRefused = true;
+            }
+        }
+        if (prepared->glyphRunsCaptured)
+        {
+            if (Detail::DrawCellGlyphRuns(*dc, *prepared->glyphRuns, origin, brush))
+            {
+                Detail::Work().text.gridCellGlyphRunDraws += prepared->glyphRuns->runCount;
+                return;
+            }
+            // A transform the runs' snapping cannot reproduce (rotation, skew): the layout is rebuilt for this draw.
+            const wil::com_ptr<IDWriteTextLayout> rebuilt = RebuildSingleLineCellLayout(host, cellData, bounds);
+            if (rebuilt)
+            {
+                ++Detail::Work().text.gridCellLayoutDraws;
+                dc->DrawTextLayout(origin, rebuilt.get(), brush, kTextDrawOptions);
+            }
+            return;
+        }
+        if (prepared->layout)
+        {
+            ++Detail::Work().text.gridCellLayoutDraws;
+            dc->DrawTextLayout(origin, prepared->layout.get(), brush, kTextDrawOptions);
+        }
         return;
     }
     const float height = bounds.bottom - bounds.top;
@@ -4376,10 +4503,11 @@ void Grid::Paint(ControlHost& host) const
             EndTextLayoutPaint(_cellTextLayouts,
                                _cellTextPaintGeneration,
                                kCellTextLayoutInitialEntries,
-                               [](CellTextLayoutCache& entry) noexcept
+                               [this](CellTextLayoutCache& entry) noexcept
             {
                 entry.layout.reset();
                 entry.format.reset();
+                RecycleCellGlyphRuns(entry);
             });
             EndTextLayoutPaint(_cellDisplayLayouts,
                                _cellTextPaintGeneration,
@@ -5001,6 +5129,19 @@ Grid::GridDebugTextLayoutStatistics Grid::DebugGetTextLayoutStatistics() const n
     statistics.retainedLayouts =
         static_cast<size_t>(std::ranges::count_if(_cellTextLayouts, [](const CellTextLayoutCache& entry) { return entry.layout != nullptr; }));
     statistics.capacity = _cellTextLayouts.size();
+    for (const CellTextLayoutCache& entry : _cellTextLayouts)
+    {
+        if (entry.glyphRunsCaptured && entry.glyphRuns)
+            ++statistics.glyphRunCells;
+        if (entry.glyphRunsRefused && entry.layout)
+            ++statistics.glyphRunRefusals;
+        if (entry.glyphRuns)
+            statistics.glyphRunBytes += entry.glyphRuns->ResidentBytes();
+    }
+    statistics.glyphRunSpares = _cellGlyphRunSpares.size();
+    for (const auto& spare : _cellGlyphRunSpares)
+        statistics.glyphRunBytes += spare->ResidentBytes();
+    statistics.tableBytes += _cellGlyphRunSpares.capacity() * sizeof(void*);
     statistics.displayLayouts =
         static_cast<size_t>(std::ranges::count_if(_cellDisplayLayouts, [](const CellDisplayLayoutCache& entry) { return entry.layout != nullptr; }));
     statistics.displayCapacity = _cellDisplayLayouts.size();

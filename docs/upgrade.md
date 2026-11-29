@@ -34,6 +34,12 @@ native device stack of that thread's popups is kept between menus; `DxUi::Releas
 memory back (see [hosting](hosting.md#device-recovery-and-ownership)). `TransientSurfaceBackdrop` gains retained members
 and `ReleaseRetainedBlur`, so its layout differs too.
 
+Not a compile break either (additive, W9.4): `EmbeddedStatistics` gains `retainedGlyphRunCells`
+(`DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), the `Grid` cells drawn from the glyph runs captured from their layouts. Such a
+cell keeps no layout, so `retainedTextLayouts` falls by the same number. The struct's layout and `Grid`'s private members
+change, so rebuild every module against the same headers. A single-line `Grid` cell draws the same pixels as before
+(see [Grid cell glyph runs](../Specs/Core/Core_PerformanceAndResources.md#grid-cell-glyph-runs)).
+
 ### Embedded animation request
 
 An embedded application asks the view when it next needs the application's clock. Revision-5 code that asks

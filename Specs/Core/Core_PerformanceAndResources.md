@@ -331,7 +331,9 @@ snapshot, delta and receipt.
   a `resources.textLayout` creation), each string drawn through `DrawText` because the table could not serve it
   (`text.textLayoutCacheBypasses`) and each one drawn through `DrawText` at the table's bound
   (`text.textLayoutCacheOverflows`). `text.lineMetricsHeapFallbacks` counts text measurements with more lines than the
-  16-line stack buffer of line metrics.
+  16-line stack buffer of line metrics. A `Grid`'s [single-line cells](#grid-cell-glyph-runs) count each capture of a
+  layout's glyph runs tried (`text.gridCellGlyphRunCaptures`, refusals included), each `DrawGlyphRun` that draws a cell from
+  its runs (`text.gridCellGlyphRunDraws`) and each cell drawn with `DrawTextLayout` (`text.gridCellLayoutDraws`).
 - **Lists.** A `Tree` counts each model row it reads outside `Paint` (`treeItemReads`; `ITreeModel`'s default
   `FindVisibleItemById` scan counts its reads too), each `FindVisibleItemById` it asks of its model (`treeModelLookups`),
   each build of its [id index](../UI/UI_ControlsAndLayout.md#tree-item-lookup-and-model-notifications)
@@ -1203,6 +1205,70 @@ another model, it keeps none. Layouts beyond the cells of the last paint, any la
 painting, and any rise in the painting path's allocations remain regressions that need developer advice. The
 accepted retention is bounded by the cells on screen, not by the model's size.
 
+Plan item `W9.4` ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)) restates that envelope for
+single-line cells. While it paints, a Grid keeps at most one entry per distinct value its last paint drew (keyed by value,
+format and box, as before). A single-line plain cell draws from the glyph runs captured from its layout and keeps no
+layout ([Grid cell glyph runs](#grid-cell-glyph-runs)). On `FX9` that is 575 B per visible single-line cell at 1280×720
+and 471 B at 1080p and 4K, against 13,091 B and 12,363 B when every cell kept its layout. A cell keeps its layout,
+about 18 KB, when its capture is refused, when its value is multiline, or when its caption is longer than 4,096 units.
+No layout is kept for hit testing. When the grid is hidden, detached or given another model, it keeps none of these.
+The released entries' run storage goes back to at most 64 spare run objects per Grid, which later captures reuse, so
+the storage the table keeps is bounded by the cells of the last paint plus those 64.
+
+### Grid cell glyph runs
+
+Plan item `W9.4`. The first paint of a retained single-line cell entry captures its layout's glyph runs through a private
+`IDWriteTextRenderer` (`src/Controls/DxUi.GridGlyphRuns.h`) and releases the layout. That paint and every later one
+draw the runs with `DrawGlyphRun` and the cell's solid brush, so colour stays bound at paint and a theme colour change
+recaptures nothing.
+
+What a capture stores:
+- per run: the font face (one reference per run; a Grid's runs share a handful of face objects), the em size, the baseline
+  relative to the layout's origin (unsnapped, in DIPs), the bidi level and the measuring mode;
+- per glyph: its index and advance, plus its offset only when an offset is not zero;
+- per cell: the layout's `widthIncludingTrailingWhitespace` and its box.
+
+Cell layouts are created in natural measuring mode with no pixels-per-DIP argument (`CreateTextLayout`, never a
+GDI-compatible layout). So advances and offsets are true DIPs, and no DPI, device or text-rendering-parameter change
+invalidates a capture. A font, typography or theme change that changes the text format re-keys the entry, as it re-keyed
+the layout.
+
+Each draw reproduces `DrawTextLayout` with the options the cell used (`D2D1_DRAW_TEXT_OPTIONS_CLIP | ENABLE_COLOR_FONT`):
+- the baseline's y is rounded to whole device pixels through the current transform and DPI, and x is not snapped, as
+  DirectWrite's draw of a layout does;
+- each run is drawn with the measuring mode the layout gave it;
+- the layout's box is clipped with a per-primitive axis-aligned clip, which is what the CLIP option does.
+
+On WARP this draws the same pixels as `DrawTextLayout` in Latin, right-to-left, CJK, combining-mark and fallback-font
+text at 96, 144 and 192 DPI, with ClearType on an opaque target and grayscale on a premultiplied one (0 differing
+pixels). A transform that is not axis-aligned rebuilds the layout for that one draw.
+
+A capture is refused when the layout draws anything but plain outline glyph runs:
+- more than one line (a single-line cell whose value holds a line break);
+- an underline or a strikethrough;
+- an inline object, a trimming sign included;
+- a drawing effect or a sideways run;
+- a colour font, or a face with bitmap or SVG glyph images.
+
+The refusal is part of the entry's state: the entry keeps today's layout and `DrawTextLayout` until it is released or
+re-keyed, and a capture is not tried again before then.
+
+The overflow check (the hover tooltip and `IsFocusedCellClipped`) reads the recorded width, so no layout is rebuilt for
+it. A Grid has no in-cell caret or selection.
+
+The runs belong to the `Grid._cellTextLayouts` registry row. That row counts the live entries and the spares, frees both
+on the registry's drop, and reports their bytes. `EmbeddedStatistics::retainedGlyphRunCells` counts the cells drawn
+from runs (`retainedTextLayouts` no longer counts them).
+
+The work counters are:
+- `text.gridCellGlyphRunCaptures`: captures tried;
+- `text.gridCellGlyphRunDraws`: `DrawGlyphRun` calls;
+- `text.gridCellLayoutDraws`: single-line cells drawn with `DrawTextLayout`.
+
+On the `FX9` scroll, a frame creates the same layouts as before (one per newly shown value) and makes the same draw
+calls. While the spares first fill, the scroll allocates a few C++ blocks more: 54 over 1,200 frames (119,368 against
+119,314). After that it allocates none more per frame.
+
 ### Retained text layouts
 
 Plain text that a control draws through its host (`DrawCenteredText` and the host-aware replacements of `DrawText`:
@@ -1815,7 +1881,7 @@ and their counters:
 | `idle-private` | idle native window 8 MB private above process entry at 1080p | private bytes after the last phase minus at process entry; advisory |
 | `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only) |
 | `per-control` | 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control) | tracked live bytes after the build per control of the built tree |
-| `per-grid-cell` | 1 KB per visible single-line `Grid` cell | live heap bytes that rebuilding the cell layouts adds after hiding every `Grid` released them, per layout |
+| `per-grid-cell` | 1 KB per visible single-line `Grid` cell | steady-state retained bytes per visible cell after the last phase: the `Grid._cellTextLayouts` registry row plus the layouts the Grids keep times DirectWrite's bytes per layout measured in the same process |
 | `text-history` | 4 MiB text history per editor | `largestTextHistoryBytes` after the last phase (TextField and ComboBox; a fixture whose only editors are RichTextEditors reports "not measured", their piece-shared history having no byte count yet) |
 
 The `per-control` line has one limit, 912 B, and every fixture is judged against it, not only `FX12`. A fixture over it
@@ -1823,12 +1889,23 @@ holds few controls, so the host attachment and data that is no control's own sta
 divide over few; each such fixture records an exception whose finding gives its measured bytes per control and what is
 shared. A fixture that meets the line carries no exception.
 
-The cell line is measured by the receipt's Grid cell probe: the busy blocks of every process heap before and after
-hiding each visible `Grid`, and again after showing and rendering it, which rebuilds the cell layouts. The rebuild is
-the counter, the one line that includes DirectWrite's own layout storage; hiding returns far less (both are recorded
-under `gridCellRelease`), because the released storage stays busy in the process heaps. The line is judged on hardware
-receipts only: on a software adapter (WARP) the rasterizer's threads allocate in the same heaps while the cells are
-rebuilt, so the line reports "not measured" there, as it does when the process heaps do not grow (AddressSanitizer). Private bytes and working set stay advisory, compared as paired bands (same-binary drift is about 0.3 MB),
+The cell line is measured by the receipt's Grid cell probe (plan item `W9.4`; the reading of "per visible single-line
+cell" is the coordinator's, made during the implementation). It is sampled after a sweep of the run's
+`ResourceLifetimeTracker`, which otherwise keeps every layout created since its last sweep alive, in the steady state the
+last phase left. The counter adds two parts and divides them by the visible cells (visible rows times visible columns):
+- the library's own bytes for the Grids' cell entries: the `Grid._cellTextLayouts` registry row, which counts the
+  entries, key strings, captured glyph runs and spare run storage;
+- DirectWrite's bytes for the layouts the Grids still keep (refused, multiline and over-long cells), at the per-layout
+  cost the probe measures in the same process from 64 short layouts.
+
+It does not count process-wide DirectWrite and Direct2D caches. A refused cell keeps its layout and is counted at that
+cost; the receipt reports the refusals beside the line (`gridCellRelease.refusedCells`). It reads "not measured" only when
+the Grids keep layouts and the per-layout cost cannot be measured, because the process heaps do not grow
+(AddressSanitizer).
+
+The probe then hides and shows every visible `Grid` twice, a frame and a sweep before each sample, and records the bytes
+the first hide returned and the bytes the second show added (`gridCellRelease`). These cross-check the line, and are
+flat from the second cycle on. The probe before `W9.4` sampled the heap without a sweep, so it counted released layouts. Private bytes and working set stay advisory, compared as paired bands (same-binary drift is about 0.3 MB),
 never judged. A counted line over its budget MUST be a recorded exception that names the item closing it
 (`kG13Exceptions` in `Tests/Embedded/Embedded.Tests.PerformanceFixture.h`); an exception on a line within budget fails as
 well, so the item that closes a line deletes its exception and the gate then enforces the budget. The FX5 receipt and the

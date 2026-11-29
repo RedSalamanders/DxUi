@@ -291,9 +291,9 @@ struct RunOptions
     // Called after the last phase, before the view is hidden: a gate test inspects the live scene or measures its own
     // action here. It runs outside every counted step.
     std::function<void(EmbeddedInstance&, GraphicsFixture&)> afterPhases;
-    // The G13 Grid cell probe (W9.1), after afterPhases: hide every visible Grid, record the cell layouts released and the
-    // live heap bytes that fell, show them again, render one frame and record the live heap bytes the rebuild added. Receipts and the G13 gate run it; it is
-    // off by default so that other gates see the scene exactly as their phases left it.
+    // The G13 Grid cell probe (W9.1, W9.4), after afterPhases: the per-cell counter, then every visible Grid hidden and shown
+    // twice with swept heap samples (GridCellRelease). Receipts and the G13 gate run it; it is off by default so that other
+    // gates see the scene exactly as their phases left it.
     bool probeGridCells = false;
     // The simulated application's loop (W3.5) and, optionally, the record of each advance it makes (reserved by the caller).
     ApplicationLoop applicationLoop                 = ApplicationLoop::PollEveryStep;
@@ -314,6 +314,32 @@ inline void CountControls(const DxUi::Control* control, uint64_t& controls, uint
         CountControls(control->GetLogicalChild(index), controls, editors, richEditors);
 }
 
+// DirectWrite's live heap bytes for one short single-line text layout in this process (the G13 per-cell counter's cost
+// of a kept layout): 64 layouts of 25-unit values in Segoe UI 12, created and held, and the busy heap they add. 0 when
+// the heaps do not grow (AddressSanitizer allocates outside them).
+inline int64_t MeasureTextLayoutHeapBytes()
+{
+    wil::com_ptr<IDWriteFactory> write;
+    Hr(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), write.put_unknown()), "per-layout probe factory");
+    wil::com_ptr<IDWriteTextFormat> format;
+    Hr(write->CreateTextFormat(
+           L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-us", format.put()),
+       "per-layout probe format");
+    constexpr size_t kLayouts = 64u;
+    std::array<wil::com_ptr<IDWriteTextLayout>, kLayouts> layouts{};
+    std::array<wchar_t, 32> text{};
+    const uint64_t before = MemoryMetricsTests::LiveHeapBytes();
+    for (size_t index = 0u; index < kLayouts; ++index)
+    {
+        const int length = swprintf_s(text.data(), text.size(), L"Record %07zu report.dat", 9'000'000u + index);
+        Hr(write->CreateTextLayout(text.data(), static_cast<UINT32>(length), format.get(), 240.0f, 20.0f, layouts[index].put()), "per-layout probe layout");
+        DWRITE_TEXT_METRICS metrics{};
+        Hr(layouts[index]->GetMetrics(&metrics), "per-layout probe metrics");
+    }
+    const uint64_t after = MemoryMetricsTests::LiveHeapBytes();
+    return after > before ? static_cast<int64_t>((after - before) / kLayouts) : 0;
+}
+
 // The G13 Grid cell probe; see RunOptions::probeGridCells.
 inline GridCellRelease ProbeGridCellRelease(EmbeddedInstance& instance, GraphicsFixture& gpu, bool settlePreparation)
 {
@@ -332,26 +358,67 @@ inline GridCellRelease ProbeGridCellRelease(EmbeddedInstance& instance, Graphics
     if (count == 0u)
         return {}; // nothing to probe: the scene is left exactly as its last phase left it
     gpu.context->Flush();
-    const uint64_t layoutsBefore = instance.View().GetStatistics().retainedTextLayouts;
-    const uint64_t heapBefore    = MemoryMetricsTests::LiveHeapBytes();
-    for (size_t index = 0u; index < count; ++index)
-        grids[index]->SetVisible(false);
-    const uint64_t heapAfter    = MemoryMetricsTests::LiveHeapBytes();
-    const uint64_t layoutsAfter = instance.View().GetStatistics().retainedTextLayouts;
-    for (size_t index = 0u; index < count; ++index)
-        grids[index]->SetVisible(true);
-    HRESULT framed = instance.Frame(gpu);
-    for (size_t turn = 1u; settlePreparation && SUCCEEDED(framed) && instance.View().NeedsPreparation(); ++turn)
+    // The run's resource tracker holds a reference to every layout created since its last sweep, so a heap sample without
+    // a sweep counts layouts their owners already released (found by W9.4): every sample below sweeps first.
+    const auto sweep = []() noexcept
     {
-        Check(turn < kMaximumSettleTurns, "the Grid cell probe's frame finishes its preparation");
-        framed = instance.Frame(gpu);
+        if (DxUi::Detail::g_resourceLifetimeTracker)
+            static_cast<void>(DxUi::Detail::g_resourceLifetimeTracker->Sweep());
+    };
+    const auto frame = [&](const char* what)
+    {
+        HRESULT framed = instance.Frame(gpu);
+        for (size_t turn = 1u; settlePreparation && SUCCEEDED(framed) && instance.View().NeedsPreparation(); ++turn)
+        {
+            Check(turn < kMaximumSettleTurns, "the Grid cell probe's frame finishes its preparation");
+            framed = instance.Frame(gpu);
+        }
+        Hr(framed, what);
+        gpu.context->Flush();
+        sweep();
+    };
+    sweep();
+    GridCellRelease probe;
+    // The G13 counter, in the steady state the last phase left.
+    {
+        std::vector<DxUi::RetainedCacheCount> counts;
+        DxUi::RetainedCacheAccess::Count(instance.View(), counts);
+        for (const DxUi::RetainedCacheCount& row : counts)
+            if (row.name == "Grid._cellTextLayouts")
+                probe.rowBytes += row.residentBytes;
     }
-    Hr(framed, "performance fixture frame after the Grid cell probe");
-    gpu.context->Flush();
-    const uint64_t heapRebuilt = MemoryMetricsTests::LiveHeapBytes();
-    return GridCellRelease{layoutsBefore - layoutsAfter,
-                           static_cast<int64_t>(heapBefore) - static_cast<int64_t>(heapAfter),
-                           static_cast<int64_t>(heapRebuilt) - static_cast<int64_t>(heapAfter)};
+    for (size_t index = 0u; index < count; ++index)
+    {
+        const DxUi::Grid::GridDebugTextLayoutStatistics statistics = grids[index]->DebugGetTextLayoutStatistics();
+        probe.keptLayouts += statistics.retainedLayouts + statistics.displayLayouts;
+        probe.refusedCells += statistics.glyphRunRefusals;
+        probe.visibleCells += static_cast<uint64_t>(grids[index]->GetVisibleRowCount()) * grids[index]->GetVisibleColumnCount();
+    }
+    probe.bytesPerLayout = MeasureTextLayoutHeapBytes();
+    // Hiding and showing, twice: the first cycle fills what process-wide caches it fills; the second is the cells' own cost.
+    const DxUi::EmbeddedStatistics before = instance.View().GetStatistics();
+    const uint64_t heapBefore             = MemoryMetricsTests::LiveHeapBytes();
+    uint64_t heapHidden = 0u, heapShown = 0u;
+    DxUi::EmbeddedStatistics hidden{};
+    for (int cycle = 0; cycle < 2; ++cycle)
+    {
+        for (size_t index = 0u; index < count; ++index)
+            grids[index]->SetVisible(false);
+        frame("performance fixture frame with the Grids hidden");
+        heapHidden = MemoryMetricsTests::LiveHeapBytes();
+        hidden     = instance.View().GetStatistics();
+        if (cycle == 0)
+            probe.releasedHeapBytes = static_cast<int64_t>(heapBefore) - static_cast<int64_t>(heapHidden);
+        for (size_t index = 0u; index < count; ++index)
+            grids[index]->SetVisible(true);
+        frame("performance fixture frame after the Grid cell probe");
+        heapShown = MemoryMetricsTests::LiveHeapBytes();
+    }
+    probe.layouts          = before.retainedTextLayouts - hidden.retainedTextLayouts;
+    probe.glyphRunCells    = before.retainedGlyphRunCells - hidden.retainedGlyphRunCells;
+    probe.cells            = probe.layouts + probe.glyphRunCells;
+    probe.rebuiltHeapBytes = static_cast<int64_t>(heapShown) - static_cast<int64_t>(heapHidden);
+    return probe;
 }
 
 // One run of `definition` at `variant`: per step, the WorkCounterScope delta of the step and its frame (taken after a
@@ -753,7 +820,8 @@ __declspec(noinline) inline void TestFx5G13Budgets()
           "a row without a byte count is reported as such");
 
     // The Grid cell probe released every retained cell layout (FX5's only retained layouts) and the heap bytes behind them.
-    Check(run.gridCells && run.gridCells->layouts == live.retainedTextLayouts && run.gridCells->layouts > 0u,
+    Check(run.gridCells && run.gridCells->layouts == live.retainedTextLayouts && run.gridCells->glyphRunCells == live.retainedGlyphRunCells &&
+              run.gridCells->cells > 0u,
           "the Grid cell probe releases every retained cell layout");
     Check(run.memory.back().at == "hidden" && run.memory.back().retained->retainedTextLayouts == 0u, "the probe leaves the scene to hide as before");
 
@@ -767,8 +835,8 @@ __declspec(noinline) inline void TestFx5G13Budgets()
     const BudgetResult& history = find("text-history");
     std::cout << "FX5 G13: per control " << control.value.value_or(0u) << " B over " << *run.controls << " controls, per Grid cell " << cell.value.value_or(0u)
               << " B (rebuilding adds " << run.gridCells->rebuiltHeapBytes << " heap bytes, hiding returns " << run.gridCells->releasedHeapBytes << ", over "
-              << run.gridCells->layouts << " cells), private above entry " << idle.value.value_or(0u) << " B (advisory), cache entries " << entries
-              << " / resident bytes " << bytes << '\n';
+              << run.gridCells->cells << " cells, " << run.gridCells->glyphRunCells << " drawn from glyph runs), private above entry "
+              << idle.value.value_or(0u) << " B (advisory), cache entries " << entries << " / resident bytes " << bytes << '\n';
     Check(idle.verdict == BudgetVerdict::Advisory && idle.value, "private bytes above entry are reported as advisory");
     Check(video.verdict == BudgetVerdict::NotMeasured && ! video.reason.empty(), "WARP reports no video memory, with the reason");
     Check(control.value == static_cast<uint64_t>(*run.memory[1].trackedLiveBytes) / *run.controls, "per-control bytes are the built tracked bytes per control");
@@ -776,15 +844,18 @@ __declspec(noinline) inline void TestFx5G13Budgets()
     // Today's findings, each a recorded exception with the item that closes it (Measurements/.../W9.1/README.md).
     Check(control.verdict == BudgetVerdict::Met && ! control.exception && control.value.value_or(0u) <= 912u,
           "FX5 per-control bytes meet the restated 912 B line (W9.6)");
-    Check(cell.exception && cell.exception->closingItem == "W9.4", "FX5 per-cell bytes: exception W9.4");
-    Check(cell.verdict == BudgetVerdict::NotMeasured && cell.reason.starts_with("software adapter"), "WARP leaves the cell line to hardware receipts");
-    // The cell line as a hardware run evaluates it: today's 21 KB per cell is the recorded exception.
-    RunRecord onHardware                   = run;
-    onHardware.adapter.software            = false;
-    onHardware.gridCells->rebuiltHeapBytes = static_cast<int64_t>(onHardware.gridCells->layouts * 20'965u);
-    const auto hardwareCell                = EvaluateG13(onHardware)[3];
-    Check(hardwareCell.verdict == BudgetVerdict::Exceeded && hardwareCell.value == 20'965u && hardwareCell.exception,
-          "a hardware cell figure is judged against 1 KB");
+    // The cell line (W9.4): steady-state bytes per visible cell, the registry row plus the layouts the Grid keeps.
+    Check(cell.verdict == BudgetVerdict::Met && ! cell.exception && cell.value.value_or(1'001u) <= 1'000u && run.gridCells->keptLayouts == 0u,
+          "FX5 per-cell bytes meet the 1 KB line: its cells draw from glyph runs and keep no layout");
+    // The same cells holding a layout each, as before W9.4, are judged against 1 KB and fail without an exception.
+    RunRecord withLayouts                 = run;
+    withLayouts.gridCells->keptLayouts    = withLayouts.gridCells->visibleCells;
+    withLayouts.gridCells->bytesPerLayout = 18'267;
+    const auto layoutCell                 = EvaluateG13(withLayouts)[3];
+    Check(layoutCell.verdict == BudgetVerdict::Exceeded && layoutCell.value.value_or(0u) > 18'000u && ! layoutCell.exception,
+          "a cell figure that counts kept layouts is judged against 1 KB");
+    Check(std::ranges::any_of(G13Failures(withLayouts), [](const std::string& failure) { return failure.find("per-grid-cell") != std::string::npos; }),
+          "cells that keep their layouts fail the cell line");
     const std::vector<std::string> failures = G13Failures(run);
     for (const std::string& failure : failures)
         std::cerr << failure << '\n';
@@ -797,17 +868,19 @@ __declspec(noinline) inline void TestFx5G13Budgets()
     unrecorded.memory[1].trackedLiveBytes = static_cast<int64_t>(*run.controls * 913u);
     Check(std::ranges::any_of(G13Failures(unrecorded), [](const std::string& failure) { return failure.find("per-control") != std::string::npos; }),
           "an exceeded line without a recorded exception fails the gate");
-    RunRecord fixed                   = onHardware;
-    fixed.gridCells->rebuiltHeapBytes = static_cast<int64_t>(fixed.gridCells->layouts * 100u);
+    // FX5's minimized-video exception (W9.2) on a run whose hidden view would be within 8 MiB.
+    RunRecord fixed                          = run;
+    fixed.memory.back().video                = true;
+    fixed.memory.back().localVideoUsageBytes = 1u << 20u;
     Check(std::ranges::any_of(G13Failures(fixed),
-                              [](const std::string& failure) { return failure.find("delete the recorded exception of W9.4") != std::string::npos; }),
+                              [](const std::string& failure) { return failure.find("delete the recorded exception of W9.2") != std::string::npos; }),
           "a recorded exception on a line within budget fails the gate");
 
     std::ostringstream receipt;
     WriteReceiptJson(receipt, run);
     const std::string text = receipt.str();
     Check(text.find("\"budgetLines\":{\"G13\":[") != std::string::npos && text.find("\"status\":\"met\"") != std::string::npos &&
-              text.find("\"closingItem\":\"W9.4\"") != std::string::npos && text.find("\"retainedCaches\":[") != std::string::npos &&
+              text.find("\"closingItem\":\"W9.2\"") != std::string::npos && text.find("\"retainedCaches\":[") != std::string::npos &&
               text.find("\"gridCellRelease\":") != std::string::npos,
           "the receipt carries the G13 lines, the per-cache rows and the cell probe");
 }
