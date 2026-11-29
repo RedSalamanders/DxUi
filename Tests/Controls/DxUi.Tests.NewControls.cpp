@@ -1,13 +1,24 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <dwrite.h>
+#include <dxgi.h>
+#include <format>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -275,6 +286,331 @@ void TestButtonDisclosureChevronFollowsTheClockAcrossATickGap()
     static_cast<void>(button->Tick(host, 25'060u));
     Require(! button->DebugIsDisclosureAnimationActive() && button->DebugGetDisclosureAnimationProgress() == 1.0f && stepped > beforeGap,
             "a five-second gap lands the rotation where the clock puts it: at its end");
+}
+
+// A disclosure chevron mid-rotation draws nothing outside its control's reach (found by W4.9's window frame verifier, in the
+// Rendering suite's unseen-motion script: a region frame that culled a turning Button differed from the whole frame by one
+// level at one pixel of a ThroughputGraph above it). The chevron used to be drawn clipped to its whole box under the rotation;
+// Direct2D then changes pixels the glyph does not ink anywhere in the rotated box, which for a 180 x 32 Button reaches 91 DIP
+// from its center. Tests: TestDirect2DRotatedClippedTextChangesPixelsItDoesNotInk (Direct2D alone) and
+// TestDisclosureChevronDrawsNothingOutsideItsReach (the library's draw, with the old draw as its negative control).
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // test controls are owned by their host and never copied
+namespace DisclosureReach
+{
+constexpr uint32_t kBackdropRgb = 0x0078D6u; // the accent the unseen-motion ThroughputGraph filled the failing pixel with
+constexpr uint32_t kInkRgb      = 0x1A1A1Au;
+constexpr float kReachDip       = 3.0f; // the library's declared reach
+
+class Backdrop final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        const D2D1_ANTIALIAS_MODE previous = dc->GetAntialiasMode();
+        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        if (auto* brush = host.GetSolidBrush(D2D1::ColorF(kBackdropRgb)))
+            dc->FillRectangle(GetBounds(), brush);
+        dc->SetAntialiasMode(previous);
+    }
+};
+
+enum class ChevronDraw : uint8_t
+{
+    Library,      // DrawDisclosureChevron
+    BeforeTheFix, // the draw before the fix: the glyph clipped to the whole box under the rotation
+};
+
+class ChevronPainter final : public DxUi::Control
+{
+public:
+    float progress   = 0.0f;
+    ChevronDraw draw = ChevronDraw::Library;
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        const D2D1_RECT_F rect   = GetBounds();
+        const D2D1_COLOR_F color = D2D1::ColorF(kInkRgb);
+        if (draw == ChevronDraw::Library)
+        {
+            DrawDisclosureChevron(host, rect, progress, color, DxUi::ChevronDirection::Right);
+            return;
+        }
+        const DxUi::DisclosureChevronVisualState visual = DxUi::ResolveDisclosureChevronVisualState(progress);
+        D2D1_MATRIX_3X2_F previous{};
+        dc->GetTransform(&previous);
+        dc->SetTransform(D2D1::Matrix3x2F::Rotation(visual.rotationDegrees, D2D1::Point2F((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f)) *
+                         previous);
+        DrawChevronGlyph(host, rect, visual.direction, color);
+        dc->SetTransform(previous);
+    }
+};
+
+struct PixelDifferences
+{
+    size_t outside    = 0u; // outside the extent
+    size_t outsideMax = 0u; // the largest channel difference there
+    size_t inside     = 0u;
+    size_t insideMax  = 0u;
+};
+
+[[nodiscard]] PixelDifferences ComparePixels(const DxUi::WindowHostBitmapCapture& a, const DxUi::WindowHostBitmapCapture& b, const RECT& extentPx)
+{
+    Require(a.widthPx == b.widthPx && a.heightPx == b.heightPx && a.bgraPixels.size() == b.bgraPixels.size(), "the captures have one size");
+    PixelDifferences differences;
+    for (UINT y = 0u; y < a.heightPx; ++y)
+        for (UINT x = 0u; x < a.widthPx; ++x)
+        {
+            const size_t index = (static_cast<size_t>(y) * a.widthPx + x) * 4u;
+            size_t level       = 0u;
+            for (size_t channel = 0u; channel < 3u; ++channel)
+                level = (std::max)(level, static_cast<size_t>(std::abs(int(a.bgraPixels[index + channel]) - int(b.bgraPixels[index + channel]))));
+            if (level == 0u)
+                continue;
+            const bool inside = LONG(x) >= extentPx.left && LONG(x) < extentPx.right && LONG(y) >= extentPx.top && LONG(y) < extentPx.bottom;
+            ++(inside ? differences.inside : differences.outside);
+            size_t& largest = inside ? differences.insideMax : differences.outsideMax;
+            largest         = (std::max)(largest, level);
+        }
+    return differences;
+}
+
+// Returns the pixels the draw before the fix changed outside the extent, summed over every case.
+[[nodiscard]] size_t RunChevronReachCase(DxUi::WindowHost::PresentationMode mode, bool warp)
+{
+    using namespace DxUi;
+    AttachedHostWindow window(mode, warp);
+    WindowHost& host = window.Host();
+    ThemePalette palette{};
+    palette.reducedMotion = false;
+    host.SetTheme(palette);
+    auto root      = std::make_unique<Panel>();
+    auto* backdrop = root->AddChild<Backdrop>();
+    backdrop->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 300.0f));
+    auto* painter = root->AddChild<ChevronPainter>();
+    host.SetRoot(std::move(root));
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 700, 560, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages(20u);
+    const float scale            = host.GetDpi() / 96.0f;
+    const char* const modeName   = mode == WindowHost::PresentationMode::HwndSwapChain ? "hwnd" : "composition";
+    const char* const deviceName = warp ? "warp" : "hardware";
+    struct Box
+    {
+        const char* name;
+        D2D1_RECT_F rect;
+    };
+    // A Button's whole bounds (the unseen-motion Button's size) and Tree expander lanes (12 or 16 DIP wide, a row height less 12).
+    constexpr std::array<Box, 4u> boxes{{{"button 180x32", {60.0f, 100.0f, 240.0f, 132.0f}},
+                                         {"tree lane 12x16", {144.0f, 108.0f, 156.0f, 124.0f}},
+                                         {"tree lane 16x16", {142.0f, 108.0f, 158.0f, 124.0f}},
+                                         {"tree lane 16x36", {142.0f, 98.0f, 158.0f, 134.0f}}}};
+    // 82.5361023 degrees: the failing frame's rotation.
+    constexpr std::array<float, 6u> progresses{0.1f, 0.25f, 0.5f, 0.75f, 0.9f, 82.5361023f / 90.0f};
+    size_t beforeTheFixOutside = 0u;
+    for (const Box& box : boxes)
+    {
+        painter->SetBounds(box.rect);
+        const RECT extentPx{LONG(std::floor((box.rect.left - kReachDip) * scale)),
+                            LONG(std::floor((box.rect.top - kReachDip) * scale)),
+                            LONG(std::ceil((box.rect.right + kReachDip) * scale)),
+                            LONG(std::ceil((box.rect.bottom + kReachDip) * scale))};
+        PixelDifferences library, before, inkChange;
+        for (const float progress : progresses)
+        {
+            painter->progress = progress;
+            WindowHostBitmapCapture libraryFrame, beforeFrame, emptyFrame;
+            painter->draw = ChevronDraw::Library;
+            Require(host.DebugCaptureBitmap(libraryFrame, true), "a frame with the library's chevron");
+            painter->draw = ChevronDraw::BeforeTheFix;
+            Require(host.DebugCaptureBitmap(beforeFrame, true), "a frame with the chevron as drawn before the fix");
+            painter->SetVisible(false);
+            Require(host.DebugCaptureBitmap(emptyFrame, true), "a frame without the chevron");
+            painter->SetVisible(true);
+            const PixelDifferences l = ComparePixels(libraryFrame, emptyFrame, extentPx);
+            const PixelDifferences b = ComparePixels(beforeFrame, emptyFrame, extentPx);
+            const PixelDifferences i = ComparePixels(libraryFrame, beforeFrame, extentPx);
+            library.outside += l.outside;
+            library.outsideMax = (std::max)(library.outsideMax, l.outsideMax);
+            before.outside += b.outside;
+            before.outsideMax = (std::max)(before.outsideMax, b.outsideMax);
+            inkChange.inside += i.inside;
+            inkChange.insideMax = (std::max)(inkChange.insideMax, i.insideMax);
+            inkChange.outside += i.outside;
+        }
+        std::cout << std::format("    {} {} at {} DPI, {} over {} rotations: outside the reach the library changed {} pixels, the draw before the fix {} "
+                                 "(by at most {}); inside, the two differ at {} pixels by at most {}\n",
+                                 modeName,
+                                 deviceName,
+                                 host.GetDpi(),
+                                 box.name,
+                                 progresses.size(),
+                                 library.outside,
+                                 before.outside,
+                                 before.outsideMax,
+                                 inkChange.inside,
+                                 inkChange.insideMax);
+        Require(library.outside == 0u, "a turning disclosure chevron changes no pixel outside its control's reach");
+        // The ink is the same: the draws differ only where the old clip touched pixels the glyph does not ink, by one level.
+        Require(inkChange.insideMax <= 1u, "drawn without the clip, the turning chevron's ink is neither cut nor moved");
+        beforeTheFixOutside += before.outside;
+    }
+    return beforeTheFixOutside;
+}
+
+// Direct2D alone, the failing frame's draw: Segoe Fluent Icons' chevron at 12 DIP, rotated 82.5361023 degrees about the
+// center of (20,232)-(200,264), identity transform, 96 DPI, on an opaque B8G8R8A8 target (a window host's swap chain) that is
+// white with a field of 0x0078D6 below the box. Returns the pixels more than 20 DIP from the glyph that the draw changed, and
+// the failing pixel (86,188)'s BGR.
+struct Direct2DDrawResult
+{
+    size_t distantChanged = 0u;
+    size_t distantMax     = 0u;
+    uint32_t failingPixel = 0u;
+};
+
+[[nodiscard]] bool Direct2DDrawCase(bool warp, D2D1_DRAW_TEXT_OPTIONS options, Direct2DDrawResult& result)
+{
+    wil::com_ptr<ID3D11Device> d3d;
+    if (FAILED(D3D11CreateDevice(nullptr,
+                                 warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
+                                 nullptr,
+                                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                 nullptr,
+                                 0u,
+                                 D3D11_SDK_VERSION,
+                                 d3d.put(),
+                                 nullptr,
+                                 nullptr)))
+        return false;
+    wil::com_ptr<ID2D1Factory1> factory;
+    Require(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.put())), "a Direct2D factory");
+    wil::com_ptr<ID2D1Device> device;
+    Require(SUCCEEDED(factory->CreateDevice(d3d.query<IDXGIDevice>().get(), device.put())), "a Direct2D device");
+    wil::com_ptr<ID2D1DeviceContext> dc;
+    Require(SUCCEEDED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.put())), "a Direct2D device context");
+    wil::com_ptr<IDWriteFactory> dwrite;
+    Require(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite.put()))),
+            "a DirectWrite factory");
+    wil::com_ptr<IDWriteTextFormat> format;
+    if (FAILED(dwrite->CreateTextFormat(
+            L"Segoe Fluent Icons", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-us", format.put())))
+        return false;
+    Require(SUCCEEDED(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)) && SUCCEEDED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) &&
+                SUCCEEDED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)),
+            "the glyph's format centers it");
+    constexpr UINT kWidth = 320u, kHeight = 300u;
+    const D2D1_PIXEL_FORMAT pixelFormat            = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+    const D2D1_BITMAP_PROPERTIES1 targetProperties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, pixelFormat, 96.0f, 96.0f);
+    const D2D1_BITMAP_PROPERTIES1 readProperties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, pixelFormat, 96.0f, 96.0f);
+    wil::com_ptr<ID2D1Bitmap1> target, readback;
+    Require(SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(kWidth, kHeight), nullptr, 0u, &targetProperties, target.put())), "a target bitmap");
+    Require(SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(kWidth, kHeight), nullptr, 0u, &readProperties, readback.put())), "a readback bitmap");
+    dc->SetTarget(target.get());
+    wil::com_ptr<ID2D1SolidColorBrush> white, field, ink;
+    Require(SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), white.put())) &&
+                SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(kBackdropRgb), field.put())) &&
+                SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(kInkRgb), ink.put())),
+            "brushes");
+    const D2D1_RECT_F box      = D2D1::RectF(20.0f, 232.0f, 200.0f, 264.0f);
+    const D2D1_POINT_2F center = D2D1::Point2F(110.0f, 248.0f);
+    const wchar_t glyph        = L''; // ChevronRight
+    const auto render          = [&](bool drawGlyph, std::vector<uint8_t>& pixels)
+    {
+        dc->BeginDraw();
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, float(kWidth), float(kHeight)), white.get());
+        dc->FillRectangle(D2D1::RectF(17.0f, 117.0f, 293.0f, 223.0f), field.get());
+        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if (drawGlyph)
+        {
+            dc->SetTransform(D2D1::Matrix3x2F::Rotation(82.5361023f, center));
+            dc->DrawText(&glyph, 1u, format.get(), box, ink.get(), options);
+        }
+        Require(SUCCEEDED(dc->EndDraw()), "the Direct2D draw completes");
+        Require(SUCCEEDED(readback->CopyFromBitmap(nullptr, target.get(), nullptr)), "the target is copied for reading");
+        D2D1_MAPPED_RECT mapped{};
+        Require(SUCCEEDED(readback->Map(D2D1_MAP_OPTIONS_READ, &mapped)), "the copy maps");
+        pixels.resize(size_t(kWidth) * kHeight * 4u);
+        for (UINT y = 0u; y < kHeight; ++y)
+            std::memcpy(pixels.data() + size_t(y) * kWidth * 4u, mapped.bits + size_t(y) * mapped.pitch, size_t(kWidth) * 4u);
+        Require(SUCCEEDED(readback->Unmap()), "the copy unmaps");
+    };
+    std::vector<uint8_t> without, with;
+    render(false, without);
+    render(true, with);
+    result = {};
+    for (UINT y = 0u; y < kHeight; ++y)
+        for (UINT x = 0u; x < kWidth; ++x)
+        {
+            const size_t index = (size_t(y) * kWidth + x) * 4u;
+            size_t level       = 0u;
+            for (size_t channel = 0u; channel < 3u; ++channel)
+                level = (std::max)(level, size_t(std::abs(int(with[index + channel]) - int(without[index + channel]))));
+            if (level != 0u && (std::abs(float(x) + 0.5f - center.x) > 20.0f || std::abs(float(y) + 0.5f - center.y) > 20.0f))
+            {
+                ++result.distantChanged;
+                result.distantMax = (std::max)(result.distantMax, level);
+            }
+        }
+    const size_t failing = (size_t(188) * kWidth + 86u) * 4u;
+    result.failingPixel  = (uint32_t(with[failing]) << 16u) | (uint32_t(with[failing + 1u]) << 8u) | uint32_t(with[failing + 2u]);
+    return true;
+}
+} // namespace DisclosureReach
+#pragma warning(pop)
+
+// What this shows about Direct2D (observed on WARP and on an NVIDIA RTX 5080, Windows 11 25H2, ClearType and grayscale alike): a
+// DrawText with D2D1_DRAW_TEXT_OPTIONS_CLIP under a rotation changes, by one level, pixels the glyph does not ink, inside the
+// rotated layout box and far from the glyph; the same draw without the clip option changes none. At the failing frame's draw
+// on WARP the pixel (86,188), 0.43 DIP inside the rotated box's long edge, goes from BGR D6 78 00 to D5 78 00: exactly the
+// one-level difference the window frame verifier reported. Why Direct2D does this is not shown (its clip under a rotation
+// is not axis aligned; presumably a mask whose edge re-blends the destination).
+void TestDirect2DRotatedClippedTextChangesPixelsItDoesNotInk()
+{
+    using DisclosureReach::Direct2DDrawCase;
+    for (const bool warp : {true, false})
+    {
+        DisclosureReach::Direct2DDrawResult clipped, unclipped;
+        if (! Direct2DDrawCase(warp, D2D1_DRAW_TEXT_OPTIONS_CLIP, clipped) || ! Direct2DDrawCase(warp, D2D1_DRAW_TEXT_OPTIONS_NONE, unclipped))
+        {
+            Require(! warp, "WARP and Segoe Fluent Icons are available");
+            std::cout << "    no hardware adapter: the hardware case is not run\n";
+            continue;
+        }
+        std::cout << std::format("    {}: with the clip option {} pixels far from the glyph changed (by at most {}), (86,188) is {:06X}; without it {}\n",
+                                 warp ? "WARP" : "hardware",
+                                 clipped.distantChanged,
+                                 clipped.distantMax,
+                                 clipped.failingPixel,
+                                 unclipped.distantChanged);
+        Require(unclipped.distantChanged == 0u && unclipped.failingPixel == 0xD67800u,
+                "without the clip option the rotated glyph changes only pixels near its ink");
+        if (warp)
+            Require(clipped.distantChanged > 0u && clipped.failingPixel == 0xD57800u,
+                    "on WARP the clipped rotated glyph changes pixels it does not ink, (86,188) among them (what this test documents)");
+    }
+}
+
+void TestDisclosureChevronDrawsNothingOutsideItsReach()
+{
+    size_t beforeTheFix = 0u;
+    for (const bool warp : {true, false})
+        for (const auto mode : {DxUi::WindowHost::PresentationMode::HwndSwapChain, DxUi::WindowHost::PresentationMode::CompositionSwapChain})
+        {
+            const size_t outside = DisclosureReach::RunChevronReachCase(mode, warp);
+            if (warp && mode == DxUi::WindowHost::PresentationMode::HwndSwapChain)
+                beforeTheFix = outside;
+        }
+    // The negative control: on WARP's opaque swap chain the draw before the fix changes pixels outside the reach.
+    Require(beforeTheFix > 0u, "the draw before the fix changes pixels outside the reach (the comparison can fail)");
 }
 void TestButtonChromeLayoutDifferentiatesSelectorDropDownAndSplit()
 {
@@ -2982,6 +3318,8 @@ void RunNewControlTests()
     DXUI_RUN_TEST(TestButtonDisclosureChevronAnimatesAndHonorsReducedMotion);
     DXUI_RUN_TEST(TestButtonDisclosureChevronAnimatesAfterAHiddenChange);
     DXUI_RUN_TEST(TestButtonDisclosureChevronFollowsTheClockAcrossATickGap);
+    DXUI_RUN_TEST(TestDirect2DRotatedClippedTextChangesPixelsItDoesNotInk);
+    DXUI_RUN_TEST(TestDisclosureChevronDrawsNothingOutsideItsReach);
     DXUI_RUN_TEST(TestButtonChromeLayoutDifferentiatesSelectorDropDownAndSplit);
     DXUI_RUN_TEST(TestSelectorButtonChromeUsesStableCurrentValueTreatment);
     DXUI_RUN_TEST(TestButtonChromeCustomStylePreservesOverlayMetrics);

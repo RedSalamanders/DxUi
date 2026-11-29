@@ -1129,9 +1129,14 @@ void DrawCenteredText(ControlHost& host,
     }
 }
 
-void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirection direction, const D2D1_COLOR_F& color) noexcept
+namespace
 {
-    if (! host.GetDeviceContext() || rect.right <= rect.left || rect.bottom <= rect.top)
+// The chevron glyph centered in `rect`, drawn with `options` (DrawCenteredText's format and options when they are kTextDrawOptions).
+void DrawChevronGlyphWithOptions(
+    ControlHost& host, const D2D1_RECT_F& rect, ChevronDirection direction, const D2D1_COLOR_F& color, D2D1_DRAW_TEXT_OPTIONS options) noexcept
+{
+    auto* dc = host.GetDeviceContext();
+    if (! dc || rect.right <= rect.left || rect.bottom <= rect.top)
     {
         return;
     }
@@ -1156,7 +1161,25 @@ void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirecti
         default: break;
     }
 
-    DrawCenteredText(host, std::wstring_view(&glyph, 1u), rect, useFluent ? FontRole::Icon : FontRole::Small, color);
+    auto* format = host.GetTextFormat(useFluent ? FontRole::Icon : FontRole::Small,
+                                      DWRITE_TEXT_ALIGNMENT_CENTER,
+                                      DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                      false,
+                                      ResolveReadingDirection(FlowDirection::LeftToRight));
+    if (! format)
+    {
+        return;
+    }
+    if (auto* brush = host.GetSolidBrush(color))
+    {
+        DrawHostText(host, dc, std::wstring_view(&glyph, 1u), format, rect, brush, options);
+    }
+}
+} // namespace
+
+void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirection direction, const D2D1_COLOR_F& color) noexcept
+{
+    DrawChevronGlyphWithOptions(host, rect, direction, color, kTextDrawOptions);
 }
 
 void DrawDisclosureChevron(
@@ -1181,7 +1204,11 @@ void DrawDisclosureChevron(
     context->SetTransform(D2D1::Matrix3x2F::Rotation(visual.rotationDegrees, center) * previousTransform);
     auto restoreTransform = wil::scope_exit([&] { context->SetTransform(previousTransform); });
 
-    DrawChevronGlyph(host, rect, visual.direction, color);
+    // Drawn without the clip option: a text draw clipped to its box under a rotation changes pixels the glyph does not ink, by
+    // one level, anywhere in the rotated box (TestDirect2DRotatedClippedTextChangesPixelsItDoesNotInk shows it), and a rotated
+    // box reaches outside `rect` (a 180 x 32 Button's by up to 91 DIP from its center), outside the control's declared reach.
+    // The glyph's ink is centered and small, so without the clip only its ink is drawn, where it was.
+    DrawChevronGlyphWithOptions(host, rect, visual.direction, color, static_cast<D2D1_DRAW_TEXT_OPTIONS>(kTextDrawOptions & ~D2D1_DRAW_TEXT_OPTIONS_CLIP));
 }
 
 DisclosureChevronVisualState ResolveDisclosureChevronVisualState(float expandedProgress, ChevronDirection collapsedDirection) noexcept
