@@ -11,6 +11,7 @@
 #include "Support.Tests.TestWatchdog.h"
 #include "Support.Tests.TestWindowActivationGuard.h"
 #include "Support/Diagnostics.h"
+#include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/WindowMessages.h"
 #include "Support/WorkCounters.h"
 
@@ -180,6 +181,8 @@ inline void NoteDxUiTestProgress()
 // Every test runs under the watchdog's deadline (--test-timeout=<seconds>, 0 turns it off): a test that outlives it ends the run
 // with "TIMEOUT: <name> after <N> s" and exit code 124 instead of holding a CI job until the job's time limit. A fixture suite
 // without named tests is one unit and is armed by the runner (see DxUi.Tests.Runner.cpp); see Tests/Support/Support.Tests.TestWatchdog.h.
+// Under the Debug layout verification (DXUI_LAYOUT_VERIFY=1, W6.3), a test whose preparation passes left a layout that differs
+// from a whole layout fails, by name, when it returns (the Debug warnings above it say which control and how).
 inline bool RunDxUiTest(const char* name, void (*test)())
 {
     DxUiTestFilter& filter = GetDxUiTestFilter();
@@ -198,11 +201,17 @@ inline bool RunDxUiTest(const char* name, void (*test)())
             return false;
     }
     std::cerr << "  [START] " << name << '\n' << std::flush;
-    const auto started = std::chrono::steady_clock::now();
+    const auto started            = std::chrono::steady_clock::now();
+    const uint64_t layoutVerified = DxUi::Detail::ReadLayoutScopeVerificationTotals().mismatches;
     {
         const DxUi::TestSupport::ScopedTestDeadline deadline(name);
         DxUiTestFailureReports::CurrentTestName().store(name);
         test();
+        if (const uint64_t mismatches = DxUi::Detail::ReadLayoutScopeVerificationTotals().mismatches - layoutVerified; mismatches != 0u)
+        {
+            std::cerr << std::format("FAILED: {}: {} layout scope verification mismatches (a pruned pass differs from a whole layout)\n", name, mismatches);
+            DxUiTestFailureReports::EndRunAfterFailedCheck();
+        }
         DxUiTestFailureReports::CurrentTestName().store(nullptr);
     }
     std::cerr << std::format("  [DONE] {} ({:.3f} s)\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()) << std::flush;

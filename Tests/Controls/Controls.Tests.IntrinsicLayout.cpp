@@ -2119,6 +2119,12 @@ protected:
 
 void TestIntrinsicLayoutAllocationRetryIsBounded()
 {
+    // The Debug layout verification (W6.3) lays the tree out again after a successful pass, which meets the injected
+    // allocation failure a second time: this count cannot run under it.
+    const bool verifyingLayout = DxUi::Detail::LayoutScopeVerificationEnabled();
+    static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(false));
+    const auto restoreVerification =
+        wil::scope_exit([verifyingLayout] noexcept { static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(verifyingLayout)); });
     GraphicsFixture graphics;
     RequireSucceeded(graphics.Create(), "allocation retry WARP fixture");
     std::shared_ptr<GraphicsDevice> device;

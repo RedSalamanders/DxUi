@@ -2993,13 +2993,14 @@ void LayoutScopeAccess::Resolve(ControlHost& host) noexcept
         if (entry.lifetime.expired() || ! entry.control)
             continue;
         Control* control = entry.control;
-        if ((control->_layoutFlags & kMeasureDeferred) == 0u)
+        // An entry of a control that left this host is stale: PropagateHost invalidated the control eagerly, and the flag, if
+        // set, belongs to an entry its new host queued since. Only the host the control is attached to may consume it.
+        if ((control->_layoutFlags & kMeasureDeferred) == 0u || control->_host != &host)
             continue;
         control->_layoutFlags = static_cast<uint8_t>(control->_layoutFlags & ~kMeasureDeferred);
-        if (control->_host != &host)
-            continue; // it moved: PropagateHost invalidated it eagerly
-        // Level by level: a control whose parent never reads its measure, or whose results are unchanged under every
-        // constraint it was asked, stops the propagation; otherwise its parent's revision moves and the parent is checked.
+        // Level by level: a control whose FlexPanel never reads its measure (a declared size), or whose results are unchanged
+        // under every constraint the current layout consumed from it, stops the propagation; otherwise its parent's revision
+        // moves and the parent is checked.
         while (control)
         {
             std::weak_ptr<int> lifetime = GetControlLifetimeToken(*control);

@@ -2662,9 +2662,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         if (lifetime.expired() || ! rootCurrent())
             return;
         // W6.3: the mark stays while the control or one below it still holds work (hidden, unfinished, or added during the
-        // pass); a pass that ended early above keeps it as it was.
+        // pass); a pass that ended early above keeps it as it was. A control whose content preparation failed keeps it too:
+        // every pass visits it until it succeeds, as every pass did before the walk was pruned, so a gesture under it is still
+        // cancelled while its content is not ready (pendingOnPath below).
         bool below = index < remaining || (pageHost && pageHost->_childBoundsPending) || (control._intrinsicLayoutEnabled && control._intrinsicLayoutPending) ||
-                     (control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Pending) ||
+                     (control._contentPreparationEnabled && control._contentPreparationState != Control::ContentPreparationState::Ready) ||
                      (control._visualPreparationEnabled && control._visualPreparationPending);
         for (size_t child = 0u, children = control.GetLogicalChildCount(); child < children && ! below; ++child)
             if (const Control* const logical = control.GetLogicalChild(child))
@@ -2765,8 +2767,14 @@ bool ControlHost::PreparePendingPageLayout() noexcept
 
 #if defined(_DEBUG)
 // W6.3 verification (Detail::SetLayoutScopeVerificationForTest): the pass just prepared only the marked subtrees. Lay the
-// whole tree out again from empty measure caches and compare every control's bounds. The check is invisible to the code
-// under test: the work counters, the measure caches, the probe observer and the host's geometry flag are restored.
+// whole tree out again from empty measure caches, with every owner's derived layout memo set aside (FormPanel's column width),
+// and compare every control's bounds, every FlexPanel's content size and overflow, and every measure-cache slot the pruned
+// pass left servable (a slot nobody re-verified must not answer: it is measured again against the fresh caches). Then the
+// pruned pass's caches, memos, counters, probe observer and geometry flag are restored, and a control whose bounds differ is
+// put back at the pruned pass's bounds, so the staleness stays visible to the test (a pixel oracle) instead of being repaired.
+// Not neutral, by construction: the fresh pass runs every MeasureOverride and PrepareIntrinsicLayout again, so an application
+// callback a measurement makes (a tokenizer, an allocation-failure injection) runs a second time in that preparation turn.
+// A test that counts such calls turns the verification off for itself (Specs/UI/UI_ControlsAndLayout.md lists them).
 void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
 {
     try
@@ -2782,6 +2790,7 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
             decltype(Control::_measureCache) cache;
             uint64_t* measureCount = nullptr;
             uint64_t measures      = 0u;
+            LayoutScopeAccess::DebugDerivedLayout derived;
         };
 #pragma warning(pop)
         std::vector<Saved> saved;
@@ -2793,7 +2802,9 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
                              control.GetBounds(),
                              std::move(control._measureCache),
                              measureCount,
-                             measureCount ? *measureCount : 0u});
+                             measureCount ? *measureCount : 0u,
+                             {}});
+            LayoutScopeAccess::DebugSetDerivedLayoutAside(control, saved.back().derived);
             if (control._intrinsicLayoutEnabled)
             {
                 control._intrinsicLayoutPending = true;
@@ -2813,17 +2824,18 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         const bool geometryChanged      = _contentGeometryChanged;
         _pendingIntrinsicLayout         = true;
         static_cast<void>(PreparePendingPageLayout());
-        static_cast<void>(Detail::SetMeasureProbeObserverForTest(observer, observerContext, nullptr));
-        _contentGeometryChanged = geometryChanged;
-        uint64_t mismatches     = 0u;
-        for (Saved& entry : saved)
+        uint64_t mismatches = 0u;
+        std::vector<size_t> moved;
+        for (size_t index = 0u; index < saved.size(); ++index)
         {
+            Saved& entry = saved[index];
             if (entry.lifetime.expired())
                 continue;
             const D2D1_RECT_F now = entry.control->GetBounds();
             if (now.left != entry.bounds.left || now.top != entry.bounds.top || now.right != entry.bounds.right || now.bottom != entry.bounds.bottom)
             {
                 ++mismatches;
+                moved.push_back(index);
                 Debug::Warning(L"DxUi: layout scope verification: a control's bounds differ from a whole layout ({}, {}, {}, {} against {}, {}, {}, {})",
                                entry.bounds.left,
                                entry.bounds.top,
@@ -2834,11 +2846,28 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
                                now.right,
                                now.bottom);
             }
+            mismatches += LayoutScopeAccess::DebugStaleSlots(*entry.control, entry.cache.get(), *this);
+        }
+        for (Saved& entry : saved)
+        {
+            if (entry.lifetime.expired())
+                continue;
+            if (LayoutScopeAccess::DebugRestoreDerivedLayout(*entry.control, entry.derived))
+            {
+                ++mismatches;
+                Debug::Warning(L"DxUi: layout scope verification: a FlexPanel's content size or overflow differs from a whole layout");
+            }
             entry.control->_measureCache = std::move(entry.cache);
             if (entry.measureCount)
                 *entry.measureCount = entry.measures;
         }
-        Detail::Work() = work;
+        // Parents first (collection order): the pruned pass's geometry, stale or not, is what the test goes on to see.
+        for (const size_t index : moved)
+            if (! saved[index].lifetime.expired())
+                saved[index].control->SetBounds(saved[index].bounds);
+        static_cast<void>(Detail::SetMeasureProbeObserverForTest(observer, observerContext, nullptr));
+        _contentGeometryChanged = geometryChanged;
+        Detail::Work()          = work;
         Detail::Work().layout.scopeVerifyMismatches += mismatches;
         // A negative control's intended mismatches stay out of the program's totals.
         if (! Detail::LayoutCutoffUncheckedForTest())

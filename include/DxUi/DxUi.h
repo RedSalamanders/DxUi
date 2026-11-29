@@ -5126,6 +5126,7 @@ private:
     };
     HRESULT BuildLayout(
         const MeasureContext& context, float widthDip, D2D1_POINT_2F origin, D2D1_SIZE_F& content, float& labelWidthDip, bool& overflow) const noexcept;
+    friend struct LayoutScopeAccess; // the Debug layout verification sets the column memo aside for its fresh pass (W6.3)
     size_t _columns                = 1;
     LabelPlacement _labelPlacement = LabelPlacement::Above;
     float _horizontalGapDip        = 12.0f;

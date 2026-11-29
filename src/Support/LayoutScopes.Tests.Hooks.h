@@ -26,6 +26,10 @@ struct LayoutScopeVerificationTotals final
 };
 [[nodiscard]] LayoutScopeVerificationTotals ReadLayoutScopeVerificationTotals() noexcept;
 void NoteLayoutScopeVerification(uint64_t mismatches) noexcept;
+// Called, when set, right after a verified pass found mismatches (the Debug warnings before it say where): a test runner
+// without per-test bookkeeping fails the test under way there. Returns the previous observer.
+using LayoutScopeMismatchObserver = void (*)(uint64_t mismatches) noexcept;
+LayoutScopeMismatchObserver SetLayoutScopeMismatchObserverForTest(LayoutScopeMismatchObserver observer) noexcept;
 
 // Negative control: while enabled, a queued measure invalidation stops at its control without being checked, as a wrong
 // cutoff would. The oracle and the verification must then see a stale bound.

@@ -1621,6 +1621,13 @@ struct Report final
     {
         DxUi::Detail::verificationScopeObserver = Observe;
         DxUi::DebugSetAccessibilityIncrementalVerificationForTest(true);
+        // W6.3: a pruned preparation pass that differs from a whole layout fails the run at the check under way (the
+        // embedded runner names no tests: the last section heading and the Debug warnings above say where).
+        static_cast<void>(DxUi::Detail::SetLayoutScopeMismatchObserverForTest([](uint64_t mismatches) noexcept
+        {
+            std::cerr << "[W6.3-VERIFY] a pruned preparation pass differs from a whole layout (" << mismatches << " mismatches)\n" << std::flush;
+            DxUiTestFailureReports::EndRunAfterFailedCheck();
+        }));
     }
     ~Report()
     {

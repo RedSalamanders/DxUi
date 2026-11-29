@@ -558,9 +558,11 @@ private:
 // clears a control's mark when it enters it and sets it again after the visit while work remains below it.
 // A property assignment that affects layout (Affects::Layout) defers its ancestors: the control's own revision moves at
 // once, and the control waits in its host's queue. Before the next preparation pass and before any measurement is read, the
-// queue is resolved: a control whose re-measured result equals, under every constraint its cache recorded since its last
-// reset, what its ancestors were given stops there (its ancestors keep their measurements); otherwise its parent is
-// invalidated and checked the same way, level by level.
+// queue is resolved: a control below a FlexPanel whose re-measured result equals, under every constraint the current layout
+// consumed from it (its live slots), what its ancestors were given stops there (its ancestors keep their arrangement and their
+// live measurements, and lose every other slot); otherwise its parent is invalidated and checked the same way, level by level.
+// A queue entry acts only on a control still attached to its own host: once the control moved, its new host's entry (or the
+// eager invalidation of the move) owns the deferral.
 struct LayoutScopeAccess final
 {
     static constexpr uint8_t kSubtreePending  = 1u; // Control::_layoutFlags
@@ -602,13 +604,51 @@ struct LayoutScopeAccess final
     // Whether the cache of `control` holds results for its current revision and context with no slot displaced since it was
     // last emptied; if so, marks it as the snapshot a cutoff check compares with (DxUi.Layout.cpp).
     static bool TakeMeasureSnapshot(const Control& control) noexcept;
-    // Re-measures every snapshot slot of `control` and returns true when all agree with the snapshot (DxUi.Layout.cpp).
+    // The cutoff check (DxUi.Layout.cpp). True only when the parent is a tracked consumer, the snapshot is a complete record
+    // (no slot displaced, no slot answering a maximum it does not store while the control now depends on the maximum), and
+    // every live snapshot slot re-measures to the same result; the ancestors' slots that are not live are then dropped.
     [[nodiscard]] static bool MeasureUnchanged(Control& control, ControlHost& host) noexcept;
-    // Whether the parent never reads the control's measure: a FlexPanel child arranged at FlexChildOptions::explicitSizeDip.
+    // A measure-cache slot's consumers byte (Control::MeasureCache::Slot): bits 0-3 name the parent slot whose MeasureOverride
+    // read the result; this bit, the parent's latest arrangement.
+    static constexpr uint8_t kArrangedConsumer = 0x80u;
+    // Whether the parent never reads the control's measure: a child an exact FlexPanel arranges at its explicitSizeDip.
     [[nodiscard]] static bool IsArrangedAtDeclaredSize(const Control& control) noexcept;
+    // Whether `parent` reads its children only through Control::Measure within computations that record their reads: exactly
+    // FlexPanel. Below any other parent a control is never a cutoff point (W6.3 audit, class 3).
+    [[nodiscard]] static bool IsTrackedConsumer(const Control& parent) noexcept;
+    // Forgets `bit` in the consumers of every logical child's slots: the computation it names is about to run again.
+    static void ForgetConsumer(const Control& consumer, uint8_t bit) noexcept;
+    // The ids of the valid slots of `control` that the current layout consumed: all of them when no reader records itself (no
+    // parent, or a parent that is not a tracked consumer); otherwise those the parent's latest arrangement read or a live
+    // parent slot's MeasureOverride read. `asSnapshot`: the control under check, whose revision already moved past its cache.
+    // `prune` drops every valid slot of `control` and its tracked ancestors that is not live: nothing the current layout
+    // reads depends on it, and it may hold a result computed from a slot that was not checked.
+    static uint8_t LiveSlots(Control& control, bool asSnapshot, bool prune) noexcept;
     // The measure count a FlexPanel or FormField reports through DebugGetMeasureCount, or nullptr: the Debug verification
     // restores it, so its whole layout stays invisible to the tests that count (DxUi.Layout.cpp).
     [[nodiscard]] static uint64_t* DebugMeasureCount(Control& control) noexcept;
+    // What an owner derived from its last layout besides its children's bounds, which the Debug verification sets aside
+    // before its fresh pass (FormPanel's column memo, keyed by revision, would otherwise survive it), compares with that
+    // pass's (a FlexPanel's content size and overflow) and restores.
+    struct DebugDerivedLayout final
+    {
+        bool flex = false;
+        D2D1_SIZE_F content{};
+        bool overflow                 = false;
+        bool form                     = false;
+        uint64_t columnRevision       = 0u;
+        uint64_t columnTypography     = 0u;
+        const ControlHost* columnHost = nullptr;
+        float columnContextWidth      = -1.0f;
+        float columnOriginLeft        = 0.0f;
+        float measuredColumnWidth     = 0.0f;
+    };
+    static void DebugSetDerivedLayoutAside(Control& control, DebugDerivedLayout& saved) noexcept;
+    // Restores it; returns whether the fresh pass derived a different FlexPanel content size or overflow.
+    [[nodiscard]] static bool DebugRestoreDerivedLayout(Control& control, const DebugDerivedLayout& saved) noexcept;
+    // The slots of `saved` (the control's cache after the pruned pass) that are servable now, at the control's current
+    // revision and context, and differ from a measurement at their constraints with the fresh caches in place.
+    [[nodiscard]] static uint64_t DebugStaleSlots(Control& control, const Control::MeasureCache* saved, ControlHost& host) noexcept;
 };
 // Unseen motion (W3.4; Specs/Rendering/Rendering_Win32Host.md, "Unseen motion"). A library control asks for the ticks of its
 // pure visual motion here instead of RequestAnimation: a transition names when it settles, a loop kMotionLoop. Motion that

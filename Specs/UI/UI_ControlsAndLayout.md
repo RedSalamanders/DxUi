@@ -371,20 +371,41 @@ A host preparation pass (the pending-layout traversal of native painting and emb
 that hold preparation work or have it below them: a pending intrinsic layout, a `PageHost`'s page bounds, pending content
 or visual preparation. Every request for such work marks the control and its ancestors; the pass keeps a control's mark
 while work remains below it (a hidden control's, an unfinished preparation's, one requested during the pass) and drops it
-otherwise. A resource or typography change that prepares every control enters every control. A container's logical
+otherwise. A control whose content preparation failed keeps its mark until a preparation succeeds: every pass visits it, as
+every pass did before the walk was pruned, so a gesture captured on or under it is still cancelled while its content is not
+ready. A resource or typography change that prepares every control enters every control. A container's logical
 children are its children (their parent is that container), as UI Automation paths already require. A `PageHost` is
 told apart by its painted-extent kind, not by a type test per control.
 
 A property assignment that affects layout (`Affects::Layout`, every library setter of measured content) advances the
 control's own measure revision and requests its own layout at once; its ancestors are resolved before the next
 preparation pass and before any measurement or measure revision is read, so a measurement made right after the
-assignment, in the same call stack, answers the new size as before. The resolution re-measures the control under every
-constraint its cache recorded since the cache last emptied, with no result displaced in between; when every result is
-unchanged (size, baseline, overflow, or `E_NOTIMPL`), its ancestors keep their revisions and cached results and are not
-laid out again: the control alone is laid out again if it is an intrinsic owner. When a result changed, or the record is
-incomplete (a displaced result, a cache that emptied, a changed host, typography, DPI, flow or density), the parent's
-revision advances and the parent is checked the same way, level by level; a parent whose record is incomplete
-invalidates every control above it as before. A child that a `FlexPanel` arranges at `FlexChildOptions::explicitSizeDip`
+assignment, in the same call stack, answers the new size as before.
+
+A control is a cutoff point only when its cache records what its parent consumed: its parent is exactly a library
+`FlexPanel` (not a class derived from it), which reads a child only through `Control::Measure`, inside its own
+`MeasureOverride` or its arrangement. Each cache slot records which of those computations read it: the parent slot whose
+`MeasureOverride` read it, or the parent's latest arrangement. A slot is live when the current layout consumed it: read by
+the parent's latest arrangement or by a live parent slot (every valid slot is live below a parent that records nothing,
+such as the root, a `Panel` or an application container). Below any other parent (a `FormPanel`, which reads its fields
+through `FormField::MeasureForLayout`; a `FormField`; a `NumericStepper`; any container outside the library) the control is
+never a cutoff point and the check moves to its parent. The resolution re-measures the control's live slots only, those a
+parent measure read first, so it measures no more than the eager pass measures again for the same edit. A slot that
+answered constraints it does not store is no complete record: a slot filled while the control declared
+`MeasureDependsOnMaximum()` false answered every maximum but stores the first, so once the control depends on the maximum
+(a `Label`, `Button`, `Checkbox` or `TextField` turned multiline, a multiline `Button` turned `Standard`) the check does
+not cut off. When every live result is unchanged (size, baseline, overflow, or `E_NOTIMPL`), its ancestors keep their
+arrangement, revisions and live slots and are not laid out again: the control alone is laid out again if it is an
+intrinsic owner. The slots the check did not re-measure leave with the control's revision, and every slot of an ancestor
+(up to the first parent that records nothing) that is not live is dropped: it may have been computed from a result of an
+earlier width that was not checked, and must not answer when that width returns. When a result changed, or the record is
+incomplete (a displaced or abandoned result, a cache that emptied, a changed host, typography, DPI, flow or density), the
+parent's revision advances and the parent is checked the same way, level by level; a parent whose record is incomplete
+invalidates every control above it as before.
+
+A queue entry belongs to the host that queued it. When a control leaves its host (detached, reparented into another host,
+or its host destroyed), the move invalidates it at once; the old host's entry then does nothing, and in particular never
+consumes or clears a deferral the control's new host queued since. A child that a `FlexPanel` arranges at `FlexChildOptions::explicitSizeDip`
 is a layout root: the parent reads neither axis of its measure, so its changes stop at it. A child whose size is fixed on
 one axis by its constraints is not one (its other axis comes from its measure). A control with no intrinsic owner above
 it, one not attached to a host, and every direct `InvalidateMeasure` (visibility, attachment, children added or removed,
@@ -401,11 +422,18 @@ remaining children received this pass's bounds. A `Label` keeps its prepared lay
 ([position-only movement](UI_ThemeAndTypography.md) does not rebuild); a new size prepares it again.
 
 Debug builds verify the scopes: while `Detail::SetLayoutScopeVerificationForTest` is on (or `DXUI_LAYOUT_VERIFY=1` is
-set for a test program), every completed outermost preparation pass is followed by a whole layout from empty measure caches
-and every control's bounds are compared, counting a difference in `layout.scopeVerifyMismatches`; the counters, caches and
-probe observer and the measure counts `FlexPanel` and `FormField` report are restored. It stays opt-in: on for the
-layout-scope tests and the oracle scripts, off for whole programs, where tests that count layout passes or inject allocation
-failures observe its extra pass. `DXUI_LAYOUT_SCOPES=0` turns the scopes off in a Debug test program for a comparison
+set for a test program), every completed outermost preparation pass is followed by a whole layout from empty measure caches,
+with `FormPanel`'s column memo set aside, and compares every control's bounds, every `FlexPanel`'s content size and
+overflow, and every measure-cache slot the pruned pass left servable (measured again against the fresh caches), counting
+each difference in `layout.scopeVerifyMismatches`. Then the pruned pass's caches, memos, counters, probe observer and
+measure counts are restored, and a control whose bounds differ is put back at the pruned pass's bounds, so the staleness
+stays visible (to a pixel oracle) rather than being repaired. In the native test runner a test whose passes produced a
+mismatch fails by name; the embedded runner, which names no tests, fails at once through
+`Detail::SetLayoutScopeMismatchObserverForTest`. Not neutral, by construction: the whole layout runs every `MeasureOverride` and arrangement again in
+the same preparation turn, so a test that counts what a measurement calls cannot run under it and turns it off for itself:
+the embedded check that visible code ink invokes at most one borrowed callback per turn (the tokenizer runs again) and
+`TestIntrinsicLayoutAllocationRetryIsBounded` (the injected allocation failure meets the extra pass), and
+`TestFailedContentPreparationStaysVisitedByEveryPass`, which counts the pass's visits. `DXUI_LAYOUT_SCOPES=0` turns the scopes off in a Debug test program for a comparison
 with the whole-tree walk and the eager invalidation. The incremental-versus-fresh oracle runs
 the `layout-scopes` script on both hosts (same-size and growing text in nested `FlexPanel`s, visibility, a `ScrollPanel`
 whose content grows, `Grid` and `Tree` data, DPI, right-to-left, a row moved between panels, a declared-size child and a

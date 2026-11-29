@@ -720,6 +720,12 @@ static void TestEmbeddedCosmeticsDoNotWithholdContent(GraphicsFixture& gpu)
         return true;
     });
     view.Controls().SetRoot(std::move(richOwned));
+    // The Debug layout verification (W6.3) lays the tree out again in the same turn, which tokenizes a second time: this count
+    // cannot run under it.
+    const bool verifyingLayout = DxUi::Detail::LayoutScopeVerificationEnabled();
+    static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(false));
+    const auto restoreVerification =
+        wil::scope_exit([verifyingLayout] noexcept { static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(verifyingLayout)); });
     const auto finish = [&]
     {
         unsigned turns = 0u;

@@ -1,6 +1,7 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.Internal.h"
+#include "Support/Diagnostics.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 
 #include "Support/MeasureCache.Tests.Hooks.h"
@@ -16,6 +17,7 @@
 #include <new>
 #include <span>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 
 namespace DxUi
@@ -232,6 +234,13 @@ thread_local bool g_verifyLayoutScopes = LayoutVerifyFromEnvironment();
 
 thread_local Detail::MeasureProbeObserver g_measureProbeObserver = nullptr;
 thread_local void* g_measureProbeContext                         = nullptr;
+
+// W6.3 (LayoutScopeAccess, "consumers" of a measure-cache slot): the computation now reading child measures on this thread,
+// a control's MeasureOverride for one of its cache slots (the slot's id bit) or a FlexPanel arrangement (kArrangedConsumer).
+// A slot a control's parent reads within such a computation records that bit, so a cutoff check knows which slots the
+// current layout consumed.
+thread_local const Control* g_layoutConsumer = nullptr;
+thread_local uint8_t g_layoutConsumerBit     = 0u;
 } // namespace
 
 namespace Detail
@@ -279,6 +288,7 @@ namespace
 {
 std::atomic<uint64_t> g_layoutVerifiedPasses{0u};
 std::atomic<uint64_t> g_layoutVerifyMismatches{0u};
+std::atomic<LayoutScopeMismatchObserver> g_layoutMismatchObserver{nullptr};
 } // namespace
 LayoutScopeVerificationTotals ReadLayoutScopeVerificationTotals() noexcept
 {
@@ -288,6 +298,12 @@ void NoteLayoutScopeVerification(uint64_t mismatches) noexcept
 {
     g_layoutVerifiedPasses.fetch_add(1u, std::memory_order_relaxed);
     g_layoutVerifyMismatches.fetch_add(mismatches, std::memory_order_relaxed);
+    if (const LayoutScopeMismatchObserver observer = g_layoutMismatchObserver.load(std::memory_order_acquire); observer && mismatches != 0u)
+        observer(mismatches);
+}
+LayoutScopeMismatchObserver SetLayoutScopeMismatchObserverForTest(LayoutScopeMismatchObserver observer) noexcept
+{
+    return g_layoutMismatchObserver.exchange(observer, std::memory_order_acq_rel);
 }
 bool LayoutScopeVerificationEnabled() noexcept
 {
@@ -332,6 +348,11 @@ struct Control::MeasureCache final
         float height        = 0.0f;
         float baseline      = -1.0f; // -1: none
         uint8_t flags       = 0u;
+        // W6.3, in the slot's padding: a stable id (0 to capacity - 1, kept through reordering and resets), and which
+        // computations of the control's parent read this result: bit `id` of a parent slot whose MeasureOverride read it,
+        // LayoutScopeAccess::kArrangedConsumer for the parent's latest arrangement.
+        uint8_t id        = 0u;
+        uint8_t consumers = 0u;
     };
     const ControlHost* host = nullptr;
     uint64_t revision       = 0u;
@@ -353,7 +374,7 @@ struct Control::MeasureCache final
         auto* const cache   = new (storage) MeasureCache();
         cache->capacity     = slots;
         for (uint8_t index = 0u; index < slots; ++index)
-            new (static_cast<std::byte*>(storage) + sizeof(MeasureCache) + index * sizeof(Slot)) Slot();
+            new (static_cast<std::byte*>(storage) + sizeof(MeasureCache) + index * sizeof(Slot)) Slot{.id = index};
         return cache;
     }
     [[nodiscard]] static constexpr size_t Bytes(uint8_t slots) noexcept
@@ -385,10 +406,11 @@ struct Control::MeasureCache final
         flow       = f;
         density    = n;
         state      = 0u;
-        std::ranges::fill(Slots(), Slot{});
+        for (Slot& slot : Slots())
+            slot = Slot{.id = slot.id};
     }
     // The slot answering these constraints, moved to the front; nullptr when none does.
-    [[nodiscard]] const Slot* Find(const LayoutConstraints& constraints, bool maximumIndependent) noexcept
+    [[nodiscard]] Slot* Find(const LayoutConstraints& constraints, bool maximumIndependent) noexcept
     {
         const std::span<Slot> slots = Slots();
         for (size_t index = 0u; index < slots.size(); ++index)
@@ -422,6 +444,7 @@ struct Control::MeasureCache final
         slot.baseline      = result && result->baselineDip ? *result->baselineDip : -1.0f;
         slot.flags =
             static_cast<uint8_t>(kValid | (result ? (result->overflow ? kOverflow : 0u) : kNotImplemented) | (maximumIndependent ? kMaximumIndependent : 0u));
+        slot.consumers = 0u;
         return evicted;
     }
     [[nodiscard]] static DesiredSize Result(const Slot& slot, const LayoutConstraints& constraints) noexcept
@@ -532,10 +555,12 @@ HRESULT Control::MeasureCounted(const MeasureContext& context, const LayoutConst
     };
     if (MeasureCache* const cache = _measureCache.get(); cache && cache->Holds(&context.host, revision, typography, dpi, flow, density))
     {
-        if (const MeasureCache::Slot* const slot = cache->Find(constraints, maximumIndependent))
+        if (MeasureCache::Slot* const slot = cache->Find(constraints, maximumIndependent))
         {
             ++work.measureCacheHits;
             observe(false);
+            if (g_layoutConsumer && g_layoutConsumer == _parent)
+                slot->consumers = static_cast<uint8_t>(slot->consumers | g_layoutConsumerBit);
             const bool notImplemented = (slot->flags & MeasureCache::kNotImplemented) != 0u;
             const DesiredSize cached  = MeasureCache::Result(*slot, constraints);
 #if defined(_DEBUG)
@@ -574,39 +599,59 @@ HRESULT Control::MeasureCounted(const MeasureContext& context, const LayoutConst
     observe(true);
     DesiredSize staged;
     HRESULT hr = E_FAIL;
-    try
+    // W6.3: the result lands in the slot that is last now (Store rotates it to the front; a new cache numbers its slots from 0).
+    // The children this measurement reads record that slot's id, after the id's earlier readers are forgotten.
+    const uint8_t capacity = maximumIndependent ? MeasureCache::kMaximumIndependentSlots : MeasureCache::kMaximumDependentSlots;
+    const uint8_t slotId   = _measureCache && _measureCache->capacity >= capacity ? _measureCache->Slots().back().id : static_cast<uint8_t>(capacity - 1u);
+    LayoutScopeAccess::ForgetConsumer(*this, static_cast<uint8_t>(1u << slotId));
     {
-        ++work.measureOverrideExecutions;
-        if (executed)
-            *executed = true;
-        hr = MeasureOverride(context, constraints, staged);
-    }
-    catch (const std::bad_alloc&)
-    {
-        Failure::FailAllocation();
-    }
-    catch (const std::exception&)
-    {
-        Failure::FailUnexpected();
+        const Control* const outerConsumer = std::exchange(g_layoutConsumer, this);
+        const uint8_t outerConsumerBit     = std::exchange(g_layoutConsumerBit, static_cast<uint8_t>(1u << slotId));
+        const auto restoreConsumer         = wil::scope_exit([&]() noexcept
+        {
+            g_layoutConsumer    = outerConsumer;
+            g_layoutConsumerBit = outerConsumerBit;
+        });
+        try
+        {
+            ++work.measureOverrideExecutions;
+            if (executed)
+                *executed = true;
+            hr = MeasureOverride(context, constraints, staged);
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+        catch (const std::exception&)
+        {
+            Failure::FailUnexpected();
+        }
     }
     if (lifetime.expired())
         return E_ABORT;
+    // W6.3: a result not stored leaves the slot it would have replaced without the readers ForgetConsumer removed.
+    const auto abandon = [this](HRESULT failure) noexcept
+    {
+        if (_measureCache)
+            _measureCache->state = static_cast<uint8_t>(_measureCache->state | MeasureCache::kEvicted);
+        return failure;
+    };
     if (_parent != parent || _host != host || _measureRevision != revision || context.host.GetInteractionRevision() != geometry ||
         context.host._focusRequestRevision != focus || context.host.GetTypographyRevision() != typography || ! SameRect(GetBounds(), bounds))
-        return E_ABORT;
+        return abandon(E_ABORT);
     if (FAILED(hr) && hr != E_NOTIMPL)
-        return hr;
+        return abandon(hr);
     if (SUCCEEDED(hr))
     {
         if (! IsExtent(staged.sizeDip.width) || ! IsExtent(staged.sizeDip.height) ||
             (staged.baselineDip && (! IsExtent(*staged.baselineDip) || *staged.baselineDip > staged.sizeDip.height)))
-            return E_INVALIDARG;
+            return abandon(E_INVALIDARG);
         ApplyMinimum(constraints, staged);
     }
     // Only a result whose context and revision held through the measurement reaches here: store it.
     try
     {
-        const uint8_t capacity = maximumIndependent ? MeasureCache::kMaximumIndependentSlots : MeasureCache::kMaximumDependentSlots;
         if (! _measureCache || _measureCache->capacity < capacity)
             _measureCache.reset(MeasureCache::Create(capacity));
     }
@@ -618,6 +663,12 @@ HRESULT Control::MeasureCounted(const MeasureContext& context, const LayoutConst
         _measureCache->Reset(&context.host, revision, typography, dpi, flow, density);
     if (_measureCache->Store(constraints, SUCCEEDED(hr) ? &staged : nullptr, maximumIndependent))
         ++work.measureCacheEvictions;
+    MeasureCache::Slot& stored = _measureCache->Slots().front();
+    // Its children recorded another id (the cache was replaced meanwhile): the slots no longer say who read what.
+    if (stored.id != slotId)
+        _measureCache->state = static_cast<uint8_t>(_measureCache->state | MeasureCache::kEvicted);
+    if (g_layoutConsumer && g_layoutConsumer == _parent)
+        stored.consumers = static_cast<uint8_t>(stored.consumers | g_layoutConsumerBit);
     if (FAILED(hr))
         return hr;
     result = staged;
@@ -642,6 +693,60 @@ bool LayoutScopeAccess::TakeMeasureSnapshot(const Control& control) noexcept
     return true;
 }
 
+bool LayoutScopeAccess::IsArrangedAtDeclaredSize(const Control& control) noexcept
+{
+    // The parent's records are read as they are: a child with no record yet is measured, so it is not a layout root. Exactly a
+    // FlexPanel: a derived class may read the child's measure regardless of its options.
+    if (! control._parent || ! IsTrackedConsumer(*control._parent))
+        return false;
+    for (const auto& record : static_cast<const FlexPanel*>(control._parent)->_records)
+        if (record.child == &control && ! record.lifetime.expired())
+            return record.options.explicitSizeDip.has_value();
+    return false;
+}
+
+bool LayoutScopeAccess::IsTrackedConsumer(const Control& parent) noexcept
+{
+    // Exactly the library's FlexPanel (final): it reads a child only through Control::Measure, within its MeasureOverride or
+    // its arrangement, both of which record their reads. Every other container reads its children some other way or not
+    // at all, or is outside the library (Specs/UI/UI_ControlsAndLayout.md, "Layout invalidation scopes").
+    return typeid(parent) == typeid(FlexPanel);
+}
+
+void LayoutScopeAccess::ForgetConsumer(const Control& consumer, uint8_t bit) noexcept
+{
+    const uint8_t keep = static_cast<uint8_t>(~bit);
+    for (size_t index = 0u, count = consumer.GetLogicalChildCount(); index < count; ++index)
+        if (const Control* const child = consumer.GetLogicalChild(index); child && child->_measureCache)
+            for (Control::MeasureCache::Slot& slot : child->_measureCache->Slots())
+                slot.consumers = static_cast<uint8_t>(slot.consumers & keep);
+}
+
+uint8_t LayoutScopeAccess::LiveSlots(Control& control, bool asSnapshot, bool prune) noexcept
+{
+    using Cache                   = Control::MeasureCache;
+    Cache* const cache            = control._measureCache.get();
+    const ControlHost* const host = control._host;
+    if (! cache || ! host || cache->host != host || (! asSnapshot && cache->revision != control._measureRevision) ||
+        cache->typography != host->GetTypographyRevision() || cache->dpi != host->GetDpi() || cache->flow != control.GetFlowDirection() ||
+        cache->density != control.GetDensity())
+        return 0u;
+    Control* const parent = control._parent;
+    const bool tracked    = parent && IsTrackedConsumer(*parent);
+    const uint8_t readers = tracked ? static_cast<uint8_t>(kArrangedConsumer | LiveSlots(*parent, false, prune)) : 0u;
+    uint8_t live          = 0u;
+    for (Cache::Slot& slot : cache->Slots())
+    {
+        if ((slot.flags & Cache::kValid) == 0u)
+            continue;
+        if (! tracked || (slot.consumers & readers) != 0u)
+            live = static_cast<uint8_t>(live | (1u << slot.id));
+        else if (prune)
+            slot.flags = 0u;
+    }
+    return live;
+}
+
 bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) noexcept
 {
     using Cache              = Control::MeasureCache;
@@ -650,12 +755,28 @@ bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) no
         cache->typography != host.GetTypographyRevision() || cache->dpi != host.GetDpi() || cache->flow != control.GetFlowDirection() ||
         cache->density != control.GetDensity())
         return false;
-    // The slots are overwritten by the first new measurement: copy them first.
+    // A control is a cutoff point only when its cache records what its parent consumed: its parent reads it only through
+    // Control::Measure, in computations that record their reads (W6.3 audit, class 3).
+    Control* const parent = control._parent;
+    if (! parent || ! IsTrackedConsumer(*parent))
+        return false;
+    // Only the slots the current layout consumed are checked (no more than the eager pass measures again); the others are
+    // left behind with the revision, and every ancestor slot that is not live is dropped below. Results a parent measure read
+    // go first: the eager pass reads those before the parent's arrangement.
+    const uint8_t live = LiveSlots(control, true, false);
     std::array<Cache::Slot, Cache::kMaximumDependentSlots> slots{};
     size_t count = 0u;
-    for (const Cache::Slot& slot : cache->Slots())
-        if ((slot.flags & Cache::kValid) != 0u && count < slots.size())
-            slots[count++] = slot;
+    for (const bool measureRead : {true, false})
+        for (const Cache::Slot& slot : cache->Slots())
+            if ((slot.flags & Cache::kValid) != 0u && (live & (1u << slot.id)) != 0u &&
+                ((slot.consumers & static_cast<uint8_t>(~kArrangedConsumer)) != 0) == measureRead && count < slots.size())
+                slots[count++] = slot;
+    // A slot filled while the result did not depend on the maximum answered every maximum its parent asked, but stores only
+    // the first: once the control depends on the maximum, the slot is no record of what was consumed (class 1).
+    const bool dependsOnMaximum = control.MeasureDependsOnMaximum();
+    for (size_t index = 0u; index < count; ++index)
+        if ((slots[index].flags & Cache::kMaximumIndependent) != 0u && dependsOnMaximum)
+            return false;
     const auto lifetime = control.GetLifetimeToken();
     for (size_t index = 0u; index < count; ++index)
     {
@@ -676,11 +797,17 @@ bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) no
         {
             if (hr != E_NOTIMPL)
                 return false;
-            continue;
         }
-        if (FAILED(hr) || ! SameDesired(measured, Cache::Result(slot, constraints)))
+        else if (FAILED(hr) || ! SameDesired(measured, Cache::Result(slot, constraints)))
             return false;
+        // The new result keeps its readers: they consumed a size it equals.
+        if (Cache* const current = control._measureCache.get(); current && current->revision == control._measureRevision)
+            if (Cache::Slot* const fresh = current->Find(constraints, ! dependsOnMaximum))
+                fresh->consumers = static_cast<uint8_t>(fresh->consumers | slot.consumers);
     }
+    // The ancestors keep what the current layout consumed; their other slots may hold results computed from a slot of this
+    // control that was not checked (an earlier width), so none of them stays servable.
+    static_cast<void>(LiveSlots(*parent, false, true));
     return true;
 }
 
@@ -693,16 +820,91 @@ uint64_t* LayoutScopeAccess::DebugMeasureCount(Control& control) noexcept
     return nullptr;
 }
 
-bool LayoutScopeAccess::IsArrangedAtDeclaredSize(const Control& control) noexcept
+void LayoutScopeAccess::DebugSetDerivedLayoutAside(Control& control, DebugDerivedLayout& saved) noexcept
 {
-    // The parent's records are read as they are: a child with no record yet is measured, so it is not a layout root.
-    const auto* const flex = dynamic_cast<const FlexPanel*>(control._parent);
-    if (! flex)
-        return false;
-    for (const auto& record : flex->_records)
-        if (record.child == &control && ! record.lifetime.expired())
-            return record.options.explicitSizeDip.has_value();
-    return false;
+    if (auto* const flex = dynamic_cast<FlexPanel*>(&control))
+    {
+        saved.flex     = true;
+        saved.content  = flex->_contentSize;
+        saved.overflow = flex->_layoutOverflow;
+    }
+    if (auto* const form = dynamic_cast<FormPanel*>(&control))
+    {
+        saved.form                = true;
+        saved.columnRevision      = form->_columnMeasureRevision;
+        saved.columnTypography    = form->_columnTypography;
+        saved.columnHost          = form->_columnHost;
+        saved.columnContextWidth  = form->_columnContextWidth;
+        saved.columnOriginLeft    = form->_columnOriginLeft;
+        saved.measuredColumnWidth = form->_measuredColumnWidth;
+        form->_columnHost         = nullptr; // the fresh pass settles its columns from nothing
+    }
+}
+
+bool LayoutScopeAccess::DebugRestoreDerivedLayout(Control& control, const DebugDerivedLayout& saved) noexcept
+{
+    bool differs = false;
+    if (saved.flex)
+    {
+        auto& flex = static_cast<FlexPanel&>(control);
+        differs = flex._contentSize.width != saved.content.width || flex._contentSize.height != saved.content.height || flex._layoutOverflow != saved.overflow;
+        flex._contentSize    = saved.content;
+        flex._layoutOverflow = saved.overflow;
+    }
+    if (saved.form)
+    {
+        auto& form                  = static_cast<FormPanel&>(control);
+        form._columnMeasureRevision = saved.columnRevision;
+        form._columnTypography      = saved.columnTypography;
+        form._columnHost            = saved.columnHost;
+        form._columnContextWidth    = saved.columnContextWidth;
+        form._columnOriginLeft      = saved.columnOriginLeft;
+        form._measuredColumnWidth   = saved.measuredColumnWidth;
+    }
+    return differs;
+}
+
+uint64_t LayoutScopeAccess::DebugStaleSlots(Control& control, const Control::MeasureCache* saved, ControlHost& host) noexcept
+{
+    using Cache = Control::MeasureCache;
+    if (! saved ||
+        ! saved->Holds(&host, control._measureRevision, host.GetTypographyRevision(), host.GetDpi(), control.GetFlowDirection(), control.GetDensity()))
+        return 0u;
+    // Copied first: measuring below may not touch `saved` (it is set aside), but stays independent of it.
+    std::array<Cache::Slot, Cache::kMaximumDependentSlots> slots{};
+    size_t count = 0u;
+    for (const Cache::Slot& slot : saved->Slots())
+        if ((slot.flags & Cache::kValid) != 0u && count < slots.size())
+            slots[count++] = slot;
+    uint64_t stale      = 0u;
+    const auto lifetime = control.GetLifetimeToken();
+    for (size_t index = 0u; index < count && ! lifetime.expired(); ++index)
+    {
+        const Cache::Slot& slot = slots[index];
+        LayoutConstraints constraints;
+        constraints.minimumDip = D2D1::SizeF(slot.minimumWidth, slot.minimumHeight);
+        if (slot.maximumWidth >= 0.0f)
+            constraints.maximumWidthDip = slot.maximumWidth;
+        if (slot.maximumHeight >= 0.0f)
+            constraints.maximumHeightDip = slot.maximumHeight;
+        DesiredSize fresh;
+        const HRESULT hr = control.MeasureCounted(MeasureContext{host}, constraints, fresh, nullptr);
+        if (hr == E_ABORT)
+            continue; // the measurement could not complete here (a callback changed the tree): nothing to compare
+        const bool same = (slot.flags & Cache::kNotImplemented) != 0u ? hr == E_NOTIMPL : SUCCEEDED(hr) && SameDesired(fresh, Cache::Result(slot, constraints));
+        if (! same)
+        {
+            ++stale;
+            Debug::Warning(L"DxUi: layout scope verification: a servable measure-cache slot differs from a fresh measurement (maximum width {}: {} x {} "
+                           L"against {} x {})",
+                           slot.maximumWidth,
+                           slot.width,
+                           slot.height,
+                           fresh.sizeDip.width,
+                           fresh.sizeDip.height);
+        }
+    }
+    return stale;
 }
 
 HRESULT Control::MeasureOverride(const MeasureContext& /*context*/, const LayoutConstraints& /*constraints*/, DesiredSize& /*result*/) const
@@ -1448,7 +1650,19 @@ HRESULT FlexPanel::ApplyLayout(const ControlHost& host) noexcept
     if (! IsExtent(bounds.right - bounds.left) || ! IsExtent(bounds.bottom - bounds.top))
         return E_INVALIDARG;
     DesiredSize desired;
-    HRESULT hr = BuildLayout({host}, LayoutConstraints::AtMost(bounds.right - bounds.left, bounds.bottom - bounds.top), desired, bounds);
+    HRESULT hr = E_FAIL;
+    {
+        // W6.3: the child results this arrangement reads are the ones its bounds rest on; an earlier arrangement's are not.
+        LayoutScopeAccess::ForgetConsumer(*this, LayoutScopeAccess::kArrangedConsumer);
+        const Control* const outerConsumer = std::exchange(g_layoutConsumer, this);
+        const uint8_t outerConsumerBit     = std::exchange(g_layoutConsumerBit, LayoutScopeAccess::kArrangedConsumer);
+        const auto restoreConsumer         = wil::scope_exit([&]() noexcept
+        {
+            g_layoutConsumer    = outerConsumer;
+            g_layoutConsumerBit = outerConsumerBit;
+        });
+        hr = BuildLayout({host}, LayoutConstraints::AtMost(bounds.right - bounds.left, bounds.bottom - bounds.top), desired, bounds);
+    }
     if (lifetime.expired())
         return E_ABORT;
     if (FAILED(hr))

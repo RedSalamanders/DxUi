@@ -4,7 +4,17 @@
   its painted-extent kind instead of a type test per control. A layout-affecting property assignment (a `Label`'s text,
   a `FlexPanel`'s gap) re-measures its control under every constraint its measure cache recorded: when every result is
   unchanged, its ancestors keep their measurements and are not laid out again; otherwise the check moves up one parent at
-  a time. A child a `FlexPanel` arranges at `FlexChildOptions::explicitSizeDip` stops propagation. The check runs before
+  a time. A child a `FlexPanel` arranges at `FlexChildOptions::explicitSizeDip` stops propagation. After an independent
+  review the check is sound and bounded: only a child of an exact `FlexPanel` is a cutoff point (below a `FormPanel` an
+  application's measure of a `FormField` no longer lets a label edit keep the old label column); each cache slot records
+  whether its parent's arrangement or a live parent measure read it, the check re-measures only those (it measured every
+  recorded width, 40 against 10 for four widths, and now no more than the eager pass) and drops every ancestor slot the
+  current layout does not use; a slot that answered every maximum no longer stops a flip to wrapping (a `Label`, `Button`,
+  `Checkbox` or `TextField` made multiline after a resize kept its single-line bounds); a queued control moved to another
+  host keeps the deferral its new host queued (it kept its old width); and a control whose content preparation failed is
+  visited by every pass again, so a gesture on it is still cancelled. The Debug verification also compares every servable
+  cache slot and `FlexPanel` content size, sets `FormPanel`'s column memo aside, leaves the pruned pass's bounds in place,
+  and fails the native test that produced a mismatch. The check runs before
   the next preparation and before any measurement or measure revision is read, so a measurement made right after a
   setter sees the new size; direct `InvalidateMeasure` calls, visibility, attachment and detached controls stay eager.
   `FlexPanel::ApplyLayout` checks its siblings once per pass instead of after every child, and a `Label` keeps its
