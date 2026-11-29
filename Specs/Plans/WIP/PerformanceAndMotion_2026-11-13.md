@@ -54,7 +54,7 @@ source; "not measured" means exactly that.
 | `G10` | Devices created per menu session, embedded-only application | 1 | **0** after the first | Counter on `FX4` (`W2.4`) |
 | `G11` | Text layouts created per steady repaint | one per `DrawCenteredText` call (61 call sites) | **0** | Counter on `FX5` (`W2.1`) |
 | `G12` | Per-keystroke work in a 64 Ki-unit rich document | every image re-uploaded (up to 64 MiB); whole-document semantic rebuild | **0** uploads; work proportional to the edited block | Counters on `FX8` (`W2.3`, `W7`) |
-| `G13` | Memory | idle window, per control, per cell, undo and video memory unbudgeted | idle native window ≤ 8 MB private above process entry at 1080p; ≤ 8 MiB video memory when minimized; ≤ 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control, on the `W9.6` receipt: 899 B measured); ≤ 1 KB per visible single-line `Grid` cell; ≤ 4 MiB text history per editor | `W0.3` metrics (`W9`) |
+| `G13` | Memory | idle window, per control, per cell, undo and video memory unbudgeted | idle native window ≤ 8 MB private above its device stack at 1080p (restated on 29 November 2026 from "above process entry", by the developer's decision on the `W9.5` measurement: the Direct3D device alone costs 54.3 to 55.8 MB on the RTX 5080 and 0.92 MB on WARP, recorded per adapter and not bounded); ≤ 8 MiB video memory when minimized; ≤ 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control, on the `W9.6` receipt: 899 B measured); ≤ 1 KB per visible single-line `Grid` cell; ≤ 4 MiB text history per editor | `W0.3` metrics (`W9`) |
 | `G14` | Motion | six hand-rolled patterns; several state changes snap | every interactive state change runs through the shared motion system; identical within 1e-5 at 30/60/144/240 Hz; **0** ticks after settle; **0** ticks under reduced motion | Tests and captures on `FX11` (`W5`) |
 | `G15` | Scale | 1,000 rows and 83 controls measured | 1,000,000 rows and 10,000 controls at `G2`/`G3`; memory independent of row count | `FX9`, `FX12` (`W10`) |
 
@@ -1700,6 +1700,12 @@ are hand counts until the `W9.1` probes exist. Exit: `G13` met.
     policy to the application.
   - **Gate**: `FX9` 10 s and `FX3`: free-but-committed growth after warm-up ≤ 2 MB; hardware `FX13`: after hide, private
     bytes within 1 MB of pre-show; idle native window ≤ 8 MB private above process entry at 1080p (`G13`).
+  - **Restated** (29 November 2026, by the developer's decision on this item's measurement): the device is kept while a
+    window is hidden, as it is while one is minimized (`W9.2`). Creating the Direct3D device alone costs 54.3 to 55.8 MB
+    of private bytes on the RTX 5080 and 0.92 MB on WARP, which is the adapter driver's cost and stays for as long as
+    the device does. The last two clauses therefore read: hardware `FX13`: after the second hide, private bytes within
+    1 MB of after the first hide; idle native window ≤ 8 MB private above its device stack at 1080p (`G13`), the device
+    stack's own cost being recorded per adapter and not bounded. The first clause is unchanged.
   - **Needs**: `W2.1`, `W9.2`, `W9.4`. **Size**: S.
 
 - [x] **W9.6 Control footprint.**
