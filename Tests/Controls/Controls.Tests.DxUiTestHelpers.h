@@ -183,38 +183,36 @@ inline void NoteDxUiTestProgress()
 // without named tests is one unit and is armed by the runner (see DxUi.Tests.Runner.cpp); see Tests/Support/Support.Tests.TestWatchdog.h.
 // Under the Debug layout verification (DXUI_LAYOUT_VERIFY=1, W6.3), a test whose preparation passes left a layout that differs
 // from a whole layout fails, by name, when it returns (the Debug warnings above it say which control and how).
+// What RunDxUiTest keeps across the test: its start and the layout verification count before it.
+struct DxUiTestRun
+{
+    std::chrono::steady_clock::time_point started{};
+    uint64_t layoutVerified = 0u;
+};
+
+// The parts of RunDxUiTest around the test, not inlined (DxUi.Tests.Runner.cpp): whether --test= selects `name` (always,
+// without the option; marks the name matched); the [START] line; after the test and inside its deadline, the layout
+// verification of its preparation passes, then the test name cleared; the [DONE] line.
+__declspec(noinline) bool SelectDxUiTest(const char* name);
+__declspec(noinline) void BeginDxUiTestRun(const char* name, DxUiTestRun& run);
+__declspec(noinline) void CheckDxUiTestRun(const char* name, const DxUiTestRun& run);
+__declspec(noinline) void EndDxUiTestRun(const char* name, const DxUiTestRun& run);
+
+// The frame of this function stays under the test: what it does before and after lives in the non-inlined helpers above,
+// whose formatting temporaries would otherwise sit in it (the Debug stack-headroom test of EditorControls runs below it).
 inline bool RunDxUiTest(const char* name, void (*test)())
 {
-    DxUiTestFilter& filter = GetDxUiTestFilter();
-    if (filter.active)
-    {
-        bool selected = false;
-        for (size_t index = 0u; index < filter.names.size(); ++index)
-        {
-            if (filter.names[index] == name)
-            {
-                filter.matched[index] = true;
-                selected              = true;
-            }
-        }
-        if (! selected)
-            return false;
-    }
-    std::cerr << "  [START] " << name << '\n' << std::flush;
-    const auto started            = std::chrono::steady_clock::now();
-    const uint64_t layoutVerified = DxUi::Detail::ReadLayoutScopeVerificationTotals().mismatches;
+    if (! SelectDxUiTest(name))
+        return false;
+    DxUiTestRun run;
+    BeginDxUiTestRun(name, run);
     {
         const DxUi::TestSupport::ScopedTestDeadline deadline(name);
         DxUiTestFailureReports::CurrentTestName().store(name);
         test();
-        if (const uint64_t mismatches = DxUi::Detail::ReadLayoutScopeVerificationTotals().mismatches - layoutVerified; mismatches != 0u)
-        {
-            std::cerr << std::format("FAILED: {}: {} layout scope verification mismatches (a pruned pass differs from a whole layout)\n", name, mismatches);
-            DxUiTestFailureReports::EndRunAfterFailedCheck();
-        }
-        DxUiTestFailureReports::CurrentTestName().store(nullptr);
+        CheckDxUiTestRun(name, run);
     }
-    std::cerr << std::format("  [DONE] {} ({:.3f} s)\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()) << std::flush;
+    EndDxUiTestRun(name, run);
     return true;
 }
 

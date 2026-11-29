@@ -104,16 +104,182 @@ void RunWatchdogSelfTestProgress()
         NoteDxUiTestProgress();
     }
 }
+
 } // namespace
 
-int wmain(int argc, wchar_t** argv)
+bool SelectDxUiTest(const char* name)
 {
-    DxUiTestFailureReports::RouteAwayFromDialogs();
-    // Tests drive their windows with UpdateWindow and SendMessage and seldom run a message loop. After five seconds
-    // without one, Windows would mark such a window hung and ghost it, after which its invalidations leave no update
-    // region: a slow (ASan) run then failed paint assertions at whichever step crossed that wall-clock line. No test
-    // here wants the shell's stand-in for a hung window.
-    DisableProcessWindowsGhosting();
+    DxUiTestFilter& filter = GetDxUiTestFilter();
+    if (! filter.active)
+        return true;
+    bool selected = false;
+    for (size_t index = 0u; index < filter.names.size(); ++index)
+    {
+        if (filter.names[index] == name)
+        {
+            filter.matched[index] = true;
+            selected              = true;
+        }
+    }
+    return selected;
+}
+
+void BeginDxUiTestRun(const char* name, DxUiTestRun& run)
+{
+    std::cerr << "  [START] " << name << '\n' << std::flush;
+    run.started        = std::chrono::steady_clock::now();
+    run.layoutVerified = DxUi::Detail::ReadLayoutScopeVerificationTotals().mismatches;
+}
+
+void CheckDxUiTestRun(const char* name, const DxUiTestRun& run)
+{
+    if (const uint64_t mismatches = DxUi::Detail::ReadLayoutScopeVerificationTotals().mismatches - run.layoutVerified; mismatches != 0u)
+    {
+        std::cerr << std::format("FAILED: {}: {} layout scope verification mismatches (a pruned pass differs from a whole layout)\n", name, mismatches);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
+    }
+    DxUiTestFailureReports::CurrentTestName().store(nullptr);
+}
+
+void EndDxUiTestRun(const char* name, const DxUiTestRun& run)
+{
+    std::cerr << std::format("  [DONE] {} ({:.3f} s)\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - run.started).count())
+              << std::flush;
+}
+
+namespace
+{
+// What the runner's command line selects. Parsed by ParseRunnerOptions, kept on the heap (RunnerSession) for the run.
+struct RunnerOptions final
+{
+    std::optional<std::wstring> suiteFilter;
+    std::vector<std::string> testNames;
+    std::optional<std::pair<DWORD, DWORD>> foregroundThiefDelayMs;
+    std::optional<std::filesystem::path> perfJsonlPath;
+    std::optional<std::filesystem::path> galleryOutputPath;
+    std::optional<std::filesystem::path> galleryOutputDirectory;
+    // Scaled tile captures (gallery.ps1 -Scale/-Tiles/-Theme/-Warp): any of these turns the per-theme sheets into tiles.
+    std::vector<UINT> galleryScalePercents;
+    std::vector<std::wstring> galleryTileFilters;
+    std::vector<std::wstring> galleryThemeSlugs;
+    bool galleryForceWarp     = false;
+    bool galleryTileRequested = false;
+    std::optional<std::filesystem::path> buttonAuditOutputPath;
+    std::optional<std::wstring> watchdogSelfTest;
+    unsigned testTimeoutSeconds = DxUi::TestSupport::kDefaultTestTimeoutSeconds;
+    bool writeBaselines         = false;
+    bool blockActivation        = false;
+};
+
+class TestClipboard final : public DxUi::TextClipboard
+{
+    std::optional<std::wstring> _text;
+
+public:
+    TestClipboard()                                = default;
+    TestClipboard(const TestClipboard&)            = delete;
+    TestClipboard& operator=(const TestClipboard&) = delete;
+    TestClipboard(TestClipboard&&)                 = delete;
+    TestClipboard& operator=(TestClipboard&&)      = delete;
+    ~TestClipboard() override                      = default;
+
+    HRESULT Read(HWND, std::wstring& text) noexcept override
+    {
+        const DxUi::Failure::Scope failureScope;
+        text.clear();
+        if (! _text)
+            return S_FALSE;
+        try
+        {
+            text = *_text;
+            return S_OK;
+        }
+        catch (const std::bad_alloc&)
+        {
+            DxUi::Failure::FailAllocation();
+        }
+    }
+    HRESULT Write(HWND, std::wstring_view text) noexcept override
+    {
+        const DxUi::Failure::Scope failureScope;
+        try
+        {
+            _text = std::wstring(text);
+            return S_OK;
+        }
+        catch (const std::bad_alloc&)
+        {
+            DxUi::Failure::FailAllocation();
+        }
+    }
+};
+
+// Everything a suite run keeps alive from its set-up to its end, on the heap: the main thread's stack under every test holds
+// only the frames of wmain, RunSuitesCommand, RunSelectedSuites and RunSuite, each a few pointers (the Debug stack-headroom test
+// of EditorControls runs below them). Torn down in the order the scopes of the former single wmain ended.
+struct RunnerSession final
+{
+    RunnerOptions options;
+    TestClipboard clipboard;
+    std::optional<DxUi::TestSupport::ScopedWindowActivationBlocker> activationBlocker;
+    std::optional<DxUi::TestSupport::ForegroundThief> foregroundThief;
+    bool performanceCaptureScope = false; // the run passed the point after which the performance capture is stopped at its end
+
+    RunnerSession() noexcept
+    {
+        DxUi::testTextClipboard = &clipboard;
+    }
+    RunnerSession(const RunnerSession&)            = delete;
+    RunnerSession& operator=(const RunnerSession&) = delete;
+    RunnerSession(RunnerSession&&)                 = delete;
+    RunnerSession& operator=(RunnerSession&&)      = delete;
+    ~RunnerSession()
+    {
+        if (foregroundThief.has_value())
+        {
+            std::cerr << "[THIEF] foreground taken " << foregroundThief->TheftCount() << " times";
+            if (! foregroundThief->OwnForegroundSeen())
+                std::cerr << " (no window of this process ever held the foreground, so no takeover was exercised)";
+            std::cerr << '\n' << std::flush;
+        }
+        foregroundThief.reset();
+        activationBlocker.reset();
+        if (performanceCaptureScope)
+            TestPerformanceCapture::Stop();
+        DxUi::testTextClipboard = nullptr;
+    }
+};
+
+[[nodiscard]] bool ShouldRunSuite(const RunnerOptions& options, const char* name)
+{
+    if (! options.suiteFilter.has_value())
+    {
+        return true;
+    }
+
+    std::wstring wideName;
+    while (*name != '\0')
+    {
+        wideName.push_back(static_cast<wchar_t>(*name));
+        ++name;
+    }
+    return _wcsicmp(wideName.c_str(), options.suiteFilter->c_str()) == 0;
+}
+
+[[nodiscard]] bool SuiteCanActivate(const char* name) noexcept
+{
+    return _stricmp(name, "Menu") == 0 || _stricmp(name, "NativeTextInput") == 0 || _stricmp(name, "MenuResources") == 0 ||
+           _stricmp(name, "MenuResourceScaling") == 0;
+}
+
+[[nodiscard]] bool IsFixtureSuite(const char* name) noexcept
+{
+    return std::any_of(kFixtureSuites.begin(), kFixtureSuites.end(), [name](const char* fixture) noexcept { return _stricmp(name, fixture) == 0; });
+}
+
+// The commands that run before the failure host is installed: -1 when the arguments are none of them, otherwise the exit code.
+__declspec(noinline) int RunEarlyCommand(int argc, wchar_t** argv)
+{
     if (const auto child = DxUiFailureTests::RunFailureChild(argc, argv); child >= 0)
         return child;
     if (const int subscriber = RunAccessibilityClientGateQueryChild(argc, argv); subscriber >= 0)
@@ -150,16 +316,13 @@ int wmain(int argc, wchar_t** argv)
         return 0;
 #endif
     }
+    return -1;
+}
 
-    if (FAILED(DxUiFailureTests::ConfigureFailureEvidence()) || FAILED(DxUiFailureTests::InstallFailureHost()))
-        return 1;
-    const auto failureHost = wil::scope_exit([]() noexcept
-    {
-        const HRESULT result = DxUiFailureTests::UninstallFailureHost();
-        if (FAILED(result))
-            DxUi::Failure::FailContract(result);
-    });
-
+// The commands that run under the failure host, before any suite: -1 when the arguments are none of them, otherwise the exit
+// code.
+__declspec(noinline) int RunHostedCommand(int argc, wchar_t** argv)
+{
     // The failed-check self-test, reachable only through --failed-check-self-test, which Tools/tests/Test-TestWatchdog.ps1 runs: a
     // check that fails while a shown window host and a UI Automation provider are alive must end the run at once, with its message
     // and the test's name, exit code 1, and no dump or fail-fast from the static failure host's destructor.
@@ -193,62 +356,12 @@ int wmain(int argc, wchar_t** argv)
         return coldStart;
     if (argc >= 2 && std::wstring_view(argv[1]) == L"--fx13-cold-start")
         return RunFx13ColdStartCommand(argc, argv);
+    return -1;
+}
 
-    class TestClipboard final : public DxUi::TextClipboard
-    {
-        std::optional<std::wstring> _text;
-
-    public:
-        HRESULT Read(HWND, std::wstring& text) noexcept override
-        {
-            const DxUi::Failure::Scope failureScope;
-            text.clear();
-            if (! _text)
-                return S_FALSE;
-            try
-            {
-                text = *_text;
-                return S_OK;
-            }
-            catch (const std::bad_alloc&)
-            {
-                DxUi::Failure::FailAllocation();
-            }
-        }
-        HRESULT Write(HWND, std::wstring_view text) noexcept override
-        {
-            const DxUi::Failure::Scope failureScope;
-            try
-            {
-                _text = std::wstring(text);
-                return S_OK;
-            }
-            catch (const std::bad_alloc&)
-            {
-                DxUi::Failure::FailAllocation();
-            }
-        }
-    } clipboard;
-    DxUi::testTextClipboard     = &clipboard;
-    const auto restoreClipboard = wil::scope_exit([]() noexcept { DxUi::testTextClipboard = nullptr; });
-
-    std::optional<std::wstring> suiteFilter;
-    std::vector<std::string> testNames;
-    std::optional<std::pair<DWORD, DWORD>> foregroundThiefDelayMs;
-    std::optional<std::filesystem::path> perfJsonlPath;
-    std::optional<std::filesystem::path> galleryOutputPath;
-    std::optional<std::filesystem::path> galleryOutputDirectory;
-    // Scaled tile captures (gallery.ps1 -Scale/-Tiles/-Theme/-Warp): any of these turns the per-theme sheets into tiles.
-    std::vector<UINT> galleryScalePercents;
-    std::vector<std::wstring> galleryTileFilters;
-    std::vector<std::wstring> galleryThemeSlugs;
-    bool galleryForceWarp     = false;
-    bool galleryTileRequested = false;
-    std::optional<std::filesystem::path> buttonAuditOutputPath;
-    std::optional<std::wstring> watchdogSelfTest;
-    unsigned testTimeoutSeconds = DxUi::TestSupport::kDefaultTestTimeoutSeconds;
-    bool writeBaselines         = false;
-    bool blockActivation        = false;
+// The suite run's command line: -1 when it parsed, otherwise the exit code (2) after the message.
+__declspec(noinline) int ParseRunnerOptions(int argc, wchar_t** argv, RunnerOptions& options)
+{
     // A whole number of at most `maximumDigits` decimal digits.
     const auto parseWholeNumber = [](std::wstring_view digits, size_t maximumDigits) -> std::optional<DWORD>
     {
@@ -281,7 +394,7 @@ int wmain(int argc, wchar_t** argv)
                 std::wcerr << L"Missing suite name for --suite.\n";
                 return 2;
             }
-            suiteFilter = std::wstring(arg.substr(kSuitePrefix.size()));
+            options.suiteFilter = std::wstring(arg.substr(kSuitePrefix.size()));
             continue;
         }
         if (arg.rfind(kTestPrefix, 0) == 0)
@@ -302,7 +415,7 @@ int wmain(int argc, wchar_t** argv)
                 std::string narrowName;
                 for (const wchar_t ch : name)
                     narrowName.push_back(static_cast<char>(ch));
-                testNames.push_back(std::move(narrowName));
+                options.testNames.push_back(std::move(narrowName));
                 more = comma != std::wstring_view::npos;
                 if (more)
                     list.remove_prefix(comma + 1u);
@@ -318,7 +431,7 @@ int wmain(int argc, wchar_t** argv)
                 std::wcerr << L"Expected --test-timeout=<seconds> with a whole number of seconds (0 turns the watchdog off).\n";
                 return 2;
             }
-            testTimeoutSeconds = seconds.value();
+            options.testTimeoutSeconds = seconds.value();
             continue;
         }
         if (arg == kWatchdogSelfTestFlag || arg.rfind(kWatchdogSelfTestPrefix, 0) == 0)
@@ -331,14 +444,14 @@ int wmain(int argc, wchar_t** argv)
                 std::wcerr << L"Expected --watchdog-self-test[=test|fixture|progress].\n";
                 return 2;
             }
-            watchdogSelfTest = std::wstring(mode);
+            options.watchdogSelfTest = std::wstring(mode);
             continue;
         }
         if (arg == kForegroundThiefFlag || arg.rfind(kForegroundThiefPrefix, 0) == 0)
         {
             // The delay range in milliseconds between a window of this process becoming the foreground window and the thief
             // taking the foreground; the bare flag reproduces the 30-95 ms of the desktop application that did so.
-            foregroundThiefDelayMs = std::pair<DWORD, DWORD>{30u, 95u};
+            options.foregroundThiefDelayMs = std::pair<DWORD, DWORD>{30u, 95u};
             if (arg != kForegroundThiefFlag)
             {
                 const std::wstring_view range    = arg.substr(kForegroundThiefPrefix.size());
@@ -350,18 +463,18 @@ int wmain(int argc, wchar_t** argv)
                     std::wcerr << L"Expected --foreground-thief[=<minMs>,<maxMs>] with minMs <= maxMs.\n";
                     return 2;
                 }
-                foregroundThiefDelayMs = std::pair<DWORD, DWORD>{first.value(), last.value()};
+                options.foregroundThiefDelayMs = std::pair<DWORD, DWORD>{first.value(), last.value()};
             }
             continue;
         }
         if (arg == L"--write-baselines")
         {
-            writeBaselines = true;
+            options.writeBaselines = true;
             continue;
         }
         if (arg == L"--no-activate")
         {
-            blockActivation = true;
+            options.blockActivation = true;
             continue;
         }
         if (arg.rfind(kPerfJsonlPrefix, 0) == 0)
@@ -371,7 +484,7 @@ int wmain(int argc, wchar_t** argv)
                 std::wcerr << L"Missing perf JSONL path for --perf-jsonl.\n";
                 return 2;
             }
-            perfJsonlPath = std::filesystem::path(arg.substr(kPerfJsonlPrefix.size()));
+            options.perfJsonlPath = std::filesystem::path(arg.substr(kPerfJsonlPrefix.size()));
             continue;
         }
         if (arg.rfind(kGalleryPrefix, 0) == 0)
@@ -381,7 +494,7 @@ int wmain(int argc, wchar_t** argv)
                 std::wcerr << L"Missing output path for --gallery-output.\n";
                 return 2;
             }
-            galleryOutputPath = std::filesystem::path(arg.substr(kGalleryPrefix.size()));
+            options.galleryOutputPath = std::filesystem::path(arg.substr(kGalleryPrefix.size()));
             continue;
         }
         if (arg.rfind(kGalleryDirectoryPrefix, 0) == 0)
@@ -391,7 +504,7 @@ int wmain(int argc, wchar_t** argv)
                 std::wcerr << L"Missing output directory for --gallery-output-directory.\n";
                 return 2;
             }
-            galleryOutputDirectory = std::filesystem::path(arg.substr(kGalleryDirectoryPrefix.size()));
+            options.galleryOutputDirectory = std::filesystem::path(arg.substr(kGalleryDirectoryPrefix.size()));
             continue;
         }
         constexpr std::wstring_view kGalleryScalePrefix  = L"--gallery-scale=";
@@ -421,40 +534,40 @@ int wmain(int argc, wchar_t** argv)
                 const std::optional<DWORD> percent = parseWholeNumber(entry, 3u);
                 valid                              = valid && percent.has_value() && IsSupportedGalleryScalePercent(percent.value());
                 if (valid)
-                    galleryScalePercents.push_back(percent.value());
+                    options.galleryScalePercents.push_back(percent.value());
             }
             if (! valid)
             {
                 std::wcerr << L"Expected --gallery-scale=<percent>[,<percent>...] with percents from 100 to 300 in steps of 25.\n";
                 return 2;
             }
-            galleryTileRequested = true;
+            options.galleryTileRequested = true;
             continue;
         }
         if (arg.rfind(kGalleryTilesPrefix, 0) == 0)
         {
-            if (! splitList(arg.substr(kGalleryTilesPrefix.size()), galleryTileFilters))
+            if (! splitList(arg.substr(kGalleryTilesPrefix.size()), options.galleryTileFilters))
             {
                 std::wcerr << L"Expected --gallery-tiles=<tile>[,<tile>...] naming controls, captions or tile file names.\n";
                 return 2;
             }
-            galleryTileRequested = true;
+            options.galleryTileRequested = true;
             continue;
         }
         if (arg.rfind(kGalleryThemesPrefix, 0) == 0)
         {
-            if (! splitList(arg.substr(kGalleryThemesPrefix.size()), galleryThemeSlugs))
+            if (! splitList(arg.substr(kGalleryThemesPrefix.size()), options.galleryThemeSlugs))
             {
                 std::wcerr << L"Expected --gallery-themes=<theme>[,<theme>...] with light, dark, rainbow-light, rainbow-dark or high-contrast.\n";
                 return 2;
             }
-            galleryTileRequested = true;
+            options.galleryTileRequested = true;
             continue;
         }
         if (arg == L"--gallery-warp")
         {
-            galleryForceWarp     = true;
-            galleryTileRequested = true;
+            options.galleryForceWarp     = true;
+            options.galleryTileRequested = true;
             continue;
         }
         if (arg.rfind(kButtonAuditPrefix, 0) == 0)
@@ -464,7 +577,7 @@ int wmain(int argc, wchar_t** argv)
                 std::wcerr << L"Missing output path for --button-audit-output.\n";
                 return 2;
             }
-            buttonAuditOutputPath = std::filesystem::path(arg.substr(kButtonAuditPrefix.size()));
+            options.buttonAuditOutputPath = std::filesystem::path(arg.substr(kButtonAuditPrefix.size()));
             continue;
         }
         if (! arg.empty() && arg[0] == L'-')
@@ -474,317 +587,345 @@ int wmain(int argc, wchar_t** argv)
         }
         if (! arg.empty())
         {
-            suiteFilter = std::wstring(arg);
+            options.suiteFilter = std::wstring(arg);
             continue;
         }
     }
+    return -1;
+}
 
-    SetDxUiWriteBaselines(writeBaselines);
-    if (! testNames.empty())
+// After parsing: baselines, the test filter, the performance capture, the combinations a run refuses, the activation guard, the
+// foreground thief and the watchdog. -1 when the run goes on, otherwise the exit code (2) after the message.
+__declspec(noinline) int StartRunnerSession(RunnerSession& session)
+{
+    const RunnerOptions& options = session.options;
+    SetDxUiWriteBaselines(options.writeBaselines);
+    if (! options.testNames.empty())
     {
-        SetDxUiTestFilter(testNames);
+        SetDxUiTestFilter(options.testNames);
     }
-    if (perfJsonlPath.has_value())
+    if (options.perfJsonlPath.has_value())
     {
 #if defined(NDEBUG)
         constexpr std::wstring_view kBuildFlavor = L"Release";
 #else
         constexpr std::wstring_view kBuildFlavor = L"Debug";
 #endif
-        TestPerformanceCapture::Start(perfJsonlPath.value(), L"DxUiTests", kBuildFlavor);
+        TestPerformanceCapture::Start(options.perfJsonlPath.value(), L"DxUiTests", kBuildFlavor);
     }
-    const auto perfCleanup = wil::scope_exit([&] { TestPerformanceCapture::Stop(); });
-
-    const auto shouldRunSuite = [&](const char* name) -> bool
-    {
-        if (! suiteFilter.has_value())
-        {
-            return true;
-        }
-
-        std::wstring wideName;
-        while (*name != '\0')
-        {
-            wideName.push_back(static_cast<wchar_t>(*name));
-            ++name;
-        }
-        return _wcsicmp(wideName.c_str(), suiteFilter->c_str()) == 0;
-    };
+    session.performanceCaptureScope = true;
 
     // These suites are one fixture each, with no test functions a name could select.
-    if (! testNames.empty() && suiteFilter.has_value())
+    if (! options.testNames.empty() && options.suiteFilter.has_value())
     {
         for (const char* fixtureSuite : kFixtureSuites)
         {
-            if (shouldRunSuite(fixtureSuite))
+            if (ShouldRunSuite(options, fixtureSuite))
             {
-                std::wcerr << L"--test cannot select tests within the " << *suiteFilter << L" suite: it has no individually named tests.\n";
+                std::wcerr << L"--test cannot select tests within the " << *options.suiteFilter << L" suite: it has no individually named tests.\n";
                 return 2;
             }
         }
     }
-    if (watchdogSelfTest.has_value() && (suiteFilter.has_value() || ! testNames.empty()))
+    if (options.watchdogSelfTest.has_value() && (options.suiteFilter.has_value() || ! options.testNames.empty()))
     {
         std::wcerr << L"--watchdog-self-test cannot combine with --suite or --test.\n";
         return 2;
     }
-    if (galleryTileRequested && (! suiteFilter.has_value() || ! shouldRunSuite("Gallery") || ! galleryOutputDirectory.has_value()))
+    if (options.galleryTileRequested &&
+        (! options.suiteFilter.has_value() || ! ShouldRunSuite(options, "Gallery") || ! options.galleryOutputDirectory.has_value()))
     {
         std::wcerr << L"--gallery-scale, --gallery-tiles, --gallery-themes and --gallery-warp need --suite=Gallery and --gallery-output-directory.\n";
         return 2;
     }
 
-    const auto suiteCanActivate = [](const char* name) noexcept
-    {
-        return _stricmp(name, "Menu") == 0 || _stricmp(name, "NativeTextInput") == 0 || _stricmp(name, "MenuResources") == 0 ||
-               _stricmp(name, "MenuResourceScaling") == 0;
-    };
     const bool selectedSuiteCanActivate =
-        suiteFilter.has_value() && (_wcsicmp(suiteFilter->c_str(), L"Menu") == 0 || _wcsicmp(suiteFilter->c_str(), L"NativeTextInput") == 0 ||
-                                    _wcsicmp(suiteFilter->c_str(), L"MenuResources") == 0 || _wcsicmp(suiteFilter->c_str(), L"MenuResourceScaling") == 0);
-    if (blockActivation && (! suiteFilter.has_value() || selectedSuiteCanActivate))
+        options.suiteFilter.has_value() &&
+        (_wcsicmp(options.suiteFilter->c_str(), L"Menu") == 0 || _wcsicmp(options.suiteFilter->c_str(), L"NativeTextInput") == 0 ||
+         _wcsicmp(options.suiteFilter->c_str(), L"MenuResources") == 0 || _wcsicmp(options.suiteFilter->c_str(), L"MenuResourceScaling") == 0);
+    if (options.blockActivation && (! options.suiteFilter.has_value() || selectedSuiteCanActivate))
     {
         std::wcerr << L"--no-activate cannot run a DxUi suite whose contract requires real focus.\n";
         return 2;
     }
 
-    if (blockActivation && foregroundThiefDelayMs.has_value())
+    if (options.blockActivation && options.foregroundThiefDelayMs.has_value())
     {
         // The thief takes the foreground itself, which --no-activate promises no run does.
         std::wcerr << L"--foreground-thief cannot combine with --no-activate.\n";
         return 2;
     }
 
-    DxUi::TestSupport::ScopedWindowActivationBlocker activationBlocker;
-    if (blockActivation && ! activationBlocker.Start())
+    session.activationBlocker.emplace();
+    if (options.blockActivation && ! session.activationBlocker->Start())
     {
         std::wcerr << L"Failed to install the DxUi no-activation guard.\n";
         return 2;
     }
 
-    std::optional<DxUi::TestSupport::ForegroundThief> foregroundThief;
-    if (foregroundThiefDelayMs.has_value())
+    if (options.foregroundThiefDelayMs.has_value())
     {
-        foregroundThief.emplace(foregroundThiefDelayMs->first, foregroundThiefDelayMs->second);
+        session.foregroundThief.emplace(options.foregroundThiefDelayMs->first, options.foregroundThiefDelayMs->second);
     }
-    const auto reportForegroundThefts = wil::scope_exit([&]
-    {
-        if (foregroundThief.has_value())
-        {
-            std::cerr << "[THIEF] foreground taken " << foregroundThief->TheftCount() << " times";
-            if (! foregroundThief->OwnForegroundSeen())
-                std::cerr << " (no window of this process ever held the foreground, so no takeover was exercised)";
-            std::cerr << '\n' << std::flush;
-        }
-    });
 
     // Every test runs under the watchdog's deadline, and so does a fixture suite, which has no named tests to arm it (see
     // Tests/Support/Support.Tests.TestWatchdog.h). The line says what a run allows, so a log shows the deadline that ended it.
-    DxUi::TestSupport::TestWatchdog::Instance().SetTimeout(std::chrono::seconds(testTimeoutSeconds));
-    if (testTimeoutSeconds != 0u)
-        std::cerr << "[WATCHDOG] each test may run " << testTimeoutSeconds << " s; a test that outlives it ends the run with exit code "
+    DxUi::TestSupport::TestWatchdog::Instance().SetTimeout(std::chrono::seconds(options.testTimeoutSeconds));
+    if (options.testTimeoutSeconds != 0u)
+        std::cerr << "[WATCHDOG] each test may run " << options.testTimeoutSeconds << " s; a test that outlives it ends the run with exit code "
                   << DxUi::TestSupport::kTestTimeoutExitCode << '\n'
                   << std::flush;
     else
         std::cerr << "[WATCHDOG] off (--test-timeout=0)\n" << std::flush;
+    return -1;
+}
 
-    const auto isFixtureSuite = [](const char* name) noexcept
-    { return std::any_of(kFixtureSuites.begin(), kFixtureSuites.end(), [name](const char* fixture) noexcept { return _stricmp(name, fixture) == 0; }); };
-    auto runSuite = [&](const char* name, auto&& suite)
+// One suite's bookkeeping around its tests, on the heap (see RunnerSession).
+struct SuiteRun final
+{
+    SuiteRun()                           = default;
+    SuiteRun(const SuiteRun&)            = delete;
+    SuiteRun& operator=(const SuiteRun&) = delete;
+    SuiteRun(SuiteRun&&)                 = delete;
+    SuiteRun& operator=(SuiteRun&&)      = delete;
+    ~SuiteRun()                          = default;
+
+    std::chrono::steady_clock::time_point started{};
+    std::optional<DxUi::TestSupport::ScopedTestDeadline> fixtureDeadline;
+#if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
+    uint64_t verifiedBefore   = 0u;
+    uint64_t mismatchesBefore = 0u;
+    FrameVerifier::Totals framesBefore{};
+    std::optional<FrameVerifier::Scope> frameVerifier;
+    DxUi::Detail::LayoutScopeVerificationTotals layoutsBefore{};
+#endif
+};
+
+__declspec(noinline) std::unique_ptr<SuiteRun> BeginSuite(const char* name)
+{
+    SetDxUiTestWindowsCanActivate(SuiteCanActivate(name));
+    std::cerr << "[START] " << name << '\n' << std::flush;
+    auto run     = std::make_unique<SuiteRun>();
+    run->started = std::chrono::steady_clock::now();
+#if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
+    // W8.2: in Debug every incremental UI Automation publication of every suite is checked against a whole build.
+    DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(run->verifiedBefore, run->mismatchesBefore);
+    DxUi::DebugSetAccessibilityIncrementalVerificationForTest(true);
+    // W4.10: every embedded preparation that paints a region or culls is checked against a whole repaint (DXUI_FRAME_VERIFY).
+    run->framesBefore = FrameVerifier::Read();
+    run->frameVerifier.emplace();
+    // W6.3: with DXUI_LAYOUT_VERIFY=1, every pruned preparation pass is compared with a whole layout.
+    run->layoutsBefore = DxUi::Detail::ReadLayoutScopeVerificationTotals();
+#endif
+    if (IsFixtureSuite(name))
+        run->fixtureDeadline.emplace(name);
+    return run;
+}
+
+__declspec(noinline) void EndSuite(const char* name, SuiteRun& run)
+{
+    run.fixtureDeadline.reset();
+#if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
+    run.frameVerifier.reset();
+    const FrameVerifier::Totals framesAfter = FrameVerifier::Read();
+    std::cerr << "[W4.10-VERIFY] " << name << ": verified " << (framesAfter.verified - run.framesBefore.verified) << ", mismatches "
+              << (framesAfter.mismatches - run.framesBefore.mismatches) << '\n'
+              << std::flush;
+    FrameVerifier::PrintReferencePaintDrops(name); // W4.9
+    Require(framesAfter.mismatches == run.framesBefore.mismatches,
+            "W4.10: every region or culled frame equals the same scene painted whole with regions and culling off");
+    if (DxUi::Detail::LayoutScopeVerificationEnabled())
     {
-        SetDxUiTestWindowsCanActivate(suiteCanActivate(name));
-        std::cerr << "[START] " << name << '\n' << std::flush;
-        const auto started = std::chrono::steady_clock::now();
-#if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
-        // W8.2: in Debug every incremental UI Automation publication of every suite is checked against a whole build.
-        uint64_t verifiedBefore = 0u, mismatchesBefore = 0u;
-        DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(verifiedBefore, mismatchesBefore);
-        DxUi::DebugSetAccessibilityIncrementalVerificationForTest(true);
-        // W4.10: every embedded preparation that paints a region or culls is checked against a whole repaint (DXUI_FRAME_VERIFY).
-        const FrameVerifier::Totals framesBefore = FrameVerifier::Read();
-        std::optional<FrameVerifier::Scope> frameVerifier;
-        frameVerifier.emplace();
-        // W6.3: with DXUI_LAYOUT_VERIFY=1, every pruned preparation pass is compared with a whole layout.
-        const DxUi::Detail::LayoutScopeVerificationTotals layoutsBefore = DxUi::Detail::ReadLayoutScopeVerificationTotals();
+        const DxUi::Detail::LayoutScopeVerificationTotals layoutsAfter = DxUi::Detail::ReadLayoutScopeVerificationTotals();
+        std::cerr << "[W6.3-VERIFY] " << name << ": verified " << (layoutsAfter.verified - run.layoutsBefore.verified) << ", mismatches "
+                  << (layoutsAfter.mismatches - run.layoutsBefore.mismatches) << '\n'
+                  << std::flush;
+        Require(layoutsAfter.mismatches == run.layoutsBefore.mismatches, "W6.3: every pruned preparation pass equals a whole layout");
+    }
+    DxUi::DebugSetAccessibilityIncrementalVerificationForTest(false);
+    uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
+    DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(verifiedAfter, mismatchesAfter);
+    std::cerr << "[W8.2-VERIFY] " << name << ": verified " << (verifiedAfter - run.verifiedBefore) << ", mismatches "
+              << (mismatchesAfter - run.mismatchesBefore) << '\n'
+              << std::flush;
+    if (mismatchesAfter != run.mismatchesBefore)
+        std::wcerr << L"[W8.2-VERIFY] first difference from a whole build: " << DxUi::DebugGetAccessibilityFirstProgramMismatchForTest() << L'\n';
+    Require(mismatchesAfter == run.mismatchesBefore, "every incremental publication equals a whole build of the same tree");
 #endif
-        {
-            std::optional<DxUi::TestSupport::ScopedTestDeadline> fixtureDeadline;
-            if (isFixtureSuite(name))
-                fixtureDeadline.emplace(name);
-            suite();
-        }
-#if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
-        frameVerifier.reset();
-        const FrameVerifier::Totals framesAfter = FrameVerifier::Read();
-        std::cerr << "[W4.10-VERIFY] " << name << ": verified " << (framesAfter.verified - framesBefore.verified) << ", mismatches "
-                  << (framesAfter.mismatches - framesBefore.mismatches) << '\n'
-                  << std::flush;
-        FrameVerifier::PrintReferencePaintDrops(name); // W4.9 (noinline: adds nothing to this frame's stack)
-        Require(framesAfter.mismatches == framesBefore.mismatches,
-                "W4.10: every region or culled frame equals the same scene painted whole with regions and culling off");
-        if (DxUi::Detail::LayoutScopeVerificationEnabled())
-        {
-            const DxUi::Detail::LayoutScopeVerificationTotals layoutsAfter = DxUi::Detail::ReadLayoutScopeVerificationTotals();
-            std::cerr << "[W6.3-VERIFY] " << name << ": verified " << (layoutsAfter.verified - layoutsBefore.verified) << ", mismatches "
-                      << (layoutsAfter.mismatches - layoutsBefore.mismatches) << '\n'
-                      << std::flush;
-            Require(layoutsAfter.mismatches == layoutsBefore.mismatches, "W6.3: every pruned preparation pass equals a whole layout");
-        }
-        DxUi::DebugSetAccessibilityIncrementalVerificationForTest(false);
-        uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
-        DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(verifiedAfter, mismatchesAfter);
-        std::cerr << "[W8.2-VERIFY] " << name << ": verified " << (verifiedAfter - verifiedBefore) << ", mismatches " << (mismatchesAfter - mismatchesBefore)
-                  << '\n'
-                  << std::flush;
-        if (mismatchesAfter != mismatchesBefore)
-            std::wcerr << L"[W8.2-VERIFY] first difference from a whole build: " << DxUi::DebugGetAccessibilityFirstProgramMismatchForTest() << L'\n';
-        Require(mismatchesAfter == mismatchesBefore, "every incremental publication equals a whole build of the same tree");
-#endif
-        DxUi::Ui::AnimationDispatcher::GetInstance().Shutdown();
-        std::cerr << std::format("[DONE] {} ({:.3f} s)\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count())
-                  << std::flush;
-    };
+    DxUi::Ui::AnimationDispatcher::GetInstance().Shutdown();
+    std::cerr << std::format("[DONE] {} ({:.3f} s)\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - run.started).count())
+              << std::flush;
+}
 
-    if (watchdogSelfTest.has_value())
+// Its frame stays under the suite's tests: one pointer beside the callable.
+template <typename Suite> void RunSuite(const char* name, Suite&& suite)
+{
+    const std::unique_ptr<SuiteRun> run = BeginSuite(name);
+    suite();
+    EndSuite(name, *run);
+}
+
+// The two generator suites, with their output paths in frames of their own.
+__declspec(noinline) void RunGallerySuite(RunnerOptions& options)
+{
+    const std::filesystem::path outputPath = options.galleryOutputPath.value_or(GetDxUiTestArtifactPath(L"DxUiControlGallery.png"));
+    RunSuite("Gallery",
+             [&]
+    {
+        if (options.galleryTileRequested)
+        {
+            if (options.galleryScalePercents.empty())
+                options.galleryScalePercents.push_back(100u);
+            RunGalleryTileCaptures(options.galleryOutputDirectory.value(),
+                                   options.galleryScalePercents,
+                                   options.galleryTileFilters,
+                                   options.galleryThemeSlugs,
+                                   options.galleryForceWarp);
+        }
+        else if (options.galleryOutputDirectory.has_value())
+        {
+            RunGalleryGeneratorPerTheme(options.galleryOutputDirectory.value());
+        }
+        else
+        {
+            RunGalleryGenerator(outputPath);
+        }
+    });
+}
+
+__declspec(noinline) void RunButtonContrastSuite(const RunnerOptions& options)
+{
+    const std::filesystem::path outputPath = options.buttonAuditOutputPath.value_or(GetDxUiTestArtifactPath(L"DxUiButtonContrast.png"));
+    RunSuite("ButtonContrast", [&] { RunButtonContrastAuditGenerator(outputPath); });
+}
+
+__declspec(noinline) int FinishSelectedSuites(const RunnerOptions& options, bool ranAnySuite);
+
+__declspec(noinline) int RunSelectedSuites(RunnerSession& session)
+{
+    RunnerOptions& options = session.options;
+    if (options.watchdogSelfTest.has_value())
     {
         // Two of the three never return, so with the watchdog on the run ends inside them; returning from either is the failure.
-        if (watchdogSelfTest.value() == L"progress")
+        if (options.watchdogSelfTest.value() == L"progress")
         {
-            runSuite("WatchdogSelfTestProgress", RunWatchdogSelfTestProgress);
+            RunSuite("WatchdogSelfTestProgress", RunWatchdogSelfTestProgress);
             std::cout << "The watchdog self-test ended by itself.\n";
             return 0;
         }
-        if (watchdogSelfTest.value() == L"fixture")
-            runSuite("WatchdogSelfTestFixture", RunWatchdogSelfTestFixture);
+        if (options.watchdogSelfTest.value() == L"fixture")
+            RunSuite("WatchdogSelfTestFixture", RunWatchdogSelfTestFixture);
         else
-            runSuite("WatchdogSelfTest", RunWatchdogSelfTest);
+            RunSuite("WatchdogSelfTest", RunWatchdogSelfTest);
         std::cerr << "FAILED: the watchdog self-test returned, so nothing ended it.\n";
         return 1;
     }
 
-    bool ranAnySuite = false;
-    if (suiteFilter.has_value() && shouldRunSuite("MenuTextLayoutResources"))
+    const auto shouldRunSuite = [&options](const char* name) { return ShouldRunSuite(options, name); };
+    bool ranAnySuite          = false;
+    if (options.suiteFilter.has_value() && shouldRunSuite("MenuTextLayoutResources"))
     {
-        runSuite("MenuTextLayoutResources", RunMenuTextLayoutResourceTests);
+        RunSuite("MenuTextLayoutResources", RunMenuTextLayoutResourceTests);
         ranAnySuite = true;
     }
-    if (suiteFilter.has_value() && shouldRunSuite("MenuResourceScaling"))
+    if (options.suiteFilter.has_value() && shouldRunSuite("MenuResourceScaling"))
     {
-        runSuite("MenuResourceScaling", RunMenuResourceScalingTests);
+        RunSuite("MenuResourceScaling", RunMenuResourceScalingTests);
         ranAnySuite = true;
     }
-    if (suiteFilter.has_value() && shouldRunSuite("MenuResources"))
+    if (options.suiteFilter.has_value() && shouldRunSuite("MenuResources"))
     {
-        runSuite("MenuResources", RunMenuResourceTests);
+        RunSuite("MenuResources", RunMenuResourceTests);
         ranAnySuite = true;
     }
-    if (suiteFilter.has_value() && shouldRunSuite("Gallery"))
+    if (options.suiteFilter.has_value() && shouldRunSuite("Gallery"))
     {
-        const std::filesystem::path outputPath = galleryOutputPath.value_or(GetDxUiTestArtifactPath(L"DxUiControlGallery.png"));
-        runSuite("Gallery",
-                 [&]
-        {
-            if (galleryTileRequested)
-            {
-                if (galleryScalePercents.empty())
-                    galleryScalePercents.push_back(100u);
-                RunGalleryTileCaptures(galleryOutputDirectory.value(), galleryScalePercents, galleryTileFilters, galleryThemeSlugs, galleryForceWarp);
-            }
-            else if (galleryOutputDirectory.has_value())
-            {
-                RunGalleryGeneratorPerTheme(galleryOutputDirectory.value());
-            }
-            else
-            {
-                RunGalleryGenerator(outputPath);
-            }
-        });
+        RunGallerySuite(options);
         ranAnySuite = true;
     }
-    if (suiteFilter.has_value() && shouldRunSuite("ButtonContrast"))
+    if (options.suiteFilter.has_value() && shouldRunSuite("ButtonContrast"))
     {
-        const std::filesystem::path outputPath = buttonAuditOutputPath.value_or(GetDxUiTestArtifactPath(L"DxUiButtonContrast.png"));
-        runSuite("ButtonContrast", [&] { RunButtonContrastAuditGenerator(outputPath); });
+        RunButtonContrastSuite(options);
         ranAnySuite = true;
     }
-    if (suiteFilter.has_value() && shouldRunSuite("MenuExitLifetime"))
+    if (options.suiteFilter.has_value() && shouldRunSuite("MenuExitLifetime"))
     {
-        runSuite("MenuExitLifetime", RunMenuExitLifetimeTests);
+        RunSuite("MenuExitLifetime", RunMenuExitLifetimeTests);
         return 1; // This probe succeeds only through the explicit CRT-exit path.
     }
     if (shouldRunSuite("Grid"))
     {
-        runSuite("Grid", RunGridTests);
+        RunSuite("Grid", RunGridTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("Theme"))
     {
-        runSuite("Theme", RunThemeTests);
+        RunSuite("Theme", RunThemeTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("Control"))
     {
-        runSuite("Control", RunControlTests);
+        RunSuite("Control", RunControlTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("Menu"))
     {
-        runSuite("Menu", RunMenuTests);
+        RunSuite("Menu", RunMenuTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("NewControls"))
     {
-        runSuite("NewControls", RunNewControlTests);
+        RunSuite("NewControls", RunNewControlTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("EditorControls"))
     {
-        runSuite("EditorControls", RunEditorControlTests);
+        RunSuite("EditorControls", RunEditorControlTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("TextField"))
     {
-        runSuite("TextField", RunTextFieldTests);
+        RunSuite("TextField", RunTextFieldTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("NativeTextInput"))
     {
-        runSuite("NativeTextInput", RunNativeTextInputTests);
+        RunSuite("NativeTextInput", RunNativeTextInputTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("ComboBox"))
     {
-        runSuite("ComboBox", RunComboBoxTests);
+        RunSuite("ComboBox", RunComboBoxTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("WindowHost"))
     {
-        runSuite("WindowHost", RunWindowHostTests);
+        RunSuite("WindowHost", RunWindowHostTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("Tree"))
     {
-        runSuite("Tree", RunTreeTests);
+        RunSuite("Tree", RunTreeTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("MultilineText"))
     {
-        runSuite("MultilineText", RunMultilineTextTests);
+        RunSuite("MultilineText", RunMultilineTextTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("ReadOnly"))
     {
-        runSuite("ReadOnly", RunReadOnlyTests);
+        RunSuite("ReadOnly", RunReadOnlyTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("Tooltip"))
     {
-        runSuite("Tooltip", RunTooltipTests);
+        RunSuite("Tooltip", RunTooltipTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("Rendering"))
     {
-        runSuite("Rendering",
+        RunSuite("Rendering",
                  []
         {
             RunRenderingTests();
@@ -794,23 +935,29 @@ int wmain(int argc, wchar_t** argv)
     }
     if (shouldRunSuite("Animation"))
     {
-        runSuite("Animation", RunAnimationTests);
+        RunSuite("Animation", RunAnimationTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("Accessibility"))
     {
-        runSuite("Accessibility", RunAccessibilityTests);
+        RunSuite("Accessibility", RunAccessibilityTests);
         ranAnySuite = true;
     }
     if (shouldRunSuite("InteractiveLease"))
     {
-        runSuite("InteractiveLease", RunInteractiveLeaseTests);
+        RunSuite("InteractiveLease", RunInteractiveLeaseTests);
         ranAnySuite = true;
     }
 
+    return FinishSelectedSuites(options, ranAnySuite);
+}
+
+// The run's end: an unknown suite or test name, a failure deferred past fixture cleanup, or success.
+__declspec(noinline) int FinishSelectedSuites(const RunnerOptions& options, bool ranAnySuite)
+{
     if (! ranAnySuite)
     {
-        std::wcerr << L"Unknown suite filter: " << suiteFilter.value_or(L"<empty>") << L'\n';
+        std::wcerr << L"Unknown suite filter: " << options.suiteFilter.value_or(L"<empty>") << L'\n';
         return 2;
     }
     if (const std::vector<std::string> unknownTests = UnmatchedDxUiTestNames(); ! unknownTests.empty())
@@ -830,4 +977,44 @@ int wmain(int argc, wchar_t** argv)
     }
     std::cout << "All DxUi tests passed.\n";
     return 0;
+}
+
+// The suite run: its session lives on the heap, so this frame holds one pointer while the suites run.
+__declspec(noinline) int RunSuitesCommand(int argc, wchar_t** argv)
+{
+    const auto session = std::make_unique<RunnerSession>();
+    if (const int parsed = ParseRunnerOptions(argc, argv, session->options); parsed >= 0)
+        return parsed;
+    if (const int started = StartRunnerSession(*session); started >= 0)
+        return started;
+    return RunSelectedSuites(*session);
+}
+} // namespace
+
+// The main thread runs every test, so every byte of this frame and of the frames above (RunSuitesCommand and what it calls) is
+// taken from each test's stack headroom; the commands and the suite run live in functions of their own.
+int wmain(int argc, wchar_t** argv)
+{
+    DxUiTestFailureReports::RouteAwayFromDialogs();
+    // Tests drive their windows with UpdateWindow and SendMessage and seldom run a message loop. After five seconds
+    // without one, Windows would mark such a window hung and ghost it, after which its invalidations leave no update
+    // region: a slow (ASan) run then failed paint assertions at whichever step crossed that wall-clock line. No test
+    // here wants the shell's stand-in for a hung window.
+    DisableProcessWindowsGhosting();
+    int exitCode = RunEarlyCommand(argc, argv);
+    if (exitCode >= 0)
+        return exitCode;
+
+    if (FAILED(DxUiFailureTests::ConfigureFailureEvidence()) || FAILED(DxUiFailureTests::InstallFailureHost()))
+        return 1;
+    const auto failureHost = wil::scope_exit([]() noexcept
+    {
+        const HRESULT result = DxUiFailureTests::UninstallFailureHost();
+        if (FAILED(result))
+            DxUi::Failure::FailContract(result);
+    });
+    exitCode               = RunHostedCommand(argc, argv);
+    if (exitCode >= 0)
+        return exitCode;
+    return RunSuitesCommand(argc, argv);
 }
