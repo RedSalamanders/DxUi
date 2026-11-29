@@ -1184,7 +1184,13 @@ remain supported. These are logical work/capacity bounds, not timing guarantees.
 
 `DxUi/MarkdownSyntax.h` starts the owned parser independently of the v0 renderer.
 It retains exact Unicode source, root block ranges, a container/leaf tree and an
-independent complete lexical partition. Block recognition covers nested/lazy
+independent complete lexical partition. Since API revision 6 the source is a
+`TextSequence` and each collection a `RecordSequence` (`DxUi/RichRecords.h`):
+records come back by value with absolute offsets and indices (keep a copy or the
+index, never the address of an element), their strings are views borrowed from
+the parse, and `SliceInBlock(range)` reads a record's own
+range in place while `Slice(range, buffer)` reads any range (see
+[upgrade](upgrade.md#markdown-syntax-records-read-on-demand)). Block recognition covers nested/lazy
 quotes and lists, tight/loose and empty items, headings, thematic breaks,
 indented/fenced code, seven HTML forms and multiline reference definitions. Original
 delimiters, trivia, unknown constructs, mixed line endings and entity spellings
@@ -1258,10 +1264,14 @@ editor->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::CommonMark03
 // Continue the host's ordinary preparation turns. This query never drains them.
 if (auto syntax = editor->GetMarkdownSyntax())
 {
-    auto exactSource = syntax->Source(); // Borrow while retaining syntax.
-    const auto& rootBlocks = syntax->Blocks();
-    const auto& nodes = syntax->Nodes(); // nodes[0] is the document root.
+    auto exactSource = syntax->Source(); // A TextSequence: borrow while retaining syntax.
+    auto rootBlocks  = syntax->Blocks(); // Record sequences, held by value.
+    auto nodes       = syntax->Nodes();  // nodes[0] is the document root.
     auto documentIdentity = syntax->DocumentIdentity();
+    // A node's own range lies in one top-level block: read it in place.
+    auto firstBlock = nodes[0].firstChild != DxUi::RichText::MarkdownNoNode
+                          ? syntax->SliceInBlock(nodes[nodes[0].firstChild].block.source)
+                          : std::wstring_view{};
 }
 // Optional analysis can be disabled without editing source or history.
 editor->SetMarkdownAnalysisProfile(std::nullopt);

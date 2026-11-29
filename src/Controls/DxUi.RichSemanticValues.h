@@ -61,11 +61,10 @@ inline void NormalizeSemanticLeaf(const MarkdownSyntax& syntax, std::size_t node
     // envelope literally, including its fences. Content lines still exclude
     // those fences for the metadata parser; no decoded value edits the source.
     const MarkdownContentLine envelope{node.block.source, 0u};
-    const auto lines = node.block.kind == MarkdownBlockKind::FrontMatter || node.block.kind == MarkdownBlockKind::FootnoteDefinition
-                           ? std::span<const MarkdownContentLine>(&envelope, 1u)
-                           : std::span<const MarkdownContentLine>(node.lines);
-    for (const auto& line : lines)
+    const bool whole = node.block.kind == MarkdownBlockKind::FrontMatter || node.block.kind == MarkdownBlockKind::FootnoteDefinition;
+    for (std::size_t lineIndex = 0u, lineCount = whole ? 1u : node.lines.size(); lineIndex < lineCount; ++lineIndex)
     {
+        const auto line = whole ? envelope : node.lines[lineIndex];
         for (unsigned space = 0u; space < line.leadingSpaces; ++space)
             result.Append(L' ', {line.source.first, line.source.first}, true);
         for (auto offset = line.source.first; offset < line.source.last;)

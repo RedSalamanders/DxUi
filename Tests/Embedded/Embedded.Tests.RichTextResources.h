@@ -60,7 +60,8 @@ static void TestRichExportAllocationFailures()
     }
     const auto document =
         RichSemanticDocumentTests::Build(L"# Caf\u00e9\n\n1. **one**\n2. [two](https://example.test) [go](#caf%C3%A9)\n", MarkdownProfile::RichMarkdown);
-    const std::wstring source(document->Syntax()->Source());
+    std::wstring source(0u, L' ');
+    document->Syntax()->Source().CopyTo(source);
     const std::wstring display(document->Map().Display());
     size_t requests{};
     {

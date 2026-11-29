@@ -493,6 +493,12 @@ consumer, never closed by a library change.
    `AdvanceAnimation` returning `EmbeddedAnimationRequest`). Native hosting is unchanged.
 2. One user-settings call (`W3.5`): `ControlHost::RefreshUserSettings()` re-reads every user setting a host keeps; an
    application calls it for embedded views and for native hosts on child windows.
+3. Markdown syntax records read on demand (`W7.1`): `MarkdownSyntax::Source()` returns a `TextSequence` and the record
+   accessors (`Blocks`, `Nodes`, `EmptyLines`, `Lexemes`, `Inlines`, `Diagnostics`, `Footnotes`, `FootnoteReferences`) return
+   `RecordSequence` values computed on read with revision 5's absolute values, each record returned by value as
+   exactly its record type; inline and footnote strings are views borrowed from the parse, `FootnoteReferenceFor`
+   returns an optional, and the one-argument `Slice` is replaced by
+   `SliceInBlock(range)` and `Slice(range, buffer)`.
 
 Native frame pacing (`W3.6`) breaks no source but changes `ControlHost`'s object layout (new data members) and what
 `UpdateWindow` guarantees on a native host's window; the [upgrade guide](../../docs/upgrade.md#api-6) says what a consumer

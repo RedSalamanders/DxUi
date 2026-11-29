@@ -1,5 +1,6 @@
 #include "Controls.Tests.RichTextAccessibility.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls/DxUi.MarkdownSyntaxAccess.h"
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Embedded.Tests.EmbeddedUiaBridge.h"
 #include "GraphicsFixture.h"
@@ -14,6 +15,11 @@ namespace
 {
 using namespace DxUi;
 constexpr std::wstring_view EditorId = L"rich.source";
+// The parse whose storage a publication reads: two publications share their parse exactly when it is the same.
+const void* ParsedStorage(const RichText::MarkdownSyntax& syntax) noexcept
+{
+    return RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(syntax);
+}
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -1508,7 +1514,7 @@ void ReadOnlyParsedSnapshotAdoption(bool embedded)
     const auto independent = mirror->GetMarkdownSyntax();
     const auto lines       = mirror->GetSourceVisualLineRanges(*fixture.controls);
     const auto before      = mirror->DebugGetState();
-    Require(independent && &independent->Nodes() != &owner->Nodes() && before.scrollOffsetDip > 0.0f && before.sourceInkRangeCount > 0u,
+    Require(independent && ParsedStorage(*independent) != ParsedStorage(*owner) && before.scrollOffsetDip > 0.0f && before.sourceInkRangeCount > 0u,
             "ordinary fallback independently parses and colors a scrolled source view");
     WindowHostBitmapCapture oracle;
     if (! embedded)
@@ -1528,7 +1534,7 @@ void ReadOnlyParsedSnapshotAdoption(bool embedded)
     Require(mirror->TryAdoptReadOnlyMarkdownSyntax(source, owner) == S_OK, "compatible completed syntax is adopted");
     const auto adopted = mirror->GetMarkdownSyntax();
     const auto staged  = mirror->DebugGetState();
-    Require(adopted && adopted != owner && &adopted->Nodes() == &owner->Nodes() && adopted->Revision() == revision &&
+    Require(adopted && adopted != owner && ParsedStorage(*adopted) == ParsedStorage(*owner) && adopted->Revision() == revision &&
                 adopted->DocumentIdentity() != owner->DocumentIdentity(),
             "target shares the immutable AST with its own local revision and document namespace");
     Require(staged.layoutReady && staged.preparationAdvances == before.preparationAdvances && staged.scrollOffsetDip == before.scrollOffsetDip &&
@@ -1567,7 +1573,7 @@ void ReadOnlyParsedSnapshotAdoption(bool embedded)
     mirror->SetOnSelectionChanged({});
     mirror->SetText(L"**ordinary fallback**");
     fixture.PublishVisuals();
-    Require(mirror->GetMarkdownSyntax() && &mirror->GetMarkdownSyntax()->Nodes() != &adopted->Nodes() &&
+    Require(mirror->GetMarkdownSyntax() && ParsedStorage(*mirror->GetMarkdownSyntax()) != ParsedStorage(*adopted) &&
                 mirror->GetMarkdownSyntax()->DocumentIdentity() != adopted->DocumentIdentity() && mirror->DebugGetState().sourceInkRangeCount > 0u,
             "a later unrelated source independently parses with a new identity and full source coloring");
 }

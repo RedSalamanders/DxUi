@@ -2,6 +2,7 @@
 #include "DxUi.RichSemanticHtml.h"
 #include "DxUi.RichSourceWindow.h"
 #include "DxUi.SemanticExtensions.h"
+#include "DxUi.TextWindow.h"
 #include "Support/WorkCounters.h"
 #include <DxUi/Failure.h>
 #include <algorithm>
@@ -31,7 +32,7 @@ struct ImagePresentation
     MarkdownAlignment alignment{};
     MarkdownRange caption{};
 };
-std::optional<ImagePresentation> ParseImagePresentation(std::wstring_view source, std::size_t first, std::size_t last)
+template <class Text> std::optional<ImagePresentation> ParseImagePresentation(const Text& source, std::size_t first, std::size_t last)
 {
     if (first >= last || last > source.size() || last - first > 512u || source[first] != L'{' || source[last - 1u] != L'}')
         return std::nullopt;
@@ -681,10 +682,12 @@ struct SemanticBuilder::Preparation
             return CountFullBuild(FullBuild::Capacity);
         // Edit envelope: the unchanged prefix and suffix of the two sources.
         const auto a = oldSyntax.Source(), b = syntax.Source();
-        const auto limit  = std::min(a.size(), b.size());
-        const auto prefix = static_cast<std::size_t>(std::mismatch(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(limit), b.begin()).first - a.begin());
-        const auto suffix =
-            static_cast<std::size_t>(std::mismatch(a.rbegin(), a.rbegin() + static_cast<std::ptrdiff_t>(limit - prefix), b.rbegin()).first - a.rbegin());
+        const auto limit = std::min(a.size(), b.size());
+        std::size_t prefix{}, suffix{};
+        while (prefix < limit && a[prefix] == b[prefix])
+            ++prefix;
+        while (suffix < limit - prefix && a[a.size() - 1u - suffix] == b[b.size() - 1u - suffix])
+            ++suffix;
         const auto& nodes = syntax.Nodes();
         for (auto child = nodes[0u].firstChild; child != MarkdownNoNode; child = nodes[child].nextSibling)
             topNodes.push_back(child);
@@ -1216,7 +1219,7 @@ struct SemanticBuilder::Preparation
             --line.last;
         if (line.last - line.first > 580u)
             return;
-        const auto text = source.substr(line.first, line.last - line.first);
+        const auto text = document->syntax_->SliceInBlock(line); // One content line of a paragraph.
         if (! text.starts_with(L"*["))
             return;
         const auto close = text.find(L"]:", 2u);
@@ -1347,7 +1350,7 @@ struct SemanticBuilder::Preparation
             end = paragraph.block.source.last;
         if (end <= first || end - first > 512u)
             return std::nullopt;
-        auto line = source.substr(first, end - first);
+        auto line = document->syntax_->SliceInBlock({first, end}); // Inside the quote's first paragraph.
         if (! line.starts_with(L"[!"))
             return std::nullopt;
         const auto close = line.find(L']', 2u);
@@ -1385,7 +1388,7 @@ struct SemanticBuilder::Preparation
         while (titleEnd > cursor && (line[titleEnd - 1u] == L' ' || line[titleEnd - 1u] == L'\t'))
             --titleEnd;
         const auto label = cursor < titleEnd ? MarkdownRange{first + cursor, first + titleEnd} : MarkdownRange{first + 2u, first + close};
-        const auto title = source.substr(label.first, label.last - label.first);
+        const auto title = document->syntax_->SliceInBlock(label);
         if (title.size() > 256u || title.find_first_of(L"*_`[]<>\\~^$=+") != title.npos)
             return std::nullopt;
         auto skip = end;
@@ -1799,7 +1802,7 @@ struct SemanticBuilder::Preparation
         if (node.kind == MarkdownInlineKind::Image && document->syntax_->Profile() == MarkdownProfile::RichMarkdown && node.nextSibling != MarkdownNoNode)
         {
             const auto& suffix = document->syntax_->Inlines()[node.nextSibling];
-            const auto source  = document->syntax_->Source();
+            const Detail::TextWindow source(document->syntax_->Source());
             if (suffix.source.first == node.source.last && suffix.source.first < source.size() && source[suffix.source.first] == L'{' &&
                 ! normalized.units.empty() && suffix.source.first < normalized.units.back().source.last &&
                 (visit.clipLast == MarkdownNoNode || suffix.source.first < visit.clipLast))
@@ -1913,7 +1916,7 @@ struct SemanticBuilder::Preparation
             const auto element = Element(role, node.source, parent);
             if (element == MarkdownNoNode)
                 return;
-            output.Emit(document->syntax_->Slice(node.source), node.source, DisplaySpanKind::Source, flags | Code, visit.heading);
+            output.Emit(document->syntax_->SliceInBlock(node.source), node.source, DisplaySpanKind::Source, flags | Code, visit.heading);
             auto& formula        = document->elements_[element];
             formula.display.last = output.text.size();
             formula.name         = node.value;
@@ -1938,7 +1941,7 @@ struct SemanticBuilder::Preparation
                 return result;
             };
             const auto records = expression ? count(count, expression->root) : 0u;
-            const auto raw     = document->syntax_->Slice(node.source);
+            const auto raw     = document->syntax_->SliceInBlock(node.source);
             const bool display = raw.starts_with(L"$$") || raw.starts_with(L"\\[");
             if (expression && *expression && (display || (expression->root.text != L"tag" && ! rowTags)) && extensions.CanAdmitRecords(records) &&
                 extensions.CanAdmitObject())
@@ -1965,7 +1968,7 @@ struct SemanticBuilder::Preparation
                 formula.title = capacity         ? Label(AccessibilityTextId::EquationCapacity)
                                 : sourceFallback ? Label(AccessibilityTextId::EquationViewFallback)
                                                  : Label(AccessibilityTextId::UnsupportedEquation);
-                output.Emit(document->syntax_->Slice(node.source), node.source, DisplaySpanKind::Source, flags | Code, visit.heading);
+                output.Emit(document->syntax_->SliceInBlock(node.source), node.source, DisplaySpanKind::Source, flags | Code, visit.heading);
                 formula.display.last = output.text.size();
             }
             return;
@@ -1973,7 +1976,7 @@ struct SemanticBuilder::Preparation
         if (literalPresentation)
         {
             const MarkdownRange raw{node.source.first, presentationEnd};
-            output.Emit(document->syntax_->Slice(raw), raw, DisplaySpanKind::Source, flags | Code, visit.heading);
+            output.Emit(document->syntax_->SliceInBlock(raw), raw, DisplaySpanKind::Source, flags | Code, visit.heading);
             return;
         }
         if (node.kind == MarkdownInlineKind::Link || node.kind == MarkdownInlineKind::Image)
@@ -2005,7 +2008,7 @@ struct SemanticBuilder::Preparation
                 if (presentation && presentation->caption.first != presentation->caption.last)
                 {
                     output.Generated(L"\n", presentation->caption.first, flags, visit.heading);
-                    output.Generated(document->syntax_->Slice(presentation->caption), presentation->caption.first, flags, visit.heading);
+                    output.Generated(document->syntax_->SliceInBlock(presentation->caption), presentation->caption.first, flags, visit.heading);
                 }
                 return;
             }
@@ -2034,7 +2037,7 @@ struct SemanticBuilder::Preparation
                         visit.heading);
         else if (node.kind == MarkdownInlineKind::FootnoteReference)
         {
-            const auto* binding = document->syntax_->FootnoteReferenceFor(visit.node);
+            const auto binding = document->syntax_->FootnoteReferenceFor(visit.node);
             if (binding && binding->footnote != MarkdownNoNode && binding->occurrence)
             {
                 const auto& note   = document->syntax_->Footnotes()[binding->footnote];
@@ -2099,7 +2102,7 @@ struct SemanticBuilder::Preparation
         }
         while (last > first && (source[last - 1u] == L' ' || source[last - 1u] == L'\t'))
             --last;
-        const auto text = source.substr(first, last - first);
+        const auto text = document->syntax_->SliceInBlock({first, last}); // Inside one content line.
         if (text.empty() || text.size() > 1024u || text.find_first_of(L"<>") != text.npos || (! index && text.find_first_of(L"*_`[]\\~^$=+") != text.npos))
             return std::nullopt;
         return MarkdownRange{first, last};
@@ -2245,7 +2248,7 @@ struct SemanticBuilder::Preparation
                  : document->syntax_->Nodes()[visit.node].alignment});
         return index;
     }
-    static std::size_t FirstVisibleChild(const std::vector<MarkdownNode>& nodes, const MarkdownNode& owner)
+    static std::size_t FirstVisibleChild(const RecordSequence<MarkdownNode>& nodes, const MarkdownNode& owner)
     {
         auto child = owner.firstChild;
         while (child != MarkdownNoNode &&
@@ -2253,7 +2256,7 @@ struct SemanticBuilder::Preparation
             child = nodes[child].nextSibling;
         return child;
     }
-    static bool SeparateMarker(const std::vector<MarkdownNode>& nodes, const MarkdownNode& item)
+    static bool SeparateMarker(const RecordSequence<MarkdownNode>& nodes, const MarkdownNode& item)
     {
         const auto first = FirstVisibleChild(nodes, item);
         if (first == MarkdownNoNode)
@@ -2382,7 +2385,7 @@ struct SemanticBuilder::Preparation
         const auto& node   = syntax.Nodes()[visit.node];
         if (syntax.Profile() != MarkdownProfile::RichMarkdown || node.block.kind != MarkdownBlockKind::FencedCode)
             return false;
-        auto info = syntax.Slice(node.block.info);
+        auto info = syntax.SliceInBlock(node.block.info);
         while (! info.empty() && (info.back() == L' ' || info.back() == L'\t'))
             info.remove_suffix(1u);
         if (! info.starts_with(L"mermaid") || (info.size() > 7u && info[7u] != L' ' && info[7u] != L'\t'))
@@ -2776,7 +2779,7 @@ struct SemanticBuilder::Preparation
             close = BeginLeafParagraph(visit, true);
             if (capacityExceeded)
                 return;
-            output.Emit(syntax.Slice(node.block.source), node.block.source, DisplaySpanKind::Source, Code, 0u);
+            output.Emit(syntax.SliceInBlock(node.block.source), node.block.source, DisplaySpanKind::Source, Code, 0u);
             visits.push_back(close);
             return;
         }
@@ -2818,7 +2821,7 @@ struct SemanticBuilder::Preparation
             visits.push_back(close);
             return;
         }
-        auto fenceInfo = syntax.Slice(node.block.info);
+        auto fenceInfo = syntax.SliceInBlock(node.block.info);
         while (! fenceInfo.empty() && (fenceInfo.back() == L' ' || fenceInfo.back() == L'\t'))
             fenceInfo.remove_suffix(1u);
         const bool mathFence = syntax.Profile() == MarkdownProfile::RichMarkdown && node.block.kind == MarkdownBlockKind::FencedCode &&
@@ -2869,7 +2872,7 @@ struct SemanticBuilder::Preparation
                                 : capacity            ? Label(AccessibilityTextId::EquationCapacity)
                                 : sourceFallback      ? Label(AccessibilityTextId::EquationViewFallback)
                                                       : Label(AccessibilityTextId::UnsupportedEquation);
-                output.Emit(syntax.Slice(node.block.source), node.block.source, DisplaySpanKind::Source, Code, 0u);
+                output.Emit(syntax.SliceInBlock(node.block.source), node.block.source, DisplaySpanKind::Source, Code, 0u);
             }
             visits.push_back(close);
             return;
@@ -2887,7 +2890,7 @@ struct SemanticBuilder::Preparation
             close         = BeginLeafParagraph(visit, true);
             if (capacityExceeded)
                 return;
-            output.Emit(syntax.Slice(node.block.source), node.block.source, DisplaySpanKind::Source, Code, 0u);
+            output.Emit(syntax.SliceInBlock(node.block.source), node.block.source, DisplaySpanKind::Source, Code, 0u);
             visits.push_back(close);
             return;
         }
@@ -3148,11 +3151,11 @@ struct SemanticBuilder::Preparation
             if (callout->foldable)
                 output.Generated(calloutExpanded ? L"\u25be " : L"\u25b8 ", callout->marker.first, Bold, 0u);
             output.Generated(L"! ", callout->marker.first, Bold, 0u);
-            output.Emit(syntax.Slice(callout->label), callout->label, DisplaySpanKind::Source, Bold, 0u);
+            output.Emit(syntax.SliceInBlock(callout->label), callout->label, DisplaySpanKind::Source, Bold, 0u);
             document->paragraphs_[paragraph].display.last = output.text.size();
             CloseElement(header);
-            document->elements_[header].name.assign(syntax.Slice(callout->label));
-            document->elements_[visit.element].name.assign(syntax.Slice(callout->label));
+            document->elements_[header].name.assign(syntax.SliceInBlock(callout->label));
+            document->elements_[visit.element].name.assign(syntax.SliceInBlock(callout->label));
             output.Generated(L"\n", callout->marker.last, visit.flags, 0u);
         }
         auto close  = visit;
@@ -3268,9 +3271,10 @@ struct SemanticBuilder::Preparation
             if (Detail::testSemanticMapDefect && ! output.spans.empty())
                 output.spans.pop_back();
 #endif
-            // The map lends the immutable syntax source instead of copying it.
+            // The map lends the immutable syntax source instead of copying it. W7.1 commit 4 (the semantic display map) must
+            // remove this ContiguousText caller; commit 5 deletes ContiguousText.
             const auto mapResult = Detail::SourceDisplayMapAccess::TryBuildBorrowed(
-                document->syntax_, document->syntax_->Source(), std::move(output.text), std::move(output.spans), document->map_);
+                document->syntax_, Detail::ContiguousText(document->syntax_->Source()), std::move(output.text), std::move(output.spans), document->map_);
             if (mapResult == SourceResult::CapacityExceeded)
             {
                 capacityExceeded = true;
@@ -3470,7 +3474,8 @@ SourceResult SemanticBuilder::TryBeginWithNativeFallbacks(std::shared_ptr<const 
         return SourceResult::InvalidSource;
     if (syntax->SourceRegionNode() != MarkdownNoNode && sourceBlock != syntax->SourceRegionNode())
         return SourceResult::InvalidRange;
-    if (! IsValidSourceUtf16(syntax->Source()))
+    // W7.1 commit 5 must remove this ContiguousText caller (validate unit by unit) and delete ContiguousText.
+    if (! IsValidSourceUtf16(Detail::ContiguousText(syntax->Source())))
         return SourceResult::InvalidSource;
     if (syntax->Source().size() > Document::MaximumUnits || syntax->Nodes().size() > SemanticDocument::MaximumElements ||
         syntax->Inlines().size() > SemanticDocument::MaximumElements - syntax->Nodes().size())
@@ -3499,11 +3504,13 @@ SourceResult SemanticBuilder::TryBeginWithNativeFallbacks(std::shared_ptr<const 
         const bool diagram = ! inlineMath && std::ranges::any_of(syntax->Nodes(),
                                                                  [&](const auto& node)
         {
-            auto info = syntax->Slice(node.block.info);
+            // Only a fenced code node (never the document node) has its info read.
+            if (node.block.kind != MarkdownBlockKind::FencedCode || node.block.source != range)
+                return false;
+            auto info = syntax->SliceInBlock(node.block.info);
             while (! info.empty() && (info.back() == L' ' || info.back() == L'\t'))
                 info.remove_suffix(1u);
-            return node.block.kind == MarkdownBlockKind::FencedCode && node.block.source == range &&
-                   ((info.starts_with(L"mermaid") && (info.size() == 7u || info[7u] == L' ' || info[7u] == L'\t')) || info == L"math" || info == L"latex" ||
+            return ((info.starts_with(L"mermaid") && (info.size() == 7u || info[7u] == L' ' || info[7u] == L'\t')) || info == L"math" || info == L"latex" ||
                     node.block.fenceMarker == L'$' || node.block.fenceMarker == L'[');
         });
         bool scriptHtml = false, scriptMarkdown = false;

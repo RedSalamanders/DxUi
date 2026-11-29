@@ -1393,7 +1393,7 @@ struct PreparedSemanticGeometry::Preparation
     {
         return caretSites.empty() ? index : caretSites[index].index;
     }
-    const MarkdownEmptyLine& EmptyLine(std::size_t index) const noexcept
+    MarkdownEmptyLine EmptyLine(std::size_t index) const noexcept
     {
         return state->document->Syntax()->EmptyLines()[EmptyIndex(index)];
     }
@@ -1662,8 +1662,8 @@ struct PreparedSemanticGeometry::Preparation
                 oldNodes[old.paragraph.markerOwner].identity != state->document->Syntax()->Nodes()[content.markerOwner].identity)
                 return false;
             if (! SameDisplayInput(box->paragraph.display, 0u, old.layout.Content()) ||
-                previousState->document->Syntax()->Slice(oldNodes[old.paragraph.syntaxNode].block.source) !=
-                    state->document->Syntax()->Slice(node.block.source))
+                previousState->document->Syntax()->SliceInBlock(oldNodes[old.paragraph.syntaxNode].block.source) !=
+                    state->document->Syntax()->SliceInBlock(node.block.source))
                 return false;
             box->layout = old.layout;
             ++state->reusedBoxes;
@@ -1752,7 +1752,8 @@ struct PreparedSemanticGeometry::Preparation
         {
             if (left.source.last - left.source.first == right.source.last - right.source.first)
                 DxUi::Detail::Work().rich.tableReuseUnitsCompared += right.source.last - right.source.first;
-            same = old->document->Syntax()->Slice(left.source) == state->document->Syntax()->Slice(right.source);
+            // A table element's source is its table node's own range, inside one top-level block: views, no copy.
+            same = old->document->Syntax()->SliceInBlock(left.source) == state->document->Syntax()->SliceInBlock(right.source);
         }
         if (found != tableMatches.end() && found->table == table)
             *found = {table, previous, same};
@@ -2361,7 +2362,7 @@ struct PreparedSemanticGeometry::Preparation
                         old.paragraph.row == content.row && old.paragraph.column == content.column && old.paragraph.columns == content.columns &&
                         old.width == box->width && old.paragraph.indent == content.indent && old.paragraph.flags == content.flags &&
                         old.paragraph.heading == content.heading && old.paragraph.alignment == content.alignment &&
-                        previousState->document->Syntax()->Slice(priorNode.block.source) == next.document->Syntax()->Slice(node.block.source) &&
+                        previousState->document->Syntax()->SliceInBlock(priorNode.block.source) == next.document->Syntax()->SliceInBlock(node.block.source) &&
                         SameDisplayInput(content.display, CompletedStrike(content), prior))
                     {
                         box->layout = old.layout;
@@ -3212,7 +3213,7 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                 if (element.role == SemanticRole::Code && element.syntaxNode < nodes.size() &&
                     nodes[element.syntaxNode].block.kind == MarkdownBlockKind::FencedCode)
                 {
-                    auto language = work.state->document->Syntax()->Slice(nodes[element.syntaxNode].block.info);
+                    auto language = work.state->document->Syntax()->SliceInBlock(nodes[element.syntaxNode].block.info);
                     while (! language.empty() && (language.front() == L' ' || language.front() == L'\t'))
                         language.remove_prefix(1u);
                     const auto end = language.find_first_of(L" \t\r\n");

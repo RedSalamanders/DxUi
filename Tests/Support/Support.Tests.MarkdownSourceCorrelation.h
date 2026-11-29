@@ -95,7 +95,7 @@ template <typename Check> inline std::shared_ptr<const MarkdownSyntax> Complete(
 inline std::uint64_t Tail(const MarkdownSyntax& syntax)
 {
     for (const auto& node : syntax.Nodes())
-        if (node.block.kind == MarkdownBlockKind::Paragraph && syntax.Slice(node.block.content).find(L"tail") != std::wstring_view::npos)
+        if (node.block.kind == MarkdownBlockKind::Paragraph && syntax.SliceInBlock(node.block.content).find(L"tail") != std::wstring_view::npos)
             return node.identity;
     throw std::runtime_error("correlation identity fixture has no tail paragraph");
 }
@@ -274,7 +274,7 @@ template <typename Check> inline void ClosedRootDifferential(Check&& check)
             const auto& x = a.Inlines()[i];
             const auto& y = b.Inlines()[i];
             check(x.kind == y.kind && x.source == y.source && x.firstChild == y.firstChild && x.nextSibling == y.nextSibling && x.value == y.value &&
-                      x.destination == y.destination && x.title == y.title && x.filteredHtmlOpeners == y.filteredHtmlOpeners,
+                      x.destination == y.destination && x.title == y.title && std::ranges::equal(x.filteredHtmlOpeners, y.filteredHtmlOpeners),
                   "incremental inline and reference resolutions match fresh parse");
         }
         for (size_t i = 0u; i < a.Lexemes().size(); ++i)
@@ -286,7 +286,7 @@ template <typename Check> inline void ClosedRootDifferential(Check&& check)
                   "incremental diagnostics match fresh parse");
         for (size_t i = 0u; i < a.Footnotes().size(); ++i)
             check(a.Footnotes()[i].label == b.Footnotes()[i].label && a.Footnotes()[i].definition == b.Footnotes()[i].definition &&
-                      a.Footnotes()[i].ordinal == b.Footnotes()[i].ordinal && a.Footnotes()[i].references == b.Footnotes()[i].references,
+                      a.Footnotes()[i].ordinal == b.Footnotes()[i].ordinal && std::ranges::equal(a.Footnotes()[i].references, b.Footnotes()[i].references),
                   "incremental footnote definitions and occurrence order match fresh parse");
         for (size_t i = 0u; i < a.FootnoteReferences().size(); ++i)
             check(a.FootnoteReferences()[i].inlineNode == b.FootnoteReferences()[i].inlineNode &&

@@ -108,7 +108,7 @@ struct Semantic
 inline Syntax Flatten(const MarkdownSyntax& syntax)
 {
     Syntax out;
-    out.source           = std::wstring(syntax.Source());
+    syntax.Source().CopyTo(out.source);
     out.profile          = syntax.Profile();
     out.extensions       = syntax.Extensions();
     out.revision         = syntax.Revision();

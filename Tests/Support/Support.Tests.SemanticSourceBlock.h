@@ -73,7 +73,7 @@ template <typename Check> inline void Core(Check&& check)
         const auto syntax = RichSemanticDocumentTests::Parse(source, MarkdownProfile::RichMarkdown);
         const auto node   = SourceBlock(*syntax);
         const auto range  = syntax->Nodes()[node].block.source;
-        const auto raw    = syntax->Slice(range);
+        const auto raw    = syntax->SliceInBlock(range);
         SemanticBuilder builder;
         builder.Begin(syntax);
         const auto normal = SemanticDiagramTests::Complete(builder, check);
@@ -227,9 +227,10 @@ template <typename Check> inline void SourceRegions(Check&& check)
               "typed definitions and references inside raw source cannot register live footnote actions");
         SemanticBuilder builder;
         builder.Begin(syntax);
-        const auto semantic  = SemanticDiagramTests::Complete(builder, check);
-        const auto& element  = Element(*semantic, node);
-        const auto raw       = syntax->Slice(scenario.effective);
+        const auto semantic = SemanticDiagramTests::Complete(builder, check);
+        const auto& element = Element(*semantic, node);
+        std::wstring effective(0u, L' ');
+        const auto raw       = syntax->Slice(scenario.effective, effective);
         const auto displayed = raw.empty() ? std::wstring_view(L" ") : raw;
         check(semantic->SourceBlock() == node && element.role == SemanticRole::Code && element.name == displayed &&
                   semantic->Map().Display().substr(element.display.first, element.display.last - element.display.first) == displayed,

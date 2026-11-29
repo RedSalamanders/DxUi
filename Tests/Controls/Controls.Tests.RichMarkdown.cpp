@@ -2,6 +2,7 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MarkdownCorpus.h"
 #include "Controls.Tests.MetadataCorpus.h"
+#include "Controls/DxUi.MarkdownSyntaxAccess.h"
 #pragma warning(push)
 #pragma warning(disable : 4464)
 #include "../../src/Controls/DxUi.MarkdownMetadata.h"
@@ -196,7 +197,7 @@ void CheckMarkdownPartitions(const MarkdownSyntax& syntax, std::wstring_view ori
         Require(block.source.first == end && block.source.last > end && block.source.last <= original.size(), "root blocks partition exact source");
         Require(block.content.first >= block.source.first && block.content.first <= block.content.last && block.content.last <= block.source.last,
                 "content is a bounded original source range");
-        static_cast<void>(syntax.Slice(block.info));
+        static_cast<void>(syntax.SliceInBlock(block.info));
         end = block.source.last;
     }
     Require(end == original.size(), "no gaps at block/EOF boundaries");
@@ -267,7 +268,7 @@ void TestLosslessMarkdownIndependentBlockCorpus()
                     for (const auto& line : node.lines)
                     {
                         raw.append(line.leadingSpaces, L' ');
-                        raw += syntax->Slice(line.source);
+                        raw += syntax->SliceInBlock(line.source);
                     }
                     if (! raw.empty() && raw.back() != L'\n')
                         raw += L'\n';
@@ -671,14 +672,14 @@ void TestLosslessMarkdownContentSpansAndDependencies()
     auto syntax      = CompleteMarkdown(parser, 1u);
     const auto& code = syntax->Nodes()[2u];
     Require(code.block.kind == MarkdownBlockKind::IndentedCode && code.lines.size() == 1u && code.lines[0].leadingSpaces == 2u &&
-                syntax->Slice(code.lines[0].source) == L"code\r\n",
+                syntax->SliceInBlock(code.lines[0].source) == L"code\r\n",
             "a partially consumed tab retains exact raw spelling and its remaining code columns");
     parser.Begin(L"> [a\n> b]:\n>  <dest>\n>  'title'\n> rest\n", 2u);
     syntax                = CompleteMarkdown(parser, 1u);
     const auto& quote     = syntax->Nodes()[syntax->Nodes()[0u].firstChild];
     const auto& reference = syntax->Nodes()[quote.firstChild];
-    Require(reference.block.kind == MarkdownBlockKind::ReferenceDefinition && syntax->Slice(reference.destination) == L"dest" &&
-                syntax->Slice(reference.title) == L"title" && reference.lines.size() == 4u,
+    Require(reference.block.kind == MarkdownBlockKind::ReferenceDefinition && syntax->SliceInBlock(reference.destination) == L"dest" &&
+                syntax->SliceInBlock(reference.title) == L"title" && reference.lines.size() == 4u,
             "multiline container reference retains destination/title and prefix-stripped source fragments");
     Require(syntax->Nodes()[reference.nextSibling].block.kind == MarkdownBlockKind::Paragraph,
             "definition prefix leaves its residual paragraph in source order");
@@ -802,10 +803,10 @@ void TestLosslessMarkdownRootLeafBlocks()
         CheckMarkdownPartitions(*syntax, source);
         const auto& blocks = syntax->Blocks();
         Require(blocks.size() == 5u && blocks[0].kind == MarkdownBlockKind::AtxHeading && blocks[0].heading == 2u &&
-                    syntax->Slice(blocks[0].content) == L"H\u00e9ading",
+                    syntax->SliceInBlock(blocks[0].content) == L"H\u00e9ading",
                 "ATX indentation, closing hashes and source trivia are distinct");
         Require(blocks[1].kind == MarkdownBlockKind::BlankLine && blocks[2].kind == MarkdownBlockKind::SetextHeading && blocks[2].heading == 2u &&
-                    syntax->Slice(blocks[2].content) == L"paragraph\rcontinuation",
+                    syntax->SliceInBlock(blocks[2].content) == L"paragraph\rcontinuation",
                 "setext underline takes precedence over a thematic break after a multiline paragraph");
         Require(blocks[4].kind == MarkdownBlockKind::ThematicBreak, "spaced same-character thematic marker recognized");
         for (const auto input : {L"#", L"# ", L"# ###", L"###### six", L"   # one\t", L"# content ## more"})
@@ -821,7 +822,7 @@ void TestLosslessMarkdownRootLeafBlocks()
         }
         parser.Begin(L"# abc ## def", 2u, profile);
         const auto heading = CompleteMarkdown(parser);
-        Require(heading->Slice(heading->Blocks()[0].content) == L"abc ## def", "interior hash run never truncates later content");
+        Require(heading->SliceInBlock(heading->Blocks()[0].content) == L"abc ## def", "interior hash run never truncates later content");
     }
 }
 void TestLosslessMarkdownFencedCodeBoundaries()
@@ -833,9 +834,9 @@ void TestLosslessMarkdownFencedCodeBoundaries()
     CheckMarkdownPartitions(*syntax, source);
     const auto& code = syntax->Blocks()[0];
     Require(syntax->Blocks().size() == 2u && code.kind == MarkdownBlockKind::FencedCode && code.closed && code.fenceIndent == 3u && code.fenceLength == 4u &&
-                code.fenceMarker == L'`' && syntax->Slice(code.info) == L"c++",
+                code.fenceMarker == L'`' && syntax->SliceInBlock(code.info) == L"c++",
             "fence identity, info trivia and longer whitespace-only closing run retained");
-    Require(syntax->Slice(code.content) == L"# literal &amp;\r\n```\n~~~~\r\n", "shorter or opposite fence cannot close code or start a heading");
+    Require(syntax->SliceInBlock(code.content) == L"# literal &amp;\r\n```\n~~~~\r\n", "shorter or opposite fence cannot close code or start a heading");
     for (const auto input : {L"~~~lang`\nbody", L"```\n", L"```\n# still code\n``` trailing\n"})
     {
         parser.Begin(input, 7u);
@@ -894,7 +895,8 @@ void TestLosslessMarkdownLexicalValuesAndAffinity()
     Require(syntax->Source()[1u] == L'\0' && syntax->LexemeValue(1u) == L"\ufffd", "NUL replacement never modifies the admitted parser source");
     std::wstring_view value = L"unchanged";
     std::size_t anchor      = 42u;
-    Require(syntax->TrySlice({2u, original.size() + 1u}, value) == SourceResult::InvalidRange &&
+    std::wstring sliceBuffer(0u, L' ');
+    Require(syntax->TrySlice({2u, original.size() + 1u}, sliceBuffer, value) == SourceResult::InvalidRange &&
                 syntax->TryLexemeValue(999u, value) == SourceResult::InvalidRange && value == L"unchanged",
             "invalid syntax slices leave output intact");
     Require(syntax->TryLexemeSourceAnchor(1u, 9u, false, anchor) == SourceResult::InvalidRange && anchor == 42u, "out of bounds transformed offset rejected");
@@ -1231,7 +1233,8 @@ void TestLosslessMarkdownFootnoteBlockGrammarAndProfileIsolation()
     parser.Cancel();
     Require(parser.Published() == old, "cancelled note block staging preserves held source and identities");
     parser.Begin(L"[^n]: edited\n\n    second\n", 2u, MarkdownProfile::RichMarkdown);
-    Require(CompleteMarkdown(parser)->Nodes()[1u].identity == identity && old->Source().starts_with(L"[^n]: first"),
+    std::wstring firstLine(0u, L' ');
+    Require(CompleteMarkdown(parser)->Nodes()[1u].identity == identity && old->Slice({0u, 11u}, firstLine) == L"[^n]: first",
             "body edits retain compatible note ownership without mutating the held source revision");
 }
 void TestLosslessMarkdownFootnoteLabelCapacityCountsRawScalars()
@@ -1904,16 +1907,18 @@ void TestMarkdownParserAdoptsExactParsedSnapshot()
                 adopted->Source() == original->Source() && adopted->Profile() == original->Profile() && adopted->Extensions() == original->Extensions() &&
                 ! adopted->SourceRegion() && adopted->SourceRegionNode() == MarkdownNoNode,
             "wrapper binds the target revision and a distinct document identity without changing the parse contract");
-    Require(&adopted->Blocks() == &original->Blocks() && &adopted->Nodes() == &original->Nodes() && &adopted->Lexemes() == &original->Lexemes() &&
-                &adopted->Inlines() == &original->Inlines() && adopted->EmptyLines().data() == original->EmptyLines().data() &&
-                adopted->Diagnostics().data() == original->Diagnostics().data() && adopted->Footnotes().data() == original->Footnotes().data() &&
-                adopted->FootnoteReferences().data() == original->FootnoteReferences().data() &&
+    // The wrapper reads the original parse's storage (every collection of it), not a copy.
+    Require(DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*adopted) == original.get() &&
                 adopted->BlockStatistics().prefixInspectionUnits == original->BlockStatistics().prefixInspectionUnits,
             "all immutable parse collections and statistics directly reuse canonical storage");
-    Require(adopted->Slice({0u, 9u}) == original->Slice({0u, 9u}) && adopted->LexemeValue(0u) == original->LexemeValue(0u) &&
-                adopted->LexemeSourceAnchor(0u, 0u) == original->LexemeSourceAnchor(0u, 0u) && ! original->FootnoteReferences().empty() &&
-                adopted->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode) ==
-                    original->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode),
+    std::wstring adoptedSlice(0u, L' '), originalSlice(0u, L' ');
+    Require(! original->FootnoteReferences().empty(), "the adopted fixture has footnote references");
+    const auto adoptedReference  = adopted->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode);
+    const auto originalReference = original->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode);
+    Require(adopted->Slice({0u, 9u}, adoptedSlice) == original->Slice({0u, 9u}, originalSlice) && adopted->LexemeValue(0u) == original->LexemeValue(0u) &&
+                adopted->LexemeSourceAnchor(0u, 0u) == original->LexemeSourceAnchor(0u, 0u) && adoptedReference && originalReference &&
+                adoptedReference->inlineNode == originalReference->inlineNode && adoptedReference->footnote == originalReference->footnote &&
+                adoptedReference->occurrence == originalReference->occurrence,
             "source-backed helper accessors preserve exact behavior and owner pointers");
     const auto publication = adopted;
     Require(target.TryAdoptParsedSnapshot(source, 77u, original, MarkdownProfile::RichMarkdown) && target.Published() == publication,
@@ -1930,7 +1935,9 @@ void TestMarkdownParserAdoptsExactParsedSnapshot()
             "the wrapper retains its single parsed-data owner after the source parser retires");
 
     MarkdownParser secondTarget;
-    Require(secondTarget.TryAdoptParsedSnapshot(source, 88u, adopted, MarkdownProfile::RichMarkdown) && &secondTarget.Published()->Nodes() == &adopted->Nodes(),
+    Require(secondTarget.TryAdoptParsedSnapshot(source, 88u, adopted, MarkdownProfile::RichMarkdown) &&
+                DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*secondTarget.Published()) ==
+                    DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*adopted),
             "adopting an existing wrapper keeps one direct canonical storage owner rather than building an owner chain");
 
     target.Begin(L"cancelled post-adoption request", 78u);
@@ -1951,7 +1958,8 @@ void TestMarkdownParserAdoptsExactParsedSnapshot()
     emptyOwner.Begin(emptyDocument.Snapshot(), 1u);
     auto emptySyntax = CompleteMarkdown(emptyOwner);
     Require(emptyTarget.TryAdoptParsedSnapshot(emptyDocument.Snapshot(), 2u, emptySyntax, MarkdownProfile::CommonMark0312) &&
-                emptyTarget.Published()->Source().empty() && &emptyTarget.Published()->Nodes() == &emptySyntax->Nodes(),
+                emptyTarget.Published()->Source().empty() &&
+                DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*emptyTarget.Published()) == emptySyntax.get(),
             "valid empty snapshots adopt a completed canonical empty parse");
     const std::weak_ptr<const MarkdownSyntax> weakOwner = emptySyntax;
     emptyOwner.Clear();
@@ -2001,8 +2009,8 @@ void TestRichMarkdownWikiLinks()
     CheckInlineForest(*rich);
     const auto link  = std::ranges::find_if(rich->Inlines(), [](const auto& node) { return node.kind == MarkdownInlineKind::Link && node.wiki; });
     const auto image = std::ranges::find_if(rich->Inlines(), [](const auto& node) { return node.kind == MarkdownInlineKind::Image && node.wiki; });
-    Require(link != rich->Inlines().end() && link->destination == L"Folder/Page" && rich->Slice(link->source) == L"[[Folder/Page|alias]]" &&
-                image != rich->Inlines().end() && image->destination == L"image.png" && rich->Slice(image->source) == L"![[image.png]]",
+    Require(link != rich->Inlines().end() && link->destination == L"Folder/Page" && rich->SliceInBlock(link->source) == L"[[Folder/Page|alias]]" &&
+                image != rich->Inlines().end() && image->destination == L"image.png" && rich->SliceInBlock(image->source) == L"![[image.png]]",
             "wiki objects preserve unresolved targets and exact source envelopes");
     Require(MarkdownHtmlTests::Html(*rich) == L"<p><a href=\"Folder/Page\">alias</a> <img src=\"image.png\" alt=\"image.png\" /></p>\n",
             "wiki aliases and embedded alternatives project independently from targets");

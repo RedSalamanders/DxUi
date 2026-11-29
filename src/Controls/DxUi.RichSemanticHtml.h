@@ -448,7 +448,7 @@ struct NativeHtmlPlan
                 continue; // Alternatives are atomic literal labels.
             if (node.firstChild != MarkdownNoNode)
                 pending.push_back(node.firstChild);
-            const auto* footnote = node.kind == MarkdownInlineKind::FootnoteReference ? syntax.FootnoteReferenceFor(index) : nullptr;
+            const auto footnote = node.kind == MarkdownInlineKind::FootnoteReference ? syntax.FootnoteReferenceFor(index) : std::nullopt;
             if (node.kind == MarkdownInlineKind::Link || (footnote && footnote->footnote != MarkdownNoNode && footnote->occurrence))
                 markdownLinks.push_back(node.source);
             if (node.kind != MarkdownInlineKind::Html)

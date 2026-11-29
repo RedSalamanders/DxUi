@@ -142,7 +142,7 @@ class Serializer
     {
         if (element.role == SemanticRole::Rule)
             return L"---";
-        return element.role == SemanticRole::Diagram ? document.Syntax()->Slice(element.source) : std::wstring_view(element.name);
+        return element.role == SemanticRole::Diagram ? document.Syntax()->SliceInBlock(element.source) : std::wstring_view(element.name);
     }
     const SemanticElement* Find(const std::vector<const SemanticElement*>& entries, std::size_t offset) const noexcept
     {

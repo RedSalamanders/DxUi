@@ -7,4 +7,15 @@
   test-only helper copies out of the public accessors, so the judgement of equality with a fresh build stays the same code while the
   types and the storage behind them change; the fuzz also checks that a held publication and its parse read the same after the next
   edit, and a new embedded test reads held publications from two other threads while the owner thread edits. Remaining in this item:
-  the revision-6 views of `MarkdownSyntax` and `SemanticDocument` and the block-shared storage behind them.
+  the revision-6 views of `SemanticDocument` and the block-shared storage behind both types.
+  - API revision 6 source break (W7.1): a `MarkdownSyntax` publication's source and records are read on demand. `Source()` returns a
+    `TextSequence` (units, searches and `Slice(first, last, buffer)`, no contiguous view); `Blocks`, `Nodes`, `EmptyLines`, `Lexemes`,
+    `Inlines`, `Diagnostics`, `Footnotes` and `FootnoteReferences` return `RecordSequence` values whose records carry revision 5's
+    absolute offsets and indices and are returned by value (a pointer kept into the parse, such as the address of a range-for element, is valid only for that iteration); inline values, destinations and titles and footnote labels are
+    `std::wstring_view` borrowed from the parse, and nested arrays are sequences; `FootnoteReferenceFor` returns an optional; the
+    one-argument `Slice` is replaced by `SliceInBlock(range)` (a range inside one top-level block, a fatal contract failure across
+    blocks) and `Slice(range, buffer)` (any range), and `TrySlice` takes a buffer. An out-of-range record or source read is a fatal
+    contract failure in every configuration. `SourceSnapshot::MatchesText` gains an overload for a `TextSequence`, and
+    `DXUI_HAS_BLOCK_SHARED_SEMANTICS` marks the new headers. The storage is still flat, so nothing an editor user sees changes; the
+    revision-5 equality oracles compare every published value unchanged. See the upgrade guide, "Markdown syntax records read on
+    demand".

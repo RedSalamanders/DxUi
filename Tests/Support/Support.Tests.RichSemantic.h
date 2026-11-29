@@ -516,7 +516,7 @@ inline void ListsAndHeadings()
                     return node.block.kind == MarkdownBlockKind::FencedCode && (node.block.fenceMarker == L'[' || node.block.fenceMarker == L'$');
                 });
                 Check(owner != displayCloserSyntax->Nodes().end() && owner->block.closed && owner->block.source == MarkdownRange{0u, source.size()} &&
-                          displayCloserSyntax->Slice(owner->block.content) == L"x\n",
+                          displayCloserSyntax->SliceInBlock(owner->block.content) == L"x\n",
                       "own-line display delimiters retain the complete closed source envelope and exact body");
             }
             for (const auto source : {std::wstring_view(L"\\[x\\]"), std::wstring_view(L"$$x$$")})

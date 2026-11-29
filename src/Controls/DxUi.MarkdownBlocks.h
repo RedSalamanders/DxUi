@@ -20,7 +20,7 @@ class MarkdownBlocks
 {
     using Kind = MarkdownBlockKind;
     std::wstring_view source_;
-    std::vector<MarkdownNode>& nodes_;
+    std::vector<Detail::MarkdownNodeData>& nodes_;
     std::vector<MarkdownEmptyLine>& emptyLines_;
     unsigned containerIndent_{};
     unsigned activeFootnotes_{};
@@ -991,7 +991,7 @@ public:
     }
     MarkdownBlocks(std::wstring_view source,
                    MarkdownProfile profile,
-                   std::vector<MarkdownNode>& nodes,
+                   std::vector<Detail::MarkdownNodeData>& nodes,
                    std::vector<MarkdownEmptyLine>& emptyLines,
                    MarkdownExtensions extensions,
                    std::optional<MarkdownSourceRegion> sourceRegion = std::nullopt,
@@ -1048,7 +1048,7 @@ public:
     {
         return count <= MarkdownSyntax::MaximumNodeRecords - nodes_.size();
     }
-    std::size_t ImportClosedNode(const MarkdownNode& old, std::size_t parent, std::size_t oldFirst, std::size_t currentFirst)
+    std::size_t ImportClosedNode(const Detail::MarkdownNodeData& old, std::size_t parent, std::size_t oldFirst, std::size_t currentFirst)
     {
         const auto shift = [&](std::size_t at) noexcept { return currentFirst + (at - oldFirst); };
         const auto range = [&](MarkdownRange value) noexcept
@@ -1107,7 +1107,7 @@ public:
         acceptedEnd_ = end;
         ++statistics_.reusedClosedRoots;
     }
-    void ImportClosedRootParagraph(const MarkdownNode& old, std::size_t currentFirst)
+    void ImportClosedRootParagraph(const Detail::MarkdownNodeData& old, std::size_t currentFirst)
     {
         if (! CanImportClosedRoot() || old.parent != 0u || old.block.kind != Kind::Paragraph || old.firstChild != MarkdownNoNode ||
             old.block.source.first > old.block.source.last)

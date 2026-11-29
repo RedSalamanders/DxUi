@@ -2,6 +2,7 @@
 #include "Support/WorkCounters.h"
 #include <DxUi/Failure.h>
 #include <DxUi/RichDocument.h>
+#include <DxUi/RichRecords.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -59,6 +60,47 @@ bool IsEditBoundary(std::wstring_view text, std::size_t offset) noexcept
     if (offset == 0 || offset == text.size())
         return true;
     return IsEditJoinAllowed(text[offset - 1], text[offset]);
+}
+// Text sequences over one contiguous buffer (plan item W7.1): owner is its first unit.
+wchar_t Detail::ReadContiguousUnit(const void* owner, std::size_t index, std::size_t&) noexcept
+{
+    return static_cast<const wchar_t*>(owner)[index];
+}
+std::wstring_view Detail::SliceContiguous(const void* owner, std::size_t first, std::size_t last, std::wstring&, std::size_t&)
+{
+    return std::wstring_view(static_cast<const wchar_t*>(owner) + first, last - first);
+}
+bool Detail::PieceContiguous(const void* owner, std::size_t first, std::size_t last, std::wstring_view& view, std::size_t&) noexcept
+{
+    view = std::wstring_view(static_cast<const wchar_t*>(owner) + first, last - first);
+    return true;
+}
+bool TextSequence::Equals(std::wstring_view text) const noexcept
+{
+    if (text.size() != size_)
+        return false;
+    for (std::size_t index = 0u; index < size_; ++index)
+        if (reader_->unit(owner_, index, hint_) != text[index])
+            return false;
+    return true;
+}
+void TextSequence::CopyTo(std::wstring& output) const
+{
+    if (std::wstring_view view; reader_->piece(owner_, 0u, size_, view, hint_))
+    {
+        output.assign(view);
+        return;
+    }
+    std::wstring buffer(0u, L' ');
+    output.assign(Slice(0u, size_, buffer));
+}
+bool IsEditBoundary(const TextSequence& text, std::size_t offset) noexcept
+{
+    if (offset > text.size())
+        return false;
+    if (offset == 0u || offset == text.size())
+        return true;
+    return IsEditJoinAllowed(text[offset - 1u], text[offset]);
 }
 SourceResult TryDecodeUtf8(std::string_view bytes, std::wstring& output)
 {
@@ -581,6 +623,22 @@ bool SourceSnapshot::MatchesText(std::wstring_view text) const noexcept
         if (text.substr(offset, fragment.size()) != fragment)
             return false;
         offset += fragment.size();
+        return true;
+    });
+}
+bool SourceSnapshot::MatchesText(const TextSequence& text) const noexcept
+{
+    if (! state_ || text.size() != Length())
+        return false;
+    std::size_t offset{};
+    return PieceTreeNode::VisitRange(RootNode(),
+                                     0u,
+                                     text.size(),
+                                     [&](std::wstring_view fragment) noexcept
+    {
+        for (const auto unit : fragment)
+            if (text[offset++] != unit)
+                return false;
         return true;
     });
 }

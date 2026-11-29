@@ -11,6 +11,7 @@ Changes in API 6:
 
 1. [Embedded animation request](#embedded-animation-request)
 2. [One user-settings call](#one-user-settings-call)
+3. [Markdown syntax records read on demand](#markdown-syntax-records-read-on-demand)
 
 Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
 layout differs from revision 5's; rebuild every module that includes DxUi headers against the same headers and library.
@@ -81,6 +82,70 @@ When your window receives `WM_SETTINGCHANGE`, call `view.Controls().RefreshUserS
 for each native host attached to a child window (Windows sends the message to top-level windows only; forwarding it to
 the child host's `HandleMessage` works too). It re-reads every user setting a host keeps: caret blink time, caret
 timeout, tooltip hover time. Earlier development builds had a separate call per setting; no released revision did.
+
+### Markdown syntax records read on demand
+
+A `MarkdownSyntax` publication shares the storage of every unchanged top-level block with the parse before it, so its
+source and its records are no longer contiguous arrays: they are read through sequences that compute each record, with
+the same absolute offsets and indices as revision 5, when it is read. Revision-5 code that binds the accessors to vectors or
+spans, takes the source as a `std::wstring_view`, or slices with one argument fails with errors such as `cannot convert
+from 'DxUi::RichText::RecordSequence<DxUi::RichText::MarkdownNode>' to 'const std::vector<...> &'`, `'substr': is not a
+member of 'DxUi::RichText::TextSequence'` and `'DxUi::RichText::MarkdownSyntax::Slice': function does not take 1 arguments`. `DXUI_HAS_BLOCK_SHARED_SEMANTICS`
+(from `<DxUi/RichRecords.h>`, which `<DxUi/MarkdownSyntax.h>` includes) marks headers that have the new surface. In the
+order code usually meets them:
+
+| Revision 5 | Revision 6 |
+| --- | --- |
+| `std::wstring_view source = syntax.Source();` | `DxUi::RichText::TextSequence source = syntax.Source();`: `source[i]`, `size()`, `empty()`, `front()`, `back()`, `find`, `find_first_of`, `find_last_of` keep their meaning; `source.Slice(first, last, buffer)` for a range, `source.Equals(text)` to compare, `source.CopyTo(text)` for the whole text (a copy the size of the document); there is no `data()`, `substr` or conversion to a view |
+| `snapshot.MatchesText(syntax.Source())` | unchanged: `SourceSnapshot::MatchesText` has an overload taking the `TextSequence` |
+| `const std::vector<MarkdownNode>& nodes = syntax.Nodes();` (also `Blocks`, `Lexemes`, `Inlines`) and `std::span<const ...>` from `EmptyLines`, `Diagnostics`, `Footnotes`, `FootnoteReferences` | `auto nodes = syntax.Nodes();`: a `DxUi::RichText::RecordSequence<MarkdownNode>` with `size()`, `empty()`, `[i]`, `front()`, `back()` and random-access iterators; hold it by value, never as a reference member |
+| `const MarkdownNode& node = nodes[i];`, `&nodes[i]`, a pointer into the vector | records are returned by value, as a plain `MarkdownNode`: `const auto& node = nodes[i];` and `const auto& block = nodes[i].block;` still work (the temporary lives as long as the reference); `&nodes[i]` does not compile; `&node` for a range-for element compiles but is valid only inside that iteration. Keep the index, or a copy: `MarkdownNode copy = nodes[i];` |
+| `node.lines` as a `std::vector<MarkdownContentLine>` | a `RecordSequence<MarkdownContentLine>`: loop over it or index it; `std::span(node.lines)` does not compile |
+| `inline.value`, `inline.destination`, `inline.title`, `footnote.label` as `std::wstring` | `std::wstring_view` borrowed from the parse; `std::wstring copy(inline.value)` where an owned string is needed |
+| `inline.filteredHtmlOpeners`, `footnote.references` as `std::vector<std::size_t>` | `RecordSequence<std::size_t>` |
+| `const MarkdownFootnoteReference* reference = syntax.FootnoteReferenceFor(i);` | `std::optional<MarkdownFootnoteReference> reference = syntax.FootnoteReferenceFor(i);` |
+| `syntax.Slice(range)` | `syntax.SliceInBlock(range)` for the own range of a node other than the document, an inline, a content line or a lexeme; `syntax.Slice(range, buffer)` for anything else (a selection, the document node, a range you compute from two records) |
+| `syntax.TrySlice(range, view)` | `syntax.TrySlice(range, buffer, view)` |
+
+`SliceInBlock` reads a range inside one top-level block without copying; a range that crosses top-level blocks is a contract
+failure (fatal, `E_BOUNDS`) in every configuration, so a revision-5 one-argument `Slice` of a selection must become the
+buffered `Slice`, which returns a view of the parse when the range lies in one stored block and assembles it into `buffer`
+otherwise. An empty range is accepted by `SliceInBlock` at every offset. A record index at or past `size()`, and a source
+unit at or past `size()`, are the same contract failure.
+
+Records returned by value: in revision 5, `&syntax.Nodes()[i]` and `for (const auto& node : syntax.Nodes())
+keep.push_back(&node);` kept a pointer into the parse. In revision 6 each element is a temporary: `&syntax.Nodes()[i]` no
+longer compiles, but the address of a range-for element (`&node`) still compiles and is valid only inside that iteration,
+and the compiler does not catch it. Nor does it catch the address of a member of an element (`&node.block`), or a lambda
+that captures a loop element by reference and runs after the iteration. To keep a record, copy it (`MarkdownNode copy =
+node;`, `std::optional<MarkdownNode>`, a `std::vector<MarkdownNode>`) or keep its index.
+
+What silently goes wrong otherwise: while the library itself moved to revision 6, a command kept `enclosing = &node` from
+a range-for over `Inlines()` and later skipped that inline with `&node != enclosing`. Every loop element is a temporary at
+the same address, so the test was false for every inline and a check meant for the others never ran, with no warning.
+
+```cpp
+// Revision 5
+const MarkdownNode* fence = nullptr;
+for (const auto& node : syntax.Nodes())
+    if (node.block.kind == MarkdownBlockKind::FencedCode)
+        fence = &node;                       // revision 6: compiles, and dangles after the iteration
+// Revision 6
+std::optional<MarkdownNode> fence;           // or: std::size_t fenceIndex
+for (const auto& node : syntax.Nodes())
+    if (node.block.kind == MarkdownBlockKind::FencedCode)
+        fence = node;
+```
+
+Binding references to members of an element keeps working, because the element is exactly the record type:
+`const auto& block = nodes[i].block;` and `for (const auto& line : nodes[i].lines)` keep the element alive as long as
+the reference or the loop.
+
+Lifetime: every view and sequence a record carries borrows from the parse. Keep the `std::shared_ptr<const MarkdownSyntax>`
+alive while you use them; a view kept after the last reference to its parse is released dangles, as a view into a
+destroyed string would, and no compile error warns of it. A sequence object, and a `TextSequence`, remember the block they
+last read to make reading in order cheap: use each one from one thread (make one per thread; the publication itself may be
+read from any thread).
 
 ## API 5
 

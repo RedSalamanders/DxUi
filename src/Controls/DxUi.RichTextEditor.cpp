@@ -1199,12 +1199,16 @@ bool RichTextEditor::TryPrepareFileReferencesAt(const TextClipboardContent& cont
     const bool references = CanPasteMarkdownFileReferences(selection);
     const auto syntax     = GetMarkdownSyntax();
     std::wstring_view eol = L"\r\n";
-    std::wstring sourceStorage(0u, L' ');
-    if (! syntax)
-        sourceStorage = Snapshot().Text();
-    const std::wstring_view source = syntax ? syntax->Source() : std::wstring_view(sourceStorage);
-    if (const auto at = source.find_first_of(L"\r\n"); at != source.npos)
-        eol = source.substr(at, source[at] == L'\r' && at + 1u < source.size() && source[at + 1u] == L'\n' ? 2u : 1u);
+    // The document's first line break, read in place from the parse (or from a copy of the text without one).
+    const auto firstLineBreak = [&](const auto& source)
+    {
+        if (const auto at = source.find_first_of(L"\r\n"); at != source.npos)
+            eol = source[at] == L'\n' ? L"\n" : at + 1u < source.size() && source[at + 1u] == L'\n' ? L"\r\n" : L"\r";
+    };
+    if (syntax)
+        firstLineBreak(syntax->Source());
+    else
+        firstLineBreak(std::wstring_view(Snapshot().Text()));
     std::optional<RichText::Detail::FileReferenceContext> context;
     if (content.filePaths.size() > 1u && syntax && ! syntax->SourceRegion() && _state->markdownRendering && _state->mode == RichText::ViewMode::Rich &&
         ! _state->sourceEditing)
@@ -4445,7 +4449,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                         {
                             const auto oldBlock = oldNodes[oldLeaf].block.source;
                             const auto newBlock = newNodes[newLeaf].block.source;
-                            math                = rejected.syntax->Slice(oldBlock) == currentSyntax->Slice(newBlock);
+                            math                = rejected.syntax->SliceInBlock(oldBlock) == currentSyntax->SliceInBlock(newBlock);
                         }
                     }
                     const auto oldDiagram = std::ranges::find_if(oldNodes, [&](const auto& item) {
@@ -4456,7 +4460,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                     bool diagram = oldDiagram != oldNodes.end() && newDiagram != newNodes.end();
                     if (diagram)
                     {
-                        const auto info = currentSyntax->Slice(newDiagram->block.info);
+                        const auto info = currentSyntax->SliceInBlock(newDiagram->block.info);
                         diagram         = info.starts_with(L"mermaid") && (info.size() == 7u || info[7u] == L' ' || info[7u] == L'\t');
                         diagram         = diagram && sameContext(oldDiagram->parent, newDiagram->parent);
                     }
@@ -6209,7 +6213,8 @@ bool RichTextEditor::OnChar(ControlHost& host, wchar_t character, UINT modifiers
                                     auto line      = selection.caret;
                                     while (line && raw[line - 1u] != L'\r' && raw[line - 1u] != L'\n')
                                         --line;
-                                    auto prefix = std::make_shared<std::wstring>(raw.substr(line, selection.caret - line));
+                                    std::wstring piece(0u, L' ');
+                                    auto prefix = std::make_shared<std::wstring>(syntax->Slice({line, selection.caret}, piece));
                                     for (auto owner = empty.owner; owner != RichText::MarkdownNoNode; owner = syntax->Nodes()[owner].parent)
                                     {
                                         const auto& item = syntax->Nodes()[owner];
@@ -6971,8 +6976,8 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                     const auto text      = snapshot.Text();
                     RichText::MarkdownRange scope{0u, text.size()};
                     std::shared_ptr<const RichText::MarkdownSyntax> codeSyntax;
-                    const RichText::MarkdownNode* codeNode = nullptr;
-                    bool eligible                          = _state->mode == RichText::ViewMode::Source;
+                    std::optional<RichText::MarkdownNode> codeNode; // A copy: the sequence returns each record by value.
+                    bool eligible = _state->mode == RichText::ViewMode::Source;
                     if (_state->sourceEditing)
                     {
                         scope    = _state->sourceEditing->region.source;
@@ -6988,7 +6993,7 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                                     selection.Start() >= node.block.content.first && selection.End() <= node.block.content.last)
                                 {
                                     scope    = node.block.content;
-                                    codeNode = &node;
+                                    codeNode = node;
                                     eligible = true;
                                     break;
                                 }
@@ -7703,7 +7708,7 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
             continue;
         }
         const auto code = display.substr(element.display.first, element.display.last - element.display.first);
-        auto language   = document->Syntax()->Slice(node.block.info);
+        auto language   = document->Syntax()->SliceInBlock(node.block.info);
         while (! language.empty() && (language.front() == L' ' || language.front() == L'\t'))
             language.remove_prefix(1u);
         const auto end = language.find_first_of(L" \t\r\n");

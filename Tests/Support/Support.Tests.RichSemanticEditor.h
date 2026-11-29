@@ -3473,8 +3473,9 @@ inline void NativeMathHRESULTFailureContainment(ControlHost& host)
                 if (element.role == SemanticRole::Link)
                     link = &element;
             }
+        std::wstring failedSource(0u, L' ');
         Check(fallback && fallback->Diagnostics().size() == 1u && fallback->Diagnostics()[0u].kind == SemanticDiagnosticKind::UnsupportedMath && failedMath &&
-                  fallback->Syntax()->Slice(failedMath->source) == L"$x$" &&
+                  fallback->Syntax()->Slice(failedMath->source, failedSource) == L"$x$" &&
                   failedMath->title == L"Equation cannot be prepared natively for this view. Exact source is preserved." && supportedMathCount == 1 &&
                   fallback->Map().Display().find(L"$x$") != std::wstring::npos && fallback->Map().Display().find(L"\ufffc") != std::wstring::npos &&
                   fallback->Map().Display().find(L"Heading") != std::wstring::npos && fallback->Map().Display().find(L"# Heading") == std::wstring::npos &&

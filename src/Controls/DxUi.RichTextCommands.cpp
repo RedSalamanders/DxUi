@@ -3,6 +3,7 @@
 #include "DxUi.RichFileReferenceContext.h"
 #include "DxUi.RichImagePaths.h"
 #include "DxUi.RichSemanticHtml.h"
+#include "DxUi.TextWindow.h"
 #include <DxUi/Failure.h>
 #include <DxUi/RichMath.h>
 #include <DxUi/RichTextCommands.h>
@@ -41,8 +42,8 @@ std::size_t InlineStyleDelimiterWidth(MarkdownInlineKind kind) noexcept
 size_t CommandNodeAt(const MarkdownSyntax& syntax, MarkdownBlockKind kind, size_t at) noexcept
 {
     const auto& nodes = syntax.Nodes();
-    const auto text   = syntax.Source();
-    size_t best       = MarkdownNoNode;
+    const Detail::TextWindow text(syntax.Source());
+    size_t best = MarkdownNoNode;
     for (size_t i = 1u; i < nodes.size(); ++i)
     {
         const auto range = nodes[i].block.source;
@@ -62,7 +63,7 @@ struct RuleAdmission
 };
 std::optional<RuleAdmission> InspectThematicBreak(const MarkdownSyntax& syntax, Selection selection) noexcept
 {
-    const auto text = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     if (syntax.SourceRegion() || selection.Start() != selection.End() || ! IsEditBoundary(text, selection.caret))
         return std::nullopt;
     const auto caret  = selection.caret;
@@ -182,7 +183,7 @@ bool IsCommandFeatureEnabled(const MarkdownSyntax& syntax, MarkdownCommand comma
 }
 bool IsSingleLineCommandSelection(const MarkdownSyntax& syntax, Selection selection) noexcept
 {
-    const auto source = syntax.Source();
+    const Detail::TextWindow source(syntax.Source());
     const auto first = selection.Start(), last = selection.End();
     return last <= source.size() && source.substr(first, last - first).find_first_of(L"\r\n") == std::wstring_view::npos;
 }
@@ -190,7 +191,7 @@ static MarkdownRange JoinVisibleBody(const MarkdownSyntax& syntax, std::size_t l
 {
     const auto& block = syntax.Nodes()[leaf].block.content;
     auto first = block.last, last = block.first;
-    const auto text = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     for (const auto& node : syntax.Inlines())
     {
         if (node.source.first < block.first || node.source.last > block.last)
@@ -278,7 +279,7 @@ std::optional<std::size_t> FindJoinLeaf(const MarkdownSyntax& syntax, Selection 
 }
 static std::optional<size_t> FindInlineInsertionSite(const MarkdownSyntax& syntax, Selection selection) noexcept
 {
-    const auto text  = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     const auto first = selection.Start(), last = selection.End();
     if (syntax.SourceRegion() || ! IsEditBoundary(text, first) || ! IsEditBoundary(text, last))
         return std::nullopt;
@@ -341,8 +342,8 @@ bool CanInsertMath(const MarkdownSyntax& syntax, Selection selection, std::wstri
     const auto site = FindInlineInsertionSite(syntax, selection);
     if (! site)
         return false;
-    const auto leaf   = site.value();
-    const auto text   = syntax.Source();
+    const auto leaf = site.value();
+    const Detail::TextWindow text(syntax.Source());
     const auto& nodes = syntax.Nodes();
     const auto first = selection.Start(), last = selection.End();
     const auto payload = first == last ? requested : text.substr(first, last - first);
@@ -384,7 +385,7 @@ bool CanInsertEscapedText(const MarkdownSyntax& syntax, Selection selection, std
 {
     if (! FindInlineInsertionSite(syntax, selection))
         return false;
-    const auto text  = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     const auto first = selection.Start(), last = selection.End();
     const auto payload = first == last ? requested : text.substr(first, last - first);
     if (payload.empty() || ! IsValidUtf16(payload) || payload.find_first_of(L"\r\n") != payload.npos || payload.size() > Document::MaximumUnits)
@@ -403,7 +404,7 @@ std::optional<std::size_t> FindCodeLanguageTarget(const MarkdownSyntax& syntax, 
 {
     if (language.size() > 255u || ! IsValidUtf16(language) || language.find_first_of(L"\r\n") != language.npos)
         return std::nullopt;
-    const auto text   = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     const auto& nodes = syntax.Nodes();
     for (std::size_t i = 1u; i < nodes.size(); ++i)
     {
@@ -442,7 +443,7 @@ static std::optional<std::wstring_view> CodeExitPrefix(const MarkdownSyntax& syn
     }
     if (nodes[node.parent].block.kind == MarkdownBlockKind::Document)
         return std::wstring_view{};
-    const auto text = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     if (inList)
     {
         std::size_t content{};
@@ -494,7 +495,7 @@ std::optional<std::size_t> FindExitCodeBlock(const MarkdownSyntax& syntax, Selec
     if (selection.Start() != selection.End())
         return std::nullopt;
     const auto& nodes = syntax.Nodes();
-    const auto text   = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     for (std::size_t i = 1u; i < nodes.size(); ++i)
     {
         const auto& node = nodes[i];
@@ -571,13 +572,13 @@ struct PhysicalLine
 {
     std::size_t first{}, bodyEnd{}, end{};
 };
-static std::size_t PhysicalFirst(std::wstring_view text, std::size_t at) noexcept
+template <class Text> std::size_t PhysicalFirst(const Text& text, std::size_t at) noexcept
 {
     while (at > 0u && text[at - 1u] != L'\r' && text[at - 1u] != L'\n')
         --at;
     return at;
 }
-static PhysicalLine PhysicalAt(std::wstring_view text, std::size_t at) noexcept
+template <class Text> PhysicalLine PhysicalAt(const Text& text, std::size_t at) noexcept
 {
     const auto first    = PhysicalFirst(text, at);
     std::size_t bodyEnd = at;
@@ -589,8 +590,8 @@ static PhysicalLine PhysicalAt(std::wstring_view text, std::size_t at) noexcept
     return {first, bodyEnd, end};
 }
 // Consumes only container prefixes proven by the syntax tree.
-static bool CommandOuterOffset(
-    std::wstring_view text, const std::vector<MarkdownNode>& nodes, std::size_t node, const PhysicalLine& line, std::size_t& at) noexcept
+template <class Text>
+bool CommandOuterOffset(const Text& text, const RecordSequence<MarkdownNode>& nodes, std::size_t node, const PhysicalLine& line, std::size_t& at) noexcept
 {
     auto firstContent = line.first;
     while (firstContent < line.bodyEnd && Space(text[firstContent]))
@@ -712,7 +713,7 @@ static bool CommandOuterOffset(
 
 static bool InspectHeading(const MarkdownSyntax& syntax, Selection selection, unsigned level) noexcept
 {
-    const auto text   = syntax.Source();
+    const Detail::TextWindow text(syntax.Source());
     const auto& nodes = syntax.Nodes();
     if (syntax.SourceRegion() || level > 6u || selection.End() > text.size() || ! IsEditBoundary(text, selection.Start()) ||
         ! IsEditBoundary(text, selection.End()))
@@ -845,12 +846,12 @@ bool TextLeaf(Kind kind) noexcept
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
-#pragma warning(disable : 4626 5027)
+#pragma warning(disable : 4625 4626 5026 5027)
 struct MarkdownCommandPlanner
 {
     MarkdownCommandPlan plan;
-    std::wstring_view text;
-    const std::vector<MarkdownNode>& nodes;
+    Detail::TextWindow text;
+    RecordSequence<MarkdownNode> nodes;
     std::vector<PhysicalLine> lines;
     std::vector<MarkdownRange> opaqueInlines;
     bool explicitSelection{};
@@ -858,7 +859,7 @@ struct MarkdownCommandPlanner
 
     MarkdownCommandPlanner(const SourceSnapshot& source, std::uint64_t revision, std::shared_ptr<const MarkdownSyntax> syntax, Selection selection)
         : plan(source, revision, std::move(syntax), selection),
-          text(plan.syntax_ ? plan.syntax_->Source() : std::wstring_view{}),
+          text(plan.syntax_ ? plan.syntax_->Source() : TextSequence{}),
           nodes(plan.syntax_->Nodes()),
           lines(0u),
           opaqueInlines(0u)
@@ -2431,17 +2432,18 @@ void MarkdownCommandPlanner::ClearFormatting()
     if (! InlineSelection(leaf))
         return;
     const auto first = plan.before_.Start(), last = plan.before_.End();
-    const MarkdownInline* only = nullptr;
+    // A copy: the sequence returns each record by value.
+    std::optional<MarkdownInline> only;
     for (const auto& node : plan.syntax_->Inlines())
     {
         if (node.kind == MarkdownInlineKind::Text || node.source.first >= last || node.source.last <= first)
             continue;
         if (only)
         {
-            only = nullptr;
+            only.reset();
             break;
         }
-        only = &node;
+        only = node;
     }
     if (only && only->kind == MarkdownInlineKind::Link && text[only->source.first] != L'[')
     {
@@ -3100,15 +3102,24 @@ void MarkdownCommandPlanner::Style(MarkdownTextStyle style)
         return;
     if (style == MarkdownTextStyle::Code && Line(plan.before_.Start()).first != Line(plan.before_.End()).first)
         return;
-    const auto kind                 = style == MarkdownTextStyle::Strong          ? MarkdownInlineKind::Strong
-                                      : style == MarkdownTextStyle::Emphasis      ? MarkdownInlineKind::Emphasis
-                                      : style == MarkdownTextStyle::Strikethrough ? MarkdownInlineKind::Strikethrough
-                                                                                  : MarkdownInlineKind::Code;
-    const MarkdownInline* enclosing = nullptr;
-    for (const auto& node : plan.syntax_->Inlines())
+    const auto kind = style == MarkdownTextStyle::Strong          ? MarkdownInlineKind::Strong
+                      : style == MarkdownTextStyle::Emphasis      ? MarkdownInlineKind::Emphasis
+                      : style == MarkdownTextStyle::Strikethrough ? MarkdownInlineKind::Strikethrough
+                                                                  : MarkdownInlineKind::Code;
+    // A copy and its index: the sequence returns each record by value.
+    const auto inlines = plan.syntax_->Inlines();
+    std::optional<MarkdownInline> enclosing;
+    std::size_t enclosingIndex = inlines.size();
+    for (std::size_t index = 0; index < inlines.size(); ++index)
+    {
+        const auto node = inlines[index];
         if (node.kind == kind && node.source.first <= plan.before_.Start() && node.source.last >= plan.before_.End() &&
             (! enclosing || node.source.last - node.source.first < enclosing->source.last - enclosing->source.first))
-            enclosing = &node;
+        {
+            enclosing      = node;
+            enclosingIndex = index;
+        }
+    }
     if (enclosing)
     {
         const auto body = InlineBody(*enclosing);
@@ -3169,10 +3180,13 @@ void MarkdownCommandPlanner::Style(MarkdownTextStyle style)
             return;
         if (style == MarkdownTextStyle::Code && Line(body->first).first != Line(body->last).first)
             return;
-        for (const auto& node : plan.syntax_->Inlines())
-            if (&node != enclosing && node.kind != MarkdownInlineKind::Text && node.source.first >= body->first && node.source.last <= body->last &&
+        for (std::size_t index = 0; index < inlines.size(); ++index)
+        {
+            const auto node = inlines[index];
+            if (index != enclosingIndex && node.kind != MarkdownInlineKind::Text && node.source.first >= body->first && node.source.last <= body->last &&
                 node.source.first < last && node.source.last > first && (first > node.source.first || last < node.source.last))
                 return;
+        }
         const auto punctuation = style == MarkdownTextStyle::Strikethrough ? L"~" : L"*";
         const auto leftSource  = InlineSpelling(leaf, {body->first, first}, punctuation);
         const auto rightSource = InlineSpelling(leaf, {last, body->last}, punctuation);
@@ -3310,11 +3324,12 @@ void MarkdownCommandPlanner::Link(const MarkdownCommandRequest& request, bool re
     }
     if (plan.before_.End() > nodes[leaf].block.source.last)
         return;
-    const MarkdownInline* enclosing = nullptr;
+    // A copy: the sequence returns each record by value.
+    std::optional<MarkdownInline> enclosing;
     for (const auto& node : plan.syntax_->Inlines())
         if (node.kind == MarkdownInlineKind::Link && node.source.first <= plan.before_.Start() && node.source.last >= plan.before_.End() &&
             (! enclosing || node.source.last - node.source.first < enclosing->source.last - enclosing->source.first))
-            enclosing = &node;
+            enclosing = node;
     SemanticValue normalized;
     NormalizeSemanticLeaf(*plan.syntax_, leaf, normalized);
     NativeHtmlPlan html;
@@ -4220,7 +4235,7 @@ void MarkdownCommandPlanner::Delete(std::span<const MarkdownRange> ranges)
     };
     merge();
     std::vector<Wrapper> wrappers(0u);
-    std::vector<const MarkdownInline*> codeInlines(0u);
+    std::vector<MarkdownInline> codeInlines(0u); // Copies: the sequence returns each record by value.
     for (const auto& node : plan.syntax_->Inlines())
         if (node.kind == MarkdownInlineKind::Code)
         {
@@ -4230,11 +4245,11 @@ void MarkdownCommandPlanner::Delete(std::span<const MarkdownRange> ranges)
             const auto deletion =
                 std::lower_bound(owned.begin(), owned.end(), node.source.first, [](const auto range, auto first) { return range.last <= first; });
             if (deletion != owned.end() && deletion->first < node.source.last)
-                codeInlines.push_back(&node);
+                codeInlines.push_back(node);
         }
         else if (const auto body = InlineBody(node); body && body->first < body->last)
             wrappers.push_back({node.source, *body});
-    std::sort(codeInlines.begin(), codeInlines.end(), [](const auto* a, const auto* b) { return a->source.first < b->source.first; });
+    std::sort(codeInlines.begin(), codeInlines.end(), [](const auto& a, const auto& b) { return a.source.first < b.source.first; });
     for (std::size_t i = 1u; i < nodes.size(); ++i)
     {
         if (! TextLeaf(nodes[i].block.kind) && nodes[i].block.kind != Kind::HtmlBlock)
@@ -4242,18 +4257,18 @@ void MarkdownCommandPlanner::Delete(std::span<const MarkdownRange> ranges)
         SemanticValue normalized;
         NormalizeSemanticLeaf(*plan.syntax_, i, normalized);
         const auto firstCode = std::lower_bound(
-            codeInlines.begin(), codeInlines.end(), nodes[i].block.source.first, [](const auto* node, auto first) { return node->source.first < first; });
-        for (auto code = firstCode; code != codeInlines.end() && (*code)->source.first < nodes[i].block.source.last; ++code)
+            codeInlines.begin(), codeInlines.end(), nodes[i].block.source.first, [](const auto& node, auto first) { return node.source.first < first; });
+        for (auto code = firstCode; code != codeInlines.end() && code->source.first < nodes[i].block.source.last; ++code)
         {
-            if ((*code)->source.last > nodes[i].block.source.last)
+            if (code->source.last > nodes[i].block.source.last)
                 continue;
             SemanticValue value;
-            ResolveSemanticValue(*plan.syntax_, normalized, **code, value);
+            ResolveSemanticValue(*plan.syntax_, normalized, *code, value);
             if (! value.units.empty())
             {
                 const MarkdownRange body{value.units.front().source.first, value.units.back().source.last};
                 if (body.first < body.last)
-                    wrappers.push_back({(*code)->source, body});
+                    wrappers.push_back({code->source, body});
             }
         }
         NativeHtmlPlan html;

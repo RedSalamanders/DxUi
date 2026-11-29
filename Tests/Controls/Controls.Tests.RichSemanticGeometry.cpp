@@ -103,8 +103,11 @@ void TestRichSemanticNativeFallbackSyntaxOwnership()
     const auto scriptSyntax           = RichSemanticDocumentTests::Parse(markdownScript, MarkdownProfile::RichMarkdown);
     builder.Begin(scriptSyntax);
     const auto scriptOriginal = RichSemanticDocumentTests::Complete(builder, *scriptSyntax);
-    const auto scriptOwner    = std::ranges::find_if(scriptOriginal->Elements(), [&](const auto& element) {
-        return element.role == SemanticRole::Paragraph && scriptSyntax->Slice(element.source).find(L"^script^") != std::wstring_view::npos;
+    const auto scriptOwner    = std::ranges::find_if(scriptOriginal->Elements(),
+                                                     [&](const auto& element)
+    {
+        std::wstring buffer(0u, L' ');
+        return element.role == SemanticRole::Paragraph && scriptSyntax->Slice(element.source, buffer).find(L"^script^") != std::wstring_view::npos;
     });
     Require(scriptOwner != scriptOriginal->Elements().end(), "Markdown script has an exact owning paragraph");
     const std::array scriptRanges{scriptOwner->source};
@@ -462,8 +465,11 @@ void TestRichSemanticInsetsAndCompletedTasks()
         };
         for (const auto word : {L"title", L"draft", L"session.samples"})
         {
-            const auto cell = std::ranges::find_if(document->Elements(), [&](const auto& element) {
-                return element.role == SemanticRole::Cell && document->Syntax()->Slice(element.source).find(word) != std::wstring_view::npos;
+            const auto cell = std::ranges::find_if(document->Elements(),
+                                                   [&](const auto& element)
+            {
+                std::wstring buffer(0u, L' ');
+                return element.role == SemanticRole::Cell && document->Syntax()->Slice(element.source, buffer).find(word) != std::wstring_view::npos;
             });
             Require(cell != document->Elements().end(), "code word belongs to a source-backed table cell");
             const auto frame = ordinary.ElementBounds(static_cast<std::size_t>(cell - document->Elements().begin())).value();

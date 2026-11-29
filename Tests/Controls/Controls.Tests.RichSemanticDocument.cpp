@@ -1597,17 +1597,279 @@ void TestSemanticProjectionMalformedMapIsFatal()
     Require(DxUiFailureTests::ExpectFatalChild(L"semantic-map-defect"),
             "a malformed incremental semantic map is a fatal contract failure in every configuration");
 }
+namespace
+{
+// W7.1 (API revision 6): reading a parse's records or source out of range, and slicing across top-level blocks with
+// SliceInBlock, are contract failures (E_BOUNDS) in every configuration.
+std::shared_ptr<const DxUi::RichText::MarkdownSyntax> ParseForRecordBounds(std::wstring_view text)
+{
+    using namespace DxUi::RichText;
+    MarkdownParser parser;
+    parser.Begin(text, 1u, MarkdownProfile::RichMarkdown);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    return parser.Published();
+}
+__declspec(noinline) void RecordSequencePastEndOrigin()
+{
+    const auto syntax = ParseForRecordBounds(L"a\n\nb\n");
+    const auto nodes  = syntax->Nodes();
+    static_cast<void>(nodes[nodes.size()].block.kind);
+    std::exit(9);
+}
+__declspec(noinline) void TextSequencePastEndOrigin()
+{
+    const auto syntax = ParseForRecordBounds(L"a\n\nb\n");
+    const auto source = syntax->Source();
+    static_cast<void>(source[source.size()]);
+    std::exit(9);
+}
+__declspec(noinline) void SliceInBlockAcrossBlocksOrigin()
+{
+    const auto syntax = ParseForRecordBounds(L"a\n\nb\n");
+    static_cast<void>(syntax->SliceInBlock({0u, syntax->Source().size()}));
+    std::exit(9);
+}
+[[maybe_unused]] const bool registeredRecordSequencePastEnd    = DxUiFailureTests::RegisterFatalChildCase({L"record-sequence-past-end",
+                                                                                                           "RecordSequencePastEndOrigin",
+                                                                                                           RecordSequencePastEndOrigin,
+                                                                                                           DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                           true,
+                                                                                                           static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredTextSequencePastEnd      = DxUiFailureTests::RegisterFatalChildCase({L"text-sequence-past-end",
+                                                                                                           "TextSequencePastEndOrigin",
+                                                                                                           TextSequencePastEndOrigin,
+                                                                                                           DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                           true,
+                                                                                                           static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredSliceInBlockAcrossBlocks = DxUiFailureTests::RegisterFatalChildCase({L"slice-in-block-across-blocks",
+                                                                                                           "SliceInBlockAcrossBlocksOrigin",
+                                                                                                           SliceInBlockAcrossBlocksOrigin,
+                                                                                                           DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                           true,
+                                                                                                           static_cast<std::uint32_t>(E_BOUNDS)});
+} // namespace
+void TestMarkdownRecordReadsOutOfRangeAreFatal()
+{
+    Require(DxUiFailureTests::ExpectFatalChild(L"record-sequence-past-end"), "a record read at size() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"text-sequence-past-end"), "a source unit read at size() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"slice-in-block-across-blocks"), "SliceInBlock across top-level blocks is a fatal contract failure");
+}
+// W7.1: a sequence returns each record as a plain T by value. Taking the address of an element read by index does not
+// compile (it is a prvalue), and the element type is exactly T: this compiler (MSVC 14.52) does not extend the lifetime of a
+// temporary when a reference binds to a member that lives in a base class subobject, so a derived element type (a wrapper
+// refusing operator&, tried and rejected in W7.1) makes `const auto& block = nodes[i].block;` dangle.
+namespace RecordValueChecks
+{
+using namespace DxUi::RichText;
+template <class Sequence>
+concept ElementAddressTakeable = requires(const Sequence& records) { &records[0u]; } || requires(const Sequence& records) { &records.front(); };
+template <class T> constexpr bool Checked()
+{
+    using Sequence = RecordSequence<T>;
+    // Exactly T from operator[], front, back, the iterator's operator* and operator[], and so for a range-for element.
+    static_assert(std::is_same_v<decltype(std::declval<const Sequence&>()[0u]), T> && std::is_same_v<decltype(std::declval<const Sequence&>().front()), T> &&
+                  std::is_same_v<decltype(std::declval<const Sequence&>().back()), T>);
+    static_assert(std::is_same_v<decltype(*std::declval<typename Sequence::iterator>()), T> &&
+                  std::is_same_v<decltype(std::declval<typename Sequence::iterator>()[0]), T>);
+    static_assert(std::is_same_v<std::ranges::range_reference_t<Sequence>, T> && std::is_same_v<std::ranges::range_value_t<Sequence>, T>);
+    // The address of an element read by index does not compile. This compiler (MSVC 14.52) accepts &*iterator on a
+    // prvalue as a nonstandard extension, so that form is not asserted: like a range-for element's address, it dangles.
+    static_assert(! ElementAddressTakeable<Sequence>);
+    return true;
+}
+static_assert(Checked<MarkdownBlock>() && Checked<MarkdownDiagnostic>() && Checked<MarkdownInline>() && Checked<MarkdownFootnoteReference>() &&
+              Checked<MarkdownFootnote>() && Checked<MarkdownContentLine>() && Checked<MarkdownEmptyLine>() && Checked<MarkdownNode>() &&
+              Checked<MarkdownLexeme>() && Checked<std::size_t>());
+} // namespace RecordValueChecks
+// W7.1: the ways a consumer binds references to members of returned records keep working, read after the full expression
+// that produced the record has ended. Under ASan a change of the element type that ends the temporary early fails here
+// (stack-use-after-scope); without ASan the values are still compared with copies.
+void TestMarkdownRecordMemberReferencesOutliveTheExpression()
+{
+    using namespace DxUi::RichText;
+    const auto syntax = ParseForRecordBounds(L"# Title\n\n- one\n- two\n\n```\ncode\nmore\n```\n\nsome *text*\n");
+    const auto nodes  = syntax->Nodes();
+    std::size_t fence = MarkdownNoNode;
+    for (std::size_t index = 0u; index < nodes.size(); ++index)
+        if (nodes[index].block.kind == MarkdownBlockKind::FencedCode)
+            fence = index;
+    Require(fence != MarkdownNoNode, "the document has a fence");
+    const MarkdownNode copy = nodes[fence];
+    // A reference to a member, and to a nested member, of an indexed element.
+    const auto& block   = nodes[fence].block;
+    const auto& content = nodes[fence].block.content;
+    const auto& lines   = nodes[fence].lines;
+    // Through an iterator: a member of the dereferenced element.
+    const auto at       = nodes.begin() + static_cast<std::ptrdiff_t>(fence);
+    const auto& through = (*at).block.source;
+    Require(block.kind == copy.block.kind && block.source == copy.block.source && content == copy.block.content && through == copy.block.source &&
+                lines.size() == copy.lines.size(),
+            "references to members of returned records read the record after its full expression");
+    // A range-for over a member sequence of a temporary element.
+    std::size_t count{}, units{};
+    for (const auto& line : nodes[fence].lines)
+    {
+        Require(line.source == copy.lines[count].source, "a range-for over a temporary element's line sequence reads its lines");
+        units += line.source.last - line.source.first;
+        ++count;
+    }
+    Require(count == copy.lines.size() && count == 2u && units > 0u, "the loop visits every line of the fence");
+    // The same for an inline's view: it borrows from the parse, not from the record.
+    const auto inlines = syntax->Inlines();
+    for (std::size_t index = 0u; index < inlines.size(); ++index)
+        if (inlines[index].kind == MarkdownInlineKind::Text)
+        {
+            const auto& value = inlines[index].value;
+            Require(value == std::wstring(inlines[index].value), "an inline's value view outlives its record");
+        }
+}
+// W7.1: every range a parse publishes as a node's (other than the document's), an inline's, a content line's or a lexeme's
+// own lies inside one top-level block, so SliceInBlock reads it, and gives what Slice(range, buffer) gives; an empty range is
+// accepted at every offset. The documents cover the constructs whose ranges are widest: loose lists with blank lines, quotes
+// with lazy continuation, fences with blank lines, tables, footnote and reference definitions, front matter, HTML blocks, and
+// a source-region parse whose region node spans what would otherwise be several blocks.
+void TestMarkdownSliceInBlockCoversEveryOwnRange()
+{
+    using namespace DxUi::RichText;
+    const auto check = [](const MarkdownSyntax& syntax)
+    {
+        const auto source = syntax.Source();
+        std::wstring buffer(0u, L' ');
+        for (std::size_t at = 0u; at <= source.size(); ++at)
+            Require(syntax.SliceInBlock({at, at}).empty(), "an empty range is accepted at every offset");
+        const auto same  = [&](MarkdownRange range) { return syntax.SliceInBlock(range) == syntax.Slice(range, buffer); };
+        const auto nodes = syntax.Nodes();
+        for (std::size_t index = 1u; index < nodes.size(); ++index)
+        {
+            const auto& node = nodes[index];
+            Require(same(node.block.source) && same(node.block.content) && same(node.block.info) && same(node.label) && same(node.destination) &&
+                        same(node.title),
+                    "a node's own ranges lie in one top-level block");
+            for (const auto& line : node.lines)
+                Require(same(line.source), "a content line lies in one top-level block");
+        }
+        for (const auto& item : syntax.Inlines())
+            Require(same(item.source), "an inline lies in one top-level block");
+        for (const auto& lexeme : syntax.Lexemes())
+            Require(same(lexeme.source), "a lexeme lies in one top-level block");
+        // The root partition covers every unit once, in order.
+        std::size_t covered{};
+        for (const auto& block : syntax.Blocks())
+        {
+            Require(block.source.first == covered && block.source.last >= block.source.first, "root blocks partition the source");
+            covered = block.source.last;
+        }
+        Require(covered == source.size(), "root blocks cover the source");
+    };
+    constexpr std::wstring_view documents[] = {
+        L"- a\n\n- b\n\n  c\n\n  - d\n\n    e\n\nafter\n",
+        L"> quote\nlazy continuation\n> more\n\n> second\n",
+        L"```\ncode\n\n\nmore code\n```\n\ntext\n",
+        L"| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\ntext\n",
+        L"Text[^n] and [link][r].\n\n[^n]: note\n\n    continued note\n\n[r]: /url \"title\"\n",
+        L"---\ntitle: x\n---\n\n# Heading\n\n<div>\nhtml\n\n</div>\n\nend\n",
+        L"1. one\n2. two\n\n   para\n\n3. three\n",
+    };
+    for (const auto text : documents)
+    {
+        const auto syntax = ParseForRecordBounds(text);
+        Require(syntax != nullptr, "the document parses");
+        check(*syntax);
+    }
+    // A source region spanning what would otherwise be several top-level blocks is one root block.
+    const std::wstring text = L"before\n\n> quote\n\n- item\n\n  more\n\nafter\n";
+    Document model{text};
+    MarkdownParser parser;
+    const auto regionFirst = text.find(L"> quote"), regionLast = text.find(L"after");
+    parser.BeginSourceRegion(model.Snapshot(), model.Revision(), MarkdownSourceRegion{{regionFirst, regionLast}, 7u}, MarkdownProfile::RichMarkdown);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    const auto region = parser.Published();
+    Require(region != nullptr && region->SourceRegionNode() != MarkdownNoNode, "the source region parses");
+    const auto regionNode = region->Nodes()[region->SourceRegionNode()];
+    Require(regionNode.block.kind == MarkdownBlockKind::SourceEditor &&
+                regionNode.block.source.last - regionNode.block.source.first >= regionLast - regionFirst,
+            "the region node holds the whole region");
+    check(*region);
+}
 // W7.1: the revision-5 shapes the equality oracles compare read every value a parse and a semantic publication publish.
-// While the public records keep their revision-5 layout the shapes have the same size field for field, so a field added to a
-// public record without a flattened twin fails to compile here; the values are compared one by one besides.
+// Field by field, each flattened twin holds the revision-5 form of its public field: the same type, an owned string for a
+// string view, a vector for a record sequence. A public record that is an aggregate also has exactly as many fields as its
+// twin, so a field added without a twin fails to compile here; the values are compared one by one besides.
+namespace Revision5FieldChecks
+{
+using namespace DxUi::RichText;
+template <class Shape, class Record> inline constexpr bool Twin                  = std::is_same_v<Shape, Record>;
+template <class T> inline constexpr bool Twin<std::vector<T>, RecordSequence<T>> = true;
+template <> inline constexpr bool Twin<std::wstring, std::wstring_view>          = true;
+// Converts to any field type, for counting an aggregate's fields by brace initialization.
+struct AnyField
+{
+    template <class T> operator T() const;
+};
+template <class T, class... Fields> consteval std::size_t FieldCount()
+{
+    if constexpr (requires { T{Fields{}..., AnyField{}}; })
+        return FieldCount<T, Fields..., AnyField>();
+    else
+        return sizeof...(Fields);
+}
+using N = Revision5Shapes::Node;
+using I = Revision5Shapes::Inline;
+using F = Revision5Shapes::Footnote;
+using E = Revision5Shapes::Element;
+using H = Revision5Shapes::Heading;
+static_assert(Twin<decltype(N::block), decltype(MarkdownNode::block)> && Twin<decltype(N::identity), decltype(MarkdownNode::identity)> &&
+                  Twin<decltype(N::parent), decltype(MarkdownNode::parent)> && Twin<decltype(N::firstChild), decltype(MarkdownNode::firstChild)> &&
+                  Twin<decltype(N::nextSibling), decltype(MarkdownNode::nextSibling)> && Twin<decltype(N::lines), decltype(MarkdownNode::lines)> &&
+                  Twin<decltype(N::label), decltype(MarkdownNode::label)> && Twin<decltype(N::destination), decltype(MarkdownNode::destination)> &&
+                  Twin<decltype(N::title), decltype(MarkdownNode::title)> && Twin<decltype(N::listStart), decltype(MarkdownNode::listStart)> &&
+                  Twin<decltype(N::contentIndent), decltype(MarkdownNode::contentIndent)> && Twin<decltype(N::htmlType), decltype(MarkdownNode::htmlType)> &&
+                  Twin<decltype(N::listMarker), decltype(MarkdownNode::listMarker)> && Twin<decltype(N::tight), decltype(MarkdownNode::tight)> &&
+                  Twin<decltype(N::firstInline), decltype(MarkdownNode::firstInline)> && Twin<decltype(N::alignment), decltype(MarkdownNode::alignment)> &&
+                  Twin<decltype(N::task), decltype(MarkdownNode::task)> && Twin<decltype(N::tableHeader), decltype(MarkdownNode::tableHeader)> &&
+                  Twin<decltype(N::frontMatterKind), decltype(MarkdownNode::frontMatterKind)>,
+              "every MarkdownNode field has its revision-5 twin");
+static_assert(FieldCount<MarkdownNode>() == 19u && FieldCount<N>() == 19u, "MarkdownNode has no field without a twin");
+static_assert(Twin<decltype(I::kind), decltype(MarkdownInline::kind)> && Twin<decltype(I::source), decltype(MarkdownInline::source)> &&
+                  Twin<decltype(I::firstChild), decltype(MarkdownInline::firstChild)> &&
+                  Twin<decltype(I::nextSibling), decltype(MarkdownInline::nextSibling)> && Twin<decltype(I::value), decltype(MarkdownInline::value)> &&
+                  Twin<decltype(I::destination), decltype(MarkdownInline::destination)> && Twin<decltype(I::title), decltype(MarkdownInline::title)> &&
+                  Twin<decltype(I::filteredHtmlOpeners), decltype(MarkdownInline::filteredHtmlOpeners)> &&
+                  Twin<decltype(I::wiki), decltype(MarkdownInline::wiki)>,
+              "every MarkdownInline field has its revision-5 twin");
+static_assert(FieldCount<MarkdownInline>() == 9u && FieldCount<I>() == 9u, "MarkdownInline has no field without a twin");
+static_assert(Twin<decltype(F::label), decltype(MarkdownFootnote::label)> && Twin<decltype(F::definition), decltype(MarkdownFootnote::definition)> &&
+                  Twin<decltype(F::ordinal), decltype(MarkdownFootnote::ordinal)> && Twin<decltype(F::references), decltype(MarkdownFootnote::references)>,
+              "every MarkdownFootnote field has its revision-5 twin");
+static_assert(FieldCount<MarkdownFootnote>() == 4u && FieldCount<F>() == 4u, "MarkdownFootnote has no field without a twin");
+static_assert(Twin<decltype(E::role), decltype(SemanticElement::role)> && Twin<decltype(E::source), decltype(SemanticElement::source)> &&
+                  Twin<decltype(E::display), decltype(SemanticElement::display)> && Twin<decltype(E::taskMarker), decltype(SemanticElement::taskMarker)> &&
+                  Twin<decltype(E::parent), decltype(SemanticElement::parent)> && Twin<decltype(E::firstChild), decltype(SemanticElement::firstChild)> &&
+                  Twin<decltype(E::nextSibling), decltype(SemanticElement::nextSibling)> &&
+                  Twin<decltype(E::blockIdentity), decltype(SemanticElement::blockIdentity)> &&
+                  Twin<decltype(E::syntaxNode), decltype(SemanticElement::syntaxNode)> && Twin<decltype(E::heading), decltype(SemanticElement::heading)> &&
+                  Twin<decltype(E::task), decltype(SemanticElement::task)> && Twin<decltype(E::alignment), decltype(SemanticElement::alignment)> &&
+                  Twin<decltype(E::tableHeader), decltype(SemanticElement::tableHeader)> &&
+                  Twin<decltype(E::nativeHtml), decltype(SemanticElement::nativeHtml)> && Twin<decltype(E::wiki), decltype(SemanticElement::wiki)> &&
+                  Twin<decltype(E::disclosureExpanded), decltype(SemanticElement::disclosureExpanded)> &&
+                  Twin<decltype(E::rows), decltype(SemanticElement::rows)> && Twin<decltype(E::columns), decltype(SemanticElement::columns)> &&
+                  Twin<decltype(E::imageWidth), decltype(SemanticElement::imageWidth)> &&
+                  Twin<decltype(E::imageHeight), decltype(SemanticElement::imageHeight)> && Twin<decltype(E::name), decltype(SemanticElement::name)> &&
+                  Twin<decltype(E::destination), decltype(SemanticElement::destination)> && Twin<decltype(E::title), decltype(SemanticElement::title)>,
+              "every SemanticElement field has its revision-5 twin");
+static_assert(Twin<decltype(H::element), decltype(SemanticHeading::element)> && Twin<decltype(H::level), decltype(SemanticHeading::level)> &&
+                  Twin<decltype(H::source), decltype(SemanticHeading::source)> && Twin<decltype(H::target), decltype(SemanticHeading::target)> &&
+                  Twin<decltype(H::name), decltype(SemanticHeading::name)> && Twin<decltype(H::slug), decltype(SemanticHeading::slug)>,
+              "every SemanticHeading field has its revision-5 twin");
+// The semantic records still have revision-5 constructors (not aggregates); while their layout is revision 5 their size
+// shows no field was added without a twin.
+static_assert(sizeof(E) == sizeof(SemanticElement) && sizeof(H) == sizeof(SemanticHeading), "every semantic field has a flattened twin");
+} // namespace Revision5FieldChecks
 void TestRevision5ShapesReadEveryPublishedValue()
 {
     using namespace DxUi::RichText;
-    static_assert(sizeof(Revision5Shapes::Node) == sizeof(MarkdownNode), "every MarkdownNode field has a flattened twin");
-    static_assert(sizeof(Revision5Shapes::Inline) == sizeof(MarkdownInline), "every MarkdownInline field has a flattened twin");
-    static_assert(sizeof(Revision5Shapes::Footnote) == sizeof(MarkdownFootnote), "every MarkdownFootnote field has a flattened twin");
-    static_assert(sizeof(Revision5Shapes::Element) == sizeof(SemanticElement), "every SemanticElement field has a flattened twin");
-    static_assert(sizeof(Revision5Shapes::Heading) == sizeof(SemanticHeading), "every SemanticHeading field has a flattened twin");
     MarkdownParser parser;
     parser.Begin(SemanticProjectionTests::RichBase() + L"\n[^n]: note with [^n] reference\n\nText[^n] and <b>html</b>.\n", 1u, MarkdownProfile::RichMarkdown);
     while (parser.HasPendingPreparation())
@@ -1615,7 +1877,7 @@ void TestRevision5ShapesReadEveryPublishedValue()
     const auto syntax = parser.Published();
     Require(syntax != nullptr, "the shape document parses");
     const auto flat = Revision5Shapes::Flatten(*syntax);
-    Require(flat.source == syntax->Source() && flat.nodes.size() == syntax->Nodes().size() && flat.inlines.size() == syntax->Inlines().size() &&
+    Require(syntax->Source().Equals(flat.source) && flat.nodes.size() == syntax->Nodes().size() && flat.inlines.size() == syntax->Inlines().size() &&
                 flat.lexemes.size() == syntax->Lexemes().size() && flat.blocks.size() == syntax->Blocks().size() &&
                 flat.emptyLines.size() == syntax->EmptyLines().size() && flat.diagnostics.size() == syntax->Diagnostics().size() &&
                 flat.footnotes.size() == syntax->Footnotes().size() && flat.footnoteReferences.size() == syntax->FootnoteReferences().size(),
@@ -1635,7 +1897,8 @@ void TestRevision5ShapesReadEveryPublishedValue()
         const auto& a = flat.inlines[index];
         const auto& b = syntax->Inlines()[index];
         Require(a.kind == b.kind && a.source == b.source && a.value == b.value && a.destination == b.destination && a.title == b.title &&
-                    a.filteredHtmlOpeners == b.filteredHtmlOpeners && a.firstChild == b.firstChild && a.nextSibling == b.nextSibling && a.wiki == b.wiki,
+                    std::ranges::equal(a.filteredHtmlOpeners, b.filteredHtmlOpeners) && a.firstChild == b.firstChild && a.nextSibling == b.nextSibling &&
+                    a.wiki == b.wiki,
                 "a flattened inline reads its inline");
     }
     for (std::size_t index = 0u; index < flat.lexemes.size(); ++index)
@@ -1669,6 +1932,9 @@ void TestRevision5ShapesReadEveryPublishedValue()
 void RunRichSemanticDocumentTests()
 {
     DXUI_RUN_TEST(TestSemanticProjectionMalformedMapIsFatal);
+    DXUI_RUN_TEST(TestMarkdownRecordReadsOutOfRangeAreFatal);
+    DXUI_RUN_TEST(TestMarkdownRecordMemberReferencesOutliveTheExpression);
+    DXUI_RUN_TEST(TestMarkdownSliceInBlockCoversEveryOwnRange);
     DXUI_RUN_TEST(TestRevision5ShapesReadEveryPublishedValue);
     DXUI_RUN_TEST(TestRichSemanticCalloutBodyLiteralHtml);
     DXUI_RUN_TEST(TestSemanticProjectionEditFuzzEqualsFreshBuild);

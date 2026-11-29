@@ -39,8 +39,8 @@ struct MarkdownImportedSubtree
 // the inline staging of each of its leaves, and the imported subtrees in node order.
 struct MarkdownInlineReuse
 {
-    const std::vector<MarkdownNode>* oldBlocks{};
-    const std::vector<MarkdownInline>* oldInlines{};
+    const std::vector<Detail::MarkdownNodeData>* oldBlocks{};
+    const std::vector<Detail::MarkdownInlineData>* oldInlines{};
     const std::vector<MarkdownReferenceValue>* oldReferences{};
     const std::vector<std::uint32_t>* oldLeafStaging{};
     const std::vector<MarkdownImportedSubtree>* subtrees{};
@@ -63,9 +63,9 @@ class MarkdownInlines
     std::size_t wikiScanned_ = 0u;
     MarkdownProfile profile_;
     MarkdownExtensions extensions_;
-    std::vector<MarkdownNode>& blocks_;
-    std::vector<MarkdownInline>& nodes_;
-    std::vector<MarkdownFootnote>& footnotes_;
+    std::vector<Detail::MarkdownNodeData>& blocks_;
+    std::vector<Detail::MarkdownInlineData>& nodes_;
+    std::vector<Detail::MarkdownFootnoteData>& footnotes_;
     std::vector<MarkdownFootnoteReference>& footnoteReferences_;
     std::vector<MarkdownDiagnostic>& diagnostics_;
     ReferenceDecoder referenceDecoder_;
@@ -234,7 +234,7 @@ class MarkdownInlines
         }
         return result;
     }
-    std::wstring Fragment(const MarkdownNode& block, MarkdownRange range) const
+    std::wstring Fragment(const Detail::MarkdownNodeData& block, MarkdownRange range) const
     {
         std::wstring result(0u, L' ');
         for (const auto& line : block.lines)
@@ -2094,9 +2094,9 @@ public:
                     std::optional<MarkdownSourceRegion> sourceRegion,
                     MarkdownProfile profile,
                     MarkdownExtensions extensions,
-                    std::vector<MarkdownNode>& blocks,
-                    std::vector<MarkdownInline>& inlines,
-                    std::vector<MarkdownFootnote>& footnotes,
+                    std::vector<Detail::MarkdownNodeData>& blocks,
+                    std::vector<Detail::MarkdownInlineData>& inlines,
+                    std::vector<Detail::MarkdownFootnoteData>& footnotes,
                     std::vector<MarkdownFootnoteReference>& footnoteReferences,
                     std::vector<MarkdownDiagnostic>& diagnostics,
                     ReferenceDecoder decoder)

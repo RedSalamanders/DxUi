@@ -356,7 +356,7 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
         const auto difference       = FirstDifference(*incremental, *expected);
         const auto stringDifference = FirstDifference(*stringIncremental, *expected);
         if (! difference.empty() || ! stringDifference.empty())
-            std::cout << "  previous source: " << Escape(previous->Source()) << "\n  edited source: " << Escape(document.Text()) << "\n"
+            std::cout << "  previous source: " << Escape(Revision5Shapes::Flatten(*previous).source) << "\n  edited source: " << Escape(document.Text()) << "\n"
                       << std::format("  parse reuse fuzz seed 0x{:X} edit {} at [{}, {}) inserting {} units: {}{}\n",
                                      seed,
                                      edit,
@@ -591,7 +591,8 @@ template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t se
     {
         const auto difference = FirstDifference(actual, expected);
         if (! difference.empty())
-            std::cout << std::format("  review fuzz seed 0x{:X} step {} ({}): {}\n  source: {}\n", seed, step, path, difference, Escape(expected.Source()));
+            std::cout << std::format(
+                "  review fuzz seed 0x{:X} step {} ({}): {}\n  source: {}\n", seed, step, path, difference, Escape(Revision5Shapes::Flatten(expected).source));
         check(difference.empty(), "an incremental parse (review generator) publishes the tree a full parse publishes");
     };
     Document document(text);

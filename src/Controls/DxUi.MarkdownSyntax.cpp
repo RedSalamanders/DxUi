@@ -5,6 +5,7 @@
 #include "DxUi.MarkdownMetadata.h"
 #include "DxUi.MarkdownSourceCorrelation.h"
 #include "DxUi.TextElements.h"
+#include "DxUi.TextWindow.h"
 #include "Support/WorkCounters.h"
 #include <DxUi/Failure.h>
 #include <DxUi/MarkdownSyntax.h>
@@ -181,9 +182,10 @@ bool ComposeSource(const SourceSnapshot& source,
     if (source.TrySlice(change->begin, change->currentEnd, window) != SourceResult::Success)
         return false;
     result.reserve(length);
-    result.append(previous.substr(0u, change->begin));
+    const Detail::TextWindow text(previous); // Reads one stored piece in place; assembles only across pieces.
+    result.append(text.substr(0u, change->begin));
     result.append(window);
-    result.append(previous.substr(change->previousEnd));
+    result.append(text.substr(change->previousEnd));
     ::DxUi::Detail::Work().rich.markdownSourceUnitsMaterialized += window.size();
     return true;
 }
@@ -238,9 +240,73 @@ const MarkdownSyntax& MarkdownSyntax::ParsedData() const noexcept
 {
     return parsedDataOwner_ ? *parsedDataOwner_ : *this;
 }
-std::wstring_view MarkdownSyntax::Source() const noexcept
+namespace
 {
-    return ParsedData().source_;
+// Readers of the revision-6 records over the parse's own vectors (plan item W7.1, commit 3): each record is built from its
+// stored twin when read. Block-shared storage replaces these readers without changing the records.
+MarkdownNode ReadNode(const void* owner, std::size_t index, std::size_t&) noexcept
+{
+    const auto& data = static_cast<const Detail::MarkdownNodeData*>(owner)[index];
+    MarkdownNode node;
+    node.block           = data.block;
+    node.identity        = data.identity;
+    node.parent          = data.parent;
+    node.firstChild      = data.firstChild;
+    node.nextSibling     = data.nextSibling;
+    node.lines           = RecordSequence<MarkdownContentLine>(data.lines.data(), data.lines.size(), &Detail::ContiguousReader<MarkdownContentLine>);
+    node.label           = data.label;
+    node.destination     = data.destination;
+    node.title           = data.title;
+    node.listStart       = data.listStart;
+    node.contentIndent   = data.contentIndent;
+    node.htmlType        = data.htmlType;
+    node.listMarker      = data.listMarker;
+    node.tight           = data.tight;
+    node.firstInline     = data.firstInline;
+    node.alignment       = data.alignment;
+    node.task            = data.task;
+    node.tableHeader     = data.tableHeader;
+    node.frontMatterKind = data.frontMatterKind;
+    return node;
+}
+MarkdownInline ReadInline(const void* owner, std::size_t index, std::size_t&) noexcept
+{
+    const auto& data = static_cast<const Detail::MarkdownInlineData*>(owner)[index];
+    MarkdownInline item;
+    item.kind        = data.kind;
+    item.source      = data.source;
+    item.firstChild  = data.firstChild;
+    item.nextSibling = data.nextSibling;
+    item.value       = data.value;
+    item.destination = data.destination;
+    item.title       = data.title;
+    item.filteredHtmlOpeners =
+        RecordSequence<std::size_t>(data.filteredHtmlOpeners.data(), data.filteredHtmlOpeners.size(), &Detail::ContiguousReader<std::size_t>);
+    item.wiki = data.wiki;
+    return item;
+}
+MarkdownFootnote ReadFootnote(const void* owner, std::size_t index, std::size_t&) noexcept
+{
+    const auto& data = static_cast<const Detail::MarkdownFootnoteData*>(owner)[index];
+    MarkdownFootnote footnote;
+    footnote.label      = data.label;
+    footnote.definition = data.definition;
+    footnote.ordinal    = data.ordinal;
+    footnote.references = RecordSequence<std::size_t>(data.references.data(), data.references.size(), &Detail::ContiguousReader<std::size_t>);
+    return footnote;
+}
+constexpr Detail::RecordReader<MarkdownNode> kNodeReader{&ReadNode};
+constexpr Detail::RecordReader<MarkdownInline> kInlineReader{&ReadInline};
+constexpr Detail::RecordReader<MarkdownFootnote> kFootnoteReader{&ReadFootnote};
+template <class T> RecordSequence<T> Contiguous(const std::vector<T>& values) noexcept
+{
+    return RecordSequence<T>(values.data(), values.size(), &Detail::ContiguousReader<T>);
+}
+} // namespace
+TextSequence MarkdownSyntax::Source() const noexcept
+{
+    const auto& source = ParsedData().source_;
+    return TextSequence(source.data(), source.size(), &Detail::ContiguousTextReader);
 }
 std::optional<MarkdownSourceRegion> MarkdownSyntax::SourceRegion() const noexcept
 {
@@ -268,17 +334,18 @@ MarkdownExtensions MarkdownSyntax::Extensions() const noexcept
 {
     return extensions_;
 }
-const std::vector<MarkdownBlock>& MarkdownSyntax::Blocks() const noexcept
+RecordSequence<MarkdownBlock> MarkdownSyntax::Blocks() const noexcept
 {
-    return ParsedData().blocks_;
+    return Contiguous(ParsedData().blocks_);
 }
-const std::vector<MarkdownNode>& MarkdownSyntax::Nodes() const noexcept
+RecordSequence<MarkdownNode> MarkdownSyntax::Nodes() const noexcept
 {
-    return ParsedData().nodes_;
+    const auto& nodes = ParsedData().nodes_;
+    return RecordSequence<MarkdownNode>(nodes.data(), nodes.size(), &kNodeReader);
 }
-std::span<const MarkdownEmptyLine> MarkdownSyntax::EmptyLines() const noexcept
+RecordSequence<MarkdownEmptyLine> MarkdownSyntax::EmptyLines() const noexcept
 {
-    return ParsedData().emptyLines_;
+    return Contiguous(ParsedData().emptyLines_);
 }
 std::uint64_t MarkdownSyntax::DocumentIdentity() const noexcept
 {
@@ -292,39 +359,44 @@ MarkdownInlineStatistics MarkdownSyntax::InlineStatistics() const noexcept
 {
     return ParsedData().inlineStatistics_;
 }
-const std::vector<MarkdownLexeme>& MarkdownSyntax::Lexemes() const noexcept
+RecordSequence<MarkdownLexeme> MarkdownSyntax::Lexemes() const noexcept
 {
-    return ParsedData().lexemes_;
+    return Contiguous(ParsedData().lexemes_);
 }
-const std::vector<MarkdownInline>& MarkdownSyntax::Inlines() const noexcept
+RecordSequence<MarkdownInline> MarkdownSyntax::Inlines() const noexcept
 {
-    return ParsedData().inlines_;
+    const auto& inlines = ParsedData().inlines_;
+    return RecordSequence<MarkdownInline>(inlines.data(), inlines.size(), &kInlineReader);
 }
-std::span<const MarkdownDiagnostic> MarkdownSyntax::Diagnostics() const noexcept
+RecordSequence<MarkdownDiagnostic> MarkdownSyntax::Diagnostics() const noexcept
 {
-    return ParsedData().diagnostics_;
+    return Contiguous(ParsedData().diagnostics_);
 }
-std::span<const MarkdownFootnote> MarkdownSyntax::Footnotes() const noexcept
+RecordSequence<MarkdownFootnote> MarkdownSyntax::Footnotes() const noexcept
 {
-    return ParsedData().footnotes_;
+    const auto& footnotes = ParsedData().footnotes_;
+    return RecordSequence<MarkdownFootnote>(footnotes.data(), footnotes.size(), &kFootnoteReader);
 }
-std::span<const MarkdownFootnoteReference> MarkdownSyntax::FootnoteReferences() const noexcept
+RecordSequence<MarkdownFootnoteReference> MarkdownSyntax::FootnoteReferences() const noexcept
 {
-    return ParsedData().footnoteReferences_;
+    return Contiguous(ParsedData().footnoteReferences_);
 }
-const MarkdownFootnoteReference* MarkdownSyntax::FootnoteReferenceFor(std::size_t inlineNode) const noexcept
+std::optional<MarkdownFootnoteReference> MarkdownSyntax::FootnoteReferenceFor(std::size_t inlineNode) const noexcept
 {
     const auto& references = ParsedData().footnoteReferences_;
     const auto found =
         std::lower_bound(references.begin(), references.end(), inlineNode, [](const auto& reference, auto wanted) { return reference.inlineNode < wanted; });
-    return found != references.end() && found->inlineNode == inlineNode ? &*found : nullptr;
+    if (found != references.end() && found->inlineNode == inlineNode)
+        return *found;
+    return std::nullopt;
 }
-SourceResult MarkdownSyntax::TrySlice(MarkdownRange range, std::wstring_view& output) const noexcept
+SourceResult MarkdownSyntax::TrySlice(MarkdownRange range, std::wstring& buffer, std::wstring_view& output) const noexcept
 {
-    const auto source = Source();
+    const auto& source = ParsedData().source_;
     if (range.first > range.last || range.last > source.size())
         return SourceResult::InvalidRange;
-    output = source.substr(range.first, range.last - range.first);
+    static_cast<void>(buffer); // The flat source is one piece: every range is a view of it.
+    output = std::wstring_view(source).substr(range.first, range.last - range.first);
     return SourceResult::Success;
 }
 SourceResult MarkdownSyntax::TryLexemeValue(std::size_t index, std::wstring_view& output) const noexcept
@@ -335,7 +407,12 @@ SourceResult MarkdownSyntax::TryLexemeValue(std::size_t index, std::wstring_view
         return SourceResult::InvalidRange;
     const auto& token = lexemes_[index];
     if (token.kind == MarkdownLexemeKind::Text)
-        return TrySlice(token.source, output);
+    {
+        if (token.source.first > token.source.last || token.source.last > source_.size())
+            return SourceResult::InvalidRange;
+        output = std::wstring_view(source_).substr(token.source.first, token.source.last - token.source.first);
+        return SourceResult::Success;
+    }
     if (token.valueLength > token.value.size())
         return SourceResult::InvalidRange;
     output = std::wstring_view(token.value.data(), token.valueLength);
@@ -360,12 +437,28 @@ SourceResult MarkdownSyntax::TryLexemeSourceAnchor(std::size_t index, std::size_
         output = valueOffset == length || trailing ? token.source.last : token.source.first;
     return SourceResult::Success;
 }
-std::wstring_view MarkdownSyntax::Slice(MarkdownRange range) const
+std::wstring_view MarkdownSyntax::Slice(MarkdownRange range, std::wstring& buffer) const
 {
     std::wstring_view output;
-    if (TrySlice(range, output) != SourceResult::Success)
+    if (TrySlice(range, buffer, output) != SourceResult::Success)
         Failure::FailContract(E_INVALIDARG);
     return output;
+}
+std::wstring_view MarkdownSyntax::SliceInBlock(MarkdownRange range) const
+{
+    const auto& data   = ParsedData();
+    const auto& source = data.source_;
+    if (range.first > range.last || range.last > source.size())
+        Failure::FailContract(E_INVALIDARG);
+    // Inside one top-level block: the root partition entry holding range.first also holds range.last.
+    if (range.first != range.last)
+    {
+        const auto& roots = data.blocks_;
+        const auto root   = std::upper_bound(roots.begin(), roots.end(), range.first, [](auto at, const auto& block) { return at < block.source.last; });
+        if (root == roots.end() || range.last > root->source.last)
+            Failure::FailContract(E_BOUNDS);
+    }
+    return std::wstring_view(source).substr(range.first, range.last - range.first);
 }
 std::wstring_view MarkdownSyntax::LexemeValue(std::size_t index) const
 {
@@ -427,7 +520,7 @@ struct MarkdownParser::Preparation
         const auto same = [&](const auto& syntax)
         {
             return syntax && syntax->Revision() == revision && syntax->Profile() == profile && syntax->Extensions() == extensions &&
-                   syntax->Source() == source && syntax->sourceRegionRequest_ == sourceRegion;
+                   std::wstring_view(syntax->ParsedData().source_) == source && syntax->sourceRegionRequest_ == sourceRegion;
         };
         const auto sameChange = [](const auto& a, const auto& b)
         {
@@ -524,8 +617,8 @@ struct MarkdownParser::Preparation
     // open at the next line.
     bool EndsAtFreshStart(std::size_t start) const noexcept
     {
-        const auto& roots = previous->Blocks();
-        const auto blanks = previous->EmptyLines();
+        const auto& roots = previous->ParsedData().blocks_;
+        const auto blanks = std::span<const MarkdownEmptyLine>(previous->ParsedData().emptyLines_);
         auto at           = std::lower_bound(roots.begin(), roots.end(), start, [](const auto& block, auto position) { return block.source.first < position; });
         if (at == roots.end() || at->source.first != start)
             return false;
@@ -545,13 +638,13 @@ struct MarkdownParser::Preparation
         nextIdentity              = next;
         if (previous && previous->Profile() != syntax->Profile())
             previous.reset();
-        const auto b = syntax->Source();
+        const auto b = std::wstring_view(syntax->ParsedData().source_);
         if (! previous)
         {
             ReserveLines(LineBreaks(b, 0u, b.size()) + 1u);
             return;
         }
-        const auto a           = previous->Source();
+        const auto a           = std::wstring_view(previous->ParsedData().source_);
         const auto correlation = Detail::CorrelateMarkdownSource(
             a.size(), b.size(), change, [&](std::size_t at) noexcept { return a[at]; }, [&](std::size_t at) noexcept { return b[at]; });
         commonFirst          = correlation.first;
@@ -605,7 +698,7 @@ struct MarkdownParser::Preparation
                     oldSafe = at;
                     break;
                 }
-            const auto& lexemes = previous->Lexemes();
+            const auto& lexemes = previous->ParsedData().lexemes_;
             auto suffix         = std::lower_bound(lexemes.begin(), lexemes.end(), oldSafe, [](const auto& token, auto at) { return token.source.first < at; });
             while (suffix != lexemes.end() && suffix->kind == MarkdownLexemeKind::Text)
                 ++suffix;
@@ -625,10 +718,10 @@ struct MarkdownParser::Preparation
         blocks.ReserveEmptyLines(blockSourceStorage ? LineBreaks(blockSource, 0u, blockSource.size()) + 1u : lines);
     }
     // An unchanged closed envelope imported from the previous parse: its validation result is the previous one (W7.2).
-    void CarryFrontMatterResult(const MarkdownNode& node, std::size_t nodeIndex, std::size_t oldIndex)
+    void CarryFrontMatterResult(const Detail::MarkdownNodeData& node, std::size_t nodeIndex, std::size_t oldIndex)
     {
-        const auto content     = previous->Nodes()[oldIndex].block.content;
-        const auto diagnostics = previous->Diagnostics();
+        const auto content     = previous->ParsedData().nodes_[oldIndex].block.content;
+        const auto diagnostics = std::span<const MarkdownDiagnostic>(previous->ParsedData().diagnostics_);
         auto found = std::lower_bound(diagnostics.begin(), diagnostics.end(), content.first, [](const auto& item, auto at) { return item.source.first < at; });
         for (; found != diagnostics.end() && found->source.first == content.first; ++found)
             if (found->node == oldIndex && found->code != MarkdownDiagnosticCode::UnclosedFrontMatter &&
@@ -641,15 +734,16 @@ struct MarkdownParser::Preparation
     // reparse window, so it is bounded by the edited block and its neighbour).
     std::size_t FindOldTwin(std::uint64_t parentIdentity, std::size_t first, std::size_t last, MarkdownBlockKind kind) const noexcept
     {
-        const auto& nodes = previous->Nodes();
+        const auto& nodes = previous->ParsedData().nodes_;
         for (const auto& gap : oldGaps)
         {
             auto index = gap.first;
             if (gap.ordered)
-                index = static_cast<std::size_t>(std::partition_point(nodes.begin() + static_cast<std::ptrdiff_t>(gap.first),
-                                                                      nodes.begin() + static_cast<std::ptrdiff_t>(gap.last),
-                                                                      [first](const MarkdownNode& item) { return item.block.source.first < first; }) -
-                                                 nodes.begin());
+                index =
+                    static_cast<std::size_t>(std::partition_point(nodes.begin() + static_cast<std::ptrdiff_t>(gap.first),
+                                                                  nodes.begin() + static_cast<std::ptrdiff_t>(gap.last),
+                                                                  [first](const Detail::MarkdownNodeData& item) { return item.block.source.first < first; }) -
+                                             nodes.begin());
             for (; index < gap.last && (! gap.ordered || nodes[index].block.source.first == first); ++index)
             {
                 const auto& old = nodes[index];
@@ -673,7 +767,7 @@ struct MarkdownParser::Preparation
     }
     void IdentityUnit()
     {
-        if (previous && ! discardOldIdentities && oldIndexCursor < previous->Nodes().size())
+        if (previous && ! discardOldIdentities && oldIndexCursor < previous->ParsedData().nodes_.size())
         {
             // Imported subtrees keep their identities directly (W7.2); only the other old nodes are indexed.
             while (oldSkip < importedSubtrees.size() && importedSubtrees[oldSkip].oldFirst + importedSubtrees[oldSkip].count <= oldIndexCursor)
@@ -684,7 +778,7 @@ struct MarkdownParser::Preparation
                 return;
             }
             // One old node per unit joins the current gap (or opens the next one); nothing is indexed.
-            const auto& oldNodes = previous->Nodes();
+            const auto& oldNodes = previous->ParsedData().nodes_;
             if (oldGaps.empty() || oldGaps.back().last != oldIndexCursor)
                 oldGaps.push_back({oldIndexCursor, oldIndexCursor, oldConsumed.size()});
             auto& gap = oldGaps.back();
@@ -721,8 +815,8 @@ struct MarkdownParser::Preparation
         else if (node.block.kind == MarkdownBlockKind::FrontMatter && node.frontMatterKind == MarkdownFrontMatterKind::Toml)
         {
             ++::DxUi::Detail::Work().rich.markdownFrontMatterValidations;
-            const auto issue =
-                Detail::ValidateTomlMetadata(syntax->Source().substr(node.block.content.first, node.block.content.last - node.block.content.first));
+            const auto issue = Detail::ValidateTomlMetadata(
+                std::wstring_view(syntax->ParsedData().source_).substr(node.block.content.first, node.block.content.last - node.block.content.first));
             if (issue != Detail::MetadataIssue::None)
                 syntax->diagnostics_.push_back({issue == Detail::MetadataIssue::Capacity ? MarkdownDiagnosticCode::TomlFrontMatterCapacity
                                                                                          : MarkdownDiagnosticCode::InvalidTomlFrontMatter,
@@ -732,8 +826,8 @@ struct MarkdownParser::Preparation
         else if (node.block.kind == MarkdownBlockKind::FrontMatter && node.frontMatterKind == MarkdownFrontMatterKind::Yaml)
         {
             ++::DxUi::Detail::Work().rich.markdownFrontMatterValidations;
-            const auto issue =
-                Detail::ValidateYamlMetadata(syntax->Source().substr(node.block.content.first, node.block.content.last - node.block.content.first));
+            const auto issue = Detail::ValidateYamlMetadata(
+                std::wstring_view(syntax->ParsedData().source_).substr(node.block.content.first, node.block.content.last - node.block.content.first));
             if (issue != Detail::MetadataIssue::None)
             {
                 const auto code = issue == Detail::MetadataIssue::Capacity          ? MarkdownDiagnosticCode::YamlFrontMatterCapacity
@@ -745,12 +839,12 @@ struct MarkdownParser::Preparation
         }
         if (identityCursor == 1u && previous)
         {
-            node.identity = previous->Nodes()[0].identity;
+            node.identity = previous->ParsedData().nodes_[0].identity;
             return;
         }
         if (carried != MarkdownNoNode)
         {
-            node.identity = previous->Nodes()[carried].identity;
+            node.identity = previous->ParsedData().nodes_[carried].identity;
             return;
         }
         auto first = node.block.source.first, last = node.block.source.last;
@@ -780,10 +874,10 @@ struct MarkdownParser::Preparation
                 const auto found = FindOldTwin(parentIdentity, candidateFirst, candidateLast, node.block.kind);
                 if (found == MarkdownNoNode)
                     return std::uint64_t{};
-                const auto& old   = previous->Nodes()[found];
-                const bool parent = node.parent == MarkdownNoNode
-                                        ? old.parent == MarkdownNoNode
-                                        : old.parent != MarkdownNoNode && syntax->nodes_[node.parent].identity == previous->Nodes()[old.parent].identity;
+                const auto& old   = previous->ParsedData().nodes_[found];
+                const bool parent = node.parent == MarkdownNoNode ? old.parent == MarkdownNoNode
+                                                                  : old.parent != MarkdownNoNode && syntax->nodes_[node.parent].identity ==
+                                                                                                        previous->ParsedData().nodes_[old.parent].identity;
                 if (! parent)
                     return std::uint64_t{};
                 const auto identity = old.identity;
@@ -849,8 +943,8 @@ struct MarkdownParser::Preparation
     void ClosedRootUnit()
     {
         auto& work          = *closedRoot;
-        const auto& nodes   = previous->Nodes();
-        const auto blanks   = previous->EmptyLines();
+        const auto& nodes   = previous->ParsedData().nodes_;
+        const auto blanks   = std::span<const MarkdownEmptyLine>(previous->ParsedData().emptyLines_);
         const auto& root    = nodes[work.root];
         const auto oldFirst = root.block.source.first, oldLast = root.block.source.last;
         const auto validRange = [&](MarkdownRange range) noexcept
@@ -890,7 +984,7 @@ struct MarkdownParser::Preparation
                     // shows that by a source ending in a line break without that line. Parse it again instead.
                     ((node.block.kind == MarkdownBlockKind::FencedCode || node.block.kind == MarkdownBlockKind::IndentedCode ||
                       node.block.kind == MarkdownBlockKind::HtmlBlock || node.block.kind == MarkdownBlockKind::FrontMatter) &&
-                     node.block.content.last == previous->Source().size() && PreviousEndedInLeaf()))
+                     node.block.content.last == std::wstring_view(previous->ParsedData().source_).size() && PreviousEndedInLeaf()))
                 {
                     fail();
                     return;
@@ -993,13 +1087,13 @@ struct MarkdownParser::Preparation
     // continue it (an EOF line without a line ending would continue; an LF typed after a CR would join its CRLF).
     bool PreviousEndedInLeaf() const noexcept
     {
-        const auto source = previous->Source();
-        const auto blanks = previous->EmptyLines();
+        const auto source = std::wstring_view(previous->ParsedData().source_);
+        const auto blanks = std::span<const MarkdownEmptyLine>(previous->ParsedData().emptyLines_);
         return ! source.empty() && (source.back() == L'\n' || source.back() == L'\r') && (blanks.empty() || blanks.back().source.first != source.size());
     }
     bool LineEndsBefore(std::size_t last) const noexcept
     {
-        const auto source = previous->Source();
+        const auto source = std::wstring_view(previous->ParsedData().source_);
         return last > 0u && last <= reuseFirst && (source[last - 1u] == L'\n' || (source[last - 1u] == L'\r' && last < reuseFirst));
     }
     void ScanBlockUnit()
@@ -1021,7 +1115,7 @@ struct MarkdownParser::Preparation
             if (prefix || suffix)
             {
                 const auto oldPosition    = prefix ? cursor : reuseOldEnd + (cursor - reuseNewEnd);
-                const auto& previousNodes = previous->Nodes();
+                const auto& previousNodes = previous->ParsedData().nodes_;
                 if (reusableRootIndex < previousNodes.size())
                 {
                     const auto& old = previousNodes[reusableRootIndex];
@@ -1033,7 +1127,7 @@ struct MarkdownParser::Preparation
                     if (old.block.source.first == oldPosition)
                     {
                         ++reusableRootIndex;
-                        const auto& blanks = previous->EmptyLines();
+                        const auto& blanks = std::span<const MarkdownEmptyLine>(previous->ParsedData().emptyLines_);
                         const auto blank   = std::lower_bound(
                             blanks.begin(), blanks.end(), old.block.source.last, [](const auto& line, auto position) { return line.source.first < position; });
                         const bool followingBlank = blank != blanks.end() && blank->owner == 0u && blank->source.first == old.block.source.last &&
@@ -1065,7 +1159,7 @@ struct MarkdownParser::Preparation
                 }
                 // A document-level blank line between unchanged blocks is copied too (W7.2): with nothing open, Line
                 // records any whitespace-only line the same way, so no unit of it needs scanning.
-                const auto& blanks = previous->EmptyLines();
+                const auto& blanks = std::span<const MarkdownEmptyLine>(previous->ParsedData().emptyLines_);
                 const auto blank =
                     std::lower_bound(blanks.begin(), blanks.end(), oldPosition, [](const auto& line, auto position) { return line.source.first < position; });
                 if (blank != blanks.end() && blank->source.first == oldPosition && blank->owner == 0u && blank->source.last > blank->source.first &&
@@ -1116,7 +1210,7 @@ struct MarkdownParser::Preparation
             while (importedRootCursor < importedSubtrees.size() && importedSubtrees[importedRootCursor].newSource < root.block.source.first)
                 ++importedRootCursor;
             if (importedRootCursor < importedSubtrees.size() && importedSubtrees[importedRootCursor].newSource == root.block.source.first &&
-                previous->Nodes()[importedSubtrees[importedRootCursor].oldFirst].block.kind == root.block.kind &&
+                previous->ParsedData().nodes_[importedSubtrees[importedRootCursor].oldFirst].block.kind == root.block.kind &&
                 rootNode + importedSubtrees[importedRootCursor].count <= syntax->nodes_.size())
                 importedSubtrees[importedRootCursor++].first = rootNode;
             while (freshCursor < freshLines.size() && freshLines[freshCursor] < root.block.source.first)
@@ -1134,7 +1228,7 @@ struct MarkdownParser::Preparation
             if (reuse && (first < reuseFirst || first >= reuseNewEnd))
             {
                 const auto oldFirst  = first < reuseFirst ? first : reuseOldEnd + (first - reuseNewEnd);
-                const auto& oldRoots = previous->Blocks();
+                const auto& oldRoots = previous->ParsedData().blocks_;
                 const auto old       = std::lower_bound(
                     oldRoots.begin(), oldRoots.end(), oldFirst, [](const auto& block, auto position) { return block.source.first < position; });
                 if (old != oldRoots.end() && old->kind == MarkdownBlockKind::BlankLine && old->source.first == oldFirst && old->source.last > oldFirst &&
@@ -1162,7 +1256,11 @@ struct MarkdownParser::Preparation
         {
             std::erase_if(importedSubtrees, [](const auto& subtree) { return subtree.first == MarkdownNoNode; });
             if (reuse && ! importedSubtrees.empty())
-                inlines.EnableReuse({&previous->Nodes(), &previous->Inlines(), &previousState->references, &previousState->leafStaging, &importedSubtrees});
+                inlines.EnableReuse({&previous->ParsedData().nodes_,
+                                     &previous->ParsedData().inlines_,
+                                     &previousState->references,
+                                     &previousState->leafStaging,
+                                     &importedSubtrees});
             rootsComplete = true;
         }
     }
@@ -1174,9 +1272,9 @@ struct MarkdownParser::Preparation
     void ScanLexicalUnit()
     {
         const auto& source = syntax->source_;
-        if (previous && lexicalPrefixIndex < previous->Lexemes().size())
+        if (previous && lexicalPrefixIndex < previous->ParsedData().lexemes_.size())
         {
-            const auto& token = previous->Lexemes()[lexicalPrefixIndex];
+            const auto& token = previous->ParsedData().lexemes_[lexicalPrefixIndex];
             if (token.source.first == lexicalCursor && token.source.last <= lexicalPrefixLimit)
             {
                 syntax->lexemes_.push_back(token);
@@ -1192,7 +1290,7 @@ struct MarkdownParser::Preparation
                 FlushLiteral(lexicalCursor);
                 copyingLexicalSuffix = true;
             }
-            const auto& old = previous->Lexemes();
+            const auto& old = previous->ParsedData().lexemes_;
             if (lexicalSuffixIndex < old.size())
             {
                 auto token         = old[lexicalSuffixIndex++];
@@ -1300,7 +1398,7 @@ bool MarkdownParser::TryAdoptParsedSnapshot(const SourceSnapshot& source,
         Cancel();
         return true;
     }
-    if (! source.MatchesText(canonical->Source()))
+    if (! source.MatchesText(std::wstring_view(canonical->ParsedData().source_)))
         return false;
 
     const auto identity = nextDocumentIdentity.fetch_add(1u, std::memory_order_relaxed);

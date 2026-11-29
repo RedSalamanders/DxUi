@@ -19,7 +19,7 @@ inline std::shared_ptr<const SemanticDocument> Complete(SemanticBuilder& builder
 {
     std::size_t work            = 0u;
     const bool nativeCandidates = syntax.Profile() == MarkdownProfile::RichMarkdown && std::ranges::any_of(syntax.Nodes(), [&](const auto& node) {
-        return node.block.kind == MarkdownBlockKind::FencedCode && syntax.Slice(node.block.info).starts_with(L"mermaid");
+        return node.block.kind == MarkdownBlockKind::FencedCode && syntax.SliceInBlock(node.block.info).starts_with(L"mermaid");
     });
     const auto bound =
         4u * (syntax.Nodes().size() + syntax.Inlines().size()) + 1u + (nativeCandidates ? 8u * syntax.Source().size() + 32u : 0u) +
@@ -553,9 +553,10 @@ inline void NativeHtmlAndLinkPresentation()
         const auto imageDocument       = Build(imageSource, profile);
         Check(imageDocument->Map().Display() == L"one [image: A & B] end\n", "HTML images share the atomic Markdown image alternative");
         const auto imageElement = std::ranges::find(imageDocument->Elements(), SemanticRole::Image, &SemanticElement::role);
+        std::wstring imageRaw(0u, L' ');
         Check(imageElement != imageDocument->Elements().end() && imageElement->nativeHtml && imageElement->name == L"A & B" &&
                   imageElement->destination == L"pictures/item.png" && imageElement->title == L"hint" &&
-                  imageDocument->Syntax()->Slice(imageElement->source) == L"<IMG alt='A &amp; B' SRC='pictures/item.png' title='hint' />",
+                  imageDocument->Syntax()->Slice(imageElement->source, imageRaw) == L"<IMG alt='A &amp; B' SRC='pictures/item.png' title='hint' />",
               "HTML image metadata decodes once and retains the exact whole-tag source owner");
         RichSemanticTests::CheckRanges(
             imageDocument->Map().SourceRanges(imageElement->display), {imageElement->source}, "HTML image alternative maps atomically to its original tag");

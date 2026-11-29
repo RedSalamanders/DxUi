@@ -147,7 +147,7 @@ inline void CompareDocuments(const SemanticDocument& incremental, const Semantic
     Expect(incremental.Syntax() == fresh.Syntax(), context, "both publications hold the same syntax");
     const auto& a = incremental.Map();
     const auto& b = fresh.Map();
-    Expect(a.Source().data() == incremental.Syntax()->Source().data(), context, "the map borrows the exact syntax source");
+    Expect(a.Source().empty() || a.Source().data() == incremental.Syntax()->SliceInBlock({0u, 1u}).data(), context, "the map borrows the exact syntax source");
     const auto x = Revision5Shapes::Flatten(incremental), y = Revision5Shapes::Flatten(fresh);
     Expect(x.source == y.source, context, "map source");
     if (x.display != y.display)
