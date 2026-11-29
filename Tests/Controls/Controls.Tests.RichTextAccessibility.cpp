@@ -2894,7 +2894,7 @@ void SemanticOptionalDefinitionsAndAbbreviations(bool embedded)
     fixture.editor->SetText(source);
     fixture.Publish();
     const auto document = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
-    Require(document && document->Map().Source() == source && document->Map().Display().find(L"*[HTML]:") == std::wstring::npos,
+    Require(document && document->Syntax()->Source() == source && document->Map().Display().find(L"*[HTML]:") == std::wstring::npos,
             "optional semantic extensions retain the exact source while hiding the abbreviation declaration");
     auto root         = fixture.Simple();
     auto abbreviation = FindNamedSemanticPart(*root.get(), L"HTML");
@@ -2927,7 +2927,7 @@ void SemanticOptionalDefinitionsAndAbbreviations(bool embedded)
     fixture.editor->SetMarkdownAnalysisExtensions(std::nullopt);
     fixture.Publish();
     const auto ordinary = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
-    Require(ordinary && ordinary->Map().Source() == source && ordinary->Map().Display().find(L"*[HTML]:") != std::wstring::npos &&
+    Require(ordinary && ordinary->Syntax()->Source() == source && ordinary->Map().Display().find(L"*[HTML]:") != std::wstring::npos &&
                 fixture.editor->Revision() == revision && ! fixture.editor->CanUndo(),
             "disabling the optional extensions restores ordinary presentation without changing source or history");
     wil::unique_variant retired;
@@ -2960,7 +2960,7 @@ void SemanticProperties(bool embedded)
         RequireSucceeded(expansion->get_ExpandCollapseState(&state), "read properties state");
         const auto original = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
         Require(state == ExpandCollapseState_Collapsed && original && original->Map().Display().find(L"name") == std::wstring::npos &&
-                    original->Map().Display().ends_with(L"After\n"),
+                    TextCopy(original->Map().Display()).ends_with(L"After\n"),
                 "validated properties start collapsed without hiding adjacent content");
         const auto revision = fixture.editor->Revision();
         RequireSucceeded(expansion->Expand(), "expand validated properties");
@@ -3042,8 +3042,8 @@ void SemanticHtmlScriptFallback(bool embedded)
     RichText::Detail::testRichScriptTargetUnsupported = true;
     fixture.Publish();
     const auto fallback = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
-    Require(fallback && fallback->Map().Source() == source && fallback->Map().Display().find(L"<p>x<sup>emoji</sup></p>") != std::wstring::npos &&
-                fallback->Map().Display().ends_with(L"After\n") && fallback->Diagnostics().empty(),
+    Require(fallback && fallback->Syntax()->Source() == source && fallback->Map().Display().find(L"<p>x<sup>emoji</sup></p>") != std::wstring::npos &&
+                TextCopy(fallback->Map().Display()).ends_with(L"After\n") && fallback->Diagnostics().empty(),
             "native and embedded unsupported targets retain only the exact HTML leaf as source");
     const auto advances = fixture.editor->DebugGetState().preparationAdvances;
     fixture.Publish();

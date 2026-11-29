@@ -39,8 +39,8 @@ inline std::uint64_t QueryDigest(const SemanticDocument& document)
 {
     Revision5Shapes::Digest digest;
     const auto& map          = document.Map();
-    const auto sourceLength  = map.Source().size();
-    const auto displayLength = map.Display().size();
+    const auto sourceLength  = map.SourceLength();
+    const auto displayLength = map.DisplayLength();
     const auto step          = [](std::size_t length) { return length / 37u + 1u; };
     for (std::size_t offset = 0u; offset <= sourceLength; offset += step(sourceLength))
         for (const auto affinity : {MappingAffinity::Leading, MappingAffinity::Trailing})

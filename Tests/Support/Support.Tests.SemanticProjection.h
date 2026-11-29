@@ -76,13 +76,15 @@ inline void DenseAnchors(
             previous = anchor;
     }
 }
-inline void CheckSparseMapAgainstDense(const SourceDisplayMap& map, const std::string& context)
+template <class Map, class Source>
+inline void CheckSparseMapAgainstDense(
+    const Map& map, const Source& source, std::size_t displaySize, std::span<const DisplaySpan> spans, const std::string& context)
 {
     std::vector<std::size_t> leading, trailing;
-    DenseAnchors(map.Source().size(), map.Display().size(), map.Spans(), leading, trailing);
-    for (std::size_t offset = 0u; offset <= map.Source().size(); ++offset)
+    DenseAnchors(source.size(), displaySize, spans, leading, trailing);
+    for (std::size_t offset = 0u; offset <= source.size(); ++offset)
     {
-        if (! IsEditBoundary(map.Source(), offset))
+        if (! IsEditBoundary(source, offset))
             continue;
         if (map.ToDisplay(offset, MappingAffinity::Leading) != leading[offset] || map.ToDisplay(offset, MappingAffinity::Trailing) != trailing[offset])
             Fail(std::format("{}: sparse map differs from the dense anchors at source {} (leading {} vs {}, trailing {} vs {})",
@@ -93,6 +95,17 @@ inline void CheckSparseMapAgainstDense(const SourceDisplayMap& map, const std::s
                              map.ToDisplay(offset, MappingAffinity::Trailing),
                              trailing[offset]));
     }
+}
+inline void CheckSparseMapAgainstDense(const SourceDisplayMap& map, const std::string& context)
+{
+    CheckSparseMapAgainstDense(map, map.Source(), map.Display().size(), map.Spans(), context);
+}
+// A semantic publication's map (API revision 6): its source is the syntax's, its spans a sequence (copied here).
+inline void CheckSparseMapAgainstDense(const SemanticDocument& document, const std::string& context)
+{
+    const auto spans = document.Map().Spans();
+    const std::vector<DisplaySpan> copied(spans.begin(), spans.end());
+    CheckSparseMapAgainstDense(document.Map(), document.Syntax()->Source(), document.Map().DisplayLength(), copied, context);
 }
 
 inline bool SameElement(const Revision5Shapes::Element& a, const Revision5Shapes::Element& b) noexcept
@@ -147,7 +160,7 @@ inline void CompareDocuments(const SemanticDocument& incremental, const Semantic
     Expect(incremental.Syntax() == fresh.Syntax(), context, "both publications hold the same syntax");
     const auto& a = incremental.Map();
     const auto& b = fresh.Map();
-    Expect(a.Source().empty() || a.Source().data() == incremental.Syntax()->SliceInBlock({0u, 1u}).data(), context, "the map borrows the exact syntax source");
+    Expect(DxUi::RichText::Detail::SemanticDisplayMapAccess::BorrowsSource(a, *incremental.Syntax()), context, "the map borrows the exact syntax source");
     const auto x = Revision5Shapes::Flatten(incremental), y = Revision5Shapes::Flatten(fresh);
     Expect(x.source == y.source, context, "map source");
     if (x.display != y.display)
@@ -205,7 +218,7 @@ inline void CompareDocuments(const SemanticDocument& incremental, const Semantic
            context,
            "diagram objects");
     // Both directions at every offset, including hidden markup, surrogate pairs and block edges.
-    for (std::size_t offset = 0u; offset <= a.Source().size(); ++offset)
+    for (std::size_t offset = 0u; offset <= a.SourceLength(); ++offset)
     {
         std::size_t left{}, right{};
         for (const auto affinity : {MappingAffinity::Leading, MappingAffinity::Trailing})
@@ -450,7 +463,7 @@ inline FuzzResult RunEditFuzz(
         previous = document;
         CompareDocuments(*document, *reference, context);
         if (edit % 16u == 0u)
-            CheckSparseMapAgainstDense(document->Map(), context);
+            CheckSparseMapAgainstDense(*document, context);
         ++result.edits;
         if (after.semanticIncrementalBuilds != before.semanticIncrementalBuilds)
             ++result.incremental;

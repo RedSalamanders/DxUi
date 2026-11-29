@@ -170,7 +170,7 @@ void TestRichTextEditorDocumentExchangeRetainsIndependentHistory()
                 ! native->GetSemanticDocument(),
             "equal numeric revisions in another document cannot expose old syntax or semantic objects");
     RenderEditor(window);
-    Require(native->GetSemanticDocument() && native->GetSemanticDocument()->Map().Source() == L"# Beta" && equalRevision.Text() == L"# Alpha" &&
+    Require(native->GetSemanticDocument() && native->GetSemanticDocument()->Syntax()->Source() == L"# Beta" && equalRevision.Text() == L"# Alpha" &&
                 ! native->CanUndo(),
             "replacement binding prepares its own source without adding an Undo entry");
 }
@@ -1870,7 +1870,7 @@ void TestRichTextEditorNativeFlowchartRenderingAndFallbacks()
         Require(syntax != nullptr, "native Mermaid source preparation completes");
         NativeFlowchartTests::CheckFencedSource(*syntax, scenario, Require);
         const auto semantic = editor->GetAcknowledgedSemanticDocument(window.Host());
-        Require(semantic && semantic->Syntax() == syntax && semantic->Map().Source() == source && editor->GetText() == source && ! editor->CanUndo(),
+        Require(semantic && semantic->Syntax() == syntax && semantic->Syntax()->Source() == source && editor->GetText() == source && ! editor->CanUndo(),
                 "native graph rendering/fallback retains exact definition and history");
         Require(scenario.outcome == RichText::Detail::FlowchartOutcome::Prepared ? ! RichText::Detail::SemanticExtensionAccess::Diagrams(*semantic).empty()
                                                                                  : semantic->Map().Display() == NativeFlowchartTests::LiteralDisplay(scenario),
@@ -2053,7 +2053,7 @@ void TestRichTextEditorNativeFootnoteResolutionAndSourceEdits()
         const auto semantic = editor->GetAcknowledgedSemanticDocument(window.Host());
         if (semantic)
             FootnoteResolutionTests::CheckSemantic(*semantic, Require);
-        return semantic && semantic->Syntax() == syntax && semantic->Map().Source() == syntax->Source();
+        return semantic && semantic->Syntax() == syntax && semantic->Syntax()->Source() == syntax->Source();
     },
                                                  Require);
     FootnoteResolutionTests::ExerciseNavigation(*editor, window.Host(), [&] { RenderEditor(window); }, Require, MK_CONTROL, MK_SHIFT);

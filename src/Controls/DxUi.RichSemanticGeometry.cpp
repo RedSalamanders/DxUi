@@ -7,6 +7,7 @@
 #include "DxUi.RichImageResources.h"
 #include "DxUi.RichLayoutOptions.h"
 #include "DxUi.SemanticExtensions.h"
+#include "DxUi.TextWindow.h"
 #include "Support/CountedCreation.h"
 #include "Support/Diagnostics.h"
 #include "Support/NativeRendering.h"
@@ -88,7 +89,7 @@ DWRITE_READING_DIRECTION ParagraphDirection(const SemanticDocument& document, co
 {
     if (! options.autoParagraphDirection)
         return options.readingDirection;
-    const auto text = document.Map().Display();
+    const ::DxUi::RichText::Detail::TextWindow text(document.Map().Display());
     const auto first =
         paragraph.markerEnd > paragraph.display.first && paragraph.markerEnd <= paragraph.display.last ? paragraph.markerEnd : paragraph.display.first;
     if (first > paragraph.display.last || paragraph.display.last > text.size())
@@ -878,7 +879,8 @@ float AddHeight(float y, float height, HRESULT& failure)
 #pragma warning(pop)
 void SemanticDisplayInput(const SemanticDocument& document, MarkdownRange range, PreparedLayoutAccess::SemanticInput& projection)
 {
-    const auto text     = document.Map().Display().substr(range.first, range.last - range.first);
+    const ::DxUi::RichText::Detail::TextWindow display(document.Map().Display());
+    const auto text     = display.substr(range.first, range.last - range.first);
     projection.revision = document.Syntax()->Revision();
     projection.text.assign(text);
     const auto runs  = document.Runs();
@@ -1038,7 +1040,7 @@ struct PreparedSemanticGeometry::State
     std::size_t reusedBoxes{};
     const SemanticBox& BoxAt(std::size_t position) const
     {
-        if (position > document->Map().Display().size() || boxes.empty())
+        if (position > document->Map().DisplayLength() || boxes.empty())
             Failure::FailContract(E_INVALIDARG);
         if (glyphBoxes.empty())
             return *boxes.front();
@@ -1074,7 +1076,7 @@ struct PreparedSemanticGeometry::State
     }
     std::size_t SourceBox(std::size_t source, std::size_t site) const
     {
-        if (! IsEditBoundary(document->Map().Source(), source))
+        if (! IsEditBoundary(document->Syntax()->Source(), source))
             Failure::FailContract(E_INVALIDARG);
         if (site < boxes.size() && Belongs(*boxes[site], source))
             return site;
@@ -1409,7 +1411,7 @@ struct PreparedSemanticGeometry::Preparation
     std::size_t CaretSection(const MarkdownEmptyLine& line) const noexcept
     {
         auto section    = nodeSections[line.owner];
-        const auto size = state->document->Map().Source().size();
+        const auto size = state->document->Map().SourceLength();
         if (! section && line.source.first == size && size)
             section = SectionAt(size - 1u);
         return section;
@@ -1533,8 +1535,13 @@ struct PreparedSemanticGeometry::Preparation
     bool SameDisplayInput(MarkdownRange range, unsigned extraFlags, const Projection& prior) const noexcept
     {
         const auto& document = *state->document;
-        if (std::wstring_view(prior.text) != document.Map().Display().substr(range.first, range.last - range.first))
+        // Unit by unit: this check never assembles a range of the display text.
+        const auto display = document.Map().Display();
+        if (prior.text.size() != range.last - range.first)
             return false;
+        for (std::size_t index = 0u; index < prior.text.size(); ++index)
+            if (prior.text[index] != display[range.first + index])
+                return false;
         const auto runs  = document.Runs();
         std::size_t used = 0u;
         for (auto run =
@@ -1641,8 +1648,8 @@ struct PreparedSemanticGeometry::Preparation
         // cached metrics retain the natural advance even for an unusual font.
         options.widthDip      = std::max(options.widthDip, options.fontSizeDip * 32.0f);
         options.textAlignment = DWRITE_TEXT_ALIGNMENT_LEADING;
-        const auto markerText =
-            state->document->Map().Display().substr(box->paragraph.display.first, box->paragraph.display.last - box->paragraph.display.first);
+        const ::DxUi::RichText::Detail::TextWindow markerDisplay(state->document->Map().Display());
+        const auto markerText = markerDisplay.substr(box->paragraph.display.first, box->paragraph.display.last - box->paragraph.display.first);
         // SemanticBuilder emits the owned checkbox followed by one generated
         // space, after any ordered-list number. Authored body glyphs never
         // enter this marker-only input.
@@ -2032,7 +2039,7 @@ struct PreparedSemanticGeometry::Preparation
         {
             // A definitions-only document still has a real source insertion
             // site even though it contributes neither a paragraph nor glyphs.
-            caretLine = MarkdownEmptyLine{{0u, next.document->Map().Source().size()}, next.document->Map().Source().size(), 0u, 0u};
+            caretLine = MarkdownEmptyLine{{0u, next.document->Map().SourceLength()}, next.document->Map().SourceLength(), 0u, 0u};
             caretOnly = true;
         }
         if (paragraph < paragraphs.size())
@@ -2116,7 +2123,7 @@ struct PreparedSemanticGeometry::Preparation
                 // that EOL, never on the following physical source line.
                 if (insertion == row.last)
                     while (insertion > row.first &&
-                           (next.document->Map().Source()[insertion - 1u] == L'\r' || next.document->Map().Source()[insertion - 1u] == L'\n'))
+                           (next.document->Syntax()->Source()[insertion - 1u] == L'\r' || next.document->Syntax()->Source()[insertion - 1u] == L'\n'))
                         --insertion;
                 box->sourceCaret->source    = {insertion, insertion};
                 box->sourceCaret->insertion = insertion;
@@ -3390,12 +3397,13 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                 if (work.lineBox == prepared.boxes.size())
                 {
                     if (prepared.sourceLines.empty())
-                        prepared.sourceLines.emplace_back(0u, map.Source().size());
+                        prepared.sourceLines.emplace_back(0u, map.SourceLength());
                     else
-                        prepared.sourceLines.back().second = map.Source().size();
-                    if (! map.Source().empty() && (map.Source().back() == L'\n' || map.Source().back() == L'\r') &&
-                        prepared.sourceLines.back() != std::pair{map.Source().size(), map.Source().size()})
-                        prepared.sourceLines.emplace_back(map.Source().size(), map.Source().size());
+                        prepared.sourceLines.back().second = map.SourceLength();
+                    if (const auto source = prepared.document->Syntax()->Source();
+                        ! source.empty() && (source.back() == L'\n' || source.back() == L'\r') &&
+                        prepared.sourceLines.back() != std::pair{map.SourceLength(), map.SourceLength()})
+                        prepared.sourceLines.emplace_back(map.SourceLength(), map.SourceLength());
                     work.phase = Preparation::Phase::InlineBounds;
                     continue;
                 }
@@ -3419,12 +3427,12 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                         prepared.sourceLines.back().second = line.source.first;
                         work.sourceLineStart               = line.source.first;
                     }
-                    if (line.source.first == map.Source().size() && line.source.last == map.Source().size())
+                    if (line.source.first == map.SourceLength() && line.source.last == map.SourceLength())
                     {
                         if (prepared.sourceLines.empty())
-                            prepared.sourceLines.emplace_back(0u, map.Source().size());
+                            prepared.sourceLines.emplace_back(0u, map.SourceLength());
                         else
-                            prepared.sourceLines.back().second = map.Source().size();
+                            prepared.sourceLines.back().second = map.SourceLength();
                         // Finalization adds the single empty EOF unit below.
                     }
                     else if (line.source.last > work.sourceLineStart)
@@ -3781,7 +3789,7 @@ HRESULT PreparedSemanticGeometry::TryCaret(std::size_t offset, CaretGeometry& ou
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box = state.BoxAt(offset);
     CaretGeometry result{};
@@ -3833,7 +3841,7 @@ HRESULT PreparedSemanticGeometry::TrySourceCaret(std::size_t source, std::size_t
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box    = *state.boxes[state.SourceBox(source, site)];
     const auto display = box.sourceCaret ? (box.caretOnly ? box.paragraph.display.first
@@ -3896,7 +3904,7 @@ HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(std::size_t source, std:
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     if (! std::isfinite(x))
         return E_INVALIDARG;
@@ -3962,7 +3970,7 @@ HRESULT PreparedSemanticGeometry::TryStepSource(std::size_t source, std::size_t 
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     const auto index = state.SourceBox(source, site);
     const auto& box  = *state.boxes[index];
@@ -4078,7 +4086,7 @@ HRESULT PreparedSemanticGeometry::TrySourceLineBoundary(std::size_t source, std:
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     const auto index = state.SourceBox(source, site);
     const auto& box  = *state.boxes[index];
@@ -4149,7 +4157,7 @@ HRESULT PreparedSemanticGeometry::VisibleSourceRangeOf(float top, float bottom, 
     if (! std::isfinite(top) || ! std::isfinite(bottom) || top > bottom)
         return E_INVALIDARG;
     const auto& map   = state.document->Map();
-    std::size_t first = map.Source().size(), last = 0u;
+    std::size_t first = map.SourceLength(), last = 0u;
     HRESULT failure  = S_OK;
     const auto visit = [&](std::size_t index)
     {
@@ -4199,7 +4207,7 @@ std::pair<std::size_t, std::size_t> PreparedSemanticGeometry::VisibleSourceRange
 HRESULT PreparedSemanticGeometry::TryRangeFromState(const State& state, std::size_t first, std::size_t last, std::vector<D2D1_RECT_F>& output)
 {
     const Failure::Scope failureScope;
-    if (first > last || last > state.document->Map().Display().size())
+    if (first > last || last > state.document->Map().DisplayLength())
         return E_INVALIDARG;
     std::vector<D2D1_RECT_F> result(0u);
     const auto initial = std::lower_bound(
@@ -4271,7 +4279,7 @@ HRESULT PreparedSemanticGeometry::TrySourceRange(MarkdownRange source, std::vect
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    const auto& text  = state.document->Map().Source();
+    const auto& text  = state.document->Syntax()->Source();
     if (source.first > source.last || ! IsEditBoundary(text, source.first) || ! IsEditBoundary(text, source.last))
         return E_INVALIDARG;
     std::vector<D2D1_RECT_F> result(0u);
@@ -4323,7 +4331,7 @@ HRESULT PreparedSemanticGeometry::TryPreviousCluster(std::size_t offset, std::si
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box      = state.BoxAt(offset);
     const auto local     = std::clamp(offset, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
@@ -4381,11 +4389,11 @@ HRESULT PreparedSemanticGeometry::TryNextCluster(std::size_t offset, std::size_t
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box  = state.BoxAt(offset);
     const auto local = std::clamp(offset, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
-    auto next        = std::min(state.document->Map().Display().size(), offset + 1u);
+    auto next        = std::min(state.document->Map().DisplayLength(), offset + 1u);
     if (local < box.paragraph.display.last - box.paragraph.display.first)
     {
         const HRESULT hr = box.layout.TryNextCluster(local, next);
@@ -4410,7 +4418,7 @@ HRESULT PreparedSemanticGeometry::TryDeletionRange(std::size_t offset, bool back
     if (! Ready())
         return E_UNEXPECTED;
     const auto& map = state_->document->Map();
-    if (offset > map.Display().size())
+    if (offset > map.DisplayLength())
         return E_INVALIDARG;
     const auto leading  = map.SnapDisplayBoundary(offset, MappingAffinity::Leading);
     const auto trailing = map.SnapDisplayBoundary(offset, MappingAffinity::Trailing);
@@ -4440,7 +4448,7 @@ HRESULT PreparedSemanticGeometry::TryLineBoundary(std::size_t offset, bool end, 
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *state_;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box  = state.BoxAt(offset);
     const auto local = std::clamp(offset, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
@@ -4475,7 +4483,7 @@ HRESULT PreparedSemanticGeometry::VisibleRangeOf(float top, float bottom, std::p
     const auto& state = *state_;
     if (! std::isfinite(top) || ! std::isfinite(bottom) || top > bottom)
         return E_INVALIDARG;
-    std::size_t first = state.document->Map().Display().size(), last = 0u;
+    std::size_t first = state.document->Map().DisplayLength(), last = 0u;
     HRESULT failure  = S_OK;
     const auto visit = [&](std::size_t index)
     {

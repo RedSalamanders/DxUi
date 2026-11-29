@@ -1355,7 +1355,7 @@ template <typename Prepare> void StructuralCommands(ControlHost& host, Prepare&&
         Check(editor->Redo() && editor->GetText() == expected && (! after || editor->GetSelection() == *after) && ! editor->CanRedo(),
               "retained command one redo");
         prepare();
-        Check(editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && editor->GetSemanticDocument()->Map().Source() == expected,
+        Check(editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && editor->GetSemanticDocument()->Syntax()->Source() == expected,
               "retained command re-prepares through owner scheduling");
     };
     const auto unavailable = [&](std::wstring_view source, Selection selection, MarkdownCommandRequest request)
@@ -1392,7 +1392,7 @@ template <typename Prepare> void StructuralCommands(ControlHost& host, Prepare&&
     exact(L"", {0u, 0u}, request, L"| a | b |\r\n| --- | --- |\r\n| c | d |");
     request.text = L"head\tvalue\n\"a|b\"\t\"line\r\nnext\"";
     exact(L"", {0u, 0u}, request, L"| head | value |\r\n| --- | --- |\r\n| a\\|b | line&#10;next |");
-    const auto tableDisplay = editor->GetSemanticDocument()->Map().Display();
+    const auto tableDisplay = TextCopy(editor->GetSemanticDocument()->Map().Display());
     Check(tableDisplay.find(L"a|b") != std::wstring_view::npos && tableDisplay.find(L"line\nnext") != std::wstring_view::npos,
           "delimited table renders quoted separators and line endings as cell text");
     request.text = L"a\tb\nc\td";
@@ -1727,9 +1727,12 @@ template <typename Prepare, typename Move, typename Key> void TitleTooltipContra
     prepare();
     const auto editing = editor->GetAcknowledgedSemanticDocument(host);
     Check(editing != nullptr, "expanded link source has an acknowledged document");
-    const auto sourceElement = std::ranges::find_if(
-        editing->Elements(), [&](const auto& item) { return editing->IsSourceEditingElement(static_cast<std::size_t>(&item - editing->Elements().data())); });
-    Check(sourceElement != editing->Elements().end(), "title fixture has an expanded source owner");
+    const auto editingElements = editing->Elements();
+    auto sourceElement         = editingElements.end();
+    for (auto item = editingElements.begin(); item != editingElements.end() && sourceElement == editingElements.end(); ++item)
+        if (editing->IsSourceEditingElement(item.Index()))
+            sourceElement = item;
+    Check(sourceElement != editingElements.end(), "title fixture has an expanded source owner");
     const auto sourceRects = editor->TryGetTextInputRangeRects(host, sourceElement->source.first, sourceElement->source.first + 1u);
     Check(sourceRects && ! sourceRects->empty(), "expanded link source has a visible prepared character rectangle");
     const auto sourceBounds = sourceRects->front();
@@ -2420,8 +2423,8 @@ template <typename Prepare> void InlineScriptFallback(ControlHost& host, Prepare
     RichText::Detail::testRichScriptTargetUnsupported = true;
     prepare();
     const auto fallback = editor->GetAcknowledgedSemanticDocument(host);
-    Check(fallback && fallback->Map().Display().find(L"prose ^script^ tail") != std::wstring_view::npos && fallback->Map().Display().ends_with(L"After\n") &&
-              editor->GetText() == source,
+    Check(fallback && fallback->Map().Display().find(L"prose ^script^ tail") != std::wstring_view::npos &&
+              TextCopy(fallback->Map().Display()).ends_with(L"After\n") && editor->GetText() == source,
           "unsupported Markdown script target retains the exact paragraph and neighboring semantics");
     RichText::Detail::testRichScriptTargetUnsupported = false;
     auto appearance                                   = editor->GetAppearance();
@@ -2604,7 +2607,7 @@ template <typename Prepare> void Rendering(ControlHost& host, Prepare&& prepare)
           "semantic opt-in immediately retires incompatible native geometry");
     prepare();
     const auto document = editor->GetSemanticDocument();
-    Check(document && document->Syntax() == editor->GetMarkdownSyntax() && document->Map().Source() == original &&
+    Check(document && document->Syntax() == editor->GetMarkdownSyntax() && document->Syntax()->Source() == original &&
               editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && editor->GetSelection() == Selection{7u, 4u} && ! editor->CanUndo(),
           "native and embedded owners publish one current semantic graph without editing source/history");
     const auto originalBounds = editor->GetBounds();
@@ -2675,7 +2678,7 @@ template <typename Prepare> void Rendering(ControlHost& host, Prepare&& prepare)
     Check(editor->OnKeyDown(host, VK_LEFT, 0u) && editor->GetSelection().caret == 3u,
           "Left reaches the next paragraph's own beginning before crossing its separator");
     editor->SetMarkdownAnalysisProfile(std::nullopt);
-    Check(! editor->IsMarkdownRenderingEnabled() && ! editor->GetSemanticDocument() && document->Map().Source() == original,
+    Check(! editor->IsMarkdownRenderingEnabled() && ! editor->GetSemanticDocument() && document->Syntax()->Source() == original,
           "clearing the dialect disables semantic rendering and held results remain immutable");
     prepare();
 }
@@ -2787,7 +2790,7 @@ template <typename Prepare> void HangingMarkersLinksAndHtml(ControlHost& host, P
     prepare();
     const auto document = editor->GetSemanticDocument();
     const auto revision = editor->Revision();
-    Check(document && editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && document->Map().Source() == source,
+    Check(document && editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && document->Syntax()->Source() == source,
           "native/embedded owner publishes native HTML and marker geometry against exact source");
     const auto tag = source.find(L"<a"), label = source.find(L"label"), entity = source.find(L"&fjlig;");
     Check(editor->TryGetTextInputRangeRects(host, tag, label)->empty(), "native/embedded validated HTML destination attributes own no source glyphs");
@@ -2859,7 +2862,7 @@ template <typename Prepare> void HangingMarkersLinksAndHtml(ControlHost& host, P
     editor->SetText(L"<p style='color:red'>**literal**</p>\n");
     Check(! editor->TryGetTextInputCaretRect(host, 1u), "source replacement rejects stale native HTML geometry immediately");
     prepare();
-    Check(editor->GetSemanticDocument()->Map().Display() == editor->GetText() && document->Map().Source() == source,
+    Check(editor->GetSemanticDocument()->Map().Display() == editor->GetText() && document->Syntax()->Source() == source,
           "unsupported CSS keeps the whole leaf literal and old CPU publications remain immutable");
     editor->SetText(L"<p><b></b></p>\n");
     prepare();
@@ -3282,19 +3285,19 @@ template <typename Prepare> void NativeObjectFailureContainment(ControlHost& hos
     prepare();
     const auto rejected = editor->GetAcknowledgedSemanticDocument(host);
     Check(rejected && editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && rejected->Diagnostics().size() == 2u &&
-              rejected->Map().Display().starts_with(L"Heading\n") && rejected->Map().Display().ends_with(L"after\n"),
+              TextCopy(rejected->Map().Display()).starts_with(L"Heading\n") && TextCopy(rejected->Map().Display()).ends_with(L"after\n"),
           "malformed and over-wide formulas fall back locally while headings and emphasis stay semantic");
     const auto large = std::ranges::find_if(rejected->Elements(),
                                             [](const auto& element) { return element.role == SemanticRole::Math && element.name.starts_with(L"\\text{"); });
     Check(large != rejected->Elements().end() && large->display.last > large->display.first + 1u &&
-              rejected->Map().Display().substr(large->display.first, large->display.last - large->display.first).starts_with(L"$$\n\\text{"),
+              TextCopy(rejected->Map().Display()).substr(large->display.first, large->display.last - large->display.first).starts_with(L"$$\n\\text{"),
           "geometry rejection preserves the complete exact equation envelope as visible source");
     Check(std::ranges::any_of(rejected->Diagnostics(),
                               [&](const auto& diagnostic)
     { return diagnostic.kind == SemanticDiagnosticKind::MathCapacity && diagnostic.source == large->source; }) &&
               std::ranges::count(rejected->Diagnostics(), SemanticDiagnosticKind::UnsupportedMath, &SemanticDiagnostic::kind) == 1,
           "native geometry capacity remains distinct from the independently unsupported formula");
-    const auto heldDisplay = std::wstring(rejected->Map().Display());
+    const auto heldDisplay = TextCopy(rejected->Map().Display());
     const auto before      = editor->DebugGetState();
     prepare();
     const auto idle = editor->DebugGetState();
@@ -3342,8 +3345,8 @@ template <typename Prepare> void NativeObjectFailureContainment(ControlHost& hos
         RichText::Detail::testRichScriptTargetUnsupported = true;
         prepare();
         const auto fallback = editor->GetAcknowledgedSemanticDocument(host);
-        Check(fallback && fallback->Map().Source() == htmlSource && fallback->Map().Display().find(L"<p>x<sup>emoji</sup></p>") != std::wstring::npos &&
-                  fallback->Map().Display().ends_with(L"After\n") && fallback->Diagnostics().empty(),
+        Check(fallback && fallback->Syntax()->Source() == htmlSource && fallback->Map().Display().find(L"<p>x<sup>emoji</sup></p>") != std::wstring::npos &&
+                  TextCopy(fallback->Map().Display()).ends_with(L"After\n") && fallback->Diagnostics().empty(),
               "unsupported script target falls back to exact HTML source while adjacent rich content stays native");
         const auto advances = editor->DebugGetState().preparationAdvances;
         prepare();
@@ -3375,8 +3378,8 @@ template <typename Prepare> void NativeObjectFailureContainment(ControlHost& hos
         const auto& owner = fallback->Elements()[diagnostic.element];
         Check(owner.role == SemanticRole::Code && diagnostic.kind == SemanticDiagnosticKind::DiagramCapacity && diagnostic.source == owner.source &&
                   prefixedSource.substr(owner.source.first, owner.source.last - owner.source.first) == fence &&
-                  fallback->Map().Display().substr(owner.display.first, owner.display.last - owner.display.first) == fence &&
-                  fallback->Map().Display().ends_with(L"After\n") && editor->GetText() == prefixedSource && ! editor->CanUndo(),
+                  TextCopy(fallback->Map().Display()).substr(owner.display.first, owner.display.last - owner.display.first) == fence &&
+                  TextCopy(fallback->Map().Display()).ends_with(L"After\n") && editor->GetText() == prefixedSource && ! editor->CanUndo(),
               "local fallback preserves every raw quote/list prefix and CRLF while adjacent emphasis remains rich");
         Check(fallback->Map().ToSource(owner.display.first, MappingAffinity::Leading) == owner.source.first &&
                   fallback->Map().ToDisplay(owner.source.first, MappingAffinity::Leading) == owner.display.first,
@@ -3457,21 +3460,25 @@ inline void NativeMathHRESULTFailureContainment(ControlHost& host)
         calls->failMatchingLayoutCount = 1u;
         Check(PrepareUntilSettled(*editor, host) == S_OK, "font-local unsupported math operation reaches complete source fallback");
         const auto fallback = editor->GetAcknowledgedSemanticDocument(host);
-        const SemanticElement* failedMath{};
-        const SemanticElement* heading{};
-        const SemanticElement* link{};
+        // Copies and an index: records are returned by value (API revision 6), so a pointer to a loop element dangles.
+        std::optional<SemanticElement> failedMath, heading, link;
+        std::size_t linkIndex = MarkdownNoNode;
         std::size_t supportedMathCount{};
         if (fallback)
-            for (const auto& element : fallback->Elements())
+            for (std::size_t index = 0u; index < fallback->Elements().size(); ++index)
             {
+                const auto element = fallback->Elements()[index];
                 if (element.role == SemanticRole::Math && element.name == L"x")
-                    failedMath = &element;
+                    failedMath = element;
                 if (element.role == SemanticRole::Math && element.display.last == element.display.first + 1u)
                     ++supportedMathCount;
                 if (element.role == SemanticRole::Heading && element.heading == 1u)
-                    heading = &element;
+                    heading = element;
                 if (element.role == SemanticRole::Link)
-                    link = &element;
+                {
+                    link      = element;
+                    linkIndex = index;
+                }
             }
         std::wstring failedSource(0u, L' ');
         Check(fallback && fallback->Diagnostics().size() == 1u && fallback->Diagnostics()[0u].kind == SemanticDiagnosticKind::UnsupportedMath && failedMath &&
@@ -3480,10 +3487,9 @@ inline void NativeMathHRESULTFailureContainment(ControlHost& host)
                   fallback->Map().Display().find(L"$x$") != std::wstring::npos && fallback->Map().Display().find(L"\ufffc") != std::wstring::npos &&
                   fallback->Map().Display().find(L"Heading") != std::wstring::npos && fallback->Map().Display().find(L"# Heading") == std::wstring::npos &&
                   fallback->Map().Display().find(L"bold suffix") != std::wstring::npos &&
-                  fallback->Map().Display().find(L"**bold suffix**") == std::wstring::npos && heading && link &&
-                  failedMath->parent == static_cast<std::size_t>(link - fallback->Elements().data()) && link->title == L"original title" &&
-                  link->destination == L"https://example.test" && editor->GetText() == source && editor->GetSelection() == Selection{caret, caret} &&
-                  ! editor->CanUndo(),
+                  fallback->Map().Display().find(L"**bold suffix**") == std::wstring::npos && heading && link && failedMath->parent == linkIndex &&
+                  link->title == L"original title" && link->destination == L"https://example.test" && editor->GetText() == source &&
+                  editor->GetSelection() == Selection{caret, caret} && ! editor->CanUndo(),
               "font-local rejection preserves the exact formula source, its title, supported math, and neighboring rich semantic structure");
         const auto attempts = calls->matchingLayouts;
         Check(PrepareUntilSettled(*editor, host) == S_OK && calls->matchingLayouts == attempts,

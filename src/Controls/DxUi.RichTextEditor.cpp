@@ -1722,7 +1722,7 @@ bool RichTextEditor::IsLinkUnderlineVisible(size_t sourceOffset) const noexcept
 {
     const auto* host    = GetHost();
     const auto document = host ? GetAcknowledgedSemanticDocument(*host) : nullptr;
-    if (! document || sourceOffset >= document->Map().Source().size())
+    if (! document || sourceOffset >= document->Map().SourceLength())
         return false;
     const auto runs = document->SourceRuns();
     const auto run =
@@ -5981,15 +5981,19 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
         {
             const auto& map     = document->Map();
             const auto position = map.ToDisplay(selection.caret);
+            // The word and text-element rules read the whole display text: one view of the publication while it is stored
+            // in one piece (assembled by the window otherwise).
+            const RichText::Detail::TextWindow displayWindow(map.Display());
+            const auto display = displayWindow.substr(0u);
             std::pair<size_t, size_t> range;
             if (byWord)
-                range = backwards ? std::pair{FindPreviousWordBoundary(map.Display(), position), position}
-                                  : std::pair{position, FindNextWordBoundary(map.Display(), position)};
+                range =
+                    backwards ? std::pair{FindPreviousWordBoundary(display, position), position} : std::pair{position, FindNextWordBoundary(display, position)};
             else if (LayoutIsCurrent(host) && _state->layout.Semantic())
                 range = _state->layout.DeletionRange(position, backwards);
             else
             {
-                const auto element = GetTextElementDeletionRange(map.Display(), position, backwards);
+                const auto element = GetTextElementDeletionRange(display, position, backwards);
                 range              = {element.first, element.last};
             }
             // A raw source client may place its caret inside an entity/object.
@@ -7701,7 +7705,7 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
             ++state.codeInkCursor;
             continue;
         }
-        const auto display = document->Map().Display();
+        const RichText::Detail::TextWindow display(document->Map().Display());
         if (element.display.last > display.size() || element.display.first > element.display.last)
         {
             ++state.codeInkCursor;

@@ -2179,6 +2179,15 @@ contract failure ([failure handling](../Core/Core_FailureHandling.md)).
 it keeps alive, and owns its display text and spans; source-to-display lookups binary-search the primary spans, which
 are already in source order unless the projection reorders them (a footnote footer) or more than 16 non-primary spans
 follow one another, in which case the map also keeps their source order; a lookup visits O(log n + 16) spans. A map from the public `TryBuild` owns a copy of its source. Results equal the former dense anchors.
+Since API revision 6 (plan item W7.1) a publication's map is a `SemanticDisplayMap`, not a `SourceDisplayMap`: it has
+the same coordinate queries with the same signatures and results, but no `Source()` (the source is `Syntax()->Source()`,
+and `SourceLength()` its length); its display text is a `TextSequence` read by unit (`DisplayUnitAt`) or by range
+(`DisplayText(range, buffer)`, a view when the range lies in one stored piece), and its spans a `RecordSequence`. The
+publication's records (`Elements`, `Paragraphs`, `Headings`, `Navigation`, `Diagnostics`, `Runs`, `SourceRuns`) are
+`RecordSequence` values computed on read with absolute positions and indices; element and heading strings are views
+borrowed from the publication. An out-of-range record index, display unit or display range is a fatal contract failure
+(`E_BOUNDS`) in every configuration. Library code that needs a contiguous range of display text reads it through an
+internal window over `Display()` that assembles only when the range crosses stored pieces.
 Semantic geometry pairs previous boxes with new paragraphs by order within a bounded window (64 candidates of the kind,
 256 boxes in all), or through the block pairing when alignment is lost, and compares a candidate layout's input with the document's display text and runs in
 place before building any input copy.

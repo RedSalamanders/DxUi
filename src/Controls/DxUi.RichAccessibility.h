@@ -31,7 +31,7 @@ void CompleteRichSemanticStateChange(WindowHostAccessibilityTarget&, uint64_t, b
 [[nodiscard]] size_t EnclosingSemanticElement(const RichText::SemanticDocument& document, TextRangeSpan range) noexcept
 {
     const auto elements = document.Elements();
-    if (range.start == 0u && range.end == document.Map().Source().size())
+    if (range.start == 0u && range.end == document.Map().SourceLength())
         return 0u; // DocumentRange always encloses the text provider itself.
     size_t enclosing = 0u;
     std::optional<RichText::MarkdownRange> displayEnvelope;
@@ -302,8 +302,8 @@ public:
             case UIA_NamePropertyId:
             {
                 const auto& named = element.role == Task && element.parent != RichText::MarkdownNoNode ? document.Elements()[element.parent] : element;
-                const auto name   = ! named.name.empty() ? std::wstring_view(named.name)
-                                                         : document.Map().Display().substr(named.display.first, named.display.last - named.display.first);
+                const RichText::Detail::TextWindow display(document.Map().Display());
+                const auto name = ! named.name.empty() ? named.name : display.substr(named.display.first, named.display.last - named.display.first);
                 return SetVariantFromString(result, name);
             }
             case UIA_HelpTextPropertyId:

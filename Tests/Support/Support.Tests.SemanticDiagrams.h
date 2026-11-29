@@ -59,7 +59,7 @@ template <typename Check> inline void Core(Check&& check)
     for (const auto& scenario : scenarios)
     {
         const auto doc = Build(scenario.source, check);
-        check(doc->Map().Source() == scenario.source, "native semantics retain the exact original source and EOLs");
+        check(doc->Syntax()->Source() == scenario.source, "native semantics retain the exact original source and EOLs");
         const auto diagrams = SemanticExtensionAccess::Diagrams(*doc);
         check(diagrams.size() == (scenario.diagram ? 1u : 0u) && doc->Diagnostics().size() == (scenario.diagnostic ? 1u : 0u),
               "native object/fallback classification matches independent expectations");
@@ -76,12 +76,12 @@ template <typename Check> inline void Core(Check&& check)
             for (const auto& node : native.graph->nodes)
             {
                 const auto raw = native.SourceRange(node.identifier);
-                check(raw && doc->Map().Source().substr(raw->first, raw->last - raw->first) ==
+                check(raw && doc->Syntax()->SliceInBlock(*raw) ==
                                  std::wstring_view(native.graph->source).substr(node.identifier.first, node.identifier.last - node.identifier.first),
                       "node IDs map through container prefixes and CRLF to their exact raw spelling");
             }
             for (auto source = element.source.first; source < element.source.last; ++source)
-                if (IsEditBoundary(doc->Map().Source(), source))
+                if (IsEditBoundary(doc->Syntax()->Source(), source))
                     check(doc->Map().ToDisplay(source, MappingAffinity::Leading) == native.display.first,
                           "hidden raw fence positions retain atomic primary editing affinity");
         }
@@ -91,10 +91,10 @@ template <typename Check> inline void Core(Check&& check)
             check(diagnostic.kind == scenario.issue && doc->Elements()[diagnostic.element].role == SemanticRole::Code &&
                       ! doc->Elements()[diagnostic.element].title.empty(),
                   "literal fallback retains its explicit typed diagnostic and accessible explanation");
-            check(IsEditBoundary(doc->Map().Source(), diagnostic.source.first) && IsEditBoundary(doc->Map().Source(), diagnostic.source.last),
+            check(IsEditBoundary(doc->Syntax()->Source(), diagnostic.source.first) && IsEditBoundary(doc->Syntax()->Source(), diagnostic.source.last),
                   "native diagnostics never split Unicode scalars or original CRLF pairs");
             if (scenario.source.find(L"\U0001f600") != std::wstring_view::npos)
-                check(doc->Map().Source().substr(diagnostic.source.first, diagnostic.source.last - diagnostic.source.first) == L"\U0001f600",
+                check(doc->Syntax()->SliceInBlock(diagnostic.source) == L"\U0001f600",
                       "invalid non-ASCII identifier selects the complete supplementary scalar");
         }
     }
@@ -106,7 +106,7 @@ template <typename Check> inline void Core(Check&& check)
         const std::wstring source = std::wstring(L"```mermaid\ngraph TD\n") + metadata + L"A-->B\n```";
         const auto doc            = Build(source, check);
         const auto diagrams       = SemanticExtensionAccess::Diagrams(*doc);
-        check(diagrams.size() == 1u && doc->Map().Source() == source, "accessible metadata retains the original source");
+        check(diagrams.size() == 1u && doc->Syntax()->Source() == source, "accessible metadata retains the original source");
         if (diagrams.size() != 1u)
             continue;
         const auto& element = doc->Elements()[diagrams.front().element];
@@ -193,7 +193,7 @@ template <typename Check> inline void Core(Check&& check)
         const auto mixed  = Build(source, check);
         const auto images = SemanticExtensionAccess::Images(*mixed);
         check(SemanticExtensionAccess::Maths(*mixed).size() == 126u && SemanticExtensionAccess::Diagrams(*mixed).size() == 1u && images.size() == 1u &&
-                  mixed->Diagnostics().size() == 2u && mixed->Map().Source() == source,
+                  mixed->Diagnostics().size() == 2u && mixed->Syntax()->Source() == source,
               "math, diagrams, Markdown and HTML images share one admitted-object ceiling with exact source");
         for (const auto& diagnostic : mixed->Diagnostics())
             check(diagnostic.kind == SemanticDiagnosticKind::ImageCapacity && diagnostic.element < mixed->Elements().size() &&
@@ -225,7 +225,7 @@ template <typename Check> inline void Core(Check&& check)
         }
         const auto exact = Build(formulas, check);
         check(SemanticExtensionAccess::Maths(*exact).size() == 8u && exact->Diagnostics().size() == 1u &&
-                  exact->Diagnostics()[0u].kind == SemanticDiagnosticKind::MathCapacity && exact->Map().Source() == formulas,
+                  exact->Diagnostics()[0u].kind == SemanticDiagnosticKind::MathCapacity && exact->Syntax()->Source() == formulas,
               "inline and fenced math share the exact 32768-record document boundary and preserve the first refused source");
         const auto objects = std::wstring(L"![fixture](fixture.png)\n\n") + std::wstring(scenarios[0u].source) + L"\n";
         const auto first   = Build(objects + formulas, check);
@@ -256,7 +256,7 @@ template <typename Check> inline void Core(Check&& check)
     builder.Advance(8u);
     check(builder.HasPendingPreparation() && builder.Published() == old, "partial native parsing cannot publish a half-prepared semantic graph");
     builder.Cancel();
-    check(builder.Published() == old && old->Map().Source() == L"old", "native cancellation preserves held immutable semantics");
+    check(builder.Published() == old && old->Syntax()->Source() == L"old", "native cancellation preserves held immutable semantics");
     builder.Begin(next);
     builder.Advance(4u);
     builder.Begin(oldSyntax);
@@ -298,7 +298,7 @@ template <typename Check> inline void Geometry(Check&& check)
                 check(bounds && bounds->right > bounds->left && bounds->bottom > bounds->top && ! geometry.SourceRange(element.source).empty(),
                       "an exact raw fence range exposes the measured native object rectangle");
                 for (auto at = element.source.first; at < element.source.last; ++at)
-                    if (IsEditBoundary(doc->Map().Source(), at))
+                    if (IsEditBoundary(doc->Syntax()->Source(), at))
                         check(geometry.SourceCaret(at).height <= options.fontSizeDip + 0.01f,
                               "opaque object caret height follows text instead of the full graphic");
             }
@@ -308,7 +308,7 @@ template <typename Check> inline void Geometry(Check&& check)
                 check(line.first == source && line.second >= line.first, "native visual lines remain an ordered source partition");
                 source = line.second;
             }
-            check(source == doc->Map().Source().size(), "native visual line units cover every original source unit");
+            check(source == doc->Map().SourceLength(), "native visual line units cover every original source unit");
         }
     }
     const auto mathDocument = Build(L"$x^2$", check);
@@ -465,7 +465,7 @@ template <typename Prepare, typename Check> inline void Editor(RichTextEditor& e
     const auto localFallback = [&]()
     {
         const auto doc = editor.GetAcknowledgedSemanticDocument(host);
-        return editor.GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && doc && doc->Map().Source() == source &&
+        return editor.GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && doc && doc->Syntax()->Source() == source &&
                SemanticExtensionAccess::Diagrams(*doc).empty() && doc->Diagnostics().size() == 1u &&
                doc->Diagnostics()[0u].kind == SemanticDiagnosticKind::DiagramCapacity && doc->Diagnostics()[0u].element < doc->Elements().size() &&
                doc->Elements()[doc->Diagnostics()[0u].element].role == SemanticRole::Code && doc->Map().Display() == source;

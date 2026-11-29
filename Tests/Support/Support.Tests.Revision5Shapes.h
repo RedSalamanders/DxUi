@@ -185,8 +185,8 @@ inline Semantic Flatten(const SemanticDocument& document)
     Semantic out;
     out.identity    = document.Identity();
     const auto& map = document.Map();
-    out.source      = std::wstring(map.Source());
-    out.display     = std::wstring(map.Display());
+    document.Syntax()->Source().CopyTo(out.source);
+    map.Display().CopyTo(out.display);
     for (const auto& span : map.Spans())
         out.spans.push_back(span);
     for (const auto& run : document.Runs())

@@ -1,6 +1,7 @@
 #pragma once
 #include "Controls/DxUi.MarkdownInlines.h"
 #include "Support.Tests.FailureReports.h"
+#include "Support.Tests.TextCopy.h"
 #include <DxUi/RichSemantic.h>
 #include <DxUi/RichTextCommands.h>
 #include <array>

@@ -1,6 +1,7 @@
 #pragma once
 #include "Support.Tests.ClipboardFixture.h"
 #include "Support.Tests.RichSemanticDocument.h"
+#include "Support.Tests.TextCopy.h"
 #include <DxUi/Configuration.h>
 #include <DxUi/RichTextExport.h>
 #include <stdexcept>
@@ -51,10 +52,10 @@ template <typename Check> void Core(Check&& check)
     const auto previousLimit              = DxUi::RichText::Detail::testRichExportUnitLimit;
     check(! text.empty() && html.size() > text.size(), "export fixture distinguishes text and HTML capacity paths");
     DxUi::RichText::Detail::testRichExportUnitLimit = 0u;
-    const auto textCapacity                         = TryExportSemanticDocument(*document, {0u, document->Map().Display().size()}, retained);
+    const auto textCapacity                         = TryExportSemanticDocument(*document, {0u, document->Map().DisplayLength()}, retained);
     const bool textPreserved                        = retained && retained->Text() == text && retained->HtmlFragment() == html;
     DxUi::RichText::Detail::testRichExportUnitLimit = text.size();
-    const auto htmlCapacity                         = TryExportSemanticDocument(*document, {0u, document->Map().Display().size()}, retained);
+    const auto htmlCapacity                         = TryExportSemanticDocument(*document, {0u, document->Map().DisplayLength()}, retained);
     const bool htmlPreserved                        = retained && retained->Text() == text && retained->HtmlFragment() == html;
     DxUi::RichText::Detail::testRichExportUnitLimit = previousLimit;
     check(textCapacity == SourceResult::CapacityExceeded && textPreserved, "text capacity refusal preserves the previously published export");
@@ -77,7 +78,7 @@ template <typename Check> void Core(Check&& check)
     check(text.find(L"Before bold & native safe unsafe [image: image] x^2.") != text.npos && text.find(L'\ufffc') == text.npos &&
               document->Syntax()->Source() == source,
           "rendered text replaces native math with a readable alternative without changing authored source");
-    const auto display = document->Map().Display();
+    const auto display = TextCopy(document->Map().Display());
     const auto bold    = display.find(L"bold");
     const auto partial = ExportSemanticDocument(*document, {bold, bold + 4u});
     check(partial.Text() == L"bold" && partial.HtmlFragment() == L"<p><strong>bold</strong></p>\n",
@@ -95,7 +96,7 @@ template <typename Check> void Core(Check&& check)
     for (const auto sourceText : {std::wstring_view(L"- alpha\n"), std::wstring_view(L"12. alpha\n")})
     {
         const auto list         = RichSemanticDocumentTests::Build(sourceText, MarkdownProfile::RichMarkdown);
-        const auto listDisplay  = list->Map().Display();
+        const auto listDisplay  = TextCopy(list->Map().Display());
         const auto contentStart = listDisplay.find(L"alpha");
         check(contentStart != listDisplay.npos && contentStart >= 2u, "list fixture has a generated multi-unit marker");
         if (contentStart == listDisplay.npos || contentStart < 2u)
@@ -129,7 +130,7 @@ template <typename Check> void Core(Check&& check)
                   fragment.find(L"href=\"#intro-1\"") != fragment.npos && fragment.find(L"href=\"#%69ntro\"") != fragment.npos &&
                   fragment.find(L"href=\"#caf%C3%A9\"") != fragment.npos && fragment.find(L"href=\"#absent\"") == fragment.npos,
               "local links use collision-resolved and Unicode heading ids; unresolved fragments stay inert text");
-        const auto navDisplay        = navigationDocument->Map().Display();
+        const auto navDisplay        = TextCopy(navigationDocument->Map().Display());
         const auto start             = navDisplay.find(L"one");
         const auto partialNavigation = ExportSemanticDocument(*navigationDocument, {start, navDisplay.size()});
         check(partialNavigation.HtmlFragment().find(L"href=\"#intro\"") == std::wstring_view::npos &&
@@ -143,7 +144,7 @@ template <typename Check> void Core(Check&& check)
         check(lineExport.HtmlFragment().find(L"first<br />\nsecond") != lineExport.HtmlFragment().npos &&
                   lineExport.Text().find(L"first\nsecond") != lineExport.Text().npos,
               "hard and native HTML breaks remain visible in both exported formats");
-        const auto lineDisplay  = lineDocument->Map().Display();
+        const auto lineDisplay  = TextCopy(lineDocument->Map().Display());
         const auto newline      = lineDisplay.find(L'\n');
         const auto partialBreak = ExportSemanticDocument(*lineDocument, {newline, newline + 1u});
         check(partialBreak.Text() == L"\n" && partialBreak.HtmlFragment().find(L"<br />") != partialBreak.HtmlFragment().npos,

@@ -297,6 +297,7 @@
   "Tests/Support/Support.Tests.SemanticSourceBlock.h",
   "Tests/Support/Support.Tests.TestWatchdog.h",
   "Tests/Support/Support.Tests.TestWindowActivationGuard.h",
+  "Tests/Support/Support.Tests.TextCopy.h",
   "Tests/Support/Support.Tests.TextFieldPaint.h",
   "Tests/Support/Support.Tests.UiaTestClient.h",
   "Tests/Support/Support.Tests.UniformSourceChunks.h",

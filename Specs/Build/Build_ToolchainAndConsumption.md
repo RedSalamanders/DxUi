@@ -499,6 +499,12 @@ consumer, never closed by a library change.
    exactly its record type; inline and footnote strings are views borrowed from the parse, `FootnoteReferenceFor`
    returns an optional, and the one-argument `Slice` is replaced by
    `SliceInBlock(range)` and `Slice(range, buffer)`.
+4. Semantic document records and display map read on demand (`W7.1`): `SemanticDocument::Elements`, `Paragraphs`,
+   `Headings`, `Navigation`, `Diagnostics`, `Runs` and `SourceRuns` return `RecordSequence` values of exactly their
+   record types; element and heading strings are views borrowed from the publication; `Map()` returns a
+   `SemanticDisplayMap` (SourceDisplayMap's coordinate queries, `SourceLength`, `DisplayLength`, `Display()` as a
+   `TextSequence`, `DisplayUnitAt`, `DisplayText(range, buffer)`, `Spans()` as a sequence, and no `Source()`). The
+   standalone `SourceDisplayMap` is unchanged.
 
 Native frame pacing (`W3.6`) breaks no source but changes `ControlHost`'s object layout (new data members) and what
 `UpdateWindow` guarantees on a native host's window; the [upgrade guide](../../docs/upgrade.md#api-6) says what a consumer

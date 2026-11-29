@@ -117,7 +117,7 @@ template <class Text> std::optional<ImagePresentation> ParseImagePresentation(co
 SourceResult TryVisitSemanticWords(const SemanticDocument& document, MarkdownRange display, SemanticWordVisitor visitor, void* context, std::size_t& output)
 {
     Failure::Scope failureScope;
-    const auto text = document.Map().Display();
+    const Detail::TextWindow text(document.Map().Display());
     if (display.first > display.last || display.last > text.size())
         return SourceResult::InvalidRange;
     if (display.first == display.last)
@@ -282,7 +282,7 @@ std::size_t VisitSemanticWords(const SemanticDocument& document, MarkdownRange d
 }
 std::size_t CountWords(const SemanticDocument& document)
 {
-    return VisitSemanticWords(document, {0u, document.Map().Display().size()}, nullptr, nullptr);
+    return VisitSemanticWords(document, {0u, document.Map().DisplayLength()}, nullptr, nullptr);
 }
 SemanticDocument::SemanticDocument(std::shared_ptr<const MarkdownSyntax> syntax)
     : syntax_(std::move(syntax)),
@@ -305,7 +305,7 @@ std::optional<MarkdownRange> SemanticDocument::ResolveHeadingFragment(std::wstri
     std::wstring wanted(0u, L' ');
     if (! Detail::DecodeHeadingFragment(fragment, wanted))
         return std::nullopt;
-    const auto found = std::ranges::find(headings_, wanted, &SemanticHeading::slug);
+    const auto found = std::ranges::find(headings_, wanted, &Detail::SemanticHeadingData::slug);
     return found == headings_.end() ? std::nullopt : std::optional(found->target);
 }
 SourceResult TryBuildHeadingTableOfContents(const SemanticDocument& document, std::wstring& output)
@@ -455,9 +455,167 @@ bool SemanticDocument::IsSourceEditingElement(std::size_t element) const noexcep
     const auto node = SourceEditingNode(element);
     return node && *node == SourceBlock();
 }
-std::span<const SemanticDiagnostic> SemanticDocument::Diagnostics() const noexcept
+namespace
 {
-    return extensions_ ? std::span<const SemanticDiagnostic>(extensions_->diagnostics) : std::span<const SemanticDiagnostic>{};
+// Readers of the revision-6 records over the publication's own vectors (plan item W7.1, commit 4): each record is built
+// from its stored twin when read. Block-shared storage replaces these readers without changing the records.
+SemanticElement ReadElement(const void* owner, std::size_t index, std::size_t&) noexcept
+{
+    const auto& data = static_cast<const Detail::SemanticElementData*>(owner)[index];
+    SemanticElement element;
+    element.role               = data.role;
+    element.source             = data.source;
+    element.display            = data.display;
+    element.taskMarker         = data.taskMarker;
+    element.parent             = data.parent;
+    element.firstChild         = data.firstChild;
+    element.nextSibling        = data.nextSibling;
+    element.blockIdentity      = data.blockIdentity;
+    element.syntaxNode         = data.syntaxNode;
+    element.heading            = data.heading;
+    element.task               = data.task;
+    element.alignment          = data.alignment;
+    element.tableHeader        = data.tableHeader;
+    element.nativeHtml         = data.nativeHtml;
+    element.wiki               = data.wiki;
+    element.disclosureExpanded = data.disclosureExpanded;
+    element.rows               = data.rows;
+    element.columns            = data.columns;
+    element.imageWidth         = data.imageWidth;
+    element.imageHeight        = data.imageHeight;
+    element.name               = data.name;
+    element.destination        = data.destination;
+    element.title              = data.title;
+    return element;
+}
+SemanticHeading ReadHeading(const void* owner, std::size_t index, std::size_t&) noexcept
+{
+    const auto& data = static_cast<const Detail::SemanticHeadingData*>(owner)[index];
+    SemanticHeading heading;
+    heading.element = data.element;
+    heading.level   = data.level;
+    heading.source  = data.source;
+    heading.target  = data.target;
+    heading.name    = data.name;
+    heading.slug    = data.slug;
+    return heading;
+}
+constexpr Detail::RecordReader<SemanticElement> kElementReader{&ReadElement};
+constexpr Detail::RecordReader<SemanticHeading> kHeadingReader{&ReadHeading};
+template <class T> RecordSequence<T> Contiguous(const std::vector<T>& values) noexcept
+{
+    return RecordSequence<T>(values.data(), values.size(), &Detail::ContiguousReader<T>);
+}
+} // namespace
+RecordSequence<SemanticElement> SemanticDocument::Elements() const noexcept
+{
+    return RecordSequence<SemanticElement>(elements_.data(), elements_.size(), &kElementReader);
+}
+RecordSequence<SemanticParagraph> SemanticDocument::Paragraphs() const noexcept
+{
+    return Contiguous(paragraphs_);
+}
+RecordSequence<SemanticHeading> SemanticDocument::Headings() const noexcept
+{
+    return RecordSequence<SemanticHeading>(headings_.data(), headings_.size(), &kHeadingReader);
+}
+RecordSequence<SemanticNavigation> SemanticDocument::Navigation() const noexcept
+{
+    return Contiguous(navigation_);
+}
+RecordSequence<SemanticDiagnostic> SemanticDocument::Diagnostics() const noexcept
+{
+    return extensions_ ? Contiguous(extensions_->diagnostics) : RecordSequence<SemanticDiagnostic>{};
+}
+RecordSequence<StyleRun> SemanticDocument::Runs() const noexcept
+{
+    return Contiguous(runs_);
+}
+RecordSequence<StyleRun> SemanticDocument::SourceRuns() const noexcept
+{
+    return Contiguous(sourceRuns_);
+}
+// The map over today's one flat SourceDisplayMap (plan item W7.1, commit 4).
+std::size_t SemanticDisplayMap::SourceLength() const noexcept
+{
+    return map_->Source().size();
+}
+std::size_t SemanticDisplayMap::DisplayLength() const noexcept
+{
+    return map_->Display().size();
+}
+TextSequence SemanticDisplayMap::Display() const noexcept
+{
+    const auto display = map_->Display();
+    return TextSequence(display.data(), display.size(), &Detail::ContiguousTextReader);
+}
+wchar_t SemanticDisplayMap::DisplayUnitAt(std::size_t displayOffset) const noexcept
+{
+    const auto display = map_->Display();
+    if (displayOffset >= display.size())
+        Failure::FailContract(E_BOUNDS);
+    return display[displayOffset];
+}
+std::wstring_view SemanticDisplayMap::DisplayText(MarkdownRange range, std::wstring& buffer) const
+{
+    std::wstring_view output;
+    if (TryDisplayText(range, buffer, output) != SourceResult::Success)
+        Failure::FailContract(E_BOUNDS);
+    return output;
+}
+SourceResult SemanticDisplayMap::TryDisplayText(MarkdownRange range, std::wstring& buffer, std::wstring_view& output) const
+{
+    const auto display = map_->Display();
+    if (range.first > range.last || range.last > display.size())
+        return SourceResult::InvalidRange;
+    static_cast<void>(buffer); // One stored piece today: never assembled.
+    output = display.substr(range.first, range.last - range.first);
+    return SourceResult::Success;
+}
+RecordSequence<DisplaySpan> SemanticDisplayMap::Spans() const noexcept
+{
+    const auto spans = map_->Spans();
+    return RecordSequence<DisplaySpan>(spans.data(), spans.size(), &Detail::ContiguousReader<DisplaySpan>);
+}
+std::size_t SemanticDisplayMap::ToDisplay(std::size_t sourceOffset, MappingAffinity affinity) const
+{
+    return map_->ToDisplay(sourceOffset, affinity);
+}
+std::size_t SemanticDisplayMap::ToSource(std::size_t displayOffset, MappingAffinity affinity) const
+{
+    return map_->ToSource(displayOffset, affinity);
+}
+SourceResult SemanticDisplayMap::TryToDisplay(std::size_t sourceOffset, MappingAffinity affinity, std::size_t& output) const noexcept
+{
+    return map_->TryToDisplay(sourceOffset, affinity, output);
+}
+SourceResult SemanticDisplayMap::TryToSource(std::size_t displayOffset, MappingAffinity affinity, std::size_t& output) const noexcept
+{
+    return map_->TryToSource(displayOffset, affinity, output);
+}
+std::vector<MarkdownRange> SemanticDisplayMap::DisplayRanges(MarkdownRange source) const
+{
+    return map_->DisplayRanges(source);
+}
+std::vector<MarkdownRange> SemanticDisplayMap::SourceRanges(MarkdownRange display) const
+{
+    return map_->SourceRanges(display);
+}
+SourceResult SemanticDisplayMap::TryDisplayRanges(MarkdownRange source, std::vector<MarkdownRange>& output) const
+{
+    return map_->TryDisplayRanges(source, output);
+}
+SourceResult SemanticDisplayMap::TrySourceRanges(MarkdownRange display, std::vector<MarkdownRange>& output) const
+{
+    return map_->TrySourceRanges(display, output);
+}
+std::size_t SemanticDisplayMap::SnapDisplayBoundary(std::size_t displayOffset, MappingAffinity affinity) const
+{
+    return map_->SnapDisplayBoundary(displayOffset, affinity);
+}
+SourceResult SemanticDisplayMap::TrySnapDisplayBoundary(std::size_t displayOffset, MappingAffinity affinity, std::size_t& output) const noexcept
+{
+    return map_->TrySnapDisplayBoundary(displayOffset, affinity, output);
 }
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
@@ -823,7 +981,7 @@ struct SemanticBuilder::Preparation
     // the boundary state it was built after is the same.
     bool SameBoundary(const Detail::SemanticBlockCut& cut) const
     {
-        const auto display = previous->Map().Display();
+        const auto display = previous->Map().Display(); // Read by unit.
         if (cut.htmlPending || (html.valid && htmlDisplayFirst == output.text.size()))
             return false;
         return output.text.empty() ? cut.display == 0u : cut.display != 0u && display[cut.display - 1u] == output.text.back();
@@ -912,7 +1070,7 @@ struct SemanticBuilder::Preparation
         const auto sourceDelta    = newNodes[topNodes[newFirst]].block.source.first - from.source.first;
         auto& elements            = document->elements_;
         auto& paragraphs          = document->paragraphs_;
-        const auto oldElements    = old.Elements();
+        const auto& oldElements   = old.elements_; // Storage twins: a copied element keeps its owned strings.
         const auto oldParagraphs  = old.Paragraphs();
         const auto* oldExtensions = old.extensions_.get();
         // Admission: equal to what a fresh build would accept or refuse.
@@ -951,7 +1109,8 @@ struct SemanticBuilder::Preparation
         const auto lastTop        = tails.empty() ? MarkdownNoNode : tails[0u];
         std::uint64_t copied{}; // Bytes copied besides the display text (semanticBytesCopied).
         // Display text, then spans and runs clipped to the copied range.
-        output.AppendText(old.Map().Display().substr(from.display, to.display - from.display));
+        const Detail::TextWindow oldDisplay(old.Map().Display());
+        output.AppendText(oldDisplay.substr(from.display, to.display - from.display));
         if (output.capacityExceeded)
             return false;
         const auto spans = old.Map().Spans();
@@ -1032,7 +1191,7 @@ struct SemanticBuilder::Preparation
                     RestartFull(FullBuild::Structure);
                     return false;
                 }
-                copied += sizeof(SemanticElement) + (element.name.size() + element.destination.size() + element.title.size()) * sizeof(wchar_t);
+                copied += sizeof(Detail::SemanticElementData) + (element.name.size() + element.destination.size() + element.title.size()) * sizeof(wchar_t);
                 elements.push_back(std::move(element));
                 tails.push_back(MarkdownNoNode);
             }
@@ -1078,7 +1237,7 @@ struct SemanticBuilder::Preparation
             heading.element += elementDelta;
             heading.source = Shift(heading.source, sourceDelta);
             heading.target = Shift(heading.target, sourceDelta);
-            copied += sizeof(SemanticHeading) + (heading.name.size() + heading.slug.size()) * sizeof(wchar_t);
+            copied += sizeof(Detail::SemanticHeadingData) + (heading.name.size() + heading.slug.size()) * sizeof(wchar_t);
             document->headings_.push_back(std::move(heading));
         }
         if (oldExtensions && (to.maths != from.maths || to.images != from.images || to.diagrams != from.diagrams || to.diagnostics != from.diagnostics ||
@@ -1135,7 +1294,7 @@ struct SemanticBuilder::Preparation
     }
     // The block identity a copied element must still have: its own syntax
     // node's, or for a task marker the owning list item's.
-    std::uint64_t ReusedIdentity(const SemanticElement& element) const noexcept
+    std::uint64_t ReusedIdentity(const Detail::SemanticElementData& element) const noexcept
     {
         const auto& nodes = document->syntax_->Nodes();
         if (element.role != SemanticRole::Task)
@@ -3274,7 +3433,7 @@ struct SemanticBuilder::Preparation
             // The map lends the immutable syntax source instead of copying it. W7.1 commit 4 (the semantic display map) must
             // remove this ContiguousText caller; commit 5 deletes ContiguousText.
             const auto mapResult = Detail::SourceDisplayMapAccess::TryBuildBorrowed(
-                document->syntax_, Detail::ContiguousText(document->syntax_->Source()), std::move(output.text), std::move(output.spans), document->map_);
+                document->syntax_, Detail::ContiguousText(document->syntax_->Source()), std::move(output.text), std::move(output.spans), document->map_.map_);
             if (mapResult == SourceResult::CapacityExceeded)
             {
                 capacityExceeded = true;
@@ -3317,7 +3476,7 @@ struct SemanticBuilder::Preparation
         const auto source = document->syntax_->Source();
         if (! incremental)
         {
-            SourceFormats(0u, document->Map().Display().size(), 0u, source.size());
+            SourceFormats(0u, document->Map().DisplayLength(), 0u, source.size());
             return;
         }
         // Reused blocks keep their source formats (shifted). Blank trivia

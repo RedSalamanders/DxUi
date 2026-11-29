@@ -12,6 +12,7 @@ Changes in API 6:
 1. [Embedded animation request](#embedded-animation-request)
 2. [One user-settings call](#one-user-settings-call)
 3. [Markdown syntax records read on demand](#markdown-syntax-records-read-on-demand)
+4. [Semantic document records and display map read on demand](#semantic-document-records-and-display-map-read-on-demand)
 
 Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
 layout differs from revision 5's; rebuild every module that includes DxUi headers against the same headers and library.
@@ -153,6 +154,58 @@ alive while you use them; a view kept after the last reference to its parse is r
 destroyed string would, and no compile error warns of it. A sequence object, and a `TextSequence`, remember the block they
 last read to make reading in order cheap: use each one from one thread (make one per thread; the publication itself may be
 read from any thread).
+
+### Semantic document records and display map read on demand
+
+A `SemanticDocument` publication, like the parse it presents, is no longer stored as contiguous arrays: its records, its
+display text and its spans are read through the same sequences, computed when read with the absolute offsets and indices
+revision 5 stored. Revision-5 code that binds the accessors to spans, takes `Map()` as a `SourceDisplayMap` or its display
+text as a `std::wstring_view`, or reads the accessors as contiguous arrays fails with errors such as `cannot convert
+argument 1 from 'const DxUi::RichText::SemanticDisplayMap' to 'const DxUi::RichText::SourceDisplayMap &'`, `'Source': is not a
+member of 'DxUi::RichText::SemanticDisplayMap'`, `'substr': is not a member of 'DxUi::RichText::TextSequence'`,
+`'<function-style-cast>': cannot convert from 'DxUi::RichText::TextSequence' to 'std::wstring'` and `'data': is not a member
+of 'DxUi::RichText::RecordSequence<DxUi::RichText::SemanticElement>'`. The
+same `DXUI_HAS_BLOCK_SHARED_SEMANTICS` marks headers that have this surface. The standalone `SourceDisplayMap`
+(`TryBuild`/`Build`) is unchanged, and so are the element-index calls of `RichTextEditor`. In the order code usually meets
+them:
+
+| Revision 5 | Revision 6 |
+| --- | --- |
+| `const SourceDisplayMap& map = document.Map();` | `const DxUi::RichText::SemanticDisplayMap& map = document.Map();` (or `const auto&`). `ToDisplay`, `ToSource`, `TryToDisplay`, `TryToSource`, `DisplayRanges`, `SourceRanges`, their `Try` forms, `SnapDisplayBoundary` and `TrySnapDisplayBoundary` keep their signatures and meaning; a function taking `const SourceDisplayMap&` must take the semantic map instead |
+| `map.Source()` | `document.Syntax()->Source()` (a `TextSequence`, see above); `map.SourceLength()` for its length |
+| `std::wstring_view display = map.Display();` | `DxUi::RichText::TextSequence display = map.Display();` with the members listed above for the source; `map.DisplayLength()` for its length, `map.DisplayUnitAt(i)` for one unit, `map.DisplayText(range, buffer)` for a range (a view of the publication when the range lies in one stored block, assembled into `buffer` otherwise), `map.TryDisplayText(range, buffer, view)` to have a bad range reported instead |
+| `map.Display().substr(first, count)`, `.starts_with`, `.ends_with` | `map.DisplayText({first, first + count}, buffer)`, then the view's own members |
+| `std::span<const DisplaySpan> spans = map.Spans();` | `auto spans = map.Spans();`: a `RecordSequence<DisplaySpan>` |
+| `std::span<const SemanticElement> elements = document.Elements();` (also `Paragraphs`, `Headings`, `Navigation`, `Diagnostics`, `Runs`, `SourceRuns`) | `auto elements = document.Elements();`: a `RecordSequence` of the same record; hold it by value |
+| `const SemanticElement& element = elements[i];`, `&elements[i]`, a pointer into the span | records are returned by value, exactly as for the parse: `const auto& element = elements[i];` works, `&elements[i]` does not compile, `&element` for a range-for element compiles and is valid only inside that iteration; keep the index or a copy |
+| `element.name`, `element.destination`, `element.title`, `heading.name`, `heading.slug` as `std::wstring` | `std::wstring_view` borrowed from the publication; `std::wstring copy(element.name)` where an owned string is needed. `SemanticElement` and `SemanticHeading` are now aggregates (no user-declared constructor) |
+
+The same contract failure (fatal, `E_BOUNDS`, every configuration) applies to a record index at or past `size()`, a
+display unit at or past `DisplayLength()`, and a reversed or out-of-range range given to `DisplayText`.
+
+Records returned by value, as for the parse: an element is a temporary, so a pointer kept from a loop dangles without
+any compile error. In the library's own export, five lists kept `&heading` or `&element` from loops over `Headings()` and
+`Elements()` (links, objects, abbreviations, blocked fragments, headings by slug); they now keep indices. Nor do
+addresses identify elements: in a test, `&other != &element` inside a count over `Elements()` compared two live
+temporaries, which never share an address, so every element counted itself; compare indices instead.
+
+```cpp
+// Revision 5
+const SemanticElement* link = nullptr;
+for (const auto& element : document.Elements())
+    if (element.role == SemanticRole::Link)
+        link = &element;                      // revision 6: compiles, and dangles after the iteration
+// Revision 6
+std::optional<SemanticElement> link;          // or: std::size_t linkIndex
+for (const auto& element : document.Elements())
+    if (element.role == SemanticRole::Link)
+        link = element;                        // its name, destination and title still borrow from document
+```
+
+Lifetime: an element's or heading's views, and the display text and spans, borrow from the `SemanticDocument`. Keep the
+`std::shared_ptr<const SemanticDocument>` alive while you use them: a copied `SemanticElement` is a set of views, not an
+owned copy, so it dangles as soon as its publication is released, with no compile error. A sequence and a `TextSequence`
+belong to one thread, as above.
 
 ## API 5
 

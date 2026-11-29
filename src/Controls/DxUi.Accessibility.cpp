@@ -6,6 +6,7 @@
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichEditorAccessibilityAccess.h"
 #include "DxUi.RichSemanticGeometry.h"
+#include "DxUi.TextWindow.h"
 #include "Support/Diagnostics.h"
 #include "Support/LiveResourceCount.h"
 #include "Support/WindowMessages.h"
@@ -944,9 +945,11 @@ struct AccessibilityRichTextSnapshot
     std::vector<AccessibilityRichAnnotation> annotations;
     std::vector<AccessibilityAnnotationTypes> annotationTypes;
     std::vector<RichText::StyleRun> formatRuns;
-    [[nodiscard]] std::span<const RichText::StyleRun> SourceFormats() const noexcept
+    [[nodiscard]] RichText::RecordSequence<RichText::StyleRun> SourceFormats() const noexcept
     {
-        return formatRuns.empty() ? document->SourceRuns() : std::span<const RichText::StyleRun>(formatRuns);
+        return formatRuns.empty() ? document->SourceRuns()
+                                  : RichText::RecordSequence<RichText::StyleRun>(
+                                        formatRuns.data(), formatRuns.size(), &RichText::Detail::ContiguousReader<RichText::StyleRun>);
     }
     std::wstring bodyFont, codeFont, copyName;
     bool externalLinkActivationEnabled = false;
@@ -4578,7 +4581,7 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                         std::vector<size_t> boundaries(0u);
                         boundaries.reserve(rich->annotations.size() * 2u + 2u);
                         boundaries.push_back(0u);
-                        boundaries.push_back(document->Map().Source().size());
+                        boundaries.push_back(document->Map().SourceLength());
                         for (const auto& annotation : rich->annotations)
                         {
                             boundaries.push_back(annotation.source.first);

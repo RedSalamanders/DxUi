@@ -1,5 +1,6 @@
 #include "Controls/TextClipboard.h"
 #include "Support.Tests.FailureReports.h"
+#include "Support.Tests.TextCopy.h"
 #pragma once
 
 #include "Controls/DxUi.Internal.h"

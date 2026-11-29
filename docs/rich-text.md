@@ -2245,6 +2245,13 @@ font size and DPI.
 
 A published SemanticDocument provides Headings() for source-ordered outline entries
 and ResolveHeadingFragment() for the same fragment targets used by the editor.
+Since API revision 6 its records (`Elements()`, `Paragraphs()`, `Headings()`,
+`Navigation()`, `Diagnostics()`, `Runs()`, `SourceRuns()`) are `RecordSequence`
+values read on demand, element and heading strings are views borrowed from the
+publication, and `Map()` is a `SemanticDisplayMap` whose display text is a
+`TextSequence`: read a range with `DisplayText(range, buffer)` and the source
+through `Syntax()->Source()` (see
+[upgrade](upgrade.md#semantic-document-records-and-display-map-read-on-demand)).
 `TryBuildHeadingTableOfContents()` returns Markdown links without changing the document and reports capacity
 refusal at the display-unit limit without replacing its output.
 

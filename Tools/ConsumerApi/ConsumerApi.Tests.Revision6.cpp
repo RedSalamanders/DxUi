@@ -138,6 +138,79 @@ inline std::size_t CountHeadingUnits(const MarkdownSyntax& syntax)
     return units;
 }
 } // namespace Revision6MarkdownRecords
+// 4. Semantic document records and display map read on demand (W7.1): a semantic publication's records are RecordSequence
+// values computed on read; element and heading strings are views borrowed from the publication; Map() is a
+// SemanticDisplayMap whose display text is a TextSequence and whose spans are a sequence.
+namespace Revision6SemanticRecords
+{
+using namespace DxUi::RichText;
+using Document = SemanticDocument;
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().Elements()), RecordSequence<SemanticElement>>);
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().Paragraphs()), RecordSequence<SemanticParagraph>>);
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().Headings()), RecordSequence<SemanticHeading>>);
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().Navigation()), RecordSequence<SemanticNavigation>>);
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().Diagnostics()), RecordSequence<SemanticDiagnostic>>);
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().Runs()), RecordSequence<StyleRun>>);
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().SourceRuns()), RecordSequence<StyleRun>>);
+static_assert(std::is_same_v<decltype(std::declval<const Document&>().Map()), const SemanticDisplayMap&>);
+static_assert(std::is_same_v<decltype(SemanticElement{}.name), std::wstring_view> &&
+              std::is_same_v<decltype(SemanticElement{}.destination), std::wstring_view> &&
+              std::is_same_v<decltype(SemanticElement{}.title), std::wstring_view>);
+static_assert(std::is_same_v<decltype(SemanticHeading{}.name), std::wstring_view> && std::is_same_v<decltype(SemanticHeading{}.slug), std::wstring_view>);
+static_assert(std::is_aggregate_v<SemanticElement> && std::is_aggregate_v<SemanticHeading>);
+static_assert(std::is_same_v<decltype(std::declval<const SemanticDisplayMap&>().Display()), TextSequence>);
+static_assert(std::is_same_v<decltype(std::declval<const SemanticDisplayMap&>().Spans()), RecordSequence<DisplaySpan>>);
+static_assert(std::is_same_v<decltype(&SemanticDisplayMap::SourceLength), std::size_t (SemanticDisplayMap::*)() const noexcept> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::DisplayLength), std::size_t (SemanticDisplayMap::*)() const noexcept> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::DisplayUnitAt), wchar_t (SemanticDisplayMap::*)(std::size_t) const noexcept>);
+static_assert(std::is_same_v<decltype(&SemanticDisplayMap::DisplayText), std::wstring_view (SemanticDisplayMap::*)(MarkdownRange, std::wstring&) const> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::TryDisplayText),
+                             SourceResult (SemanticDisplayMap::*)(MarkdownRange, std::wstring&, std::wstring_view&) const>);
+// The coordinate queries keep SourceDisplayMap's signatures.
+static_assert(std::is_same_v<decltype(&SemanticDisplayMap::ToDisplay), std::size_t (SemanticDisplayMap::*)(std::size_t, MappingAffinity) const> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::ToSource), std::size_t (SemanticDisplayMap::*)(std::size_t, MappingAffinity) const> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::DisplayRanges), std::vector<MarkdownRange> (SemanticDisplayMap::*)(MarkdownRange) const> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::SourceRanges), std::vector<MarkdownRange> (SemanticDisplayMap::*)(MarkdownRange) const> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::SnapDisplayBoundary), std::size_t (SemanticDisplayMap::*)(std::size_t, MappingAffinity) const> &&
+              std::is_same_v<decltype(&SemanticDisplayMap::TryToDisplay),
+                             SourceResult (SemanticDisplayMap::*)(std::size_t, MappingAffinity, std::size_t&) const noexcept>);
+// The standalone map is unchanged.
+static_assert(std::is_same_v<decltype(std::declval<const SourceDisplayMap&>().Display()), std::wstring_view> &&
+              std::is_same_v<decltype(std::declval<const SourceDisplayMap&>().Spans()), std::span<const DisplaySpan>>);
+
+// The revision-5 forms no longer compile.
+template <class D>
+concept ElementsAreSpan = requires(const D& document) { [](std::span<const SemanticElement>) {}(document.Elements()); };
+template <class D>
+concept MapIsSourceDisplayMap = requires(const D& document) { [](const SourceDisplayMap&) {}(document.Map()); };
+template <class D>
+concept MapHasSource = requires(const D& document) { document.Map().Source(); };
+template <class D>
+concept DisplayIsView =
+    requires(const D& document) { std::wstring_view(document.Map().Display()); } || requires(const D& document) { document.Map().Display().substr(0u); };
+template <class D>
+concept SpansAreSpan = requires(const D& document) { [](std::span<const DisplaySpan>) {}(document.Map().Spans()); };
+template <class D>
+concept NameIsOwned = requires(const D& document) { [](const std::wstring&) {}(document.Elements()[0u].name); };
+static_assert(! ElementsAreSpan<Document> && ! MapIsSourceDisplayMap<Document> && ! MapHasSource<Document> && ! DisplayIsView<Document> &&
+              ! SpansAreSpan<Document> && ! NameIsOwned<Document>);
+template <class Sequence>
+concept RecordAddressable = requires(const Sequence& records) { &records[0u]; } || requires(const Sequence& records) { &records.front(); };
+static_assert(! RecordAddressable<RecordSequence<SemanticElement>> && ! RecordAddressable<RecordSequence<SemanticHeading>> &&
+              ! RecordAddressable<RecordSequence<DisplaySpan>>);
+static_assert(std::is_same_v<std::ranges::range_reference_t<RecordSequence<SemanticElement>>, SemanticElement>);
+
+// The smallest revision-6 reader: each link's destination, kept as an owned string, and the display text it covers.
+inline std::vector<std::pair<std::wstring, std::wstring>> Links(const SemanticDocument& document)
+{
+    std::vector<std::pair<std::wstring, std::wstring>> links;
+    std::wstring buffer;
+    for (const auto& element : document.Elements())
+        if (element.role == SemanticRole::Link)
+            links.emplace_back(std::wstring(element.destination), std::wstring(document.Map().DisplayText(element.display, buffer)));
+    return links;
+}
+} // namespace Revision6SemanticRecords
 // Additive in revision 6, no source break (and so no number in the list above): the painted extent (W4.10). A control
 // outside the library declares how far its Paint draws outside its bounds, so a host repaints only its region and may skip
 // it when it lies outside the area being painted. Revision-5 controls compile unchanged and stay undeclared.

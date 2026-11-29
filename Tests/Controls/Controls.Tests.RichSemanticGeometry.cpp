@@ -92,7 +92,7 @@ void TestRichSemanticNativeFallbackSyntaxOwnership()
             const std::array htmlRanges{owner->source};
             Detail::SemanticExtensionAccess::BeginWithNativeFallbacks(builder, htmlSyntax, htmlRanges);
             const auto htmlFallback = RichSemanticDocumentTests::Complete(builder, *htmlSyntax);
-            Require(htmlFallback->Map().Source() == source && htmlFallback->Map().Display().find(source) != std::wstring::npos &&
+            Require(htmlFallback->Syntax()->Source() == source && htmlFallback->Map().Display().find(source) != std::wstring::npos &&
                         htmlFallback->Diagnostics().empty(),
                     "exact HTML leaf falls back without a diagram diagnostic");
             builder.Begin(htmlSyntax);
@@ -128,7 +128,7 @@ void TestRichSemanticNativeFallbackSyntaxOwnership()
     const std::array fenceRanges{formula->source};
     Detail::SemanticExtensionAccess::BeginWithNativeFallbacks(builder, fenceSyntax, fenceRanges);
     const auto fenceFallback = RichSemanticDocumentTests::Complete(builder, *fenceSyntax);
-    Require(fenceFallback->Map().Source() == fenceSource && fenceFallback->Map().Display().find(fenceSource) != std::wstring::npos &&
+    Require(fenceFallback->Syntax()->Source() == fenceSource && fenceFallback->Map().Display().find(fenceSource) != std::wstring::npos &&
                 fenceFallback->Diagnostics().size() == 1u,
             "native math fence failure falls back to the complete exact source");
 }
@@ -419,7 +419,7 @@ void TestRichSemanticQuoteInsets()
             RichSemanticGeometryTests::Complete(geometry);
             const auto narrow = geometry.SourceCaret(source.find(L"A useful"));
             Require(geometry.Height() > 0.0f && std::isfinite(narrow.x) && std::isfinite(narrow.y) && narrow.height > 0.0f &&
-                        geometry.Document().Map().Source() == source,
+                        geometry.Document().Syntax()->Source() == source,
                     "narrow quote padding retains finite positive text geometry and exact source");
         }
 }
@@ -452,8 +452,8 @@ void TestRichSemanticInsetsAndCompletedTasks()
         options.strikeCompletedTasks = true;
         completed.Begin(write.Get(), document, options);
         RichSemanticGeometryTests::Complete(completed);
-        Require(std::abs(ordinary.Height() - completed.Height()) < .01f && ordinary.Document().Map().Source() == source &&
-                    completed.Document().Map().Source() == source,
+        Require(std::abs(ordinary.Height() - completed.Height()) < .01f && ordinary.Document().Syntax()->Source() == source &&
+                    completed.Document().Syntax()->Source() == source,
                 "completion presentation keeps source and native line geometry exact");
         Require(write->layouts - firstLayouts == ordinaryLayouts * 2u, "completion styling adds no extra SDK layouts");
         const auto range = [&](std::wstring_view text)

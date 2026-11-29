@@ -7,7 +7,7 @@
   test-only helper copies out of the public accessors, so the judgement of equality with a fresh build stays the same code while the
   types and the storage behind them change; the fuzz also checks that a held publication and its parse read the same after the next
   edit, and a new embedded test reads held publications from two other threads while the owner thread edits. Remaining in this item:
-  the revision-6 views of `SemanticDocument` and the block-shared storage behind both types.
+  the block-shared storage behind both types.
   - API revision 6 source break (W7.1): a `MarkdownSyntax` publication's source and records are read on demand. `Source()` returns a
     `TextSequence` (units, searches and `Slice(first, last, buffer)`, no contiguous view); `Blocks`, `Nodes`, `EmptyLines`, `Lexemes`,
     `Inlines`, `Diagnostics`, `Footnotes` and `FootnoteReferences` return `RecordSequence` values whose records carry revision 5's
@@ -19,3 +19,14 @@
     `DXUI_HAS_BLOCK_SHARED_SEMANTICS` marks the new headers. The storage is still flat, so nothing an editor user sees changes; the
     revision-5 equality oracles compare every published value unchanged. See the upgrade guide, "Markdown syntax records read on
     demand".
+  - API revision 6 source break (W7.1): a `SemanticDocument` publication's records, display text and spans are read on demand.
+    `Elements`, `Paragraphs`, `Headings`, `Navigation`, `Diagnostics`, `Runs` and `SourceRuns` return `RecordSequence` values whose
+    records keep revision 5's absolute offsets and indices and are returned by value; `SemanticElement` and `SemanticHeading` are
+    aggregates whose `name`, `destination`, `title` and `slug` are `std::wstring_view` borrowed from the publication. `Map()` returns
+    a new `SemanticDisplayMap`: the coordinate queries of `SourceDisplayMap` with the same signatures, `SourceLength`,
+    `DisplayLength`, `Display()` as a `TextSequence`, `DisplayUnitAt`, `DisplayText(range, buffer)` and `TryDisplayText`, and
+    `Spans()` as a sequence; it has no `Source()` (use `Syntax()->Source()`). The standalone `SourceDisplayMap` and the editor's
+    element-index calls are unchanged. An out-of-range record, display unit or display range is a fatal contract failure in every
+    configuration. The library's export kept pointers to loop elements in five lists; they now keep indices. The storage is still
+    flat, so nothing an editor user sees changes and the revision-5 equality oracles compare every published value unchanged. See
+    the upgrade guide, "Semantic document records and display map read on demand".

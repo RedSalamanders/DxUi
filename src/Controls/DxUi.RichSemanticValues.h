@@ -25,6 +25,24 @@ struct SourceDisplayMapAccess
     static std::size_t Bytes(const SourceDisplayMap& map) noexcept;
     static std::size_t ReservedBytes(const SourceDisplayMap& map) noexcept;
 };
+// Library-private view of a semantic publication's map storage (today one flat SourceDisplayMap), for byte accounting.
+struct SemanticDisplayMapAccess
+{
+    static std::size_t Bytes(const SemanticDisplayMap& map) noexcept
+    {
+        return SourceDisplayMapAccess::Bytes(*map.map_);
+    }
+    static std::size_t ReservedBytes(const SemanticDisplayMap& map) noexcept
+    {
+        return SourceDisplayMapAccess::ReservedBytes(*map.map_);
+    }
+    // Whether the map reads the syntax's own source rather than a copy of it.
+    static bool BorrowsSource(const SemanticDisplayMap& map, const MarkdownSyntax& syntax) noexcept
+    {
+        const auto source = map.map_->Source();
+        return source.empty() || source.data() == syntax.SliceInBlock({0u, 1u}).data();
+    }
+};
 #if DXUI_ENABLE_DIAGNOSTICS
 // Test seam: while nonzero on the calling thread, the semantic builder drops the
 // last display span before it publishes the map, a malformed publication that

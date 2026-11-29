@@ -1,6 +1,7 @@
 #pragma once
 #include "DxUi.RichLayoutOptions.h"
 #include "DxUi.RichSemanticGeometry.h"
+#include "DxUi.TextWindow.h"
 #include "Support/WorkCounters.h"
 #include <optional>
 #include <string_view>
@@ -141,19 +142,19 @@ public:
     }
     std::size_t SourceLength() const
     {
-        return activeSemantic_ ? semantic_.Document().Map().Source().size() : v0_.SourceLength();
+        return activeSemantic_ ? semantic_.Document().Map().SourceLength() : v0_.SourceLength();
     }
     std::size_t DisplayLength() const
     {
-        return activeSemantic_ ? semantic_.Document().Map().Display().size() : v0_.DisplayLength();
+        return activeSemantic_ ? semantic_.Document().Map().DisplayLength() : v0_.DisplayLength();
     }
     wchar_t DisplayUnit(std::size_t index) const
     {
-        return activeSemantic_ ? semantic_.Document().Map().Display().at(index) : v0_.DisplayUnit(index);
+        return activeSemantic_ ? semantic_.Document().Map().DisplayUnitAt(index) : v0_.DisplayUnit(index);
     }
     bool SourceMatches(std::wstring_view source) const
     {
-        return activeSemantic_ ? semantic_.Document().Map().Source() == source : v0_.SourceMatches(source);
+        return activeSemantic_ ? semantic_.Document().Syntax()->Source() == source : v0_.SourceMatches(source);
     }
     std::size_t ToDisplay(std::size_t source) const
     {
@@ -183,13 +184,19 @@ public:
         work.documentBytesCopied += display.size() * sizeof(wchar_t);
         if (! display.empty())
             ++work.documentFlattens;
-        return std::wstring(display);
+        std::wstring text(0u, L' ');
+        display.CopyTo(text);
+        return text;
     }
-    // The prepared display text without a copy when the semantic map holds it contiguously (valid while this layout is
-    // unchanged); empty for the block-based v0 projection, which callers read through DisplayUnit.
+    // The prepared display text without a copy when the semantic map holds it in one stored piece (valid while this layout
+    // is unchanged); empty otherwise, and for the block-based v0 projection: callers then read through DisplayUnit.
     std::optional<std::wstring_view> ContiguousDisplayText() const
     {
-        return activeSemantic_ ? std::optional<std::wstring_view>(semantic_.Document().Map().Display()) : std::nullopt;
+        if (! activeSemantic_)
+            return std::nullopt;
+        const auto display = semantic_.Document().Map().Display();
+        std::wstring_view view;
+        return RichText::Detail::TextWindow::Piece(display, 0u, display.size(), view) ? std::optional(view) : std::nullopt;
     }
     std::size_t ChunkCount() const noexcept
     {

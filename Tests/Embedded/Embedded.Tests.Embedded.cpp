@@ -3354,7 +3354,7 @@ __declspec(noinline) static void EmbeddedRichExportOrigin()
     const auto document = RichSemanticDocumentTests::Build(L"a deliberately long **semantic export** source");
     std::optional<ExportContent> output;
     failAllocationAfter = 0u;
-    static_cast<void>(TryExportSemanticDocument(*document, {0u, document->Map().Display().size()}, output));
+    static_cast<void>(TryExportSemanticDocument(*document, {0u, document->Map().DisplayLength()}, output));
     failAllocationAfter = (std::numeric_limits<size_t>::max)();
 }
 __declspec(noinline) static void EmbeddedRichGeometryOrigin()

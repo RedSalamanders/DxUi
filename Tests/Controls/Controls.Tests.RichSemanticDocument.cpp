@@ -787,7 +787,8 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
             "rejected math retains exact editable notation and diagnostic");
     const auto oversizedSource = L"$" + std::wstring(MathMaximumSourceUnits + 1u, L'x') + L"_y_$ **literal tail**";
     const auto oversized       = RichSemanticDocumentTests::Build(oversizedSource, MarkdownProfile::RichMarkdown);
-    Require(! oversized->Diagnostics().empty() && oversized->Map().Display().starts_with(oversizedSource) && oversized->Map().Source() == oversizedSource,
+    Require(! oversized->Diagnostics().empty() && TextCopy(oversized->Map().Display()).starts_with(oversizedSource) &&
+                oversized->Syntax()->Source() == oversizedSource,
             "over-capacity notation retains the entire literal line without interpreting nested Markdown");
     using namespace DxUi::RichText::Detail;
     for (const auto body : {L"stateDiagram-v2\n[*] --> Ready\nReady --> Active : Begin\nActive --> [*]\n",
@@ -810,20 +811,20 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
         const auto sourceWithNote = L"```mermaid\n" + std::wstring(body) + L"```\n";
         const auto semantic       = RichSemanticDocumentTests::Build(sourceWithNote, MarkdownProfile::RichMarkdown);
         const auto diagram        = std::ranges::find(semantic->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-        Require(semantic->Map().Source() == sourceWithNote && diagram != semantic->Elements().end() && diagram->name.find(expected) != std::wstring::npos,
+        Require(semantic->Syntax()->Source() == sourceWithNote && diagram != semantic->Elements().end() && diagram->name.find(expected) != std::wstring::npos,
                 "class notes preserve exact source and expose their content in the diagram alternative");
     }
     const std::wstring namespaceSource = L"```mermaid\nclassDiagram\nnamespace Domain {\nclass A\nclass B\nA --> B\n}\n```\n";
     const auto namespaceDocument       = RichSemanticDocumentTests::Build(namespaceSource, MarkdownProfile::RichMarkdown);
     const auto namespaceDiagram        = std::ranges::find(namespaceDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(namespaceDocument->Map().Source() == namespaceSource && namespaceDiagram != namespaceDocument->Elements().end() &&
+    Require(namespaceDocument->Syntax()->Source() == namespaceSource && namespaceDiagram != namespaceDocument->Elements().end() &&
                 namespaceDiagram->name.find(L"Domain") != std::wstring::npos && namespaceDiagram->name.find(L"A") != std::wstring::npos &&
                 namespaceDiagram->name.find(L"B") != std::wstring::npos,
             "class namespace semantic alternative exposes the namespace and members while retaining exact source");
     const std::wstring genericSource = L"```mermaid\nclassDiagram\nclass Box {\n+List~int~ values\n}\n```\n";
     const auto genericDocument       = RichSemanticDocumentTests::Build(genericSource, MarkdownProfile::RichMarkdown);
     const auto genericDiagram        = std::ranges::find(genericDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(genericDocument->Map().Source() == genericSource && genericDiagram != genericDocument->Elements().end() &&
+    Require(genericDocument->Syntax()->Source() == genericSource && genericDiagram != genericDocument->Elements().end() &&
                 genericDiagram->name.find(L"List<int>") != std::wstring::npos,
             "class generic semantic alternative exposes the displayed type and preserves exact source");
     const std::wstring sequenceSource = L"**Before**\r\n\r\n```mermaid\r\nsequenceDiagram\r\nactor A as Alpha\r\nparticipant B as Beta\r\nautonumber\r\n"
@@ -831,7 +832,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
                                         L"Note right of B: final note\r\n```\r\n\r\n*After*\r\n";
     const auto sequenceDocument       = RichSemanticDocumentTests::Build(sequenceSource, MarkdownProfile::RichMarkdown);
     const auto sequenceDiagram        = std::ranges::find(sequenceDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(sequenceDocument->Map().Source() == sequenceSource && sequenceDiagram != sequenceDocument->Elements().end() &&
+    Require(sequenceDocument->Syntax()->Source() == sequenceSource && sequenceDiagram != sequenceDocument->Elements().end() &&
                 sequenceDiagram->name.starts_with(L"Sequence diagram") && sequenceDiagram->name.find(L"Alpha") != std::wstring::npos &&
                 sequenceDiagram->name.find(L"Beta") != std::wstring::npos && sequenceDiagram->name.find(L"hello") != std::wstring::npos &&
                 sequenceDiagram->name.find(L"1. hello") != std::wstring::npos && sequenceDiagram->name.find(L"2. reply") != std::wstring::npos &&
@@ -846,26 +847,27 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
     const std::wstring pieSource = L"```mermaid\npie showData title Inventory\n\"One\": 25\n\"Three\": 75\n```\n";
     const auto pieDocument       = RichSemanticDocumentTests::Build(pieSource, MarkdownProfile::RichMarkdown);
     const auto pieDiagram        = std::ranges::find(pieDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(pieDocument->Map().Source() == pieSource && pieDiagram != pieDocument->Elements().end() && pieDiagram->name.starts_with(L"Pie chart: Inventory") &&
-                pieDiagram->name.find(L"One: 25") != std::wstring::npos && pieDiagram->name.find(L"Three: 75") != std::wstring::npos,
+    Require(pieDocument->Syntax()->Source() == pieSource && pieDiagram != pieDocument->Elements().end() &&
+                pieDiagram->name.starts_with(L"Pie chart: Inventory") && pieDiagram->name.find(L"One: 25") != std::wstring::npos &&
+                pieDiagram->name.find(L"Three: 75") != std::wstring::npos,
             "pie semantic alternative preserves title, slice values, order and exact source");
     const std::wstring erSource = L"```mermaid\nerDiagram\nCUSTOMER ||--o{ ORDER : places\n```\n";
     const auto erDocument       = RichSemanticDocumentTests::Build(erSource, MarkdownProfile::RichMarkdown);
     const auto erDiagram        = std::ranges::find(erDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(erDocument->Map().Source() == erSource && erDiagram != erDocument->Elements().end() &&
+    Require(erDocument->Syntax()->Source() == erSource && erDiagram != erDocument->Elements().end() &&
                 erDiagram->name.starts_with(L"Entity relationship diagram") && erDiagram->name.find(L"CUSTOMER [1]") != std::wstring::npos &&
                 erDiagram->name.find(L"ORDER [0..*]") != std::wstring::npos,
             "ER semantic alternative exposes both multiplicities with exact source");
     const std::wstring ganttSource = L"```mermaid\ngantt\ntitle Release\nsection Build\nCompile : 2024-02-27, 3d\n```\n";
     const auto ganttDocument       = RichSemanticDocumentTests::Build(ganttSource, MarkdownProfile::RichMarkdown);
     const auto ganttDiagram        = std::ranges::find(ganttDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(ganttDocument->Map().Source() == ganttSource && ganttDiagram != ganttDocument->Elements().end() &&
+    Require(ganttDocument->Syntax()->Source() == ganttSource && ganttDiagram != ganttDocument->Elements().end() &&
                 ganttDiagram->name.starts_with(L"Gantt chart: Release") && ganttDiagram->name.find(L"Build / Compile: 2024-02-27, 3d") != std::wstring::npos,
             "Gantt semantic alternative preserves title, section, dates and exact source");
     const std::wstring mindSource = L"```mermaid\nmindmap\n  root((Central))\n    First\n      Leaf\n    Second\n```\n";
     const auto mindDocument       = RichSemanticDocumentTests::Build(mindSource, MarkdownProfile::RichMarkdown);
     const auto mindDiagram        = std::ranges::find(mindDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(mindDocument->Map().Source() == mindSource && mindDiagram != mindDocument->Elements().end() &&
+    Require(mindDocument->Syntax()->Source() == mindSource && mindDiagram != mindDocument->Elements().end() &&
                 mindDiagram->name.starts_with(L"Mind map. Nodes: ") && mindDiagram->name.find(L"Central") != std::wstring::npos &&
                 mindDiagram->name.find(L"First") != std::wstring::npos && mindDiagram->name.find(L"Leaf") != std::wstring::npos &&
                 mindDiagram->name.find(L"Second") != std::wstring::npos,
@@ -875,7 +877,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
         const auto fenceSource   = std::wstring(L"```") + info + L"\n\\frac{1}{2}\n```\n";
         const auto fenceDocument = RichSemanticDocumentTests::Build(fenceSource, MarkdownProfile::RichMarkdown);
         const auto formula       = std::ranges::find(fenceDocument->Elements(), SemanticRole::Math, &SemanticElement::role);
-        Require(fenceDocument->Map().Source() == fenceSource && formula != fenceDocument->Elements().end() &&
+        Require(fenceDocument->Syntax()->Source() == fenceSource && formula != fenceDocument->Elements().end() &&
                     fenceDocument->Map().Display().find(L'\ufffc') != std::wstring::npos && fenceDocument->Diagnostics().empty(),
                 "closed display math fence prepares a native object and preserves exact source");
         Require(std::ranges::any_of(fenceDocument->Runs(),
@@ -888,20 +890,20 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
     }
     const std::wstring unclosedMath = L"```math\nx + 1\n";
     const auto unclosedDocument     = RichSemanticDocumentTests::Build(unclosedMath, MarkdownProfile::RichMarkdown);
-    Require(unclosedDocument->Map().Source() == unclosedMath && unclosedDocument->Map().Display().find(unclosedMath) != std::wstring::npos &&
+    Require(unclosedDocument->Syntax()->Source() == unclosedMath && unclosedDocument->Map().Display().find(unclosedMath) != std::wstring::npos &&
                 std::ranges::any_of(unclosedDocument->Diagnostics(),
                                     [](const auto& diagnostic) { return diagnostic.kind == SemanticDiagnosticKind::UnsupportedMath; }),
             "unclosed math fence retains its exact source and diagnostic");
     const std::wstring rejectedMath = L"```latex\n\\input{secret}\n```\n";
     const auto rejectedDocument     = RichSemanticDocumentTests::Build(rejectedMath, MarkdownProfile::RichMarkdown);
-    Require(rejectedDocument->Map().Source() == rejectedMath && rejectedDocument->Map().Display().find(rejectedMath) != std::wstring::npos &&
+    Require(rejectedDocument->Syntax()->Source() == rejectedMath && rejectedDocument->Map().Display().find(rejectedMath) != std::wstring::npos &&
                 std::ranges::any_of(rejectedDocument->Diagnostics(),
                                     [](const auto& diagnostic) { return diagnostic.kind == SemanticDiagnosticKind::UnsupportedMath; }),
             "unsupported fenced math retains its exact source and diagnostic");
     for (const auto* displaySource : {L"$$\nx + 1\n$$\n", L"\\[\nx + 1\n\\]\n"})
     {
         const auto displayDocument = RichSemanticDocumentTests::Build(displaySource, MarkdownProfile::RichMarkdown);
-        Require(displayDocument->Map().Source() == displaySource && displayDocument->Diagnostics().empty() &&
+        Require(displayDocument->Syntax()->Source() == displaySource && displayDocument->Diagnostics().empty() &&
                     std::ranges::count(displayDocument->Elements(), SemanticRole::Math, &SemanticElement::role) == 1,
                 "own-line paired display delimiters create one source-backed formula");
     }
@@ -911,12 +913,12 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
             "display delimiters embedded in a sentence remain literal");
     const std::wstring missingDisplay = L"$$\nx\n\ny\n";
     const auto missingDocument        = RichSemanticDocumentTests::Build(missingDisplay, MarkdownProfile::RichMarkdown);
-    Require(missingDocument->Map().Source() == missingDisplay && missingDocument->Map().Display().find(missingDisplay) != std::wstring::npos &&
+    Require(missingDocument->Syntax()->Source() == missingDisplay && missingDocument->Map().Display().find(missingDisplay) != std::wstring::npos &&
                 ! missingDocument->Diagnostics().empty(),
             "unclosed display owns all remaining lines and reports a diagnostic");
     const std::wstring scopedDisplay = L"> $$\n> x\n\nafter\n";
     const auto scopedDocument        = RichSemanticDocumentTests::Build(scopedDisplay, MarkdownProfile::RichMarkdown);
-    Require(scopedDocument->Map().Source() == scopedDisplay && ! scopedDocument->Diagnostics().empty() &&
+    Require(scopedDocument->Syntax()->Source() == scopedDisplay && ! scopedDocument->Diagnostics().empty() &&
                 std::ranges::any_of(scopedDocument->Elements(),
                                     [](const auto& element) { return element.role == SemanticRole::Math && element.source == MarkdownRange{0u, 9u}; }) &&
                 std::ranges::any_of(scopedDocument->Elements(),
@@ -924,7 +926,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
             "unclosed nested display stops at its quote boundary and leaves the following paragraph independent");
     const std::wstring listDisplay = L"- $$\n  x\n\nafter\n";
     const auto listDocument        = RichSemanticDocumentTests::Build(listDisplay, MarkdownProfile::RichMarkdown);
-    Require(listDocument->Map().Source() == listDisplay && ! listDocument->Diagnostics().empty() &&
+    Require(listDocument->Syntax()->Source() == listDisplay && ! listDocument->Diagnostics().empty() &&
                 std::ranges::any_of(listDocument->Elements(),
                                     [](const auto& element) { return element.role == SemanticRole::Math && element.source == MarkdownRange{0u, 10u}; }) &&
                 std::ranges::any_of(listDocument->Elements(),
@@ -933,7 +935,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
     const std::wstring styledSource = L"```mermaid\nflowchart TD\nA[\"<b>Bold</b> <i>It</i>\"]-->|<u>go</u>|B\n```\n";
     const auto styledDocument       = RichSemanticDocumentTests::Build(styledSource, MarkdownProfile::RichMarkdown);
     const auto styledDiagram        = std::ranges::find(styledDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(styledDocument->Map().Source() == styledSource && styledDiagram != styledDocument->Elements().end() &&
+    Require(styledDocument->Syntax()->Source() == styledSource && styledDiagram != styledDocument->Elements().end() &&
                 styledDiagram->name.find(L"Bold It") != std::wstring::npos && styledDiagram->name.find(L"go") != std::wstring::npos &&
                 styledDiagram->name.find(L"<b>") == std::wstring::npos,
             "styled diagram accessibility exposes label text and retains exact marked-up source");
@@ -947,14 +949,13 @@ void TestRichSemanticUnorderedTasksUseOneVisibleMarker()
     using namespace DxUi::RichText;
     const std::wstring source = L"- [x] done\n- [ ] todo\n- plain\n\n1. [x] numbered\n";
     const auto document       = RichSemanticDocumentTests::Build(source);
-    const auto display        = document->Map().Display();
-    Require(document->Map().Source() == source && display.starts_with(L"\u2611 done\n\u2610 todo\n\u2022 plain\n") &&
+    const auto display        = TextCopy(document->Map().Display());
+    Require(document->Syntax()->Source() == source && display.starts_with(L"\u2611 done\n\u2610 todo\n\u2022 plain\n") &&
                 display.find(L"1. \u2611 numbered") != std::wstring_view::npos,
             "unordered tasks use their checkbox alone while ordinary bullets and ordered task numbering remain visible");
     for (const auto& element : document->Elements())
         if (element.role == SemanticRole::Task)
-            Require(document->Map().Source().substr(element.taskMarker.first, element.taskMarker.last - element.taskMarker.first) ==
-                        (element.task == MarkdownTask::Checked ? L"[x]" : L"[ ]"),
+            Require(document->Syntax()->SliceInBlock(element.taskMarker) == (element.task == MarkdownTask::Checked ? L"[x]" : L"[ ]"),
                     "task accessibility and interactions retain the exact original checkbox source token");
 }
 void TestRichSemanticDocumentSourceFormatOwnership()
@@ -1055,7 +1056,7 @@ void TestRichSemanticDocumentPinnedSourceCases()
                 builder.Begin(syntax);
                 const auto document = RichSemanticDocumentTests::Complete(builder, *syntax);
                 RichSemanticDocumentTests::CheckGraph(*document);
-                Require(document->Map().Source() == cases[index], "pinned semantic source preserves every counted code unit including NUL");
+                Require(document->Syntax()->Source() == cases[index], "pinned semantic source preserves every counted code unit including NUL");
                 ++admitted;
             }
             catch (const std::exception& error)
@@ -1249,14 +1250,14 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
         }
     }
     const auto& map         = document->Map();
-    const auto bytes        = DxUi::RichText::Detail::SourceDisplayMapAccess::Bytes(map);
-    const auto reserved     = DxUi::RichText::Detail::SourceDisplayMapAccess::ReservedBytes(map);
-    const auto displaySpans = map.Display().size() * sizeof(wchar_t) + map.Spans().size() * sizeof(DisplaySpan);
-    const auto formerBytes  = displaySpans + map.Source().size() * sizeof(wchar_t) + 2u * (map.Source().size() + 1u) * sizeof(std::size_t);
+    const auto bytes        = DxUi::RichText::Detail::SemanticDisplayMapAccess::Bytes(map);
+    const auto reserved     = DxUi::RichText::Detail::SemanticDisplayMapAccess::ReservedBytes(map);
+    const auto displaySpans = map.DisplayLength() * sizeof(wchar_t) + map.Spans().size() * sizeof(DisplaySpan);
+    const auto formerBytes  = displaySpans + map.SourceLength() * sizeof(wchar_t) + 2u * (map.SourceLength() + 1u) * sizeof(std::size_t);
     Require(bytes <= displaySpans, "map bytes at the cap are at most its display text plus spans");
     std::cout << std::format("  semantic capacity: source {} units, display {} units, {} spans, {} elements, {} top-level blocks\n",
-                             map.Source().size(),
-                             map.Display().size(),
+                             map.SourceLength(),
+                             map.DisplayLength(),
                              map.Spans().size(),
                              document->Elements().size(),
                              DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document)->blocks.size() - 1u);
@@ -1475,7 +1476,7 @@ void TestSemanticProjectionSparseMapMatchesDenseAnchors()
     for (const auto& source : {SemanticProjectionTests::RichBase(), std::wstring(L"Text[^a] and [^b].\n\n[^b]: B.\n[^a]: A *note*.\n")})
     {
         const auto document = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
-        SemanticProjectionTests::CheckSparseMapAgainstDense(document->Map(), "semantic publication");
+        SemanticProjectionTests::CheckSparseMapAgainstDense(*document, "semantic publication");
     }
     // Reordered primaries, repetitions, generated and atomic spans in a public map.
     const std::wstring source  = L"ab\U0001F600cd&amp;ef";
@@ -1501,7 +1502,7 @@ void TestRichSemanticCalloutBodyLiteralHtml()
     {
         const auto document = RichSemanticDocumentTests::Build(source, profile);
         RichSemanticDocumentTests::CheckGraph(*document);
-        SemanticProjectionTests::CheckSparseMapAgainstDense(document->Map(), "callout literal");
+        SemanticProjectionTests::CheckSparseMapAgainstDense(*document, "callout literal");
         static_cast<void>(CountWords(*document));
         return document;
     };
@@ -1520,10 +1521,10 @@ void TestRichSemanticCalloutBodyLiteralHtml()
     for (const auto profile : {MarkdownProfile::RichMarkdown, MarkdownProfile::Gfm029, MarkdownProfile::CommonMark0312})
         for (const auto& pair : pairs)
         {
-            const auto literal   = display(pair.literal, profile);
-            const auto reference = display(pair.reference, profile);
-            std::wstring expected(reference->Map().Display());
-            const auto at = expected.find(L"QQQ");
+            const auto literal    = display(pair.literal, profile);
+            const auto reference  = display(pair.reference, profile);
+            std::wstring expected = TextCopy(reference->Map().Display());
+            const auto at         = expected.find(L"QQQ");
             if (at == std::wstring::npos)
             {
                 // A collapsed callout shows neither body.
@@ -1557,7 +1558,7 @@ void TestRichSemanticCalloutBodyLiteralHtml()
         }
     // Valid native HTML in a callout body, and HTML in the header, keep their existing projections.
     Require(display(L">[!tip]\n<s>x</s>", MarkdownProfile::RichMarkdown)->Map().Display() ==
-                std::wstring(display(L">[!tip]\nx", MarkdownProfile::RichMarkdown)->Map().Display()),
+                TextCopy(display(L">[!tip]\nx", MarkdownProfile::RichMarkdown)->Map().Display()),
             "valid native HTML in a callout body projects its text");
     static_cast<void>(display(L"> <s>", MarkdownProfile::RichMarkdown));
     static_cast<void>(display(L">[!tip] <s>\n<s>", MarkdownProfile::RichMarkdown));
@@ -1681,6 +1682,17 @@ template <class T> constexpr bool Checked()
 static_assert(Checked<MarkdownBlock>() && Checked<MarkdownDiagnostic>() && Checked<MarkdownInline>() && Checked<MarkdownFootnoteReference>() &&
               Checked<MarkdownFootnote>() && Checked<MarkdownContentLine>() && Checked<MarkdownEmptyLine>() && Checked<MarkdownNode>() &&
               Checked<MarkdownLexeme>() && Checked<std::size_t>());
+// The semantic publication's sequences (commit 4): the same checks, and each accessor returns the checked sequence.
+static_assert(Checked<SemanticElement>() && Checked<SemanticParagraph>() && Checked<SemanticHeading>() && Checked<SemanticNavigation>() &&
+              Checked<SemanticDiagnostic>() && Checked<StyleRun>() && Checked<DisplaySpan>());
+static_assert(std::is_same_v<decltype(std::declval<const SemanticDocument&>().Elements()), RecordSequence<SemanticElement>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Paragraphs()), RecordSequence<SemanticParagraph>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Headings()), RecordSequence<SemanticHeading>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Navigation()), RecordSequence<SemanticNavigation>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Diagnostics()), RecordSequence<SemanticDiagnostic>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Runs()), RecordSequence<StyleRun>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().SourceRuns()), RecordSequence<StyleRun>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDisplayMap&>().Spans()), RecordSequence<DisplaySpan>>);
 } // namespace RecordValueChecks
 // W7.1: the ways a consumer binds references to members of returned records keep working, read after the full expression
 // that produced the record has ended. Under ASan a change of the element type that ends the temporary early fails here
@@ -1723,6 +1735,111 @@ void TestMarkdownRecordMemberReferencesOutliveTheExpression()
             const auto& value = inlines[index].value;
             Require(value == std::wstring(inlines[index].value), "an inline's value view outlives its record");
         }
+}
+namespace
+{
+// W7.1 (commit 4): a semantic publication's records, display units, display ranges and spans read out of range are
+// contract failures (E_BOUNDS) in every configuration.
+std::shared_ptr<const DxUi::RichText::SemanticDocument> BuildForRecordBounds(std::wstring_view text)
+{
+    DxUi::RichText::SemanticBuilder builder;
+    return SemanticProjectionTests::CompleteBuild(builder, ParseForRecordBounds(text), 4096u);
+}
+__declspec(noinline) void SemanticElementPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb [c](/d)\n");
+    const auto elements = document->Elements();
+    static_cast<void>(elements[elements.size()].role);
+    std::exit(9);
+}
+__declspec(noinline) void DisplayUnitPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb\n");
+    static_cast<void>(document->Map().DisplayUnitAt(document->Map().DisplayLength()));
+    std::exit(9);
+}
+__declspec(noinline) void DisplayTextPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb\n");
+    std::wstring buffer(0u, L' ');
+    static_cast<void>(document->Map().DisplayText({0u, document->Map().DisplayLength() + 1u}, buffer));
+    std::exit(9);
+}
+__declspec(noinline) void DisplaySpanPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb\n");
+    const auto spans    = document->Map().Spans();
+    static_cast<void>(spans[spans.size()].kind);
+    std::exit(9);
+}
+[[maybe_unused]] const bool registeredSemanticElementPastEnd = DxUiFailureTests::RegisterFatalChildCase({L"semantic-element-past-end",
+                                                                                                         "SemanticElementPastEndOrigin",
+                                                                                                         SemanticElementPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredDisplayUnitPastEnd     = DxUiFailureTests::RegisterFatalChildCase({L"display-unit-past-end",
+                                                                                                         "DisplayUnitPastEndOrigin",
+                                                                                                         DisplayUnitPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredDisplayTextPastEnd     = DxUiFailureTests::RegisterFatalChildCase({L"display-text-past-end",
+                                                                                                         "DisplayTextPastEndOrigin",
+                                                                                                         DisplayTextPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredDisplaySpanPastEnd     = DxUiFailureTests::RegisterFatalChildCase({L"display-span-past-end",
+                                                                                                         "DisplaySpanPastEndOrigin",
+                                                                                                         DisplaySpanPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+} // namespace
+void TestSemanticRecordReadsOutOfRangeAreFatal()
+{
+    Require(DxUiFailureTests::ExpectFatalChild(L"semantic-element-past-end"), "an element read at size() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"display-unit-past-end"), "a display unit read at DisplayLength() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"display-text-past-end"), "a display range past DisplayLength() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"display-span-past-end"), "a span read at size() is a fatal contract failure");
+}
+// W7.1 (commit 4): references bound to members of a semantic publication's records, and the views they carry, are read
+// after the full expression that produced the record; under ASan an element type that ends the temporary early fails here.
+// A semantic record has no member sequence, so there is no range-for over one.
+void TestSemanticRecordMemberReferencesOutliveTheExpression()
+{
+    using namespace DxUi::RichText;
+    const auto document = BuildForRecordBounds(L"# Title\n\nsome [link](/target \"hint\") text\n\n## Second\n");
+    Require(document != nullptr, "the document builds");
+    const auto elements = document->Elements();
+    std::size_t link    = MarkdownNoNode;
+    for (std::size_t index = 0u; index < elements.size(); ++index)
+        if (elements[index].role == SemanticRole::Link)
+            link = index;
+    Require(link != MarkdownNoNode, "the document has a link");
+    const SemanticElement copy = elements[link];
+    const auto& display        = elements[link].display;
+    const auto& destination    = elements[link].destination;
+    const auto& title          = elements[link].title;
+    const auto at              = elements.begin() + static_cast<std::ptrdiff_t>(link);
+    const auto& through        = (*at).source;
+    Require(display == copy.display && destination == copy.destination && destination == L"/target" && title == L"hint" && through == copy.source,
+            "references to members of returned elements read the element after its full expression");
+    const auto headings = document->Headings();
+    Require(headings.size() == 2u, "the document has two headings");
+    const auto& slug = headings[1u].slug;
+    const auto& name = headings[1u].name;
+    Require(slug == std::wstring(headings[1u].slug) && name == L"Second", "a heading's views outlive its record");
+    const auto spans  = document->Map().Spans();
+    const auto& first = spans[0u].display;
+    Require(first == spans.front().display && first.first == 0u, "a reference to a span member outlives the span");
+    const auto runs = document->Runs();
+    const auto& run = runs[0u].length;
+    Require(run == runs.front().length && run > 0u, "a reference to a run member outlives the run");
+    std::wstring buffer(0u, L' ');
+    const auto text = document->Map().DisplayText(copy.display, buffer);
+    Require(text == L"link" && document->Map().DisplayUnitAt(copy.display.first) == L'l', "a copied element's display range reads its text");
 }
 // W7.1: every range a parse publishes as a node's (other than the document's), an inline's, a content line's or a lexeme's
 // own lies inside one top-level block, so SliceInBlock reads it, and gives what Slice(range, buffer) gives; an empty range is
@@ -1863,9 +1980,8 @@ static_assert(Twin<decltype(H::element), decltype(SemanticHeading::element)> && 
                   Twin<decltype(H::source), decltype(SemanticHeading::source)> && Twin<decltype(H::target), decltype(SemanticHeading::target)> &&
                   Twin<decltype(H::name), decltype(SemanticHeading::name)> && Twin<decltype(H::slug), decltype(SemanticHeading::slug)>,
               "every SemanticHeading field has its revision-5 twin");
-// The semantic records still have revision-5 constructors (not aggregates); while their layout is revision 5 their size
-// shows no field was added without a twin.
-static_assert(sizeof(E) == sizeof(SemanticElement) && sizeof(H) == sizeof(SemanticHeading), "every semantic field has a flattened twin");
+static_assert(FieldCount<SemanticElement>() == 23u && FieldCount<E>() == 23u, "SemanticElement has no field without a twin");
+static_assert(FieldCount<SemanticHeading>() == 6u && FieldCount<H>() == 6u, "SemanticHeading has no field without a twin");
 } // namespace Revision5FieldChecks
 void TestRevision5ShapesReadEveryPublishedValue()
 {
@@ -1934,6 +2050,8 @@ void RunRichSemanticDocumentTests()
     DXUI_RUN_TEST(TestSemanticProjectionMalformedMapIsFatal);
     DXUI_RUN_TEST(TestMarkdownRecordReadsOutOfRangeAreFatal);
     DXUI_RUN_TEST(TestMarkdownRecordMemberReferencesOutliveTheExpression);
+    DXUI_RUN_TEST(TestSemanticRecordReadsOutOfRangeAreFatal);
+    DXUI_RUN_TEST(TestSemanticRecordMemberReferencesOutliveTheExpression);
     DXUI_RUN_TEST(TestMarkdownSliceInBlockCoversEveryOwnRange);
     DXUI_RUN_TEST(TestRevision5ShapesReadEveryPublishedValue);
     DXUI_RUN_TEST(TestRichSemanticCalloutBodyLiteralHtml);

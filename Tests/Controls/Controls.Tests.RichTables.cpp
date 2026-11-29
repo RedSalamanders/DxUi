@@ -95,7 +95,7 @@ bool SameGeometry(const PreparedSemanticGeometry& a, const PreparedSemanticGeome
         if (x.has_value() != y.has_value() || (x && ! SameRect(*x, *y)))
             return false;
     }
-    const auto size = a.Document().Map().Display().size();
+    const auto size = a.Document().Map().DisplayLength();
     const auto x = a.Range(0u, size), y = b.Range(0u, size);
     return x.size() == y.size() && std::ranges::equal(x, y, SameRect);
 }
@@ -191,7 +191,7 @@ void CheckFresh(const PreparedSemanticGeometry& carried,
                 left = std::min(left, x), top = std::min(top, y), right = std::max(right, x), bottom = std::max(bottom, y);
             }
         const auto hit  = fresh.HitTest(static_cast<float>(left + right) * 0.5f, static_cast<float>(top + bottom) * 0.5f);
-        const auto text = fresh.Document().Map().Display();
+        const auto text = TextCopy(fresh.Document().Map().Display());
         const auto from = hit.position > 8u ? hit.position - 8u : 0u;
         std::wcout << L"    differing pixels in (" << left << L',' << top << L")-(" << right << L',' << bottom << L") near display \""
                    << std::wstring(text.substr(from, std::min<std::size_t>(16u, text.size() - from))) << L"\"" << std::endl;
