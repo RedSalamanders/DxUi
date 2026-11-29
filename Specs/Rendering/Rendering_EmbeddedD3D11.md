@@ -82,6 +82,25 @@ without semantic preparation. Native script drawing retains its existing target-
 contract. Unsupported targets keep exact-leaf fallback; other query failures preserve the prior publication
 and return their native HRESULT through the checked preparation result.
 
+### Video memory
+
+The application owns its device, so the application decides when to trim it. DxUi never calls `IDXGIDevice3::Trim`,
+`ClearState` or `Flush` on the application's device or immediate context, in any preparation, composition, hide, device
+replacement or hint (plan item `W9.2`; every embedded fixture run asserts it with the `memory.deviceTrims` and
+`memory.immediateContextFlushes` work counters). A hidden or zero-extent view already releases its surface
+(`surfaceBytes` 0).
+
+`GraphicsDevice::ClearCachedResources()` is the hint for an application that trims: it calls
+`ID2D1Device::ClearResources(0)` on DxUi's own Direct2D device of that pool, which releases the rendering resources
+Direct2D caches and nothing references. It calls nothing on the application's device or context. The views keep their
+surfaces and caches; the next preparation that needs a released resource creates it again. Call it on the pool's thread
+(`RPC_E_WRONG_THREAD` otherwise), typically when the application's window is minimized, then call `ClearState` and
+`IDXGIDevice3::Trim` on your own device. The embedded fixtures do exactly that after hiding the view and record the local
+video memory before the hint, after it and after the application's trim; what remains belongs to the application (its own
+render target and its device's baseline) ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md)).
+A native popup the application opens uses the thread's native stack, which the
+[Win32 host contract](Rendering_Win32Host.md#video-memory) trims on its own.
+
 ### Preparation and composition
 
 1. Input, model, theme, DPI and geometry changes mark bounded dirty state. The supplied callback asks the application

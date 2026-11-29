@@ -173,6 +173,11 @@ constexpr uint64_t kTooltipFallbackShowDelayMs = 500u;
 constexpr uint64_t kTooltipMinShowDelayMs      = 100u;
 constexpr uint64_t kTooltipMaxShowDelayMs      = 2500u;
 
+// W9.2 (Rendering_Win32Host.md, "Video memory"): the cap of Direct2D's texture caches on the thread's native device.
+constexpr UINT64 kNativeDirect2DTextureMemoryBytes = 32ull * 1024ull * 1024ull;
+// Tests only (SetUnseenVideoMemoryReleaseForTest): false keeps a minimized or hidden host's memory as before W9.2.
+thread_local bool unseenVideoMemoryRelease = true;
+
 struct SharedWindowHostGraphicsResources
 {
     wil::com_ptr<ID3D11Device> d3dDevice;
@@ -937,6 +942,8 @@ void NoteSharedDeviceStackThread() noexcept
         return false;
     }
     ++Detail::Work().frame.d2dDevices;
+    // W9.2: Direct2D purges its image caches and cached texture allocations once they pass this, instead of its default.
+    resources.d2dDevice->SetMaximumTextureMemory(kNativeDirect2DTextureMemoryBytes);
 
     const HRESULT hrWrite = Detail::CreateHostWriteFactory(resources.dwriteFactory.addressof());
     if (FAILED(hrWrite) || ! resources.dwriteFactory)
@@ -4788,7 +4795,25 @@ try
         case WM_WINDOWPOSCHANGED:
             // Shown (also through SetWindowPos alone): a hidden-host latch is re-examined at the next wake.
             if (const auto* position = reinterpret_cast<const WINDOWPOS*>(lp); position && (position->flags & SWP_SHOWWINDOW) != 0u)
+            {
                 ReleaseHiddenLatch();
+                // W9.2: a chain the hide released is made again by a whole frame, even where the show exposes nothing (a
+                // window off every monitor gets no WM_PAINT from the system).
+                if (! _swapChain && IsSwapChainActiveHostWindow(hwnd, _widthPx, _heightPx) && ! IsFrameReadyForShowCurrent())
+                    InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
+            }
+            else if (position && (position->flags & SWP_HIDEWINDOW) != 0u && IsWindowVisible(hwnd) == FALSE)
+            {
+                // W9.2: a real hide (never WM_SETREDRAW's); the show (SWP_SHOWWINDOW) releases the latch and repaints whole. The
+                // latch is taken first, as a minimize takes it, so releasing the chain hands no every-frame request to a timer.
+                if (! _animationSuspendedWhileHidden)
+                {
+                    _animationSuspendedWhileHidden = true;
+                    DropPendingTooltipShowWhileHidden();
+                }
+                ReleaseVideoMemoryWhileUnseen(L"hidden");
+                OnFrameScheduleChanged();
+            }
             break;
         case WM_SETREDRAW:
             // WM_SETREDRAW TRUE restores WS_VISIBLE without WM_SHOWWINDOW: release the latch, the next wake looks again.
@@ -4824,6 +4849,9 @@ try
         case WM_ERASEBKGND: handled = true; return 1;
         case WM_SIZE:
             handled = true;
+            // W9.2: a minimized window releases its swap chain and trims its device; the restore's WM_SIZE invalidates whole.
+            if (wp == SIZE_MINIMIZED && IsIconic(hwnd) != FALSE)
+                ReleaseVideoMemoryWhileUnseen(L"minimized");
             OnSize(static_cast<UINT>(LOWORD(lp)), static_cast<UINT>(HIWORD(lp)));
             if (wp == SIZE_MINIMIZED)
                 TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
@@ -6139,17 +6167,20 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
                     }
                 }
 
-                const HRESULT hrSetContent = _dcompVisual->SetContent(_swapChain.get());
-                const HRESULT hrSetRoot    = SUCCEEDED(hrSetContent) ? _dcompTarget->SetRoot(_dcompVisual.get()) : E_FAIL;
-                const HRESULT hrCommit     = SUCCEEDED(hrSetRoot) ? _dcompDevice->Commit() : E_FAIL;
-                if (FAILED(hrSetContent) || FAILED(hrSetRoot) || FAILED(hrCommit))
+                // W9.2: the visual takes this chain as its content, and the change is committed, only once a frame has been
+                // presented into it (CommitPendingCompositionContent), so the compositor never shows a chain without a frame.
+                const HRESULT hrSetRoot = _dcompTarget->SetRoot(_dcompVisual.get());
+                if (FAILED(hrSetRoot))
                 {
-                    Debug::Error(L"DxUi::ControlHost: DirectComposition visual setup failed ({:08X}, {:08X}, {:08X})", hrSetContent, hrSetRoot, hrCommit);
+                    Debug::Error(L"DxUi::ControlHost: DirectComposition visual setup failed ({:08X})", hrSetRoot);
                     _dcompVisual.reset();
                     _dcompTarget.reset();
                     _swapChain.reset();
                     return false;
                 }
+                _compositionContentPending = true;
+                if (! unseenVideoMemoryRelease)
+                    CommitPendingCompositionContent(); // the paired baseline: committed before the first frame, as before W9.2
             }
         }
         hrSwapChain = injected(1u, hrSwapChain);
@@ -6274,6 +6305,7 @@ void ControlHost::PrepareForSwapChainResize() noexcept
     {
         _d3dContext->ClearState();
         _d3dContext->Flush();
+        ++Detail::Work().memory.immediateContextFlushes;
     }
 }
 
@@ -6297,6 +6329,119 @@ void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) 
     _swapChain.reset();
     _swapChainWidthPx  = 0u;
     _swapChainHeightPx = 0u;
+}
+
+// W9.2 (Rendering_Win32Host.md, "Video memory"): called when the host's own window is minimized (WM_SIZE) or hidden
+// (WM_WINDOWPOSCHANGED with SWP_HIDEWINDOW). Its show (WM_SIZE restored, WM_SHOWWINDOW) invalidates the whole window, and the
+// render that follows creates the chain again and presents a whole frame (_forceFullPresentAfterBufferReset).
+void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexcept
+{
+    if (_embedded || ! _hwnd || ! unseenVideoMemoryRelease)
+        return;
+    _frameReadyForShow.valid = false;
+    // A composition visual keeps its content alive: without this the released chain's buffers stay allocated.
+    if (_dcompVisual && _dcompDevice)
+    {
+        static_cast<void>(_dcompVisual->SetContent(nullptr));
+        static_cast<void>(_dcompDevice->Commit());
+    }
+    if (_swapChain)
+    {
+        DiscardSizeDependentResources(reason);
+        ++Detail::Work().memory.swapChainsReleasedUnseen;
+    }
+    TrimSharedDeviceStackWhileUnseen();
+}
+
+// The first frame of a new composition chain has been presented: it becomes the visual's content in one commit, so the
+// compositor takes the content change and its frame together. A failure is retried after the next present.
+void ControlHost::CommitPendingCompositionContent() noexcept
+{
+    if (! _swapChain || ! _dcompVisual || ! _dcompDevice)
+        return;
+    const HRESULT hrSetContent = _dcompVisual->SetContent(_swapChain.get());
+    const HRESULT hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+    if (FAILED(hrSetContent) || FAILED(hrCommit))
+    {
+        Debug::Error(L"DxUi::ControlHost: DirectComposition content commit failed ({:08X}, {:08X})", hrSetContent, hrCommit);
+        return;
+    }
+    _compositionContentPending = false;
+}
+
+// The thread's shared native device stack is DxUi's own device: nothing of an application lives on it. It is trimmed only
+// when no native host of the thread holds a swap chain (every window minimized, hidden or closed), so a visible host or an
+// open popup never loses Direct2D's caches between two of its frames. What a popup retains (W2.4) holds its own references
+// and survives; ClearResources releases only what nothing references.
+void ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+            if (attachment.ownerThreadId == thread && attachment.host && attachment.host->_swapChain)
+                return;
+    }
+    TrimNativeDeviceStack();
+}
+
+void TrimNativeDeviceStack() noexcept
+{
+    TrimNativeDeviceStackSteps(true, true, true);
+}
+
+void DiagnoseNativeDeviceStackForTest(int what) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto it           = resourcesByThread.find(GetCurrentThreadId());
+    if (it == resourcesByThread.end() || ! it->second.d2dDevice)
+        return;
+    if (what == 1)
+    {
+        it->second.d2dDevice->SetMaximumTextureMemory(1u);
+        it->second.d2dDevice->ClearResources(0u);
+        it->second.d2dDevice->SetMaximumTextureMemory(kNativeDirect2DTextureMemoryBytes);
+    }
+    else if (what == 2)
+    {
+        it->second.d2dDevice.reset();
+    }
+}
+
+void TrimNativeDeviceStackSteps(bool clearResources, bool flush, bool trim) noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    wil::com_ptr<ID3D11Device> device;
+    wil::com_ptr<ID3D11DeviceContext> context;
+    wil::com_ptr<ID2D1Device> d2d;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        const auto it           = resourcesByThread.find(thread);
+        if (it == resourcesByThread.end() || ! it->second.d3dDevice)
+            return;
+        device  = it->second.d3dDevice;
+        context = it->second.d3dContext;
+        d2d     = it->second.d2dDevice;
+    }
+    if (d2d && clearResources)
+    {
+        d2d->ClearResources(0u);
+        ++Detail::Work().memory.direct2dClears;
+    }
+    // Released buffers leave video memory once their destruction is submitted; Trim then returns the driver's own allocations.
+    if (context && flush)
+    {
+        context->ClearState();
+        context->Flush();
+        ++Detail::Work().memory.immediateContextFlushes;
+    }
+    if (wil::com_ptr<IDXGIDevice3> dxgi; trim && device && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi.addressof()))) && dxgi)
+    {
+        dxgi->Trim();
+        ++Detail::Work().memory.deviceTrims;
+    }
 }
 
 void ControlHost::DiscardDeviceResources() noexcept
@@ -7682,6 +7827,8 @@ try
                 ++Detail::Work().frame.presentStatuses;
             if (hrPresent == S_OK)
                 ++_presentsSucceeded;
+            if (SUCCEEDED(hrPresent) && _compositionContentPending)
+                CommitPendingCompositionContent();
             if (_framePacer)
                 _framePacer->AfterPresent(hrPresent);
             if (Detail::Trace::Listening()) [[unlikely]]
@@ -8936,6 +9083,40 @@ bool ReleaseRetainedNativeDeviceStack() noexcept
     if (RetainedSharedDeviceStacks(thread) == 0u)
         return false;
     DropRetainedSharedDeviceStack(thread);
+    return true;
+}
+
+void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept
+{
+    unseenVideoMemoryRelease = enabled;
+}
+
+bool QueryNativeVideoMemory(NativeVideoMemory& memory) noexcept
+{
+    wil::com_ptr<ID3D11Device> device;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        if (const auto it = resourcesByThread.find(GetCurrentThreadId()); it != resourcesByThread.end())
+            device = it->second.d3dDevice;
+    }
+    wil::com_ptr<IDXGIDevice> dxgi;
+    wil::com_ptr<IDXGIAdapter> adapter;
+    wil::com_ptr<IDXGIAdapter3> adapter3;
+    if (! device || FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi.addressof()))) || FAILED(dxgi->GetAdapter(adapter.addressof())) ||
+        FAILED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.addressof()))))
+        return false;
+    DXGI_ADAPTER_DESC1 description{};
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+    DXGI_QUERY_VIDEO_MEMORY_INFO nonLocal{};
+    if (FAILED(adapter3->GetDesc1(&description)) || FAILED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) ||
+        FAILED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal)))
+        return false;
+    memory.softwareAdapter     = (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u;
+    memory.localUsageBytes     = local.CurrentUsage;
+    memory.localBudgetBytes    = local.Budget;
+    memory.nonLocalUsageBytes  = nonLocal.CurrentUsage;
+    memory.nonLocalBudgetBytes = nonLocal.Budget;
     return true;
 }
 

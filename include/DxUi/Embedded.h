@@ -15,6 +15,12 @@ public:
     GraphicsDevice(const GraphicsDevice&)            = delete;
     GraphicsDevice& operator=(const GraphicsDevice&) = delete;
     [[nodiscard]] ID3D11Device* GetDevice() const noexcept;
+    // A hint for an application that trims its own device (a minimized or hidden window, low memory): releases the cached
+    // rendering resources of DxUi's own Direct2D device on this pool (ID2D1Device::ClearResources), so the application's
+    // IDXGIDevice3::Trim that follows can return them. Never calls Trim, ClearState or Flush on the application's device or
+    // context; the views keep their surfaces and caches, and the next preparation that needs a released resource recreates it.
+    // RPC_E_WRONG_THREAD from another thread than the pool's.
+    HRESULT ClearCachedResources() noexcept;
 
 private:
     GraphicsDevice();

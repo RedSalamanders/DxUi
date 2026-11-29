@@ -1158,6 +1158,17 @@ void NoteEmbeddedHostDetachedFromThread(DWORD threadId) noexcept;
 // Releases that stack when no native host is attached on the thread; the next native host or popup creates one again.
 void DropRetainedSharedDeviceStack(DWORD threadId) noexcept;
 [[nodiscard]] bool HasSharedDeviceStackForTest(DWORD threadId) noexcept;
+// Tests only (W9.2): false makes a minimized or hidden native host on the calling thread keep what it kept before W9.2 (the
+// paired baseline of a restore's cost); true, the default, is the product behaviour.
+void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept;
+// The trim a minimized or hidden host makes once no native host of the thread holds a swap chain (Direct2D ClearResources,
+// ClearState and Flush, IDXGIDevice3::Trim), made now whatever the hosts hold: the idle-trim measurement of W9.2. The product
+// calls it only from that unseen path.
+void TrimNativeDeviceStack() noexcept;
+// Tests only: the trim in parts (Direct2D ClearResources; ClearState and Flush; IDXGIDevice3::Trim), to read each part's return.
+void TrimNativeDeviceStackSteps(bool clearResources, bool flush, bool trim) noexcept;
+// Tests only, W9.2 diagnosis: 1 purges Direct2D with a 1-byte texture cap, 2 drops the stack's Direct2D device (no host may hold it).
+void DiagnoseNativeDeviceStackForTest(int what) noexcept;
 [[nodiscard]] bool HasSharedDeviceBucketForTest(DWORD threadId) noexcept;
 // The next native attachment finds the retained stack's device removed (as a real device loss while idle would).
 void MarkRetainedSharedDeviceStackLostForTest(DWORD threadId) noexcept;

@@ -9,6 +9,7 @@
 #include "Controls.Tests.PresentedFrame.h"
 #include "Controls.Tests.SharedDeviceStack.h"
 #include "Controls.Tests.TextInputSyncOnce.h"
+#include "Controls.Tests.VideoMemory.h"
 #include "Controls/DxUi.Typography.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.PerformanceCapture.h"
@@ -7888,6 +7889,22 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestSharedDeviceStackDeviceLossWhileIdle);
     DXUI_RUN_TEST(TestSharedDeviceStackRegistryRowCountsAndDrops);
     DXUI_RUN_TEST(TestSharedDeviceStackNativeHostUnaffected);
+    DXUI_RUN_TEST(TestVideoMemoryMinimizedWindowWithinBudgetOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryRestorePresentsAWholeFrame);
+    DXUI_RUN_TEST(TestVideoMemoryRestoreToAnotherSize);
+    DXUI_RUN_TEST(TestVideoMemoryDpiChangeWhileMinimized);
+    DXUI_RUN_TEST(TestVideoMemoryDeviceLossWhileMinimized);
+    DXUI_RUN_TEST(TestVideoMemoryRestoreFailureRetries);
+    DXUI_RUN_TEST(TestVideoMemoryOtherHostKeepsTheDeviceUntrimmed);
+    DXUI_RUN_TEST(TestVideoMemoryPopupAfterMinimizeRendersOnce);
+    DXUI_RUN_TEST(TestVideoMemoryWarpReportsNoVideoMemory);
+    DXUI_RUN_TEST(TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryStatedLimitsOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryTextureCapAndIdleTrimOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryReleaseStepsOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryRemainderOwnerOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryKeptBySceneOnHardware);
     DXUI_RUN_TEST(TestFramePacingSampleTimeIsTargetTimeOnHardware);
     DXUI_RUN_TEST(TestPointerPacingIdleMoveDispatchesAtOnce);
     DXUI_RUN_TEST(TestPointerPacingAtMostOneDispatchPerPresentedFrame);

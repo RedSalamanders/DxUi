@@ -448,12 +448,29 @@ A native popup you open from an embedded application (a `ContextMenu` on your ow
 its thread's own native device stack, never with your device. While an `EmbeddedHost` is attached on that thread, DxUi
 keeps that stack after the menu closes, so each later menu opens without creating a device (about 100 ms saved per menu on
 the hardware measured). After your first menu the thread therefore holds it: on that hardware about 15 to 19 MiB of
-private bytes and about 8 MiB of video memory, about 1.7 MiB on WARP
+private bytes and about 8.5 MiB of video memory (the device's fixed floor once it has presented), about 1.7 MiB on WARP
 ([measurement](../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)). It is released when your last view on
 the thread detaches, when the thread exits, and on device loss. A thread that never opens a native popup never has one.
 To give the memory back earlier, call `DxUi::ReleaseRetainedNativeDeviceStack()` on that thread while no native window host
 or popup is open there (it returns false and does nothing otherwise); the next menu creates the stack again. The views' `ReplaceDevice` does not affect it, and nothing of it touches your device or immediate context
 ([contract](../Specs/Rendering/Rendering_Win32Host.md#shared-device-stack)).
+
+### Video memory
+
+A native window host gives its video memory back when its own window is minimized or hidden (`ShowWindow(SW_HIDE)` or
+`SWP_HIDEWINDOW`). It releases its swap chain. When no other native window or popup on
+the thread still presents, it also trims DxUi's own device (`ClearResources`, `ClearState` and `Flush`, `Trim`). The
+restore or show paints one whole frame, which creates the chain again. Nothing is armed while the window is minimized.
+`WM_SETREDRAW FALSE` is not a hide, and a child host whose top-level window is minimized keeps its chain: it gets no message
+at the restore. Direct2D's caches on a thread's native device are capped at 32 MiB, shared by every window and popup of
+that thread. `DxUi::QueryNativeVideoMemory(memory)` reads what the process uses on the adapter of the calling thread's
+native device (WARP reports zero) ([contract](../Specs/Rendering/Rendering_Win32Host.md#video-memory),
+[measurement](../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md)).
+
+An embedded view never trims your device: you own it. When your window is minimized, call
+`pool->ClearCachedResources()` on each `GraphicsDevice` pool, then `ClearState` and `IDXGIDevice3::Trim` on your own
+device. The hint releases what DxUi's Direct2D device caches; it calls nothing on your device or context
+([contract](../Specs/Rendering/Rendering_EmbeddedD3D11.md#video-memory)).
 
 ### Embedded text-state transport
 

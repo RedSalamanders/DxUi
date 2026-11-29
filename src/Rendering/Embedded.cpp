@@ -90,6 +90,18 @@ ID3D11Device* GraphicsDevice::GetDevice() const noexcept
 {
     return _state->device.get();
 }
+HRESULT GraphicsDevice::ClearCachedResources() noexcept
+{
+    if (_state->thread != GetCurrentThreadId())
+        return RPC_E_WRONG_THREAD;
+    if (_state->d2d)
+    {
+        // W9.2: DxUi's own Direct2D device on the application's D3D device; nothing is called on that device or its context.
+        _state->d2d->ClearResources(0u);
+        ++Detail::Work().memory.direct2dClears;
+    }
+    return S_OK;
+}
 HRESULT GraphicsDevice::Create(ID3D11Device* device, std::shared_ptr<GraphicsDevice>& result) noexcept
 {
     if (! device || ! (device->GetCreationFlags() & D3D11_CREATE_DEVICE_BGRA_SUPPORT))

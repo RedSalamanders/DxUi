@@ -221,7 +221,11 @@
 
 // Memory: counted memory work; byte metrics live in receipts, not here.
 #define DXUI_WORK_COUNTERS_MEMORY(X)                                                                                                                           \
-    X(memory, controlHeapSizeReads) /* HeapSize calls control object allocation made, one per block allocated while an allocation sink was set. */
+    X(memory, controlHeapSizeReads)     /* HeapSize calls control object allocation made, one per block allocated while an allocation sink was set. */         \
+    X(memory, deviceTrims)              /* IDXGIDevice3::Trim calls DxUi made on its own native device stack (W9.2); never on an application's device. */      \
+    X(memory, direct2dClears)           /* ID2D1Device::ClearResources calls: the native stack's unseen trim and GraphicsDevice::ClearCachedResources. */      \
+    X(memory, immediateContextFlushes)  /* ClearState and Flush pairs DxUi issued on a D3D11 immediate context (native swap-chain retirement, W9.2). */        \
+    X(memory, swapChainsReleasedUnseen) /* Native swap chains released because their window was minimized or hidden (W9.2). */
 
 // Intrinsic layout: Control::Measure and its measure cache.
 #define DXUI_WORK_COUNTERS_LAYOUT(X)                                                                                                                           \

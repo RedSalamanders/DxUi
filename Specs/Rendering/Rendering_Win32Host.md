@@ -747,3 +747,69 @@ never draws its surface with it, and its own `ReplaceDevice` does not affect it
 ([embedded D3D11](Rendering_EmbeddedD3D11.md#graphics-and-lifetime)). What a kept stack costs and saves is in the
 [performance contract](../Core/Core_PerformanceAndResources.md#retained-native-device-stack). Tests:
 `Controls.Tests.SharedDeviceStack.cpp` (WindowHost suite).
+
+### Video memory
+
+Plan item `W9.2`. A native host owns its swap chain, its back-buffer target, its Direct2D device context and, in
+`CompositionSwapChain` mode, its DirectComposition target and visual. It shares the thread's
+[shared device stack](#shared-device-stack) with every other native host and popup on the thread. That stack is DxUi's own
+device: no application resource lives on it. It is the only device DxUi ever trims. An application's device is never
+trimmed (see [embedded D3D11](Rendering_EmbeddedD3D11.md#video-memory)).
+
+When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or really hidden (`WM_WINDOWPOSCHANGED` with
+`SWP_HIDEWINDOW` and the window no longer visible), the host gives its video memory back, in this order:
+
+1. In `CompositionSwapChain` mode its visual's content is set to none and committed, so the visual no longer keeps the
+   chain alive.
+2. It releases its chain, target and frame pacer, as a zero-size host does. Its Direct2D device context and brushes stay.
+3. If no native host of the thread still holds a swap chain (every window minimized, hidden or closed, no popup open), it
+   trims the shared stack: `ID2D1Device::ClearResources(0)`, `ClearState` and `Flush` on the stack's immediate context,
+   then `IDXGIDevice3::Trim`. A visible host or an open popup on the thread keeps the stack untrimmed, so it never loses
+   Direct2D's caches between two of its frames. What a popup retains (W2.4) holds its own references and survives the
+   trim; the stack itself is kept.
+
+Before W9.2 a minimized window's chain was already released (its client area is 0x0, so the zero-size rule applied), but
+its destruction was never submitted: the `ClearState` and `Flush` of the trim is what returns it. DxUi releases the
+chain and what Direct2D caches without a reference. What stays is the device's own: a D3D11 device that has presented
+keeps a floor of local video memory until it is destroyed, whatever the window size. The floor depends on the adapter and
+its driver, and DxUi promises no figure for it (the receipt records the hardware measured; WARP reports 0). Releasing
+the stack's Direct2D device too would return only Direct2D's last share (measured: 135,168 B).
+
+Not built (option A of W9.2): destroying the stack when the last chain goes. It would bring a minimized window to 0, but
+every restore would then recreate the stack for every native host and popup of the thread, as after a device loss (W2.4
+measured about 105 ms from attach to the first presented frame without a stack against about 1.5 ms with one, on
+hardware). The developer decided on 29 November 2026: "Keep the device". The stack therefore stays alive while every window is minimized.
+
+A real hide now holds the host's [frame schedule](#frame-schedule) at once, as a minimize does (before W9.2 a host hidden
+with `SW_HIDE` noticed it at its next wake): releasing the chain therefore hands no every-frame request to a timer.
+
+The release runs only on those two messages. It arms no timer and no wait, and a minimized or hidden host still wakes
+for nothing ([frame schedule](#frame-schedule)). `WM_SETREDRAW FALSE` is not a hide: a redraw-blocked window keeps its
+chain. A child host whose top-level window is minimized keeps its chain too: it receives no message at the restore, so it
+could not present a frame in time. Both are stated limits, measured in the
+[receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md).
+
+The restore (`WM_SIZE` restored or maximized) and the show (`WM_SHOWWINDOW`) invalidate the whole window. The render that
+follows creates the chain again at the current client size and DPI and presents a whole frame: a new chain sets the
+whole-frame rule (`_forceFullPresentAfterBufferReset`), whatever region the paint names. A composition chain becomes its
+visual's content, in one commit, only after its first frame was presented into it, so the compositor never shows a chain
+that holds no frame. This holds for every new composition chain, the first one included. A restore to another size, a
+DPI change while minimized and a device loss while minimized take the same path. A failed creation at the restore leaves
+no chain: an ordinary failure is retried at the next paint, a device loss takes the
+[device-loss path](#shared-device-stack) and its recovery retry.
+
+What a restore costs: one swap-chain creation, which a minimized host already paid before W9.2 (a minimized window's
+client area is 0x0, so the zero-size rule released the chain), and, after a trim, the Direct2D resources the first frame
+creates again. A shown idle window is not trimmed: the measured cost of the next frame is in the receipt.
+
+Direct2D's texture caches on the shared stack are capped at 32 MiB (`ID2D1Device::SetMaximumTextureMemory`): Direct2D
+purges its image caches and cached texture allocations once they pass that, instead of at its default. The cap is per
+thread's device, not per window: every native host and popup of the thread shares it, so an application with many
+windows on one thread shares 32 MiB of Direct2D caches among them. The receipt records the steady-state use of the
+heaviest fixtures under it.
+
+`QueryNativeVideoMemory` reports the process's local and non-local usage and budget on the adapter of the calling thread's
+stack, for receipts and an application's own budget decisions. A software adapter (WARP) reports zero usage. DxUi
+registers for no budget-change notification: it would need a wait armed while the window is idle. Work counters
+`memory.swapChainsReleasedUnseen`, `memory.deviceTrims`, `memory.direct2dClears` and `memory.immediateContextFlushes`
+count the work. Tests: `Controls.Tests.VideoMemory.cpp` (WindowHost suite).

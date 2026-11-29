@@ -41,6 +41,13 @@ cell keeps no layout, so `retainedTextLayouts` falls by the same number. The str
 change, so rebuild every module against the same headers. A single-line `Grid` cell draws the same pixels as before
 (see [Grid cell glyph runs](../Specs/Core/Core_PerformanceAndResources.md#grid-cell-glyph-runs)).
 
+Additive too (W9.2): a native window host releases its swap chain when its window is minimized
+or hidden, and trims DxUi's own native device once no window or popup on the thread presents; the restore paints one
+whole frame. A composition-mode chain is shown only after its first frame is presented. New:
+`GraphicsDevice::ClearCachedResources()`, a hint an embedded application calls before it trims its own device;
+`DxUi::QueryNativeVideoMemory` and `DxUi::NativeVideoMemory` (see [hosting](hosting.md#video-memory)). `ControlHost`
+gains one data member, so rebuild against the same headers and library.
+
 ### Embedded animation request
 
 An embedded application asks the view when it next needs the application's clock. Revision-5 code that asks

@@ -531,9 +531,21 @@ inline constexpr std::array kG13Exceptions{
                     "12 controls, 1,324 B each (15,888 B in all, draw calls counted): the host attachment, at most 7,488 B, is shared by 12 controls"},
     BudgetException{
         "FX14", "per-control", "W9.6", "2 controls, 3,744 B each (7,488 B in all, draw calls counted): the host attachment is shared by 2 controls"},
-    BudgetException{"FX5", "minimized-video", "W9.2", "hiding releases the surface, yet the process's local video usage does not fall"},
+    BudgetException{"FX5",
+                    "minimized-video",
+                    "the developer's decision on the G13 minimized line (W9.2)",
+                    "hidden 24,940,544 B (the view's 3,686,400 B surface released, its destruction not yet submitted); FX5 attaches its own host, so no "
+                    "hint is sampled; after the application's own ClearState and Trim 13,082,624 B, all of it on the application's device (its 720p "
+                    "target and the device's floor once it has rendered)"},
     BudgetException{"FX13", "per-control", "W9.6", "35 controls (971 B each, 34,008 B in all): the host attachment, at most 7,488 B, is shared by 35 controls"},
-    BudgetException{"FX13", "minimized-video", "W9.2", "the hidden 1080p view keeps the process's local video usage"},
+    // W9.2: an embedded view's process usage is mostly the application's: the line is judged on a native window
+    // (Controls.Tests.VideoMemory.cpp), where it is not met either (the device's floor). Measured on the RTX 5080, Debug.
+    BudgetException{"FX13",
+                    "minimized-video",
+                    "the developer's decision on the G13 minimized line (W9.2)",
+                    "hidden 26,906,624 B; after DxUi's ClearCachedResources hint 26,906,624 B (DxUi's Direct2D caches held nothing measurable); after "
+                    "the application's own ClearState and Trim 17,997,824 B: the view's 8,294,400 B surface is returned, the rest is the application's "
+                    "(its 1080p target and its device's floor)"},
 };
 
 enum class BudgetVerdict : uint8_t
@@ -772,11 +784,13 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
         output << '}';
     }
     output << ']';
-    // Hiding is how an embedded view is minimized: the last sample is "hidden" and the one before it is the shown state.
-    if (run.memory.size() >= 2u && run.memory.back().at == "hidden")
+    // Hiding is how an embedded view is minimized: the "hidden" sample, and the one before it is the shown state (W9.2's
+    // samples of the application's hint and trim follow it).
+    const auto hiddenSample = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
+    if (hiddenSample != run.memory.end() && hiddenSample != run.memory.begin())
     {
-        const MemorySample& shown  = run.memory[run.memory.size() - 2u];
-        const MemorySample& hidden = run.memory.back();
+        const MemorySample& shown  = *(hiddenSample - 1);
+        const MemorySample& hidden = *hiddenSample;
         output << ",\"hiddenResidencyDelta\":{\"privateBytes\":" << delta(hidden.privateBytes, shown.privateBytes)
                << ",\"workingSetBytes\":" << delta(hidden.workingSetBytes, shown.workingSetBytes);
         if (shown.retained && hidden.retained)

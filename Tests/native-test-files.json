@@ -25,6 +25,8 @@
   "Tests/Controls/Controls.Tests.PopupShow.h",
   "Tests/Controls/Controls.Tests.SharedDeviceStack.cpp",
   "Tests/Controls/Controls.Tests.SharedDeviceStack.h",
+  "Tests/Controls/Controls.Tests.VideoMemory.cpp",
+  "Tests/Controls/Controls.Tests.VideoMemory.h",
   "Tests/Controls/Controls.Tests.GridDataPaths.cpp",
   "Tests/Controls/Controls.Tests.GridDataPaths.h",
   "Tests/Controls/Controls.Tests.GridMultilineFixtures.h",

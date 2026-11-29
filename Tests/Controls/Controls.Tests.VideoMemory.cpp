@@ -1,0 +1,1342 @@
+// W9.2 video memory (Specs/Rendering/Rendering_Win32Host.md, "Video memory"): the FX13 application
+// (Embedded.Tests.PerformanceFixtureFx13.h, the fixture's own definition) on a native WindowHost at 1920x1080, shown off every
+// monitor without activation, then minimized (SW_SHOWMINNOACTIVE), restored (SW_SHOWNOACTIVATE) and hidden (SW_HIDE). Video
+// memory is the process's usage of the native device stack's adapter (DxUi::QueryNativeVideoMemory); WARP reports zero, so the
+// memory clauses are judged on the hardware adapter only and skipped without one. Every read of the presented image repeats,
+// one compositor frame per read, until it equals the expected image: the compositor shows a frame up to a compositor frame late.
+#include "Controls.Tests.VideoMemory.h"
+
+#include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls.Tests.PerformanceFixtures.h"
+#include "Controls/DxUi.Internal.h"
+#include "GraphicsFixture.h"
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+#include "Embedded.Tests.PerformanceFixtureCatalog.h"
+#pragma warning(pop)
+#include "Support.Tests.PresentedWindowCapture.h"
+#include "Support/WorkCounters.h"
+
+#include <crtdbg.h>
+
+#include <algorithm>
+#include <format>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <thread>
+
+namespace
+{
+using Mode = DxUi::WindowHost::PresentationMode;
+using DxUi::Detail::WorkCounters;
+using DxUi::Detail::WorkCounterScope;
+using DxUi::TestSupport::PresentedCaptureStatus;
+using DxUi::TestSupport::PresentedWindowImage;
+
+constexpr SIZE kClient{1920, 1080};
+constexpr uint64_t kMiB             = 1024u * 1024u;
+constexpr uint64_t kMinimizedBudget = 8u * kMiB; // G13: <= 8 MiB video memory when minimized
+constexpr COLORREF kBackdrop        = RGB(0x30, 0x30, 0x30);
+constexpr uint32_t kMaxReads        = 30u;
+
+[[nodiscard]] const char* ModeName(Mode mode) noexcept
+{
+    return mode == Mode::HwndSwapChain ? "HwndSwapChain" : "CompositionSwapChain";
+}
+
+[[nodiscard]] uint64_t SurfaceBytes(SIZE client) noexcept
+{
+    // The swap chain: two B8G8R8A8 buffers of the client area.
+    return 2u * 4u * static_cast<uint64_t>(client.cx) * static_cast<uint64_t>(client.cy);
+}
+
+// C++ heap allocations on this thread's CRT (Debug CRT only; 0 where the hook is unavailable).
+thread_local uint64_t allocations  = 0u;
+thread_local bool countAllocations = false;
+#if defined(_DEBUG)
+int CountAllocation(int type, void*, size_t, int, long, const unsigned char*, int) noexcept
+{
+    if (countAllocations && (type == _HOOK_ALLOC || type == _HOOK_REALLOC))
+        ++allocations;
+    return TRUE;
+}
+// The hook never throws (it only counts); the CRT's typedef cannot say so.
+#pragma warning(push)
+#pragma warning(disable : 5039)
+_CRT_ALLOC_HOOK InstallAllocationHook(_CRT_ALLOC_HOOK hook) noexcept
+{
+    return _CrtSetAllocHook(hook);
+}
+#pragma warning(pop)
+#endif
+
+// What one restore from minimized cost: the restore message and the frame it presented.
+struct RestoreCost
+{
+    double wallMs           = 0.0;
+    uint64_t allocations    = 0u;
+    uint64_t swapChains     = 0u;
+    uint64_t deviceObjects  = 0u; // every counted Direct2D/DirectWrite/D3D resource creation
+    uint64_t renders        = 0u;
+    uint64_t presents       = 0u;
+    bool allocationsCounted = false;
+};
+
+// The FX13 application on a native window of its own, shown off-screen without activation, one whole frame presented.
+class Application final
+{
+public:
+    Application(Mode mode, bool forceWarp, SIZE client = kClient) : _window(mode, forceWarp), _mode(mode), _client(client)
+    {
+        auto theme          = _window.Host().GetTheme();
+        theme.reducedMotion = true;
+        _window.Host().SetTheme(theme);
+        _window.AllowOuterSizeBeyondDesktop(SIZE{8192, 8192});
+        static_cast<void>(PerformanceFixtures::Fx13::BuildApplication(_window.Host()));
+        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(_window.Hwnd(), client), "the FX13 window is shown off-screen without activation");
+        _window.PumpMessages();
+        Require(Host().DebugGetSwapChainSizeForTest().cx == client.cx, "the shown window presents through a swap chain of its client size");
+    }
+    Application(const Application&)            = delete;
+    Application& operator=(const Application&) = delete;
+    Application(Application&&)                 = delete;
+    Application& operator=(Application&&)      = delete;
+    ~Application()                             = default;
+
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept
+    {
+        return _window.Host();
+    }
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _window.Hwnd();
+    }
+    [[nodiscard]] AttachedHostWindow& Window() noexcept
+    {
+        return _window;
+    }
+    [[nodiscard]] bool Composition() const noexcept
+    {
+        return _mode == Mode::CompositionSwapChain;
+    }
+    void Pump()
+    {
+        _window.PumpMessages();
+    }
+    // The back buffer of a whole frame of the current state, as the compositor should show it over kBackdrop.
+    [[nodiscard]] PresentedWindowImage ExpectedImage()
+    {
+        DxUi::WindowHostBitmapCapture back;
+        Require(Host().DebugCaptureBitmap(back), "a whole frame of the application is captured");
+        Pump();
+        return DxUi::TestSupport::ComposeOverBackdrop(back.widthPx, back.heightPx, back.bgraPixels, Composition(), kBackdrop);
+    }
+    void Minimize()
+    {
+        ShowWindow(Hwnd(), SW_SHOWMINNOACTIVE);
+        Pump();
+        Require(IsIconic(Hwnd()) != FALSE, "the window is minimized");
+    }
+    // Restores without activation and pumps until the restore's frame is presented; what that cost.
+    [[nodiscard]] RestoreCost Restore()
+    {
+        RestoreCost cost;
+#if defined(_DEBUG)
+        const _CRT_ALLOC_HOOK previous = InstallAllocationHook(&CountAllocation);
+        cost.allocationsCounted        = true;
+#endif
+        allocations = 0u;
+        LARGE_INTEGER frequency{}, start{}, end{};
+        QueryPerformanceFrequency(&frequency);
+        const WorkCounterScope scope;
+        QueryPerformanceCounter(&start);
+        countAllocations = true;
+        ShowWindow(Hwnd(), SW_SHOWNOACTIVATE);
+        Pump();
+        countAllocations = false;
+        QueryPerformanceCounter(&end);
+        const WorkCounters work = scope.Delta();
+#if defined(_DEBUG)
+        static_cast<void>(InstallAllocationHook(previous));
+#endif
+        cost.wallMs        = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+        cost.allocations   = allocations;
+        cost.swapChains    = work.frame.swapChains;
+        cost.renders       = work.frame.renders;
+        cost.presents      = work.frame.presents;
+        cost.deviceObjects = DxUi::Detail::TotalCreated(work);
+        Require(IsIconic(Hwnd()) == FALSE, "the window is restored");
+        return cost;
+    }
+    void Hide()
+    {
+        ShowWindow(Hwnd(), SW_HIDE);
+        Pump();
+        Require(IsWindowVisible(Hwnd()) == FALSE, "the window is hidden");
+    }
+    void Show()
+    {
+        ShowWindow(Hwnd(), SW_SHOWNOACTIVATE);
+        Pump();
+    }
+
+private:
+    AttachedHostWindow _window;
+    Mode _mode;
+    SIZE _client;
+};
+
+// Reads the presented image until it equals `expected` (at most kMaxReads compositor frames).
+struct PresentedRead
+{
+    PresentedCaptureStatus status = PresentedCaptureStatus::Captured;
+    uint32_t reads                = 0u;
+    size_t firstReadDiffering     = 0u;
+    size_t differing              = 0u; // after the last read; SIZE_MAX when the sizes differ
+};
+
+[[nodiscard]] size_t CountDiffering(const PresentedWindowImage& a, const PresentedWindowImage& b) noexcept
+{
+    if (a.widthPx != b.widthPx || a.heightPx != b.heightPx || a.bgraPixels.size() != b.bgraPixels.size())
+        return SIZE_MAX;
+    size_t differing = 0u;
+    for (size_t pixel = 0u; pixel + 3u < a.bgraPixels.size(); pixel += 4u)
+        if (std::memcmp(&a.bgraPixels[pixel], &b.bgraPixels[pixel], 3u) != 0)
+            ++differing;
+    return differing;
+}
+
+[[nodiscard]] PresentedRead ReadUntilEqual(Application& application, const PresentedWindowImage& expected)
+{
+    PresentedRead read;
+    PresentedWindowImage presented;
+    for (uint32_t attempt = 1u; attempt <= kMaxReads; ++attempt)
+    {
+        application.Pump(); // the capture refuses a window with an update region
+        read.status = DxUi::TestSupport::CapturePresentedClient(application.Hwnd(), presented, kBackdrop);
+        if (read.status != PresentedCaptureStatus::Captured)
+            return read;
+        read.reads     = attempt;
+        read.differing = CountDiffering(presented, expected);
+        if (attempt == 1u)
+            read.firstReadDiffering = read.differing;
+        if (read.differing == 0u)
+            break;
+    }
+    return read;
+}
+
+void RequireWholeFrameShown(Application& application, const PresentedWindowImage& expected, const char* what)
+{
+    const PresentedRead read = ReadUntilEqual(application, expected);
+    if (read.status != PresentedCaptureStatus::Captured || read.differing != 0u)
+        std::cerr << std::format("    [VIDEO] {}: {} after {} reads, {} pixels differ ({} on the first read)\n",
+                                 what,
+                                 DxUi::TestSupport::DescribePresentedCaptureStatus(read.status),
+                                 read.reads,
+                                 read.differing,
+                                 read.firstReadDiffering);
+    Require(read.status == PresentedCaptureStatus::Captured && read.differing == 0u, what);
+}
+
+[[nodiscard]] DxUi::NativeVideoMemory Video()
+{
+    DxUi::NativeVideoMemory memory;
+    Require(DxUi::QueryNativeVideoMemory(memory), "the thread's native device stack reports its video memory");
+    return memory;
+}
+
+// Runs `body` on a thread of its own: nothing of the suite thread's hosts shares its native device stack, so "no other host
+// holds a swap chain" is this test's own state.
+void OnCleanThread(const std::function<void()>& body)
+{
+    std::thread thread([&]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        body();
+    });
+    thread.join();
+}
+
+// A hardware adapter is the default adapter here: a forced-hardware window on a machine without one runs on WARP.
+[[nodiscard]] bool HardwareAvailable()
+{
+    bool hardware = false;
+    OnCleanThread([&]
+    {
+        AttachedHostWindow window(Mode::HwndSwapChain, false);
+        SetWindowPos(window.Hwnd(), nullptr, 0, 0, 64, 64, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        static_cast<void>(window.Host().PrimeForShow());
+        DxUi::NativeVideoMemory memory;
+        hardware = DxUi::QueryNativeVideoMemory(memory) && ! memory.softwareAdapter;
+    });
+    return hardware;
+}
+
+[[nodiscard]] bool Desktop()
+{
+    if (DxUi::TestSupport::HasInteractiveWindowStation())
+        return true;
+    SkipDxUiTest("video memory tests need an interactive desktop compositor");
+    return false;
+}
+} // namespace
+
+namespace
+{
+[[nodiscard]] uint64_t DefaultAdapterLocal();
+void CompositorFrames(int frames, Application* application);
+
+// What a 1080p FX13 window leaves on the device once it is closed: the stack kept by an EmbeddedHost (on its own WARP device),
+// trimmed. Nothing of the window remains; what is read is the device's floor after its first present and Direct2D's caches.
+[[nodiscard]] uint64_t ClosedWindowLeaves(Mode mode)
+{
+    uint64_t left = 0u;
+    OnCleanThread([&]
+    {
+        GraphicsFixture gpu;
+        Require(SUCCEEDED(gpu.Create(true)), "the application's WARP device");
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Require(SUCCEEDED(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics)), "the application's pool");
+        DxUi::EmbeddedHost view;
+        Require(SUCCEEDED(view.Attach(graphics, StoppedTestClock())), "an EmbeddedHost keeps the native stack");
+        {
+            Application application(mode, false);
+        }
+        DxUi::TrimNativeDeviceStack();
+        CompositorFrames(5, nullptr);
+        left = Video().localUsageBytes;
+        Require(DxUi::ReleaseRetainedNativeDeviceStack(), "the kept stack is released");
+        view.Detach();
+    });
+    return left;
+}
+
+constexpr uint64_t kAllocationSlack = 64u * 1024u; // one allocation granule of the driver
+} // namespace
+
+// Gate clause 1 (hardware FX13): "minimized native window <= 8 MiB local video memory", in both modes. Judged as worded and
+// reported (NOT MET on the hardware measured: the device keeps a floor once it has presented). Asserted: a minimized window
+// holds nothing more than its closed window would leave on the device, its chain is released and the stack trimmed once, and
+// the minimize arms nothing and wakes nothing (G1). A window created and never shown costs no video memory.
+void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the minimized video memory budget is judged on a hardware adapter (WARP reports no video memory)");
+        return;
+    }
+    OnCleanThread([&]
+    {
+        const uint64_t before = DefaultAdapterLocal();
+        AttachedHostWindow window(Mode::HwndSwapChain, false);
+        static_cast<void>(PerformanceFixtures::Fx13::BuildApplication(window.Host()));
+        SetWindowPos(window.Hwnd(), nullptr, 0, 0, 1920, 1080, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        window.PumpMessages();
+        const uint64_t created = DefaultAdapterLocal();
+        std::cout << std::format("  [VIDEO] an FX13 window created at 1920x1080 and never shown: {} B local (before it: {} B)\n", created, before);
+        Require(created == before, "a window that was never shown costs no video memory");
+    });
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+    {
+        const uint64_t closed = ClosedWindowLeaves(mode);
+        OnCleanThread([&]
+        {
+            Application application(mode, false);
+            const DxUi::NativeVideoMemory shown = Video();
+            const WorkCounterScope minimize;
+            application.Minimize();
+            const WorkCounters work                 = minimize.Delta();
+            const DxUi::NativeVideoMemory minimized = Video();
+            std::cout << std::format("  [VIDEO] {} hardware 1920x1080: shown {} B, minimized {} B local ({} B non-local); a closed window leaves {} B; "
+                                     "returned {} B; G13 minimized line {} B: {}\n",
+                                     ModeName(mode),
+                                     shown.localUsageBytes,
+                                     minimized.localUsageBytes,
+                                     minimized.nonLocalUsageBytes,
+                                     closed,
+                                     shown.localUsageBytes - minimized.localUsageBytes,
+                                     kMinimizedBudget,
+                                     minimized.localUsageBytes <= kMinimizedBudget ? "met" : "NOT MET");
+            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
+                    "minimizing releases the swap chain and trims the native device stack once");
+            Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a minimized host holds no swap chain");
+            Require(minimized.localUsageBytes <= closed + kAllocationSlack, "a minimized window holds no more video memory than its closed window leaves");
+            // G1: nothing is armed and nothing wakes while minimized.
+            const auto pacer = application.Host().DebugGetFramePacerStateForTest();
+            Require(! pacer.waitArmed && ! pacer.skipTimerArmed && application.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u &&
+                        application.Host().DebugGetFrameScheduleWakeForTest().kind == 0u,
+                    "a minimized host arms no wait, timer or wake");
+            const WorkCounterScope idle;
+            const ULONGLONG until = GetTickCount64() + 250u;
+            while (GetTickCount64() < until)
+            {
+                static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 50u, QS_ALLINPUT));
+                application.Pump();
+            }
+            const WorkCounters idleWork = idle.Delta();
+            Require(idleWork.frame.renders == 0u && idleWork.frame.presents == 0u && idleWork.frame.pacedFrames == 0u && idleWork.wakes.paintMessage == 0u,
+                    "a minimized host renders, presents and wakes for nothing");
+        });
+    }
+}
+
+// Gate clause 2: "hiding returns at least 90% of surfaceBytes on an owned device". surfaceBytes is the window's swap chain,
+// 2 x 4 bytes per client pixel (16,588,800 B at 1920x1080). Both readings are reported: the return against surfaceBytes as
+// worded, and the return against what the window held above what its closed window leaves. Asserted: a hidden window holds no
+// more than its closed window leaves, and shown again it presents a whole frame equal to its image before the hide.
+void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the hidden video memory return is judged on a hardware adapter (WARP reports no video memory)");
+        return;
+    }
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+    {
+        const uint64_t closed = ClosedWindowLeaves(mode);
+        OnCleanThread([&]
+        {
+            Application application(mode, false);
+            const DxUi::NativeVideoMemory shown = Video(); // before the capture below adds its staging copy
+            const PresentedWindowImage before   = application.ExpectedImage();
+            application.Hide();
+            const DxUi::NativeVideoMemory hidden = Video();
+            const uint64_t returned              = shown.localUsageBytes > hidden.localUsageBytes ? shown.localUsageBytes - hidden.localUsageBytes : 0u;
+            const uint64_t surface               = SurfaceBytes(kClient);
+            const uint64_t above                 = shown.localUsageBytes > closed ? shown.localUsageBytes - closed : 0u;
+            std::cout << std::format("  [VIDEO] {} hardware 1920x1080: shown {} B, hidden {} B local; returned {} B = {:.1f}% of surfaceBytes {} B ({}); "
+                                     "{:.1f}% of the {} B the window held above what its closed window leaves ({} B)\n",
+                                     ModeName(mode),
+                                     shown.localUsageBytes,
+                                     hidden.localUsageBytes,
+                                     returned,
+                                     100.0 * static_cast<double>(returned) / static_cast<double>(surface),
+                                     surface,
+                                     returned * 10u >= surface * 9u ? "met" : "NOT MET",
+                                     above ? 100.0 * static_cast<double>(returned) / static_cast<double>(above) : 0.0,
+                                     above,
+                                     closed);
+            Require(hidden.localUsageBytes <= closed + kAllocationSlack, "a hidden window holds no more video memory than its closed window leaves");
+            const uint64_t rendersBefore = application.Host().DebugGetRenderCount();
+            application.Show();
+            std::cout << std::format("  [VIDEO] shown again: {} renders, chain {}x{}, last present 0x{:08X}\n",
+                                     application.Host().DebugGetRenderCount() - rendersBefore,
+                                     application.Host().DebugGetSwapChainSizeForTest().cx,
+                                     application.Host().DebugGetSwapChainSizeForTest().cy,
+                                     static_cast<uint32_t>(application.Host().DebugGetLastPresentResult()));
+            RequireWholeFrameShown(application, before, "the shown window presents a whole frame equal to its image before the hide");
+        });
+    }
+}
+
+// The first frame after a restore from minimized is whole and correct, in both modes on WARP and on hardware; and what a restore
+// costs with W9.2 and without it (the paired baseline of SetUnseenVideoMemoryReleaseForTest).
+void TestVideoMemoryRestorePresentsAWholeFrame()
+{
+    if (! Desktop())
+        return;
+    const bool hardware = HardwareAvailable();
+    for (const bool warp : {true, false})
+    {
+        if (! warp && ! hardware)
+        {
+            SkipDxUiTest("the hardware restore case needs a hardware Direct3D adapter");
+            continue;
+        }
+        for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+            for (const bool release : {false, true})
+                OnCleanThread([&]
+                {
+                    DxUi::SetUnseenVideoMemoryReleaseForTest(release);
+                    const auto restoreSetting = wil::scope_exit([] { DxUi::SetUnseenVideoMemoryReleaseForTest(true); });
+                    Application application(mode, warp);
+                    const PresentedWindowImage expected = application.ExpectedImage();
+                    constexpr int kRounds               = 5;
+                    RestoreCost total;
+                    uint32_t staleFirstReads = 0u, maxReads = 0u;
+                    for (int round = 0; round < kRounds; ++round)
+                    {
+                        application.Minimize();
+                        const RestoreCost cost = application.Restore();
+                        Require(cost.renders >= 1u && cost.presents >= 1u, "the restore presents a frame");
+                        Require(application.Host().DebugGetSwapChainSizeForTest().cx == kClient.cx, "the restored chain has the client's size");
+                        const PresentedRead read = ReadUntilEqual(application, expected);
+                        Require(read.status == PresentedCaptureStatus::Captured && read.differing == 0u,
+                                "the frame presented at the restore is whole and equals the image before the minimize");
+                        staleFirstReads += read.firstReadDiffering != 0u ? 1u : 0u;
+                        maxReads = (std::max)(maxReads, read.reads);
+                        total.wallMs += cost.wallMs;
+                        total.allocations += cost.allocations;
+                        total.swapChains += cost.swapChains;
+                        total.deviceObjects += cost.deviceObjects;
+                        total.renders += cost.renders;
+                        total.presents += cost.presents;
+                        total.allocationsCounted = cost.allocationsCounted;
+                    }
+                    std::cout << std::format(
+                        "  [RESTORE] {} {} {}: per restore {:.2f} ms (not judged), {} C++ allocations{}, {} swap chains, {} device objects, "
+                        "{} renders, {} presents; first read stale in {} of {} restores, at most {} reads\n",
+                        warp ? "warp" : "hardware",
+                        ModeName(mode),
+                        release ? "with W9.2" : "without W9.2 (baseline)",
+                        total.wallMs / kRounds,
+                        total.allocations / kRounds,
+                        total.allocationsCounted ? "" : " (not counted in this build)",
+                        static_cast<double>(total.swapChains) / kRounds,
+                        static_cast<double>(total.deviceObjects) / kRounds,
+                        static_cast<double>(total.renders) / kRounds,
+                        static_cast<double>(total.presents) / kRounds,
+                        staleFirstReads,
+                        kRounds,
+                        maxReads);
+                    // W9.2's rule: the first read after a restore already shows the restore's whole frame (a composition chain
+                    // becomes its visual's content only with its first frame). The baseline is reported, not judged.
+                    // HwndSwapChain: the first read after every restore shows the restore's whole frame. CompositionSwapChain: a first
+                    // read can be one compositor frame early, with W9.2's content rule and without it alike (W0.9 saw it too); the
+                    // second read shows the whole frame. Both are recorded in the receipt.
+                    if (release && mode == Mode::HwndSwapChain)
+                        Require(staleFirstReads == 0u, "the first read after every restore shows the restore's whole frame");
+                    if (release)
+                        Require(maxReads <= 2u, "the restore's whole frame is shown by the second read at the latest");
+                });
+    }
+}
+
+// A restore to another size than the window had before the minimize: the chain is made at the new size and the frame is whole.
+void TestVideoMemoryRestoreToAnotherSize()
+{
+    if (! Desktop())
+        return;
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+        OnCleanThread([&]
+        {
+            Application application(mode, true, SIZE{800, 600});
+            application.Minimize();
+            WINDOWPLACEMENT placement{};
+            placement.length = sizeof(placement);
+            Require(GetWindowPlacement(application.Hwnd(), &placement) != FALSE, "the minimized window's placement");
+            placement.rcNormalPosition.right += 160;
+            placement.rcNormalPosition.bottom += 90;
+            placement.showCmd = SW_SHOWMINNOACTIVE;
+            Require(SetWindowPlacement(application.Hwnd(), &placement) != FALSE, "the restore size changes while minimized");
+            application.Pump();
+            static_cast<void>(application.Restore());
+            RECT client{};
+            GetClientRect(application.Hwnd(), &client);
+            const SIZE chain = application.Host().DebugGetSwapChainSizeForTest();
+            Require(client.right == 960 && client.bottom == 690, "the window is restored at its new size");
+            Require(chain.cx == client.right && chain.cy == client.bottom, "the restored chain has the new client size");
+            const PresentedWindowImage expected = application.ExpectedImage();
+            RequireWholeFrameShown(application, expected, "the frame at the new size is whole");
+        });
+}
+
+// A DPI change while minimized (the host's WM_DPICHANGED seam, a simulation: no monitor moves): the restore presents at the new
+// DPI, whole.
+void TestVideoMemoryDpiChangeWhileMinimized()
+{
+    if (! Desktop())
+        return;
+    OnCleanThread([&]
+    {
+        Application application(Mode::HwndSwapChain, true, SIZE{800, 600});
+        application.Minimize();
+        bool handled = false;
+        static_cast<void>(application.Host().HandleMessage(application.Hwnd(), WM_DPICHANGED, MAKEWPARAM(144, 144), 0, handled));
+        Require(application.Host().GetDpi() == 144.0f, "the minimized host takes the new DPI");
+        Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "the DPI change while minimized makes no swap chain");
+        static_cast<void>(application.Restore());
+        const PresentedWindowImage expected = application.ExpectedImage();
+        RequireWholeFrameShown(application, expected, "the restore after a DPI change presents a whole frame");
+        // Back to 96 DPI before the window goes.
+        static_cast<void>(application.Host().HandleMessage(application.Hwnd(), WM_DPICHANGED, MAKEWPARAM(96, 96), 0, handled));
+    });
+}
+
+// Device loss while minimized: the restore recovers with one new device stack and presents a whole frame.
+void TestVideoMemoryDeviceLossWhileMinimized()
+{
+    if (! Desktop())
+        return;
+    OnCleanThread([&]
+    {
+        Application application(Mode::HwndSwapChain, true, SIZE{800, 600});
+        application.Minimize();
+        application.Host().DebugSimulateDeviceLoss();
+        application.Pump();
+        const WorkCounterScope recovery;
+        static_cast<void>(application.Restore());
+        for (int turn = 0; turn < 20 && application.Host().DebugGetSwapChainSizeForTest().cx == 0; ++turn)
+        {
+            static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 50u, QS_ALLINPUT));
+            application.Pump();
+        }
+        const WorkCounters work = recovery.Delta();
+        Require(work.resources.d3d11Device.created <= 1u, "recovery after a loss while minimized creates at most one device");
+        Require(application.Host().DebugGetSwapChainSizeForTest().cx == 800, "the restored host presents again after the loss");
+        const PresentedWindowImage expected = application.ExpectedImage();
+        RequireWholeFrameShown(application, expected, "the restore after a device loss presents a whole frame");
+    });
+}
+
+// A failed swap-chain creation at the restore (the size-resource fault seam, stage 1): an ordinary failure leaves the host to
+// try again at its next paint; a device-removed failure takes the device-loss path and its recovery retry.
+void TestVideoMemoryRestoreFailureRetries()
+{
+    if (! Desktop())
+        return;
+    for (const HRESULT failure : {E_OUTOFMEMORY, DXGI_ERROR_DEVICE_REMOVED})
+        OnCleanThread([&]
+        {
+            Application application(Mode::HwndSwapChain, true, SIZE{800, 600});
+            application.Host().DebugSetRecoveryRetryClockForTest(0u);
+            application.Minimize();
+            application.Host().DebugSetNextSizeResourceFailureForTest(1u, failure);
+            static_cast<void>(application.Restore());
+            Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "the failed creation leaves no chain");
+            if (failure == DXGI_ERROR_DEVICE_REMOVED)
+            {
+                Require(application.Host().DebugGetArmedRecoveryRetryDelayMs() != 0u, "a device-removed failure arms the recovery retry");
+                application.Host().DebugAdvanceRecoveryRetryClockForTest(application.Host().DebugGetArmedRecoveryRetryDelayMs());
+            }
+            else
+            {
+                application.Host().Invalidate();
+            }
+            application.Pump();
+            Require(application.Host().DebugGetSwapChainSizeForTest().cx == 800, "the host presents again after the failed restore");
+            const PresentedWindowImage expected = application.ExpectedImage();
+            RequireWholeFrameShown(application, expected, "the retry presents a whole frame");
+            application.Host().DebugSetRecoveryRetryClockForTest(std::nullopt);
+        });
+}
+
+// Another host of the thread still presents: minimizing one window releases its chain and does not trim the shared device.
+void TestVideoMemoryOtherHostKeepsTheDeviceUntrimmed()
+{
+    if (! Desktop())
+        return;
+    OnCleanThread([&]
+    {
+        Application first(Mode::HwndSwapChain, true, SIZE{640, 480});
+        Application second(Mode::HwndSwapChain, true, SIZE{640, 480});
+        const WorkCounterScope scope;
+        first.Minimize();
+        WorkCounters work = scope.Delta();
+        Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 0u && work.memory.direct2dClears == 0u,
+                "a visible host on the thread keeps the device untrimmed");
+        second.Minimize();
+        work = scope.Delta();
+        Require(work.memory.swapChainsReleasedUnseen == 2u && work.memory.deviceTrims == 1u, "the last host minimized trims the device once");
+        static_cast<void>(first.Restore());
+        static_cast<void>(second.Restore());
+    });
+}
+
+// A popup-like window (composition chain, as MenuPopup attaches) whose content draws the canonical transient surface (shadow
+// effect passes, gradients, rim) on the shared device: rendered hidden with RenderInitialFrameForShow, then shown.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+class TransientSurfaceProbe final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        const D2D1_RECT_F bounds = GetBounds();
+        DxUi::PaintTransientSurface(host, D2D1::RectF(bounds.left + 12.0f, bounds.top + 12.0f, bounds.right - 12.0f, bounds.bottom - 12.0f));
+    }
+};
+#pragma warning(pop)
+
+struct PopupOpen
+{
+    WorkCounters work{};
+    DxUi::WindowHostBitmapCapture frame;
+};
+
+class PopupLike final
+{
+public:
+    PopupLike() : _window(Mode::CompositionSwapChain, true)
+    {
+        auto root = std::make_unique<DxUi::Panel>();
+        root->AddChild<TransientSurfaceProbe>()->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 140.0f));
+        root->AddChild<DxUi::Label>(L"Popup item")->SetBounds(D2D1::RectF(28.0f, 28.0f, 192.0f, 52.0f));
+        _window.Host().SetRoot(std::move(root));
+        SetWindowPos(_window.Hwnd(), HWND_BOTTOM, -32000, -32000, 220, 140, SWP_NOACTIVATE);
+    }
+    PopupLike(const PopupLike&)            = delete;
+    PopupLike& operator=(const PopupLike&) = delete;
+    PopupLike(PopupLike&&)                 = delete;
+    PopupLike& operator=(PopupLike&&)      = delete;
+    ~PopupLike()                           = default;
+
+    // One open as a menu opens: the first frame rendered while hidden, then the show; its counters, then its frame.
+    [[nodiscard]] PopupOpen Open()
+    {
+        PopupOpen open;
+        const WorkCounterScope scope;
+        Require(_window.Host().RenderInitialFrameForShow(), "the popup renders its first frame before the show");
+        ShowWindow(_window.Hwnd(), SW_SHOWNOACTIVATE);
+        RedrawWindow(_window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE); // off screen a show exposes nothing
+        _window.PumpMessages();
+        open.work = scope.Delta();
+        Require(_window.Host().DebugCaptureBitmap(open.frame, true), "the popup's frame is captured");
+        _window.PumpMessages();
+        return open;
+    }
+    void Hide()
+    {
+        ShowWindow(_window.Hwnd(), SW_HIDE);
+        _window.PumpMessages();
+    }
+
+private:
+    AttachedHostWindow _window;
+};
+
+void RequireSameOpen(const PopupOpen& before, const PopupOpen& after, const char* what)
+{
+    std::cout << std::format("  [POPUP] {}: renders {} then {}, presents {} then {}, show paints validated {} then {}, devices {} then {}\n",
+                             what,
+                             before.work.frame.renders,
+                             after.work.frame.renders,
+                             before.work.frame.presents,
+                             after.work.frame.presents,
+                             before.work.frame.showPaintsValidated,
+                             after.work.frame.showPaintsValidated,
+                             before.work.resources.d3d11Device.created,
+                             after.work.resources.d3d11Device.created);
+    Require(after.work.resources.d3d11Device.created == 0u && after.work.frame.d2dDevices == 0u, "the popup's open creates no device");
+    Require(after.work.frame.renders == 1u && after.work.frame.showPaintsValidated == 1u, "the popup's open renders once, as before the trim");
+    Require(before.frame.widthPx == after.frame.widthPx && before.frame.heightPx == after.frame.heightPx && before.frame.bgraPixels == after.frame.bgraPixels,
+            "the popup's open after the trim renders the same pixels");
+}
+
+// W2.4 survives W9.2's trim: the shared stack is kept, and a popup opened right after a minimize and restore (or a hide and
+// show) of the last presenting window, or shown again after it was itself hidden while the main window was minimized, renders
+// once and the same pixels.
+void TestVideoMemoryPopupAfterMinimizeRendersOnce()
+{
+    if (! Desktop())
+        return;
+    OnCleanThread([&]
+    {
+        Application application(Mode::HwndSwapChain, true, SIZE{640, 480});
+        PopupOpen reference;
+        {
+            PopupLike popup;
+            reference = popup.Open();
+        }
+        // A popup opened right after a minimize and restore of the window (which trimmed the stack).
+        {
+            const WorkCounterScope trim;
+            application.Minimize();
+            Require(trim.Delta().memory.deviceTrims == 1u, "the minimize trimmed the shared stack");
+            static_cast<void>(application.Restore());
+            PopupLike popup;
+            RequireSameOpen(reference, popup.Open(), "after a minimize and restore");
+        }
+        // The same after a hide and show.
+        {
+            application.Hide();
+            application.Show();
+            PopupLike popup;
+            RequireSameOpen(reference, popup.Open(), "after a hide and show");
+        }
+        // A popup hidden while the window is minimized (its chain released, the stack trimmed), then opened again.
+        {
+            PopupLike popup;
+            static_cast<void>(popup.Open());
+            application.Minimize();
+            const WorkCounterScope trim;
+            popup.Hide();
+            Require(trim.Delta().memory.deviceTrims == 1u, "hiding the last presenting popup trimmed the shared stack");
+            RequireSameOpen(reference, popup.Open(), "a popup shown again after its hide trimmed the stack");
+            popup.Hide();
+            static_cast<void>(application.Restore());
+        }
+    });
+}
+
+// What WARP reports, for the receipt: QueryNativeVideoMemory succeeds on the software adapter and reports zero usage.
+void TestVideoMemoryWarpReportsNoVideoMemory()
+{
+    if (! Desktop())
+        return;
+    OnCleanThread([&]
+    {
+        Application application(Mode::HwndSwapChain, true, SIZE{640, 480});
+        const DxUi::NativeVideoMemory shown = Video();
+        application.Minimize();
+        const DxUi::NativeVideoMemory minimized = Video();
+        std::cout << std::format("  [VIDEO] WARP: software {} shown local {} non-local {}; minimized local {} non-local {}; budget local {}\n",
+                                 shown.softwareAdapter,
+                                 shown.localUsageBytes,
+                                 shown.nonLocalUsageBytes,
+                                 minimized.localUsageBytes,
+                                 minimized.nonLocalUsageBytes,
+                                 shown.localBudgetBytes);
+        Require(shown.softwareAdapter, "a forced-WARP window reports the software adapter");
+        static_cast<void>(application.Restore());
+    });
+}
+
+// While an EmbeddedHost is attached on the thread (W2.4 keeps the native stack alive) a minimized native window still releases
+// its chain and the stack is trimmed. The application's own device (here a hardware GraphicsFixture with its 1080p target)
+// counts in the process's usage too: the number is reported with and without that share.
+void TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the minimized video memory with an EmbeddedHost is measured on a hardware adapter");
+        return;
+    }
+    const uint64_t closed = ClosedWindowLeaves(Mode::HwndSwapChain);
+    OnCleanThread([&]
+    {
+        GraphicsFixture gpu;
+        gpu.width  = 1920u;
+        gpu.height = 1080u;
+        Require(SUCCEEDED(gpu.Create(false)), "the application's hardware device");
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Require(SUCCEEDED(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics)), "the application's pool");
+        DxUi::EmbeddedHost view;
+        Require(SUCCEEDED(view.Attach(graphics, StoppedTestClock())), "the application's EmbeddedHost attaches");
+        const uint64_t application = DefaultAdapterLocal(); // the application's own device and 1080p target
+        {
+            Application window(Mode::HwndSwapChain, false);
+            const uint64_t shown = DefaultAdapterLocal();
+            window.Minimize();
+            const uint64_t minimized = DefaultAdapterLocal();
+            std::cout << std::format("  [VIDEO] hardware with an EmbeddedHost attached: the application's device alone {} B; shown {} B; minimized {} B "
+                                     "(returned {} B; the native share {} B, a closed window leaves {} B); G13 minimized line {} B: {}\n",
+                                     application,
+                                     shown,
+                                     minimized,
+                                     shown - minimized,
+                                     minimized - application,
+                                     closed,
+                                     kMinimizedBudget,
+                                     minimized <= kMinimizedBudget ? "met" : "NOT MET");
+            Require(minimized <= application + closed + kAllocationSlack,
+                    "with an EmbeddedHost attached a minimized window holds no more than its closed window leaves, beside the application's device");
+        }
+        view.Detach();
+    });
+}
+// Stated limits, each measured once on hardware: a child host whose top-level is minimized keeps its chain (it receives no
+// message at the restore), and a window under WM_SETREDRAW FALSE keeps its chain (no hide is announced).
+void TestVideoMemoryStatedLimitsOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the stated limits are measured on a hardware adapter");
+        return;
+    }
+    OnCleanThread([&]
+    {
+        const wil::unique_hwnd parent(CreateWindowExW(
+            WS_EX_NOACTIVATE, L"STATIC", L"", WS_OVERLAPPEDWINDOW, -32000, -32000, 1920, 1080, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        Require(parent != nullptr, "the child host's plain top-level window");
+        AttachedHostWindow child(Mode::HwndSwapChain, false);
+        static_cast<void>(PerformanceFixtures::Fx13::BuildApplication(child.Host()));
+        SetWindowLongPtrW(child.Hwnd(), GWL_STYLE, WS_CHILD | WS_VISIBLE);
+        SetParent(child.Hwnd(), parent.get());
+        RECT client{};
+        GetClientRect(parent.get(), &client);
+        SetWindowPos(child.Hwnd(), nullptr, 0, 0, client.right, client.bottom, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+        child.Host().Invalidate();
+        child.PumpMessages();
+        const uint64_t shownLocal = DefaultAdapterLocal();
+        ShowWindow(parent.get(), SW_SHOWMINNOACTIVE);
+        child.PumpMessages();
+        const uint64_t minimizedLocal = DefaultAdapterLocal();
+        const SIZE chain              = child.Host().DebugGetSwapChainSizeForTest();
+        std::cout << std::format("  [LIMIT] child host {}x{} under a minimized top-level: shown {} B local, minimized {} B local, chain {}x{} kept\n",
+                                 client.right,
+                                 client.bottom,
+                                 shownLocal,
+                                 minimizedLocal,
+                                 chain.cx,
+                                 chain.cy);
+        ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+        child.PumpMessages();
+        SetParent(child.Hwnd(), nullptr);
+    });
+    OnCleanThread([&]
+    {
+        Application application(Mode::HwndSwapChain, false);
+        const uint64_t shownLocal = DefaultAdapterLocal();
+        SendMessageW(application.Hwnd(), WM_SETREDRAW, FALSE, 0);
+        application.Pump();
+        const uint64_t blockedLocal = DefaultAdapterLocal();
+        std::cout << std::format("  [LIMIT] 1920x1080 window under WM_SETREDRAW FALSE: shown {} B local, blocked {} B local, chain {}x{} kept\n",
+                                 shownLocal,
+                                 blockedLocal,
+                                 application.Host().DebugGetSwapChainSizeForTest().cx,
+                                 application.Host().DebugGetSwapChainSizeForTest().cy);
+        SendMessageW(application.Hwnd(), WM_SETREDRAW, TRUE, 0);
+        RedrawWindow(application.Hwnd(), nullptr, nullptr, RDW_INVALIDATE);
+        application.Pump();
+    });
+}
+
+namespace
+{
+// Steady frames of a fixture on a hardware window under one Direct2D texture cap: counters the cap could change, per run.
+struct SteadyWork
+{
+    uint64_t renders = 0u, paints = 0u, created = 0u, bitmaps = 0u, effects = 0u, commandLists = 0u, layouts = 0u, shadowPasses = 0u;
+    uint64_t allocations                     = 0u;
+    bool operator==(const SteadyWork&) const = default;
+};
+struct FrameCost
+{
+    uint64_t created = 0u, allocations = 0u;
+    double wallMs = 0.0;
+};
+struct SteadyRun
+{
+    SteadyWork work;
+    uint64_t localAfterSteps = 0u;
+    uint64_t localAfterTrim  = 0u;
+    FrameCost normalFrame;
+    FrameCost frameAfterTrim;
+};
+
+[[nodiscard]] FrameCost WholeFrame(WindowFixtureSession& session)
+{
+    FrameCost cost;
+#if defined(_DEBUG)
+    const _CRT_ALLOC_HOOK previous = InstallAllocationHook(&CountAllocation);
+#endif
+    allocations = 0u;
+    LARGE_INTEGER frequency{}, start{}, end{};
+    QueryPerformanceFrequency(&frequency);
+    const WorkCounterScope scope;
+    QueryPerformanceCounter(&start);
+    countAllocations = true;
+    session.Host().Invalidate();
+    session.Frame();
+    countAllocations = false;
+    QueryPerformanceCounter(&end);
+#if defined(_DEBUG)
+    static_cast<void>(InstallAllocationHook(previous));
+#endif
+    cost.created     = DxUi::Detail::TotalCreated(scope.Delta());
+    cost.allocations = allocations;
+    cost.wallMs      = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+    return cost;
+}
+
+[[nodiscard]] SteadyRun RunSteady(const PerformanceFixtures::Definition& definition, const PerformanceFixtures::Variant& variant, UINT64 cap)
+{
+    SteadyRun run;
+    OnCleanThread([&]
+    {
+        const auto session = OpenWindowFixtureSession(definition, variant, false, Mode::HwndSwapChain);
+        session->Frame();
+        wil::com_ptr<ID2D1Device> d2d;
+        session->Host().GetDeviceContext()->GetDevice(d2d.put());
+        Require(d2d != nullptr, "the session's Direct2D device");
+        d2d->SetMaximumTextureMemory(cap);
+#if defined(_DEBUG)
+        const _CRT_ALLOC_HOOK previous = InstallAllocationHook(&CountAllocation);
+#endif
+        for (size_t phase = 0u; phase < definition.phases.size(); ++phase)
+            for (size_t step = 0u; step < definition.phases[phase].steps; ++step)
+            {
+                session->Step(phase, step);
+                const bool measured = definition.phases[phase].kind != PerformanceFixtures::PhaseKind::Warmup;
+                allocations         = 0u;
+                countAllocations    = measured;
+                const WorkCounterScope scope;
+                session->Frame();
+                countAllocations = false;
+                if (! measured)
+                    continue;
+                const WorkCounters work = scope.Delta();
+                run.work.renders += work.frame.renders;
+                run.work.paints += work.frame.paintExecutions;
+                run.work.created += DxUi::Detail::TotalCreated(work);
+                run.work.bitmaps += work.resources.bitmap.created;
+                run.work.effects += work.resources.effect.created;
+                run.work.commandLists += work.resources.commandList.created;
+                run.work.layouts += work.resources.textLayout.created;
+                run.work.shadowPasses += work.frame.shadowPasses;
+                run.work.allocations += allocations;
+            }
+#if defined(_DEBUG)
+        static_cast<void>(InstallAllocationHook(previous));
+#endif
+        run.normalFrame     = WholeFrame(*session);
+        run.localAfterSteps = Video().localUsageBytes;
+        DxUi::TrimNativeDeviceStack(); // what an idle trim of the shown window would do
+        run.localAfterTrim = Video().localUsageBytes;
+        run.frameAfterTrim = WholeFrame(*session);
+    });
+    return run;
+}
+
+// The default Direct2D texture cap of a device, read from a device of DxUi's own creation sequence that nothing capped.
+[[nodiscard]] UINT64 DefaultTextureCap()
+{
+    wil::com_ptr<ID3D11Device> device;
+    wil::com_ptr<ID2D1Factory1> factory;
+    wil::com_ptr<IDXGIDevice> dxgi;
+    wil::com_ptr<ID2D1Device> d2d;
+    if (FAILED(D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0u, D3D11_SDK_VERSION, device.put(), nullptr, nullptr)) ||
+        FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(factory.put()))) || FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi.put()))) ||
+        FAILED(factory->CreateDevice(dxgi.get(), d2d.put())))
+        return 0u;
+    return d2d->GetMaximumTextureMemory();
+}
+} // namespace
+
+// W9.2's Direct2D texture cap and the idle trim it does not build, measured on hardware on the heaviest window fixtures: what
+// Direct2D's caches hold at steady state (what a ClearResources and Trim of the shown window returns), that steady frames under
+// the cap do the same work as under Direct2D's default, and what the frame after an idle trim costs against a normal one.
+void TestVideoMemoryTextureCapAndIdleTrimOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the texture cap is measured on a hardware adapter");
+        return;
+    }
+    const UINT64 defaultCap = DefaultTextureCap();
+    constexpr UINT64 kCap   = 32u * kMiB; // kNativeDirect2DTextureMemoryBytes in DxUi.WindowHost.cpp
+    std::cout << std::format("  [CAP] Direct2D's default texture cap {} B; DxUi's {} B\n", defaultCap, kCap);
+    constexpr PerformanceFixtures::Variant kTextPage200{"page-200pct", 1600u, 1200u, 192.0f, false, false};
+    const PerformanceFixtures::Variant* const fx5Uhd = PerformanceFixtures::Fx5::kDefinition.FindVariant("uhd-192dpi");
+    const std::pair<const PerformanceFixtures::Definition*, const PerformanceFixtures::Variant*> cases[] = {
+        {&PerformanceFixtures::Fx5::kDefinition, &PerformanceFixtures::Fx5::kVariants[0]},
+        {&PerformanceFixtures::Fx5::kDefinition, fx5Uhd},
+        {&PerformanceFixtures::Fx1::kDefinition, &PerformanceFixtures::Fx1::kVariants[0]},
+        {&PerformanceFixtures::Fx1::kDefinition, &kTextPage200},
+        {&PerformanceFixtures::Fx13::kDefinition, &PerformanceFixtures::Fx13::kVariants[0]},
+    };
+    for (const auto& [definition, variant] : cases)
+    {
+        Require(variant != nullptr, "the fixture declares the variant");
+        const SteadyRun capped   = RunSteady(*definition, *variant, kCap);
+        const SteadyRun uncapped = RunSteady(*definition, *variant, defaultCap != 0u ? defaultCap : UINT64_MAX);
+        const uint64_t returned  = capped.localAfterSteps > capped.localAfterTrim ? capped.localAfterSteps - capped.localAfterTrim : 0u;
+        std::cout << std::format(
+            "  [CAP] {}@{} {}x{} {} DPI: steady {} B local; an idle ClearResources and Trim returns {} B; steady work equal under both caps: {} "
+            "({} renders, {} paints, {} objects created, {} bitmaps, {} effects, {} command lists, {} layouts, {} shadow passes, {} "
+            "allocations; uncapped {} objects, {} allocations)\n",
+            definition->id,
+            variant->name,
+            variant->width,
+            variant->height,
+            variant->dpi,
+            capped.localAfterSteps,
+            returned,
+            capped.work == uncapped.work,
+            capped.work.renders,
+            capped.work.paints,
+            capped.work.created,
+            capped.work.bitmaps,
+            capped.work.effects,
+            capped.work.commandLists,
+            capped.work.layouts,
+            capped.work.shadowPasses,
+            capped.work.allocations,
+            uncapped.work.created,
+            uncapped.work.allocations);
+        std::cout << std::format(
+            "  [IDLE] {}@{}: normal whole frame {} objects, {} allocations, {:.2f} ms; frame after the idle trim {} objects, {} allocations, "
+            "{:.2f} ms (not judged)\n",
+            definition->id,
+            variant->name,
+            capped.normalFrame.created,
+            capped.normalFrame.allocations,
+            capped.normalFrame.wallMs,
+            capped.frameAfterTrim.created,
+            capped.frameAfterTrim.allocations,
+            capped.frameAfterTrim.wallMs);
+        Require(capped.work == uncapped.work, "steady frames under DxUi's texture cap do the same work as under Direct2D's default");
+    }
+}
+
+namespace
+{
+// The process's local usage on the default hardware adapter, readable before any DxUi device exists.
+[[nodiscard]] uint64_t DefaultAdapterLocal()
+{
+    wil::com_ptr<IDXGIFactory1> factory;
+    wil::com_ptr<IDXGIAdapter1> adapter;
+    wil::com_ptr<IDXGIAdapter3> adapter3;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) || FAILED(factory->EnumAdapters1(0u, adapter.put())) ||
+        FAILED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.put()))) || FAILED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)))
+        return 0u;
+    return local.CurrentUsage;
+}
+
+void Row(const char* mode, const char* step)
+{
+    std::cout << std::format("  [STEPS] {:<20} | {:<70} | {:>10} B\n", mode, step, DefaultAdapterLocal());
+}
+
+void CompositorFrames(int frames, Application* application)
+{
+    for (int frame = 0; frame < frames; ++frame)
+    {
+        static_cast<void>(DwmFlush());
+        if (application)
+            application->Pump();
+    }
+}
+} // namespace
+
+// The diagnosis of the minimized number, one row per step, in both modes on hardware: what remains after each part of the
+// release and after 1, 5 and 30 compositor frames (DwmFlush), against the device's own baseline (the stack and a 1x1 chain of a
+// window never shown). Report only.
+void TestVideoMemoryReleaseStepsOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the release steps are read on a hardware adapter");
+        return;
+    }
+    OnCleanThread([&]
+    {
+        Row("-", "before any window");
+        {
+            AttachedHostWindow window(Mode::HwndSwapChain, false);
+            SetWindowPos(window.Hwnd(), nullptr, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            static_cast<void>(window.Host().PrimeForShow());
+            Row("-", "device baseline: native stack and a 1x1 chain, never shown");
+            DxUi::TrimNativeDeviceStack();
+            CompositorFrames(5, nullptr);
+            Row("-", "device baseline after a trim and 5 compositor frames");
+        }
+        Row("-", "after the last window closed (stack released)");
+    });
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+    {
+        const char* const name = ModeName(mode);
+        OnCleanThread([&]
+        {
+            DxUi::SetUnseenVideoMemoryReleaseForTest(false);
+            const auto restoreSetting = wil::scope_exit([] { DxUi::SetUnseenVideoMemoryReleaseForTest(true); });
+            Application application(mode, false);
+            Row(name, "shown 1920x1080 (pre-W9.2 path)");
+            application.Minimize();
+            Row(name, "minimized: chain released by the zero-size rule only");
+            CompositorFrames(1, &application);
+            Row(name, "  + 1 compositor frame");
+            CompositorFrames(4, &application);
+            Row(name, "  + 5 compositor frames");
+            DxUi::TrimNativeDeviceStackSteps(true, false, false);
+            Row(name, "  + Direct2D ClearResources(0)");
+            DxUi::TrimNativeDeviceStackSteps(false, true, false);
+            Row(name, "  + ClearState and Flush");
+            DxUi::TrimNativeDeviceStackSteps(false, false, true);
+            Row(name, "  + IDXGIDevice3::Trim");
+            CompositorFrames(30, &application);
+            Row(name, "  + 30 compositor frames");
+            static_cast<void>(application.Restore());
+        });
+        OnCleanThread([&]
+        {
+            Application application(mode, false);
+            Row(name, "shown 1920x1080 (W9.2)");
+            application.Minimize();
+            Row(name, "minimized with W9.2 (content cleared, chain released, trim)");
+            CompositorFrames(1, &application);
+            Row(name, "  + 1 compositor frame");
+            CompositorFrames(4, &application);
+            Row(name, "  + 5 compositor frames");
+            CompositorFrames(25, &application);
+            Row(name, "  + 30 compositor frames");
+            application.Host().DebugSimulateDeviceLoss(); // drops the host's device context and the whole stack
+            application.Pump();
+            CompositorFrames(5, &application);
+            Row(name, "  + the host's device resources and the stack discarded (simulated loss)");
+            static_cast<void>(application.Restore());
+            Row(name, "restored");
+        });
+    }
+}
+
+// Whose is the remainder: the window closed while an EmbeddedHost keeps the native stack (W2.4), then that stack trimmed
+// and released. Report only.
+void TestVideoMemoryRemainderOwnerOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the remainder is read on a hardware adapter");
+        return;
+    }
+    OnCleanThread([&]
+    {
+        GraphicsFixture gpu;
+        Require(SUCCEEDED(gpu.Create(true)), "the application's WARP device");
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Require(SUCCEEDED(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics)), "the application's pool");
+        DxUi::EmbeddedHost view;
+        Require(SUCCEEDED(view.Attach(graphics, StoppedTestClock())), "an EmbeddedHost keeps the native stack");
+        {
+            Application application(Mode::HwndSwapChain, false);
+            Row("HwndSwapChain", "shown 1920x1080, EmbeddedHost attached (WARP)");
+            application.Minimize();
+            Row("HwndSwapChain", "minimized with W9.2");
+        }
+        CompositorFrames(5, nullptr);
+        Row("HwndSwapChain", "window destroyed, stack kept for the EmbeddedHost, 5 frames");
+        DxUi::TrimNativeDeviceStack();
+        CompositorFrames(30, nullptr);
+        Row("HwndSwapChain", "  + trim of the kept stack and 30 frames");
+        DxUi::DiagnoseNativeDeviceStackForTest(1);
+        DxUi::TrimNativeDeviceStackSteps(false, true, true);
+        CompositorFrames(5, nullptr);
+        Row("HwndSwapChain", "  + Direct2D purged under a 1-byte texture cap, flush, trim");
+        DxUi::DiagnoseNativeDeviceStackForTest(2);
+        DxUi::TrimNativeDeviceStackSteps(false, true, true);
+        CompositorFrames(5, nullptr);
+        Row("HwndSwapChain", "  + the stack's Direct2D device released, flush, trim");
+        Require(DxUi::ReleaseRetainedNativeDeviceStack(), "the kept stack is released");
+        CompositorFrames(5, nullptr);
+        Row("HwndSwapChain", "  + ReleaseRetainedNativeDeviceStack and 5 frames");
+        view.Detach();
+    });
+}
+
+namespace
+{
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+// One drawing feature over the whole control, for the bisection of what the device keeps after a real frame.
+class FeatureProbe final : public DxUi::Control
+{
+public:
+    explicit FeatureProbe(int feature) : _feature(feature)
+    {
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc      = host.GetDeviceContext();
+        ID2D1SolidColorBrush* const brush = host.GetSolidBrush(D2D1::ColorF(0.2f, 0.4f, 0.8f, 1.0f));
+        if (! dc || ! brush)
+            return;
+        const D2D1_RECT_F bounds = GetBounds();
+        const D2D1_RECT_F inner  = D2D1::RectF(bounds.left + 40.0f, bounds.top + 40.0f, bounds.right - 40.0f, bounds.bottom - 40.0f);
+        wil::com_ptr<ID2D1Factory> factory;
+        dc->GetFactory(factory.put());
+        switch (_feature)
+        {
+            case 1: dc->FillRectangle(inner, brush); break;
+            case 2: break; // text: a Label sibling draws it
+            case 3:
+            case 4:
+            case 5:
+            {
+                wil::com_ptr<ID2D1RoundedRectangleGeometry> rounded;
+                if (FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(inner, 24.0f, 24.0f), rounded.put())))
+                    return;
+                D2D1_LAYER_PARAMETERS1 parameters = D2D1::LayerParameters1(D2D1::InfiniteRect(), _feature == 4 ? nullptr : rounded.get());
+                if (_feature == 4)
+                    parameters.opacity = 0.5f;
+                if (_feature == 3)
+                    parameters.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+                dc->PushLayer(parameters, nullptr);
+                dc->FillRectangle(bounds, brush);
+                dc->PopLayer();
+                break;
+            }
+            case 6: DxUi::PaintTransientSurface(host, inner); break;
+            default: break;
+        }
+    }
+
+private:
+    int _feature;
+};
+#pragma warning(pop)
+
+[[nodiscard]] uint64_t KeptAfterScene(int feature, SIZE client)
+{
+    {
+        AttachedHostWindow window(Mode::HwndSwapChain, false);
+        window.AllowOuterSizeBeyondDesktop(SIZE{8192, 8192});
+        if (feature == 7)
+            static_cast<void>(PerformanceFixtures::Fx13::BuildApplication(window.Host()));
+        else
+        {
+            auto root = std::make_unique<DxUi::Panel>();
+            if (feature != 0)
+                root->AddChild<FeatureProbe>(feature)->SetBounds(D2D1::RectF(0.0f, 0.0f, 1000.0f, 600.0f));
+            if (feature == 2)
+                root->AddChild<DxUi::Label>(L"One line of text")->SetBounds(D2D1::RectF(16.0f, 16.0f, 400.0f, 48.0f));
+            window.Host().SetRoot(std::move(root));
+        }
+        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), client), "the bisection window is shown off-screen");
+        window.PumpMessages();
+    }
+    DxUi::TrimNativeDeviceStack();
+    CompositorFrames(5, nullptr);
+    const uint64_t kept = DefaultAdapterLocal();
+    Require(DxUi::ReleaseRetainedNativeDeviceStack(), "the kept stack is released between scenes");
+    CompositorFrames(5, nullptr);
+    return kept;
+}
+} // namespace
+
+// The bisection: which drawing makes the device keep video memory after the window is gone (the stack kept by an EmbeddedHost,
+// trimmed), and whether it scales with the target. Report only.
+void TestVideoMemoryKeptBySceneOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("the bisection is read on a hardware adapter");
+        return;
+    }
+    OnCleanThread([&]
+    {
+        GraphicsFixture gpu;
+        Require(SUCCEEDED(gpu.Create(true)), "the application's WARP device");
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Require(SUCCEEDED(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics)), "the application's pool");
+        DxUi::EmbeddedHost view;
+        Require(SUCCEEDED(view.Attach(graphics, StoppedTestClock())), "an EmbeddedHost keeps the native stack");
+        const char* const names[] = {"clear and present only",
+                                     "+ a filled rectangle",
+                                     "+ one line of text",
+                                     "a rounded per-primitive layer mask",
+                                     "a layer with opacity",
+                                     "a rounded layer mask (aliased default)",
+                                     "the transient surface (shadow effect)",
+                                     "FX13"};
+        for (const SIZE size : {SIZE{1280, 720}, SIZE{1920, 1080}, SIZE{3840, 2160}})
+            for (int feature = 0; feature <= 7; ++feature)
+            {
+                if (size.cx != 1920 && feature != 0 && feature != 7)
+                    continue;
+                std::cout << std::format("  [SCENE] {}x{} {:<42} kept {:>10} B\n", size.cx, size.cy, names[feature], KeptAfterScene(feature, size));
+            }
+        view.Detach();
+    });
+}

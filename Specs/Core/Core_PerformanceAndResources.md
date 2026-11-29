@@ -399,7 +399,12 @@ snapshot, delta and receipt.
   `FormField`) makes.
 - **Memory.** `controlHeapSizeReads` counts the `HeapSize` calls control object allocation makes, one for each block
   allocated while an allocation sink is set and none otherwise
-  ([control object allocation](#control-object-allocation)).
+  ([control object allocation](#control-object-allocation)). The [video memory](#video-memory) counters (`W9.2`):
+  `swapChainsReleasedUnseen` counts the native swap chains released because their window was minimized or hidden;
+  `deviceTrims` counts `IDXGIDevice3::Trim` calls on DxUi's own native device stack; `direct2dClears` counts
+  `ID2D1Device::ClearResources` calls (the native stack's trim and `GraphicsDevice::ClearCachedResources`);
+  `immediateContextFlushes` counts each `ClearState` and `Flush` pair DxUi issues on a D3D11 immediate context. An
+  embedded view never adds to `deviceTrims` or `immediateContextFlushes`.
 
 Destruction is observed only by a test-owned `ResourceLifetimeTracker`, in storage the test supplies: while installed on
 a thread it holds one extra reference to each resource the helpers create there, and `Sweep` counts and releases those
@@ -1791,10 +1796,33 @@ calls per menu session after the first). Its lifetime rule is in the
 counts it and its drop releases it, so an application can give the memory back; the next popup creates a stack again. The row
 has no byte count: the memory belongs to the devices and is not readable. Measured on one machine (Windows 11; the default
 adapter an NVIDIA GeForce RTX 5080, plus WARP), with a standalone probe of the same creation
-sequence, the idle stack holds about 15 to 19 MiB of private bytes and about 8 MiB of dedicated video memory on hardware
+sequence, the idle stack holds about 15 to 19 MiB of private bytes and about 8.5 MiB of dedicated video memory on hardware once a popup has presented (8,921,088 B, the device's floor W9.2 measured; 0 before any present)
 (about 1.7 MiB of private bytes on WARP), and keeping it saves about 100 ms per menu open on hardware (about 105 ms from
 attach to the first presented frame with no stack, about 1.5 ms with one; about 5 ms and 0.7 ms on WARP)
 ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)).
+
+### Video memory
+
+What is released when, and what coming back costs (plan item `W9.2`; behaviour in the
+[Win32 host contract](../Rendering/Rendering_Win32Host.md#video-memory) and the
+[embedded contract](../Rendering/Rendering_EmbeddedD3D11.md#video-memory)):
+
+| Moment | Released | Coming back |
+| --- | --- | --- |
+| A native window minimized or hidden | its swap chain (2 x 4 bytes per client pixel: 16,588,800 B at 1080p) and its composition visual's content | at the restore or show: one swap-chain creation and a whole frame |
+| The last native host of the thread minimized or hidden | Direct2D's unreferenced cached resources and the driver's trimmable allocations on DxUi's own stack (`ClearResources`, `Trim`) | the Direct2D resources the next frame needs, created again |
+| A hidden or zero-extent embedded view | its surface (`surfaceBytes` 0) | at the next visible preparation |
+| `GraphicsDevice::ClearCachedResources()` | Direct2D's unreferenced cached resources on DxUi's Direct2D device of the pool | at the next preparation that needs them |
+
+Never touched: the application's device and immediate context (no `Trim`, `ClearState` or `Flush`), a visible native host's
+caches, and what a popup retains (W2.4). A shown idle window is not trimmed: the receipt measures what an idle trim would
+return and what the next frame would then cost. Direct2D's texture caches on a thread's native stack are capped at
+32 MiB, shared by every native host and popup of that thread. The `G13` minimized line (`<= 8 MiB` local video memory)
+is judged on a native window on hardware, and is not met there: a D3D11 device that has presented keeps a driver-dependent
+floor of local video memory while it lives (on the hardware measured above the line on its own), so a minimized window
+reads above the line although its chain is returned; the numbers are in the receipt. An embedded view's process usage includes the application's own device and
+target, which the line's recorded exceptions name with their numbers
+([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md)).
 
 ### Text field layouts
 

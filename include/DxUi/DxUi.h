@@ -7469,6 +7469,11 @@ private:
     [[nodiscard]] bool EnsureSizeDependentResources(bool allowHidden = false) noexcept;
     void PrepareForSwapChainResize() noexcept;
     void DiscardSizeDependentResources(std::wstring_view reason = {}) noexcept;
+    // W9.2: a native host whose own window was minimized or hidden releases its swap chain, then trims the thread's shared
+    // device stack once no native host of the thread holds a swap chain (Rendering_Win32Host.md, "Video memory").
+    void ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexcept;
+    void CommitPendingCompositionContent() noexcept;
+    static void TrimSharedDeviceStackWhileUnseen() noexcept;
     void DiscardDeviceResources() noexcept;
     void RecreateBrushCache() const;
     // A frame that paints only a region (W4.10) passes false: it neither starts a new cache frame nor trims, so the entries
@@ -7986,6 +7991,8 @@ private:
     uint64_t _resourceGeneration           = 1u;
     bool _forceFullPresentAfterBufferReset = false;
     bool _initialRootChildBatchPending     = false;
+    // W9.2: a new composition chain becomes its visual's content (and is committed) only after its first presented frame.
+    bool _compositionContentPending = false;
     // The delay of the next recovery retry (0 = the first, one frame) and whether one is armed.
     uint32_t _recoveryRetryNextDelayMs  = 0u;
     uint32_t _recoveryRetryArmedDelayMs = 0u;
@@ -8274,6 +8281,20 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
 // on the thread (Specs/Rendering/Rendering_Win32Host.md, "Shared device stack"). Does nothing, and returns false, while a
 // native host or popup is attached on the thread or when none is kept. The next native popup creates a stack again.
 bool ReleaseRetainedNativeDeviceStack() noexcept;
+
+// The video memory the process uses on the adapter of the calling thread's native device stack, as
+// IDXGIAdapter3::QueryVideoMemoryInfo reports it (Specs/Rendering/Rendering_Win32Host.md, "Video memory"). Local is the
+// adapter's dedicated memory, non-local the shared system memory it uses. A software adapter (WARP) reports zero usage.
+struct NativeVideoMemory
+{
+    bool softwareAdapter         = false;
+    uint64_t localUsageBytes     = 0u;
+    uint64_t localBudgetBytes    = 0u;
+    uint64_t nonLocalUsageBytes  = 0u;
+    uint64_t nonLocalBudgetBytes = 0u;
+};
+// False, leaving memory unchanged, when the thread has no native device stack or the adapter cannot report.
+[[nodiscard]] bool QueryNativeVideoMemory(NativeVideoMemory& memory) noexcept;
 
 // Acquires the canonical native root for an attached HWND in this process. The returned COM reference
 // belongs to the caller (adopt with wil::com_ptr::attach). Returns null for an invalid/unattached HWND.

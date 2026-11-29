@@ -96,6 +96,7 @@ public:
         {
             std::shared_ptr<DxUi::GraphicsDevice> graphics;
             RETURN_IF_FAILED(DxUi::GraphicsDevice::Create(device, graphics));
+            graphics_  = graphics; // the application keeps its pool: it calls the W9.2 hint at its minimize
             ownedView_ = std::make_unique<DxUi::EmbeddedHost>();
             // The application's clock is the fixture clock, and its preparation callback is how the view wakes the simulated
             // application that sleeps until its request (W3.5 review F4).
@@ -107,6 +108,11 @@ public:
         }
         context_.emplace(Context{Host::Embedded, variant, view_->Controls(), *this});
         return scenario_->Build(*context_);
+    }
+    // The pool the instance created for its own view (null when the scenario attached its own host).
+    [[nodiscard]] DxUi::GraphicsDevice* Graphics() const noexcept
+    {
+        return graphics_.get();
     }
     [[nodiscard]] DxUi::EmbeddedHost& View() noexcept
     {
@@ -263,6 +269,7 @@ private:
     const Variant* variant_               = nullptr;
     // Declared before the host it may own models for, so the host is destroyed first.
     std::unique_ptr<Scenario> scenario_;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics_;
     std::unique_ptr<DxUi::EmbeddedHost> ownedView_;
     DxUi::EmbeddedHost* view_ = nullptr;
     std::optional<Context> context_;
@@ -454,7 +461,9 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
         run.phases[phase].index = phase;
         run.phases[phase].steps.reserve(definition.phases[phase].steps);
     }
-    run.memory.reserve(definition.phases.size() + 3u);
+    run.memory.reserve(definition.phases.size() + 5u);
+    // W9.2: DxUi never trims, clears or flushes the application's device or context, in any part of a run.
+    const DxUi::Detail::WorkCounterScope applicationDevice;
     std::vector<DxUi::Detail::TrackedResource> storage(options.trackedResourceCapacity);
     EmbeddedInstance instance;
     const auto sample = [&](std::string_view at, std::string_view phase, bool tracked)
@@ -547,6 +556,23 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     }
     instance.View().SetVisible(false);
     sample("hidden", {}, true);
+    // W9.2: the application at its minimize (Rendering_EmbeddedD3D11.md, "Video memory"): DxUi's hint releases what DxUi's own
+    // Direct2D device caches, then the application, which owns the device, trims it. What remains is the application's.
+    // A scenario that attaches its own host (FX5) keeps its pool to itself: the hint sample is then absent.
+    if (DxUi::GraphicsDevice* const graphics = instance.Graphics())
+    {
+        Hr(graphics->ClearCachedResources(), "the application's ClearCachedResources hint");
+        sample("hidden-hint", {}, true);
+    }
+    if (wil::com_ptr_nothrow<IDXGIDevice3> applicationDevice3; SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(applicationDevice3.put()))))
+    {
+        gpu.context->ClearState();
+        applicationDevice3->Trim();
+        sample("hidden-application-trim", {}, true);
+    }
+    const DxUi::Detail::WorkCounters deviceWork = applicationDevice.Delta();
+    Check(deviceWork.memory.deviceTrims == 0u && deviceWork.memory.immediateContextFlushes == 0u,
+          "DxUi calls no Trim, ClearState or Flush on the application's device or immediate context (W9.2)");
     countLiveBytes = false;
     return run;
 }
@@ -770,10 +796,14 @@ __declspec(noinline) inline void TestFx5MatchesWorkCounterReceipt()
               "a Release FX5 dirty frame makes the work-counter receipt's C++ allocations");
 #endif
     }
-    const MemorySample& built  = run.memory[1];
-    const MemorySample& warm   = run.memory[2];
-    const MemorySample& hidden = run.memory.back();
+    const MemorySample& built = run.memory[1];
+    const MemorySample& warm  = run.memory[2];
+    // W9.2's samples of the application's hint and trim follow the hidden one.
+    const auto hiddenAt = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
+    Check(hiddenAt != run.memory.end(), "FX5 memory is sampled hidden");
+    const MemorySample& hidden = *hiddenAt;
     Check(built.at == "built" && warm.phase == "warm" && hidden.at == "hidden", "FX5 memory is sampled after the build, each phase and hidden");
+    Check(run.memory.back().at == "hidden-application-trim", "the application's own trim is sampled last (W9.2)");
     Check(built.trackedLiveBytes.value_or(0) > 0 && warm.trackedLiveBytes.value_or(0) > 0, "FX5 tracks the scene's live C++ bytes");
     Check(warm.retained && warm.retained->surfaceBytes == uint64_t(variant.width) * variant.height * 4u && hidden.retained &&
               hidden.retained->surfaceBytes == 0u,
@@ -823,7 +853,8 @@ __declspec(noinline) inline void TestFx5G13Budgets()
     Check(run.gridCells && run.gridCells->layouts == live.retainedTextLayouts && run.gridCells->glyphRunCells == live.retainedGlyphRunCells &&
               run.gridCells->cells > 0u,
           "the Grid cell probe releases every retained cell layout");
-    Check(run.memory.back().at == "hidden" && run.memory.back().retained->retainedTextLayouts == 0u, "the probe leaves the scene to hide as before");
+    const auto hiddenSample = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
+    Check(hiddenSample != run.memory.end() && hiddenSample->retained->retainedTextLayouts == 0u, "the probe leaves the scene to hide as before");
 
     const auto results = EvaluateG13(run);
     const auto find    = [&](std::string_view id) -> const BudgetResult&
@@ -869,19 +900,23 @@ __declspec(noinline) inline void TestFx5G13Budgets()
     Check(std::ranges::any_of(G13Failures(unrecorded), [](const std::string& failure) { return failure.find("per-control") != std::string::npos; }),
           "an exceeded line without a recorded exception fails the gate");
     // FX5's minimized-video exception (W9.2) on a run whose hidden view would be within 8 MiB.
-    RunRecord fixed                          = run;
-    fixed.memory.back().video                = true;
-    fixed.memory.back().localVideoUsageBytes = 1u << 20u;
+    // The hidden sample is found by name: W9.2's samples of the application's hint and trim follow it.
+    RunRecord fixed        = run;
+    const auto fixedHidden = std::ranges::find(fixed.memory, std::string_view("hidden"), &MemorySample::at);
+    Check(fixedHidden != fixed.memory.end(), "the run has a hidden sample");
+    fixedHidden->video                = true;
+    fixedHidden->localVideoUsageBytes = 1u << 20u;
     Check(std::ranges::any_of(G13Failures(fixed),
-                              [](const std::string& failure) { return failure.find("delete the recorded exception of W9.2") != std::string::npos; }),
+                              [](const std::string& failure)
+    { return failure.find("delete the recorded exception of the developer's decision on the G13 minimized line (W9.2)") != std::string::npos; }),
           "a recorded exception on a line within budget fails the gate");
 
     std::ostringstream receipt;
     WriteReceiptJson(receipt, run);
     const std::string text = receipt.str();
     Check(text.find("\"budgetLines\":{\"G13\":[") != std::string::npos && text.find("\"status\":\"met\"") != std::string::npos &&
-              text.find("\"closingItem\":\"W9.2\"") != std::string::npos && text.find("\"retainedCaches\":[") != std::string::npos &&
-              text.find("\"gridCellRelease\":") != std::string::npos,
+              text.find("\"closingItem\":\"the developer's decision on the G13 minimized line (W9.2)\"") != std::string::npos &&
+              text.find("\"retainedCaches\":[") != std::string::npos && text.find("\"gridCellRelease\":") != std::string::npos,
           "the receipt carries the G13 lines, the per-cache rows and the cell probe");
 }
 
