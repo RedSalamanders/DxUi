@@ -641,6 +641,11 @@ struct LayoutScopeAccess final
     {
         return (control._layoutFlags & kArrangementIncomplete) != 0u;
     }
+    // Detail::InvalidateMeasureForTest.
+    static void InvalidateMeasureForTest(Control& control) noexcept
+    {
+        control.InvalidateMeasure();
+    }
     // Queued controls per host; an assignment beyond them invalidates its ancestors at once, as before.
     static constexpr size_t kDeferredMeasureCapacity = 64u;
     // Marks the control and its ancestors up to the first one already marked.

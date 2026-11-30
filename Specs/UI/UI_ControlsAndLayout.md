@@ -382,7 +382,12 @@ told apart by its painted-extent kind, not by a type test per control.
 A property assignment that affects layout (`Affects::Layout`, every library setter of measured content) advances the
 control's own measure revision and requests its own layout at once; its ancestors are resolved before the next
 preparation pass and before any measurement or measure revision is read, so a measurement made right after the
-assignment, in the same call stack, answers the new size as before.
+assignment, in the same call stack, answers the new size as before. An assignment made during a preparation pass (from a
+content preparation, a size or layout callback, a `MeasureOverride`) is resolved by the next
+measurement of that pass, or by the next pass if none follows; either way the pass during which it was made ends not prepared
+(an embedded view asks for another preparation, a window host for another frame), as the eager invalidation leaves the owner
+above it pending, and the next pass lays it out. An assignment made after the pass, from a paint or between passes (an
+animation tick, a UI Automation call), asks for the next preparation as any assignment does.
 
 A control is a cutoff point only when its cache records what its parent consumed: its parent is exactly a library
 `FlexPanel` (not a class derived from it), which reads a child only through `Control::Measure`, inside its own
@@ -398,7 +403,8 @@ that finds a change has measured once at a constraint the new layout may not ask
 guaranteed: over ten alternating one-line and two-line edits at the bottom of chains of 1, 2, 4, 8 and 16 nested
 `FlexPanel`s, at the root and below application-set bounds, the scoped pass ran as many `MeasureOverride` calls as the
 eager pass (`TestCutoffCheckThatFindsAChangeMeasuresNoMoreThanTheEagerPass`; checking the most recent slot first, a chain
-of four ran 110 against 100). A control of which nothing the current layout consumed is on record is no cutoff point. A slot that
+of four ran 110 against 100), but after an application's own measure of the root at another width the check makes one
+measurement more than the eager pass (11 against 10 over ten edits, `TestCheckAfterAnApplicationMeasureOfTheRootMeasuresAtMostOneMore`). A control of which nothing the current layout consumed is on record is no cutoff point. A slot that
 answered constraints it does not store is no complete record: a slot filled while the control declared
 `MeasureDependsOnMaximum()` false answered every maximum but stores the first, so once the control depends on the maximum
 (a `Label`, `Button`, `Checkbox` or `TextField` turned multiline, a multiline `Button` turned `Standard`) the check does
@@ -423,8 +429,9 @@ until one succeeds; while it is marked nothing below it is a cutoff point, neith
 nor one it read before it failed (its record is of a pass whose geometry was not applied), nor a declared-size child or a
 control further down. An edit anywhere below such an owner therefore reaches it and lays it out again, as the eager
 invalidation does: "the owner is laid out again when its content, constraints or bounds change" holds below a pruned pass
-too. A resolution that runs inside a parent's computation (an assignment made from a `MeasureOverride` or a size callback,
-resolved by the next measurement) records nothing as that computation's reads.
+too. A resolution that runs inside a parent's arrangement (an assignment made from a `MeasureOverride` or a size callback,
+resolved by the next measurement) cuts nothing off below it: the arrangement has marked its owner and erased its children's
+records, so the edit reaches the owner, which is laid out again.
 
 A queue entry belongs to the host that queued it. When a control leaves its host (detached, reparented into another host,
 or its host destroyed), the move invalidates it at once; the old host's entry then does nothing, and in particular never
@@ -454,10 +461,14 @@ stays visible (to a pixel oracle) rather than being repaired. The whole layout i
 reports: it compares no captured bounds and cancels no gesture (a pass that arranges no intrinsic owner kept a capture
 before W6.3 and keeps it with the verification on), its failures add nothing to the host's layout-failure count and emit
 no diagnostic of their own, and the pending flags of the host and of every control are put back as the checked pass left
-them. It reports only what it verified: when its whole layout does not complete, when an owner's layout fails in it, when
-a servable slot's fresh measurement fails, or when the tree holds an owner whose latest layout failed (which keeps its
-previous geometry by contract, so a fresh layout is no reference), the pass counts as not verified, a total of its own that
-the native runners print beside the verified passes and mismatches, never as a pass without mismatches. In the native test runner a test whose passes produced a
+them. It reports only what it verified. An owner whose layout failed, in the checked pass (it keeps its previous geometry
+by contract, so a fresh layout is no reference for it) or in the whole layout, is excluded with what it places: its
+descendants' bounds and slots and its own content size are not compared. Its own bounds are, and so is everything else in the
+tree, its ancestors included: they were laid out from the failed owner's measured size, as from any child's, and a
+measurement that fails fails its parent's layout too, which is then the excluded owner. A control whose servable slot cannot
+be measured again is excluded the same way. A verified pass counts the owners it excluded, a total the native runners print
+beside the verified passes and mismatches; when the whole layout does not complete, or nothing is left to compare, the pass
+counts as not verified, a total of its own, never as a pass without mismatches. In the native test runner a test whose passes produced a
 mismatch fails by name; the embedded runner, which names no tests, fails at once through
 `Detail::SetLayoutScopeMismatchObserverForTest`. Not neutral, by construction: the whole layout runs every `MeasureOverride` and arrangement again in
 the same preparation turn, so a test that counts what a measurement calls cannot run under it and turns it off for itself:

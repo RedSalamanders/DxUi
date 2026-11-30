@@ -44,6 +44,8 @@
   "Tests/Controls/Controls.Tests.IntrinsicLayout.h",
   "Tests/Controls/Controls.Tests.InvalidationDuty.cpp",
   "Tests/Controls/Controls.Tests.InvalidationDuty.h",
+  "Tests/Controls/Controls.Tests.LayoutScopeCallbacks.cpp",
+  "Tests/Controls/Controls.Tests.LayoutScopeCallbacks.h",
   "Tests/Controls/Controls.Tests.LayoutScopeFailures.cpp",
   "Tests/Controls/Controls.Tests.LayoutScopeFailures.h",
   "Tests/Controls/Controls.Tests.LayoutScopes.cpp",

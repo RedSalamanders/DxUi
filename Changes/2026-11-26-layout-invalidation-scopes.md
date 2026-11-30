@@ -11,7 +11,8 @@
   recorded width, 40 against 10 for four widths), least recently used first, and drops every ancestor slot the current
   layout does not use (a check that finds a change ran 110 against 100 calls of the eager pass over ten edits in a chain of
   four `FlexPanel`s, and as many as the eager pass on the measured chains of 1 to 16 now, which is measured, not
-  guaranteed); a slot that answered every maximum no longer stops a flip to wrapping (a `Label`, `Button`,
+  guaranteed: after an application's own measure of the root at another width it makes one measurement more, 11 against 10
+  over ten edits); a slot that answered every maximum no longer stops a flip to wrapping (a `Label`, `Button`,
   `Checkbox` or `TextField` made multiline after a resize kept its single-line bounds); a queued control moved to another
   host keeps the deferral its new host queued (it kept its old width); and a control whose content preparation failed is
   visited by every pass again, so a gesture on it is still cancelled. The failure paths were unsound,
@@ -26,10 +27,14 @@
   cache slot and `FlexPanel` content size, sets `FormPanel`'s column memo aside, leaves the pruned pass's bounds in place,
   and fails the native test that produced a mismatch. It no longer cancels a capture the pass without it keeps (a press on a
   control the application moved, then a pass that only prepares content), adds nothing to the host's layout-failure count
-  and emits no warning of its own, and counts a pass it could not check (its own layout failed, or the tree holds a failed
-  layout) as not verified, printed beside the verified passes, instead of as a pass without mismatches. The check runs before
+  and emits no warning of its own. An owner whose layout failed now excludes only what it places from the comparison, and a
+  verified pass counts the owners it excluded; one failed owner anywhere used to leave the whole tree unchecked (a stale
+  `Label` elsewhere went unreported: 0 verified, 2 passes not verified). A pass whose whole layout does not complete, or that
+  leaves nothing to compare, counts as not verified, printed beside the verified passes. The check runs before
   the next preparation and before any measurement or measure revision is read, so a measurement made right after a
-  setter sees the new size; direct `InvalidateMeasure` calls, visibility, attachment and detached controls stay eager.
+  setter sees the new size; an assignment made during a preparation (an application control's content preparation setting a
+  `Label`'s text elsewhere) left the view reporting nothing more to prepare and the `Label` at its old width (30.8 against
+  232.8); the pass during which it is made now asks for another, as before W6.3, on both hosts; direct `InvalidateMeasure` calls, visibility, attachment and detached controls stay eager.
   `FlexPanel::ApplyLayout` checks its siblings once per pass instead of after every child, and a `Label` keeps its
   prepared layout on a position-only move. On `FX12` form-layout a same-size `Label` text change went from 1,205
   preparation visits, 3 ancestor arrangements and 107 arranged children per frame to 1 visit and none (x64 Debug, WARP,

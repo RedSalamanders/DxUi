@@ -3127,13 +3127,15 @@ void LayoutScopeAccess::InvalidateMeasureOfAssignment(Control& control) noexcept
     }
     ++Detail::Work().layout.measureInvalidations;
     ++control._measureRevision;
+    ++host->_deferredMeasureRequests;
     if (control._intrinsicLayoutEnabled)
     {
         control._intrinsicAllocationRetryUsed = false;
         control._intrinsicLayoutPending       = true;
         MarkPending(control);
     }
-    // The resolution runs at the next preparation: ask for one, as the eager path does for a control below an owner.
+    // The resolution runs at the next preparation: ask for one, as the eager path does for a control below an owner. A
+    // preparation pass that is running keeps that request (PreparePendingPageLayout).
     host->_pendingIntrinsicLayout = true;
     PaintExtentAccess::Invalidate(*host, control);
 }

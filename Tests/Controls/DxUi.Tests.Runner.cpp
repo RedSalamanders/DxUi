@@ -743,7 +743,7 @@ __declspec(noinline) void EndSuite(const char* name, SuiteRun& run)
         const DxUi::Detail::LayoutScopeVerificationTotals layoutsAfter = DxUi::Detail::ReadLayoutScopeVerificationTotals();
         std::cerr << "[W6.3-VERIFY] " << name << ": verified " << (layoutsAfter.verified - run.layoutsBefore.verified) << ", mismatches "
                   << (layoutsAfter.mismatches - run.layoutsBefore.mismatches) << ", not verified " << (layoutsAfter.notVerified - run.layoutsBefore.notVerified)
-                  << '\n'
+                  << ", excluded owners " << (layoutsAfter.excludedOwners - run.layoutsBefore.excludedOwners) << '\n'
                   << std::flush;
         Require(layoutsAfter.mismatches == run.layoutsBefore.mismatches, "W6.3: every pruned preparation pass equals a whole layout");
     }

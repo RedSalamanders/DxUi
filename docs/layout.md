@@ -24,7 +24,9 @@ The first measurement initializes the host's typography resources before recordi
 A host's preparation visits only the branches that asked for layout or preparation, and a library setter on a child of a
 `FlexPanel` whose control measures to the same size as before, under every constraint the current layout asked it (a
 label's text inside its minimum width), lays out that control alone: its ancestors keep their arrangement. Below any other
-container (a `FormPanel`, your own panel) the change reaches the ancestors as before. A measurement you make right after a setter, in the same call, already sees the new size. A child
+container (a `FormPanel`, your own panel) the change reaches the ancestors as before. A measurement you make right after a setter, in the same call, already sees the new size. A setter you call from a
+callback during a preparation (your control's content preparation, a size callback, your own layout) is laid out by the next
+preparation, which the view asks for, as before. A child
 given an explicit size in `SetChildOptions` never changes its parent's layout. A container whose layout failed (text over
 the budget, a child whose measure failed) keeps its previous geometry and is laid out again on any change below it, and a
 measurement that failed never leaves an older size answering in its place. A position-only move keeps a label's text

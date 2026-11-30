@@ -289,15 +289,17 @@ namespace
 std::atomic<uint64_t> g_layoutVerifiedPasses{0u};
 std::atomic<uint64_t> g_layoutVerifyMismatches{0u};
 std::atomic<uint64_t> g_layoutNotVerifiedPasses{0u};
+std::atomic<uint64_t> g_layoutExcludedOwners{0u};
 std::atomic<LayoutScopeMismatchObserver> g_layoutMismatchObserver{nullptr};
 } // namespace
 LayoutScopeVerificationTotals ReadLayoutScopeVerificationTotals() noexcept
 {
     return {g_layoutVerifiedPasses.load(std::memory_order_relaxed),
             g_layoutVerifyMismatches.load(std::memory_order_relaxed),
-            g_layoutNotVerifiedPasses.load(std::memory_order_relaxed)};
+            g_layoutNotVerifiedPasses.load(std::memory_order_relaxed),
+            g_layoutExcludedOwners.load(std::memory_order_relaxed)};
 }
-void NoteLayoutScopeVerification(bool verified, uint64_t mismatches) noexcept
+void NoteLayoutScopeVerification(bool verified, uint64_t mismatches, uint64_t excludedOwners) noexcept
 {
     if (! verified)
     {
@@ -305,6 +307,7 @@ void NoteLayoutScopeVerification(bool verified, uint64_t mismatches) noexcept
         return;
     }
     g_layoutVerifiedPasses.fetch_add(1u, std::memory_order_relaxed);
+    g_layoutExcludedOwners.fetch_add(excludedOwners, std::memory_order_relaxed);
     g_layoutVerifyMismatches.fetch_add(mismatches, std::memory_order_relaxed);
     if (const LayoutScopeMismatchObserver observer = g_layoutMismatchObserver.load(std::memory_order_acquire); observer && mismatches != 0u)
         observer(mismatches);
@@ -328,6 +331,14 @@ void SetLayoutCutoffUncheckedForTest(bool enabled) noexcept
 bool LayoutCutoffUncheckedForTest() noexcept
 {
     return g_layoutCutoffUnchecked;
+}
+bool LayoutArrangementIncompleteForTest(const Control& control) noexcept
+{
+    return LayoutScopeAccess::IsArrangementIncomplete(control);
+}
+void InvalidateMeasureForTest(Control& control) noexcept
+{
+    LayoutScopeAccess::InvalidateMeasureForTest(control);
 }
 } // namespace Detail
 
@@ -809,15 +820,6 @@ bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) no
         if ((slots[index].flags & Cache::kMaximumIndependent) != 0u && dependsOnMaximum)
             return false;
     const auto lifetime = control.GetLifetimeToken();
-    // The check is no computation of the parent: a resolution that runs inside one (an assignment made from a MeasureOverride,
-    // read back by the next measurement) must not record the check's measurements as that computation's reads.
-    const Control* const outerConsumer = std::exchange(g_layoutConsumer, nullptr);
-    const uint8_t outerConsumerBit     = std::exchange(g_layoutConsumerBit, uint8_t{0u});
-    const auto restoreConsumer         = wil::scope_exit([&]() noexcept
-    {
-        g_layoutConsumer    = outerConsumer;
-        g_layoutConsumerBit = outerConsumerBit;
-    });
     for (size_t index = 0u; index < count; ++index)
     {
         const Cache::Slot& slot = slots[index];
@@ -932,7 +934,7 @@ uint64_t LayoutScopeAccess::DebugStaleSlots(Control& control, const Control::Mea
         if (FAILED(hr) && hr != E_NOTIMPL)
         {
             // The measurement failed here (a callback changed the tree, content over the budget, a control that cannot measure
-            // now): it is no reference for the slot, which is then not verified rather than counted either way.
+            // now): it is no reference for the slot, which is not compared; the caller excludes the control from the comparison.
             unverified = true;
             continue;
         }

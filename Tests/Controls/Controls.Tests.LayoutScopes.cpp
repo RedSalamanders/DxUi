@@ -24,6 +24,7 @@
 #include <cwchar>
 #include <format>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -1005,8 +1006,9 @@ void TestFailedContentPreparationStaysVisitedByEveryPass()
 // that fail on a child or overflow their text budget, arrangements that fail once on a child, an application owner whose layout
 // fails (E_FAIL, or E_OUTOFMEMORY with its retry), and an arrangement over the text budget, each followed by edits. After every
 // step every FlexPanel of host A is also measured at four constraints in both worlds and the answers compared: a stale servable
-// slot shows there even when no bound differs. DXUI_LAYOUT_FUZZ_STEPS (default 150) and DXUI_LAYOUT_FUZZ_SEED (one seed alone)
-// widen or replay a run.
+// slot shows there even when no bound differs. An arrangement failure met in one world only is the one expected difference
+// (the step loop says how both worlds are made comparable again). DXUI_LAYOUT_FUZZ_STEPS (default 150) and
+// DXUI_LAYOUT_FUZZ_SEED (one seed alone) widen or replay a run.
 // A leaf whose measurement fails with `failure` while `fail` is set; the script sets and clears it around one operation.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
@@ -1015,13 +1017,11 @@ class FuzzFlaky final : public Control
 public:
     bool fail       = false;
     HRESULT failure = E_FAIL;
-    // The failure is set without an invalidation (an application control whose data is briefly unavailable, which a layout
-    // input cannot express). Around a preparation it ends as a change of content would: the recovered control asks for its
-    // layout again. A pass that runs while it fails may differ between the worlds (the eager pass re-measures more and so meets
-    // the failure more often); the recovery lays every owner above it out again in both, so the worlds compare equal after it.
+    // The failure is set and ends without an invalidation (an application control whose data is briefly unavailable, which a
+    // layout input cannot express): an owner whose layout met it keeps its previous geometry until a change below it reaches it.
     void Recover() noexcept
     {
-        Assign(fail, false, Affects::Layout);
+        fail = false;
     }
     void Paint(ControlHost&) const override
     {
@@ -1141,6 +1141,14 @@ struct FuzzLeaf
     Control* control  = nullptr;
     FlexPanel* parent = nullptr;
 };
+// After the failing preparation of "failing arrangement then edit": the owners of host A whose latest arrangement did not succeed
+// and the leaf the operation then edits, as indices in host A's tree (logical children, depth first; the twin worlds' trees
+// have the same shape).
+struct FuzzFailedArrangement
+{
+    std::vector<size_t> owners;
+    size_t edited = SIZE_MAX;
+};
 struct FuzzWorld
 {
     std::unique_ptr<View> a;
@@ -1168,8 +1176,21 @@ struct FuzzWorld
     std::array<Label*, 3> budgetLabels{};
     bool budgetBig = false;
     bool scoped    = true;
+    std::vector<FuzzFailedArrangement> failedArrangements; // this step's, in operation order
 };
 #pragma warning(pop)
+
+// Host A's tree, depth first over logical children: each control and one past its last descendant.
+void IndexFuzzTree(Control& control, std::vector<Control*>& nodes, std::vector<size_t>& ends)
+{
+    const size_t self = nodes.size();
+    nodes.push_back(&control);
+    ends.push_back(0u);
+    for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
+        if (Control* const child = control.GetLogicalChild(index))
+            IndexFuzzTree(*child, nodes, ends);
+    ends[self] = nodes.size();
+}
 
 void AddFuzzLeaf(FuzzWorld& world, FlexPanel& panel, uint32_t pick, uint32_t text)
 {
@@ -1541,8 +1562,23 @@ void ApplyFuzzOp(FuzzWorld& world, const FuzzOp& op)
                 world.a->width = world.a->width == widths[op.c % widths.size()] ? widths[(op.c + 1u) % widths.size()] : widths[op.c % widths.size()];
                 world.a->Prepare();
                 fail->Recover();
-                if (! world.leaves.empty())
-                    EditFuzzLeaf(world.leaves[op.b % world.leaves.size()].control, op.c);
+                // What the failing preparation left: compared with the other world after the step's operations
+                // (TestRandomizedTwinScenesAgreeWithTheEagerPass).
+                FuzzFailedArrangement failed;
+                std::vector<Control*> nodes;
+                std::vector<size_t> ends;
+                IndexFuzzTree(*world.rootA, nodes, ends);
+                Control* const edited = world.leaves.empty() ? nullptr : world.leaves[op.b % world.leaves.size()].control;
+                for (size_t index = 0u; index < nodes.size(); ++index)
+                {
+                    if (Detail::LayoutArrangementIncompleteForTest(*nodes[index]))
+                        failed.owners.push_back(index);
+                    if (nodes[index] == edited)
+                        failed.edited = index;
+                }
+                world.failedArrangements.push_back(std::move(failed));
+                if (edited)
+                    EditFuzzLeaf(edited, op.c);
             }
             break;
         case 28u:
@@ -1633,15 +1669,16 @@ void TestRandomizedTwinScenesAgreeWithTheEagerPass()
     if (GetEnvironmentVariableW(L"DXUI_LAYOUT_FUZZ_TRACE", value, static_cast<DWORD>(std::size(value))) > 0u)
         Diagnostics::sink = [](std::wstring_view level, std::wstring_view message) noexcept
         { std::wcerr << L"      [" << (Detail::LayoutScopePruningEnabled() ? L"scoped " : L"eager ") << level << L"] " << message << L'\n'; };
-    const auto restoreSink = wil::scope_exit([sink] { Diagnostics::sink = sink; });
-    const bool previous    = Detail::LayoutScopeVerificationEnabled();
-    const auto restore     = wil::scope_exit([previous]
+    const auto restoreSink   = wil::scope_exit([sink] { Diagnostics::sink = sink; });
+    const bool previous      = Detail::LayoutScopeVerificationEnabled();
+    const auto restore       = wil::scope_exit([previous]
     {
         static_cast<void>(Detail::SetLayoutScopeVerificationForTest(previous));
         Detail::SetLayoutScopePruningForTest(true);
     });
-    uint64_t failures      = 0u;
-    uint64_t total         = 0u;
+    uint64_t failures        = 0u;
+    uint64_t total           = 0u;
+    uint64_t oneSidedStimuli = 0u;
     std::array<uint64_t, kFuzzOps.size()> byOp{};
     for (const uint64_t seed : seeds)
     {
@@ -1685,17 +1722,61 @@ void TestRandomizedTwinScenesAgreeWithTheEagerPass()
                         [&]
                 {
                     const Detail::WorkCounterScope scope;
+                    world->failedArrangements.clear();
                     if (std::exchange(world->budgetBig, false))
                         for (size_t index = 0u; index < 2u; ++index)
                             world->budgetLabels[index]->SetText(L"b");
                     for (uint32_t index = 0u; index < count; ++index)
                         ApplyFuzzOp(*world, ops[index]);
+                    if (world->scoped)
+                        verifyMismatches += scope.Delta().layout.scopeVerifyMismatches;
+                });
+            // The failing test control is no layout input, and the worlds' caches differ (the eager pass re-measures more), so
+            // one world's preparation may meet the failure where the other's serves a cached result. An owner whose arrangement
+            // failed in exactly one world keeps its previous geometry there, by contract, until a change below it reaches it:
+            // when the operation's edit is below that owner, both worlds must lay it out again (the eager invalidation in one,
+            // the owner mark in the other) and are compared as they are. Otherwise the difference is expected, and both worlds
+            // get the same stimulus, the eager invalidation of that owner (Detail::InvalidateMeasureForTest). An owner that failed
+            // in both worlds gets nothing, so an edit of a sibling below it stays the test of the owner mark.
+            uint64_t oneSided = 0u;
+            if (scopedWorld.failedArrangements.size() == eagerWorld.failedArrangements.size())
+                for (size_t occurrence = 0u; occurrence < scopedWorld.failedArrangements.size(); ++occurrence)
+                {
+                    const FuzzFailedArrangement& scopedFailed = scopedWorld.failedArrangements[occurrence];
+                    const FuzzFailedArrangement& eagerFailed  = eagerWorld.failedArrangements[occurrence];
+                    std::vector<size_t> owners;
+                    std::ranges::set_symmetric_difference(scopedFailed.owners, eagerFailed.owners, std::back_inserter(owners));
+                    for (const size_t owner : owners)
+                        for (FuzzWorld* world : {&scopedWorld, &eagerWorld})
+                            inWorld(*world,
+                                    [&]
+                            {
+                                std::vector<Control*> nodes;
+                                std::vector<size_t> ends;
+                                IndexFuzzTree(*world->rootA, nodes, ends);
+                                const size_t edited = world->scoped ? scopedFailed.edited : eagerFailed.edited;
+                                if (owner < nodes.size() && ! (edited > owner && edited < ends[owner]))
+                                {
+                                    const Detail::WorkCounterScope scope;
+                                    Detail::InvalidateMeasureForTest(*nodes[owner]);
+                                    oneSided += world->scoped ? 1u : 0u;
+                                    if (world->scoped)
+                                        verifyMismatches += scope.Delta().layout.scopeVerifyMismatches;
+                                }
+                            });
+                }
+            oneSidedStimuli += oneSided;
+            for (FuzzWorld* world : {&scopedWorld, &eagerWorld})
+                inWorld(*world,
+                        [&]
+                {
+                    const Detail::WorkCounterScope scope;
                     world->a->Settle();
                     world->b->Settle();
                     if (probes)
                         ProbeFuzzMeasures(*world, answers[world->scoped ? 0u : 1u]);
                     if (world->scoped)
-                        verifyMismatches = scope.Delta().layout.scopeVerifyMismatches;
+                        verifyMismatches += scope.Delta().layout.scopeVerifyMismatches;
                 });
             std::vector<D2D1_RECT_F> scopedBounds;
             std::vector<D2D1_RECT_F> eagerBounds;
@@ -1768,7 +1849,11 @@ void TestRandomizedTwinScenesAgreeWithTheEagerPass()
     for (size_t index = 0u; index < kFuzzOps.size(); ++index)
         if (byOp[index])
             PrintLine(std::format("    [W6.3] fuzz op '{}' took part in {} failing steps\n", kFuzzOps[index], byOp[index]));
-    PrintLine(std::format("    [W6.3] fuzz: {} steps over {} seeds, {} failing\n", total, seeds.size(), failures));
+    PrintLine(std::format("    [W6.3] fuzz: {} steps over {} seeds, {} failing; {} owners failed in one world only and were invalidated in both\n",
+                          total,
+                          seeds.size(),
+                          failures,
+                          oneSidedStimuli));
     Require(failures == 0u, "W6.3: the scoped world lays out and measures like the eager world after every step of every seed");
 }
 } // namespace

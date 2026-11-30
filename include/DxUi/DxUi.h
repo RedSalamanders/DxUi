@@ -7446,6 +7446,8 @@ private:
     };
     std::vector<DeferredMeasure> _deferredMeasures;
     bool _resolvingDeferredMeasures = false;
+    // Assignments deferred so far: a preparation pass during which one was deferred ends not prepared (PreparePendingPageLayout).
+    uint64_t _deferredMeasureRequests = 0u;
     friend struct LayoutScopeAccess;
     // Debug builds: the whole-layout comparison Detail::SetLayoutScopeVerificationForTest enables.
     void VerifyLayoutScopesForTest(Control& root) noexcept;
