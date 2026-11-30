@@ -1950,7 +1950,7 @@ divide over few; each such fixture records an exception whose finding gives its 
 shared. A fixture that meets the line carries no exception.
 
 The cell line is measured by the receipt's Grid cell probe (plan item `W9.4`; the reading of "per visible single-line
-cell" is the coordinator's, made during the implementation). It is sampled after a sweep of the run's
+cell" was made during the implementation, not by the developer). It is sampled after a sweep of the run's
 `ResourceLifetimeTracker`, which otherwise keeps every layout created since its last sweep alive, in the steady state the
 last phase left. The counter adds two parts and divides them by the visible cells (visible rows times visible columns):
 - the library's own bytes for the Grids' cell entries: the `Grid._cellTextLayouts` registry row, which counts the

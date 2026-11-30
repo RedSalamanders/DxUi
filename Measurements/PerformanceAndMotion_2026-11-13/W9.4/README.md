@@ -29,8 +29,8 @@ The counter is steady-state retained bytes per visible single-line cell, sampled
 tracker. It adds the Grids' registry row (`Grid._cellTextLayouts`: entries, key strings, captured runs and spares) and
 the layouts the Grids still keep times DirectWrite's bytes per layout, measured in the same process (18,267 B). It
 divides by the visible cells: visible rows × visible columns, all single-line on `FX9`. It does not count process-wide
-DirectWrite and Direct2D caches. This reading of "per visible single-line cell" was made during the implementation by
-the coordinator.
+DirectWrite and Direct2D caches. This reading of "per visible single-line cell" was made during the implementation,
+not by the developer.
 
 | `FX9` variant (hardware) | Visible single-line cells | Layout cells: B per cell | Glyph-run cells: B per cell |
 | --- | --- | --- | --- |
@@ -146,7 +146,7 @@ Other fixtures, x64 Release on WARP:
 The C++ allocations are not unchanged; they grow once:
 - the 54 extra allocations happen while the empty spares fill (two blocks per run object, at most 64 objects);
 - the last quarter of the scroll allocates exactly as layout cells do, and so does every frame after the fill;
-- this was accepted as a reading made during the implementation by the coordinator: the rule is about per-frame work,
+- this was accepted as a reading made during the implementation, not by the developer: the rule is about per-frame work,
   and the one-time growth is recorded here and in the plan record.
 
 The test asserts at most 2 × 64 more over the scroll and none more in its last quarter.
