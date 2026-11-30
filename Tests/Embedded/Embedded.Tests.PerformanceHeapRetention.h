@@ -5,6 +5,7 @@
 // Tests/Controls/Controls.Tests.HeapRetention.cpp. Included once, from Embedded.Tests.Embedded.cpp, after the performance
 // fixtures (RunEmbedded) and the counting allocator.
 #include "Support.Tests.HeapWalk.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <format>
 
@@ -273,15 +274,19 @@ inline int RunGridHideCommand(int argc, wchar_t** argv)
 // DebugSetTextLayoutCacheEnabledForTest): what a smaller table, or none, would retain. It changes no product default.
 inline int RunReceiptCommand(int argc, wchar_t** argv)
 {
-    const bool known = argc >= 5 && (std::wstring_view(argv[4]) == L"FX9" || std::wstring_view(argv[4]) == L"FX3");
+    // Clause 1 is FX9's and FX3's; the other embedded fixtures run for W9.5's same-binary comparison of text work (RegionKeep).
+    const PerformanceFixtures::Definition* const found =
+        argc >= 5 ? PerformanceFixtures::FindFixture(PerformanceFixtures::ParseSelection(argv[4]).id) : nullptr;
+    const bool known = found && found->Built() && PerformanceFixtures::Supports(found->hosts, PerformanceFixtures::Host::Embedded) && ! found->variants.empty();
     if ((argc != 5 && argc != 6) || ! known || (std::wstring_view(argv[2]) != L"Warp" && std::wstring_view(argv[2]) != L"Hardware"))
     {
-        std::fputs("--heap-retention-receipt requires Warp|Hardware, an output directory, FX9|FX3 and optionally TableLimit=<n> or TableOff.\n", stderr);
+        std::fputs("--heap-retention-receipt requires Warp|Hardware, an output directory, an embedded FX<N> (FX9 and FX3 for clause 1) and optionally "
+                   "TableLimit=<n>, TableOff or RegionKeep.\n",
+                   stderr);
         return 2;
     }
-    const bool hardware = std::wstring_view(argv[2]) == L"Hardware";
-    const PerformanceFixtures::Definition& fixture =
-        std::wstring_view(argv[4]) == L"FX9" ? PerformanceFixtures::Fx9::kDefinition : PerformanceFixtures::Fx3::kDefinition;
+    const bool hardware                            = std::wstring_view(argv[2]) == L"Hardware";
+    const PerformanceFixtures::Definition& fixture = *found;
     std::string experiment;
     PerformanceFixtures::RunOptions options;
     options.hardware            = hardware;
@@ -303,9 +308,15 @@ inline int RunReceiptCommand(int argc, wchar_t** argv)
             options.beforePhases = [limit](PerformanceFixtures::EmbeddedInstance& instance)
             { instance.View().Controls().DebugSetTextLayoutCacheLimitForTest(limit); };
         }
+        else if (argument == L"RegionKeep")
+        {
+            // W9.5's baseline: region paints release nothing from the host's text layout table, as before W9.5 (process-wide).
+            experiment = "-region-keep";
+            DxUi::Detail::SetTextLayoutRegionReleaseForTest(false);
+        }
         else
         {
-            std::fputs("--heap-retention-receipt: the experiment is TableLimit=<n> or TableOff.\n", stderr);
+            std::fputs("--heap-retention-receipt: the experiment is TableLimit=<n>, TableOff or RegionKeep.\n", stderr);
             return 2;
         }
         std::cout << "Experiment" << experiment << " (test seam, set before the first phase)\n";

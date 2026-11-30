@@ -2466,6 +2466,21 @@ void PaintExtentAccess::AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) no
                clampPx(std::ceil(rectDip.bottom * scale), height)});
 }
 
+RECT PaintExtentAccess::InkPixels(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& inkDip) noexcept
+{
+    const D2D1_RECT_F box = TransformBox(transform, inkDip);
+    const float scale     = PixelScale(host);
+    const auto clampPx    = [](float value, UINT limit) noexcept
+    { return std::isnan(value) ? 0L : static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    RECT rect{clampPx(std::floor(box.left * scale), host._widthPx),
+              clampPx(std::floor(box.top * scale), host._heightPx),
+              clampPx(std::ceil(box.right * scale), host._widthPx),
+              clampPx(std::ceil(box.bottom * scale), host._heightPx)};
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        rect = RECT{};
+    return rect;
+}
+
 void PaintExtentAccess::AddPx(const ControlHost& host, const RECT& rectPx) noexcept
 {
     ControlHost::PaintRegion& region = host._paintRegion;

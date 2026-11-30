@@ -17,6 +17,7 @@
 #pragma warning(pop)
 
 #include "Support.Tests.CallTicks.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <dwmapi.h>
 #include <dxgi.h>
@@ -855,11 +856,17 @@ void TestTooltipDeadlineGatesOnWindowFx14()
 int RunWindowFixtureReceiptCommand(int argc, wchar_t** argv)
 {
     const bool interactive = argc == 5 && std::wstring_view(argv[4]) == L"--interactive";
-    if (argc != 4 && ! interactive)
+    // W9.5's same-binary baseline: region paints release nothing from the host's text layout table, as before W9.5.
+    const bool regionKeep = argc == 5 && std::wstring_view(argv[4]) == L"RegionKeep";
+    if (argc != 4 && ! interactive && ! regionKeep)
     {
-        std::fputs("--fixture-receipt requires FX<N>[@variant] and an output path, and --interactive for an interactive-only fixture.\n", stderr);
+        std::fputs("--fixture-receipt requires FX<N>[@variant] and an output path, and --interactive for an interactive-only fixture "
+                   "(or RegionKeep, W9.5's baseline).\n",
+                   stderr);
         return 2;
     }
+    if (regionKeep)
+        DxUi::Detail::SetTextLayoutRegionReleaseForTest(false);
     const FixtureSelection selection = ParseSelection(argv[2]);
     const Definition* definition     = FindFixture(selection.id);
     const Variant* variant           = definition ? FindVariant(*definition, selection.variant) : nullptr;

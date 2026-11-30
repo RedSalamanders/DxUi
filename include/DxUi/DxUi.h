@@ -7960,14 +7960,26 @@ private:
         float height     = 0.0f;
         // How far the layout's ink reaches beyond its box (IDWriteTextLayout::GetOverhangMetrics), read once when it is made.
         DWRITE_OVERHANG_METRICS overhang{};
+        // Where the entry's string is on screen (W9.5): the device pixels of its ink in the host's view, the union of its places
+        // when it was drawn at more than one since its place was last renewed (drawnTwice), and the host paint that last drew it.
+        // A region paint releases an entry it did not draw whose place it painted over (TextLayoutCacheAccess).
+        RECT drawnPx{};
+        uint32_t lastPaint     = 0u;
+        bool drawnTwice        = false;
+        bool releasedByRegion  = false; // released by a region paint, its key and place kept: a later miss there is counted
+        uint8_t regionAbsences = 0u;    // region paints in a row that painted over its place without drawing it (released at 2)
     };
     friend struct TextLayoutCacheAccess;
     mutable std::vector<RetainedTextLayout> _textLayoutCache;
-    uint64_t _textLayoutPaintGeneration             = 1u;
-    uint64_t _textLayoutCacheTypography             = 0u;    // the typography revision the table's layouts were made under
-    uint32_t _textLayoutPaintDepth                  = 0u;    // host paints in progress; the table serves only inside one
-    bool _textLayoutPaintPartial                    = false; // the outermost paint covers only a region: no new generation
-    size_t _debugTextLayoutCacheLimit               = 0u;    // 0: the bound of DxUi.Internal.h
+    uint64_t _textLayoutPaintGeneration = 1u;
+    uint64_t _textLayoutCacheTypography = 0u;    // the typography revision the table's layouts were made under
+    uint32_t _textLayoutPaintDepth      = 0u;    // host paints in progress; the table serves only inside one
+    uint32_t _textLayoutPaintSerial     = 0u;    // every outermost host paint, whole or region (W9.5)
+    bool _textLayoutPaintPartial        = false; // the outermost paint covers only a region: no new generation
+    bool _textLayoutRegionCompleted     = false; // that region paint painted every rectangle of its region
+    uint8_t _textLayoutRegionCount      = 0u;    // the rectangles it paints, in device pixels of the view
+    std::array<RECT, kPaintRegionRects> _textLayoutRegionRects{};
+    size_t _debugTextLayoutCacheLimit               = 0u; // 0: the bound of DxUi.Internal.h
     bool _debugTextLayoutCacheDisabled              = false;
     mutable bool _fluentIconFontAvailabilityChecked = false;
     mutable bool _fluentIconFontAvailable           = false;

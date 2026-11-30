@@ -6696,6 +6696,44 @@ namespace
 } // namespace
 #endif
 
+namespace
+{
+// W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region; off, as before
+// (Detail::SetTextLayoutRegionReleaseForTest).
+bool g_textLayoutRegionRelease = true;
+// The region paints in a row that must paint over an entry's place without drawing it before it is released.
+constexpr uint8_t kTextLayoutRegionAbsences = 2u;
+
+// Whether a retained string's place on screen is gone for a region paint of `region`: a rectangle encloses it, or the string was
+// drawn at one place only and a rectangle meets it (TextLayoutCacheAccess::BeginPaint).
+[[nodiscard]] bool TextLayoutPlaceGone(const RECT& placePx, bool drawnTwice, std::span<const RECT> region) noexcept
+{
+    if (IsRectEmpty(&placePx) != FALSE)
+        return false;
+    bool meets = false;
+    for (const RECT& rect : region)
+    {
+        if (rect.left <= placePx.left && rect.top <= placePx.top && rect.right >= placePx.right && rect.bottom >= placePx.bottom)
+            return true;
+        meets = meets || (rect.left < placePx.right && placePx.left < rect.right && rect.top < placePx.bottom && placePx.top < rect.bottom);
+    }
+    return meets && ! drawnTwice;
+}
+} // namespace
+
+namespace Detail
+{
+void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept
+{
+    g_textLayoutRegionRelease = enabled;
+}
+
+bool TextLayoutRegionReleaseEnabled() noexcept
+{
+    return g_textLayoutRegionRelease;
+}
+} // namespace Detail
+
 void TextLayoutCacheAccess::Draw(ControlHost& host,
                                  ID2D1RenderTarget* target,
                                  std::wstring_view text,
@@ -6746,13 +6784,51 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
                                    (uint64_t(format->GetTextAlignment()) << 6u) ^ (uint64_t(format->GetParagraphAlignment()) << 4u) ^
                                    (uint64_t(format->GetWordWrapping()) << 1u) ^ uint64_t(format->GetReadingDirection()) * 0x9E37u;
         const uint64_t keyHash   = HashTextLayoutKey(text, width, height, formatKey);
-        bool hit                 = false;
-        auto& entry              = FindTextLayoutEntry(host._textLayoutCache,
-                                                       keyHash,
-                                                       generation,
-                                                       kTextLayoutCacheInitialEntries,
-                                                       host._debugTextLayoutCacheLimit != 0u ? host._debugTextLayoutCacheLimit : kTextLayoutCacheMaxEntries,
-                                                       [&](const ControlHost::RetainedTextLayout& candidate)
+        // Where this draw puts the string's ink, in device pixels of the view (W9.5); the box itself before the layout's
+        // overhang is known. A target that is not the host's own context draws somewhere the host does not know.
+        const bool ownTarget = target == static_cast<ID2D1RenderTarget*>(host._d2dContext.get());
+        D2D1_MATRIX_3X2_F transform{};
+        if (ownTarget)
+            target->GetTransform(&transform);
+        const auto inkPixels = [&](const DWRITE_OVERHANG_METRICS& overhang) noexcept
+        {
+            return ownTarget ? PaintExtentAccess::InkPixels(
+                                   host,
+                                   transform,
+                                   D2D1::RectF(rect.left - overhang.left, rect.top - overhang.top, rect.right + overhang.right, rect.bottom + overhang.bottom))
+                             : RECT{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
+        };
+        // A hit's place: the first draw in a paint renews it when the paint is whole or the old place is gone, and otherwise
+        // joins it; a later draw elsewhere in the same paint joins it. Joined places are drawnTwice.
+        const auto notePlace = [&](ControlHost::RetainedTextLayout& entry, const RECT& placePx, bool unknown) noexcept
+        {
+            const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
+            entry.regionAbsences = 0u; // drawn: its absences start again
+            if (entry.lastPaint != host._textLayoutPaintSerial)
+            {
+                entry.lastPaint = host._textLayoutPaintSerial;
+                if (! host._textLayoutPaintPartial || IsRectEmpty(&entry.drawnPx) != FALSE || TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region))
+                {
+                    entry.drawnPx    = placePx;
+                    entry.drawnTwice = unknown;
+                    return;
+                }
+            }
+            if (EqualRect(&entry.drawnPx, &placePx) == FALSE)
+            {
+                if (IsRectEmpty(&placePx) == FALSE)
+                    static_cast<void>(UnionRect(&entry.drawnPx, &entry.drawnPx, &placePx));
+                entry.drawnTwice = true;
+            }
+            entry.drawnTwice = entry.drawnTwice || unknown;
+        };
+        bool hit    = false;
+        auto& entry = FindTextLayoutEntry(host._textLayoutCache,
+                                          keyHash,
+                                          generation,
+                                          kTextLayoutCacheInitialEntries,
+                                          host._debugTextLayoutCacheLimit != 0u ? host._debugTextLayoutCacheLimit : kTextLayoutCacheMaxEntries,
+                                          [&](const ControlHost::RetainedTextLayout& candidate)
         { return candidate.format.get() == format && candidate.width == width && candidate.height == height && candidate.text == text; },
                                           hit);
         if (hit)
@@ -6765,6 +6841,7 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
 #endif
             ++Detail::Work().text.textLayoutCacheHits;
             entry.lastUse = generation;
+            notePlace(entry, inkPixels(entry.overhang), ! ownTarget);
             noteInk(entry.overhang);
             target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
             return;
@@ -6784,17 +6861,35 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
             drawText();
             return;
         }
+        // Read once per layout; a layout that cannot answer is treated as reaching everywhere.
+        DWRITE_OVERHANG_METRICS overhang{};
+        if (FAILED(layout->GetOverhangMetrics(&overhang)))
+            overhang = DWRITE_OVERHANG_METRICS{width + height, width + height, width + height, width + height};
+        const RECT placePx = inkPixels(overhang);
+        // W9.5: the string laid out again where a region paint released it (that slot of its set still holds its key).
+        const auto ways = std::span(host._textLayoutCache).subspan(FindTextLayoutSetStart(keyHash, host._textLayoutCache.size()), kTextLayoutWays);
+        for (ControlHost::RetainedTextLayout& way : ways)
+            if (way.releasedByRegion && ! way.layout && way.keyHash == keyHash && way.width == width && way.height == height &&
+                EqualRect(&way.drawnPx, &placePx) != FALSE && way.text == text)
+            {
+                ++Detail::Work().text.textLayoutCacheRegionRemisses;
+                way.releasedByRegion = false;
+                break;
+            }
         ReserveTextStorage(entry.text, text.size());
         entry.text.assign(text);
-        entry.format  = format;
-        entry.layout  = std::move(layout);
-        entry.keyHash = keyHash;
-        entry.lastUse = generation;
-        entry.width   = width;
-        entry.height  = height;
-        // Read once per layout; a layout that cannot answer is treated as reaching everywhere.
-        if (FAILED(entry.layout->GetOverhangMetrics(&entry.overhang)))
-            entry.overhang = DWRITE_OVERHANG_METRICS{width + height, width + height, width + height, width + height};
+        entry.format           = format;
+        entry.layout           = std::move(layout);
+        entry.keyHash          = keyHash;
+        entry.lastUse          = generation;
+        entry.width            = width;
+        entry.height           = height;
+        entry.overhang         = overhang;
+        entry.drawnPx          = placePx;
+        entry.drawnTwice       = ! ownTarget;
+        entry.lastPaint        = host._textLayoutPaintSerial;
+        entry.releasedByRegion = false;
+        entry.regionAbsences   = 0u;
         noteInk(entry.overhang);
         ++Detail::Work().text.textLayoutCacheMisses;
         target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
@@ -6809,13 +6904,22 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
     }
 }
 
-void TextLayoutCacheAccess::BeginPaint(ControlHost& host, bool partial) noexcept
+void TextLayoutCacheAccess::BeginPaint(ControlHost& host, bool partial, std::span<const RECT> region) noexcept
 {
     if (host._textLayoutPaintDepth++ != 0u)
         return;
-    // A paint of a region only starts no generation: what it does not draw stays (W4.10).
-    host._textLayoutPaintPartial = partial;
-    if (! partial)
+    ++host._textLayoutPaintSerial;
+    // A paint of a region only starts no generation: what it does not draw outside its region stays (W4.10).
+    host._textLayoutPaintPartial    = partial;
+    host._textLayoutRegionCompleted = false;
+    host._textLayoutRegionCount     = 0u;
+    if (partial)
+    {
+        const size_t count = (std::min)(region.size(), host._textLayoutRegionRects.size());
+        std::copy_n(region.begin(), count, host._textLayoutRegionRects.begin());
+        host._textLayoutRegionCount = static_cast<uint8_t>(count);
+    }
+    else
         ++host._textLayoutPaintGeneration;
     // A new typography revision (a new DirectWrite factory) retires every layout made under the old one.
     if (host._textLayoutCacheTypography != host._typographyRevision)
@@ -6825,12 +6929,51 @@ void TextLayoutCacheAccess::BeginPaint(ControlHost& host, bool partial) noexcept
     }
 }
 
+void TextLayoutCacheAccess::RegionCompleted(ControlHost& host) noexcept
+{
+    if (host._textLayoutPaintDepth != 0u && host._textLayoutPaintPartial)
+        host._textLayoutRegionCompleted = true;
+}
+
+void TextLayoutCacheAccess::PaintWhole(ControlHost& host) noexcept
+{
+    if (host._textLayoutPaintDepth == 0u || ! host._textLayoutPaintPartial || ! g_textLayoutRegionRelease)
+        return;
+    // The rest of this paint is a whole paint: its own paint serial (so every string it draws renews its place) and generation.
+    ++host._textLayoutPaintSerial;
+    ++host._textLayoutPaintGeneration;
+    host._textLayoutPaintPartial    = false;
+    host._textLayoutRegionCompleted = false;
+    host._textLayoutRegionCount     = 0u;
+}
+
 void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
 {
     if (host._textLayoutPaintDepth == 0u || --host._textLayoutPaintDepth != 0u)
         return;
     if (std::exchange(host._textLayoutPaintPartial, false))
+    {
+        // W9.5: a completed region paint releases the strings it painted over and did not draw.
+        if (! std::exchange(host._textLayoutRegionCompleted, false) || ! g_textLayoutRegionRelease)
+            return;
+        const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
+        uint64_t released = 0u;
+        for (ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
+        {
+            if (! entry.layout || entry.lastPaint == host._textLayoutPaintSerial || ! TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region))
+                continue;
+            // Two region paints in a row over its place without drawing it: a string absent from one frame only (a row sliding
+            // out and back, a value changed and changed back) keeps its layout.
+            if (++entry.regionAbsences < kTextLayoutRegionAbsences)
+                continue;
+            entry.layout.reset();
+            entry.format.reset();
+            entry.releasedByRegion = true;
+            ++released;
+        }
+        Detail::Work().text.textLayoutCacheRegionReleases += released;
         return;
+    }
     EndTextLayoutPaint(host._textLayoutCache,
                        host._textLayoutPaintGeneration,
                        kTextLayoutCacheInitialEntries,
@@ -6838,6 +6981,8 @@ void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
     {
         entry.layout.reset();
         entry.format.reset();
+        // A whole paint that does not draw a string shows it nowhere: a later miss of it is not a region's early release.
+        entry.releasedByRegion = false;
     });
 }
 
@@ -8121,8 +8266,8 @@ try
         if (tracedPrepare) [[unlikely]]
             Detail::Trace::PrepareBegin(_trace);
         // One generation of the retained text layouts; the strings this paint does not draw release theirs when it ends. A region
-        // frame starts none and releases nothing (W4.10).
-        const TextLayoutPaintScope textLayoutPaint(*this, isPartialDirty);
+        // frame starts none (W4.10) and releases only the strings inside its rectangles that it did not draw (W9.5).
+        TextLayoutPaintScope textLayoutPaint(*this, isPartialDirty, std::span<const RECT>(presentRects.data(), presentRectCount));
         // The paint clip children are culled against (W4.10): each region rectangle in turn, or the whole window.
         const PaintExtentAccess::ClipScope paintClip(*this);
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -8274,9 +8419,12 @@ try
                 paintedWhole = true;
                 ++Detail::Work().frame.wholeFramesClipDependent;
             }
+            else
+                textLayoutPaint.RegionCompleted();
         }
         if (paintedWhole)
         {
+            textLayoutPaint.PaintWhole();
             PaintExtentAccess::SetPaintArea(*this, nullptr);
             if (! paintArea(GetClientBoundsDip(), false))
             {

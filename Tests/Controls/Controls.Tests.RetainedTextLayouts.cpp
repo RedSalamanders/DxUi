@@ -1,9 +1,11 @@
 #include "Controls.Tests.RetainedTextLayouts.h"
 
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 #include "GraphicsFixture.h"
+#include "Support.Tests.PresentedWindowCapture.h"
 
 #include <array>
 #include <cmath>
@@ -760,4 +762,369 @@ void TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint()
         host.SetFocusControl(nullptr, false);
         SetParent(window.Hwnd(), nullptr);
     }
+}
+
+// ---- W9.5: a region paint ends a generation for the strings inside its region --------------------------------------------
+namespace
+{
+// Draws its strings one per 14-DIP row from its top-left; declared, so an invalidation of it repaints only its bounds.
+class RegionStrip final : public Control
+{
+public:
+    RegionStrip()
+    {
+        DeclarePaintOverhang();
+    }
+    RegionStrip(const RegionStrip&)            = delete;
+    RegionStrip& operator=(const RegionStrip&) = delete;
+    RegionStrip(RegionStrip&&)                 = delete;
+    RegionStrip& operator=(RegionStrip&&)      = delete;
+    ~RegionStrip() override                    = default;
+
+    std::vector<std::wstring> strings;
+
+    // Its own invalidation: its bounds join the host's paint region.
+    void Repaint() const noexcept
+    {
+        RequestInvalidate();
+    }
+
+    void Paint(ControlHost& host) const override
+    {
+        const D2D1_RECT_F bounds = GetBounds();
+        for (size_t index = 0u; index < strings.size(); ++index)
+        {
+            const float top = bounds.top + 2.0f + static_cast<float>(index) * 14.0f;
+            DrawCenteredText(host,
+                             strings[index],
+                             D2D1::RectF(bounds.left + 2.0f, top, bounds.left + 142.0f, top + 14.0f),
+                             FontRole::Small,
+                             host.GetTheme().text,
+                             DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+    }
+};
+
+// What one step of a region scenario saw, and the resident entries after it.
+struct RegionStep
+{
+    uint64_t misses                                              = 0u;
+    uint64_t hits                                                = 0u;
+    uint64_t releases                                            = 0u;
+    uint64_t remisses                                            = 0u;
+    uint64_t regionRects                                         = 0u; // region rectangles painted (embedded) or partial presents (window)
+    uint64_t wholeFrames                                         = 0u; // whole preparations (embedded) or whole presents (window)
+    size_t entries                                               = 0u;
+    friend bool operator==(const RegionStep&, const RegionStep&) = default;
+};
+
+std::vector<std::wstring> Strings(std::wstring_view prefix, size_t first, size_t count)
+{
+    std::vector<std::wstring> strings;
+    for (size_t index = first; index < first + count; ++index)
+        strings.push_back(std::format(L"{}{}", prefix, index));
+    return strings;
+}
+
+// The scene on both hosts: strips A and B side by side, ten strings each and the same string "Shared" in the same box size (one
+// entry drawn at two places), and an empty strip E below A.
+struct RegionScene
+{
+    RegionStrip* a = nullptr;
+    RegionStrip* b = nullptr;
+    RegionStrip* e = nullptr;
+    void Build(ControlHost& host)
+    {
+        auto root = std::make_unique<Panel>();
+        a         = root->AddChild<RegionStrip>();
+        b         = root->AddChild<RegionStrip>();
+        e         = root->AddChild<RegionStrip>();
+        a->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 170.0f));
+        b->SetBounds(D2D1::RectF(160.0f, 0.0f, 310.0f, 170.0f));
+        e->SetBounds(D2D1::RectF(0.0f, 180.0f, 150.0f, 230.0f));
+        a->strings = Strings(L"Alpha ", 0u, 10u);
+        a->strings.push_back(L"Shared");
+        b->strings = Strings(L"Beta ", 0u, 10u);
+        b->strings.push_back(L"Shared");
+        host.SetRoot(std::move(root));
+    }
+};
+
+[[nodiscard]] RegionStep StepOf(const Detail::WorkCounters& work, size_t entries) noexcept
+{
+    return RegionStep{work.text.textLayoutCacheMisses,
+                      work.text.textLayoutCacheHits,
+                      work.text.textLayoutCacheRegionReleases,
+                      work.text.textLayoutCacheRegionRemisses,
+                      work.frame.paintRegionRects + work.frame.presentsPartial,
+                      work.frame.paintRegionFull + (work.frame.presents - work.frame.presentsPartial),
+                      entries};
+}
+
+// The scenario through `frame` (a whole frame for nullptr, otherwise a region frame of that strip): every step's figures.
+template <typename Frame> std::vector<RegionStep> RunRegionScenario(RegionScene& scene, const Frame& frame)
+{
+    const auto alpha = [&](size_t first) { scene.a->strings = Strings(L"Alpha ", first, 10u); };
+    std::vector<RegionStep> steps;
+    steps.push_back(frame(nullptr)); // 0: whole, 21 strings
+    // 1: A scrolls by one and stops drawing "Shared": "Alpha 0" is absent once and stays; "Shared" (two places, one of them
+    // outside A) stays; B's strings are not drawn and stay.
+    alpha(1u);
+    steps.push_back(frame(scene.a));
+    // 2-21: twenty more region paints of A, each a scroll by one: each releases the string absent from two in a row.
+    for (size_t scroll = 2u; scroll <= 21u; ++scroll)
+    {
+        alpha(scroll);
+        steps.push_back(frame(scene.a));
+    }
+    // 22: a region paint of the empty strip draws nothing; it does not paint over A, so it neither counts nor resets A's.
+    steps.push_back(frame(scene.e));
+    // 23: A scrolls back by two: "Alpha 20" was absent once and is drawn again from its layout; "Alpha 19", released at 21,
+    // is laid out again at the very place it was released from (counted).
+    alpha(19u);
+    steps.push_back(frame(scene.a));
+    // 24: a whole frame: B's strings and "Shared" are hits, as are A's resident ones.
+    steps.push_back(frame(nullptr));
+    // 25-31: "Blink" at the end of A, present and absent: absent once and back (kept, no layout), absent once again with a
+    // region paint that does not cover it in between (no reset), and absent a second time (released).
+    const auto blink = [&](bool shown)
+    {
+        alpha(19u);
+        if (shown)
+            scene.a->strings.push_back(L"Blink");
+    };
+    blink(true); // 25
+    steps.push_back(frame(scene.a));
+    blink(false); // 26
+    steps.push_back(frame(scene.a));
+    blink(true); // 27
+    steps.push_back(frame(scene.a));
+    blink(false); // 28
+    steps.push_back(frame(scene.a));
+    steps.push_back(frame(scene.e)); // 29
+    steps.push_back(frame(scene.a)); // 30
+    blink(true);                     // 31
+    steps.push_back(frame(scene.a));
+    return steps;
+}
+
+void CheckRegionScenario(const std::vector<RegionStep>& steps, bool regionRelease, const char* hostName)
+{
+    Require(steps.size() == 32u, "the region scenario ran every step");
+    for (size_t step = 0u; step < steps.size(); ++step)
+        if (step < 3u || step >= 21u)
+            std::cerr << std::format(
+                "    [W9.5] {} step {}: misses {}, hits {}, region releases {}, re-misses {}, region rectangles {}, whole frames {}, entries {}\n",
+                hostName,
+                step,
+                steps[step].misses,
+                steps[step].hits,
+                steps[step].releases,
+                steps[step].remisses,
+                steps[step].regionRects,
+                steps[step].wholeFrames,
+                steps[step].entries);
+    // A window host laid its strings out for its show already: its first whole frame here hits them.
+    // 22 draws of 21 strings ("Shared" twice).
+    Require(steps[0].misses + steps[0].hits == 22u && steps[0].entries == 21u && steps[0].wholeFrames == 1u, "the first whole frame retains its 21 strings");
+    for (size_t step = 1u; step < steps.size(); ++step)
+        Require(step == 24u || (steps[step].regionRects != 0u && steps[step].wholeFrames == 0u), "each scenario step but 0 and 24 is a region frame");
+    Require(steps[24].wholeFrames == 1u, "step 24 is a whole frame");
+    uint64_t releases = 0u;
+    for (const RegionStep& step : steps)
+        releases += step.releases;
+    if (regionRelease)
+    {
+        Require(steps[1].misses == 1u && steps[1].releases == 0u && steps[1].entries == 22u,
+                "a string absent from one region paint keeps its layout; the string at two places stays");
+        for (size_t step = 2u; step <= 21u; ++step)
+            Require(steps[step].misses == 1u && steps[step].releases == 1u && steps[step].entries == 22u,
+                    "a string absent from two region paints in a row is released; the strings outside the region stay");
+        Require(steps[22].misses == 0u && steps[22].hits == 0u && steps[22].releases == 0u && steps[22].entries == 22u,
+                "a region paint that draws nothing releases nothing");
+        Require(steps[23].misses == 1u && steps[23].remisses == 1u && steps[23].releases == 0u && steps[23].entries == 23u,
+                "a string absent once is drawn from its layout again; one laid out again where a region released it is counted");
+        Require(steps[24].misses == 0u && steps[24].hits == 21u && steps[24].entries == 21u,
+                "after any number of region paints the strings outside them are still retained: the whole frame creates nothing");
+        Require(steps[25].misses == 1u && steps[25].entries == 22u, "a new string is laid out once");
+        Require(steps[26].releases == 0u && steps[26].entries == 22u, "absent once: kept");
+        Require(steps[27].misses == 0u && steps[27].hits == 11u, "back after one absence: drawn from its layout, nothing created");
+        Require(steps[28].releases == 0u && steps[29].releases == 0u && steps[29].hits == 0u,
+                "absent once again; a paint that does not cover it changes nothing");
+        Require(steps[30].releases == 1u && steps[30].entries == 21u, "the second covering absence in a row releases it");
+        Require(steps[31].misses == 1u && steps[31].remisses == 1u, "laid out again at the place it was released from, counted");
+    }
+    else
+    {
+        // As before W9.5: a region paint releases nothing, so the strings that left the region stay until a whole paint.
+        Require(releases == 0u && steps[21].entries == 42u, "without the region release every scrolled-out string stays resident");
+        Require(steps[24].entries == 21u, "the next whole frame releases what it did not draw");
+    }
+    std::cerr << std::format("    [W9.5] {} ({}): {} region releases over 30 region frames, {} re-misses, {} entries resident after the scroll\n",
+                             hostName,
+                             regionRelease ? "region release" : "as before W9.5",
+                             releases,
+                             steps[23].remisses + steps[31].remisses,
+                             steps[21].entries);
+}
+
+// Sets the frame verifier and the region release for a scope.
+class RegionSwitches final
+{
+public:
+    RegionSwitches(bool verify, bool regionRelease) noexcept
+        : _verify(Detail::GetPaintRegionVerificationForTest()),
+          _release(Detail::TextLayoutRegionReleaseEnabled())
+    {
+        Detail::SetPaintRegionVerificationForTest(verify);
+        Detail::SetTextLayoutRegionReleaseForTest(regionRelease);
+    }
+    ~RegionSwitches()
+    {
+        Detail::SetPaintRegionVerificationForTest(_verify);
+        Detail::SetTextLayoutRegionReleaseForTest(_release);
+    }
+    RegionSwitches(const RegionSwitches&)            = delete;
+    RegionSwitches& operator=(const RegionSwitches&) = delete;
+    RegionSwitches(RegionSwitches&&)                 = delete;
+    RegionSwitches& operator=(RegionSwitches&&)      = delete;
+
+private:
+    bool _verify  = false;
+    bool _release = true;
+};
+
+std::vector<RegionStep> RunEmbeddedRegionScenario(bool verify, bool regionRelease, size_t limit = 0u)
+{
+    GraphicsFixture gpu;
+    gpu.width  = 400u;
+    gpu.height = 300u;
+    RequireSucceeded(gpu.Create(), "region scenario WARP device");
+    std::shared_ptr<GraphicsDevice> graphics;
+    RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), graphics), "region scenario graphics device");
+    EmbeddedHost view;
+    RequireSucceeded(view.Attach(std::move(graphics), StoppedTestClock()), "region scenario view attaches");
+    auto theme          = MakeDefaultThemePalette(true);
+    theme.reducedMotion = true;
+    view.Controls().SetTheme(theme);
+    view.Controls().DebugSetTextLayoutCacheLimitForTest(limit);
+    RegionScene scene;
+    scene.Build(view.Controls());
+    const RegionSwitches switches(verify, regionRelease);
+    uint64_t verifiedBefore = 0u, mismatchesBefore = 0u;
+    Detail::GetPaintRegionVerificationTotalsForTest(verifiedBefore, mismatchesBefore);
+    const auto frame = [&](RegionStrip* region)
+    {
+        if (region)
+            region->Repaint();
+        else
+            view.MarkDirty();
+        const Detail::WorkCounterScope scope;
+        RequireSucceeded(view.Prepare(gpu.width, gpu.height), "region scenario preparation");
+        const Detail::WorkCounters work = scope.Delta();
+        gpu.Bind();
+        RequireSucceeded(view.Composite(gpu.context.get(), gpu.Viewport()), "region scenario composition");
+        return StepOf(work, view.Controls().DebugGetTextLayoutCacheEntries());
+    };
+    std::vector<RegionStep> steps = RunRegionScenario(scene, frame);
+    uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
+    Detail::GetPaintRegionVerificationTotalsForTest(verifiedAfter, mismatchesAfter);
+    Require(mismatchesAfter == mismatchesBefore, "every verified region frame of the scenario equals its whole repaint");
+    Require(! verify || verifiedAfter >= verifiedBefore + 23u, "the frame verifier checked every region frame of the scenario");
+    if (limit != 0u)
+        Require(view.Controls().DebugGetTextLayoutCacheCapacity() <= limit, "region paints keep the table within its ceiling");
+    view.Detach();
+    return steps;
+}
+
+std::vector<RegionStep> RunWindowRegionScenario(bool verify, bool regionRelease)
+{
+    std::vector<RegionStep> steps;
+    std::exception_ptr failure;
+    std::jthread fixture([&]
+    {
+        try
+        {
+            const auto apartment = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+            DxUi::TestSupport::ScopedWindowActivationBlocker blocker;
+            Require(blocker.Start(), "the window region scenario cannot activate or focus desktop windows");
+            const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+            AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+            WindowHost& host    = window.Host();
+            auto theme          = host.GetTheme();
+            theme.reducedMotion = true;
+            host.SetTheme(theme);
+            RegionScene scene;
+            scene.Build(host);
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{400, 300}), "the region window shows off-screen without activation");
+            PumpFor(200u);
+            const RegionSwitches switches(verify, regionRelease);
+            uint64_t verifiedBefore = 0u, mismatchesBefore = 0u;
+            Detail::GetWindowFrameVerificationTotalsForTest(verifiedBefore, mismatchesBefore);
+            const float scale = static_cast<float>(host.GetDpi()) / 96.0f;
+            const auto frame  = [&](RegionStrip* region)
+            {
+                RECT dirty{};
+                if (region)
+                {
+                    const D2D1_RECT_F bounds = region->GetBounds();
+                    dirty                    = RECT{static_cast<LONG>(std::floor(bounds.left * scale)),
+                                                    static_cast<LONG>(std::floor(bounds.top * scale)),
+                                                    static_cast<LONG>(std::ceil(bounds.right * scale)),
+                                                    static_cast<LONG>(std::ceil(bounds.bottom * scale))};
+                }
+                else
+                {
+                    host.Invalidate();
+                    static_cast<void>(GetClientRect(window.Hwnd(), &dirty));
+                }
+                const Detail::WorkCounterScope scope;
+                host.DebugRenderDirtyRectForTest(dirty);
+                return StepOf(scope.Delta(), host.DebugGetTextLayoutCacheEntries());
+            };
+            steps                  = RunRegionScenario(scene, frame);
+            uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
+            Detail::GetWindowFrameVerificationTotalsForTest(verifiedAfter, mismatchesAfter);
+            Require(mismatchesAfter == mismatchesBefore, "every verified region frame of the window scenario equals its whole repaint");
+            Require(! verify || verifiedAfter >= verifiedBefore + 23u, "the window frame verifier checked every region frame of the scenario");
+            Require(blocker.BlockedActivationCount() == 0u && blocker.BlockedFocusCount() == 0u, "the window region scenario never tried to activate or focus");
+        }
+        catch (const std::exception&)
+        {
+            failure = std::current_exception(); // Test-only cross-thread result.
+        }
+    });
+    fixture.join();
+    if (failure)
+        std::rethrow_exception(failure);
+    return steps;
+}
+} // namespace
+
+void TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion()
+{
+    // The frame verifier's reference paint works on a table of its own: the same counts with it on and off.
+    const std::vector<RegionStep> verified   = RunEmbeddedRegionScenario(true, true);
+    const std::vector<RegionStep> unverified = RunEmbeddedRegionScenario(false, true);
+    Require(verified == unverified, "the embedded region scenario counts the same with the frame verifier on and off");
+    CheckRegionScenario(verified, true, "embedded");
+    // Negative control: the behaviour before W9.5, through the seam, keeps every string that left the region.
+    CheckRegionScenario(RunEmbeddedRegionScenario(false, false), false, "embedded");
+    // The ceiling still holds: at 32 entries region paints never grow the table past it.
+    for (const RegionStep& step : RunEmbeddedRegionScenario(false, true, 32u))
+        Require(step.entries <= 32u, "region paints never hold more entries than the ceiling");
+}
+
+void TestRetainedTextLayoutsWindowRegionPaintReleasesWhatLeftItsRegion()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("the window region scenario needs an interactive desktop compositor");
+        return;
+    }
+    const std::vector<RegionStep> verified   = RunWindowRegionScenario(true, true);
+    const std::vector<RegionStep> unverified = RunWindowRegionScenario(false, true);
+    Require(verified == unverified, "the window region scenario counts the same with the frame verifier on and off");
+    CheckRegionScenario(verified, true, "window host");
+    CheckRegionScenario(RunWindowRegionScenario(false, false), false, "window host");
 }

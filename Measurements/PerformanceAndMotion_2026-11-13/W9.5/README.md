@@ -20,16 +20,19 @@ unchanged.
 
 | Clause | Figure (x64 Release, five fresh processes) | Bound | Verdict |
 | --- | --- | --- | --- |
-| 1. `FX9` 10 s: free-but-committed growth after warm-up | hardware 11,972,304 to 17,405,216 B | 2,000,000 B | **NOT MET** |
-| 1. `FX3`: free-but-committed growth after warm-up | hardware 138,448 to 423,568 B | 2,000,000 B | met |
+| 1. `FX9` 10 s: free-but-committed growth after warm-up, after the correction (section 1a) | hardware -118,000 to -117,984 B | 2,000,000 B | met in 5 of 5 |
+| 1. `FX3`: the same, after the correction | hardware 164,784 to 1,528,944 B | 2,000,000 B | met in 5 of 5 |
+| 1. `FX9`, before the correction | hardware 11,972,304 to 17,405,216 B | 2,000,000 B | **NOT MET** |
+| 1. `FX3`, before the correction | hardware 138,448 to 423,568 B | 2,000,000 B | met |
 | 2, restated. hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | 626,688 to 643,072 B | 1,000,000 B | met in 5 of 5 |
 | 3, restated. idle native window, private above its device stack at 1080p (`G13`) | hardware 7,213,056 to 8,781,824 B | 8,000,000 B | **met in 3 of 5** |
 | the device stack's own cost (recorded, not bounded) | hardware 57,561,088 to 58,204,160 B; WARP 2,068,480 to 2,379,776 B | none | recorded |
 | 2, original. hardware `FX13`: after hide, private bytes within 1 MB of pre-show | 64,606,208 to 66,093,056 B above pre-show | 1,000,000 B | **NOT MET** |
 | 3, original. idle native window, private above process entry at 1080p (`G13`) | hardware 65,564,672 to 67,043,328 B | 8,000,000 B | **NOT MET** |
 
-WARP, labelled, beside the hardware figures: clause 1 `FX9` 37,666,384 to 45,578,416 B and `FX3` 4,572,768 to
-5,773,792 B (both NOT MET); restated clause 2 -315,392 to 1,343,488 B (met in 4 of 5), restated clause 3 10,653,696 to
+WARP, labelled, beside the hardware figures: clause 1 after the correction `FX9` 8,150,672 to 11,459,008 B and `FX3`
+4,905,760 to 5,928,368 B (both NOT MET: WARP's own heap use, section 1a); before it `FX9` 37,666,384 to 45,578,416 B and
+`FX3` 4,572,768 to 5,773,792 B (both NOT MET); restated clause 2 -315,392 to 1,343,488 B (met in 4 of 5), restated clause 3 10,653,696 to
 11,571,200 B (met in 0 of 5); original clauses: after hide 6,889,472 to 7,720,960 B above pre-show, idle 12,849,152 to
 14,106,624 B above entry (NOT MET). Every value follows; the restated clauses in [section 3a](#3a-the-restated-clauses-2-and-3).
 
@@ -91,6 +94,90 @@ In every `FX9` run the peak is the walk at step 19 of `tree-keys`, the phase aft
 - WARP adds its own: on WARP the same scroll ends with heap live 94.3 to 101.3 MB (hardware 57.7 MB), and `FX3`, which
   grows at most 0.42 MB on hardware, grows 4.6 to 5.8 MB on WARP from its first wheel phase, in 1-8 KB blocks. Binary and
   scene are the same, so the difference is WARP's rendering memory in the process heap.
+
+## 1a. Clause 1 after the correction of the host text layout table
+
+The cause found above is corrected (the W9.5 correction, [retained text layouts](../../../Specs/Core/Core_PerformanceAndResources.md#retained-text-layouts)):
+a region paint still starts no generation of the host's text layout table, and now ends one for the strings inside its
+region. Every entry records where its string's ink is on screen (device pixels of the view, joined when the same entry is
+drawn at more than one place). At the end of a region paint that painted all its rectangles, an entry it did not draw whose
+place is gone (enclosed by one rectangle, or met by one for an entry drawn at one place only) counts an absence, and is
+released at its second absence in a row: a region paint that does not paint over its place neither counts nor resets it, and
+a draw resets it. The table's ceiling, its key and what a whole paint does are unchanged. The figures before the correction
+above are kept as they were measured.
+
+Measured on 30 November 2026, x64 Release, the same probe, command and method as section 1 (one fixture per fresh process,
+five per fixture and adapter); every line in `receipts/runs-x64-release-corrected.txt`:
+
+| Fixture, adapter | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Verdict | Before the correction |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `FX9`, hardware | -117,984 | -117,984 | -117,984 | -118,000 | -118,000 | met in 5 of 5 | 11,972,304 to 17,405,216, NOT MET |
+| `FX3`, hardware | 334,224 | 410,720 | 164,784 | 1,528,944 | 345,056 | met in 5 of 5 | 138,448 to 423,568, met |
+| `FX9`, WARP | 8,953,120 | 8,150,672 | 8,244,816 | 11,459,008 | 9,552,592 | NOT MET | 37,666,384 to 45,578,416, NOT MET |
+| `FX3`, WARP | 5,801,072 | 5,184,096 | 5,928,368 | 4,905,760 | 5,383,120 | NOT MET | 4,572,768 to 5,773,792, NOT MET |
+
+- Hardware `FX9`: the peak is now at the end of `hover`, before any scroll; the 10 s `Tree` scroll adds none. During it the
+  table releases 3,594 layouts at the region paints that scrolled their strings out.
+- WARP `FX9`, shown: the fixture runner's `trackedLiveBytes` (live C++ bytes through the test executable's counting
+  `operator new` since the scene build: every C++ allocation of DxUi and of the test, not a system component's `HeapAlloc`)
+  is 90,850 B after the `Grid` scroll and 92,322 B after the `Tree` scroll on both adapters alike, and the table's counters
+  of the `Tree` phase are the same on both; over that phase the heap's live bytes stay flat on hardware (21,321,838 to
+  21,326,922 B, run 1 of the first set) and grow by 52.5 MB on WARP (16.8 to 69.4 MB). The growth is therefore not DxUi's
+  allocations and happens only on the software adapter; that it is WARP's rasterizer rather than another component of the
+  WARP path is inferred. `FX3` on WARP, where the table does nothing, shows the same kind of growth (section 1).
+- `FX3` does not scroll text by region paints: its table counters are equal with and without the correction (below). Its
+  hardware run 4 (1,528,944 B) is the highest of the ten hardware `FX3` runs measured; its text work is the same as the others'.
+
+### Re-layouts against the table as shipped
+
+The same binary with the correction switched off by a test seam (`--heap-retention-receipt Hardware <dir> FX<N> RegionKeep`
+on the embedded host, `--fixture-receipt FX<N> <out> RegionKeep` on the window host, WARP), one run each; the counters are
+deterministic. Per phase, corrected / before: `DrawText` re-layouts (`resources.implicitTextLayout.created`) and text layouts
+created (`resources.textLayout.created`). Every phase not listed is equal in both (all phases of `FX3`, `FX5` and `FX1` on
+both hosts and of `FX12`, `value` included; `FX11` except its `Tree` phases). The whole comparison is in
+`receipts/text-work-corrected-x64-release.txt`.
+
+| Fixture, host | Phase | `DrawText` re-layouts | Layouts created | Region releases | Re-misses at the same place |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `FX9`, embedded | `tree` (10 s scroll) | 0 / 13,068 | 4,800 / 3,220 | 3,594 | 0 |
+| `FX9`, embedded | `tree-keys` | 0 / 0 | 80 / 105 | 80 | 0 |
+| `FX11`, embedded | `tree-expand-30hz` / `tree-collapse-30hz` | 0 / 0 | 18 / 16, 20 / 17 | 14, 13 | 0, 0 |
+| `FX11`, embedded | `tree-expand-60hz` / `tree-collapse-60hz` | 0 / 0 | 32 / 24, 32 / 20 | 26, 23 | 0, 0 |
+| `FX11`, embedded | `tree-expand-144hz` / `tree-collapse-144hz` | 0 / 0 | 57 / 30, 65 / 29 | 52, 58 | 1, 5 |
+| `FX11`, embedded | `tree-expand-240hz` / `tree-collapse-240hz` | 0 / 0 | 101 / 38, 97 / 28 | 94, 88 | 1, 5 |
+| `FX11`, window | `tree-expand-30hz` / `tree-collapse-30hz` | 0 / 0 | 16 / 16, 15 / 6 | 16, 9 | 0, 0 |
+| `FX11`, window | `tree-expand-60hz` / `tree-collapse-60hz` | 0 / 0 | 29 / 22, 28 / 9 | 27, 22 | 0, 0 |
+| `FX11`, window | `tree-expand-144hz` / `tree-collapse-144hz` | 0 / 0 | 61 / 30, 63 / 12 | 60, 58 | 1, 3 |
+| `FX11`, window | `tree-expand-240hz` / `tree-collapse-240hz` | 0 / 0 | 104 / 35, 89 / 10 | 101, 84 | 1, 4 |
+
+What the rises are:
+- `FX9` `tree`: strings scrolled out are released and laid out again when the scroll brings them back; none returned to
+  the place it was released from (0 re-misses), so none was released while on screen. The shipped table kept them until it
+  was full and then drew 13,068 strings through `DrawText`, each a layout of its own: the scroll's layout work is 4,800
+  against 16,288.
+- `FX11`'s `Tree` expand and collapse animations. Shown, with a local trace of every miss (not committed): of `FX11`'s 479
+  misses only 131 have a row box exactly 28 DIP high; the others are the same strings, in the same format, at neighbouring
+  floats, because a sliding row's box height is computed from fractional positions. Three keys of one string, width 184
+  (`0x43380000`): `Item 1.2` at height 27.9999962 (`0x41dffffe`), 28 (`0x41e00000`) and 28.0000038 (`0x41e00001`); `Item
+  1.4` occurs at five heights from 27.9999924 to 28.0000076. The table keys a layout by its exact box size, so each variant
+  is a key of its own; the shipped table kept every variant, and releasing what leaves the screen lays them out again. It is
+  not fixed by this item (a follow-up of its own).
+- With a release at the first absence (measured first, same method; its comparison is not kept as a receipt) `FX12`
+  `value` rose to 4 / 2 layouts created; two absences in a row removed that rise (2 / 2) and halved `FX11`'s.
+
+`FX11`'s `Tree` phases, layouts created, three ways: before the correction, released at the first absence, released at the
+second (the correction as built). The rise that remains is the float-key cause above, which this item does not fix.
+
+| Host | Phase | 30 Hz | 60 Hz | 144 Hz | 240 Hz |
+| --- | --- | --- | --- | --- | --- |
+| embedded | `tree-expand`: before / first absence / second | 16 / 26 / 18 | 24 / 47 / 32 | 30 / 100 / 57 | 38 / 172 / 101 |
+| embedded | `tree-collapse`: before / first absence / second | 17 / 23 / 20 | 20 / 44 / 32 | 29 / 103 / 65 | 28 / 142 / 97 |
+| window | `tree-expand`: before / first absence / second | 16 / 28 / 16 | 22 / 40 / 29 | 30 / 103 / 61 | 35 / 185 / 104 |
+| window | `tree-collapse`: before / first absence / second | 6 / 21 / 15 | 9 / 38 / 28 | 12 / 99 / 63 | 10 / 136 / 89 |
+
+Cost, not judged in time (shared machine): each entry holds 24 B for its place and the paint that last drew it, and 1 B for
+its absences (in the padding: 88 to 112 B by count in Release); each draw through the table reads the target's transform
+once; a completed region frame walks the table once.
 
 ## 2. Clause 2 as first worded: after hide, private bytes within 1 MB of pre-show
 
@@ -352,7 +439,8 @@ Measured or estimated effects, for the developer to choose from. None is a decis
 - Clause 1, `FX9`:
   - A. Make a region paint end a generation for the strings inside its region (release the entries the region covered but
     did not draw). Estimated: the table then holds what is on screen, as with the 64-entry or disabled table measured above
-    (clause 1 met), while keeping the hits of strings that stay on screen. Not built; its hit rate is an estimate.
+    (clause 1 met), while keeping the hits of strings that stay on screen. Built as the W9.5 correction; measured in
+    section 1a (clause 1 met on hardware).
   - B. Lower `kTextLayoutCacheMaxEntries`. Measured: 256 entries 2.1-2.2 MB (not met), 64 entries met. Cost: during the
     `Tree` scroll 29,608 `DrawText` re-layouts at 64 entries against 13,068, and `FX12`'s 1,014 distinct strings would
     no longer fit (the bound's own reason, `src/Controls/DxUi.Internal.h`).

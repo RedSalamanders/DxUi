@@ -119,7 +119,10 @@
                                          not positive and finite, a string over 4,096 units, or the test seam. */                                              \
     X(text, textLayoutCacheHits)      /* Host-drawn strings drawn with a layout the host's table already held. */                                              \
     X(text, textLayoutCacheMisses)    /* Host-drawn strings whose layout the host's table created and kept. */                                                 \
-    X(text, textLayoutCacheOverflows) /* Host-drawn strings drawn through DrawText because the table was at its bound and every way of the set was in use. */
+    X(text, textLayoutCacheOverflows) /* Host-drawn strings drawn through DrawText because the table was at its bound and every way of the set was in use. */  \
+    X(text, textLayoutCacheRegionReleases) /* Retained layouts a region paint released: not drawn by it, and their place on screen was inside it (W9.5). */    \
+    X(text,                                                                                                                                                    \
+      textLayoutCacheRegionRemisses) /* Host-drawn strings laid out again at the very place a region paint released them from, its slot still holding them. */
 
 // Popups and menus.
 #define DXUI_WORK_COUNTERS_POPUPS(X)                                                                                                                           \

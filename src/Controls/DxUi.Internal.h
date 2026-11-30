@@ -499,9 +499,12 @@ void EndTextLayoutPaint(std::vector<Entry>& table, uint64_t generation, size_t i
 // which allocates nothing), its format (held) and the exact width and height of its box; a layout of that size drawn at
 // the box's origin with the caller's options draws what DrawText draws. A string longer than kMaxRetainedTextLayoutUnits,
 // an empty, negative or non-finite box, a draw outside a host paint, and a string meeting a full set at the bound (whose
-// ways this paint uses: none is evicted for it) are drawn through DrawText instead, and counted. Each host paint is one
+// ways this paint uses: none is evicted for it) are drawn through DrawText instead, and counted. Each whole host paint is one
 // generation: the entries it did not draw release their layouts when it ends, so the table holds the strings of the last
-// paint. A hidden, detached or device-replaced host and a new typography revision keep none.
+// paint. A paint of a region only (W4.10, W4.9) starts no generation, so it evicts nothing its view still shows, and ends one
+// for the strings inside the region (W9.5): every entry records where its ink is on screen, and an entry that two region
+// paints in a row painted over without drawing it is released. A hidden, detached or device-replaced host and a new
+// typography revision keep none.
 inline constexpr size_t kTextLayoutCacheInitialEntries = 32u;
 // The bound balances memory against layout work (W2.1 receipt, "Bound"). DirectWrite keeps about 18 KB of live heap per
 // retained short string (about 27 KB of private bytes with the heap's own retention), which the registry's byte count (the
@@ -522,9 +525,30 @@ struct TextLayoutCacheAccess final
                      const D2D1_RECT_F& rect,
                      ID2D1Brush* brush,
                      D2D1_DRAW_TEXT_OPTIONS options) noexcept;
-    // A host paint: nested paints share the outer one's generation. A paint of a region only (W4.10) starts no generation and
-    // releases nothing when it ends: the table keeps the strings of the last paint of the whole view.
-    static void BeginPaint(ControlHost& host, bool partial = false) noexcept;
+    // A host paint: nested paints share the outer one's paint and generation. A whole paint starts a generation; a paint of a
+    // region only (W4.10), the rectangles `region` in device pixels of the view, starts none. Each outermost paint is a new
+    // paint serial, which tells the entries a paint drew from those it did not.
+    //
+    // Where an entry is (W9.5): each draw records the device pixels of its ink (its box and overhang through the target's
+    // transform, snapped outward, clamped to the view), or the whole view with drawnTwice when the target is not the host's own
+    // context (a command list, an effect input: its pixels are not known). The first draw in a paint renews the entry's place
+    // when the paint is whole or the old place is gone, and otherwise joins it (drawnTwice); a later draw in the same paint at
+    // another place joins it. A place is gone for a region when one of its rectangles encloses it, or when the entry was drawn
+    // at one place only and a rectangle meets it: the region was cleared there, and a string still shown there would have been
+    // drawn again by the control that paints it.
+    //
+    // A region paint that painted all its rectangles (RegionCompleted) counts, when it ends, an absence of every entry it did
+    // not draw whose place is gone, and releases an entry at its second absence in a row (text.textLayoutCacheRegionReleases):
+    // a string missing from one frame only keeps its layout. A draw resets the count; a region paint that does not paint over
+    // an entry's place neither counts nor resets it (it says nothing about that string); a whole paint releases what it does
+    // not draw, as ever. One that painted nothing (no rectangle) counts nothing, as does one that ended early. A region paint that turns whole (PaintWhole: ink
+    // escape, a cut clip-dependent drawing) starts its generation and a new paint serial there and ends as a whole paint. An entry of two places that a region
+    // covers only in part stays until a whole paint; a string whose ink a region reaches only where its own control's clip hides it is released early: either
+    // costs a miss later, never a pixel (a miss at the very place a region released it from is counted, text.textLayoutCacheRegionRemisses). The frame
+    // verifier's reference paint works on a table of its own (PaintExtentAccess::VerificationScope) and changes none of this.
+    static void BeginPaint(ControlHost& host, bool partial = false, std::span<const RECT> region = {}) noexcept;
+    static void RegionCompleted(ControlHost& host) noexcept;
+    static void PaintWhole(ControlHost& host) noexcept;
     static void EndPaint(ControlHost& host) noexcept;
     // Returns every layout, string and the table itself.
     static void Release(ControlHost& host) noexcept;
@@ -536,13 +560,23 @@ struct TextLayoutCacheAccess final
 class TextLayoutPaintScope final
 {
 public:
-    explicit TextLayoutPaintScope(ControlHost& host, bool partial = false) noexcept : _host(host)
+    explicit TextLayoutPaintScope(ControlHost& host, bool partial = false, std::span<const RECT> region = {}) noexcept : _host(host)
     {
-        TextLayoutCacheAccess::BeginPaint(_host, partial);
+        TextLayoutCacheAccess::BeginPaint(_host, partial, region);
     }
     ~TextLayoutPaintScope()
     {
         TextLayoutCacheAccess::EndPaint(_host);
+    }
+    // The region paint painted every rectangle of its region.
+    void RegionCompleted() noexcept
+    {
+        TextLayoutCacheAccess::RegionCompleted(_host);
+    }
+    // The paint repaints the whole view after all.
+    void PaintWhole() noexcept
+    {
+        TextLayoutCacheAccess::PaintWhole(_host);
     }
     TextLayoutPaintScope(const TextLayoutPaintScope&)            = delete;
     TextLayoutPaintScope& operator=(const TextLayoutPaintScope&) = delete;
@@ -795,6 +829,9 @@ struct PaintExtentAccess final
     static void AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) noexcept;
     // Adds a rectangle in device pixels of the view, clamped to it (a window's update region, W4.9).
     static void AddPx(const ControlHost& host, const RECT& rectPx) noexcept;
+    // The device pixels of the view that `inkDip` (world space under `transform`) touches, clamped to the view: where a retained
+    // string's ink is (W9.5, TextLayoutCacheAccess). Empty when it lies outside the view.
+    [[nodiscard]] static RECT InkPixels(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& inkDip) noexcept;
     // W4.9, clip-dependent drawings (ControlHost::_clipDependentExtents): a library drawing whose pixels depend on the paint clip
     // (an effect drawn for each paint) declares it as it draws, with its output bounds in the current world space under
     // `transform`. Each region rectangle that meets a recorded drawing grows to it before the frame takes its region; a frame

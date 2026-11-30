@@ -330,7 +330,9 @@ snapshot, delta and receipt.
   retained layout (`text.textLayoutCacheHits`), each layout the table created and kept (`text.textLayoutCacheMisses`; also
   a `resources.textLayout` creation), each string drawn through `DrawText` because the table could not serve it
   (`text.textLayoutCacheBypasses`) and each one drawn through `DrawText` at the table's bound
-  (`text.textLayoutCacheOverflows`). `text.lineMetricsHeapFallbacks` counts text measurements with more lines than the
+  (`text.textLayoutCacheOverflows`); each layout a region paint released (`text.textLayoutCacheRegionReleases`) and each
+  string laid out again at the very place a region paint released it from (`text.textLayoutCacheRegionRemisses`).
+  `text.lineMetricsHeapFallbacks` counts text measurements with more lines than the
   16-line stack buffer of line metrics. A `Grid`'s [single-line cells](#grid-cell-glyph-runs) count each capture of a
   layout's glyph runs tried (`text.gridCellGlyphRunCaptures`, refusals included), each `DrawGlyphRun` that draws a cell from
   its runs (`text.gridCellGlyphRunDraws`) and each cell drawn with `DrawTextLayout` (`text.gridCellLayoutDraws`).
@@ -1291,9 +1293,27 @@ alignments, wrapping and reading direction, so a format changed afterwards would
 change. Debug builds compare, on every hit, the format's trimming, line spacing, flow direction, tab stop, locale and
 family with those its layout was made with and report a difference.
 
-Each host paint (a native render, an embedded preparation) is one generation. When it ends, every entry it did not draw
+Each whole host paint (a native render, an embedded preparation) is one generation. When it ends, every entry it did not draw
 releases its layout and format and keeps only its string storage for later keys, so the table holds the strings of the
-last paint and never more. A paint that meets a full set at the bound draws the string through `DrawText` rather than
+last paint and never more. A paint of a region only ([paint region](#paint-region)) starts no generation, so it evicts
+nothing that its view still shows outside the region, and ends one for the strings inside the region (plan item `W9.5`):
+every entry records where its string is on screen, the device pixels of its ink (its box and overhang through the target's
+transform, snapped outward, clamped to the view), joined with its earlier place when the same entry is drawn at more than
+one place. When a region paint has painted all its rectangles, every entry it did not draw whose place is gone counts an
+absence, and an entry is released at its second absence in a row (`text.textLayoutCacheRegionReleases`), so a string
+missing from one frame only (a row sliding out and back, a value changed and changed back) keeps its layout. A place is
+gone when one of the region's rectangles encloses it, or, for an entry drawn at one place only, when a rectangle meets it,
+since the region was cleared there and the control showing the string would have drawn it again. A region paint that does
+not paint over an entry's place neither counts nor resets its absences, a draw resets them, and a whole paint releases what
+it does not draw as before. A region paint that paints nothing (no rectangle) or stops early counts nothing; one that
+turns whole (newly escaping ink, a cut clip-dependent drawing) becomes a whole paint from there, with its generation. A
+string drawn into a target other than the host's own context has no known place and waits for a whole paint. Two cases cost
+a later miss and never a pixel: an entry drawn at two places that a region covers only in part stays until a whole paint,
+and a string whose ink reaches into a region only where its own control's clip hides it is released early; a miss at the
+very place a region released a string from is counted (`text.textLayoutCacheRegionRemisses`). The frame verifier's
+reference paint works on a table of its own and changes none of this. Each entry holds 25 bytes more for it (its place,
+the paint that last drew it, its absences, two flags), 88 to 112 bytes per entry by count in Release; each draw through the
+table reads the target's transform once, and a completed region frame walks the table once. A paint that meets a full set at the bound draws the string through `DrawText` rather than
 evict a layout the same paint drew (`text.textLayoutCacheOverflows`), so no paint creates a layout twice. Not retained,
 and drawn through `DrawText` as before (`text.textLayoutCacheBypasses`): a draw outside a host paint, a box whose width or
 height is not positive and finite, and a string over 4,096 UTF-16 units; an empty string draws nothing. A single-line
@@ -1422,8 +1442,9 @@ it (and merges as any rectangle does), so the clip never cuts such a drawing; a 
 
 Caches that keep what the last paint drew keep, after a region frame, what the last whole paint drew: a frame that paints
 a region (on either host) starts no new generation of the host's text layout table and no
-new cache frame of its brush and format caches, and releases or trims nothing, so the entries of controls outside it stay;
-a whole frame releases what it did not draw, a control culled by a viewport included. The cached painted extent of a panel
+new cache frame of its brush and format caches, and trims nothing, so the entries of controls outside it stay; it releases
+only the text layouts whose strings it painted over without drawing them ([retained text layouts](#retained-text-layouts),
+`W9.5`). A whole frame releases what it did not draw, a control culled by a viewport included. The cached painted extent of a panel
 (`Panel._paintExtent`) is a registered retained cache; a tree change invalidates every one of a host's at once, and a change
 of a control's bounds, visibility or reach those of the panels above it. A `Paint` that asks for its next animation frame
 or resumes a transition (`Button`'s disclosure, `ProgressBar`'s indeterminate sweep, `Grid`'s animated cells, `PageHost`)
@@ -1995,11 +2016,18 @@ The fixture receipts' `idle-private` line stays the advisory figure above the ru
 is the fresh-process measurement.
 
 Measured on 29 November 2026 (RTX 5080, x64 Release, five fresh processes each), and not met except on `FX3`:
-- `FX3` grows 0.14 to 0.42 MB after warm-up: met. `FX9` grows 12.0 to 17.4 MB: its 10 s `Tree` scroll paints regions
-  only, and a region paint starts no generation of the host text-layout table ([retained text layouts](#retained-text-layouts),
-  `W2.1`), so the table fills to its 2,048 entries (about 33 MB of DirectWrite layouts) until the next whole paint
-  releases them and the heap keeps their pages committed. With the table's test seam at 64 entries, or off, the same
-  scene meets the clause. The `Grid` scroll itself adds none. On WARP both fixtures grow more, by WARP's own heap use.
+- Before the correction below: `FX3` grew 0.14 to 0.42 MB after warm-up: met. `FX9` grew 12.0 to 17.4 MB: its 10 s
+  `Tree` scroll paints regions only, and a region paint then released nothing from the host text-layout table
+  ([retained text layouts](#retained-text-layouts), `W2.1`), so the table filled to its 2,048 entries (about 33 MB of
+  DirectWrite layouts) until the next whole paint released them and the heap kept their pages committed. With the table's
+  test seam at 64 entries, or off, the same scene met the clause. The `Grid` scroll itself adds none.
+- After it (30 November 2026: a region paint ends a generation for the strings inside its region): `FX9` -0.12 MB,
+  `FX3` 0.16 to 1.53 MB on hardware, met in 5 of 5 each; the scroll draws no string through `DrawText` (13,068 before) and
+  creates 4,800 layouts (3,220 before), the strings it scrolls back into view. On WARP both fixtures still grow more than
+  2 MB (`FX9` 8.2 to 11.5 MB, `FX3` 4.9 to 5.9 MB): the table's counts and the C++ bytes DxUi and the test allocate are the
+  same as on hardware, and the heap's live bytes grow only on the software adapter. `FX11`'s `Tree` animations still create
+  more layouts than before (for example 101 against 38 at 240 Hz): a sliding row's box height lands on neighbouring floats
+  (27.9999962, 28, 28.0000038 DIP), each a key of its own, which the receipt shows and this item does not correct.
 - The original clauses: after a hide a 1080p `FX13` window holds 64.6 to 66.1 MB above pre-show, and idle 65.6 to 67.0 MB
   above process entry (WARP: 6.9 to 7.7 MB and 12.8 to 14.1 MB), not met. Creating the hardware Direct3D 11 device alone,
   without DxUi, costs 54.3 to 55.8 MB on that driver; DxUi's tree and window before any device cost about 160 KB.

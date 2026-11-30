@@ -1057,8 +1057,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         const bool partial              = Detail::PaintRegionsEnabled() && surfaceReusable && ! textRenderingChanged && ! region.full;
         auto regionLost                 = wil::scope_exit([&]() noexcept { PaintExtentAccess::MarkFull(_host); });
         // One generation of the host's retained text layouts: a string new to them is laid out here, in preparation, never
-        // in composition, which only composites the surface. A region alone starts none (W4.10).
-        const TextLayoutPaintScope textLayoutPaint(_host, partial);
+        // in composition, which only composites the surface. A region alone starts none (W4.10), and ends one for the strings
+        // inside it once it has painted all its rectangles (W9.5).
+        TextLayoutPaintScope textLayoutPaint(_host, partial, std::span<const RECT>(region.rects.data(), region.count));
         const PaintExtentAccess::ClipScope paintClip(_host);
         dc->BeginDraw();
         auto finish = wil::scope_exit([&] { (void)Detail::EndDrawNative(dc); });
@@ -1131,9 +1132,12 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             // Text that newly escaped its control's extent may reach outside the region, and a region rectangle may have cut a
             // clip-dependent drawing (W4.9): the surface repaints whole.
             paintedWhole = _host._paintInkEscapedNew || _host._paintClipDependentCut;
+            if (! paintedWhole)
+                textLayoutPaint.RegionCompleted();
         }
         if (paintedWhole)
         {
+            textLayoutPaint.PaintWhole();
             PaintExtentAccess::SetPaintArea(_host, nullptr);
             if (! paintArea(surfaceDip, false))
                 return E_ABORT;

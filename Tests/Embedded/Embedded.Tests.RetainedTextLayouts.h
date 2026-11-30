@@ -4,7 +4,7 @@
 //
 // - TestFx5RetainedTextLayoutGate: the item's gate on FX5. Every step of every phase: the host's table holds no more
 //   entries than the strings its last whole paint drew (the registry row ControlHost._textLayoutCache; a W4.10 region frame
-//   keeps them); every hover frame creates
+//   keeps those outside its region and releases those it painted over, W9.5); every hover frame creates
 //   0 text layouts and lays out nothing inside DrawText (G11); a first frame whose strings are all new creates its layouts
 //   in preparation while composition creates nothing and allocates nothing (A3); and each of FX5's labels measures with 0
 //   C++ allocations.
@@ -114,8 +114,9 @@ __declspec(noinline) inline void TestFx5RetainedTextLayoutGate()
             const uint64_t drawn                  = work.text.textLayoutCacheHits + work.text.textLayoutCacheMisses;
             const uint64_t entries                = TextLayoutCacheEntries(instance.View());
             maximumEntries                        = (std::max)(maximumEntries, entries);
-            // A frame that repaints only its paint region (W4.10) keeps the strings of the last whole paint and adds what it
-            // laid out itself: at most the last whole frame's entries plus the misses of the region frames since.
+            // A frame that repaints only its paint region (W4.10) keeps the strings of the last whole paint outside it, releases
+            // those it painted over without drawing (W9.5) and adds what it laid out itself: at most the last whole frame's
+            // entries plus the misses of the region frames since.
             if (work.frame.preparations != 0u && work.frame.paintRegionFull != 0u)
             {
                 Check(entries <= drawn && entries > 0u, "FX5: resident entries never exceed the strings the last whole paint drew");

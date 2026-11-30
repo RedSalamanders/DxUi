@@ -13,9 +13,12 @@ says what they are.
   was corrected; that edit changed only the AddressSanitizer branch of the probe's validation test (compiled out of a Release
   build). The probe, the runners and the measuring commands of those runs are the ones in that version.
 - `fx13-window-heap-retention-restated-x64-release.json` and `bare-device-release-x64-release.json` (30 November 2026) carry
-  the hashes of the sources their binary was built from. Those equal this commit's in every hashed file but two:
+  the hashes of the sources their binary was built from. Those equal the measurement commit's in every hashed file but two:
   `Tests/Controls/Controls.Tests.HeapRetention.cpp` (formatting only) and `src/Controls/DxUi.Internal.h` (the test-only
   accessor was not yet inside `#if DXUI_ENABLE_DIAGNOSTICS`, which is always 1).
+- The receipts of the correction (`fx9-default-embedded-hardware-x64-release-corrected-run1.json`,
+  `fx9-default-embedded-hardware-x64-release-region-keep.json`) carry the hashes of the correction commit's sources, from which
+  their binary was built: every hashed file is the same.
 
 - `fx9-default-embedded-hardware-x64-release-run1.json`, `fx3-default-embedded-hardware-x64-release-run1.json`: the first
   of five clause 1 runs of each fixture, a fresh process each, written by
@@ -32,5 +35,12 @@ says what they are.
 - `bare-device-release-x64-release.json`: the bare experiment with two release-and-create-again cycles, their wall times and
   the modules the first creation loaded (receipt, "Releasing the device: measured, not built"), written by
   `--heap-retention-bare` on 30 November 2026.
+- After the correction of the host text layout table (receipt section 1a), x64 Release, 30 November 2026:
+  `runs-x64-release-corrected.txt` (the clause 1 line of every run, five per fixture and adapter),
+  `fx9-default-embedded-hardware-x64-release-corrected-run1.json` (the first `FX9` hardware run),
+  `fx9-default-embedded-hardware-x64-release-region-keep.json` (the same binary with the correction off, `RegionKeep`), and
+  `text-work-corrected-x64-release.txt` (per phase of `FX9`, `FX3`, `FX5`, `FX1`, `FX11` and `FX12` on the embedded host
+  and of `FX1`, `FX11` and `FX12` on the window host: `DrawText` re-layouts, layouts created, misses, hits, overflows,
+  region releases and re-misses, corrected / before).
 - `runs-x64-release.txt`: the printed clause 1 line of every run (FX9 and FX3, five each on each adapter, and the three
   table experiments, three runs each) and every `--grid-hide-release` line.

@@ -28,6 +28,11 @@ void SetFreshPreparationForTest(bool enabled) noexcept;
 // (-CandidateEnvironment DXUI_PAINT_REGIONS=0, read by the test executables) and the oracle's reference use it. Set it on the UI
 // thread before attaching hosts, not while a frame paints.
 void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
+// W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region (on by default,
+// process-wide). Off, a region paint releases nothing and one that turns whole releases nothing either, as before W9.5: the
+// same-binary baseline of the W9.5 receipt and the negative control of its tests. Set it between paints.
+void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept;
+[[nodiscard]] bool TextLayoutRegionReleaseEnabled() noexcept;
 // The frame verifier of paint regions and culling (W4.10), dormant until a test program turns it on (the Debug test programs
 // do, for every suite). While on, every embedded preparation that painted a region, culled a child or skipped a clip paints
 // the same scene again, at the same time, whole and with regions and culling off, into a scratch surface it creates and
