@@ -23,8 +23,10 @@
 #include <format>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -1208,11 +1210,11 @@ void TestVideoMemoryRemainderOwnerOnHardware()
         DxUi::TrimNativeDeviceStack();
         CompositorFrames(30, nullptr);
         Row("HwndSwapChain", "  + trim of the kept stack and 30 frames");
-        DxUi::DiagnoseNativeDeviceStackForTest(1);
+        DxUi::DiagnoseNativeDeviceStackForTest(DxUi::NativeDeviceStackDiagnosis::PurgeDirect2DWithOneByteTextureCap);
         DxUi::TrimNativeDeviceStackSteps(false, true, true);
         CompositorFrames(5, nullptr);
         Row("HwndSwapChain", "  + Direct2D purged under a 1-byte texture cap, flush, trim");
-        DxUi::DiagnoseNativeDeviceStackForTest(2);
+        DxUi::DiagnoseNativeDeviceStackForTest(DxUi::NativeDeviceStackDiagnosis::DropDirect2DDevice);
         DxUi::TrimNativeDeviceStackSteps(false, true, true);
         CompositorFrames(5, nullptr);
         Row("HwndSwapChain", "  + the stack's Direct2D device released, flush, trim");
@@ -1338,5 +1340,283 @@ void TestVideoMemoryKeptBySceneOnHardware()
                 std::cout << std::format("  [SCENE] {}x{} {:<42} kept {:>10} B\n", size.cx, size.cy, names[feature], KeptAfterScene(feature, size));
             }
         view.Detach();
+    });
+}
+
+// W9.2 corrections: a window unseen beside other shown windows, the counters of each unseen transition, the cost of a show after
+// a hide, and a composition content commit that fails.
+namespace
+{
+constexpr int kSettleFrames = 10;
+
+void SettleFrames(const std::vector<Application*>& applications)
+{
+    for (int frame = 0; frame < kSettleFrames; ++frame)
+    {
+        static_cast<void>(DwmFlush());
+        for (Application* application : applications)
+            application->Pump();
+    }
+}
+
+// What the same window returns when it is alone on its thread (its release is then followed by the trim).
+[[nodiscard]] uint64_t ReturnedWhenAlone(Mode mode, bool minimize)
+{
+    uint64_t returned = 0u;
+    OnCleanThread([&]
+    {
+        Application alone(mode, false);
+        SettleFrames({&alone});
+        const uint64_t shown = Video().localUsageBytes;
+        ShowWindow(alone.Hwnd(), minimize ? SW_SHOWMINNOACTIVE : SW_HIDE);
+        alone.Pump();
+        SettleFrames({&alone});
+        const uint64_t unseen = Video().localUsageBytes;
+        returned              = shown > unseen ? shown - unseen : 0u;
+        ShowWindow(alone.Hwnd(), SW_SHOWNOACTIVATE);
+        alone.Pump();
+    });
+    return returned;
+}
+
+struct TransitionCounters
+{
+    uint64_t released                                                       = 0u;
+    uint64_t trims                                                          = 0u;
+    uint64_t clears                                                         = 0u;
+    uint64_t flushes                                                        = 0u;
+    uint64_t chains                                                         = 0u;
+    [[nodiscard]] bool operator==(const TransitionCounters&) const noexcept = default;
+};
+
+[[nodiscard]] std::string Describe(const TransitionCounters& counters)
+{
+    return std::format(
+        "released {} trims {} clears {} flushes {} chains {}", counters.released, counters.trims, counters.clears, counters.flushes, counters.chains);
+}
+
+// Runs one transition on the application's window and compares its counters with the contract's.
+void RunTransition(Application& application, const char* what, const std::function<void()>& transition, const TransitionCounters& expected, int& mismatches)
+{
+    const WorkCounterScope scope;
+    transition();
+    application.Pump();
+    const WorkCounters work = scope.Delta();
+    const TransitionCounters actual{
+        work.memory.swapChainsReleasedUnseen, work.memory.deviceTrims, work.memory.direct2dClears, work.memory.immediateContextFlushes, work.frame.swapChains};
+    std::cout << std::format(
+        "  [TRANSITION] {:<46}: {}{}\n", what, Describe(actual), actual == expected ? "" : std::format("  (expected {})", Describe(expected)));
+    if (! (actual == expected))
+        ++mismatches;
+}
+
+void ShowCommand(Application& application, int command)
+{
+    ShowWindow(application.Hwnd(), command);
+}
+
+void PositionFlags(Application& application, UINT flags)
+{
+    SetWindowPos(application.Hwnd(), nullptr, 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+} // namespace
+
+// A window minimized or hidden while other windows of its thread stay shown and idle returns its chain's video memory at once,
+// not at the other windows' next present: the release submits the chain's destruction even where the trim is skipped. Both
+// modes, a minimize and a hide, with one and with two other shown windows; judged against the same window alone on its thread.
+void TestVideoMemoryUnseenBesideShownWindowsReturnsItsChainOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("video memory is read on a hardware adapter");
+        return;
+    }
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+        for (const bool minimize : {true, false})
+            for (const int others : {1, 2})
+            {
+                const uint64_t alone = ReturnedWhenAlone(mode, minimize);
+                Require(alone > 0u, "the window alone on its thread returns video memory");
+                OnCleanThread([&]
+                {
+                    std::vector<std::unique_ptr<Application>> shownOthers;
+                    std::vector<Application*> all;
+                    for (int index = 0; index < others; ++index)
+                    {
+                        shownOthers.push_back(std::make_unique<Application>(Mode::HwndSwapChain, false, SIZE{320, 200}));
+                        all.push_back(shownOthers.back().get());
+                    }
+                    Application big(mode, false);
+                    all.push_back(&big);
+                    SettleFrames(all);
+                    const uint64_t shown = Video().localUsageBytes;
+                    const WorkCounterScope scope;
+                    ShowWindow(big.Hwnd(), minimize ? SW_SHOWMINNOACTIVE : SW_HIDE);
+                    SettleFrames(all);
+                    const WorkCounters work = scope.Delta();
+                    const uint64_t unseen   = Video().localUsageBytes;
+                    const uint64_t returned = shown > unseen ? shown - unseen : 0u;
+                    std::cout << std::format("  [BESIDE] {} {} beside {} shown idle window(s): shown {} B, unseen {} B, returned {} B (alone {} B) | released "
+                                             "{} trims {} flushes {}\n",
+                                             ModeName(mode),
+                                             minimize ? "minimized" : "hidden",
+                                             others,
+                                             shown,
+                                             unseen,
+                                             returned,
+                                             alone,
+                                             work.memory.swapChainsReleasedUnseen,
+                                             work.memory.deviceTrims,
+                                             work.memory.immediateContextFlushes);
+                    Require(work.memory.deviceTrims == 0u, "a shown window of the thread keeps the device untrimmed");
+                    Require(returned * 10u >= alone * 9u, "the window's chain leaves video memory while the others stay shown and idle");
+                    ShowWindow(big.Hwnd(), SW_SHOWNOACTIVATE);
+                    big.Pump();
+                });
+            }
+}
+
+// The counters of each unseen transition, exactly. A host that has released for being unseen does nothing more until it has had
+// a swap chain again: a hide of a minimized window, a show-minimized and a repeated hide release and trim nothing. Both modes
+// (WARP; counters only), alone on the thread and beside another shown window (the trim is skipped, the flush is not).
+void TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce()
+{
+    if (! Desktop())
+        return;
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+    {
+        std::cout << std::format("  [TRANSITION] {} alone on its thread\n", ModeName(mode));
+        OnCleanThread([&]
+        {
+            Application application(mode, true, SIZE{640, 480});
+            int mismatches = 0;
+            //                                                                              released trims clears flushes chains
+            RunTransition(application, "minimize", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "hide of the minimized window", [&] { ShowCommand(application, SW_HIDE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
+            RunTransition(application, "show minimized", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
+            RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(
+                application, "SetWindowPos hide of the hidden window", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
+            RunTransition(application, "show", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            RunTransition(application, "minimize (again)", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
+            RunTransition(application, "show minimized", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
+            RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            RunTransition(application, "SetWindowPos hide", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "SetWindowPos show", [&] { PositionFlags(application, SWP_SHOWWINDOW); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            Require(mismatches == 0, "every unseen transition releases and trims once, and a host already released does nothing more");
+        });
+        std::cout << std::format("  [TRANSITION] {} beside another shown window\n", ModeName(mode));
+        OnCleanThread([&]
+        {
+            Application other(Mode::HwndSwapChain, true, SIZE{320, 200});
+            Application application(mode, true, SIZE{640, 480});
+            int mismatches = 0;
+            RunTransition(application, "minimize", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 0u, 0u, 2u, 0u}, mismatches);
+            RunTransition(application, "hide of the minimized window", [&] { ShowCommand(application, SW_HIDE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
+            RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {1u, 0u, 0u, 2u, 0u}, mismatches);
+            RunTransition(application, "show", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            Require(mismatches == 0, "an unseen window beside a shown one releases its chain and flushes once, and trims nothing");
+        });
+    }
+}
+
+// What a show after a hide costs, with the release and without it (SetUnseenVideoMemoryReleaseForTest(false): the hidden window
+// keeps its chain, as before W9.2). With it the show creates a chain and presents a whole frame; without it the show costs no
+// chain. Wall times are on a shared machine and not judged. Report; the asserted facts are the counts.
+void TestVideoMemoryShowAfterHideCost()
+{
+    if (! Desktop())
+        return;
+    const bool hardware = HardwareAvailable();
+    for (const bool warp : {true, false})
+    {
+        if (! warp && ! hardware)
+        {
+            SkipDxUiTest("the hardware show case needs a hardware Direct3D adapter");
+            continue;
+        }
+        for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+            for (const bool release : {false, true})
+                OnCleanThread([&]
+                {
+                    DxUi::SetUnseenVideoMemoryReleaseForTest(release);
+                    const auto restoreSetting = wil::scope_exit([] { DxUi::SetUnseenVideoMemoryReleaseForTest(true); });
+                    Application application(mode, warp);
+                    const PresentedWindowImage expected = application.ExpectedImage();
+                    constexpr int kRounds               = 5;
+                    RestoreCost total;
+                    uint32_t staleFirstReads = 0u;
+                    for (int round = 0; round < kRounds; ++round)
+                    {
+                        application.Hide();
+                        const RestoreCost cost = application.Restore();
+                        total.wallMs += cost.wallMs;
+                        total.allocations += cost.allocations;
+                        total.swapChains += cost.swapChains;
+                        total.deviceObjects += cost.deviceObjects;
+                        total.renders += cost.renders;
+                        total.presents += cost.presents;
+                        total.allocationsCounted = cost.allocationsCounted;
+                        const PresentedRead read = ReadUntilEqual(application, expected);
+                        Require(read.status == PresentedCaptureStatus::Captured && read.differing == 0u,
+                                "the show after a hide presents the image the window had");
+                        staleFirstReads += read.firstReadDiffering != 0u ? 1u : 0u;
+                    }
+                    std::cout << std::format("  [SHOW] {} {} {}: per show {:.2f} ms (shared machine, not judged), {} C++ allocations{}, {:.1f} swap chains, "
+                                             "{:.1f} device objects, {:.1f} renders, {:.1f} presents; first read stale in {} of {}\n",
+                                             warp ? "warp" : "hardware",
+                                             ModeName(mode),
+                                             release ? "with W9.2" : "without W9.2 (baseline)",
+                                             total.wallMs / kRounds,
+                                             total.allocations / kRounds,
+                                             total.allocationsCounted ? "" : " (not counted in this build)",
+                                             static_cast<double>(total.swapChains) / kRounds,
+                                             static_cast<double>(total.deviceObjects) / kRounds,
+                                             static_cast<double>(total.renders) / kRounds,
+                                             static_cast<double>(total.presents) / kRounds,
+                                             staleFirstReads,
+                                             kRounds);
+                    Require(release ? total.swapChains == static_cast<uint64_t>(kRounds) : total.swapChains == 0u,
+                            "a show after a hide creates one chain with the release and none without it");
+                    if (release)
+                        Require(total.renders >= static_cast<uint64_t>(kRounds) && total.presents >= static_cast<uint64_t>(kRounds),
+                                "the show presents a whole frame");
+                });
+    }
+}
+
+// A composition chain whose first frame is presented but whose content commit fails (injected): the failure arms the recovery
+// retry (one frame, then doubling), the retry commits again, and the window shows its frame without anything else
+// invalidating it. The retry does not reset its backoff on a good present while the commit is pending.
+void TestVideoMemoryCompositionCommitFailureRetries()
+{
+    if (! Desktop())
+        return;
+    OnCleanThread([&]
+    {
+        Application application(Mode::CompositionSwapChain, true, SIZE{640, 480});
+        const PresentedWindowImage expected = application.ExpectedImage();
+        DxUi::WindowHost& host              = application.Host();
+        host.DebugSetRecoveryRetryClockForTest(0u);
+        const auto clock = wil::scope_exit([&] { host.DebugSetRecoveryRetryClockForTest(std::nullopt); });
+        application.Minimize();
+        DxUi::SetNextCompositionContentResultForTest(E_FAIL);
+        ShowWindow(application.Hwnd(), SW_SHOWNOACTIVATE);
+        application.Pump();
+        Require(host.DebugGetSwapChainSizeForTest().cx == 640, "the restore presents into a new chain");
+        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 16u, "a failed content commit arms the recovery retry, one frame");
+        DxUi::SetNextCompositionContentResultForTest(E_FAIL);
+        host.DebugAdvanceRecoveryRetryClockForTest(16u);
+        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 32u, "the retry commits again, fails again and waits twice as long");
+        host.DebugAdvanceRecoveryRetryClockForTest(32u);
+        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 0u, "the third commit succeeds and nothing stays armed");
+        application.Pump();
+        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 0u, "the frame the retry asked for arms nothing");
+        RequireWholeFrameShown(application, expected, "the window shows its frame once the commit has succeeded");
     });
 }

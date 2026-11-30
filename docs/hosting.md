@@ -468,9 +468,14 @@ or popup is open there (it returns false and does nothing otherwise); the next m
 ### Video memory
 
 A native window host gives its video memory back when its own window is minimized or hidden (`ShowWindow(SW_HIDE)` or
-`SWP_HIDEWINDOW`). It releases its swap chain. When no other native window or popup on
-the thread still presents, it also trims DxUi's own device (`ClearResources`, `ClearState` and `Flush`, `Trim`). The
-restore or show paints one whole frame, which creates the chain again. Nothing is armed while the window is minimized.
+`SWP_HIDEWINDOW`). It releases its swap chain, and a `Flush` of DxUi's own immediate context straight after the release is
+what returns the chain's memory to the system, whether or not other windows of the thread are still shown. When no other
+native window or popup on the thread still presents, it also trims DxUi's own device (`ClearResources`, `ClearState` and
+`Flush`, `Trim`); a window that has released does nothing more until it has a swap chain again. The restore or show
+(`WM_SIZE`, `WM_SHOWWINDOW`, or `SetWindowPos(SWP_SHOWWINDOW)`, which sends no `WM_SHOWWINDOW`) paints one whole frame,
+which creates the chain again. A hidden window used to keep its chain, so a show after a hide cost nothing; now each show
+creates a chain and paints a whole frame, and an application that hides and shows a window often pays that on every show.
+Nothing is armed while the window is minimized.
 `WM_SETREDRAW FALSE` is not a hide, and a child host whose top-level window is minimized keeps its chain: it gets no message
 at the restore. Direct2D's caches on a thread's native device are capped at 32 MiB, shared by every window and popup of
 that thread. `DxUi::QueryNativeVideoMemory(memory)` reads what the process uses on the adapter of the calling thread's

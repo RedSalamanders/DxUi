@@ -116,12 +116,21 @@ first presented frame without a stack, against about 1.5 ms with one, on this ha
 
   Every restore renders once and presents once. The trim adds no object and no allocation to the restore. A minimized
   window already released its chain before W9.2, so the chain creation is not new. Wall times are not judged.
-- Stale first image after a restore (same test):
-  - `HwndSwapChain`: 0 of 5 first reads stale, on both adapters, with and without W9.2.
-  - `CompositionSwapChain`: 1 of 5, on both adapters, with W9.2's rule and without it; the second read always matches.
-  - So the W0.9 observation reproduces at the same rate. W9.2's rule (a new composition chain becomes its visual's
-    content, and is committed, only after its first presented frame) does not change it, and the item does not claim it
-    fixed. The rule is kept so that the compositor is never handed a chain without a frame.
+- Stale first image after a restore (same test, 5 restores each in one window). The first read after a restore of
+  `CompositionSwapChain` can show an older image; the second read matches. What was measured, in an independent bounded
+  study (hardware and WARP, 8 fresh windows per row; the counts are noisy in both directions and are not a rate):
+  - It happens on the first restore of a fresh window after a minimize, with and without W9.2: WARP 4 of 8 without,
+    8 of 8 with; hardware 8 of 8 without, 6 of 8 with.
+  - Over repeated restores of one window it is about 1 in 20; the earlier "1 of 5" of this test is a count of 5 restores of
+    one window.
+  - It never happened after a show after a hide (`TestVideoMemoryShowAfterHideCost`: 0 of 5 in every row), and never in
+    `HwndSwapChain` mode.
+  - The stale image is not the empty backdrop: it is an older frame of the window.
+  - The cause is **inferred, not shown**: the compositor's restore animation of a composition visual. Nothing here
+    observed the compositor.
+  - W9.2's rule (a new composition chain becomes its visual's content, and is committed, only after its first presented
+    frame) does not change it, and the item does not claim it fixed. The rule is kept so that the compositor is never
+    handed a chain without a frame.
 - Idle trim, not built (`TestVideoMemoryTextureCapAndIdleTrimOnHardware`): `ClearResources(0)` and `Trim` on a shown, idle
   window return 0 B on `FX5` (720p and UHD at 192 DPI) and on `FX1` (800x600, and 1600x1200 at 192 DPI), and 49,152 B on
   `FX13`. The next whole frame then creates no object and makes no allocation more than a normal one:
@@ -151,3 +160,62 @@ first presented frame without a stack, against about 1.5 ms with one, on this ha
   - `FX5`: hidden 24,940,544 B; no hint (the scenario attaches its own host); after the application's trim 13,082,624 B,
     all of it the application's.
 - No budget-change notification is built: it would need a wait armed while the window is idle (G1).
+
+## Corrections after review
+
+x64 Debug, the same hardware and driver, on a shared machine (wall times are not judged). Every figure below is shown by a
+test run; what is only inferred is said so.
+
+- **A window unseen beside shown windows** (`TestVideoMemoryUnseenBesideShownWindowsReturnsItsChainOnHardware`, 1080p
+  window, other windows 320x200 shown and idle). Before the correction a window hidden beside a shown idle window
+  returned 0 B (shown 18,898,944 B, unseen 18,898,944 B) until that window presented; a minimize was returned only
+  through a second discard of its zero-size report. Cause, shown by an experiment: Direct3D destroys a released object
+  at a flush, the trim (the only flush after the release) is skipped while a host holds a chain, and the flush inside
+  the release runs before the chain is released. After the correction every case returns 8,847,360 B (the window alone
+  on its thread returns 9,158,656 B; the test asks for 90% of that), in both modes, for a minimize and a hide, beside 1
+  and 2 shown windows, with 0 trims and 2 flushes. The 311,296 B between alone and beside is probably what the trim, skipped
+  here by design, returns (inferred; not isolated).
+- **Counters of each unseen transition** (`TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce`, WARP, both modes alike).
+  Alone on its thread:
+
+  | Transition | released | trims | clears | flushes | chains created |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | minimize | 1 | 1 | 1 | 2 | 0 |
+  | hide of the minimized window | 0 | 0 | 0 | 0 | 0 |
+  | show minimized | 0 | 0 | 0 | 0 | 0 |
+  | restore | 0 | 0 | 0 | 0 | 1 |
+  | hide | 1 | 1 | 1 | 2 | 0 |
+  | `SetWindowPos` hide of the hidden window | 0 | 0 | 0 | 0 | 0 |
+  | show, `SetWindowPos(SWP_SHOWWINDOW)` show | 0 | 0 | 0 | 0 | 1 |
+  | minimize, hide, show minimized, restore (the sequence) | 1 | 1 | 1 | 2 | 1 |
+
+  Beside another shown window: minimize 1 released, 0 trims, 0 clears, 2 flushes; hide of the minimized window all 0;
+  hide 1 released, 0 trims, 0 clears, 2 flushes. The two flushes are the one inside the release and the one after it.
+  Before the correction (the same test against the uncorrected release; log kept with the run): the hide of a minimized
+  window made 2 trims, 2 clears and 3 flushes the first time (a minimize and that hide together trimmed 3 times) and 1
+  trim, 1 clear and 1 flush the second time. The extra flush of the first one was the zero-size report a hide of a
+  minimized window sends (shown by a stack at the flush); a host with no chain and no target now skips its discard.
+- **A show after a hide** (`TestVideoMemoryShowAfterHideCost`, 5 shows each, per show; wall times on a shared machine, not
+  judged). A hidden window used to keep its chain; now each show creates a chain and presents a whole frame. "Without" is
+  the same binary with `SetUnseenVideoMemoryReleaseForTest(false)`:
+
+  | Adapter, mode | Without W9.2 | With W9.2 |
+  | --- | --- | --- |
+  | WARP, HWND | 1.72 ms; 0 C++ allocations; 0 chains; 0 device objects; 0 renders; 0 presents | 4.50 ms; 52; 1; 22; 1; 1 |
+  | WARP, composition | 1.55 ms; 0; 0; 0; 0; 0 | 4.15 ms; 52; 1; 22; 1; 1 |
+  | hardware, HWND | 1.57 ms; 0; 0; 0; 0; 0 | 5.48 ms; 52; 1; 22; 1; 1 |
+  | hardware, composition | 1.66 ms; 0; 0; 0; 0; 0 | 5.51 ms; 52; 1; 22; 1; 1 |
+
+  The Release build of the same test reads 1.68 to 1.87 ms per show without W9.2 and 3.52 to 3.83 ms (WARP) and 5.04 to
+  5.18 ms (hardware) with it; the chain, device-object, render and present counts are the same as above (C++
+  allocations are counted in Debug builds only).
+
+  An application that hides and shows a window often pays this on every show, in exchange for the video memory the hide
+  returns. The image after the show equals the image before the hide in every row, and its first read was never stale.
+  No behaviour was changed for it.
+- **Non-local video memory while minimized** (`TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`, both modes): 1,605,632 B.
+  An independent reading of the same state was 1,736,704 B; the 131,072 B between the two runs is not explained and no
+  figure is judged on it.
+- **Composition content commit that fails** (`TestVideoMemoryCompositionCommitFailureRetries`, the failure injected through
+  a diagnostics-only seam): the retry is armed at 16 ms, a second failure at 32 ms, the third commit succeeds, nothing stays
+  armed, and the window shows its frame.

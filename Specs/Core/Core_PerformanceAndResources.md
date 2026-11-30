@@ -403,7 +403,8 @@ snapshot, delta and receipt.
   `swapChainsReleasedUnseen` counts the native swap chains released because their window was minimized or hidden;
   `deviceTrims` counts `IDXGIDevice3::Trim` calls on DxUi's own native device stack; `direct2dClears` counts
   `ID2D1Device::ClearResources` calls (the native stack's trim and `GraphicsDevice::ClearCachedResources`);
-  `immediateContextFlushes` counts each `ClearState` and `Flush` pair DxUi issues on a D3D11 immediate context. An
+  `immediateContextFlushes` counts each `Flush` DxUi issues on a D3D11 immediate context it owns (a `ClearState` goes with it,
+  except for the `Flush` that submits a released chain's destruction where the trim is skipped). An
   embedded view never adds to `deviceTrims` or `immediateContextFlushes`.
 
 Destruction is observed only by a test-owned `ResourceLifetimeTracker`, in storage the test supplies: while installed on
@@ -1819,7 +1820,7 @@ What is released when, and what coming back costs (plan item `W9.2`; behaviour i
 
 | Moment | Released | Coming back |
 | --- | --- | --- |
-| A native window minimized or hidden | its swap chain (2 x 4 bytes per client pixel: 16,588,800 B at 1080p) and its composition visual's content | at the restore or show: one swap-chain creation and a whole frame |
+| A native window minimized or hidden | its swap chain (2 x 4 bytes per client pixel: 16,588,800 B at 1080p) and its composition visual's content; the chain's destruction is submitted by a `Flush` of DxUi's own immediate context straight after the release | at the restore or show: one swap-chain creation and a whole frame. A hidden window kept its chain before W9.2, so an application that hides and shows a window often now pays that creation and frame on every show (measured in the receipt) |
 | The last native host of the thread minimized or hidden | Direct2D's unreferenced cached resources and the driver's trimmable allocations on DxUi's own stack (`ClearResources`, `Trim`) | the Direct2D resources the next frame needs, created again |
 | A hidden or zero-extent embedded view | its surface (`surfaceBytes` 0) | at the next visible preparation |
 | `GraphicsDevice::ClearCachedResources()` | Direct2D's unreferenced cached resources on DxUi's Direct2D device of the pool | at the next preparation that needs them |

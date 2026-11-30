@@ -7474,7 +7474,8 @@ private:
     // device stack once no native host of the thread holds a swap chain (Rendering_Win32Host.md, "Video memory").
     void ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexcept;
     void CommitPendingCompositionContent() noexcept;
-    static void TrimSharedDeviceStackWhileUnseen() noexcept;
+    // True when it trimmed (no native host of the thread held a swap chain).
+    static bool TrimSharedDeviceStackWhileUnseen() noexcept;
     void DiscardDeviceResources() noexcept;
     void RecreateBrushCache() const;
     // A frame that paints only a region (W4.10) passes false: it neither starts a new cache frame nor trims, so the entries
@@ -8022,6 +8023,8 @@ private:
     bool _initialRootChildBatchPending     = false;
     // W9.2: a new composition chain becomes its visual's content (and is committed) only after its first presented frame.
     bool _compositionContentPending = false;
+    // W9.2: the host released its swap chain (and trimmed once) for being minimized or hidden and has had no chain since.
+    bool _releasedWhileUnseen = false;
     wil::unique_hrgn _updateRegion; // W4.9: WM_PAINT reads the window's update region into it (made once)
     // The delay of the next recovery retry (0 = the first, one frame) and whether one is armed.
     uint32_t _recoveryRetryNextDelayMs  = 0u;

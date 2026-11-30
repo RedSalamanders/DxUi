@@ -176,8 +176,14 @@ constexpr uint64_t kTooltipMaxShowDelayMs      = 2500u;
 
 // W9.2 (Rendering_Win32Host.md, "Video memory"): the cap of Direct2D's texture caches on the thread's native device.
 constexpr UINT64 kNativeDirect2DTextureMemoryBytes = 32ull * 1024ull * 1024ull;
+#if DXUI_ENABLE_DIAGNOSTICS
 // Tests only (SetUnseenVideoMemoryReleaseForTest): false keeps a minimized or hidden host's memory as before W9.2.
 thread_local bool unseenVideoMemoryRelease = true;
+// Tests only (SetNextCompositionContentResultForTest): the result the next composition content commit reports; S_OK: none.
+thread_local HRESULT t_nextCompositionContentResultForTest = S_OK;
+#else
+constexpr bool unseenVideoMemoryRelease = true;
+#endif
 
 struct SharedWindowHostGraphicsResources
 {
@@ -6235,6 +6241,8 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             desc.Flags  = 0u;
             hrSwapChain = createChain();
         }
+        if (SUCCEEDED(hrSwapChain) && _swapChain)
+            _releasedWhileUnseen = false; // a chain again: the next unseen transition has something to release
         if (_presentationMode == PresentationMode::CompositionSwapChain)
         {
             if (SUCCEEDED(hrSwapChain) && _swapChain)
@@ -6439,6 +6447,11 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
 {
     if (_embedded || ! _hwnd || ! unseenVideoMemoryRelease)
         return;
+    // Once per unseen spell: a host that has released stays released until it has a swap chain again, so a hide of a minimized
+    // window, a show-minimized and a minimize-hide-restore sequence release and trim at most once.
+    if (_releasedWhileUnseen)
+        return;
+    _releasedWhileUnseen     = true;
     _frameReadyForShow.valid = false;
     // A composition visual keeps its content alive: without this the released chain's buffers stay allocated.
     if (_dcompVisual && _dcompDevice)
@@ -6446,25 +6459,46 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
         static_cast<void>(_dcompVisual->SetContent(nullptr));
         static_cast<void>(_dcompDevice->Commit());
     }
-    if (_swapChain)
+    _compositionContentPending = false;
+    const bool hadSwapChain    = _swapChain != nullptr;
+    if (hadSwapChain)
     {
         DiscardSizeDependentResources(reason);
         ++Detail::Work().memory.swapChainsReleasedUnseen;
     }
-    TrimSharedDeviceStackWhileUnseen();
+    // Direct3D destroys a released object only once its immediate context is flushed, and the flush inside
+    // DiscardSizeDependentResources runs before the chain is released. The trim flushes after the release; where it does not run
+    // (another host of the thread holds a chain) this flush submits the destruction, so the chain's video memory returns now and
+    // not at that other host's next present. The context is the library's own shared one (_embedded returned above), never an
+    // application's, and this clears nothing.
+    if (! TrimSharedDeviceStackWhileUnseen() && hadSwapChain && _d3dContext)
+    {
+        _d3dContext->Flush();
+        ++Detail::Work().memory.immediateContextFlushes;
+    }
 }
 
 // The first frame of a new composition chain has been presented: it becomes the visual's content in one commit, so the
-// compositor takes the content change and its frame together. A failure is retried after the next present.
+// compositor takes the content change and its frame together. A failure arms the recovery retry (one frame, doubling to one
+// second), whose due time commits again and asks for a frame, so an idle window does not stay blank until something else
+// invalidates it.
 void ControlHost::CommitPendingCompositionContent() noexcept
 {
     if (! _swapChain || ! _dcompVisual || ! _dcompDevice)
         return;
-    const HRESULT hrSetContent = _dcompVisual->SetContent(_swapChain.get());
-    const HRESULT hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+    HRESULT hrSetContent = _dcompVisual->SetContent(_swapChain.get());
+    HRESULT hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (const HRESULT injected = std::exchange(t_nextCompositionContentResultForTest, S_OK); injected != S_OK) [[unlikely]]
+    {
+        hrSetContent = injected;
+        hrCommit     = E_FAIL;
+    }
+#endif
     if (FAILED(hrSetContent) || FAILED(hrCommit))
     {
         Debug::Error(L"DxUi::ControlHost: DirectComposition content commit failed ({:08X}, {:08X})", hrSetContent, hrCommit);
+        ScheduleRecoveryRetry();
         return;
     }
     _compositionContentPending = false;
@@ -6474,43 +6508,63 @@ void ControlHost::CommitPendingCompositionContent() noexcept
 // when no native host of the thread holds a swap chain (every window minimized, hidden or closed), so a visible host or an
 // open popup never loses Direct2D's caches between two of its frames. What a popup retains (W2.4) holds its own references
 // and survives; ClearResources releases only what nothing references.
-void ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
+bool ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
 {
     const DWORD thread = GetCurrentThreadId();
     {
         const std::scoped_lock lock(GetAttachedWindowHostsMutex());
         for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
             if (attachment.ownerThreadId == thread && attachment.host && attachment.host->_swapChain)
-                return;
+                return false;
     }
     TrimNativeDeviceStack();
+    return true;
 }
 
+namespace
+{
+void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noexcept;
+}
+
+// Product code: the unseen path above. The parts are tests-only (TrimNativeDeviceStackSteps).
 void TrimNativeDeviceStack() noexcept
 {
-    TrimNativeDeviceStackSteps(true, true, true);
+    TrimNativeDeviceStackParts(true, true, true);
 }
 
-void DiagnoseNativeDeviceStackForTest(int what) noexcept
+#if DXUI_ENABLE_DIAGNOSTICS
+void DiagnoseNativeDeviceStackForTest(NativeDeviceStackDiagnosis diagnosis) noexcept
 {
     const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
     auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
     const auto it           = resourcesByThread.find(GetCurrentThreadId());
     if (it == resourcesByThread.end() || ! it->second.d2dDevice)
         return;
-    if (what == 1)
+    switch (diagnosis)
     {
-        it->second.d2dDevice->SetMaximumTextureMemory(1u);
-        it->second.d2dDevice->ClearResources(0u);
-        it->second.d2dDevice->SetMaximumTextureMemory(kNativeDirect2DTextureMemoryBytes);
-    }
-    else if (what == 2)
-    {
-        it->second.d2dDevice.reset();
+        case NativeDeviceStackDiagnosis::PurgeDirect2DWithOneByteTextureCap:
+            it->second.d2dDevice->SetMaximumTextureMemory(1u);
+            it->second.d2dDevice->ClearResources(0u);
+            it->second.d2dDevice->SetMaximumTextureMemory(kNativeDirect2DTextureMemoryBytes);
+            break;
+        case NativeDeviceStackDiagnosis::DropDirect2DDevice: it->second.d2dDevice.reset(); break;
     }
 }
 
 void TrimNativeDeviceStackSteps(bool clearResources, bool flush, bool trim) noexcept
+{
+    TrimNativeDeviceStackParts(clearResources, flush, trim);
+}
+
+void SetNextCompositionContentResultForTest(HRESULT failure) noexcept
+{
+    t_nextCompositionContentResultForTest = failure;
+}
+#endif
+
+namespace
+{
+void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noexcept
 {
     const DWORD thread = GetCurrentThreadId();
     wil::com_ptr<ID3D11Device> device;
@@ -6544,6 +6598,7 @@ void TrimNativeDeviceStackSteps(bool clearResources, bool flush, bool trim) noex
         ++Detail::Work().memory.deviceTrims;
     }
 }
+} // namespace
 
 void ControlHost::DiscardDeviceResources() noexcept
 {
@@ -6942,6 +6997,10 @@ void ControlHost::CancelRecoveryRetry() noexcept
 void ControlHost::OnRecoveryRetryDue() noexcept
 {
     _recoveryRetryArmedDelayMs = 0u;
+    // A composition chain whose first frame is presented but whose content commit failed: commit again (a failure arms the next,
+    // longer retry), then ask for a frame as any retry does.
+    if (_compositionContentPending)
+        CommitPendingCompositionContent();
     // The retry is an ordinary paint: a hidden window waits for its show, which paints anyway.
     InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Recovery));
 }
@@ -8381,7 +8440,8 @@ try
         ScheduleRecoveryRetry();
         return;
     }
-    if (presented && SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && SUCCEEDED(hrPresent))
+    // A composition content commit that failed keeps its retry armed (and its backoff): a good present is not a recovery yet.
+    if (presented && SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && SUCCEEDED(hrPresent) && ! _compositionContentPending)
     {
         // The window presents again: the next failure retries after one frame.
         _recoveryRetryNextDelayMs = 0u;
@@ -8466,7 +8526,10 @@ void ControlHost::OnSize(UINT widthPx, UINT heightPx) noexcept
                         HasActiveTextInput() ? L"true" : L"false",
                         (_hwnd && IsWindowVisible(_hwnd) != FALSE) ? L"true" : L"false");
         }
-        DiscardSizeDependentResources(L"on-size-zero");
+        // W9.2: a host that holds no chain and no target (a minimize released them, and the hide of a minimized window reports
+        // 0x0 again) has nothing to release: no discard, no ClearState and no Flush.
+        if (_swapChain || _targetBitmap)
+            DiscardSizeDependentResources(L"on-size-zero");
     }
     else if (! HasActiveNativeTextInputSession() && GetFocus() == _hwnd && _focusedControl && _focusedControl->HasFocus() &&
              _focusedControl->SupportsTextInput() && IsHostWindowEffectivelyVisible(_hwnd))
@@ -9613,10 +9676,12 @@ bool ReleaseRetainedNativeDeviceStack() noexcept
     return true;
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
 void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept
 {
     unseenVideoMemoryRelease = enabled;
 }
+#endif
 
 bool QueryNativeVideoMemory(NativeVideoMemory& memory) noexcept
 {

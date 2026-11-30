@@ -18,3 +18,7 @@ void TestVideoMemoryTextureCapAndIdleTrimOnHardware();
 void TestVideoMemoryReleaseStepsOnHardware();
 void TestVideoMemoryRemainderOwnerOnHardware();
 void TestVideoMemoryKeptBySceneOnHardware();
+void TestVideoMemoryUnseenBesideShownWindowsReturnsItsChainOnHardware();
+void TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce();
+void TestVideoMemoryShowAfterHideCost();
+void TestVideoMemoryCompositionCommitFailureRetries();

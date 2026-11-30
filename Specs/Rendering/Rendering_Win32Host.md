@@ -812,14 +812,21 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
 1. In `CompositionSwapChain` mode its visual's content is set to none and committed, so the visual no longer keeps the
    chain alive.
 2. It releases its chain, target and frame pacer, as a zero-size host does. Its Direct2D device context and brushes stay.
-3. If no native host of the thread still holds a swap chain (every window minimized, hidden or closed, no popup open), it
+3. It submits the chain's destruction with a `Flush` of the shared stack's immediate context after the release, on every
+   path: Direct3D destroys a released object only at a flush, and the flush inside the release runs before the chain is
+   released. When step 4 runs, its `Flush` is that flush and none is added.
+4. If no native host of the thread still holds a swap chain (every window minimized, hidden or closed, no popup open), it
    trims the shared stack: `ID2D1Device::ClearResources(0)`, `ClearState` and `Flush` on the stack's immediate context,
    then `IDXGIDevice3::Trim`. A visible host or an open popup on the thread keeps the stack untrimmed, so it never loses
-   Direct2D's caches between two of its frames. What a popup retains (W2.4) holds its own references and survives the
-   trim; the stack itself is kept.
+   Direct2D's caches between two of its frames; the host then makes step 3's `Flush` alone, with no `ClearState` and no
+   `Trim`. What a popup retains (W2.4) holds its own references and survives the trim; the stack itself is kept.
+
+A host releases once for each time it is unseen: a host that has released stays released, and a hide of an already
+minimized window, a show that leaves it minimized and a repeated hide release, flush and trim nothing, until the host has a
+swap chain again. Every flush is on DxUi's own context, never on an application's device.
 
 Before W9.2 a minimized window's chain was already released (its client area is 0x0, so the zero-size rule applied), but
-its destruction was never submitted: the `ClearState` and `Flush` of the trim is what returns it. DxUi releases the
+its destruction was never submitted: the `Flush` after the release is what returns it (whatever the trim then does). DxUi releases the
 chain and what Direct2D caches without a reference. What stays is the device's own: a D3D11 device that has presented
 keeps a floor of local video memory until it is destroyed, whatever the window size. The floor depends on the adapter and
 its driver, and DxUi promises no figure for it (the receipt records the hardware measured; WARP reports 0). Releasing
@@ -839,11 +846,17 @@ chain. A child host whose top-level window is minimized keeps its chain too: it 
 could not present a frame in time. Both are stated limits, measured in the
 [receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md).
 
-The restore (`WM_SIZE` restored or maximized) and the show (`WM_SHOWWINDOW`) invalidate the whole window. The render that
+The restore (`WM_SIZE` restored or maximized) and the show invalidate the whole window. A show made with `ShowWindow`
+sends `WM_SHOWWINDOW`; a show made with `SetWindowPos(SWP_SHOWWINDOW)` sends no `WM_SHOWWINDOW` and is handled through
+`WM_WINDOWPOSCHANGED`, which invalidates a window that holds no chain even where the show exposes nothing. The render that
 follows creates the chain again at the current client size and DPI and presents a whole frame: a new chain sets the
-whole-frame rule (`_forceFullPresentAfterBufferReset`), whatever region the paint names. A composition chain becomes its
+whole-frame rule (`_forceFullPresentAfterBufferReset`), whatever region the paint names. A hidden window kept its chain
+before W9.2, so a show after a hide cost nothing; now it costs a chain creation and a whole frame, and an application that
+hides and shows a window often pays that on every show (the receipt measures it). A composition chain becomes its
 visual's content, in one commit, only after its first frame was presented into it, so the compositor never shows a chain
-that holds no frame. This holds for every new composition chain, the first one included. A restore to another size, a
+that holds no frame. This holds for every new composition chain, the first one included. A commit that fails arms the
+[recovery retry](#shared-device-stack) (one frame, doubling to one second); the retry commits again and asks for a frame, so an idle window
+does not wait for another invalidation. A restore to another size, a
 DPI change while minimized and a device loss while minimized take the same path. A failed creation at the restore leaves
 no chain: an ordinary failure is retried at the next paint, a device loss takes the
 [device-loss path](#shared-device-stack) and its recovery retry.
