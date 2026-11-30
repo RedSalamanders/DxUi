@@ -1,4 +1,4 @@
-- Began block-shared Markdown syntax and semantic documents (performance and motion plan item W7.1, part 2, API revision 6 as
+- Block-shared Markdown syntax and semantic documents (performance and motion plan item W7.1, API revision 6 as
   widened by the developer on 26 November 2026). The incremental parser now pairs the old nodes of its reparse window with the new
   ones by their index gaps and source start instead of an identity map: on `FX8` a one-character insert inserts no node into an
   identity map (2 before), and identities are assigned as before. Validated by the W7.2 parse-reuse oracle and the `FX8` parse gates
@@ -6,8 +6,7 @@
   equality oracles (the parse-reuse AST oracle, the semantic projection oracle and their seeded fuzz) compare revision-5 shapes that a
   test-only helper copies out of the public accessors, so the judgement of equality with a fresh build stays the same code while the
   types and the storage behind them change; the fuzz also checks that a held publication and its parse read the same after the next
-  edit, and a new embedded test reads held publications from two other threads while the owner thread edits. Remaining in this item:
-  the block-shared storage behind both types.
+  edit, and a new embedded test reads held publications from two other threads while the owner thread edits.
   - API revision 6 source break (W7.1): a `MarkdownSyntax` publication's source and records are read on demand. `Source()` returns a
     `TextSequence` (units, searches and `Slice(first, last, buffer)`, no contiguous view); `Blocks`, `Nodes`, `EmptyLines`, `Lexemes`,
     `Inlines`, `Diagnostics`, `Footnotes` and `FootnoteReferences` return `RecordSequence` values whose records carry revision 5's
@@ -16,7 +15,7 @@
     one-argument `Slice` is replaced by `SliceInBlock(range)` (a range inside one top-level block, a fatal contract failure across
     blocks) and `Slice(range, buffer)` (any range), and `TrySlice` takes a buffer. An out-of-range record or source read is a fatal
     contract failure in every configuration. `SourceSnapshot::MatchesText` gains an overload for a `TextSequence`, and
-    `DXUI_HAS_BLOCK_SHARED_SEMANTICS` marks the new headers. The storage is still flat, so nothing an editor user sees changes; the
+    `DXUI_HAS_BLOCK_SHARED_SEMANTICS` marks the new headers. Nothing an editor user sees changes; the
     revision-5 equality oracles compare every published value unchanged. See the upgrade guide, "Markdown syntax records read on
     demand".
   - API revision 6 source break (W7.1): a `SemanticDocument` publication's records, display text and spans are read on demand.
@@ -27,8 +26,8 @@
     `DisplayLength`, `Display()` as a `TextSequence`, `DisplayUnitAt`, `DisplayText(range, buffer)` and `TryDisplayText`, and
     `Spans()` as a sequence; it has no `Source()` (use `Syntax()->Source()`). The standalone `SourceDisplayMap` and the editor's
     element-index calls are unchanged. An out-of-range record, display unit or display range is a fatal contract failure in every
-    configuration. The library's export kept pointers to loop elements in five lists; they now keep indices. The storage is still
-    flat, so nothing an editor user sees changes and the revision-5 equality oracles compare every published value unchanged. See
+    configuration. The library's export kept pointers to loop elements in five lists; they now keep indices. Nothing an editor
+    user sees changes and the revision-5 equality oracles compare every published value unchanged. See
     the upgrade guide, "Semantic document records and display map read on demand".
   - A `SemanticDocument` publication now stores one immutable block of records, display text and spans per top-level syntax
     block behind a two-level index, and shares every unchanged block (and every unchanged leaf of the index) with the publication
@@ -48,8 +47,8 @@
     (a 7,936-unit and a 65,280-unit document; the receipt is `Measurements/PerformanceAndMotion_2026-11-13/W7.1`). On the
     65,280-unit document a one-character insert builds 2 semantic elements (the edited block and the document root; 1,712
     before) and writes 134 display units (53,880 before), copies no element and no display unit, copies at most 12.4 KB into the
-    semantic publication and 3.6 KB beyond the Markdown blocks it parses again (24 KiB is the bound of each), and copies at most
-    the enclosing block plus the next in source units (136 against the whole text before), at every one of 100 inserts in the
+    semantic publication and 3.6 KB beyond the Markdown blocks it parses again (6.5 KB for Enter; 24 KiB is the bound of each), and copies at most
+    the enclosing block plus the next in source units (at most 196 for a prose insert, against the whole text before), at every one of 100 inserts in the
     prose, the code fence and next to the table, and for Enter. The bounds are committed for `FX8`: a document at the editor's
     cap made of the smallest blocks rewrites about 68 KB of index per insert, an edit inside a link reference definition or a
     footnote label parses and builds the whole document, and the first open does too.
