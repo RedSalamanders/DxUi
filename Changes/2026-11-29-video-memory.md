@@ -33,4 +33,7 @@
   item stand under `DXUI_ENABLE_DIAGNOSTICS` like the library's other seams (that macro is fixed to 1, so they remain
   in every build), and the bare `int` of the diagnosis seam is an enum. `ControlHost` gains a second data member.
   The receipt now bounds the stale first image after a restore of a composition window (its cause is inferred, and
-  stated so) and records the non-local video memory while minimized.
+  stated so) and records the non-local video memory while minimized. Two tests keep guarding the item against later
+  changes to the window host: `TestVideoMemoryMessageOrdersPresentWholeFrames` (sixteen orders of minimize, hide, show
+  and restore messages, both modes, WARP and hardware, each presenting the whole frame of the current state) and
+  `TestVideoMemoryIdleWhileUnseen` (an animating window is idle while minimized or hidden and animates again when seen).

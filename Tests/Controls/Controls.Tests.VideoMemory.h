@@ -22,3 +22,5 @@ void TestVideoMemoryUnseenBesideShownWindowsReturnsItsChainOnHardware();
 void TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce();
 void TestVideoMemoryShowAfterHideCost();
 void TestVideoMemoryCompositionCommitFailureRetries();
+void TestVideoMemoryMessageOrdersPresentWholeFrames();
+void TestVideoMemoryIdleWhileUnseen();

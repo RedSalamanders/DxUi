@@ -7919,6 +7919,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce);
     DXUI_RUN_TEST(TestVideoMemoryShowAfterHideCost);
     DXUI_RUN_TEST(TestVideoMemoryCompositionCommitFailureRetries);
+    DXUI_RUN_TEST(TestVideoMemoryMessageOrdersPresentWholeFrames);
+    DXUI_RUN_TEST(TestVideoMemoryIdleWhileUnseen);
     DXUI_RUN_TEST(TestFramePacingSampleTimeIsTargetTimeOnHardware);
     DXUI_RUN_TEST(TestPointerPacingIdleMoveDispatchesAtOnce);
     DXUI_RUN_TEST(TestPointerPacingAtMostOneDispatchPerPresentedFrame);

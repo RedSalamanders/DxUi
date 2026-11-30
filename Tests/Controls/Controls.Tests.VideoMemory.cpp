@@ -209,7 +209,7 @@ struct PresentedRead
     return differing;
 }
 
-[[nodiscard]] PresentedRead ReadUntilEqual(Application& application, const PresentedWindowImage& expected)
+template <typename Window> [[nodiscard]] PresentedRead ReadUntilEqual(Window& application, const PresentedWindowImage& expected)
 {
     PresentedRead read;
     PresentedWindowImage presented;
@@ -1619,4 +1619,426 @@ void TestVideoMemoryCompositionCommitFailureRetries()
         Require(host.DebugGetArmedRecoveryRetryDelayMs() == 0u, "the frame the retry asked for arms nothing");
         RequireWholeFrameShown(application, expected, "the window shows its frame once the commit has succeeded");
     });
+}
+
+// The message orders and the idle state of a window that is minimized or hidden. They guard what a later change to the window
+// host can break: the frame presented after any order of minimize, hide, show and restore, and nothing waking while unseen.
+namespace
+{
+void PumpFor(const AttachedHostWindow& window, uint64_t durationMs)
+{
+    const ULONGLONG until = GetTickCount64() + durationMs;
+    while (GetTickCount64() < until)
+    {
+        static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 10u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+        window.PumpMessages(50u);
+    }
+}
+
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+// Shadow effect passes, gradients and the rim of the canonical transient surface: Direct2D resources a trim releases.
+class SurfaceControl final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        const D2D1_RECT_F bounds = GetBounds();
+        DxUi::PaintTransientSurface(host, D2D1::RectF(bounds.left + 12.0f, bounds.top + 12.0f, bounds.right - 12.0f, bounds.bottom - 12.0f));
+    }
+};
+// An every-frame animation that is not library motion (never held as unseen motion, W3.4): it asks for every frame and repaints.
+class AnimatingControl final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (auto* brush = host.GetSolidBrush(D2D1::ColorF(0.1f, 0.6f, 0.3f, 1.0f)))
+        {
+            const D2D1_RECT_F bounds = GetBounds();
+            const float x            = bounds.left + static_cast<float>(ticks % 50u) * 4.0f;
+            host.GetDeviceContext()->FillRectangle(D2D1::RectF(x, bounds.top, x + 10.0f, bounds.bottom), brush);
+        }
+    }
+    bool Tick(DxUi::ControlHost& host, uint64_t) override
+    {
+        ++ticks;
+        host.Invalidate();
+        host.RequestAnimation(*this);
+        return true;
+    }
+    uint64_t ticks = 0u;
+};
+#pragma warning(pop)
+
+// A small static scene (or an animating one) on a window of the test's own.
+class SceneWindow final
+{
+public:
+    SceneWindow(Mode mode, bool warp, SIZE client = SIZE{480, 320}, bool animate = false) : _window(mode, warp), _mode(mode)
+    {
+        if (! animate)
+        {
+            auto theme          = _window.Host().GetTheme();
+            theme.reducedMotion = true;
+            _window.Host().SetTheme(theme);
+        }
+        auto root = std::make_unique<DxUi::Panel>();
+        root->AddChild<SurfaceControl>()->SetBounds(D2D1::RectF(200.0f, 20.0f, 460.0f, 200.0f));
+        _label = root->AddChild<DxUi::Label>(L"Before the minimize");
+        _label->SetBounds(D2D1::RectF(16.0f, 16.0f, 190.0f, 40.0f));
+        root->AddChild<DxUi::Button>(L"A button")->SetBounds(D2D1::RectF(16.0f, 60.0f, 150.0f, 92.0f));
+        auto* progress = root->AddChild<DxUi::ProgressBar>();
+        progress->SetBounds(D2D1::RectF(16.0f, 240.0f, 460.0f, 260.0f));
+        progress->SetValue(40.0);
+        progress->SetIndeterminate(animate);
+        AnimatingControl* animating = nullptr;
+        if (animate)
+        {
+            animating = root->AddChild<AnimatingControl>();
+            animating->SetBounds(D2D1::RectF(16.0f, 270.0f, 300.0f, 300.0f));
+        }
+        _window.Host().SetRoot(std::move(root));
+        if (animating)
+            _window.Host().RequestAnimation(*animating);
+        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(_window.Hwnd(), client), "the scene window is shown off-screen without activation");
+        Pump();
+    }
+    SceneWindow(const SceneWindow&)            = delete;
+    SceneWindow& operator=(const SceneWindow&) = delete;
+    SceneWindow(SceneWindow&&)                 = delete;
+    SceneWindow& operator=(SceneWindow&&)      = delete;
+    ~SceneWindow()                             = default;
+
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept
+    {
+        return _window.Host();
+    }
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _window.Hwnd();
+    }
+    [[nodiscard]] AttachedHostWindow& Window() noexcept
+    {
+        return _window;
+    }
+    [[nodiscard]] DxUi::Label& LabelControl() noexcept
+    {
+        return *_label;
+    }
+    void Pump()
+    {
+        _window.PumpMessages();
+    }
+    [[nodiscard]] PresentedWindowImage ExpectedImage()
+    {
+        DxUi::WindowHostBitmapCapture back;
+        Require(Host().DebugCaptureBitmap(back), "a whole frame of the scene is captured");
+        Pump();
+        return DxUi::TestSupport::ComposeOverBackdrop(back.widthPx, back.heightPx, back.bgraPixels, _mode == Mode::CompositionSwapChain, kBackdrop);
+    }
+
+private:
+    AttachedHostWindow _window;
+    Mode _mode;
+    DxUi::Label* _label = nullptr;
+};
+} // namespace
+
+// Orders and bursts of the window messages. After each sequence the presented image must be the whole frame of the current
+// state; HwndSwapChain on the first read (as TestVideoMemoryRestorePresentsAWholeFrame asserts), composition by the second. Both
+// modes, on WARP and (when present) on the hardware adapter.
+void TestVideoMemoryMessageOrdersPresentWholeFrames()
+{
+    if (! Desktop())
+        return;
+    const bool hardware = HardwareAvailable();
+    struct Sequence
+    {
+        const char* name;
+        std::function<void(SceneWindow&)> run;
+    };
+    const std::vector<Sequence> sequences = {
+        {"minimize, restore",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"minimize, restore in one burst (no pump between)",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"hide, show (ShowWindow)",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"hide, show in one burst (no pump between)",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"hide, show (SetWindowPos only)",
+         [](SceneWindow& p)
+    {
+        SetWindowPos(p.Hwnd(), nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        p.Pump();
+        SetWindowPos(p.Hwnd(), nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        p.Pump();
+    }},
+        {"hide (ShowWindow), show (SetWindowPos)",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        SetWindowPos(p.Hwnd(), nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        p.Pump();
+    }},
+        {"minimize, hide, show minimized, restore",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"hide, minimize (shows it minimized), restore",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"minimize, change content, restore",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        p.Pump();
+        p.LabelControl().SetText(L"Changed while minimized");
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"hide, change content, show",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        p.LabelControl().SetText(L"Changed while hidden");
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"minimize, WM_DISPLAYCHANGE, restore",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        p.Pump();
+        SendMessageW(p.Hwnd(), WM_DISPLAYCHANGE, 32u, MAKELPARAM(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)));
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"hide, WM_DISPLAYCHANGE, show",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        SendMessageW(p.Hwnd(), WM_DISPLAYCHANGE, 32u, MAKELPARAM(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)));
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"hide, RenderInitialFrameForShow while hidden, show",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        p.LabelControl().SetText(L"Primed while hidden");
+        Require(p.Host().RenderInitialFrameForShow(), "the hidden host renders its first frame for the show");
+        const WorkCounterScope show;
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+        std::cout << std::format(
+            "      primed show: {} renders, {} show paints validated\n", show.Delta().frame.renders, show.Delta().frame.showPaintsValidated);
+    }},
+        {"minimize, restore, then a region frame",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+        p.LabelControl().SetText(L"A region frame after it");
+        p.Pump();
+    }},
+        {"hide, show, then two region frames",
+         [](SceneWindow& p)
+    {
+        ShowWindow(p.Hwnd(), SW_HIDE);
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+        p.LabelControl().SetText(L"Region frame one");
+        p.Pump();
+        p.LabelControl().SetText(L"Region frame two");
+        p.Pump();
+    }},
+        {"region frame painted, minimize before its present is read, restore",
+         [](SceneWindow& p)
+    {
+        p.LabelControl().SetText(L"Painted then minimized");
+        ShowWindow(p.Hwnd(), SW_SHOWMINNOACTIVE); // the invalidation has not painted yet
+        p.Pump();
+        ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+    };
+    int failures = 0;
+    for (const bool warp : {true, false})
+    {
+        if (! warp && ! hardware)
+        {
+            SkipDxUiTest("the hardware message-order cases need a hardware Direct3D adapter");
+            continue;
+        }
+        for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+            for (const Sequence& sequence : sequences)
+                OnCleanThread([&]
+                {
+                    SceneWindow scene(mode, warp);
+                    const WorkCounterScope scope;
+                    sequence.run(scene);
+                    const WorkCounters work = scope.Delta();
+                    RECT client{};
+                    GetClientRect(scene.Hwnd(), &client);
+                    const SIZE chain                    = scene.Host().DebugGetSwapChainSizeForTest();
+                    const PresentedWindowImage expected = scene.ExpectedImage();
+                    const PresentedRead read            = ReadUntilEqual(scene, expected);
+                    const bool firstOk                  = read.firstReadDiffering == 0u;
+                    const bool ok                       = read.status == PresentedCaptureStatus::Captured && read.differing == 0u && chain.cx == client.right &&
+                                                          chain.cy == client.bottom && (mode == Mode::CompositionSwapChain || firstOk) && read.reads <= 2u;
+                    std::cout << std::format(
+                        "  [ORDERS] {} {} {:<62}: {} | reads {} first-diff {} last-diff {} chain {}x{} client {}x{} | released {} trims {} "
+                        "clears {} flushes {} chains {} renders {} presents {} partial {}\n",
+                        warp ? "warp" : "hw  ",
+                        ModeName(mode),
+                        sequence.name,
+                        ok ? "ok" : "FAIL",
+                        read.reads,
+                        read.firstReadDiffering,
+                        read.differing,
+                        chain.cx,
+                        chain.cy,
+                        client.right,
+                        client.bottom,
+                        work.memory.swapChainsReleasedUnseen,
+                        work.memory.deviceTrims,
+                        work.memory.direct2dClears,
+                        work.memory.immediateContextFlushes,
+                        work.frame.swapChains,
+                        work.frame.renders,
+                        work.frame.presents,
+                        work.frame.presentsPartial);
+                    if (! ok)
+                        ++failures;
+                });
+    }
+    Require(failures == 0, "every message order presents the whole frame of the current state");
+}
+
+// An animating window (an indeterminate progress bar, motion on) minimized or hidden is idle: no wake, no render, no present, no
+// subscription; and it animates again after the restore or show.
+void TestVideoMemoryIdleWhileUnseen()
+{
+    if (! Desktop())
+        return;
+    struct Way
+    {
+        const char* name;
+        std::function<void(HWND)> unseen;
+        std::function<void(HWND)> seen;
+    };
+    const std::vector<Way> ways = {
+        {"minimize", [](HWND h) { ShowWindow(h, SW_SHOWMINNOACTIVE); }, [](HWND h) { ShowWindow(h, SW_SHOWNOACTIVATE); }},
+        {"ShowWindow hide", [](HWND h) { ShowWindow(h, SW_HIDE); }, [](HWND h) { ShowWindow(h, SW_SHOWNOACTIVATE); }},
+        {"SetWindowPos hide",
+         [](HWND h) { SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); },
+         [](HWND h) { SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }},
+    };
+    int failures = 0;
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+        for (const Way& way : ways)
+            OnCleanThread([&]
+            {
+                SceneWindow scene(mode, true, SIZE{480, 320}, true);
+                PumpFor(scene.Window(), 300u);
+                {
+                    const WorkCounterScope animating;
+                    PumpFor(scene.Window(), 300u);
+                    std::cout << std::format("  [IDLE] {} {}: shown 300 ms: {} renders, {} paced frames, {} periodic wakes\n",
+                                             ModeName(mode),
+                                             way.name,
+                                             animating.Delta().frame.renders,
+                                             animating.Delta().frame.pacedFrames,
+                                             animating.Delta().wakes.animationTimer);
+                    Require(animating.Delta().frame.renders >= 3u, "the scene animates while shown");
+                }
+                const WorkCounterScope unseen;
+                way.unseen(scene.Hwnd());
+                const WorkCounters transition = unseen.Delta();
+                PumpFor(scene.Window(), 700u);
+                const WorkCounters idle = unseen.Delta();
+                const auto pacer        = scene.Host().DebugGetFramePacerStateForTest();
+                const bool subscribed   = scene.Host().DebugHasActiveAnimationSubscription();
+                // One WM_PAINT for the invalidation pending at the minimize is tolerated (it renders nothing); a second is a wake.
+                const uint64_t wakes = idle.wakes.animationTimer + idle.wakes.deadlineTimer + idle.wakes.pacerTimer + (idle.wakes.paintMessage > 1u ? 1u : 0u);
+                const bool idleOk    = idle.frame.renders == 0u && idle.frame.presents == 0u && wakes == 0u && idle.wakes.pacedFrame <= 1u && ! subscribed &&
+                                       ! pacer.waitArmed && ! pacer.skipTimerArmed && scene.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u;
+                const WorkCounterScope seen;
+                way.seen(scene.Hwnd());
+                PumpFor(scene.Window(), 400u);
+                const WorkCounters back = seen.Delta();
+                const bool resumed      = back.frame.renders >= 3u && scene.Host().DebugGetSwapChainSizeForTest().cx == 480;
+                std::cout << std::format("  [IDLE] {} {:<18}: idle {} (renders {} presents {} animTimer {} deadline {} pacerTimer {} paced {} paint {} "
+                                         "subscribed {} waitArmed {} skipTimer {}; transition animTimer {} paced {}) | resumed {} ({} renders)\n",
+                                         ModeName(mode),
+                                         way.name,
+                                         idleOk ? "ok" : "FAIL",
+                                         idle.frame.renders,
+                                         idle.frame.presents,
+                                         idle.wakes.animationTimer,
+                                         idle.wakes.deadlineTimer,
+                                         idle.wakes.pacerTimer,
+                                         idle.wakes.pacedFrame,
+                                         idle.wakes.paintMessage,
+                                         subscribed,
+                                         pacer.waitArmed,
+                                         pacer.skipTimerArmed,
+                                         transition.wakes.animationTimer,
+                                         transition.wakes.pacedFrame,
+                                         resumed ? "ok" : "FAIL",
+                                         back.frame.renders);
+                if (! idleOk || ! resumed)
+                    ++failures;
+            });
+    Require(failures == 0, "an animating host is idle while minimized or hidden and animates again when seen");
 }
