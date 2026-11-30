@@ -25,7 +25,9 @@ A host's preparation visits only the branches that asked for layout or preparati
 `FlexPanel` whose control measures to the same size as before, under every constraint the current layout asked it (a
 label's text inside its minimum width), lays out that control alone: its ancestors keep their arrangement. Below any other
 container (a `FormPanel`, your own panel) the change reaches the ancestors as before. A measurement you make right after a setter, in the same call, already sees the new size. A child
-given an explicit size in `SetChildOptions` never changes its parent's layout. A position-only move keeps a label's text
+given an explicit size in `SetChildOptions` never changes its parent's layout. A container whose layout failed (text over
+the budget, a child whose measure failed) keeps its previous geometry and is laid out again on any change below it, and a
+measurement that failed never leaves an older size answering in its place. A position-only move keeps a label's text
 layout ([layout invalidation scopes](../Specs/UI/UI_ControlsAndLayout.md#layout-invalidation-scopes)).
 `DXUI_HAS_INTRINSIC_LAYOUT` identifies headers with these APIs; rebuild the library and consumer together when
 adopting a new pin because adding a virtual hook changes the C++ ABI.

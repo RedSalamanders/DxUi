@@ -13,6 +13,7 @@
 #include "Support/MeasureCache.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
+#include <DxUi/Diagnostics.h>
 #include <DxUi/Embedded.h>
 #include <wil/resource.h>
 
@@ -352,6 +353,16 @@ struct View
     {
         RequireSucceeded(view.Prepare(width, height, dpi), "W6.3 preparation");
     }
+    // Prepares until the view asks for nothing more (a pass a callback superseded, or one allocation retry), at most 8 turns.
+    void Settle()
+    {
+        for (int turn = 0; turn < 8; ++turn)
+        {
+            Prepare();
+            if (! view.NeedsPreparation())
+                return;
+        }
+    }
 };
 #pragma warning(pop)
 
@@ -513,6 +524,10 @@ void TestMaximumIndependentSlotNeverStopsAFlipToWrapping()
 class StepControl final : public Control
 {
 public:
+    // `threshold`: the width from which it is one line (200 DIP unless a test says otherwise).
+    explicit StepControl(float threshold = 200.0f) noexcept : _threshold(threshold)
+    {
+    }
     void SetValue(int value) noexcept
     {
         Assign(_value, value, Affects::Layout);
@@ -525,12 +540,13 @@ protected:
     [[nodiscard]] HRESULT MeasureOverride(const MeasureContext&, const LayoutConstraints& constraints, DesiredSize& result) const override
     {
         const float width = constraints.maximumWidthDip.value_or(1000.0f);
-        result.sizeDip    = D2D1::SizeF((std::min)(width, 120.0f), width < 200.0f ? 10.0f * static_cast<float>(_value) : 20.0f);
+        result.sizeDip    = D2D1::SizeF((std::min)(width, 120.0f), width < _threshold ? 10.0f * static_cast<float>(_value) : 20.0f);
         return S_OK;
     }
 
 private:
-    int _value = 1;
+    float _threshold = 200.0f;
+    int _value       = 1;
 };
 #pragma warning(pop)
 
@@ -965,8 +981,75 @@ void TestFailedContentPreparationStaysVisitedByEveryPass()
 // measures, and a plain Panel holding a FlexPanel whose bounds the application sets; B holds a PageHost. Besides property
 // changes, the script resizes and flips text to wrapping after a resize (finding 1), moves a section with assignments queued
 // from A into B (finding 2), measures a FormField from the application and edits its label (finding 3), and sets the
-// application-arranged FlexPanel through several widths (finding 4). DXUI_LAYOUT_FUZZ_STEPS (default 150) and
-// DXUI_LAYOUT_FUZZ_SEED (one seed alone) widen or replay a run.
+// application-arranged FlexPanel through several widths (finding 4). Failure paths get the same oracle: application measures
+// that fail on a child or overflow their text budget, arrangements that fail once on a child, an application owner whose layout
+// fails (E_FAIL, or E_OUTOFMEMORY with its retry), and an arrangement over the text budget, each followed by edits. After every
+// step every FlexPanel of host A is also measured at four constraints in both worlds and the answers compared: a stale servable
+// slot shows there even when no bound differs. DXUI_LAYOUT_FUZZ_STEPS (default 150) and DXUI_LAYOUT_FUZZ_SEED (one seed alone)
+// widen or replay a run.
+// A leaf whose measurement fails with `failure` while `fail` is set; the script sets and clears it around one operation.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class FuzzFlaky final : public Control
+{
+public:
+    bool fail       = false;
+    HRESULT failure = E_FAIL;
+    // The failure is set without an invalidation (an application control whose data is briefly unavailable, which a layout
+    // input cannot express). Around a preparation it ends as a change of content would: the recovered control asks for its
+    // layout again. A pass that runs while it fails may differ between the worlds (the eager pass re-measures more and so meets
+    // the failure more often); the recovery lays every owner above it out again in both, so the worlds compare equal after it.
+    void Recover() noexcept
+    {
+        Assign(fail, false, Affects::Layout);
+    }
+    void Paint(ControlHost&) const override
+    {
+    }
+
+protected:
+    [[nodiscard]] HRESULT MeasureOverride(const MeasureContext&, const LayoutConstraints& constraints, DesiredSize& result) const override
+    {
+        if (fail)
+            return failure;
+        result.sizeDip = D2D1::SizeF((std::min)(constraints.maximumWidthDip.value_or(40.0f), 40.0f), 14.0f);
+        return S_OK;
+    }
+};
+// An application intrinsic owner (a plain Panel underneath, so no cutoff point) that arranges one FlexPanel at its own width and
+// the FlexPanel's measured height, and fails with `failure` while `fail` is set.
+class FuzzOwner final : public Panel
+{
+public:
+    bool fail          = false;
+    HRESULT failure    = E_FAIL;
+    FlexPanel* content = nullptr;
+    FuzzOwner()
+    {
+        EnableIntrinsicLayout();
+        content = AddChild<FlexPanel>();
+    }
+
+protected:
+    void OnBoundsChanged() noexcept override
+    {
+        RequestIntrinsicLayout();
+    }
+    HRESULT PrepareIntrinsicLayout(const MeasureContext& context) noexcept override
+    {
+        if (fail)
+            return failure;
+        const D2D1_RECT_F at = GetBounds();
+        DesiredSize size;
+        const HRESULT hr = content->Measure(context, LayoutConstraints::AtMost(at.right - at.left, std::nullopt), size);
+        if (FAILED(hr))
+            return hr;
+        content->SetBounds(D2D1::RectF(at.left, at.top, at.right, at.top + size.sizeDip.height));
+        return S_OK;
+    }
+};
+#pragma warning(pop)
+
 struct FuzzRng
 {
     uint64_t state = 1u;
@@ -991,7 +1074,7 @@ constexpr std::array<const wchar_t*, 8> kFuzzTexts{L"A",
                                                    L"A caption long enough to wrap at a narrow width, twice over at the very least",
                                                    L"Two lines\nof text",
                                                    L""};
-constexpr std::array<const char*, 23> kFuzzOps{"label text",
+constexpr std::array<const char*, 30> kFuzzOps{"label text",
                                                "label multiline",
                                                "button text",
                                                "button multiline",
@@ -1013,7 +1096,14 @@ constexpr std::array<const char*, 23> kFuzzOps{"label text",
                                                "move to host B",
                                                "form measured and edited",
                                                "application bounds",
-                                               "button variant"};
+                                               "button variant",
+                                               "step value",
+                                               "application measure",
+                                               "failing application measure",
+                                               "budgeted application measure",
+                                               "failing arrangement then edit",
+                                               "failing owner then edit",
+                                               "arrangement over the budget then edit"};
 
 // One script step: its kind and three random words, drawn once and applied to both worlds.
 struct FuzzOp
@@ -1043,22 +1133,37 @@ struct FuzzWorld
     std::vector<FuzzLeaf> leaves;
     FormPanel* form = nullptr;
     std::array<FormField*, 2> fields{};
-    Panel* holder      = nullptr;
-    FlexPanel* appFlex = nullptr;
-    Label* appLabel    = nullptr;
-    bool scoped        = true;
+    Panel* holder             = nullptr;
+    FlexPanel* appFlex        = nullptr;
+    Label* appLabel           = nullptr;
+    FuzzOwner* owner          = nullptr;
+    FuzzFlaky* appFlaky       = nullptr;
+    StepControl* appStep      = nullptr;
+    FlexPanel* measured       = nullptr;
+    FuzzFlaky* measuredFlaky  = nullptr;
+    StepControl* measuredStep = nullptr;
+    StepControl* ownerStep    = nullptr;
+    Label* ownerLabel         = nullptr;
+    FlexPanel* budgetPanel    = nullptr;
+    std::array<Label*, 3> budgetLabels{};
+    bool budgetBig = false;
+    bool scoped    = true;
 };
 #pragma warning(pop)
 
 void AddFuzzLeaf(FuzzWorld& world, FlexPanel& panel, uint32_t pick, uint32_t text)
 {
     Control* leaf = nullptr;
-    switch (pick % 4u)
+    constexpr std::array<float, 3> thresholds{150.0f, 200.0f, 400.0f};
+    switch (pick % 7u)
     {
         case 0u:
         case 1u: leaf = panel.AddChild<Label>(kFuzzTexts[text % kFuzzTexts.size()]); break;
         case 2u: leaf = panel.AddChild<Button>(L"Go"); break;
-        default: leaf = panel.AddChild<Checkbox>(L"Check"); break;
+        case 3u: leaf = panel.AddChild<Checkbox>(L"Check"); break;
+        case 4u:
+        case 5u: leaf = panel.AddChild<StepControl>(thresholds[(pick / 8u) % thresholds.size()]); break;
+        default: leaf = panel.AddChild<FuzzFlaky>(); break;
     }
     if (leaf)
         world.leaves.push_back({leaf, &panel});
@@ -1106,12 +1211,77 @@ void BuildFuzzWorld(FuzzWorld& world, uint64_t seed)
     world.appFlex  = world.holder->AddChild<FlexPanel>();
     world.appLabel = world.appFlex->AddChild<Label>(kFuzzTexts[5]);
     world.appLabel->SetMultiline(true);
+    world.appStep = world.appFlex->AddChild<StepControl>(150.0f);
+    world.leaves.push_back({world.appStep, world.appFlex});
+    world.appFlaky = world.appFlex->AddChild<FuzzFlaky>();
+    // A FlexPanel only the application measures (its holder is hidden, so it is never arranged): its cache holds the probes' four
+    // constraints, the oldest of them narrow, and so do its StepControl's; a failing application measure, its failing child
+    // first, replaces that oldest slot, the shape of a parent slot left without its records.
+    auto* measuredHolder = world.rootA->AddChild<Panel>();
+    world.measured       = measuredHolder->AddChild<FlexPanel>();
+    world.measuredFlaky  = world.measured->AddChild<FuzzFlaky>();
+    world.measuredStep   = world.measured->AddChild<StepControl>(150.0f);
+    measuredHolder->SetVisible(false);
+    world.panels.push_back(world.measured);
+    world.parents.push_back(nullptr);
+    world.owner = world.rootA->AddChild<FuzzOwner>();
+    RequireSucceeded(world.rootA->SetChildOptions(world.owner, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(300.0f, 120.0f)}), "W6.3 fuzz owner");
+    world.panels.push_back(world.owner->content);
+    world.parents.push_back(nullptr);
+    world.ownerStep  = world.owner->content->AddChild<StepControl>(150.0f);
+    world.ownerLabel = world.owner->content->AddChild<Label>(L"Owned");
+    world.ownerLabel->SetMultiline(true);
+    world.owner->content->AddChild<FuzzFlaky>();
+    world.leaves.push_back({world.ownerStep, world.owner->content});
+    world.leaves.push_back({world.ownerLabel, world.owner->content});
+    world.budgetPanel = world.rootA->AddChild<FlexPanel>();
+    world.panels.push_back(world.budgetPanel);
+    world.parents.push_back(world.rootA);
+    for (size_t index = 0u; index < world.budgetLabels.size(); ++index)
+    {
+        world.budgetLabels[index] = world.budgetPanel->AddChild<Label>(index == 2u ? L"Short" : L"b");
+        world.budgetLabels[index]->SetMultiline(true);
+        world.leaves.push_back({world.budgetLabels[index], world.budgetPanel});
+    }
     world.a->view.Controls().SetRoot(std::move(root));
     auto rootB   = std::make_unique<FlexPanel>();
     world.rootB  = rootB.get();
     world.pagesB = world.rootB->AddChild<PageHost>();
     RequireSucceeded(world.rootB->SetChildOptions(world.pagesB, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(700.0f, 120.0f)}), "W6.3 fuzz pages");
     world.b->view.Controls().SetRoot(std::move(rootB));
+}
+
+// The first FuzzFlaky leaf from index `from` on, or nullptr.
+[[nodiscard]] FuzzFlaky* FindFuzzFlaky(FuzzWorld& world, uint32_t from) noexcept
+{
+    for (size_t step = 0u; step < world.leaves.size(); ++step)
+        if (auto* flaky = dynamic_cast<FuzzFlaky*>(world.leaves[(from + step) % world.leaves.size()].control))
+            return flaky;
+    return nullptr;
+}
+
+// 40,000 characters: two such multiline Labels missing in one arrangement exceed its 65,536-unit text budget.
+[[nodiscard]] const std::wstring& FuzzBudgetText()
+{
+    static const std::wstring text = []
+    {
+        std::wstring words;
+        for (size_t index = 0u; index < 8'000u; ++index)
+            words += L"word ";
+        return words;
+    }();
+    return text;
+}
+
+// An edit of a leaf: a Label's or Button's text, a StepControl's value.
+void EditFuzzLeaf(Control* leaf, uint32_t value)
+{
+    if (auto* label = dynamic_cast<Label*>(leaf))
+        label->SetText(kFuzzTexts[value % kFuzzTexts.size()]);
+    else if (auto* button = dynamic_cast<Button*>(leaf))
+        button->SetText(kFuzzTexts[value % kFuzzTexts.size()]);
+    else if (auto* step = dynamic_cast<StepControl*>(leaf))
+        step->SetValue(1 + static_cast<int>(value % 6u));
 }
 
 void ApplyFuzzOp(FuzzWorld& world, const FuzzOp& op)
@@ -1197,7 +1367,8 @@ void ApplyFuzzOp(FuzzWorld& world, const FuzzOp& op)
                 AddFuzzLeaf(world, *any, op.c, op.a);
             break;
         case 13u:
-            if (leaf && parent && world.leaves.size() > 4u)
+            // The owner's and the budget panel's Labels and StepControl stay: later operations edit them by name.
+            if (leaf && parent && world.leaves.size() > 4u && parent != world.owner->content && parent != world.budgetPanel && parent != world.appFlex)
             {
                 const auto children = parent->GetChildren();
                 for (size_t index = 0u; index < children.size(); ++index)
@@ -1298,19 +1469,121 @@ void ApplyFuzzOp(FuzzWorld& world, const FuzzOp& op)
                 world.appLabel->SetText(op.b % 2u ? kFuzzTexts[5] : kFuzzTexts[4]);
             break;
         }
-        default:
+        case 22u:
             if (auto* button = dynamic_cast<Button*>(leaf))
                 button->SetVariant(op.c % 2u ? ButtonVariant::DropDown : ButtonVariant::Standard);
+            break;
+        case 23u:
+            // Two thirds edit the StepControl of a FlexPanel only the application measures or arranges, whose parent slot a
+            // failing application measure may have left without its records.
+            if (auto* step = op.b % 3u == 0u ? world.measuredStep : (op.b % 3u == 1u ? world.appStep : dynamic_cast<StepControl*>(leaf)))
+                step->SetValue(1 + static_cast<int>(op.c % 6u));
+            break;
+        case 24u:
+        case 25u:
+        case 26u:
+        {
+            // The application measures a panel (the root, the application-arranged FlexPanel or any): plainly, while a child fails,
+            // or with a small text budget of its own.
+            ControlHost& host = world.a->view.Controls();
+            FlexPanel* target = op.kind == 24u ? any : (op.c % 3u == 0u ? world.rootA : (op.c % 3u == 1u ? world.measured : world.appFlex));
+            FuzzFlaky* const fail =
+                op.kind != 25u ? nullptr
+                               : (target == world.measured ? world.measuredFlaky : (target == world.appFlex ? world.appFlaky : FindFuzzFlaky(world, op.a)));
+            if (fail)
+            {
+                fail->fail    = true;
+                fail->failure = op.b % 2u ? E_FAIL : E_ABORT;
+            }
+            constexpr std::array<float, 7> widths{100.0f, 140.0f, 170.0f, 199.0f, 230.0f, 330.0f, 520.0f};
+            for (uint32_t n = 0u, count = op.kind == 24u ? 1u + op.c % 3u : 1u; n < count; ++n)
+            {
+                LayoutConstraints constraints = LayoutConstraints::AtMost(widths[(op.b / 3u + n) % widths.size()], std::nullopt);
+                if ((op.a + n) % 3u == 0u)
+                    constraints.maximumHeightDip = 400.0f + static_cast<float>((op.b + n) % 3u);
+                size_t budget = op.b % 48u;
+                DesiredSize size;
+                static_cast<void>(target->Measure(op.kind == 26u ? MeasureContext{host, &budget} : MeasureContext{host}, constraints, size));
+            }
+            // The application's own measurement: both worlds make the same call, a result that fails is stored nowhere, and the
+            // failure ends silently, so a parent slot the failed measurement left without its records stays as it is.
+            if (fail)
+                fail->fail = false;
+            break;
+        }
+        case 27u:
+            // An arrangement at a new width fails once on a child, then a leaf is edited.
+            if (FuzzFlaky* const fail = FindFuzzFlaky(world, op.a))
+            {
+                constexpr std::array<UINT, 6> widths{150u, 220u, 300u, 420u, 600u, 780u};
+                fail->fail     = true;
+                fail->failure  = op.b % 2u ? E_FAIL : E_ABORT;
+                world.a->width = world.a->width == widths[op.c % widths.size()] ? widths[(op.c + 1u) % widths.size()] : widths[op.c % widths.size()];
+                world.a->Prepare();
+                fail->Recover();
+                if (! world.leaves.empty())
+                    EditFuzzLeaf(world.leaves[op.b % world.leaves.size()].control, op.c);
+            }
+            break;
+        case 28u:
+            // The application owner fails while its content grows, then an edit below it that holds its size.
+            world.owner->fail    = true;
+            world.owner->failure = op.c % 2u ? E_FAIL : E_OUTOFMEMORY;
+            world.ownerLabel->SetText(kFuzzTexts[op.b % kFuzzTexts.size()]);
+            world.a->Settle();
+            world.owner->fail = false;
+            world.ownerStep->SetValue(1 + static_cast<int>(op.a % 6u));
+            break;
+        default:
+            // An arrangement over the text budget: two 40,000-character Labels, the first stored at the current width, both
+            // missing at a new one; then the third Label changes (the next step puts the short texts back).
+            world.budgetLabels[0]->SetText(FuzzBudgetText());
+            world.a->Prepare();
+            world.budgetLabels[1]->SetText(FuzzBudgetText());
+            world.a->Prepare();
+            world.a->width = world.a->width == 700u ? 640u : 700u;
+            world.a->Prepare();
+            world.budgetLabels[2]->SetText(kFuzzTexts[op.b % kFuzzTexts.size()]);
+            world.budgetBig = true;
             break;
     }
 }
 
-void CollectFuzzBounds(const Control& control, std::vector<D2D1_RECT_F>& bounds)
+// Every FlexPanel of host A measured at four constraints through host A: a slot that may not answer shows here even when no bound
+// differs (a panel moved out of host A is refused in both worlds alike).
+void ProbeFuzzMeasures(FuzzWorld& world, std::vector<float>& answers)
 {
+    ControlHost& host = world.a->view.Controls();
+    for (FlexPanel* panel : world.panels)
+        // Four constraints fill a cache that depends on the maximum: the next miss replaces the oldest, 120, whose records it erases.
+        for (const float width : {120.0f, 199.0f, 400.0f, 650.0f})
+        {
+            DesiredSize size;
+            const HRESULT hr =
+                panel->Measure(MeasureContext{host}, LayoutConstraints::AtMost(width, width == 400.0f ? std::optional<float>(900.0f) : std::nullopt), size);
+            answers.push_back(SUCCEEDED(hr) ? size.sizeDip.width : -1.0f);
+            answers.push_back(SUCCEEDED(hr) ? size.sizeDip.height : -1.0f);
+            answers.push_back(SUCCEEDED(hr) && size.overflow ? 1.0f : 0.0f);
+        }
+}
+
+// controls and parents (when given) record each control and the index of its parent, for the report of a failing step.
+void CollectFuzzBounds(const Control& control,
+                       std::vector<D2D1_RECT_F>& bounds,
+                       std::vector<const Control*>* controls = nullptr,
+                       std::vector<size_t>* parents          = nullptr,
+                       size_t parent                         = SIZE_MAX)
+{
+    const size_t self = bounds.size();
     bounds.push_back(control.GetBounds());
+    if (controls && parents)
+    {
+        controls->push_back(&control);
+        parents->push_back(parent);
+    }
     for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
         if (const Control* const child = control.GetLogicalChild(index))
-            CollectFuzzBounds(*child, bounds);
+            CollectFuzzBounds(*child, bounds, controls, parents, self);
 }
 
 void TestRandomizedTwinScenesAgreeWithTheEagerPass()
@@ -1333,13 +1606,22 @@ void TestRandomizedTwinScenesAgreeWithTheEagerPass()
                 allowed.push_back(static_cast<uint32_t>(kind));
             cursor = end != cursor && *end ? end + 1 : (end != cursor ? end : cursor + 1);
         }
-    const bool previous = Detail::LayoutScopeVerificationEnabled();
-    const auto restore  = wil::scope_exit([previous]
+    // DXUI_LAYOUT_FUZZ_NO_PROBES=1 leaves out the probe measures after each step (bounds and the verification only);
+    // DXUI_LAYOUT_FUZZ_TRACE=1 prints the library's diagnostic warnings (the verification's say what differed).
+    const bool probes = GetEnvironmentVariableW(L"DXUI_LAYOUT_FUZZ_NO_PROBES", value, static_cast<DWORD>(std::size(value))) == 0u;
+    const auto sink   = Diagnostics::sink;
+    if (GetEnvironmentVariableW(L"DXUI_LAYOUT_FUZZ_TRACE", value, static_cast<DWORD>(std::size(value))) > 0u)
+        Diagnostics::sink = [](std::wstring_view level, std::wstring_view message) noexcept
+        { std::wcerr << L"      [" << (Detail::LayoutScopePruningEnabled() ? L"scoped " : L"eager ") << level << L"] " << message << L'\n'; };
+    const auto restoreSink = wil::scope_exit([sink] { Diagnostics::sink = sink; });
+    const bool previous    = Detail::LayoutScopeVerificationEnabled();
+    const auto restore     = wil::scope_exit([previous]
     {
         static_cast<void>(Detail::SetLayoutScopeVerificationForTest(previous));
         Detail::SetLayoutScopePruningForTest(true);
     });
-    uint64_t failures   = 0u;
+    uint64_t failures      = 0u;
+    uint64_t total         = 0u;
     std::array<uint64_t, kFuzzOps.size()> byOp{};
     for (const uint64_t seed : seeds)
     {
@@ -1377,35 +1659,61 @@ void TestRandomizedTwinScenesAgreeWithTheEagerPass()
                 names += std::format("{}{}", index ? "+" : "", kFuzzOps[ops[index].kind]);
             }
             uint64_t verifyMismatches = 0u;
+            std::array<std::vector<float>, 2> answers;
             for (FuzzWorld* world : {&scopedWorld, &eagerWorld})
                 inWorld(*world,
                         [&]
                 {
                     const Detail::WorkCounterScope scope;
+                    if (std::exchange(world->budgetBig, false))
+                        for (size_t index = 0u; index < 2u; ++index)
+                            world->budgetLabels[index]->SetText(L"b");
                     for (uint32_t index = 0u; index < count; ++index)
                         ApplyFuzzOp(*world, ops[index]);
-                    world->a->Prepare();
-                    world->b->Prepare();
+                    world->a->Settle();
+                    world->b->Settle();
+                    if (probes)
+                        ProbeFuzzMeasures(*world, answers[world->scoped ? 0u : 1u]);
                     if (world->scoped)
                         verifyMismatches = scope.Delta().layout.scopeVerifyMismatches;
                 });
             std::vector<D2D1_RECT_F> scopedBounds;
             std::vector<D2D1_RECT_F> eagerBounds;
-            CollectFuzzBounds(*scopedWorld.rootA, scopedBounds);
+            std::vector<const Control*> scopedControls;
+            std::vector<const Control*> eagerControls;
+            std::vector<size_t> scopedParents;
+            std::vector<size_t> eagerParents;
+            CollectFuzzBounds(*scopedWorld.rootA, scopedBounds, &scopedControls, &scopedParents);
             CollectFuzzBounds(*scopedWorld.rootB, scopedBounds);
-            CollectFuzzBounds(*eagerWorld.rootA, eagerBounds);
+            CollectFuzzBounds(*eagerWorld.rootA, eagerBounds, &eagerControls, &eagerParents);
             CollectFuzzBounds(*eagerWorld.rootB, eagerBounds);
             size_t differ = scopedBounds.size() == eagerBounds.size() ? 0u : 1u;
             for (size_t index = 0u; index < (std::min)(scopedBounds.size(), eagerBounds.size()); ++index)
                 if (! SameRect(scopedBounds[index], eagerBounds[index]))
+                {
+                    if (differ < 4u && seedFailures < 8u)
+                        PrintLine(std::format(
+                            "    [W6.3] fuzz control {}: {} against eager {}\n", index, RectText(scopedBounds[index]), RectText(eagerBounds[index])));
+                    if (differ == 0u && seedFailures < 8u && index < scopedControls.size() && index < eagerControls.size())
+                        for (size_t at = index; at < scopedControls.size() && at < eagerControls.size(); at = scopedParents[at])
+                            PrintLine(std::format("      {} {}: {} against eager {}\n",
+                                                  at,
+                                                  typeid(*scopedControls[at]).name(),
+                                                  RectText(scopedBounds[at]),
+                                                  RectText(eagerBounds[at])));
                     ++differ;
-            if (differ != 0u || verifyMismatches != 0u)
+                }
+            const bool answersDiffer = answers[0] != answers[1];
+            ++total;
+            if (differ != 0u || answersDiffer || verifyMismatches != 0u)
             {
                 if (seedFailures < 8u)
-                    PrintLine(std::format("    [W6.3] fuzz seed {:#x} step {}: {} controls differ from the eager pass, {} verification mismatches, after {}\n",
+                    PrintLine(std::format("    [W6.3] fuzz seed {:#x} step {}: {} controls differ from the eager pass, measure answers {}, {} verification "
+                                          "mismatches, after {}\n",
                                           seed,
                                           step,
                                           differ,
+                                          answersDiffer ? "DIFFER" : "agree",
                                           verifyMismatches,
                                           names));
                 ++seedFailures;
@@ -1440,7 +1748,8 @@ void TestRandomizedTwinScenesAgreeWithTheEagerPass()
     for (size_t index = 0u; index < kFuzzOps.size(); ++index)
         if (byOp[index])
             PrintLine(std::format("    [W6.3] fuzz op '{}' took part in {} failing steps\n", kFuzzOps[index], byOp[index]));
-    Require(failures == 0u, "W6.3: the scoped world lays out like the eager world after every step of every seed");
+    PrintLine(std::format("    [W6.3] fuzz: {} steps over {} seeds, {} failing\n", total, seeds.size(), failures));
+    Require(failures == 0u, "W6.3: the scoped world lays out and measures like the eager world after every step of every seed");
 }
 } // namespace
 

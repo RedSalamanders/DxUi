@@ -3123,13 +3123,22 @@ void LayoutScopeAccess::Resolve(ControlHost& host) noexcept
         if ((control->_layoutFlags & kMeasureDeferred) == 0u || control->_host != &host)
             continue;
         control->_layoutFlags = static_cast<uint8_t>(control->_layoutFlags & ~kMeasureDeferred);
+        // Below an owner whose latest arrangement did not succeed nothing is a cutoff point: the propagation reaches that owner,
+        // which is laid out again, as the eager invalidation does on any change below it. The topmost such ancestor is found
+        // once per entry; the levels below it are not checked.
+        const Control* incomplete = nullptr;
+        for (const Control* ancestor = control->_parent; ancestor; ancestor = ancestor->_parent)
+            if (IsArrangementIncomplete(*ancestor))
+                incomplete = ancestor;
         // Level by level: a control whose FlexPanel never reads its measure (a declared size), or whose results are unchanged
         // under every constraint the current layout consumed from it, stops the propagation; otherwise its parent's revision
         // moves and the parent is checked.
         while (control)
         {
+            if (control == incomplete)
+                incomplete = nullptr;
             std::weak_ptr<int> lifetime = GetControlLifetimeToken(*control);
-            if (Detail::LayoutCutoffUncheckedForTest() || IsArrangedAtDeclaredSize(*control) || MeasureUnchanged(*control, host))
+            if (Detail::LayoutCutoffUncheckedForTest() || (! incomplete && (IsArrangedAtDeclaredSize(*control) || MeasureUnchanged(*control, host))))
             {
                 ++Detail::Work().layout.measureCutoffs;
                 break;

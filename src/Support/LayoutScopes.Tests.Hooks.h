@@ -18,14 +18,16 @@ void SetLayoutScopePruningForTest(bool enabled) noexcept;
 // program. Returns whether verification exists in this build (Debug and ASan Debug only).
 bool SetLayoutScopeVerificationForTest(bool enabled) noexcept;
 [[nodiscard]] bool LayoutScopeVerificationEnabled() noexcept;
-// Process totals of the verification, over every thread: passes verified and controls whose bounds differed.
+// Process totals of the verification, over every thread: passes verified, differences found in them, and passes not verified
+// (the whole layout did not complete or an owner's layout failed in it, so it was no reference; nothing was compared).
 struct LayoutScopeVerificationTotals final
 {
-    uint64_t verified   = 0u;
-    uint64_t mismatches = 0u;
+    uint64_t verified    = 0u;
+    uint64_t mismatches  = 0u;
+    uint64_t notVerified = 0u;
 };
 [[nodiscard]] LayoutScopeVerificationTotals ReadLayoutScopeVerificationTotals() noexcept;
-void NoteLayoutScopeVerification(uint64_t mismatches) noexcept;
+void NoteLayoutScopeVerification(bool verified, uint64_t mismatches) noexcept;
 // Called, when set, right after a verified pass found mismatches (the Debug warnings before it say where): a test runner
 // without per-test bookkeeping fails the test under way there. Returns the previous observer.
 using LayoutScopeMismatchObserver = void (*)(uint64_t mismatches) noexcept;

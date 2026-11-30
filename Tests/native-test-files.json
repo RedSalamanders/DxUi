@@ -40,6 +40,8 @@
   "Tests/Controls/Controls.Tests.IncrementalParity.h",
   "Tests/Controls/Controls.Tests.IntrinsicLayout.cpp",
   "Tests/Controls/Controls.Tests.IntrinsicLayout.h",
+  "Tests/Controls/Controls.Tests.LayoutScopeFailures.cpp",
+  "Tests/Controls/Controls.Tests.LayoutScopeFailures.h",
   "Tests/Controls/Controls.Tests.LayoutScopes.cpp",
   "Tests/Controls/Controls.Tests.LayoutScopes.h",
   "Tests/Controls/Controls.Tests.LocalizedLayoutFixture.h",

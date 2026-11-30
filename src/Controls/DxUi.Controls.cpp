@@ -2481,6 +2481,22 @@ void PageHost::SyncChildBounds() noexcept
     }
 }
 
+namespace
+{
+#if defined(_DEBUG)
+// W6.3: set on this thread while the Debug verification's whole layout runs (ControlHost::VerifyLayoutScopesForTest).
+thread_local bool g_verifyingLayoutScopes = false;
+#endif
+[[nodiscard]] bool VerifyingLayoutScopes() noexcept
+{
+#if defined(_DEBUG)
+    return g_verifyingLayoutScopes;
+#else
+    return false;
+#endif
+}
+} // namespace
+
 bool ControlHost::PreparePendingPageLayout() noexcept
 {
     // Embedded Prepare owns the checked HRESULT contract. A native frame can
@@ -2532,6 +2548,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                 complete = false;
                 return;
             }
+            // W6.3: nothing below an owner whose layout did not succeed is a cutoff point until one does (LayoutScopeAccess).
+            LayoutScopeAccess::SetArrangementIncomplete(control, FAILED(hr));
             if (FAILED(hr))
             {
                 // Layout fails before it commits geometry: the control keeps what it last arranged, this frame paints
@@ -2545,7 +2563,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                     control._intrinsicLayoutPending       = true;
                 }
                 ++_intrinsicLayoutFailureCount;
-                if (_reportedLayoutFailureControl != &control || _reportedLayoutFailure != hr)
+                if (! VerifyingLayoutScopes() && (_reportedLayoutFailureControl != &control || _reportedLayoutFailure != hr))
                 {
                     _reportedLayoutFailureControl = &control;
                     _reportedLayoutFailure        = hr;
@@ -2589,8 +2607,9 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                     // change; an error never schedules its own retry.
                     if (control._contentPreparationState != Control::ContentPreparationState::Pending)
                         control._contentPreparationState = Control::ContentPreparationState::Failed;
-                    Debug::Warning(L"DxUi: native control content preparation failed ({:08X}); healthy siblings remain available",
-                                   static_cast<uint32_t>(content));
+                    if (! VerifyingLayoutScopes())
+                        Debug::Warning(L"DxUi: native control content preparation failed ({:08X}); healthy siblings remain available",
+                                       static_cast<uint32_t>(content));
                 }
                 else
                 {
@@ -2696,7 +2715,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         _pendingContentPreparation = _pendingContentPreparation || contentPending;
         _pendingVisualPreparation  = _pendingVisualPreparation || visualPending;
     }
-    if (complete && preparedIntrinsic && rootCurrent() && _capturedControl)
+    // The Debug verification's whole layout (VerifyLayoutScopesForTest) is not input: the pass it checks already compared and
+    // kept or cancelled the capture, as a pass without the verification does, and as every pass did before W6.3 (a pass that
+    // arranged no intrinsic owner never compared the captured bounds).
+    const bool verifying = VerifyingLayoutScopes();
+    if (! verifying && complete && preparedIntrinsic && rootCurrent() && _capturedControl)
     {
         Control* const captured     = _capturedControl;
         const auto capturedLifetime = GetControlLifetimeToken(*captured);
@@ -2714,7 +2737,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         }
     }
     // Reentrant replacement requests another preparation; never publish its deferred geometry as complete.
-    Control* const pendingCapture     = (contentPending || contentFailed) && rootCurrent() ? _capturedControl : nullptr;
+    Control* const pendingCapture     = ! verifying && (contentPending || contentFailed) && rootCurrent() ? _capturedControl : nullptr;
     Control* const pendingGesture     = pendingCapture ? ControlCaptureAccess::GestureOwner(*this) : nullptr;
     const auto pendingCaptureLifetime = pendingCapture ? GetControlLifetimeToken(*pendingCapture) : std::weak_ptr<int>{};
     const auto pendingGestureLifetime = pendingGesture ? GetControlLifetimeToken(*pendingGesture) : std::weak_ptr<int>{};
@@ -2777,6 +2800,10 @@ bool ControlHost::PreparePendingPageLayout() noexcept
 // Not neutral, by construction: the fresh pass runs every MeasureOverride and PrepareIntrinsicLayout again, so an application
 // callback a measurement makes (a tokenizer, an allocation-failure injection) runs a second time in that preparation turn.
 // A test that counts such calls turns the verification off for itself (Specs/UI/UI_ControlsAndLayout.md lists them).
+// The whole layout is not input and not a layout the host reports: it compares no captured bounds and cancels no gesture,
+// and its failures add nothing to the host's layout-failure count and emit no diagnostic of their own. When it does not
+// complete, or any owner's layout fails in it, it is no reference: the pass counts as not verified (a total of its own), never
+// as one without mismatches. The pending flags it changes, of the host and of every control, are put back as they were.
 void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
 {
     try
@@ -2793,8 +2820,33 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
             uint64_t* measureCount = nullptr;
             uint64_t measures      = 0u;
             LayoutScopeAccess::DebugDerivedLayout derived;
+            uint8_t layoutFlags                      = 0u;
+            bool intrinsicPending                    = false;
+            bool allocationRetryUsed                 = false;
+            Control::ContentPreparationState content = Control::ContentPreparationState::Ready;
+            bool visualPending                       = false;
         };
 #pragma warning(pop)
+        // An owner whose latest layout failed keeps its previous geometry until a change reaches it, as the contract says; a whole
+        // layout from empty caches lays it out regardless, so it is no reference for that tree: not verified, nothing is run.
+        const auto holdsFailedLayout = [&](const auto& self, const Control& control) -> bool
+        {
+            if (LayoutScopeAccess::IsArrangementIncomplete(control))
+                return true;
+            for (size_t index = 0u; index < control.GetLogicalChildCount(); ++index)
+                if (const Control* const child = control.GetLogicalChild(index); child && self(self, *child))
+                    return true;
+            if (PaintExtentAccess::Kind(control) == PaintKind::PageHost)
+                if (const auto& page = static_cast<const PageHost&>(control); page._outgoingPage && page._outgoingPage != page._currentPage)
+                    return self(self, *page._outgoingPage);
+            return false;
+        };
+        if (holdsFailedLayout(holdsFailedLayout, root))
+        {
+            if (! Detail::LayoutCutoffUncheckedForTest())
+                Detail::NoteLayoutScopeVerification(false, 0u);
+            return;
+        }
         std::vector<Saved> saved;
         const auto collect = [&](const auto& self, Control& control) -> void
         {
@@ -2805,7 +2857,12 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
                              std::move(control._measureCache),
                              measureCount,
                              measureCount ? *measureCount : 0u,
-                             {}});
+                             {},
+                             control._layoutFlags,
+                             control._intrinsicLayoutPending,
+                             control._intrinsicAllocationRetryUsed,
+                             control._contentPreparationState,
+                             control._visualPreparationPending});
             LayoutScopeAccess::DebugSetDerivedLayoutAside(control, saved.back().derived);
             if (control._intrinsicLayoutEnabled)
             {
@@ -2824,9 +2881,44 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         void* observerContext           = nullptr;
         const auto observer             = Detail::SetMeasureProbeObserverForTest(nullptr, nullptr, &observerContext);
         const bool geometryChanged      = _contentGeometryChanged;
+        // The host's own state the whole layout may change: put back below, so the next pass sees what the checked pass left.
+        const bool pendingPage          = _pendingPageLayout;
+        const bool pendingIntrinsic     = _pendingIntrinsicLayout;
+        const bool pendingContent       = _pendingContentPreparation;
+        const bool pendingVisual        = _pendingVisualPreparation;
+        const bool contentContinues     = _contentPreparationContinues;
+        const HRESULT contentFailure    = _contentPreparationFailure;
+        const uint64_t contentResources = _preparedContentResources;
+        const uint64_t contentType      = _preparedContentTypography;
+        const uint64_t visualResources  = _preparedVisualResources;
+        const uint64_t visualType       = _preparedVisualTypography;
+        const uint64_t failures         = _intrinsicLayoutFailureCount;
+        const Control* reportedControl  = _reportedLayoutFailureControl;
+        const HRESULT reportedFailure   = _reportedLayoutFailure;
         _pendingIntrinsicLayout         = true;
-        static_cast<void>(PreparePendingPageLayout());
+        g_verifyingLayoutScopes         = true;
+        const bool completed            = PreparePendingPageLayout();
+        g_verifyingLayoutScopes         = false;
+        // A whole layout that did not complete, or in which an owner's layout failed, is no reference for the pruned pass.
+        bool verified       = completed && _intrinsicLayoutFailureCount == failures;
         uint64_t mismatches = 0u;
+        // The servable slots first, quietly: one whose fresh measurement fails makes the whole pass not verified, and then
+        // nothing is reported; otherwise the differences are measured again (cache hits now) to report them.
+        if (verified)
+        {
+            bool unverified = false;
+            uint64_t stale  = 0u;
+            for (Saved& entry : saved)
+                if (! entry.lifetime.expired())
+                    stale += LayoutScopeAccess::DebugStaleSlots(*entry.control, entry.cache.get(), *this, false, unverified);
+            verified = ! unverified;
+            if (verified && stale != 0u)
+                for (Saved& entry : saved)
+                    if (! entry.lifetime.expired())
+                        static_cast<void>(LayoutScopeAccess::DebugStaleSlots(*entry.control, entry.cache.get(), *this, true, unverified));
+            if (verified)
+                mismatches = stale;
+        }
         std::vector<size_t> moved;
         for (size_t index = 0u; index < saved.size(); ++index)
         {
@@ -2836,25 +2928,27 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
             const D2D1_RECT_F now = entry.control->GetBounds();
             if (now.left != entry.bounds.left || now.top != entry.bounds.top || now.right != entry.bounds.right || now.bottom != entry.bounds.bottom)
             {
-                ++mismatches;
                 moved.push_back(index);
-                Debug::Warning(L"DxUi: layout scope verification: a control's bounds differ from a whole layout ({}, {}, {}, {} against {}, {}, {}, {})",
-                               entry.bounds.left,
-                               entry.bounds.top,
-                               entry.bounds.right,
-                               entry.bounds.bottom,
-                               now.left,
-                               now.top,
-                               now.right,
-                               now.bottom);
+                if (verified)
+                {
+                    ++mismatches;
+                    Debug::Warning(L"DxUi: layout scope verification: a control's bounds differ from a whole layout ({}, {}, {}, {} against {}, {}, {}, {})",
+                                   entry.bounds.left,
+                                   entry.bounds.top,
+                                   entry.bounds.right,
+                                   entry.bounds.bottom,
+                                   now.left,
+                                   now.top,
+                                   now.right,
+                                   now.bottom);
+                }
             }
-            mismatches += LayoutScopeAccess::DebugStaleSlots(*entry.control, entry.cache.get(), *this);
         }
         for (Saved& entry : saved)
         {
             if (entry.lifetime.expired())
                 continue;
-            if (LayoutScopeAccess::DebugRestoreDerivedLayout(*entry.control, entry.derived))
+            if (LayoutScopeAccess::DebugRestoreDerivedLayout(*entry.control, entry.derived) && verified)
             {
                 ++mismatches;
                 Debug::Warning(L"DxUi: layout scope verification: a FlexPanel's content size or overflow differs from a whole layout");
@@ -2867,13 +2961,39 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         for (const size_t index : moved)
             if (! saved[index].lifetime.expired())
                 saved[index].control->SetBounds(saved[index].bounds);
+        // Then every pending flag as the checked pass left it (including the requests those SetBounds calls made).
+        constexpr uint8_t kRestoredFlags = LayoutScopeAccess::kSubtreePending | LayoutScopeAccess::kArrangementIncomplete;
+        for (Saved& entry : saved)
+        {
+            if (entry.lifetime.expired())
+                continue;
+            Control& control                      = *entry.control;
+            control._layoutFlags                  = static_cast<uint8_t>((control._layoutFlags & ~kRestoredFlags) | (entry.layoutFlags & kRestoredFlags));
+            control._intrinsicLayoutPending       = entry.intrinsicPending;
+            control._intrinsicAllocationRetryUsed = entry.allocationRetryUsed;
+            control._contentPreparationState      = entry.content;
+            control._visualPreparationPending     = entry.visualPending;
+        }
+        _pendingPageLayout            = pendingPage;
+        _pendingIntrinsicLayout       = pendingIntrinsic;
+        _pendingContentPreparation    = pendingContent;
+        _pendingVisualPreparation     = pendingVisual;
+        _contentPreparationContinues  = contentContinues;
+        _contentPreparationFailure    = contentFailure;
+        _preparedContentResources     = contentResources;
+        _preparedContentTypography    = contentType;
+        _preparedVisualResources      = visualResources;
+        _preparedVisualTypography     = visualType;
+        _intrinsicLayoutFailureCount  = failures;
+        _reportedLayoutFailureControl = reportedControl;
+        _reportedLayoutFailure        = reportedFailure;
         static_cast<void>(Detail::SetMeasureProbeObserverForTest(observer, observerContext, nullptr));
         _contentGeometryChanged = geometryChanged;
         Detail::Work()          = work;
         Detail::Work().layout.scopeVerifyMismatches += mismatches;
         // A negative control's intended mismatches stay out of the program's totals.
         if (! Detail::LayoutCutoffUncheckedForTest())
-            Detail::NoteLayoutScopeVerification(mismatches);
+            Detail::NoteLayoutScopeVerification(verified, mismatches);
     }
     catch (const std::bad_alloc&)
     {

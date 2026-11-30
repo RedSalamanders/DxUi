@@ -1647,7 +1647,8 @@ struct Report final
         if (DxUi::Detail::LayoutScopeVerificationEnabled())
         {
             const DxUi::Detail::LayoutScopeVerificationTotals layouts = DxUi::Detail::ReadLayoutScopeVerificationTotals();
-            std::cout << "[W6.3-VERIFY] Embedded: verified " << layouts.verified << ", mismatches " << layouts.mismatches << '\n';
+            std::cout << "[W6.3-VERIFY] Embedded: verified " << layouts.verified << ", mismatches " << layouts.mismatches << ", not verified "
+                      << layouts.notVerified << '\n';
             Check(layouts.mismatches == 0u, "W6.3: every pruned preparation pass equals a whole layout");
         }
     }

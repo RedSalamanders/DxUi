@@ -389,8 +389,14 @@ A control is a cutoff point only when its cache records what its parent consumed
 the parent's latest arrangement or by a live parent slot (every valid slot is live below a parent that records nothing,
 such as the root, a `Panel` or an application container). Below any other parent (a `FormPanel`, which reads its fields
 through `FormField::MeasureForLayout`; a `FormField`; a `NumericStepper`; any container outside the library) the control is
-never a cutoff point and the check moves to its parent. The resolution re-measures the control's live slots only, those a
-parent measure read first, so it measures no more than the eager pass measures again for the same edit. A slot that
+never a cutoff point and the check moves to its parent. The resolution re-measures the control's live slots only: those a
+parent measure read first and, within each group, the least recently used first, which is the constraint the top-down eager
+pass asked first in the last layout. A check that finds no change measures what the eager pass would measure again; one
+that finds a change has measured once at a constraint the new layout may not ask again. That cost is measured, not
+guaranteed: over ten alternating one-line and two-line edits at the bottom of chains of 1, 2, 4, 8 and 16 nested
+`FlexPanel`s, at the root and below application-set bounds, the scoped pass ran as many `MeasureOverride` calls as the
+eager pass (`TestCutoffCheckThatFindsAChangeMeasuresNoMoreThanTheEagerPass`; checking the most recent slot first, a chain
+of four ran 110 against 100). A control of which nothing the current layout consumed is on record is no cutoff point. A slot that
 answered constraints it does not store is no complete record: a slot filled while the control declared
 `MeasureDependsOnMaximum()` false answered every maximum but stores the first, so once the control depends on the maximum
 (a `Label`, `Button`, `Checkbox` or `TextField` turned multiline, a multiline `Button` turned `Standard`) the check does
@@ -402,6 +408,21 @@ earlier width that was not checked, and must not answer when that width returns.
 incomplete (a displaced or abandoned result, a cache that emptied, a changed host, typography, DPI, flow or density), the
 parent's revision advances and the parent is checked the same way, level by level; a parent whose record is incomplete
 invalidates every control above it as before.
+
+Records are erased before the computation that replaces them: a measurement erases, in each child, the record of the cache
+slot it is about to replace, and a `FlexPanel` arrangement erases each child's record of the previous arrangement. A
+computation that then ends without its result leaves nothing servable that rested on the erased records, on every exit. A
+measurement that stores nothing (its `MeasureOverride` failed or exceeded the text budget, a callback superseded it, its
+result was refused) drops the slot it would have replaced and marks the cache's record incomplete, so the control is no
+cutoff point until its cache empties; one whose result lands in another slot (a callback replaced or reordered the cache)
+drops that slot too; an exception is fatal. An arrangement that does not succeed (a `FlexPanel`'s `ApplyLayout` that fails
+or aborts at any point, or any intrinsic owner's `PrepareIntrinsicLayout` that fails in a preparation pass) marks its owner
+until one succeeds; while it is marked nothing below it is a cutoff point, neither a child the failed arrangement never read
+nor one it read before it failed (its record is of a pass whose geometry was not applied), nor a declared-size child or a
+control further down. An edit anywhere below such an owner therefore reaches it and lays it out again, as the eager
+invalidation does: "the owner is laid out again when its content, constraints or bounds change" holds below a pruned pass
+too. A resolution that runs inside a parent's computation (an assignment made from a `MeasureOverride` or a size callback,
+resolved by the next measurement) records nothing as that computation's reads.
 
 A queue entry belongs to the host that queued it. When a control leaves its host (detached, reparented into another host,
 or its host destroyed), the move invalidates it at once; the old host's entry then does nothing, and in particular never
@@ -427,7 +448,14 @@ with `FormPanel`'s column memo set aside, and compares every control's bounds, e
 overflow, and every measure-cache slot the pruned pass left servable (measured again against the fresh caches), counting
 each difference in `layout.scopeVerifyMismatches`. Then the pruned pass's caches, memos, counters, probe observer and
 measure counts are restored, and a control whose bounds differ is put back at the pruned pass's bounds, so the staleness
-stays visible (to a pixel oracle) rather than being repaired. In the native test runner a test whose passes produced a
+stays visible (to a pixel oracle) rather than being repaired. The whole layout is neither input nor a layout the host
+reports: it compares no captured bounds and cancels no gesture (a pass that arranges no intrinsic owner kept a capture
+before W6.3 and keeps it with the verification on), its failures add nothing to the host's layout-failure count and emit
+no diagnostic of their own, and the pending flags of the host and of every control are put back as the checked pass left
+them. It reports only what it verified: when its whole layout does not complete, when an owner's layout fails in it, when
+a servable slot's fresh measurement fails, or when the tree holds an owner whose latest layout failed (which keeps its
+previous geometry by contract, so a fresh layout is no reference), the pass counts as not verified, a total of its own that
+the native runners print beside the verified passes and mismatches, never as a pass without mismatches. In the native test runner a test whose passes produced a
 mismatch fails by name; the embedded runner, which names no tests, fails at once through
 `Detail::SetLayoutScopeMismatchObserverForTest`. Not neutral, by construction: the whole layout runs every `MeasureOverride` and arrangement again in
 the same preparation turn, so a test that counts what a measurement calls cannot run under it and turns it off for itself:

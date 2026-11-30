@@ -568,6 +568,21 @@ struct LayoutScopeAccess final
 {
     static constexpr uint8_t kSubtreePending  = 1u; // Control::_layoutFlags
     static constexpr uint8_t kMeasureDeferred = 2u; // the control waits in its host's queue
+    // The control's latest arrangement did not succeed (it failed or was aborted): a FlexPanel's ApplyLayout sets it before it
+    // erases its children's arrangement records and clears it only on success, and a host's preparation sets it for any
+    // intrinsic owner whose PrepareIntrinsicLayout failed. While it is set nothing below the control is a cutoff point: the
+    // records there come from a pass whose geometry was not applied, and the eager invalidation lays the owner out again
+    // on any change below it (Resolve).
+    static constexpr uint8_t kArrangementIncomplete = 4u;
+    static void SetArrangementIncomplete(const Control& control, bool incomplete) noexcept
+    {
+        control._layoutFlags =
+            static_cast<uint8_t>(incomplete ? control._layoutFlags | kArrangementIncomplete : control._layoutFlags & ~kArrangementIncomplete);
+    }
+    [[nodiscard]] static bool IsArrangementIncomplete(const Control& control) noexcept
+    {
+        return (control._layoutFlags & kArrangementIncomplete) != 0u;
+    }
     // Queued controls per host; an assignment beyond them invalidates its ancestors at once, as before.
     static constexpr size_t kDeferredMeasureCapacity = 64u;
     // Marks the control and its ancestors up to the first one already marked.
@@ -648,8 +663,10 @@ struct LayoutScopeAccess final
     // Restores it; returns whether the fresh pass derived a different FlexPanel content size or overflow.
     [[nodiscard]] static bool DebugRestoreDerivedLayout(Control& control, const DebugDerivedLayout& saved) noexcept;
     // The slots of `saved` (the control's cache after the pruned pass) that are servable now, at the control's current
-    // revision and context, and differ from a measurement at their constraints with the fresh caches in place.
-    [[nodiscard]] static uint64_t DebugStaleSlots(Control& control, const Control::MeasureCache* saved, ControlHost& host) noexcept;
+    // revision and context, and differ from a measurement at their constraints with the fresh caches in place. A slot whose fresh
+    // measurement fails is not compared and sets `unverified`; `warn` reports each difference through the diagnostics sink.
+    [[nodiscard]] static uint64_t DebugStaleSlots(
+        Control& control, const Control::MeasureCache* saved, ControlHost& host, bool warn, bool& unverified) noexcept;
 };
 // Unseen motion (W3.4; Specs/Rendering/Rendering_Win32Host.md, "Unseen motion"). A library control asks for the ticks of its
 // pure visual motion here instead of RequestAnimation: a transition names when it settles, a loop kMotionLoop. Motion that
