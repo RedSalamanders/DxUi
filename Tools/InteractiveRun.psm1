@@ -5,7 +5,7 @@
 # writes and what that result means.
 Set-StrictMode -Version Latest
 
-# The control suites whose contract needs real focus: DxUi.ControlTests.exe rejects --no-activate for them (its suiteCanActivate), and
+# The control suites whose contract needs real focus: DxUi.ControlTests.exe rejects --no-activate for them (its SuiteCanActivate), and
 # a run that cannot get the foreground records a capability skip. Test-InteractiveMode.ps1 requires this list to be that one.
 # -Interactive runs the first two when -Suites is not given; the resource fixtures are diagnostics that run only when named.
 $script:InteractiveSuites = @('Menu', 'NativeTextInput')
