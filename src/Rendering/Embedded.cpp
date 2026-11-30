@@ -1184,8 +1184,6 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             // Text that newly escaped its control's extent may reach outside the region, and a region rectangle may have cut a
             // clip-dependent drawing (W4.9): the surface repaints whole.
             paintedWhole = _host._paintInkEscapedNew || _host._paintClipDependentCut;
-            if (! paintedWhole)
-                textLayoutPaint.RegionCompleted();
         }
         if (paintedWhole)
         {
@@ -1241,6 +1239,10 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             }
         }
 #endif
+        // W9.5: only a region frame that painted every rectangle and ended well (EndDraw succeeded, the preparation is still
+        // current) counts the absences of the strings it did not draw; a frame that is never shown counts nothing.
+        if (partial && ! paintedWhole)
+            textLayoutPaint.RegionCompleted();
         regionLost.release();
         s.preparedResourceGeneration  = _host._resourceGeneration;
         s.preparedInteractionRevision = interactionRevision;

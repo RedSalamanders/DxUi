@@ -1,50 +1,71 @@
-clause1-Hardware-FX3-1: FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 4026848 B; growth after warm-up: peak 384640 B at arrows step 19, end 184288 B (committed 2232320 B, live 2021726 B); 23 points; bound 2000000 B: met
-clause1-Hardware-FX3-2: FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 3598480 B; growth after warm-up: peak 423568 B at arrows step 19, end 223232 B (committed 2224128 B, live 1976174 B); 23 points; bound 2000000 B: met
-clause1-Hardware-FX3-3: FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 3404368 B; growth after warm-up: peak 365264 B at arrows step 19, end 164928 B (committed 2244608 B, live 2052666 B); 23 points; bound 2000000 B: met
-clause1-Hardware-FX3-4: FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 3771232 B; growth after warm-up: peak 138448 B at grouped-wheel end, end 97472 B (committed 2162688 B, live 2038802 B); 23 points; bound 2000000 B: met
-clause1-Hardware-FX3-5: FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 3579664 B; growth after warm-up: peak 307168 B at grouped-wheel end, end 270352 B (committed 2260992 B, live 1966416 B); 23 points; bound 2000000 B: met
-clause1-Hardware-FX9-1: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 2066304 B; growth after warm-up: peak 16820640 B at tree-keys step 19, end 16366464 B (committed 20840448 B, live 4433287 B); 123 points; bound 2000000 B: NOT MET
-clause1-Hardware-FX9-2: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3095200 B; growth after warm-up: peak 11972304 B at tree-keys step 19, end 11518128 B (committed 15196160 B, live 3654011 B); 123 points; bound 2000000 B: NOT MET
-clause1-Hardware-FX9-3: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3371360 B; growth after warm-up: peak 17405216 B at tree-keys step 19, end 16951040 B (committed 20647936 B, live 3672375 B); 123 points; bound 2000000 B: NOT MET
-clause1-Hardware-FX9-4: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3129488 B; growth after warm-up: peak 15735216 B at tree-keys step 19, end 15281040 B (committed 18960384 B, live 3655307 B); 123 points; bound 2000000 B: NOT MET
-clause1-Hardware-FX9-5: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3957632 B; growth after warm-up: peak 16144160 B at tree-keys step 19, end 15689984 B (committed 19369984 B, live 3655955 B); 123 points; bound 2000000 B: NOT MET
-clause1-Warp-FX3-1: FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2036448 B; growth after warm-up: peak 5773792 B at grouped-wheel end, end 5578736 B (committed 8417280 B, live 2799913 B); 23 points; bound 2000000 B: NOT MET
-clause1-Warp-FX3-2: FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2282608 B; growth after warm-up: peak 4987984 B at grouped-wheel end, end 4934032 B (committed 7741440 B, live 2766689 B); 23 points; bound 2000000 B: NOT MET
-clause1-Warp-FX3-3: FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2062000 B; growth after warm-up: peak 4994784 B at grouped-wheel end, end 4702304 B (committed 7385088 B, live 2643184 B); 23 points; bound 2000000 B: NOT MET
-clause1-Warp-FX3-4: FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2152448 B; growth after warm-up: peak 4572768 B at selected-arrow end, end 4572768 B (committed 7319552 B, live 2707695 B); 23 points; bound 2000000 B: NOT MET
-clause1-Warp-FX3-5: FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2457376 B; growth after warm-up: peak 4765792 B at selected-arrow end, end 4765792 B (committed 7430144 B, live 2624448 B); 23 points; bound 2000000 B: NOT MET
-clause1-Warp-FX9-1: FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 1867104 B; growth after warm-up: peak 43533024 B at tree-keys step 19, end 43078000 B (committed 82890752 B, live 39547531 B); 123 points; bound 2000000 B: NOT MET
-clause1-Warp-FX9-2: FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 3046432 B; growth after warm-up: peak 45578416 B at tree-keys step 19, end 45336528 B (committed 87004432 B, live 41397323 B); 123 points; bound 2000000 B: NOT MET
-clause1-Warp-FX9-3: FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 3384432 B; growth after warm-up: peak 37666384 B at tree-keys step 19, end 37380992 B (committed 83150096 B, live 45476703 B); 123 points; bound 2000000 B: NOT MET
-clause1-Warp-FX9-4: FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 3683504 B; growth after warm-up: peak 38230944 B at tree-keys step 19, end 37952128 B (committed 85434368 B, live 47179948 B); 123 points; bound 2000000 B: NOT MET
-clause1-Warp-FX9-5: FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 1716384 B; growth after warm-up: peak 44885024 B at tree-keys step 19, end 44664208 B (committed 86781952 B, live 41841513 B); 123 points; bound 2000000 B: NOT MET
-exp-TableLimit-256-1: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3223280 B; growth after warm-up: peak 2238912 B at tree-keys step 19, end 1773232 B (committed 5394432 B, live 3603283 B); 123 points; bound 2000000 B: NOT MET
-exp-TableLimit-256-2: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3417328 B; growth after warm-up: peak 2133904 B at tree-keys step 19, end 1668224 B (committed 6483968 B, live 4773547 B); 123 points; bound 2000000 B: NOT MET
-exp-TableLimit-256-3: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3017744 B; growth after warm-up: peak 2236384 B at tree-keys step 19, end 1764336 B (committed 5926912 B, live 4137613 B); 123 points; bound 2000000 B: NOT MET
-exp-TableLimit-64-1: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3198560 B; growth after warm-up: peak -117984 B at hover end, end -650656 B (committed 2093056 B, live 2734709 B); 123 points; bound 2000000 B: met
-exp-TableLimit-64-2: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3606848 B; growth after warm-up: peak -117984 B at hover end, end -761248 B (committed 1982464 B, live 2734709 B); 123 points; bound 2000000 B: met
-exp-TableLimit-64-3: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3373632 B; growth after warm-up: peak -117984 B at hover end, end -798112 B (committed 1945600 B, live 2734709 B); 123 points; bound 2000000 B: met
-exp-TableOff-1: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3659024 B; growth after warm-up: peak -118544 B at hover end, end -1093664 B (committed 1159168 B, live 2248043 B); 123 points; bound 2000000 B: met
-exp-TableOff-2: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3005280 B; growth after warm-up: peak -118560 B at hover end, end -1299808 B (committed 2240512 B, live 3507629 B); 123 points; bound 2000000 B: met
-exp-TableOff-3: FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3545776 B; growth after warm-up: peak -83536 B at grid step 19, end -1154608 B (committed 1679360 B, live 2814277 B); 123 points; bound 2000000 B: met
-
-FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
-FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
-FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
-FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
-FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
-FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
-FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
-FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
-FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
-FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
-FX9 hardware layout cells (Release): first hide returns 3120437 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
-FX9 hardware layout cells (Release): first hide returns 3120437 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
-FX9 hardware layout cells (Release): first hide returns 3120437 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
-FX9 hardware layout cells (Release): first hide returns 3120437 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
-FX9 hardware layout cells (Release): first hide returns 3120437 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
-FX9 hardware glyph-run cells (Release): first hide returns 1645601 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
-FX9 hardware glyph-run cells (Release): first hide returns 1645601 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
-FX9 hardware glyph-run cells (Release): first hide returns 1645601 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
-FX9 hardware glyph-run cells (Release): first hide returns 1645601 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
-FX9 hardware glyph-run cells (Release): first hide returns 1645601 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
+clause1-Hardware-FX9-1: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 2395280 B; growth after warm-up: peak -117984 B at hover end, end -412928 B (committed 1732608 B, live 2142274 B); 123 points; bound 2000000 B: met
+clause1-Hardware-FX9-2: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 2319088 B; growth after warm-up: peak -494256 B at tree-keys end, end -494256 B (committed 2326528 B, live 2799948 B); 123 points; bound 2000000 B: met
+clause1-Hardware-FX9-3: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3098672 B; growth after warm-up: peak -117984 B at hover end, end -634768 B (committed 1511424 B, live 2142922 B); 123 points; bound 2000000 B: met
+clause1-Hardware-FX9-4: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 2852016 B; growth after warm-up: peak -117984 B at hover end, end -670336 B (committed 1474560 B, live 2141626 B); 123 points; bound 2000000 B: met
+clause1-Hardware-FX9-5: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3147120 B; growth after warm-up: peak -117984 B at hover end, end -635440 B (committed 1511424 B, live 2143570 B); 123 points; bound 2000000 B: met
+clause1-Hardware-FX3-1: exit 0 FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 3705104 B; growth after warm-up: peak 427904 B at arrows step 19, end 248016 B (committed 2244608 B, live 1971998 B); 23 points; bound 2000000 B: met
+clause1-Hardware-FX3-2: exit 0 FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 4269424 B; growth after warm-up: peak 437984 B at arrows step 19, end 262208 B (committed 2248704 B, live 1962358 B); 23 points; bound 2000000 B: met
+clause1-Hardware-FX3-3: exit 0 FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 4088912 B; growth after warm-up: peak 403824 B at grouped-wheel end, end 367008 B (committed 2424832 B, live 2031528 B); 23 points; bound 2000000 B: met
+clause1-Hardware-FX3-4: exit 0 FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 3390176 B; growth after warm-up: peak 394288 B at grouped-wheel end, end 357472 B (committed 2437120 B, live 2052618 B); 23 points; bound 2000000 B: met
+clause1-Hardware-FX3-5: exit 0 FX3 default (hardware, Release): free-but-committed after warm-up 'warm' 2808576 B; growth after warm-up: peak 1540304 B at selected-arrow end, end 1540304 B (committed 3477504 B, live 1914498 B); 23 points; bound 2000000 B: met
+clause1-Warp-FX9-1: exit 0 FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 2477488 B; growth after warm-up: peak 14376160 B at grid step 1079, end 7470480 B (committed 57487360 B, live 49715435 B); 123 points; bound 2000000 B: NOT MET
+clause1-Warp-FX9-2: exit 0 FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 1919952 B; growth after warm-up: peak 9087328 B at tree-keys end, end 9087328 B (committed 57696256 B, live 48315917 B); 123 points; bound 2000000 B: NOT MET
+clause1-Warp-FX9-3: exit 0 FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 3206272 B; growth after warm-up: peak 10043744 B at grid step 939, end 7761088 B (committed 58352912 B, live 50288695 B); 123 points; bound 2000000 B: NOT MET
+clause1-Warp-FX9-4: exit 0 FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 1696928 B; growth after warm-up: peak 9103056 B at tree-keys end, end 9103056 B (committed 58302464 B, live 48902469 B); 123 points; bound 2000000 B: NOT MET
+clause1-Warp-FX9-5: exit 0 FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 2827696 B; growth after warm-up: peak 7674672 B at tree-keys end, end 7674672 B (committed 57050384 B, live 49078206 B); 123 points; bound 2000000 B: NOT MET
+clause1-Warp-FX3-1: exit 0 FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2097888 B; growth after warm-up: peak 5645936 B at selected-arrow end, end 5645936 B (committed 13533184 B, live 7820239 B); 23 points; bound 2000000 B: NOT MET
+clause1-Warp-FX3-2: exit 0 FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2132688 B; growth after warm-up: peak 5630928 B at grouped-wheel end, end 5091568 B (committed 6746112 B, live 1613978 B); 23 points; bound 2000000 B: NOT MET
+clause1-Warp-FX3-3: exit 0 FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2036432 B; growth after warm-up: peak 4957664 B at selected-arrow end, end 4957664 B (committed 7507968 B, live 2513046 B); 23 points; bound 2000000 B: NOT MET
+clause1-Warp-FX3-4: exit 0 FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2193392 B; growth after warm-up: peak 7207424 B at grouped-wheel end, end 6803504 B (committed 9404416 B, live 2563257 B); 23 points; bound 2000000 B: NOT MET
+clause1-Warp-FX3-5: exit 0 FX3 default (WARP, Release): free-but-committed after warm-up 'warm' 2050864 B; growth after warm-up: peak 10006752 B at grouped-wheel end, end 9920288 B (committed 12648448 B, live 2688268 B); 23 points; bound 2000000 B: NOT MET
+clause1-Hardware-FX9-RegionKeep: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3441696 B; growth after warm-up: peak 16818704 B at tree-keys step 19, end 16364528 B (committed 20054016 B, live 3665411 B); 123 points; bound 2000000 B: NOT MET
+clause1-Warp-FX9-RegionKeep: exit 0 FX9 default (WARP, Release): free-but-committed after warm-up 'warm' 2174032 B; growth after warm-up: peak 39798656 B at tree-keys step 19, end 39492224 B (committed 83681280 B, live 43907602 B); 123 points; bound 2000000 B: NOT MET
+exp-TableLimit-256-1: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3586432 B; growth after warm-up: peak -117984 B at hover end, end -851200 B (committed 1294336 B, live 2142274 B); 123 points; bound 2000000 B: met
+exp-TableLimit-256-2: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3338624 B; growth after warm-up: peak -117984 B at hover end, end -561040 B (committed 1585152 B, live 2142922 B); 123 points; bound 2000000 B: met
+exp-TableLimit-256-3: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3108208 B; growth after warm-up: peak -118000 B at hover end, end -843696 B (committed 1302528 B, live 2142922 B); 123 points; bound 2000000 B: met
+exp-TableLimit-64-1: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3551280 B; growth after warm-up: peak -117984 B at hover end, end -590944 B (committed 1548288 B, live 2136034 B); 123 points; bound 2000000 B: met
+exp-TableLimit-64-2: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3276368 B; growth after warm-up: peak -117984 B at hover end, end -843584 B (committed 1294336 B, live 2134738 B); 123 points; bound 2000000 B: met
+exp-TableLimit-64-3: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3321904 B; growth after warm-up: peak -117984 B at hover end, end -848336 B (committed 1290240 B, live 2135386 B); 123 points; bound 2000000 B: met
+exp-TableOff-1: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3365920 B; growth after warm-up: peak -118544 B at hover end, end -935648 B (committed 1200128 B, live 2133024 B); 123 points; bound 2000000 B: met
+exp-TableOff-2: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3277216 B; growth after warm-up: peak -118544 B at hover end, end -824400 B (committed 1310720 B, live 2132376 B); 123 points; bound 2000000 B: met
+exp-TableOff-3: exit 0 FX9 default (hardware, Release): free-but-committed after warm-up 'warm' 3459568 B; growth after warm-up: peak -118560 B at hover end, end -971872 B (committed 1163264 B, live 2132376 B); 123 points; bound 2000000 B: met
+grid-hide-Layouts-FX5-1: exit 0 FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
+grid-hide-Layouts-FX5-2: exit 0 FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
+grid-hide-Layouts-FX5-3: exit 0 FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
+grid-hide-Layouts-FX5-4: exit 0 FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
+grid-hide-Layouts-FX5-5: exit 0 FX5 hardware layout cells (Release): first hide returns 217472 B (swept), second show adds 217248 B, over 12 cells (12 layouts, 0 from glyph runs), 48 visible cells
+grid-hide-Runs-FX5-1: exit 0 FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
+grid-hide-Runs-FX5-2: exit 0 FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
+grid-hide-Runs-FX5-3: exit 0 FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
+grid-hide-Runs-FX5-4: exit 0 FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
+grid-hide-Runs-FX5-5: exit 0 FX5 hardware glyph-run cells (Release): first hide returns 7536 B (swept), second show adds 6080 B, over 12 cells (0 layouts, 12 from glyph runs), 48 visible cells
+grid-hide-Layouts-FX9-1: exit 0 FX9 hardware layout cells (Release): first hide returns 1632436 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
+grid-hide-Layouts-FX9-2: exit 0 FX9 hardware layout cells (Release): first hide returns 1632436 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
+grid-hide-Layouts-FX9-3: exit 0 FX9 hardware layout cells (Release): first hide returns 1632436 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
+grid-hide-Layouts-FX9-4: exit 0 FX9 hardware layout cells (Release): first hide returns 1632436 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
+grid-hide-Layouts-FX9-5: exit 0 FX9 hardware layout cells (Release): first hide returns 1632436 B (swept), second show adds 1612510 B, over 84 cells (84 layouts, 0 from glyph runs), 120 visible cells
+grid-hide-Runs-FX9-1: exit 0 FX9 hardware glyph-run cells (Release): first hide returns 157600 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
+grid-hide-Runs-FX9-2: exit 0 FX9 hardware glyph-run cells (Release): first hide returns 157600 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
+grid-hide-Runs-FX9-3: exit 0 FX9 hardware glyph-run cells (Release): first hide returns 157600 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
+grid-hide-Runs-FX9-4: exit 0 FX9 hardware glyph-run cells (Release): first hide returns 157600 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
+grid-hide-Runs-FX9-5: exit 0 FX9 hardware glyph-run cells (Release): first hide returns 157600 B (swept), second show adds 125146 B, over 84 cells (0 layouts, 84 from glyph runs), 120 visible cells
+work-embedded-FX9-Release: exit 0
+work-embedded-FX9-RegionKeep: exit 0
+work-embedded-FX3-Release: exit 0
+work-embedded-FX3-RegionKeep: exit 0
+work-embedded-FX5-Release: exit 0
+work-embedded-FX5-RegionKeep: exit 0
+work-embedded-FX1-Release: exit 0
+work-embedded-FX1-RegionKeep: exit 0
+work-embedded-FX11-Release: exit 0
+work-embedded-FX11-RegionKeep: exit 0
+work-embedded-FX12-Release: exit 0
+work-embedded-FX12-RegionKeep: exit 0
+work-window-FX1-Release: exit 0
+work-window-FX1-RegionKeep: exit 0
+work-window-FX11-Release: exit 0
+work-window-FX11-RegionKeep: exit 0
+work-window-FX12-Release: exit 0
+work-window-FX12-RegionKeep: exit 0
+fx13-window: exit 0
+bare-device: exit 0

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <format>
 #include <iostream>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -782,6 +783,9 @@ public:
     ~RegionStrip() override                    = default;
 
     std::vector<std::wstring> strings;
+    float firstTop  = 2.0f;
+    float boxHeight = 14.0f;
+    float boxWidth  = 140.0f;
 
     // Its own invalidation: its bounds join the host's paint region.
     void Repaint() const noexcept
@@ -794,10 +798,10 @@ public:
         const D2D1_RECT_F bounds = GetBounds();
         for (size_t index = 0u; index < strings.size(); ++index)
         {
-            const float top = bounds.top + 2.0f + static_cast<float>(index) * 14.0f;
+            const float top = bounds.top + firstTop + static_cast<float>(index) * boxHeight;
             DrawCenteredText(host,
                              strings[index],
-                             D2D1::RectF(bounds.left + 2.0f, top, bounds.left + 142.0f, top + 14.0f),
+                             D2D1::RectF(bounds.left + 2.0f, top, bounds.left + 2.0f + boxWidth, top + boxHeight),
                              FontRole::Small,
                              host.GetTheme().text,
                              DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -1214,4 +1218,583 @@ void TestRetainedTextLayoutsSlidingTreeRowCreatesOneLayoutPerString()
     for (size_t frame = 0u; frame < nominal.frames.size(); ++frame)
         differing += nominal.frames[frame] != derived.frames[frame] ? 1u : 0u;
     Require(differing == 0u, "the nominal box draws the same pixels as the old rectangle at every position");
+}
+
+namespace
+{
+// ---- Text cut by a clipping control, beside a neighbour that repaints its own bounds -----------------------------------
+// A string drawn by a control that clips it (a Tree label longer than the Tree is wide, a Grid cell cut at the Grid's edge, a
+// label crossing a ScrollPanel's viewport edge) has ink beyond that control. A region paint of a neighbour meets that ink but
+// does not paint the clipping control, which is culled: the string is still on screen and must keep its layout.
+
+// Draws one short string in its bounds; declared, so its own flip repaints only its bounds (a hover, a blink).
+class Flipper final : public Control
+{
+public:
+    Flipper()
+    {
+        DeclarePaintOverhang();
+    }
+    Flipper(const Flipper&)            = delete;
+    Flipper& operator=(const Flipper&) = delete;
+    Flipper(Flipper&&)                 = delete;
+    Flipper& operator=(Flipper&&)      = delete;
+    ~Flipper() override                = default;
+
+    bool on = true;
+
+    void Flip() noexcept
+    {
+        on = ! on;
+        RequestInvalidate();
+    }
+
+    void Paint(ControlHost& host) const override
+    {
+        if (! on)
+            return;
+        const D2D1_RECT_F bounds = GetBounds();
+        DrawCenteredText(host,
+                         L"|",
+                         D2D1::RectF(bounds.left + 4.0f, bounds.top + 4.0f, bounds.left + 12.0f, bounds.top + 24.0f),
+                         FontRole::Body,
+                         host.GetTheme().text,
+                         DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
+};
+
+// One column far wider than the Grid that shows it: every cell's text is cut at the Grid's edge.
+class WideCellGridModel final : public IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 5u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] GridColumnDesc GetColumn(size_t /*columnIndex*/) const override
+    {
+        GridColumnDesc column;
+        column.id       = L"name";
+        column.title    = L"A column title much wider than the grid";
+        column.widthDip = 420.0f;
+        return column;
+    }
+    void GetCellData(size_t rowIndex, size_t /*columnIndex*/, GridCellData& outCell) const override
+    {
+        outCell.kind = GridCellKind::Text;
+        outCell.text = std::format(L"Row {} with a cell text much longer than the grid is wide", rowIndex);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId < 5u ? std::optional<size_t>(static_cast<size_t>(rowId)) : std::nullopt;
+    }
+};
+
+enum class ClippedText : uint8_t
+{
+    TreeLabels,     // a Tree whose labels are longer than it is wide
+    GridCells,      // a Grid whose cells are cut at its edge
+    ViewportLabels, // strings crossing a ScrollPanel's viewport edge
+};
+
+enum class Neighbour : uint8_t
+{
+    Flipper,    // a declared control that repaints its own bounds
+    FieldCaret, // a focused TextField whose caret blinks (its ink alone joins the region)
+    // With the ScrollPanel's labels only: the neighbour inside the same ScrollPanel, beside the labels, in the viewport.
+    InnerFlipper,
+    InnerCaret,
+};
+
+[[nodiscard]] bool IsCaret(Neighbour neighbour) noexcept
+{
+    return neighbour == Neighbour::FieldCaret || neighbour == Neighbour::InnerCaret;
+}
+
+[[nodiscard]] const char* NameOf(Neighbour neighbour) noexcept
+{
+    switch (neighbour)
+    {
+        case Neighbour::Flipper: return "a repainting neighbour";
+        case Neighbour::FieldCaret: return "a blinking caret";
+        case Neighbour::InnerFlipper: return "a repainting neighbour in the same viewport";
+        case Neighbour::InnerCaret: return "a blinking caret in the same viewport";
+    }
+    return "?";
+}
+
+[[nodiscard]] const char* NameOf(ClippedText text) noexcept
+{
+    switch (text)
+    {
+        case ClippedText::TreeLabels: return "Tree labels";
+        case ClippedText::GridCells: return "Grid cells";
+        case ClippedText::ViewportLabels: return "ScrollPanel viewport labels";
+    }
+    return "?";
+}
+
+// The clipped text and its neighbour; `Change` is a region paint of the clipping control itself (a selection, a repaint),
+// which draws its strings again.
+struct ClippedScene
+{
+    MutableTreeModel treeModel;
+    WideCellGridModel gridModel;
+    Tree* tree         = nullptr;
+    Grid* grid         = nullptr;
+    RegionStrip* strip = nullptr;
+    Flipper* flipper   = nullptr;
+    TextField* field   = nullptr;
+    ClippedText text   = ClippedText::TreeLabels;
+    uint64_t selected  = 1u;
+    void Build(ControlHost& host, ClippedText clipped, Neighbour neighbour, bool rightToLeft)
+    {
+        text      = clipped;
+        auto root = std::make_unique<Panel>();
+        if (rightToLeft)
+            root->SetFlowDirection(FlowDirection::RightToLeft);
+        // The clipping control on the left, its neighbour beside it, where the cut text reaches. Right to left, the text overflows
+        // its box to the left: the scene is mirrored (the controls' bounds are not), the clipping control on the right.
+        const auto place = [rightToLeft](const D2D1_RECT_F& rect)
+        { return rightToLeft ? D2D1::RectF(400.0f - rect.right, rect.top, 400.0f - rect.left, rect.bottom) : rect; };
+        D2D1_RECT_F neighbourBounds = D2D1::RectF(170.0f, 0.0f, 390.0f, 180.0f);
+        const bool inner            = neighbour == Neighbour::InnerFlipper || neighbour == Neighbour::InnerCaret;
+        Require(! inner || clipped == ClippedText::ViewportLabels, "a neighbour in the same viewport goes with the ScrollPanel's labels");
+        ScrollPanel* scroll = nullptr;
+        switch (clipped)
+        {
+            case ClippedText::TreeLabels:
+            {
+                std::vector<TreeItemData> items;
+                for (uint64_t id = 1u; id <= 5u; ++id)
+                    items.push_back(TreeItemData{.id = id, .text = std::format(L"Row {} with a label much longer than the tree is wide", id)});
+                treeModel.SetVisibleItems(std::move(items));
+                tree = root->AddChild<Tree>();
+                tree->SetModel(&treeModel);
+                tree->SetBounds(place(D2D1::RectF(0.0f, 0.0f, 150.0f, 180.0f)));
+                break;
+            }
+            case ClippedText::GridCells:
+                grid = root->AddChild<Grid>();
+                grid->SetModel(&gridModel);
+                grid->SetBounds(place(D2D1::RectF(0.0f, 0.0f, 150.0f, 180.0f)));
+                break;
+            case ClippedText::ViewportLabels:
+            {
+                // Strings in 20-DIP boxes every 20 DIP from 14: the box at 94-114 crosses the viewport's bottom at 100, its ink
+                // reaching past 104. The neighbour lies below the viewport and beyond the ScrollPanel's reach (3 DIP), where that
+                // string's ink reaches: a region of the neighbour culls the ScrollPanel. The strings in the boxes from 114 lie
+                // wholly below the viewport: the strip draws them, and they show nowhere.
+                // A neighbour in the same viewport sits beside a narrower strip, in the viewport: its region paints the
+                // ScrollPanel and culls the strip.
+                scroll = root->AddChild<ScrollPanel>();
+                scroll->SetBounds(place(D2D1::RectF(0.0f, 0.0f, 150.0f, 100.0f)));
+                scroll->SetInternalScrollbarEnabled(false);
+                strip = scroll->AddChild<RegionStrip>();
+                strip->SetBounds(place(D2D1::RectF(0.0f, 0.0f, inner ? 70.0f : 150.0f, 200.0f)));
+                strip->boxHeight = 20.0f;
+                strip->firstTop  = 14.0f;
+                strip->boxWidth  = inner ? 66.0f : 140.0f;
+                strip->strings   = Strings(inner ? L"Row " : L"Viewport row ", 0u, 9u);
+                scroll->SetContentHeight(200.0f);
+                neighbourBounds = inner ? D2D1::RectF(80.0f, 8.0f, 148.0f, 60.0f) : D2D1::RectF(0.0f, 104.0f, 150.0f, 180.0f);
+                break;
+            }
+        }
+        Panel& neighbourParent = inner ? static_cast<Panel&>(*scroll) : static_cast<Panel&>(*root);
+        if (! IsCaret(neighbour))
+        {
+            flipper = neighbourParent.AddChild<Flipper>();
+            flipper->SetBounds(place(neighbourBounds));
+        }
+        else
+        {
+            field = neighbourParent.AddChild<TextField>(L"");
+            field->SetBounds(place(D2D1::RectF(neighbourBounds.left, 8.0f, neighbourBounds.right, 40.0f)));
+        }
+        host.SetRoot(std::move(root));
+    }
+    void Change()
+    {
+        switch (text)
+        {
+            case ClippedText::TreeLabels:
+                selected = 1u + selected % 5u;
+                tree->SetSelectedItemId(selected);
+                break;
+            case ClippedText::GridCells:
+            {
+                selected               = 1u + selected % 5u;
+                const uint64_t rows[1] = {selected - 1u};
+                grid->SetSelectedRowIds(rows);
+                break;
+            }
+            case ClippedText::ViewportLabels: strip->Repaint(); break;
+        }
+    }
+};
+
+struct ClippedTotals
+{
+    uint64_t releases = 0u, remisses = 0u, misses = 0u, hits = 0u, created = 0u, regionFrames = 0u, wholeFrames = 0u;
+    std::vector<std::vector<uint8_t>> frames;
+    void Add(const Detail::WorkCounters& work)
+    {
+        releases += work.text.textLayoutCacheRegionReleases;
+        remisses += work.text.textLayoutCacheRegionRemisses;
+        misses += work.text.textLayoutCacheMisses;
+        hits += work.text.textLayoutCacheHits;
+        created += work.resources.textLayout.created;
+        regionFrames += work.frame.paintRegionRects + work.frame.presentsPartial != 0u && work.frame.paintRegionFull == 0u ? 1u : 0u;
+        wholeFrames += work.frame.paintRegionFull + (work.frame.presents - work.frame.presentsPartial);
+    }
+};
+
+struct ClippedRun
+{
+    ClippedText text    = ClippedText::TreeLabels;
+    Neighbour neighbour = Neighbour::Flipper;
+    float dpi           = 96.0f;
+    bool rightToLeft    = false;
+    bool regionRelease  = true;
+    bool readPixels     = false;
+    size_t cycles       = 100u;
+};
+
+// Embedded host, WARP. Each cycle: the neighbour flips twice (two region paints of its own pixels), then the clipping control
+// changes (a region paint of it). The totals are those of the cycles, after a first whole frame.
+ClippedTotals RunEmbeddedClippedScene(const ClippedRun& run)
+{
+    const RegionSwitches switches(false, run.regionRelease);
+    const float scale = run.dpi / 96.0f;
+    GraphicsFixture gpu;
+    gpu.width  = static_cast<UINT>(std::lround(400.0f * scale));
+    gpu.height = static_cast<UINT>(std::lround(200.0f * scale));
+    RequireSucceeded(gpu.Create(), "clipped scene WARP device");
+    std::shared_ptr<GraphicsDevice> graphics;
+    RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), graphics), "clipped scene graphics device");
+    EmbeddedHost view;
+    RequireSucceeded(view.Attach(std::move(graphics), StoppedTestClock()), "clipped scene view attaches");
+    ControlHost& host   = view.Controls();
+    auto theme          = MakeDefaultThemePalette(true);
+    theme.reducedMotion = ! IsCaret(run.neighbour); // a caret blinks only with motion on
+    host.SetTheme(theme);
+    if (IsCaret(run.neighbour))
+        host.DebugSetCaretBlinkSettingsForTest(ControlHost::CaretBlinkSettingsForTest{530u, 0u});
+    ClippedScene scene;
+    scene.Build(host, run.text, run.neighbour, run.rightToLeft);
+    uint64_t now = 10'000u;
+    ClippedTotals totals;
+    const auto frame = [&](bool count)
+    {
+        const Detail::WorkCounterScope scope;
+        RequireSucceeded(view.Prepare(gpu.width, gpu.height, run.dpi), "clipped scene preparation");
+        const Detail::WorkCounters work = scope.Delta();
+        gpu.Bind();
+        RequireSucceeded(view.Composite(gpu.context.get(), gpu.Viewport()), "clipped scene composition");
+        if (! count)
+            return;
+        totals.Add(work);
+        if (run.readPixels)
+        {
+            std::vector<uint8_t> pixels;
+            RequireSucceeded(gpu.Read(pixels), "clipped scene readback");
+            totals.frames.push_back(std::move(pixels));
+        }
+    };
+    view.MarkDirty();
+    frame(false);
+    static_cast<void>(view.AdvanceAnimation(now)); // the root's discovery tick
+    // Motion (a focus ring, a selection) settles before the cycles, 16 ms a frame.
+    const auto settle = [&]
+    {
+        for (size_t step = 0u; step < 200u && AnimationRequested(view.GetAnimationRequest()); ++step)
+        {
+            if (view.GetAnimationRequest().kind != EmbeddedAnimationRequest::Kind::Continuous)
+                break; // only the caret's deadline is left
+            now += 16u;
+            static_cast<void>(view.AdvanceAnimation(now));
+            frame(false);
+        }
+    };
+    if (scene.field)
+        host.SetFocusControl(scene.field, false);
+    settle();
+    frame(false);
+    const auto flip = [&]
+    {
+        if (scene.flipper)
+            scene.flipper->Flip();
+        else
+        {
+            // The next caret phase, on the fixture's clock: the view's own deadline.
+            const EmbeddedAnimationRequest request = view.GetAnimationRequest();
+            Require(request.kind == EmbeddedAnimationRequest::Kind::Deadline, "the focused caret holds a deadline");
+            now = (std::max)(now + 1u, request.dueTickMs);
+            static_cast<void>(view.AdvanceAnimation(now));
+        }
+        frame(true);
+    };
+    for (size_t cycle = 0u; cycle < run.cycles; ++cycle)
+    {
+        flip();
+        flip();
+        scene.Change();
+        frame(true);
+        if (IsCaret(run.neighbour))
+            settle(); // a selection's transition, if any, ends before the next blink
+    }
+    view.Detach();
+    return totals;
+}
+} // namespace
+
+void TestRetainedTextLayoutsClippedTextStaysWhileANeighbourRepaints()
+{
+    struct Case
+    {
+        ClippedText text;
+        Neighbour neighbour;
+        float dpi;
+        bool rightToLeft;
+        size_t cycles;
+        bool pixels;
+    };
+    constexpr Case kCases[] = {
+        {ClippedText::TreeLabels, Neighbour::Flipper, 96.0f, false, 100u, true},
+        {ClippedText::TreeLabels, Neighbour::Flipper, 144.0f, false, 30u, true},
+        {ClippedText::TreeLabels, Neighbour::Flipper, 96.0f, true, 30u, true},
+        {ClippedText::GridCells, Neighbour::Flipper, 96.0f, false, 30u, true},
+        {ClippedText::GridCells, Neighbour::Flipper, 144.0f, false, 30u, false},
+        {ClippedText::ViewportLabels, Neighbour::Flipper, 96.0f, false, 30u, true},
+        {ClippedText::ViewportLabels, Neighbour::Flipper, 144.0f, false, 30u, false},
+        {ClippedText::TreeLabels, Neighbour::FieldCaret, 96.0f, false, 30u, true},
+        {ClippedText::TreeLabels, Neighbour::FieldCaret, 144.0f, false, 30u, false},
+        {ClippedText::GridCells, Neighbour::FieldCaret, 96.0f, false, 30u, false},
+        {ClippedText::ViewportLabels, Neighbour::InnerCaret, 96.0f, false, 30u, true},
+        {ClippedText::ViewportLabels, Neighbour::InnerCaret, 144.0f, false, 30u, false},
+        {ClippedText::ViewportLabels, Neighbour::InnerFlipper, 96.0f, false, 30u, false},
+    };
+    for (const Case& test : kCases)
+    {
+        ClippedRun run{
+            .text = test.text, .neighbour = test.neighbour, .dpi = test.dpi, .rightToLeft = test.rightToLeft, .readPixels = test.pixels, .cycles = test.cycles};
+        const ClippedTotals released = RunEmbeddedClippedScene(run);
+        run.regionRelease            = false;
+        const ClippedTotals kept     = RunEmbeddedClippedScene(run);
+        std::cerr << std::format("    [W9.5] embedded, {} beside {} at {} DPI{}, {} cycles: region releases {}, re-misses {}, misses {}, hits {}, "
+                                 "text layouts created {}, region frames {}, whole frames {} (region release off: created {}, hits {})\n",
+                                 NameOf(test.text),
+                                 NameOf(test.neighbour),
+                                 test.dpi,
+                                 test.rightToLeft ? ", right to left" : "",
+                                 test.cycles,
+                                 released.releases,
+                                 released.remisses,
+                                 released.misses,
+                                 released.hits,
+                                 released.created,
+                                 released.regionFrames,
+                                 released.wholeFrames,
+                                 kept.created,
+                                 kept.hits);
+        Require(released.wholeFrames == 0u && released.regionFrames >= 2u * test.cycles, "the cycles paint regions only");
+        static_cast<void>(CheckDxUiTestResult(released.frames == kept.frames, "the frames are the same pixels with the region release on and off"));
+        // The cut text never leaves the screen: no region paint releases it, so nothing is laid out again.
+        static_cast<void>(
+            CheckDxUiTestResult(released.releases == 0u && released.remisses == 0u, "no string still on screen is released by a region paint beside it"));
+        static_cast<void>(
+            CheckDxUiTestResult(released.misses == 0u && released.created == kept.created, "the repaints draw every string from its retained layout"));
+    }
+}
+
+namespace
+{
+// The same on a window host (hardware-independent: a present of the window's own swap chain), the dirty rectangles given.
+ClippedTotals RunWindowClippedScene(ClippedText text, Neighbour neighbour, WindowHost::PresentationMode mode, bool regionRelease, size_t cycles)
+{
+    ClippedTotals totals;
+    std::exception_ptr failure;
+    std::jthread fixture([&]
+    {
+        try
+        {
+            const auto apartment = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+            DxUi::TestSupport::ScopedWindowActivationBlocker blocker;
+            Require(blocker.Start(), "the clipped window scene cannot activate or focus desktop windows");
+            const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+            AttachedHostWindow window(mode, true);
+            WindowHost& host    = window.Host();
+            auto theme          = host.GetTheme();
+            theme.reducedMotion = true;
+            host.SetTheme(theme);
+            ClippedScene scene;
+            scene.Build(host, text, neighbour, false);
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{400, 200}), "the clipped window shows off-screen without activation");
+            PumpFor(200u);
+            const RegionSwitches switches(true, regionRelease);
+            uint64_t verifiedBefore = 0u, mismatchesBefore = 0u;
+            Detail::GetWindowFrameVerificationTotalsForTest(verifiedBefore, mismatchesBefore);
+            const float scale   = static_cast<float>(host.GetDpi()) / 96.0f;
+            const auto pixelsOf = [scale](const D2D1_RECT_F& bounds)
+            {
+                return RECT{static_cast<LONG>(std::floor(bounds.left * scale)),
+                            static_cast<LONG>(std::floor(bounds.top * scale)),
+                            static_cast<LONG>(std::ceil(bounds.right * scale)),
+                            static_cast<LONG>(std::ceil(bounds.bottom * scale))};
+            };
+            const auto frame = [&](const RECT& dirty)
+            {
+                const Detail::WorkCounterScope scope;
+                host.DebugRenderDirtyRectForTest(dirty);
+                totals.Add(scope.Delta());
+            };
+            const Control* clipping = scene.tree   ? static_cast<const Control*>(scene.tree)
+                                      : scene.grid ? static_cast<const Control*>(scene.grid)
+                                                   : static_cast<const Control*>(scene.strip);
+            for (size_t cycle = 0u; cycle < cycles; ++cycle)
+            {
+                scene.flipper->Flip();
+                frame(pixelsOf(scene.flipper->GetBounds()));
+                scene.flipper->Flip();
+                frame(pixelsOf(scene.flipper->GetBounds()));
+                scene.Change();
+                frame(pixelsOf(text == ClippedText::ViewportLabels ? D2D1::RectF(0.0f, 0.0f, 150.0f, 100.0f) : clipping->GetBounds()));
+            }
+            uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
+            Detail::GetWindowFrameVerificationTotalsForTest(verifiedAfter, mismatchesAfter);
+            Require(mismatchesAfter == mismatchesBefore, "every verified region frame of the clipped window scene equals its whole repaint");
+            Require(blocker.BlockedActivationCount() == 0u && blocker.BlockedFocusCount() == 0u, "the clipped window scene never tried to activate or focus");
+        }
+        catch (const std::exception&)
+        {
+            failure = std::current_exception(); // Test-only cross-thread result.
+        }
+    });
+    fixture.join();
+    if (failure)
+        std::rethrow_exception(failure);
+    return totals;
+}
+} // namespace
+
+void TestRetainedTextLayoutsWindowClippedTextStaysWhileANeighbourRepaints()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("the clipped window scene needs an interactive desktop compositor");
+        return;
+    }
+    for (const WindowHost::PresentationMode mode : {WindowHost::PresentationMode::HwndSwapChain, WindowHost::PresentationMode::CompositionSwapChain})
+        for (const auto& [text, neighbour] : {std::pair{ClippedText::TreeLabels, Neighbour::Flipper},
+                                              std::pair{ClippedText::GridCells, Neighbour::Flipper},
+                                              std::pair{ClippedText::ViewportLabels, Neighbour::Flipper},
+                                              std::pair{ClippedText::ViewportLabels, Neighbour::InnerFlipper}})
+        {
+            const ClippedTotals totals = RunWindowClippedScene(text, neighbour, mode, true, 30u);
+            std::cerr << std::format("    [W9.5] window host ({}), {} beside {}, 30 cycles: region releases {}, re-misses {}, misses {}, "
+                                     "hits {}, text layouts created {}, region frames {}, whole frames {}\n",
+                                     mode == WindowHost::PresentationMode::HwndSwapChain ? "hwnd" : "composition",
+                                     NameOf(text),
+                                     NameOf(neighbour),
+                                     totals.releases,
+                                     totals.remisses,
+                                     totals.misses,
+                                     totals.hits,
+                                     totals.created,
+                                     totals.regionFrames,
+                                     totals.wholeFrames);
+            Require(totals.regionFrames >= 2u * 30u, "the neighbour's repaints present regions only");
+            static_cast<void>(CheckDxUiTestResult(totals.releases == 0u && totals.remisses == 0u && totals.misses == 0u,
+                                                  "no string still on screen is released by a region paint beside it"));
+        }
+}
+
+void TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded()
+{
+    // A ScrollPanel's 100-DIP viewport scrolled by 65 DIP over a 230-DIP strip that draws eleven 20-DIP rows from 5 DIP: three
+    // above the viewport and three below it, wholly outside it, the overscans. Each step moves its rows by one, a region paint of the
+    // strip (its visible part, the viewport): one new string enters at the bottom and the top one is no longer drawn.
+    constexpr size_t kStripRows = 11u, kSteps = 80u, kSettled = 20u;
+    GraphicsFixture gpu;
+    // A view large enough that the strip's visible part is less than half of it (a larger region repaints whole).
+    gpu.width  = 400u;
+    gpu.height = 300u;
+    RequireSucceeded(gpu.Create(), "overscan WARP device");
+    std::shared_ptr<GraphicsDevice> graphics;
+    RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), graphics), "overscan graphics device");
+    EmbeddedHost view;
+    RequireSucceeded(view.Attach(std::move(graphics), StoppedTestClock()), "overscan view attaches");
+    ControlHost& host   = view.Controls();
+    auto theme          = MakeDefaultThemePalette(true);
+    theme.reducedMotion = true;
+    host.SetTheme(theme);
+    auto root    = std::make_unique<Panel>();
+    auto* scroll = root->AddChild<ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 100.0f));
+    scroll->SetInternalScrollbarEnabled(false);
+    auto* strip = scroll->AddChild<RegionStrip>();
+    strip->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 230.0f));
+    scroll->SetContentHeight(230.0f);
+    scroll->SetScrollOffset(65.0f);
+    strip->firstTop  = 5.0f;
+    strip->boxHeight = 20.0f;
+    strip->strings   = Strings(L"Item ", 0u, kStripRows);
+    host.SetRoot(std::move(root));
+    const RegionSwitches switches(false, true);
+    std::vector<RegionStep> steps;
+    for (size_t step = 0u; step <= kSteps; ++step)
+    {
+        if (step == 0u)
+            view.MarkDirty();
+        else
+        {
+            strip->strings = Strings(L"Item ", step, kStripRows);
+            strip->Repaint();
+        }
+        const Detail::WorkCounterScope scope;
+        RequireSucceeded(view.Prepare(gpu.width, gpu.height, 96.0f), "overscan preparation");
+        const Detail::WorkCounters work = scope.Delta();
+        gpu.Bind();
+        RequireSucceeded(view.Composite(gpu.context.get(), gpu.Viewport()), "overscan composition");
+        if (step == 0u)
+        {
+            // The root's discovery tick, and the frame it asks for, before the steps.
+            static_cast<void>(view.AdvanceAnimation(10'000u));
+            RequireSucceeded(view.Prepare(gpu.width, gpu.height, 96.0f), "overscan preparation");
+            gpu.Bind();
+            RequireSucceeded(view.Composite(gpu.context.get(), gpu.Viewport()), "overscan composition");
+        }
+        steps.push_back(StepOf(work, host.DebugGetTextLayoutCacheEntries()));
+    }
+    view.Detach();
+    uint64_t releases = 0u, wholeFrames = 0u;
+    size_t most = 0u;
+    for (size_t step = 1u; step < steps.size(); ++step)
+    {
+        releases += steps[step].releases;
+        wholeFrames += steps[step].wholeFrames;
+        if (step >= kSettled)
+            most = (std::max)(most, steps[step].entries);
+    }
+    std::cerr << std::format("    [W9.5] a strip drawing rows in overscans outside its viewport, {} region steps: entries after step {} {}, after step {} {}, "
+                             "most from step {} {}; region releases {}\n",
+                             kSteps,
+                             kSettled,
+                             steps[kSettled].entries,
+                             kSteps,
+                             steps[kSteps].entries,
+                             kSettled,
+                             most,
+                             releases);
+    Require(wholeFrames == 0u, "every step is a region paint");
+    // Eleven rows drawn, and the one no longer drawn since the last step (absent once): the rows that left the top overscan
+    // are released at their second region paint without them, however many steps run.
+    static_cast<void>(CheckDxUiTestResult(most <= kStripRows + 1u && steps[kSteps].entries == steps[kSettled].entries,
+                                          "the entries of rows drawn outside the viewport stay bounded and do not grow with the steps"));
+    static_cast<void>(CheckDxUiTestResult(releases + steps[kSteps].entries >= kSteps + kStripRows - 1u, "every row that left the overscan is released"));
 }

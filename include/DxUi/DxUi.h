@@ -7538,6 +7538,10 @@ private:
     bool _paintingLimitBounded      = false;
     const Control* _paintingControl = nullptr;
     D2D1_RECT_F _paintingLimitDip   = D2D1::RectF();
+    // Where a region paint that meets text drawn now makes the control drawing it paint again (W9.5), in device pixels of the
+    // view: the ScrollPanel viewports and the clipping controls (kClipsText) the paint is inside, unbounded outside them. A
+    // retained text layout's place on screen never reaches beyond it (TextLayoutCacheAccess).
+    RECT _paintTextBoundPx{LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX};
     uint32_t _paintTopologyRevision = 1u;
     // The DPI the paint region and the cull snap to device pixels with: an embedded view's own float DPI (its integer _dpi
     // rounds 150.5 down), 0 on a window host, whose DPI is an integer.

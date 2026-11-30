@@ -2701,8 +2701,66 @@ bool PaintExtentAccess::ClipEnclosedBy(const ControlHost& host, const D2D1_MATRI
            bottom <= std::floor(box.bottom * scale);
 }
 
+void PaintExtentAccess::NarrowTextBound(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+{
+    // W9.5, the invariant of a retained string's place: a region rectangle that meets _paintTextBoundPx makes every control whose
+    // scope narrowed it paint (none of them is culled), so a string still shown there is drawn again. It holds because the
+    // bound is a subset of what the cull compares with the region: the same box (TransformBox of the same rectangle under the
+    // same world transform, which MissesClip and IntersectClip use too; under a rotation or skew the cull also takes the
+    // axis-aligned box of the transformed rectangle, so the bound is that box as well), each edge rounded inward to whole
+    // device pixels. Every pixel of the bound lies wholly inside the box, so a region that meets the bound shares a whole pixel
+    // with it, and the cull's strict comparison in DIPs meets it by at least that pixel, whatever its float rounding. A bound a
+    // pixel too small only delays a release; one a pixel too large would release a string its control still shows.
+    const D2D1_RECT_F box = TransformBox(transform, rect);
+    const float scale     = PixelScale(host);
+    RECT& bound           = host._paintTextBoundPx;
+    const float edges[]   = {box.left * scale, box.top * scale, box.right * scale, box.bottom * scale};
+    for (const float edge : edges)
+        if (! std::isfinite(edge))
+        {
+            bound = RECT{}; // a box the cull cannot place: the string it holds is on screen nowhere a region is known to meet
+            return;
+        }
+    const auto inward = [](float value) noexcept { return static_cast<LONG>(std::clamp(value, -1.0e9f, 1.0e9f)); };
+    bound.left        = (std::max)(bound.left, inward(std::ceil(edges[0])));
+    bound.top         = (std::max)(bound.top, inward(std::ceil(edges[1])));
+    bound.right       = (std::min)(bound.right, inward(std::floor(edges[2])));
+    bound.bottom      = (std::min)(bound.bottom, inward(std::floor(edges[3])));
+    if (bound.right < bound.left)
+        bound.right = bound.left;
+    if (bound.bottom < bound.top)
+        bound.bottom = bound.top;
+}
+
+RECT PaintExtentAccess::PaintingControlPixels(const ControlHost& host) noexcept
+{
+    // The cull compares the control's Extent, under the world transform its parent paints it with, with the paint clip. Each
+    // paint starts at the identity, and the transforms the walk sets between the root and a control are the ScrollPanel
+    // offsets, which MapToView applies too, and a PageHost's slide, during which MapToView refuses. The box is rounded inward
+    // as NarrowTextBound rounds the bound, so a region that meets the place shares a whole pixel with the box and the cull
+    // paints the control there.
+    const Control* const control = host._paintingControl;
+    D2D1_RECT_F box{};
+    if (! control || ! ViewExtent(host, *control, true, box))
+        return RECT{};
+    const float scale   = PixelScale(host);
+    const float edges[] = {box.left * scale, box.top * scale, box.right * scale, box.bottom * scale};
+    for (const float edge : edges)
+        if (! std::isfinite(edge))
+            return RECT{};
+    const auto inward = [](float value) noexcept { return static_cast<LONG>(std::clamp(value, -1.0e9f, 1.0e9f)); };
+    const RECT& bound = host._paintTextBoundPx;
+    const RECT place{(std::max)(bound.left, inward(std::ceil(edges[0]))),
+                     (std::max)(bound.top, inward(std::ceil(edges[1]))),
+                     (std::min)(bound.right, inward(std::floor(edges[2]))),
+                     (std::min)(bound.bottom, inward(std::floor(edges[3])))};
+    return place.right > place.left && place.bottom > place.top ? place : RECT{};
+}
+
 void PaintExtentAccess::IntersectClip(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
 {
+    // A ScrollPanel's viewport: text below it is culled against it whatever region paints (W9.5).
+    NarrowTextBound(host, transform, rect);
     if (! host._paintClipBounded)
         return;
     const D2D1_RECT_F box  = TransformBox(transform, rect);
@@ -2760,19 +2818,25 @@ void PaintExtentAccess::DropCachedExtent(Control& control) noexcept
         panel->_paintExtent = Panel::PaintExtent{};
 }
 
-PaintExtentAccess::ClipScope::ClipScope(ControlHost& clipHost) noexcept : host(clipHost), clip(clipHost._paintClipDip), bounded(clipHost._paintClipBounded)
+PaintExtentAccess::ClipScope::ClipScope(ControlHost& clipHost) noexcept
+    : host(clipHost),
+      clip(clipHost._paintClipDip),
+      textBound(clipHost._paintTextBoundPx),
+      bounded(clipHost._paintClipBounded)
 {
 }
 
 PaintExtentAccess::ClipScope::~ClipScope()
 {
     host._paintClipDip     = clip;
+    host._paintTextBoundPx = textBound;
     host._paintClipBounded = bounded;
 }
 
 void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) noexcept
 {
-    // With regions off nothing is culled, as before W4.10.
+    // With regions off nothing is culled, as before W4.10. The text bound starts unbounded at the root of each paint (W9.5).
+    host._paintTextBoundPx = RECT{LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX};
     host._paintClipDip     = clipDip;
     host._paintClipBounded = Detail::PaintRegionsEnabled() && ! Detail::g_paintVerificationActive;
 }
@@ -2782,6 +2846,7 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
       lifetime(control._lifetimeToken),
       outerControl(paintingHost._paintingControl),
       outerLimit(paintingHost._paintingLimitDip),
+      outerTextBound(paintingHost._paintTextBoundPx),
       outerBounded(paintingHost._paintingLimitBounded),
       outerEscaped(paintingHost._paintingInkEscaped)
 {
@@ -2794,6 +2859,19 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
         clipSuspended          = true;
         outerClipBounded       = true;
         host._paintClipBounded = false;
+    }
+    // W9.5: a control that clips its text inside its bounds (kClipsText) is culled against its own extent, which its text may
+    // overrun: the strings it draws have their place on screen bounded by that extent (NarrowTextBound).
+    if ((control._paintFlags & kClipsText) != 0u)
+    {
+        D2D1_RECT_F extent{};
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (dc && OwnExtent(host, control, extent))
+        {
+            D2D1_MATRIX_3X2_F transform{};
+            dc->GetTransform(&transform);
+            NarrowTextBound(host, transform, extent);
+        }
     }
     // The frame verifier's reference paint keeps no ink escape: a control the frame culled must not change state through it.
     if (Detail::g_paintVerificationActive) [[unlikely]]
@@ -2831,6 +2909,7 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
         host._paintClipBounded = outerClipBounded;
     host._paintingControl      = outerControl;
     host._paintingLimitDip     = outerLimit;
+    host._paintTextBoundPx     = outerTextBound;
     host._paintingLimitBounded = outerBounded;
     host._paintingInkEscaped   = outerEscaped;
 }

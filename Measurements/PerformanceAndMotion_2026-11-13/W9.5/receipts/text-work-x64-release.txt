@@ -28,8 +28,8 @@
 == embedded FX11 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
   warm             drawText=0/0 created=23/23 misses=23/23 hits=1/1 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-30hz  drawText=0/0 created=1/1 misses=1/1 hits=266/266 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-30hz drawText=0/0 created=18/16 misses=18/16 hits=175/177 overflows=0/0 regionRel=14/0 remisses=0/0  RISE
-  tree-collapse-30hz drawText=0/0 created=20/17 misses=20/17 hits=213/216 overflows=0/0 regionRel=13/0 remisses=0/0  RISE
+  tree-expand-30hz drawText=0/0 created=6/6 misses=6/6 hits=187/187 overflows=0/0 regionRel=2/0 remisses=0/0
+  tree-collapse-30hz drawText=0/0 created=7/7 misses=7/7 hits=226/226 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-on-30hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-30hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-30hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
@@ -39,8 +39,8 @@
   popup-open-30hz  drawText=0/0 created=12/12 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   popup-close-30hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-60hz  drawText=0/0 created=1/1 misses=1/1 hits=455/455 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-60hz drawText=0/0 created=32/24 misses=32/24 hits=315/323 overflows=0/0 regionRel=26/0 remisses=0/0  RISE
-  tree-collapse-60hz drawText=0/0 created=32/20 misses=32/20 hits=400/412 overflows=0/0 regionRel=23/0 remisses=0/0  RISE
+  tree-expand-60hz drawText=0/0 created=6/6 misses=6/6 hits=341/341 overflows=0/0 regionRel=2/0 remisses=0/0
+  tree-collapse-60hz drawText=0/0 created=7/7 misses=7/7 hits=425/425 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-on-60hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-60hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-60hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
@@ -50,8 +50,8 @@
   popup-open-60hz  drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   popup-close-60hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-144hz drawText=0/0 created=1/1 misses=1/1 hits=1022/1022 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-144hz drawText=0/0 created=57/30 misses=57/30 hits=707/734 overflows=0/0 regionRel=52/0 remisses=1/0  RISE
-  tree-collapse-144hz drawText=0/0 created=65/29 misses=65/29 hits=902/938 overflows=0/0 regionRel=58/0 remisses=5/0  RISE
+  tree-expand-144hz drawText=0/0 created=6/6 misses=6/6 hits=758/758 overflows=0/0 regionRel=2/0 remisses=0/0
+  tree-collapse-144hz drawText=0/0 created=7/7 misses=7/7 hits=960/960 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-on-144hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-144hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
@@ -61,8 +61,8 @@
   popup-open-144hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   popup-close-144hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-240hz drawText=0/0 created=1/1 misses=1/1 hits=1670/1670 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-240hz drawText=0/0 created=101/38 misses=101/38 hits=1125/1188 overflows=0/0 regionRel=94/0 remisses=1/0  RISE
-  tree-collapse-240hz drawText=0/0 created=97/28 misses=97/28 hits=1465/1534 overflows=0/0 regionRel=88/0 remisses=5/0  RISE
+  tree-expand-240hz drawText=0/0 created=6/6 misses=6/6 hits=1220/1220 overflows=0/0 regionRel=2/0 remisses=0/0
+  tree-collapse-240hz drawText=0/0 created=7/7 misses=7/7 hits=1555/1555 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-on-240hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-240hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
@@ -92,8 +92,8 @@
 == window FX11 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
   warm             drawText=0/0 created=23/23 misses=23/23 hits=1/1 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-30hz  drawText=0/0 created=1/1 misses=1/1 hits=239/239 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-30hz drawText=0/0 created=16/16 misses=16/16 hits=153/153 overflows=0/0 regionRel=16/0 remisses=0/0
-  tree-collapse-30hz drawText=0/0 created=15/6 misses=15/6 hits=195/204 overflows=0/0 regionRel=9/0 remisses=0/0  RISE
+  tree-expand-30hz drawText=0/0 created=6/6 misses=6/6 hits=163/163 overflows=0/0 regionRel=7/0 remisses=0/0
+  tree-collapse-30hz drawText=0/0 created=7/0 misses=7/0 hits=203/210 overflows=0/0 regionRel=0/0 remisses=0/0  RISE
   toggle-on-30hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-30hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-30hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
@@ -103,8 +103,8 @@
   popup-open-30hz  drawText=0/0 created=12/12 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   popup-close-30hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-60hz  drawText=0/0 created=1/1 misses=1/1 hits=428/428 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-60hz drawText=0/0 created=29/22 misses=29/22 hits=294/301 overflows=0/0 regionRel=27/0 remisses=0/0  RISE
-  tree-collapse-60hz drawText=0/0 created=28/9 misses=28/9 hits=381/400 overflows=0/0 regionRel=22/0 remisses=0/0  RISE
+  tree-expand-60hz drawText=0/0 created=6/6 misses=6/6 hits=317/317 overflows=0/0 regionRel=7/0 remisses=0/0
+  tree-collapse-60hz drawText=0/0 created=7/0 misses=7/0 hits=402/409 overflows=0/0 regionRel=0/0 remisses=0/0  RISE
   toggle-on-60hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-60hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-60hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
@@ -114,8 +114,8 @@
   popup-open-60hz  drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   popup-close-60hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-144hz drawText=0/0 created=1/1 misses=1/1 hits=995/995 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-144hz drawText=0/0 created=61/30 misses=61/30 hits=679/710 overflows=0/0 regionRel=60/0 remisses=1/0  RISE
-  tree-collapse-144hz drawText=0/0 created=63/12 misses=63/12 hits=881/932 overflows=0/0 regionRel=58/0 remisses=3/0  RISE
+  tree-expand-144hz drawText=0/0 created=6/6 misses=6/6 hits=734/734 overflows=0/0 regionRel=7/0 remisses=0/0
+  tree-collapse-144hz drawText=0/0 created=7/0 misses=7/0 hits=937/944 overflows=0/0 regionRel=0/0 remisses=3/0  RISE
   toggle-on-144hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-144hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
@@ -125,8 +125,8 @@
   popup-open-144hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   popup-close-144hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
   page-slide-240hz drawText=0/0 created=1/1 misses=1/1 hits=1643/1643 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-240hz drawText=0/0 created=104/35 misses=104/35 hits=1098/1167 overflows=0/0 regionRel=101/0 remisses=1/0  RISE
-  tree-collapse-240hz drawText=0/0 created=89/10 misses=89/10 hits=1450/1529 overflows=0/0 regionRel=84/0 remisses=4/0  RISE
+  tree-expand-240hz drawText=0/0 created=6/6 misses=6/6 hits=1196/1196 overflows=0/0 regionRel=7/0 remisses=0/0
+  tree-collapse-240hz drawText=0/0 created=7/0 misses=7/0 hits=1532/1539 overflows=0/0 regionRel=0/0 remisses=3/0  RISE
   toggle-on-240hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   toggle-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
   checkbox-on-240hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0

@@ -6744,7 +6744,8 @@ bool g_textLayoutRegionRelease = true;
 constexpr uint8_t kTextLayoutRegionAbsences = 2u;
 
 // Whether a retained string's place on screen is gone for a region paint of `region`: a rectangle encloses it, or the string was
-// drawn at one place only and a rectangle meets it (TextLayoutCacheAccess::BeginPaint).
+// drawn at one place only and a rectangle meets it (TextLayoutCacheAccess::BeginPaint). An empty place is never gone: the last
+// resort of a draw with no visible ink whose control has no place either (DrawBox), which waits for a whole paint.
 [[nodiscard]] bool TextLayoutPlaceGone(const RECT& placePx, bool drawnTwice, std::span<const RECT> region) noexcept
 {
     if (IsRectEmpty(&placePx) != FALSE)
@@ -6853,13 +6854,22 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         D2D1_MATRIX_3X2_F transform{};
         if (ownTarget)
             target->GetTransform(&transform);
+        // The ink is bounded by where a region paint makes the drawing control paint (ControlHost::_paintTextBoundPx): the ink a
+        // clipping control or a viewport cuts off is not on screen, and a region meeting it would not paint that control.
         const auto inkPixels = [&](const DWRITE_OVERHANG_METRICS& overhang) noexcept
         {
-            return ownTarget ? PaintExtentAccess::InkPixels(
-                                   host,
-                                   transform,
-                                   D2D1::RectF(rect.left - overhang.left, rect.top - overhang.top, rect.right + overhang.right, rect.bottom + overhang.bottom))
-                             : RECT{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
+            if (! ownTarget)
+                return RECT{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
+            const RECT ink = PaintExtentAccess::InkPixels(
+                host, transform, D2D1::RectF(rect.left - overhang.left, rect.top - overhang.top, rect.right + overhang.right, rect.bottom + overhang.bottom));
+            const RECT& bound = host._paintTextBoundPx;
+            const RECT place{
+                (std::max)(ink.left, bound.left), (std::max)(ink.top, bound.top), (std::min)(ink.right, bound.right), (std::min)(ink.bottom, bound.bottom)};
+            if (place.right > place.left && place.bottom > place.top)
+                return place;
+            // No ink on screen says nothing about where the string is, but the control drawing it is somewhere: a region that
+            // meets the visible part of that control paints it, and a string it then does not draw is absent.
+            return PaintExtentAccess::PaintingControlPixels(host);
         };
         // A hit's place: the first draw in a paint renews it when the paint is whole or the old place is gone, and otherwise
         // joins it; a later draw elsewhere in the same paint joins it. Joined places are drawnTwice.
@@ -8702,8 +8712,6 @@ try
                 paintedWhole = true;
                 ++Detail::Work().frame.wholeFramesClipDependent;
             }
-            else
-                textLayoutPaint.RegionCompleted();
         }
         if (paintedWhole)
         {
@@ -8770,6 +8778,10 @@ try
                 observer(false);
         }
 #endif
+        // W9.5: only a region frame that painted every rectangle and whose drawing ended well counts the absences of the strings
+        // it did not draw; a frame whose EndDraw failed is never presented and counts nothing.
+        if (isPartialDirty && ! paintedWhole && drawCompleted)
+            textLayoutPaint.RegionCompleted();
 
         if (capture && FAILED(hrBatchFlush))
         {

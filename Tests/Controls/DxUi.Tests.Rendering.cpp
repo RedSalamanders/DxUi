@@ -3298,6 +3298,9 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint);
     DXUI_RUN_TEST(TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion);
     DXUI_RUN_TEST(TestRetainedTextLayoutsWindowRegionPaintReleasesWhatLeftItsRegion);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsClippedTextStaysWhileANeighbourRepaints);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowClippedTextStaysWhileANeighbourRepaints);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded);
     DXUI_RUN_TEST(TestRetainedTextLayoutsSlidingTreeRowCreatesOneLayoutPerString);
     DXUI_RUN_TEST(TestEmbeddedGraphicsRetirementPreservesApplicationBindings);
     DXUI_RUN_TEST(TestGridMultilineClampPreservesCompleteModelText);

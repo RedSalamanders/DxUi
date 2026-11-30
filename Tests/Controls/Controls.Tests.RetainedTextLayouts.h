@@ -13,6 +13,17 @@ void TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint();
 // off, and the behaviour before W9.5 through the seam as the negative control.
 void TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion();
 void TestRetainedTextLayoutsWindowRegionPaintReleasesWhatLeftItsRegion();
+// W9.5: text cut by a clipping control (Tree labels longer than the Tree, Grid cells cut at its edge, strings crossing a
+// ScrollPanel's viewport edge) stays retained while a neighbour its ink reaches repaints its own pixels (a repainting control, a
+// focused field's blinking caret on the fixture's clock): no region release, no layout created again, the same pixels with the
+// region release on and off; at 100 and 150 % and right to left (embedded), and on a window host in both presentation modes.
+// Strings a control in a ScrollPanel draws wholly below the viewport stay too, while a neighbour outside the ScrollPanel or
+// one beside the control in the same viewport (a repainting control, a blinking caret) repaints.
+void TestRetainedTextLayoutsClippedTextStaysWhileANeighbourRepaints();
+void TestRetainedTextLayoutsWindowClippedTextStaysWhileANeighbourRepaints();
+// W9.5: a control in a ScrollPanel that draws rows in overscans wholly outside the viewport, stepped by region paints of itself
+// through ever new strings: the rows that leave its overscan are released, and the resident entries do not grow with the steps.
+void TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded();
 // W6.3's stable layout box: a Tree row presented at many fractional positions creates one layout per string (its label and its
 // expander glyph) and then only hits; with the old rectangle (the seam off, the negative control) it creates more.
 void TestRetainedTextLayoutsSlidingTreeRowCreatesOneLayoutPerString();

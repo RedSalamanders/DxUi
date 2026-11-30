@@ -1318,23 +1318,45 @@ Each whole host paint (a native render, an embedded preparation) is one generati
 releases its layout and format and keeps only its string storage for later keys, so the table holds the strings of the
 last paint and never more. A paint of a region only ([paint region](#paint-region)) starts no generation, so it evicts
 nothing that its view still shows outside the region, and ends one for the strings inside the region (plan item `W9.5`):
-every entry records where its string is on screen, the device pixels of its ink (its box and overhang through the target's
-transform, snapped outward, clamped to the view), joined with its earlier place when the same entry is drawn at more than
-one place. When a region paint has painted all its rectangles, every entry it did not draw whose place is gone counts an
-absence, and an entry is released at its second absence in a row (`text.textLayoutCacheRegionReleases`), so a string
-missing from one frame only (a row sliding out and back, a value changed and changed back) keeps its layout. A place is
-gone when one of the region's rectangles encloses it, or, for an entry drawn at one place only, when a rectangle meets it,
-since the region was cleared there and the control showing the string would have drawn it again. A region paint that does
-not paint over an entry's place neither counts nor resets its absences, a draw resets them, and a whole paint releases what
-it does not draw as before. A region paint that paints nothing (no rectangle) or stops early counts nothing; one that
-turns whole (newly escaping ink, a cut clip-dependent drawing) becomes a whole paint from there, with its generation. A
-string drawn into a target other than the host's own context has no known place and waits for a whole paint. Two cases cost
-a later miss and never a pixel: an entry drawn at two places that a region covers only in part stays until a whole paint,
-and a string whose ink reaches into a region only where its own control's clip hides it is released early; a miss at the
-very place a region released a string from is counted (`text.textLayoutCacheRegionRemisses`). The frame verifier's
-reference paint works on a table of its own and changes none of this. Each entry holds 25 bytes more for it (its place,
-the paint that last drew it, its absences, two flags), 88 to 112 bytes per entry by count in Release; each draw through the
-table reads the target's transform once, and a completed region frame walks the table once. A paint that meets a full set at the bound draws the string through `DrawText` rather than
+every entry records where its string is on screen: the device pixels of its ink (its box and overhang through the target's
+transform, snapped outward, clamped to the view), cut to the text bound of the draw, and joined with its earlier place when
+the same entry is drawn at more than one place. The text bound is where a region paint makes the drawing control paint: the
+intersection of the `ScrollPanel` viewports and the own extents of the clipping controls (`Tree`, `Grid`, `TextField`,
+`ComboBox`, `RichTextEditor`, `TabControl`) the draw is inside, each the same box under the same world transform as the
+cull compares with the region, rounded inward to whole device pixels. The other clips narrow neither the cull nor the place,
+and need not: the ink they cut lies inside the extent the cull compares the drawing control by (a clip inside a clipping
+control, such as a `Tree`'s content rectangle or a `TabControl`'s header strip; a `PageHost` slide layer, under the same
+transform as the cull; any other control's ink, since ink that leaves its extent makes that extent unbounded), or the
+drawing control is never culled (the menu popup's content control, which declares no extent, inside its item viewport), or
+the text is not in the table (the text a tooltip clips is drawn from a layout of its own); and overlay content (a `PopupLayer`'s children) is
+drawn through no viewport, its ink on screen where it is drawn. A place therefore lies where the cull paints the control that drew the string, so a region
+rectangle that meets it makes that control paint, and the control draws the string again if it still shows it; the ink a
+clipping control or a viewport cuts off is not on screen and is in no place, so a neighbour that repaints there (a blinking
+caret beside a `Tree` whose labels are longer than it is wide) releases nothing. A draw whose ink the bound cuts off
+entirely (a row a control draws in an overscan beyond a viewport or its own edge) shows nothing and so says nothing about
+where the string is, but the control drawing it is somewhere: its place is the visible part of that control, the box the
+cull compares it by (its extent mapped through its ancestors) cut to the same bound and rounded inward. A region that meets
+it paints the control, and a string the control then does not draw is absent like any other; a region elsewhere (a
+neighbour outside the viewport, a caret beside it in the same viewport) neither counts nor resets it. That box is computed
+only for such a draw, by a walk up from the drawing control; when it cannot be (no painting control, an undeclared control
+or ancestor, a `PageHost` in a transition) or nothing of the control is visible, the place stays empty, and an entry with
+an empty place is never released by a region paint: it waits for the next whole paint. When a region paint has painted all its rectangles and its drawing
+ended well, every entry it did not draw whose place is gone counts an absence, and an entry is released at its second
+absence in a row (`text.textLayoutCacheRegionReleases`), so a string missing from one frame only (a row sliding out and back,
+a value changed and changed back) keeps its layout. A place is gone when one of the region's rectangles encloses it, or, for
+an entry drawn at one place only, when a rectangle meets it, since the region was cleared there and the control showing the
+string would have drawn it again. A region paint that does not paint over an entry's place neither counts
+nor resets its absences, a draw resets them, and a whole paint releases what it does not draw as before. A region paint that
+paints nothing (no rectangle), stops early or whose `EndDraw` fails (a frame never shown) counts nothing; one that turns whole
+(newly escaping ink, a cut clip-dependent drawing) becomes a whole paint from there, with its generation. A string drawn into
+a target other than the host's own context has no known place and waits for a whole paint. An entry drawn at two places that
+a region covers only in part stays until a whole paint, which costs a later miss and never a pixel; a miss at the very place
+a region released a string from is counted (`text.textLayoutCacheRegionRemisses`). The frame verifier's reference paint
+works on a table of its own and changes none of this. Each entry holds 23 bytes of fields for it (its place, 16; the paint
+that last drew it, 4; its absences and two flags, 1 each), which grow it from 88 to 112 bytes in Release; each draw through
+the table reads the target's transform once and cuts its place to the bound (one rectangle intersection), a draw with no
+visible ink also maps its control's extent up through its ancestors (none on `FX3`, `FX9` and `FX12`), each painted
+clipping control reads the transform once to narrow the bound, and a completed region frame walks the table once. A paint that meets a full set at the bound draws the string through `DrawText` rather than
 evict a layout the same paint drew (`text.textLayoutCacheOverflows`), so no paint creates a layout twice. Not retained,
 and drawn through `DrawText` as before (`text.textLayoutCacheBypasses`): a draw outside a host paint, a box whose width or
 height is not positive and finite, and a string over 4,096 UTF-16 units; an empty string draws nothing. A single-line
