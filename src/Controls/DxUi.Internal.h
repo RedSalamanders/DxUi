@@ -971,6 +971,9 @@ inline thread_local bool g_paintVerificationActive = false;
 // makes while it runs are dropped at the host's entry points and counted here (process totals, RetainedCaches.Tests.Hooks.h).
 inline std::atomic<uint64_t> g_referencePaintDroppedRequests{0u};
 inline std::atomic<uint64_t> g_referencePaintDroppedInvalidations{0u};
+// The frame verifiers' hint at what drew a differing pixel: the path of class names from `control` to the deepest visible
+// control whose bounds hold `point` (DIPs of `control`'s parent space), through scroll offsets (src/Rendering/Embedded.cpp).
+void DescribeControlAt(const Control& control, D2D1_POINT_2F point, std::string& path);
 #else
 inline constexpr bool g_paintVerificationActive = false;
 #endif

@@ -5,13 +5,16 @@
 // buffer read before the last Present still holds an older frame outside B. Read through the non-activating presented-image
 // capture of Support.Tests.PresentedWindowCapture.h on WARP and on the default hardware adapter, in both presentation modes.
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Support.Tests.FrameVerifier.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 
 #include <d2d1_3.h>
 #include <dxgi1_6.h>
 
 #include <exception>
+#include <format>
 #include <sstream>
+#include <string>
 #include <thread>
 
 namespace PresentedFrameTests
@@ -446,7 +449,21 @@ inline Outcome RunPresentedFrameCase(bool forceWarp, DxUi::WindowHost::Presentat
     // change (A returns to A0) leaves the presented A-only pixels at A1, and the comparison reports exactly those pixels.
     model.aChanged = false;
     model.bThird   = true;
-    host.DebugRenderDirtyRectForTest(kRectB);
+    {
+        // The window verifier (when the program has it on) reports exactly those pixels as stale in this frame.
+        const bool verifierOn = DxUi::Detail::GetPaintRegionVerificationForTest();
+        const FrameVerifier::Collecting collecting;
+        host.DebugRenderDirtyRectForTest(kRectB);
+        if (verifierOn)
+        {
+            const std::string expected =
+                std::format("{} pixels outside the region are stale",
+                            (kRectA.right - kRectA.left) * (kRectA.bottom - kRectA.top) - (kRectA.right - kRectB.left) * (kRectA.bottom - kRectB.top));
+            const auto& reports = FrameVerifier::Collecting::Reports();
+            Require(reports.size() == 1u && reports[0].find(expected) != std::string::npos,
+                    "the window verifier reports the missed change of A, and only it, in the frame that presents B");
+        }
+    }
     Require(host.DebugGetLastPresentResult() == S_OK, "the negative-control frame presents");
     const PresentedWindowImage presented3 =
         capture("the negative-control frame reaches the compositor", [&](const PresentedWindowImage& image) { return PixelIs(image, bX, bY, kB3); });

@@ -18,3 +18,26 @@
   `TestSolidShadowRegionFramesEqualWholeFrames`; a menu popup's presented image is read after its keyboard highlight moves
   (`TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage`). Open: the scroll rectangle (`FX9` at 120 Hz), which waits for W0.10's judged
   measurement on a quiet machine; the focus-taking `Menu` suites were not run.
+  - The frame verifier also checks outside a region frame's rectangles: from the swap chain's buffer history it predicts the
+    image the frame will present and requires it to equal the whole frame, so a visible change that no invalidation reported
+    (the duty to invalidate, now stated in the contract) fails the test that made it in the first region frame presented
+    after it. To know the presented image it reads the back buffer of every whole frame while it is on; over the seven
+    receipt suites the Debug test time was 798 s with the verifier and 796 s without, no suite doubling (Control grows most,
+    72.5 s against 41.7 s). Negative controls: 576 stale pixels of a cell changed silently, and 36 pixels a control paints
+    inside a region rectangle past the extent it declares. A census of the whole Debug list found no missed invalidation
+    made by the existing tests; the ones new tests found are fixed in their own change.
+  - Past sixteen recorded clip-dependent drawings (four before) a drawing is merged into the extent whose union with it is the
+    smallest (`frame.clipDependentMerges`), so many shadows no longer make every frame whole. A whole-frame requirement
+    raised while a frame paints (a nested message pump delivering a show or a DPI change) is kept for the next frame instead of
+    being cleared by the frame already running. Contract sentences corrected: a success status other than `S_OK`, which a
+    flip-model chain is not expected to return; a whole frame counted once, under its first reason (a `SetWindowPos` hide and
+    show counts the buffer reset); the cost of a region frame of k rectangles, k walks of the tree, with figures and "not
+    judged: which is faster". Tests: `TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation`,
+    `TestPartialPresentRandomCellSequencesMatchAModel`, `TestPartialPresentTwoHostsOnOneThreadKeepTheirOwnImages`,
+    `TestPartialPresentWholeFrameReasonsCountOnce`, `TestPartialPresentManyClipDependentDrawingsKeepRegionFrames`,
+    `TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives`, `TestPartialPresentTransparentContentInCompositionMode`
+    and `TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle` (WindowHost suite).
+  - Both frame verifiers (the window host's and the embedded one) paint a frame that differs again and check it once more
+    before reporting it: some faces rasterize differently for about half a second after their first use on the machine, and
+    a switch between a frame and its reference paint is a transient (printed and counted, not a failure); a real difference
+    survives, as both negative controls show. Test: `TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference`.

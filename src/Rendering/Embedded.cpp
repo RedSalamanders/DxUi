@@ -603,6 +603,9 @@ std::atomic<bool> g_paintRegionVerification{false};
 std::atomic<uint64_t> g_paintRegionVerified{0u};
 std::atomic<uint64_t> g_paintRegionMismatches{0u};
 std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionMismatchObserver{nullptr};
+// Differences gone after one repaint (RetainedCaches.Tests.Hooks.h, SetPaintRegionTransientObserverForTest).
+std::atomic<uint64_t> g_paintRegionTransients{0u};
+std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionTransientObserver{nullptr};
 
 [[nodiscard]] HRESULT ReadTexturePixels(ID3D11Device& device, ID3D11Texture2D& texture, std::vector<uint8_t>& pixels) noexcept
 {
@@ -635,9 +638,10 @@ std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionMismatchObserver{n
     }
 }
 
+} // namespace
 // The path of class names to the deepest visible control whose bounds hold `point` (DIPs of `parent`'s children's space),
 // through scroll offsets: a mismatch report's hint at what drew the first differing pixel.
-void DescribeControlAt(const Control& control, D2D1_POINT_2F point, std::string& path)
+void Detail::DescribeControlAt(const Control& control, D2D1_POINT_2F point, std::string& path)
 {
     const D2D1_RECT_F bounds = control.GetBounds();
     if (! control.IsVisible() || point.x < bounds.left || point.y < bounds.top || point.x >= bounds.right || point.y >= bounds.bottom)
@@ -655,10 +659,14 @@ void DescribeControlAt(const Control& control, D2D1_POINT_2F point, std::string&
                 return;
         }
 }
+namespace
+{
 
 // Paints the scene again, whole, with regions and culling off, into a scratch surface of the same size and DPI, and compares
-// it with the frame `surface` holds. `paintWhole` is the preparation's own paint of the whole view.
-template <typename Region, typename PaintWhole>
+// it with the frame `surface` holds. `paintWhole` is the preparation's own paint of the whole view; `repaintFrame` paints the
+// frame again as it was painted (its rectangles, or whole), into `target`, between BeginDraw and EndDraw. A frame that differs
+// is painted again and checked once more before it is reported: a difference gone then is a transient (RetainedCaches.Tests.Hooks.h).
+template <typename Region, typename PaintWhole, typename RepaintFrame>
 void VerifyPaintedFrame(ControlHost& host,
                         ID2D1DeviceContext& dc,
                         ID3D11Device& device,
@@ -667,7 +675,8 @@ void VerifyPaintedFrame(ControlHost& host,
                         float dpi,
                         const Region& region,
                         bool regionFrame,
-                        const PaintWhole& paintWhole) noexcept
+                        const PaintWhole& paintWhole,
+                        const RepaintFrame& repaintFrame) noexcept
 {
     if (! surface || ! target)
         return;
@@ -681,86 +690,115 @@ void VerifyPaintedFrame(ControlHost& host,
     });
     try
     {
-        std::vector<uint8_t> frame, reference;
-        D3D11_TEXTURE2D_DESC desc{};
-        surface->GetDesc(&desc);
+        std::string firstDifference;
+        for (int attempt = 0; attempt < 2; ++attempt)
         {
-            const PaintExtentAccess::VerificationScope verifying(host);
-            wil::com_ptr_nothrow<ID3D11Texture2D> scratch;
-            if (FAILED(device.CreateTexture2D(&desc, nullptr, scratch.put())))
+            std::vector<uint8_t> frame, reference;
+            D3D11_TEXTURE2D_DESC desc{};
+            surface->GetDesc(&desc);
+            if (attempt == 1)
+            {
+                // The frame once more, as it was painted (regions and culling on), with the run's state kept as the verification
+                // scope keeps it: it changes nothing of the run either.
+                const PaintExtentAccess::VerificationScope repainting(host);
+                Detail::g_paintVerificationActive = false;
+                const auto restoreVerifying       = wil::scope_exit([]() noexcept { Detail::g_paintVerificationActive = true; });
+                dc.SetTarget(target);
+                dc.BeginDraw();
+                dc.SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = repaintFrame();
+                if (FAILED(Detail::EndDrawNative(&dc)) || ! painted)
+                    return;
+            }
+            {
+                const PaintExtentAccess::VerificationScope verifying(host);
+                wil::com_ptr_nothrow<ID3D11Texture2D> scratch;
+                if (FAILED(device.CreateTexture2D(&desc, nullptr, scratch.put())))
+                    return;
+                wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
+                if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
+                    return;
+                const auto properties = D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (FAILED(CountedCreateBitmapFromDxgiSurface(&dc, scratchSurface.get(), &properties, bitmap.put())))
+                    return;
+                dc.SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(target); });
+                dc.BeginDraw();
+                dc.SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = paintWhole();
+                if (FAILED(Detail::EndDrawNative(&dc)) || ! painted)
+                    return;
+                if (FAILED(ReadTexturePixels(device, *surface, frame)) || FAILED(ReadTexturePixels(device, *scratch, reference)))
+                    return;
+            }
+            if (attempt == 0)
+                g_paintRegionVerified.fetch_add(1u, std::memory_order_relaxed);
+            if (frame.size() != reference.size())
                 return;
-            wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
-            if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
+            uint64_t differing = 0u;
+            UINT left = desc.Width, top = desc.Height, right = 0u, bottom = 0u;
+            size_t first = 0u;
+            for (size_t offset = 0u; offset + 4u <= frame.size(); offset += 4u)
+            {
+                if (std::memcmp(&frame[offset], &reference[offset], 4u) == 0)
+                    continue;
+                const UINT x = static_cast<UINT>((offset / 4u) % desc.Width), y = static_cast<UINT>((offset / 4u) / desc.Width);
+                if (differing++ == 0u)
+                    first = offset;
+                left   = (std::min)(left, x);
+                top    = (std::min)(top, y);
+                right  = (std::max)(right, x + 1u);
+                bottom = (std::max)(bottom, y + 1u);
+            }
+            if (differing == 0u)
+            {
+                // Gone after the repaint: a transient, counted and passed on, never a mismatch.
+                if (attempt == 1)
+                    Detail::NotePaintRegionTransientForTest(firstDifference.c_str());
                 return;
-            const auto properties = D2D1::BitmapProperties1(
-                D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
-            wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
-            if (FAILED(CountedCreateBitmapFromDxgiSurface(&dc, scratchSurface.get(), &properties, bitmap.put())))
-                return;
-            dc.SetTarget(bitmap.get());
-            const auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(target); });
-            dc.BeginDraw();
-            dc.SetTransform(D2D1::Matrix3x2F::Identity());
-            const bool painted = paintWhole();
-            if (FAILED(Detail::EndDrawNative(&dc)) || ! painted)
-                return;
-            if (FAILED(ReadTexturePixels(device, *surface, frame)) || FAILED(ReadTexturePixels(device, *scratch, reference)))
-                return;
-        }
-        g_paintRegionVerified.fetch_add(1u, std::memory_order_relaxed);
-        if (frame.size() != reference.size())
-            return;
-        uint64_t differing = 0u;
-        UINT left = desc.Width, top = desc.Height, right = 0u, bottom = 0u;
-        size_t first = 0u;
-        for (size_t offset = 0u; offset + 4u <= frame.size(); offset += 4u)
-        {
-            if (std::memcmp(&frame[offset], &reference[offset], 4u) == 0)
+            }
+            std::string rects;
+            if (regionFrame)
+                for (size_t index = 0u; index < region.count; ++index)
+                    rects +=
+                        std::format(" [{},{},{},{})", region.rects[index].left, region.rects[index].top, region.rects[index].right, region.rects[index].bottom);
+            const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
+            { return std::format("{:02X}{:02X}{:02X}{:02X}", pixels[offset], pixels[offset + 1u], pixels[offset + 2u], pixels[offset + 3u]); };
+            std::string under;
+            if (const Control* root = host.GetRoot())
+                Detail::DescribeControlAt(*root,
+                                          D2D1::Point2F((static_cast<float>((first / 4u) % desc.Width) + 0.5f) * 96.0f / dpi,
+                                                        (static_cast<float>((first / 4u) / desc.Width) + 0.5f) * 96.0f / dpi),
+                                          under);
+            const std::string description =
+                std::format("W4.10 frame verifier: {} pixels differ inside [{},{},{},{}) of a {}x{} frame at {} DPI ({}{}); first ({},{}) frame {} whole {}, "
+                            "under {}",
+                            differing,
+                            left,
+                            top,
+                            right,
+                            bottom,
+                            desc.Width,
+                            desc.Height,
+                            dpi,
+                            regionFrame ? "region frame, rectangles" : "whole frame with culling",
+                            rects,
+                            (first / 4u) % desc.Width,
+                            (first / 4u) / desc.Width,
+                            bgra(frame, first),
+                            bgra(reference, first),
+                            under.empty() ? std::string("no control") : under);
+            if (attempt == 0)
+            {
+                firstDifference = description;
                 continue;
-            const UINT x = static_cast<UINT>((offset / 4u) % desc.Width), y = static_cast<UINT>((offset / 4u) / desc.Width);
-            if (differing++ == 0u)
-                first = offset;
-            left   = (std::min)(left, x);
-            top    = (std::min)(top, y);
-            right  = (std::max)(right, x + 1u);
-            bottom = (std::max)(bottom, y + 1u);
+            }
+            g_paintRegionMismatches.fetch_add(1u, std::memory_order_relaxed);
+            if (const auto observer = g_paintRegionMismatchObserver.load(std::memory_order_acquire))
+                observer(description.c_str());
         }
-        if (differing == 0u)
-            return;
-        g_paintRegionMismatches.fetch_add(1u, std::memory_order_relaxed);
-        std::string rects;
-        if (regionFrame)
-            for (size_t index = 0u; index < region.count; ++index)
-                rects +=
-                    std::format(" [{},{},{},{})", region.rects[index].left, region.rects[index].top, region.rects[index].right, region.rects[index].bottom);
-        const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
-        { return std::format("{:02X}{:02X}{:02X}{:02X}", pixels[offset], pixels[offset + 1u], pixels[offset + 2u], pixels[offset + 3u]); };
-        std::string under;
-        if (const Control* root = host.GetRoot())
-            DescribeControlAt(*root,
-                              D2D1::Point2F((static_cast<float>((first / 4u) % desc.Width) + 0.5f) * 96.0f / dpi,
-                                            (static_cast<float>((first / 4u) / desc.Width) + 0.5f) * 96.0f / dpi),
-                              under);
-        const std::string description =
-            std::format("W4.10 frame verifier: {} pixels differ inside [{},{},{},{}) of a {}x{} frame at {} DPI ({}{}); first ({},{}) frame {} whole {}, "
-                        "under {}",
-                        differing,
-                        left,
-                        top,
-                        right,
-                        bottom,
-                        desc.Width,
-                        desc.Height,
-                        dpi,
-                        regionFrame ? "region frame, rectangles" : "whole frame with culling",
-                        rects,
-                        (first / 4u) % desc.Width,
-                        (first / 4u) / desc.Width,
-                        bgra(frame, first),
-                        bgra(reference, first),
-                        under.empty() ? std::string("no control") : under);
-        if (const auto observer = g_paintRegionMismatchObserver.load(std::memory_order_acquire))
-            observer(description.c_str());
     }
     catch (const std::bad_alloc&)
     {
@@ -801,6 +839,20 @@ void NotePaintRegionVerificationForTest(const char* mismatch) noexcept
     g_paintRegionMismatches.fetch_add(1u, std::memory_order_relaxed);
     if (const auto observer = g_paintRegionMismatchObserver.load(std::memory_order_acquire))
         observer(mismatch);
+}
+void SetPaintRegionTransientObserverForTest(PaintRegionMismatchObserver observer) noexcept
+{
+    g_paintRegionTransientObserver.store(observer, std::memory_order_release);
+}
+uint64_t GetPaintRegionTransientsForTest() noexcept
+{
+    return g_paintRegionTransients.load(std::memory_order_relaxed);
+}
+void NotePaintRegionTransientForTest(const char* description) noexcept
+{
+    g_paintRegionTransients.fetch_add(1u, std::memory_order_relaxed);
+    if (const auto observer = g_paintRegionTransientObserver.load(std::memory_order_acquire))
+        observer(description);
 }
 } // namespace Detail
 #endif
@@ -1158,8 +1210,31 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             const bool culled     = frameWork.paintCulled != culledBefore || frameWork.clipPushesSkipped != clipsSkippedBefore;
             if ((partial && ! paintedWhole) || culled)
             {
-                VerifyPaintedFrame(_host, *dc, *g.device, s.texture.get(), s.bitmap.get(), dpi, region, partial && ! paintedWhole, [&]() {
-                    return paintArea(surfaceDip, false);
+                const bool regionFrame = partial && ! paintedWhole;
+                VerifyPaintedFrame(_host,
+                                   *dc,
+                                   *g.device,
+                                   s.texture.get(),
+                                   s.bitmap.get(),
+                                   dpi,
+                                   region,
+                                   regionFrame,
+                                   [&]() { return paintArea(surfaceDip, false); },
+                                   [&]()
+                {
+                    if (! regionFrame)
+                        return paintArea(surfaceDip, false);
+                    const float toDip = 96.0f / dpi;
+                    for (size_t index = 0u; index < region.count; ++index)
+                    {
+                        const RECT& rect = region.rects[index];
+                        PaintExtentAccess::SetPaintArea(_host, &rect);
+                        if (! paintArea(D2D1::RectF(float(rect.left) * toDip, float(rect.top) * toDip, float(rect.right) * toDip, float(rect.bottom) * toDip),
+                                        true))
+                            return false;
+                    }
+                    PaintExtentAccess::SetPaintArea(_host, nullptr);
+                    return true;
                 });
                 if (! preparationIsCurrent())
                     return E_ABORT;

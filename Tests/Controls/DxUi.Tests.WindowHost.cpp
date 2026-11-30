@@ -6,6 +6,7 @@
 #include "Controls.Tests.InvalidationDuty.h"
 #include "Controls.Tests.NativeDevicePolicy.h"
 #include "Controls.Tests.PartialPresent.h"
+#include "Controls.Tests.PartialPresentSequences.h"
 #include "Controls.Tests.PointerPacing.h"
 #include "Controls.Tests.PopupShow.h"
 #include "Controls.Tests.PresentationModes.h"
@@ -7867,6 +7868,16 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPartialPresentDisclosureChevronStaysInItsReach);
     DXUI_RUN_TEST(TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameAfterAnUnseenRelease);
+    DXUI_RUN_TEST(TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation);
+    DXUI_RUN_TEST(TestPartialPresentRandomCellSequencesMatchAModel);
+    DXUI_RUN_TEST(TestPartialPresentTwoHostsOnOneThreadKeepTheirOwnImages);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameReasonsCountOnce);
+    DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives);
+    DXUI_RUN_TEST(TestPartialPresentTransparentContentInCompositionMode);
+    DXUI_RUN_TEST(TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle);
+    DXUI_RUN_TEST(TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference);
+    DXUI_RUN_TEST(TestPartialPresentVerifierCountsADifferenceGoneAfterOneRepaintAsATransient);
     DXUI_RUN_TEST(TestInvalidationDutyTreeProgrammaticChangesReachThePresentedImage);
     DXUI_RUN_TEST(TestInvalidationDutyGridProgrammaticChangesReachThePresentedImage);
     DXUI_RUN_TEST(TestInvalidationDutyUiAutomationActionsReachThePresentedImage);

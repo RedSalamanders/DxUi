@@ -1456,8 +1456,10 @@ frame for each paint, which are the shadow passes of `DrawDropShadow` and of a p
 `ComboBox` list, a menu popup under a blurred backdrop) and a backdrop blur drawn per paint (the code before `W2.4`, kept for
 the oracle). A blurred backdrop drawn from its kept bitmap, a shadow drawn from its kept bitmap, layers, gradients, geometry
 and text do not depend on the clip. Each declaration records the drawing's output bounds, in device pixels of the view, in
-fixed storage of four per host (more: every frame is whole until the next whole frame records them again), and a whole frame
-records them afresh. Before a frame takes its region, a rectangle that meets a recorded drawing and does not enclose it grows to
+fixed storage of sixteen per host; past sixteen a drawing is merged into the recorded extent whose union with it is the
+smallest (`frame.clipDependentMerges`). A union encloses both drawings, so a rectangle that meets it grows to all of it and cuts
+neither: merging repaints more around those drawings and never makes a frame whole, and a change that meets no extent stays a
+region frame however many drawings there are. A whole frame records them afresh. Before a frame takes its region, a rectangle that meets a recorded drawing and does not enclose it grows to
 it (and merges as any rectangle does), so the clip never cuts such a drawing; a region frame in which a rectangle still cuts one
 (it draws there for the first time) repaints whole at once. Both hosts apply it.
 

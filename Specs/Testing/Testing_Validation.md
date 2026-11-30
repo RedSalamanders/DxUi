@@ -138,16 +138,33 @@ owns nothing more. On the same switch, every native frame that paints and presen
 after it drew and before it presents: the back buffer is read before the frame draws and after, the scene is painted whole with
 regions and culling off into a scratch texture of the back buffer's format, and inside the region's rectangles the back buffer
 must equal that reference while outside them it must equal what it held before (the clip is exact; nothing there was touched).
-A difference goes to the same observer and the same totals. While a frame is checked the host's animation clock holds at
+Outside the rectangles it also predicts the image the frame will present from the swap chain's buffer history (the previous
+presented image where the previous present updated, the back buffer as the frame found it elsewhere) and requires it to equal
+the reference: a pixel that does not is reported as stale, with the control under it, because something changed what it shows
+without an invalidation ([the duty to invalidate](../Rendering/Rendering_Win32Host.md#partial-present)). The report comes in the
+first region frame presented after the change; a whole frame repaints it and nothing is reported. To know the previous
+presented image the verifier reads the back buffer of every whole frame while it is on, and it starts again after any present
+that did not return `S_OK` or a chain made again. A difference goes to the same observer and the same totals, and fails the
+running test like the inside check (`TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation` is its negative
+control). Both verifiers check a frame that differs once more before reporting it: the frame is painted again as it was
+(its rectangles, regions and culling on, with the run's state kept as the reference paint keeps it) and compared with a new
+reference. Windows rasterizes some faces (among them Arial, Times New Roman, Courier New, Georgia, Tahoma and Palatino
+Linotype, not Segoe UI) slightly differently for about half a second after a face and size is first used on the machine, so a
+switch between a frame's paint and its reference paint makes them differ without a defect; a real difference is deterministic
+and survives the repaint. A difference gone after it is a transient: printed (`[W4.10-VERIFY] transient`), counted
+(`GetPaintRegionTransientsForTest`, in each program's `[W4.9-VERIFY]` line) and not a failure
+(`TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference`). A switch between an earlier frame and this one
+leaves the earlier rasterization outside the repainted rectangles, which the repaint cannot change: a test that draws an
+affected face in a verified frame must warm that face and size first. While a frame is checked the host's animation clock holds at
 the frame's first reading of it (between paced samples a native clock runs on at real time, and the reference paint comes
 after the read-backs, so it would otherwise paint motion at a later time). The reference is kept per window (`GetLastWindowFrameReferenceForTest`)
 for the second check, which a test makes after the present with the presented-image capture: the image the compositor shows
 equals the reference. The first check costs three full-window read-backs and one whole paint per region frame; the second one
-`PrintWindow` per checked present and runs only in the `W4.9` tests (`Controls.Tests.PartialPresent.cpp`). Measured on
-29 November 2026 (x64 Debug, a shared, busy machine, so a rough figure): the Rendering suite's unseen-motion parity test takes
-10.7 s with the check on and 4.4 s with `DXUI_FRAME_VERIFY=0`, and the Control suite 30 s against 24 s (an earlier run: 67 s
-against 25 s); over the Rendering, Control, NewControls, Tree, Grid, WindowHost and Animation suites the difference was within
-the machine's noise (492 s with it, 487 s without). Whole native frames
+`PrintWindow` per checked present and runs only in the `W4.9` tests (`Controls.Tests.PartialPresent.cpp`). The outside check
+adds one read-back of every whole frame presented while the verifier is on. Measured on 30 November 2026 with the outside
+check (x64 Debug, a shared, busy machine, so a rough figure; the `W4.9` receipt): over the Rendering, Control, NewControls,
+Tree, Grid, WindowHost and Animation suites 798 s with the verifier and 796 s with `DXUI_FRAME_VERIFY=0`; no suite doubles,
+and the Control suite grows most, 72.5 s against 41.7 s, in tests that present many whole frames. Whole native frames
 are checked by the incremental-versus-fresh oracle, whose fresh scene paints with culling off.
 
 ## Earlier review regression contracts

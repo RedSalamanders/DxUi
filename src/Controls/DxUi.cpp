@@ -2599,25 +2599,40 @@ void PaintExtentAccess::NoteClipDependentDraw(ControlHost& host, const D2D1_MATR
             return;
         }
     }
-    if (extents.count == extents.rects.size())
+    if (extents.count < extents.rects.size())
     {
-        extents.overflow = true;
+        extents.rects[extents.count++] = rect;
         return;
     }
-    extents.rects[extents.count++] = rect;
+    // Full: the drawing joins the extent whose union with it is the smallest. A union encloses both drawings, so a region
+    // rectangle that meets it grows to all of it and cuts neither: always safe, at the cost of repainting more around them.
+    const auto area     = [](const RECT& r) noexcept { return static_cast<uint64_t>(r.right - r.left) * static_cast<uint64_t>(r.bottom - r.top); };
+    size_t best         = 0u;
+    uint64_t bestGrowth = UINT64_MAX;
+    for (size_t index = 0u; index < extents.count; ++index)
+    {
+        const RECT& stored = extents.rects[index];
+        const RECT joined{
+            (std::min)(stored.left, rect.left), (std::min)(stored.top, rect.top), (std::max)(stored.right, rect.right), (std::max)(stored.bottom, rect.bottom)};
+        const uint64_t growth = area(joined) - area(stored);
+        if (growth < bestGrowth)
+        {
+            bestGrowth = growth;
+            best       = index;
+        }
+    }
+    RECT& merged = extents.rects[best];
+    merged       = RECT{
+        (std::min)(merged.left, rect.left), (std::min)(merged.top, rect.top), (std::max)(merged.right, rect.right), (std::max)(merged.bottom, rect.bottom)};
+    ++Detail::Work().frame.clipDependentMerges;
 }
 
 void PaintExtentAccess::GrowRegionForClipDependentDraws(const ControlHost& host) noexcept
 {
     ControlHost::PaintRegion& region                 = host._paintRegion;
     const ControlHost::ClipDependentExtents& extents = host._clipDependentExtents;
-    if (region.full || region.count == 0u || (extents.count == 0u && ! extents.overflow))
+    if (region.full || region.count == 0u || extents.count == 0u)
         return;
-    if (extents.overflow)
-    {
-        MarkFull(host);
-        return;
-    }
     const auto meets    = [](const RECT& a, const RECT& b) noexcept { return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; };
     const auto encloses = [](const RECT& a, const RECT& b) noexcept
     { return a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom; };

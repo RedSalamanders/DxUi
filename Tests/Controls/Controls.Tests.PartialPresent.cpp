@@ -666,6 +666,9 @@ Outcome RunClipCase(DxUi::WindowHost::PresentationMode mode, UINT dpi)
     DxUi::Detail::GetWindowFrameVerificationTotalsForTest(verifiedBefore, mismatchesBefore);
     // The scene changes everywhere at each step but only the region rectangle is repainted (on purpose, so that a pixel drawn
     // outside it would show): the presented image must be the previous one outside the rectangle and the whole frame inside it.
+    // That is a missed invalidation by design, so the verifier's check of the duty to invalidate is off here.
+    DxUi::Detail::SetMissedInvalidationCheckForTest(false);
+    const auto restoreCheck = wil::scope_exit([]() noexcept { DxUi::Detail::SetMissedInvalidationCheckForTest(true); });
     PresentedWindowImage shown;
     Require(ReadSettledImage(window->Hwnd(), shown) == PresentedCaptureStatus::Captured, "the clip window is read");
     for (const RECT& region : kRegions)

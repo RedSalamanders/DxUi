@@ -7511,15 +7511,16 @@ private:
     mutable PaintRegion _paintRegion;
     // W4.9: drawings whose pixels depend on the paint clip (an effect drawn for each paint: a popup's shadow passes, a per-paint
     // blur), recorded in device pixels of the view where they last drew. A region rectangle that meets one grows to it before a
-    // frame paints, so the clip never cuts such a drawing; `overflow` (more than kClipDependentExtents) repaints whole frames until
-    // the next whole frame records them again. While a region rectangle paints, `_paintAreaPx` is it; a clip-dependent drawing it
-    // does not enclose sets `_paintClipDependentCut`, and the frame repaints whole.
-    static constexpr size_t kClipDependentExtents = 4u;
+    // frame paints, so the clip never cuts such a drawing. Past kClipDependentExtents a drawing is merged into the extent whose
+    // union with it is the smallest: a union encloses both, so a rectangle that meets it grows to it and cuts neither, and
+    // rectangles that meet none stay a region frame however many drawings there are. A whole frame records them afresh. While a
+    // region rectangle paints, `_paintAreaPx` is it; a clip-dependent drawing it does not enclose sets `_paintClipDependentCut`,
+    // and the frame repaints whole.
+    static constexpr size_t kClipDependentExtents = 16u;
     struct ClipDependentExtents final
     {
         std::array<RECT, kClipDependentExtents> rects{};
         uint8_t count = 0u;
-        bool overflow = false;
     };
     ClipDependentExtents _clipDependentExtents;
     RECT _paintAreaPx{};
@@ -7577,8 +7578,19 @@ private:
     [[nodiscard]] bool CaptureCurrentBackBuffer(WindowHostBitmapCapture& out) noexcept;
     // The window host's frame verifier (W4.9; RetainedCaches.Tests.Hooks.h): after a region frame drew and before it presents,
     // the scene painted whole (`paintWhole`) with regions and culling off into a scratch target equals the back buffer inside
-    // `rects`, and the back buffer outside them equals `before` (nothing outside was touched).
-    void VerifyRegionFrame(const WindowHostBitmapCapture& before, std::span<const RECT> rects, bool (*paintWhole)(void*), void* context) noexcept;
+    // `rects`; the back buffer outside them equals `before` (nothing outside was touched); and outside them the image the frame
+    // will present equals it too, where the verifier knows the previous presented image (else a visible change had no
+    // invalidation). A frame that differs is painted again (`paintRegion`, its rectangles) and checked once more first.
+    // `drawn` receives the image the frame will present, empty where it is not known.
+    void VerifyRegionFrame(const WindowHostBitmapCapture& before,
+                           std::span<const RECT> rects,
+                           bool (*paintWhole)(void*),
+                           bool (*paintRegion)(void*),
+                           void* context,
+                           WindowHostBitmapCapture& drawn) noexcept;
+    // The verifier's record of what the window presents, after a frame that called Present: `drawn` is the image it presents
+    // (a whole frame's back buffer, or a region frame's prediction from VerifyRegionFrame), empty when it is not known.
+    void NotePresentedForVerifier(bool presentedOk, bool whole, std::span<const RECT> rects, WindowHostBitmapCapture& drawn) noexcept;
 #endif
     void OnDpiChanged(HWND hwnd, UINT newDpi, const RECT* suggestedRect) noexcept;
     // Text antialiasing and rendering parameters (theme and typography contract): applied to the device context before a

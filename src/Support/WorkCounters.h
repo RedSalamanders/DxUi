@@ -19,6 +19,7 @@
     X(frame, brushColorReuses)       /* Transition brushes a host served again by SetColor instead of creating a brush (W2.8). */                              \
     X(frame, brushEvictions)         /* Keyed solid brushes ControlHost::TrimCaches released, unused by the last two frames, above the bound. */               \
     X(frame, catchUpLayoutRepeats)   /* Layout passes a frame ran again because a catch-up Tick of shown motion left layout pending (W3.4); 0 expected. */     \
+    X(frame, clipDependentMerges)    /* Clip-dependent drawings a host merged into a recorded extent because all its extents were in use (W4.9). */            \
     X(frame, clipPushesSkipped)      /* Inner clips a ScrollPanel did not push because the paint clip already lay inside its viewport (W4.10). */              \
     X(frame, composites)             /* EmbeddedHost::Composite calls that drew the prepared surface. */                                                       \
     X(frame, compositionDevices)     /* DirectComposition devices a thread's shared native device stack created (DCompositionCreateDevice2). */                \

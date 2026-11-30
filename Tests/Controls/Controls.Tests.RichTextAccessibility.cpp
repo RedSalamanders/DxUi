@@ -1640,6 +1640,19 @@ void RichEditorPresentationAndLinkCues(bool embedded)
     const std::wstring source = L"lead \U0001f600 before [alpha **bold** omega](local) after.\r\n\r\n"
                                 L"<a href=\"local\"><u>marked</u> label</a>\r\n\r\n# Heading\r\n\r\n`code`\r\n\r\nlast paragraph";
     fixture.editor->SetText(source);
+    // Georgia, drawn below at 16 DIP in frames the frame verifier checks, is rasterized differently for about half a second
+    // after its first use on the machine (Testing_Validation.md, "Frame verifier"): it is painted once here, and the frames that
+    // use it come at least a second later.
+    const auto warmAppearance = fixture.editor->GetAppearance();
+    {
+        auto georgia            = warmAppearance;
+        georgia.bodyFontFamily  = L"Georgia";
+        georgia.bodyFontSizeDip = 16.0f;
+        fixture.editor->SetAppearance(georgia);
+        fixture.Publish();
+        fixture.editor->SetAppearance(warmAppearance);
+    }
+    const uint64_t georgiaWarmedAt = GetTickCount64();
     fixture.Publish();
     auto* editor     = static_cast<RichAccessibilityEditor*>(fixture.editor);
     const auto alpha = source.find(L"alpha"), bold = source.find(L"bold"), marked = source.find(L"marked");
@@ -1713,6 +1726,8 @@ void RichEditorPresentationAndLinkCues(bool embedded)
     appearance.useAccentLinkColor             = true;
     auto heldLink                             = FindSemanticPart(*fixture.Simple().get(), UIA_HyperlinkControlTypeId);
     Require(heldLink != nullptr, "hold a reachable hyperlink before typography reflow");
+    while (GetTickCount64() - georgiaWarmedAt < 1000u) // a bounded wait, messages pumped: Georgia's first-use window is past
+        fixture.Pump();
     editor->SetAppearance(appearance);
     Require(! editor->DebugGetState().layoutReady, "typography/column changes retire old native geometry");
     fixture.Publish();

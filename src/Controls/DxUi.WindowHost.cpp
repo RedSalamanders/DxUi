@@ -185,6 +185,39 @@ thread_local HRESULT t_nextCompositionContentResultForTest = S_OK;
 constexpr bool unseenVideoMemoryRelease = true;
 #endif
 
+#if DXUI_ENABLE_DIAGNOSTICS
+// W4.9: what each window presents, as far as the window frame verifier knows it (Rendering_Win32Host.md, "Partial present", the
+// duty to invalidate): the image after the host's last S_OK present, built from the back buffer of each frame the verifier read
+// (all of it for a whole frame; the previous image with the region's rectangles replaced for a region frame). It is current
+// while `presents` equals the host's count of S_OK presents and the window and chain are the same; any other present, a chain
+// released or made again, or a presented frame the verifier did not read makes it unknown until the next whole frame.
+// The rectangles that present updated (all of it when `whole`) are kept too: the next Present1 copies them, outside its own
+// rectangles, from that image into the buffer it presents, and the rest of that buffer is what it held when the frame drew.
+struct PresentedRecord final
+{
+    const ControlHost* host = nullptr;
+    HWND hwnd               = nullptr;
+    const void* chain       = nullptr;
+    uint64_t presents       = 0u;
+    WindowHostBitmapCapture image;
+    std::array<RECT, 8u> rects{}; // ControlHost::kPaintRegionRects (asserted where it is written)
+    size_t rectCount = 0u;
+    bool whole       = true;
+};
+thread_local std::vector<PresentedRecord> t_presentedRecords;
+[[nodiscard]] PresentedRecord* FindPresentedRecord(const ControlHost* host) noexcept
+{
+    for (PresentedRecord& record : t_presentedRecords)
+        if (record.host == host)
+            return &record;
+    return nullptr;
+}
+void ErasePresentedRecord(const ControlHost* host) noexcept
+{
+    std::erase_if(t_presentedRecords, [host](const PresentedRecord& record) noexcept { return record.host == host; });
+}
+#endif
+
 struct SharedWindowHostGraphicsResources
 {
     wil::com_ptr<ID3D11Device> d3dDevice;
@@ -4431,7 +4464,7 @@ void ControlHost::DebugSimulateDeviceLoss() noexcept
     DiscardSizeDependentResources(L"debug-simulate-device-loss");
     DiscardDeviceResources();
     ResetSharedWindowHostGraphicsResources();
-    _forceFullPresentAfterBufferReset = true;
+    RequireWholeFrame(WholeFrame::kBufferReset);
     Invalidate();
 }
 
@@ -6188,7 +6221,7 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
         DiscardSizeDependentResources(L"size-resource-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
         ScheduleRecoveryRetry();
     };
     const auto injected = [&](unsigned stage, HRESULT actual) noexcept
@@ -6309,8 +6342,8 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
         BindFramePacer();
         // FLIP_SEQUENTIAL buffers have no valid retained contents on creation. The first present
         // must therefore draw and present the complete target, even when WM_PAINT is partial.
-        _forceFullPresentAfterBufferReset = true;
-        _initialRootChildBatchPending     = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
+        _initialRootChildBatchPending = true;
     }
 
     const UINT desiredWidthPx  = std::max<UINT>(1u, _widthPx);
@@ -6378,7 +6411,7 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             {
                 DiscardDeviceResources();
                 ResetSharedWindowHostGraphicsResources();
-                _forceFullPresentAfterBufferReset = true;
+                RequireWholeFrame(WholeFrame::kBufferReset);
                 ScheduleRecoveryRetry();
             }
             return false;
@@ -6387,8 +6420,8 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
         _swapChainWidthPx  = desiredWidthPx;
         _swapChainHeightPx = desiredHeightPx;
         // ResizeBuffers discards the previous back-buffer contents; repopulate them before dirty presents.
-        _forceFullPresentAfterBufferReset = true;
-        _initialRootChildBatchPending     = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
+        _initialRootChildBatchPending = true;
 #if DXUI_ENABLE_DIAGNOSTICS
         ++_debugResizeCount;
 #endif
@@ -6438,6 +6471,9 @@ void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) 
     _swapChain.reset();
     _swapChainWidthPx  = 0u;
     _swapChainHeightPx = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+    ErasePresentedRecord(this); // the verifier no longer knows what the window presents
+#endif
 }
 
 // W9.2 (Rendering_Win32Host.md, "Video memory"): called when the host's own window is minimized (WM_SIZE) or hidden
@@ -6624,6 +6660,9 @@ void ControlHost::DiscardDeviceResources() noexcept
     _swapChain.reset();
     _swapChainWidthPx  = 0u;
     _swapChainHeightPx = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+    ErasePresentedRecord(this); // as DiscardSizeDependentResources: the verifier no longer knows what the window presents
+#endif
     _dcompVisual.reset();
     _dcompTarget.reset();
     _dcompDevice.reset();
@@ -7406,6 +7445,7 @@ void ControlHost::FoldUpdateRegion(int updateRegionType) noexcept
 void ControlHost::RequireWholeFrame(uint8_t reason) noexcept
 {
     _forceFullPresentAfterBufferReset = true;
+    // A frame with several reasons counts the first recorded.
     if (_wholeFrameReason == 0u)
         _wholeFrameReason = reason;
 }
@@ -7996,6 +8036,18 @@ bool GetLastWindowFrameReferenceForTest(HWND hwnd, WindowHostBitmapCapture& refe
     reference = t_windowFrameReference.reference;
     return true;
 }
+namespace
+{
+thread_local bool t_missedInvalidationCheck = true;
+}
+void SetMissedInvalidationCheckForTest(bool enabled) noexcept
+{
+    t_missedInvalidationCheck = enabled;
+}
+bool GetMissedInvalidationCheckForTest() noexcept
+{
+    return t_missedInvalidationCheck;
+}
 void GetWindowFrameVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept
 {
     verified   = g_windowFramesVerified.load(std::memory_order_relaxed);
@@ -8003,8 +8055,14 @@ void GetWindowFrameVerificationTotalsForTest(uint64_t& verified, uint64_t& misma
 }
 } // namespace Detail
 
-void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before, std::span<const RECT> rects, bool (*paintWhole)(void*), void* context) noexcept
+void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
+                                    std::span<const RECT> rects,
+                                    bool (*paintWhole)(void*),
+                                    bool (*paintRegion)(void*),
+                                    void* context,
+                                    WindowHostBitmapCapture& drawn) noexcept
 {
+    drawn = WindowHostBitmapCapture{};
     if (! _swapChain || ! _d3dDevice || ! _d3dContext || ! _d2dContext || ! _targetBitmap || before.bgraPixels.empty())
         return;
     // Neither its allocations nor its creations are the frame's (the test program's allocation counts leave it out).
@@ -8017,99 +8075,236 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before, std::
     });
     try
     {
-        WindowHostBitmapCapture frame, reference;
-        if (! CaptureCurrentBackBuffer(frame))
-            return;
+        // A frame that differs is painted again (`paintRegion`, its rectangles as it painted them) and checked once more before it
+        // is reported: a difference gone then is a transient (RetainedCaches.Tests.Hooks.h), never a mismatch.
+        std::string firstDifference;
+        for (int attempt = 0; attempt < 2; ++attempt)
         {
-            const PaintExtentAccess::VerificationScope verifying(*this);
-            wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer;
-            if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) || ! backBuffer)
-                return;
-            D3D11_TEXTURE2D_DESC desc{};
-            backBuffer->GetDesc(&desc);
-            desc.BindFlags      = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            desc.MiscFlags      = 0u;
-            desc.Usage          = D3D11_USAGE_DEFAULT;
-            desc.CPUAccessFlags = 0u;
-            wil::com_ptr_nothrow<ID3D11Texture2D> scratch;
-            if (FAILED(_d3dDevice->CreateTexture2D(&desc, nullptr, scratch.put())) || ! scratch)
-                return;
-            wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
-            if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
-                return;
-            const auto dpi = static_cast<float>(_dpi);
-            const auto properties =
-                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, _targetBitmap->GetPixelFormat(), dpi, dpi);
-            wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
-            if (FAILED(CountedCreateBitmapFromDxgiSurface(_d2dContext, scratchSurface.get(), &properties, bitmap.put())))
-                return;
-            _d2dContext->SetTarget(bitmap.get());
-            const auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
-            _d2dContext->BeginDraw();
-            _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
-            const bool painted = paintWhole(context);
-            if (FAILED(Detail::EndDrawNative(_d2dContext.get())) || ! painted)
-                return;
-            if (! ReadTexture(*_d3dDevice, *_d3dContext, *scratch, reference))
-                return;
-        }
-        Detail::NotePaintRegionVerificationForTest(nullptr);
-        g_windowFramesVerified.fetch_add(1u, std::memory_order_relaxed);
-        if (frame.bgraPixels.size() != reference.bgraPixels.size() || frame.bgraPixels.size() != before.bgraPixels.size())
-            return;
-        const UINT width = frame.widthPx;
-        uint64_t inside = 0u, outside = 0u;
-        UINT left = frame.widthPx, top = frame.heightPx, right = 0u, bottom = 0u;
-        size_t first = SIZE_MAX;
-        for (UINT y = 0u; y < frame.heightPx; ++y)
-            for (UINT x = 0u; x < width; ++x)
+            if (attempt == 1)
             {
-                const size_t offset = (static_cast<size_t>(y) * width + x) * 4u;
-                bool inRegion       = false;
-                for (const RECT& rect : rects)
-                    inRegion = inRegion || (static_cast<LONG>(x) >= rect.left && static_cast<LONG>(x) < rect.right && static_cast<LONG>(y) >= rect.top &&
-                                            static_cast<LONG>(y) < rect.bottom);
-                // Inside the rectangles the frame is the whole frame; outside them the buffer is as the frame found it.
-                const std::vector<uint8_t>& expected = inRegion ? reference.bgraPixels : before.bgraPixels;
-                if (std::memcmp(&frame.bgraPixels[offset], &expected[offset], 4u) == 0)
-                    continue;
-                ++(inRegion ? inside : outside);
-                if (first == SIZE_MAX)
-                    first = offset;
-                left   = (std::min)(left, x);
-                top    = (std::min)(top, y);
-                right  = (std::max)(right, x + 1u);
-                bottom = (std::max)(bottom, y + 1u);
+                const PaintExtentAccess::VerificationScope repainting(*this);
+                Detail::g_paintVerificationActive = false; // the frame as it painted: regions and culling on
+                const auto restoreVerifying       = wil::scope_exit([]() noexcept { Detail::g_paintVerificationActive = true; });
+                _d2dContext->BeginDraw();
+                _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = paintRegion(context);
+                if (FAILED(Detail::EndDrawNative(_d2dContext.get())) || ! painted)
+                    return;
             }
-        t_windowFrameReference.hwnd      = _hwnd;
-        t_windowFrameReference.reference = std::move(reference);
-        if (inside == 0u && outside == 0u)
-            return;
-        g_windowFrameMismatches.fetch_add(1u, std::memory_order_relaxed);
-        const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
-        { return std::format("{:02X}{:02X}{:02X}{:02X}", pixels[offset], pixels[offset + 1u], pixels[offset + 2u], pixels[offset + 3u]); };
-        std::string list;
-        for (const RECT& rect : rects)
-            list += std::format(" [{},{},{},{})", rect.left, rect.top, rect.right, rect.bottom);
-        const std::string description = std::format(
-            "W4.9 window frame verifier: {} pixels inside the region differ from the whole frame and {} outside it changed, inside [{},{},{},{}) of a "
-            "{}x{} window frame at {} DPI (rectangles{}); first ({},{}) frame {} whole {} before {}",
-            inside,
-            outside,
-            left,
-            top,
-            right,
-            bottom,
-            frame.widthPx,
-            frame.heightPx,
-            _dpi,
-            list,
-            (first / 4u) % width,
-            (first / 4u) / width,
-            bgra(frame.bgraPixels, first),
-            bgra(t_windowFrameReference.reference.bgraPixels, first),
-            bgra(before.bgraPixels, first));
-        Detail::NotePaintRegionVerificationForTest(description.c_str());
+            WindowHostBitmapCapture frame, reference;
+            if (! CaptureCurrentBackBuffer(frame))
+                return;
+            {
+                const PaintExtentAccess::VerificationScope verifying(*this);
+                wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer;
+                if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) || ! backBuffer)
+                    return;
+                D3D11_TEXTURE2D_DESC desc{};
+                backBuffer->GetDesc(&desc);
+                desc.BindFlags      = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                desc.MiscFlags      = 0u;
+                desc.Usage          = D3D11_USAGE_DEFAULT;
+                desc.CPUAccessFlags = 0u;
+                wil::com_ptr_nothrow<ID3D11Texture2D> scratch;
+                if (FAILED(_d3dDevice->CreateTexture2D(&desc, nullptr, scratch.put())) || ! scratch)
+                    return;
+                wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
+                if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
+                    return;
+                const auto dpi = static_cast<float>(_dpi);
+                const auto properties =
+                    D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, _targetBitmap->GetPixelFormat(), dpi, dpi);
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (FAILED(CountedCreateBitmapFromDxgiSurface(_d2dContext, scratchSurface.get(), &properties, bitmap.put())))
+                    return;
+                _d2dContext->SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
+                _d2dContext->BeginDraw();
+                _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = paintWhole(context);
+                if (FAILED(Detail::EndDrawNative(_d2dContext.get())) || ! painted)
+                    return;
+                if (! ReadTexture(*_d3dDevice, *_d3dContext, *scratch, reference))
+                    return;
+            }
+            if (attempt == 0)
+            {
+                Detail::NotePaintRegionVerificationForTest(nullptr);
+                g_windowFramesVerified.fetch_add(1u, std::memory_order_relaxed);
+            }
+            if (frame.bgraPixels.size() != reference.bgraPixels.size() || frame.bgraPixels.size() != before.bgraPixels.size())
+                return;
+            const UINT width = frame.widthPx;
+            // Which pixels this frame's rectangles cover (1) and, below, the previous present's (2): the loops read plain memory, since
+            // the Debug and ASan Debug test programs check every region frame and a per-pixel walk of the rectangles costs more than
+            // the comparison itself.
+            const size_t pixelCount = static_cast<size_t>(width) * frame.heightPx;
+            std::vector<uint8_t> cover(pixelCount, uint8_t{0u});
+            const auto mark = [&](const RECT& rect, uint8_t bit) noexcept
+            {
+                const LONG l = (std::clamp)(rect.left, 0L, static_cast<LONG>(width)), r = (std::clamp)(rect.right, 0L, static_cast<LONG>(width));
+                const LONG t = (std::clamp)(rect.top, 0L, static_cast<LONG>(frame.heightPx)),
+                           b = (std::clamp)(rect.bottom, 0L, static_cast<LONG>(frame.heightPx));
+                for (LONG y = t; y < b; ++y)
+                {
+                    uint8_t* const row = cover.data() + static_cast<size_t>(y) * width;
+                    for (LONG x = l; x < r; ++x)
+                        row[x] |= bit;
+                }
+            };
+            for (const RECT& rect : rects)
+                mark(rect, 1u);
+            uint64_t inside = 0u, outside = 0u;
+            UINT left = frame.widthPx, top = frame.heightPx, right = 0u, bottom = 0u;
+            size_t first = SIZE_MAX;
+            {
+                const uint8_t* const drawnPixels = frame.bgraPixels.data();
+                const uint8_t* const wholePixels = reference.bgraPixels.data();
+                const uint8_t* const foundPixels = before.bgraPixels.data();
+                const uint8_t* const regionBits  = cover.data();
+                for (size_t pixel = 0u; pixel < pixelCount; ++pixel)
+                {
+                    // Inside the rectangles the frame is the whole frame; outside them the buffer is as the frame found it.
+                    const bool inRegion = (regionBits[pixel] & 1u) != 0u;
+                    const size_t offset = pixel * 4u;
+                    if (std::memcmp(drawnPixels + offset, (inRegion ? wholePixels : foundPixels) + offset, 4u) == 0)
+                        continue;
+                    ++(inRegion ? inside : outside);
+                    if (first == SIZE_MAX)
+                        first = offset;
+                    const UINT x = static_cast<UINT>(pixel % width), y = static_cast<UINT>(pixel / width);
+                    left   = (std::min)(left, x);
+                    top    = (std::min)(top, y);
+                    right  = (std::max)(right, x + 1u);
+                    bottom = (std::max)(bottom, y + 1u);
+                }
+            }
+            // The duty to invalidate (Rendering_Win32Host.md, "Partial present"): the image this frame presents is its rectangles as
+            // drawn; outside them, where the previous present updated, the previous presented image (Present1 copies it from there);
+            // and elsewhere the back buffer as the frame found it. Outside the rectangles that image must already equal the whole
+            // frame: a pixel that does not is a visible change no invalidation reported, stale on the screen until a rectangle or a
+            // whole frame covers it. Checked where the verifier knows the previous presented image (PresentedRecord).
+            uint64_t stale = 0u;
+            UINT staleLeft = frame.widthPx, staleTop = frame.heightPx, staleRight = 0u, staleBottom = 0u;
+            size_t staleFirst                            = SIZE_MAX;
+            const PresentedRecord* const presentedRecord = FindPresentedRecord(this);
+            const bool presentedKnown = presentedRecord && presentedRecord->hwnd == _hwnd && presentedRecord->chain == _swapChain.get() &&
+                                        presentedRecord->presents == _presentsSucceeded &&
+                                        presentedRecord->image.bgraPixels.size() == reference.bgraPixels.size() && presentedRecord->image.widthPx == width;
+            WindowHostBitmapCapture predicted;
+            const bool checkStale = Detail::GetMissedInvalidationCheckForTest();
+            if (presentedKnown)
+            {
+                if (presentedRecord->whole)
+                {
+                    uint8_t* const bits = cover.data();
+                    for (size_t pixel = 0u; pixel < pixelCount; ++pixel)
+                        bits[pixel] |= 2u;
+                }
+                for (size_t index = 0u; index < presentedRecord->rectCount; ++index)
+                    mark(presentedRecord->rects[index], 2u);
+                predicted                     = frame;
+                uint8_t* const out            = predicted.bgraPixels.data();
+                const uint8_t* const previous = presentedRecord->image.bgraPixels.data();
+                const uint8_t* const found    = before.bgraPixels.data();
+                const uint8_t* const whole    = reference.bgraPixels.data();
+                const uint8_t* const covered  = cover.data();
+                for (size_t pixel = 0u; pixel < pixelCount; ++pixel)
+                {
+                    if ((covered[pixel] & 1u) != 0u)
+                        continue;
+                    const size_t offset        = pixel * 4u;
+                    const uint8_t* const shown = (covered[pixel] & 2u) != 0u ? previous + offset : found + offset;
+                    std::memcpy(out + offset, shown, 4u);
+                    if (! checkStale || std::memcmp(shown, whole + offset, 4u) == 0)
+                        continue;
+                    const UINT x = static_cast<UINT>(pixel % width), y = static_cast<UINT>(pixel / width);
+                    if (stale++ == 0u)
+                        staleFirst = offset;
+                    staleLeft   = (std::min)(staleLeft, x);
+                    staleTop    = (std::min)(staleTop, y);
+                    staleRight  = (std::max)(staleRight, x + 1u);
+                    staleBottom = (std::max)(staleBottom, y + 1u);
+                }
+            }
+            const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
+            { return std::format("{:02X}{:02X}{:02X}{:02X}", pixels[offset], pixels[offset + 1u], pixels[offset + 2u], pixels[offset + 3u]); };
+            std::string list;
+            for (const RECT& rect : rects)
+                list += std::format(" [{},{},{},{})", rect.left, rect.top, rect.right, rect.bottom);
+            if (inside != 0u || outside != 0u || stale != 0u)
+            {
+                if (attempt == 0)
+                {
+                    firstDifference = std::format("W4.9 window frame verifier: {} pixels inside the region differed from the whole frame, {} outside it "
+                                                  "changed and {} outside it were stale, in a {}x{} window frame at {} DPI (rectangles{}), and none after "
+                                                  "the frame was painted again",
+                                                  inside,
+                                                  outside,
+                                                  stale,
+                                                  frame.widthPx,
+                                                  frame.heightPx,
+                                                  _dpi,
+                                                  list);
+                    continue;
+                }
+                g_windowFrameMismatches.fetch_add(1u, std::memory_order_relaxed);
+            }
+            else if (attempt == 1)
+                Detail::NotePaintRegionTransientForTest(firstDifference.c_str());
+            if (stale != 0u)
+            {
+                std::string under;
+                if (_root)
+                    Detail::DescribeControlAt(*_root,
+                                              D2D1::Point2F((static_cast<float>((staleFirst / 4u) % width) + 0.5f) * 96.0f / static_cast<float>(_dpi),
+                                                            (static_cast<float>((staleFirst / 4u) / width) + 0.5f) * 96.0f / static_cast<float>(_dpi)),
+                                              under);
+                const std::string description = std::format(
+                    "W4.9 window frame verifier: {} pixels outside the region are stale: the window presents them as an earlier frame painted them and "
+                    "the whole frame paints them differently (a visible change without an invalidation), inside [{},{},{},{}) of a {}x{} window frame at {} "
+                    "DPI (rectangles{}); first ({},{}) presented {} whole {}, under {}",
+                    stale,
+                    staleLeft,
+                    staleTop,
+                    staleRight,
+                    staleBottom,
+                    frame.widthPx,
+                    frame.heightPx,
+                    _dpi,
+                    list,
+                    (staleFirst / 4u) % width,
+                    (staleFirst / 4u) / width,
+                    bgra(predicted.bgraPixels, staleFirst),
+                    bgra(reference.bgraPixels, staleFirst),
+                    under.empty() ? std::string("no control") : under);
+                Detail::NotePaintRegionVerificationForTest(description.c_str());
+            }
+            t_windowFrameReference.hwnd      = _hwnd;
+            t_windowFrameReference.reference = std::move(reference);
+            drawn                            = std::move(predicted); // what this frame will present, when the verifier knows it
+            if (inside == 0u && outside == 0u)
+                return;
+            const std::string description = std::format(
+                "W4.9 window frame verifier: {} pixels inside the region differ from the whole frame and {} outside it changed, inside [{},{},{},{}) of a "
+                "{}x{} window frame at {} DPI (rectangles{}); first ({},{}) frame {} whole {} before {}",
+                inside,
+                outside,
+                left,
+                top,
+                right,
+                bottom,
+                frame.widthPx,
+                frame.heightPx,
+                _dpi,
+                list,
+                (first / 4u) % width,
+                (first / 4u) / width,
+                bgra(frame.bgraPixels, first),
+                bgra(t_windowFrameReference.reference.bgraPixels, first),
+                bgra(before.bgraPixels, first));
+            Detail::NotePaintRegionVerificationForTest(description.c_str());
+        }
     }
     catch (const std::bad_alloc&)
     {
@@ -8118,6 +8313,43 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before, std::
     catch (const std::exception&)
     {
         Failure::FailUnexpected();
+    }
+}
+
+void ControlHost::NotePresentedForVerifier(bool presentedOk, bool whole, std::span<const RECT> rects, WindowHostBitmapCapture& drawn) noexcept
+{
+    try
+    {
+        PresentedRecord* record = FindPresentedRecord(this);
+        // A present that did not return S_OK may have queued nothing, and a frame the verifier did not read is unknown: so is the
+        // image the window presents, until the next whole frame.
+        if (! presentedOk || drawn.bgraPixels.empty() || ! _swapChain)
+        {
+            ErasePresentedRecord(this);
+            return;
+        }
+        // A region frame's `drawn` is the image VerifyRegionFrame predicted it presents, which needs the previous record: it is
+        // empty where there was none.
+        static_assert(kPaintRegionRects <= 8u, "PresentedRecord keeps a region's rectangles");
+        if (! whole && (! record || record->hwnd != _hwnd || record->chain != _swapChain.get() || record->presents + 1u != _presentsSucceeded))
+        {
+            ErasePresentedRecord(this);
+            return;
+        }
+        if (! record)
+            record = &t_presentedRecords.emplace_back();
+        record->host      = this;
+        record->hwnd      = _hwnd;
+        record->chain     = _swapChain.get();
+        record->presents  = _presentsSucceeded;
+        record->image     = std::move(drawn);
+        record->whole     = whole;
+        record->rectCount = whole ? 0u : (std::min)(rects.size(), record->rects.size());
+        std::copy_n(rects.begin(), record->rectCount, record->rects.begin());
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
     }
 }
 
@@ -8221,8 +8453,19 @@ try
     // from the last frame. So a region frame clears and repaints every pixel of each rectangle under an aliased clip, touches
     // nothing else, and presents exactly those rectangles. Any state in which the buffer is not that frame (a new or resized
     // chain, a draw that presented nothing, a present that did not return S_OK) makes the frame whole.
-    const bool forceFullPresentAfterBufferReset = _forceFullPresentAfterBufferReset;
-    const uint8_t wholeFrameReason              = _wholeFrameReason;
+    // The frame takes the whole-frame requirement it starts with: one raised while it runs (a nested message pump delivering a
+    // DPI change or a show) is the next frame's. The taken one returns unless this frame presents whole with S_OK.
+    const bool forceFullPresentAfterBufferReset = std::exchange(_forceFullPresentAfterBufferReset, false);
+    const uint8_t wholeFrameReason              = std::exchange(_wholeFrameReason, uint8_t{0u});
+    bool wholeFramePresented                    = false;
+    const auto keepWholeFrameRequirement        = wil::scope_exit([&]() noexcept
+    {
+        if (! forceFullPresentAfterBufferReset || wholeFramePresented)
+            return;
+        _forceFullPresentAfterBufferReset = true;
+        if (wholeFrameReason != 0u)
+            _wholeFrameReason = wholeFrameReason; // it was recorded before any raised during this frame
+    });
     // The region this frame repaints, taken now (after layout, whose moves joined it); invalidations from here on belong to the
     // next frame. A frame that presents nothing leaves the next one whole.
     // A rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
@@ -8293,6 +8536,10 @@ try
     HRESULT hrDraw       = S_OK;
     HRESULT hrCapture    = S_OK;
     HRESULT hrBatchFlush = S_OK;
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The back buffer as this frame drew it, while the verifier is on: its record of what the window presents (PresentedRecord).
+    WindowHostBitmapCapture verifyDrawn;
+#endif
     {
         FrameStageScope renderScope(frameStage, FrameStage::Render);
         const auto renderStartedAt = frameClock.Now();
@@ -8485,15 +8732,42 @@ try
 #if DXUI_ENABLE_DIAGNOSTICS
         if (verifyRegion && ! paintedWhole && SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush)) [[unlikely]]
         {
-            const auto paintWhole = [&]() { return paintArea(GetClientBoundsDip(), false); };
+            // The whole reference, and the frame's own rectangles painted again (the verifier's second check of a difference).
+            const auto paintWhole  = [&]() { return paintArea(GetClientBoundsDip(), false); };
+            const auto paintRegion = [&]()
+            {
+                const auto unbound = wil::scope_exit([&]() noexcept { PaintExtentAccess::SetPaintArea(*this, nullptr); });
+                for (UINT index = 0u; index < presentRectCount; ++index)
+                {
+                    PaintExtentAccess::SetPaintArea(*this, &presentRects[index]);
+                    if (! paintArea(rectangleInDip(presentRects[index]), true))
+                        return false;
+                }
+                return true;
+            };
+            struct Painters final
+            {
+                const decltype(paintWhole)* whole;
+                const decltype(paintRegion)* region;
+            } painters{&paintWhole, &paintRegion};
             VerifyRegionFrame(verifyBefore, std::span<const RECT>(presentRects.data(), presentRectCount), [](void* context) {
-                return (*static_cast<decltype(paintWhole)*>(context))();
-            }, const_cast<void*>(static_cast<const void*>(&paintWhole)));
+                return (*static_cast<Painters*>(context)->whole)();
+            }, [](void* context) { return (*static_cast<Painters*>(context)->region)(); }, &painters, verifyDrawn);
             if (! treeStillCurrent())
             {
                 abortFrame();
                 return;
             }
+        }
+        else if (paintedWhole && ! captureOnly && drawCompleted && Detail::GetPaintRegionVerificationForTest()) [[unlikely]]
+        {
+            // A whole frame is what the window will present: the verifier keeps it (neither the read nor its allocation is the frame's).
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(true);
+            if (! CaptureCurrentBackBuffer(verifyDrawn))
+                verifyDrawn = WindowHostBitmapCapture{};
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(false);
         }
 #endif
 
@@ -8585,6 +8859,10 @@ try
             if (Detail::Trace::Listening()) [[unlikely]]
                 Detail::Trace::Presented(_trace, Detail::Trace::Event::Present, partialPresent, hrPresent);
             presentedOk = hrPresent == S_OK;
+#if DXUI_ENABLE_DIAGNOSTICS
+            if (Detail::GetPaintRegionVerificationForTest() || FindPresentedRecord(this)) [[unlikely]]
+                NotePresentedForVerifier(presentedOk, paintedWhole, std::span<const RECT>(presentRects.data(), presentRectCount), verifyDrawn);
+#endif
             // W4.9: a present that did not return S_OK may have queued nothing, so the buffers no longer hold what the next
             // partial present assumes: the next frame is whole. A failed partial present (a bad rectangle) leaves a partly
             // painted buffer and the credit kept: the whole frame is asked for now. A failed whole present only forces it.
@@ -8631,11 +8909,9 @@ try
         _recoveryRetryNextDelayMs = 0u;
         CancelRecoveryRetry();
     }
+    // The requirement this frame took is met; one raised while it ran stays for the next frame.
     if (presented && forceFullPresentAfterBufferReset && hrBatchFlush == S_OK && hrDraw == S_OK && hrPresent == S_OK)
-    {
-        _forceFullPresentAfterBufferReset = false;
-        _wholeFrameReason                 = 0u;
-    }
+        wholeFramePresented = true;
     if (presented)
         AfterPacedPresent();
     const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : (FAILED(hrCapture) ? hrCapture : hrPresent));

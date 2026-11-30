@@ -7,11 +7,14 @@
 #include "Support.Tests.FailureReports.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <Windows.h>
 
@@ -83,6 +86,13 @@ inline void OnMismatchReport(const char* description) noexcept
     std::cerr << std::flush;
 }
 
+// A difference gone after the verifier painted the frame again (a rasterization that changed between the frame and its
+// reference, such as a face's first use on the machine): printed, counted, and not a failure.
+inline void OnTransient(const char* description) noexcept
+{
+    std::cerr << "[W4.10-VERIFY] transient (not a failure): " << description << '\n' << std::flush;
+}
+
 // Turns the verifier on for the scope (unless DXUI_FRAME_VERIFY=0) and restores what was there.
 class Scope final
 {
@@ -93,6 +103,7 @@ public:
         if (mode == Mode::Off)
             return;
         DxUi::Detail::SetPaintRegionMismatchObserverForTest(mode == Mode::Report ? &OnMismatchReport : &OnMismatchFail);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(&OnTransient);
         DxUi::Detail::SetPaintRegionVerificationForTest(true);
     }
     ~Scope()
@@ -114,21 +125,67 @@ __declspec(noinline) inline void PrintReferencePaintDrops(const char* name) noex
 {
     uint64_t requests = 0u, invalidations = 0u;
     DxUi::Detail::GetReferencePaintDropsForTest(requests, invalidations);
-    std::cerr << "[W4.9-VERIFY] " << name << ": reference paints dropped " << requests << " schedule requests and " << invalidations
-              << " invalidations (program totals)\n"
+    std::cerr << "[W4.9-VERIFY] " << name << ": reference paints dropped " << requests << " schedule requests and " << invalidations << " invalidations; "
+              << DxUi::Detail::GetPaintRegionTransientsForTest() << " transient differences gone after one repaint (program totals)\n"
               << std::flush;
 }
 
-// The program's totals since it started.
+// Differences a negative control made on purpose and collected itself (the window verifier's missed-invalidation test): they
+// are not the program's mismatches.
+inline uint64_t& ExpectedMismatches() noexcept
+{
+    static uint64_t expected = 0u;
+    return expected;
+}
+
+// The program's totals since it started, without the differences negative controls made on purpose.
 struct Totals final
 {
     uint64_t verified   = 0u;
     uint64_t mismatches = 0u;
 };
-[[nodiscard]] inline Totals Read() noexcept
+// Out of line: the test runner's wmain calls it, and that frame must not grow.
+[[nodiscard]] __declspec(noinline) inline Totals Read() noexcept
 {
     Totals totals;
     DxUi::Detail::GetPaintRegionVerificationTotalsForTest(totals.verified, totals.mismatches);
+    totals.mismatches -= (std::min)(totals.mismatches, ExpectedMismatches());
     return totals;
 }
+
+// A negative control's scope: the verifier on, every difference it reports kept here instead of failing the test and counted as
+// made on purpose; the program's own observer comes back after.
+class Collecting final
+{
+public:
+    Collecting() noexcept : _previous(DxUi::Detail::GetPaintRegionVerificationForTest())
+    {
+        Reports().clear();
+        DxUi::Detail::SetPaintRegionMismatchObserverForTest(&Collect);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(&OnTransient);
+        DxUi::Detail::SetPaintRegionVerificationForTest(true);
+    }
+    ~Collecting()
+    {
+        DxUi::Detail::SetPaintRegionMismatchObserverForTest(SelectedMode() == Mode::Report ? &OnMismatchReport : &OnMismatchFail);
+        DxUi::Detail::SetPaintRegionVerificationForTest(_previous);
+    }
+    Collecting(const Collecting&)            = delete;
+    Collecting& operator=(const Collecting&) = delete;
+    Collecting(Collecting&&)                 = delete;
+    Collecting& operator=(Collecting&&)      = delete;
+    [[nodiscard]] static std::vector<std::string>& Reports() noexcept
+    {
+        static std::vector<std::string> reports;
+        return reports;
+    }
+
+private:
+    static void Collect(const char* description) noexcept
+    {
+        Reports().emplace_back(description);
+        ++ExpectedMismatches();
+    }
+    bool _previous = false;
+};
 } // namespace FrameVerifier

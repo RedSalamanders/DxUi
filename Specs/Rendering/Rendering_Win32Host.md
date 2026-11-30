@@ -673,7 +673,11 @@ pacer defers keeps its rectangles in the paint region, and the paced frame gives
 never widens the region. The frame clears and repaints each rectangle, clamped to the back buffer and skipped when empty,
 under an aliased axis-aligned clip (its edges are whole pixels, so the clip covers exactly those pixels at any scale), culls
 the tree against it, and passes exactly those rectangles to `Present1` as dirty rectangles. A rectangle that meets a drawing
-whose pixels depend on the clip grows to it first (the paint region's rule).
+whose pixels depend on the clip grows to it first (the paint region's rule). A region frame of k rectangles walks the tree k
+times (culling visits every child it tests in each walk): on `FX12`'s 10,000-control form, 8 scattered rectangles cost 80,080
+culled visits and 29 `Paint` executions against 10,010 and 180 for a whole frame, and on `FX5` 236 and 32 against 91 and 91
+(`TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle`). Which of the two is faster is not judged: a visit and an
+execution do not cost the same, and the counters cannot say by how much.
 
 What the buffer holds (observed, below, and as the [DXGI 1.2 presentation model](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-1-2-presentation-improvements)
 states): with the host's two flip-sequential buffers the buffer drawn into holds the frame before last, complete except in the
@@ -682,25 +686,45 @@ assumes nothing about pixels outside the rectangles it presents: it never reads 
 rely on this rule: the next native frame is whole (cleared and painted entirely, presented with `Present`) after a new swap
 chain (the first frame), a `ResizeBuffers` or a recreation, a device loss, a DPI change, a changed text antialias mode or
 rendering parameters, a show after a hide, a restore from minimized and `SetNativePresentationVisible(true)`, any present that
-did not return `S_OK` (a failure or a status such as `DXGI_STATUS_OCCLUDED`), any render that drew into the back buffer and
+did not return `S_OK` (a failure, or a success status other than `S_OK`, which a flip-model chain on the supported baseline is not
+expected to return: the tests inject one), any render that drew into the back buffer and
 presented nothing (no frame credit, a draw that failed or was aborted because the tree changed under it), an unattributed
 invalidation, a paint region above half the window, and a frame in which text newly escaped its control or a rectangle cut a
 clip-dependent drawing (that frame repaints whole at once). A frame whose caller reads the whole target is whole itself
 (`DebugCaptureBitmap`, and so would be a future own-surface blur); it presents nothing, and when its whole draw completes the
 buffer holds the current state outside the paint region, so it gives that region back to the next presented frame, which may
-still be partial (a draw that does not complete forces the next frame whole). The force clears only after an `S_OK` present. A failed `Present1` that is not a device loss
+still be partial (a draw that does not complete forces the next frame whole). A frame takes the whole-frame requirement it
+starts with, and only its own whole `S_OK` present meets it; a requirement raised while it runs (a nested message pump
+delivering a DPI change or a show during a paint) is the next frame's. A failed `Present1` that is not a device loss
 keeps the frame credit (frame pacing) and invalidates the window, so the next paint, with that credit, is whole; a failed whole
 present only forces the next frame whole. A consumer that draws into the host's swap chain itself is outside this contract:
 DxUi neither reads nor preserves what it drew, and only a whole frame (`Invalidate`) repaints over it; a consumer that calls
 `RedrawWindow` or `InvalidateRect` gets the rectangles it invalidated repainted, and the whole window for a null rectangle.
 The scroll rectangle (`DXGI_PRESENT_PARAMETERS::pScrollRect`) is not used: the present parameters are built in one place, where
 it would join the dirty rectangles. Work counters: `frame.presentsPartial`, `frame.presentDirtyRects`, `frame.presentPixels`
-and one `frame.wholeFrames…` counter per reason above.
+and a `frame.wholeFrames…` counter per reason above. A whole frame counts once, under the first reason recorded for it: a
+window hidden and shown with `SetWindowPos` receives no `WM_SHOWWINDOW`, and the chain its hide released ([video
+memory](#video-memory)) is made again, so its whole frame counts under the buffer reset (`frame.wholeFramesBufferReset`),
+while `ShowWindow` records the show first (`frame.wholeFramesShown`).
+
+**The duty to invalidate.** A control must invalidate every change it makes to what it shows, whoever makes the change: an
+input handler, a setter, a `Request…` method, a UI Automation pattern method or a model notification. Before partial present
+a missed invalidation was repaired by the next frame, which was whole; now the next frame repaints only its own rectangles,
+and outside them the window goes on showing the earlier pixels until a rectangle or a whole frame covers them. The window
+frame verifier of the Debug test programs reports such a pixel in the first region frame presented after the change, and the
+test that made it fails.
 
 The window frame verifier (test programs only, on the switch of the embedded one; [validation](../Testing/Testing_Validation.md#frame-verifier))
 checks every region frame before it presents: the scene painted whole with regions and culling off into a scratch target
 equals the back buffer inside the rectangles, and outside them the back buffer equals what it held before the frame drew. It
-keeps that whole frame, and a test compares the presented image with it after the present. A verified frame and its reference
+also checks outside the rectangles that the image the frame will present equals that whole frame (the duty to invalidate): by
+the buffer history above, that image is, outside this frame's rectangles, the previous presented image where the previous
+present updated (all of it after a whole frame) and the back buffer as this frame found it elsewhere (which after a capture
+between frames is the capture's whole draw). It knows the previous presented image while it has read every presented frame of
+the window since a whole one (it reads the back buffer of each whole frame while it is on); a new, resized or recreated chain,
+a present that did not return `S_OK` and the first frames of a window, which are whole, start it again, so a region frame
+before it knows nothing is checked inside only. It keeps that whole frame, and a test compares the presented image with it
+after the present. A verified frame and its reference
 are painted at one clock reading: from the frame's first reading of the host's animation clock (`GetAnimationTickMs`, which
 between paced samples otherwise runs on at real time) until its reference is painted, the clock holds at that reading, unless a
 test clock already holds it. The hold takes no reading of its own: reading a paced clock raises its floor, so an earlier read

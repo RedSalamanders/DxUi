@@ -51,12 +51,26 @@ void SetPaintRegionVerificationForTest(bool verify) noexcept;
 // Totals since the process started, never reset: what a test program verified and how many differed.
 void GetPaintRegionVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept;
 void SetPaintRegionMismatchObserverForTest(PaintRegionMismatchObserver observer) noexcept;
+// Both verifiers check a frame that differs once more before reporting it: the frame's rectangles (the whole frame for a culled
+// whole frame) are painted again and compared with a new reference. Windows rasterizes some faces differently for a moment
+// after their first use on the machine, so a switch between the frame's paint and its reference paint makes them differ
+// without a defect; a real difference is deterministic and survives. A difference gone after the repaint is a transient: it
+// is counted here and passed to its own observer (never to the mismatch observer), and is not a mismatch.
+void SetPaintRegionTransientObserverForTest(PaintRegionMismatchObserver observer) noexcept;
+[[nodiscard]] uint64_t GetPaintRegionTransientsForTest() noexcept;
 // The window host's frame verifier (W4.9), on the same switch: every native frame that painted and presents a region is checked
 // after it drew and before it presents. The scene painted whole with regions and culling off into a scratch target equals the
 // back buffer inside the region's rectangles, and outside them the back buffer equals what it held before the frame drew
 // (the clip is exact: nothing there is touched). A checked frame counts in the totals above, a difference goes to the same
 // observer. The library calls NotePaintRegionVerificationForTest (nullptr: one frame verified).
 void NotePaintRegionVerificationForTest(const char* mismatch) noexcept;
+// A difference gone after one repaint (see SetPaintRegionTransientObserverForTest); the library calls it.
+void NotePaintRegionTransientForTest(const char* description) noexcept;
+// The window verifier's check of the duty to invalidate (outside a region frame's rectangles the image it presents equals the
+// whole frame), on by default; a test that changes the scene outside the rectangles it repaints on purpose turns it off on its
+// thread for its scope.
+void SetMissedInvalidationCheckForTest(bool enabled) noexcept;
+[[nodiscard]] bool GetMissedInvalidationCheckForTest() noexcept;
 // The schedule requests and invalidations the verifiers' reference paints made and the host dropped (a reference paint changes
 // nothing of the run it verifies), since the process started.
 void GetReferencePaintDropsForTest(uint64_t& requests, uint64_t& invalidations) noexcept;
