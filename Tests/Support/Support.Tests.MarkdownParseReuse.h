@@ -1,4 +1,5 @@
 #pragma once
+#include "Controls/DxUi.MarkdownSyntaxAccess.h"
 // W7.2 incremental parse reuse: the AST-equality oracle. An incremental MarkdownParser, fed tracked snapshots (and a second
 // one fed strings), must publish exactly the tree a brand-new parser publishes for the same text: blocks, nodes and their
 // lines, empty lines, lexemes, inlines with their resolved links, diagnostics (front matter included) and footnotes. Node
@@ -219,6 +220,9 @@ struct FuzzResult
     std::size_t edits{}, compared{}, inlineFullReparses{}, leavesCopied{}, leavesParsed{}, frontMatterReused{}, frontMatterValidated{};
     std::size_t frontMatterCreated{}, frontMatterRemoved{}, fencesOpened{}, fencesClosed{}, referenceChanges{}, lazyDocuments{}, setextChanges{};
     std::size_t atStart{}, atEnd{}, deletions{}, pastes{};
+    // W7.1: edits whose new parse shared blocks with the previous one (window parses) and those that rebuilt every block,
+    // and of those the edits on documents with footnotes.
+    std::size_t windowParses{}, wholeParses{}, footnoteEdits{}, footnoteWindowParses{}, footnoteWholeParses{};
 };
 
 inline std::size_t CountKind(const MarkdownSyntax& syntax, MarkdownBlockKind kind, bool closedOnly = false)
@@ -392,6 +396,18 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
             work.markdownInlineFullReparses != 0u;
         result.setextChanges += CountKind(*previous, MarkdownBlockKind::SetextHeading) != CountKind(*incremental, MarkdownBlockKind::SetextHeading);
         result.lazyDocuments += HasLazyLine(*incremental);
+        {
+            const auto old       = DxUi::RichText::Detail::MarkdownSyntaxAccess::Blocks(*previous);
+            const auto now       = DxUi::RichText::Detail::MarkdownSyntaxAccess::Blocks(*incremental);
+            const bool shared    = std::ranges::any_of(now, [&](const auto* block) { return std::ranges::find(old, block) != old.end(); });
+            const bool footnotes = ! previous->Footnotes().empty() || ! previous->FootnoteReferences().empty() || ! incremental->Footnotes().empty() ||
+                                   ! incremental->FootnoteReferences().empty();
+            result.windowParses += shared;
+            result.wholeParses += ! shared;
+            result.footnoteEdits += footnotes;
+            result.footnoteWindowParses += footnotes && shared;
+            result.footnoteWholeParses += footnotes && ! shared;
+        }
         previous = incremental;
     }
     return result;

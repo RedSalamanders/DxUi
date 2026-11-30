@@ -211,56 +211,8 @@ struct MarkdownNode
 namespace Detail
 {
 struct MarkdownSyntaxAccess;
-// Library-private storage of a parse. The public records above are computed from it when read; no consumer names these.
-struct MarkdownInlineData
-{
-    MarkdownInlineData() : value(0u, L' '), destination(0u, L' '), title(0u, L' '), filteredHtmlOpeners(0u)
-    {
-    }
-    MarkdownInlineData(const MarkdownInlineData&)            = default;
-    MarkdownInlineData& operator=(const MarkdownInlineData&) = default;
-    MarkdownInlineKind kind{};
-    MarkdownRange source;
-    std::size_t firstChild = MarkdownNoNode, nextSibling = MarkdownNoNode;
-    std::wstring value, destination, title;
-    std::vector<std::size_t> filteredHtmlOpeners;
-    bool wiki = false;
-};
-struct MarkdownFootnoteData
-{
-    MarkdownFootnoteData() : label(0u, L' '), references(0u)
-    {
-    }
-    MarkdownFootnoteData(const MarkdownFootnoteData&)            = default;
-    MarkdownFootnoteData& operator=(const MarkdownFootnoteData&) = default;
-    std::wstring label;
-    std::size_t definition = MarkdownNoNode, ordinal{};
-    std::vector<std::size_t> references;
-};
-struct MarkdownNodeData
-{
-    // MSVC Debug's default/move vector constructors are noexcept but allocate
-    // iterator proxies. Empty-size/copy construction is fallible, so allocation
-    // injection can unwind staging rather than terminating the process.
-    MarkdownNodeData() : lines(0u)
-    {
-    }
-    MarkdownNodeData(const MarkdownNodeData&)            = default;
-    MarkdownNodeData& operator=(const MarkdownNodeData&) = default;
-    MarkdownBlock block;
-    std::uint64_t identity{};
-    std::size_t parent = MarkdownNoNode, firstChild = MarkdownNoNode, nextSibling = MarkdownNoNode;
-    std::vector<MarkdownContentLine> lines;
-    MarkdownRange label, destination, title;
-    unsigned listStart{}, contentIndent{}, htmlType{};
-    wchar_t listMarker{};
-    bool tight              = true;
-    std::size_t firstInline = MarkdownNoNode;
-    MarkdownAlignment alignment{};
-    MarkdownTask task{};
-    bool tableHeader{};
-    MarkdownFrontMatterKind frontMatterKind{};
-};
+// Library-private block-shared storage of a parse; the public records above are computed from it when read.
+struct MarkdownStorage;
 } // namespace Detail
 struct MarkdownBlockStatistics
 {
@@ -368,38 +320,30 @@ public:
     std::size_t LexemeSourceAnchor(std::size_t index, std::size_t valueOffset, bool trailing = false) const;
 
 private:
-    explicit MarkdownSyntax(std::wstring_view source,
+    explicit MarkdownSyntax(std::shared_ptr<const Detail::MarkdownStorage> storage,
                             std::uint64_t revision,
                             MarkdownProfile profile,
                             MarkdownExtensions extensions,
-                            std::optional<MarkdownSourceRegion> sourceRegion);
+                            std::optional<MarkdownSourceRegion> sourceRegion,
+                            std::uint64_t documentIdentity);
     explicit MarkdownSyntax(std::shared_ptr<const MarkdownSyntax> parsedDataOwner,
                             std::uint64_t revision,
                             MarkdownProfile profile,
                             MarkdownExtensions extensions,
                             std::uint64_t documentIdentity);
-    std::wstring source_;
+    // Immutable block-shared storage (W7.1); an adopted wrapper reads its owner's.
+    std::shared_ptr<const Detail::MarkdownStorage> storage_;
     std::uint64_t revision_{};
     MarkdownProfile profile_{};
     MarkdownExtensions extensions_{};
-    std::vector<MarkdownBlock> blocks_;
-    std::vector<MarkdownLexeme> lexemes_;
-    std::vector<Detail::MarkdownNodeData> nodes_;
-    std::vector<MarkdownEmptyLine> emptyLines_;
-    std::vector<Detail::MarkdownInlineData> inlines_;
-    std::vector<MarkdownDiagnostic> diagnostics_;
-    std::vector<Detail::MarkdownFootnoteData> footnotes_;
-    std::vector<MarkdownFootnoteReference> footnoteReferences_;
     std::uint64_t documentIdentity_{};
-    MarkdownBlockStatistics blockStatistics_;
-    MarkdownInlineStatistics inlineStatistics_;
     std::optional<MarkdownSourceRegion> sourceRegionRequest_;
     // A borrowed parse wrapper owns no AST/string data. Its sole owner is an
     // original parsed result, never another wrapper; revision and document
     // identity remain local to the adopting parser.
     std::shared_ptr<const MarkdownSyntax> parsedDataOwner_;
     [[nodiscard]] const MarkdownSyntax& ParsedData() const noexcept;
-    std::size_t sourceRegionNode_ = MarkdownNoNode;
+    [[nodiscard]] const Detail::MarkdownStorage& Storage() const noexcept;
     friend class MarkdownParser;
     friend struct Detail::MarkdownSyntaxAccess;
 };

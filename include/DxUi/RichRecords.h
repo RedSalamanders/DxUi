@@ -26,7 +26,9 @@ namespace DxUi::RichText
 {
 namespace Detail
 {
-// How a sequence reads its records: owner is the publication's storage, hint the block a reader last used (updated).
+// How a sequence reads its records: owner is the publication's storage; hint is the reader's state, which starts at zero or
+// at the value the sequence was made with. A reader may use it as a cache of the block it last read (and update it), or as
+// immutable context it never rewrites (the absolute base of the block a nested sequence belongs to).
 template <class T> struct RecordReader
 {
     T (*read)(const void* owner, std::size_t index, std::size_t& hint) noexcept = nullptr;
@@ -293,6 +295,15 @@ public:
 
     RecordSequence() noexcept = default;
     RecordSequence(const void* owner, std::size_t size, const Detail::RecordReader<T>* reader) noexcept : owner_(owner), size_(size), reader_(reader)
+    {
+    }
+    // The same, with the reader's initial state: a sequence nested in a record of shared storage starts with the context
+    // its reader needs (for a parse's content lines, the absolute start of their block in the publication that read them).
+    RecordSequence(const void* owner, std::size_t size, const Detail::RecordReader<T>* reader, std::size_t hint) noexcept
+        : owner_(owner),
+          size_(size),
+          reader_(reader),
+          hint_(hint)
     {
     }
     std::size_t size() const noexcept

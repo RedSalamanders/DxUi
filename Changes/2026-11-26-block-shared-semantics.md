@@ -36,3 +36,11 @@
     gets is unchanged; the revision-5 equality oracles compare every published value with a fresh build, and new tests prove
     that unedited blocks are the previous publication's own and that a held publication keeps its values. The rendered view's
     Backspace, Delete and their word forms read a window of the display text around the caret instead of the whole text.
+  - Block-shared Markdown parse storage (W7.1): a parse stores its source and records per top-level block, and the parse after
+    an edit reparses only a window of blocks (from the edited block back to one the parser began with nothing open, and on until
+    it again has nothing open where an old block began so) and shares every other block, by pointer, with the parse before it;
+    a two-level index of block leaves gives each record its absolute position on read. It replaces the incremental parser's
+    copy of unchanged blocks: on `FX8` a one-character insert copies no node and only the window's source units, and writes a
+    few KiB beyond the blocks it rebuilt (the new `rich.markdownBytesCopied` counter). An edit that changes a link reference or
+    footnote definition, or a footnote reference's spelling, parses the whole text again (counted as a full inline reparse).
+    `RecordSequence` gains a constructor taking the reader's initial state. No value a reader gets changes.

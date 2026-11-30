@@ -1190,7 +1190,20 @@ records come back by value with absolute offsets and indices (keep a copy or the
 index, never the address of an element), their strings are views borrowed from
 the parse, and `SliceInBlock(range)` reads a record's own
 range in place while `Slice(range, buffer)` reads any range (see
-[upgrade](upgrade.md#markdown-syntax-records-read-on-demand)). Block recognition covers nested/lazy
+[upgrade](upgrade.md#markdown-syntax-records-read-on-demand)). A parse stores its
+source and records per top-level block, and a parse after an edit shares, by
+pointer, every block the edit cannot change with the parse before it; a range is
+one stored piece exactly when it lies in one root block, so `Slice` returns a view
+there and assembles in the caller's buffer across blocks. Inside the library only
+the command planner assembles such ranges (into storage it owns, valid while it
+lives); every non-throwing command admission reads units in place and cannot
+assemble. The index over N stored blocks keeps at most ceil(N / 32) + 1 leaves
+of up to 64 blocks and a root of one 64-byte entry per leaf, so an edit rewrites
+one or two leaves and the root: a few KiB on `FX8` (the 24 KiB per keystroke is
+committed for `FX8`), but about 67 KiB on the most adversarial document at the
+cap (65,528 blank lines, 1,024 leaves). A block keeps its parse's text buffer only
+when it uses at least half of it, so the text a publication keeps alive is at
+most twice its live text plus the text of its last full parse. Block recognition covers nested/lazy
 quotes and lists, tight/loose and empty items, headings, thematic breaks,
 indented/fenced code, seven HTML forms and multiline reference definitions. Original
 delimiters, trivia, unknown constructs, mixed line endings and entity spellings

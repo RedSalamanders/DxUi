@@ -2133,7 +2133,9 @@ void TestMarkdownParseReuseInlineReferences()
         {L"/a", 2u, 0u, L"b", true, "definition destination edited"},
         {L"\n\nPara three", 0u, 0u, L"\n\n[two]: /t", true, "definition added"},
         {L"[ref]: /a", 0u, 1u, L"", true, "definition destroyed"},
-        {L"*em*", 4u, 0u, L"\n\n[ref]: /shadowed", false, "a later duplicate label changes no resolution"},
+        // W7.1: a window parse is admitted only when the window defines exactly what it did, so a shadowed duplicate
+        // definition (no change of resolution) now takes the full path, counted.
+        {L"*em*", 4u, 0u, L"\n\n[ref]: /shadowed", true, "a later duplicate label changes no resolution"},
         {L"Last", 0u, 0u, L"x", false, "edit in a leaf with a footnote reference"},
     };
     for (const auto& item : cases)
@@ -2160,8 +2162,11 @@ void TestMarkdownParseReuseInlineReferences()
                                  difference.empty() ? "" : ", difference " + difference);
         Require(difference.empty(), "an inline-reuse edit publishes the tree of a full parse");
         Require((work.markdownInlineFullReparses == 1u) == item.fullReparse, "only a change of reference resolution reparses every leaf");
+        // W7.1: unchanged leaves are neither parsed nor copied; their stored blocks are shared with the previous parse.
         if (! item.fullReparse)
-            Require(work.markdownInlineLeavesCopied >= 4u && work.markdownInlineLeavesParsed <= 2u, "unchanged leaves copy their inline forest");
+            Require(work.markdownInlineLeavesCopied == 0u && work.markdownInlineLeavesParsed <= 2u &&
+                        DxUi::RichText::Detail::MarkdownSyntaxAccess::Blocks(*changed).size() >= 4u,
+                    "unchanged leaves are shared with the previous parse, not parsed or copied");
     }
 }
 // W7.2 review F1: a top-level block whose first line did not begin with nothing open (a paragraph left over after
@@ -2207,6 +2212,66 @@ void TestMarkdownParseReuseDirectedCases()
         // A block that began fresh but was still open at the next line (its last line became a table header).
         {L"```\n```\n\n\np\n    d\n-|", 8u, 8u, L"|", MarkdownProfile::RichMarkdown},
         {L"x\n\np\nhead\n-|\n", 0u, 1u, L"y", MarkdownProfile::Gfm029},
+        // W7.1 window cuts: each edge of a stored block, blank lines removed and added, setext underlines, fences, lazy
+        // lines, a table header after a definition paragraph, HTML blocks, front matter at offset 0, CR/LF joins across a
+        // cut, an end without a final line break, and documents with no clean block at all.
+        {L"a\n\nb\n\nc\n", 3u, 3u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 4u, 4u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 5u, 5u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 2u, 2u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 6u, 6u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 2u, 3u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 1u, 1u, L"\n", MarkdownProfile::RichMarkdown},
+        {L"Head\n\nx\n\nnext\n", 6u, 7u, L"===", MarkdownProfile::RichMarkdown},
+        {L"Head\nx\n\nnext\n", 5u, 6u, L"===", MarkdownProfile::RichMarkdown},
+        {L"Head\n===\n\nnext\n", 5u, 8u, L"", MarkdownProfile::RichMarkdown},
+        {L"Head\n===\n\nnext\n", 5u, 8u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n\nd\n", 3u, 3u, L"```\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\n```\nb\n\nc\n\nd\n", 3u, 7u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\n```\nb\n\nc\n\nd\n", 10u, 10u, L"```\n", MarkdownProfile::RichMarkdown},
+        {L"> a\nb\n\nc\n", 4u, 4u, L"x", MarkdownProfile::RichMarkdown},
+        {L"> a\n\nb\n\nc\n", 4u, 5u, L"", MarkdownProfile::RichMarkdown},
+        {L"- a\n\nb\n\nc\n", 5u, 5u, L"  ", MarkdownProfile::RichMarkdown},
+        {L"[r]: /u\nh|h\n-|-\n\nx\n", 8u, 8u, L"g", MarkdownProfile::RichMarkdown},
+        {L"[r]: /u\nh|h\n-|-\n\nx\n", 17u, 17u, L"y", MarkdownProfile::RichMarkdown},
+        {L"x\n\n[r]: /u\nh|h\n\nz\n", 14u, 14u, L"-|-\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n\nd\n", 3u, 3u, L"<div>\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\n<div>\nb\n\nc\n", 3u, 9u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\n<script>\nb\n\nc\n\nd\n", 15u, 15u, L"</script>\n", MarkdownProfile::RichMarkdown},
+        {L"---\nk: v\n---\n\nb\n\nc\n", 5u, 5u, L"x", MarkdownProfile::RichMarkdown},
+        {L"---\nk: v\n---\n\nb\n\nc\n", 15u, 15u, L"x", MarkdownProfile::RichMarkdown},
+        {L"b\n\n---\nk: v\n---\n\nc\n", 0u, 3u, L"", MarkdownProfile::RichMarkdown},
+        {L"---\nk: v\n---\n\nb\n", 0u, 0u, L"intro\n\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\r\n\r\nc\n", 3u, 3u, L"\r", MarkdownProfile::RichMarkdown},
+        {L"a\r\r\nb\r\n", 1u, 2u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb", 4u, 4u, L"c", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb", 4u, 4u, L"\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb", 3u, 4u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n", 5u, 5u, L"c", MarkdownProfile::RichMarkdown},
+        {L"> a\n>\n> b\n>\n> c\n>\n> d", 9u, 9u, L"x", MarkdownProfile::RichMarkdown},
+        {L"```\na\n\nb\n\nc\n\nd", 8u, 8u, L"x", MarkdownProfile::RichMarkdown},
+        {L"- a\n\n  b\n\n  c\n\n- d\n", 12u, 12u, L"x", MarkdownProfile::RichMarkdown},
+        {L"    a\n\n    b\n\n    c\n", 13u, 13u, L"x", MarkdownProfile::RichMarkdown},
+        // W7.1 footnotes: references before and after their definition, a duplicate definition, an undefined reference, a
+        // reference inside a definition, definitions inside and outside the window, labels changed by one unit or by case,
+        // references made, broken and left intact next to an edit.
+        {L"x[^a]\n\n[^a]: note\n\ny[^a]\n\nz\n", 13u, 13u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\ny[^a]\n\nz\n", 1u, 1u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: one\n\n[^a]: two\n\nz\n", 18u, 18u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: one\n\n[^a]: two\n\nz\n", 7u, 7u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^b]\n\n[^a]: note\n\nz\n", 0u, 0u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: see[^b]\n\n[^b]: inner\n\nz\n", 12u, 12u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: see[^b]\n\n[^b]: inner\n\nz\n", 25u, 25u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a] y[^b]\n\n[^a]: one\n\n[^b]: two\n\nz\n", 21u, 21u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 9u, 10u, L"b", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 9u, 10u, L"A", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 3u, 4u, L"A", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 5u, 5u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 1u, 1u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a\n\n[^a]: note\n\nz\n", 4u, 4u, L"]", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 4u, 5u, L"", MarkdownProfile::RichMarkdown},
+        {L"p\n\nx[^a]\n\nq\n\n[^a]: note\n\nz\n", 0u, 0u, L"k", MarkdownProfile::RichMarkdown},
+        {L"p\n\nx[^a]\n\nq\n\n[^a]: note\n\nz\n", 18u, 18u, L"k", MarkdownProfile::RichMarkdown},
     };
     for (const auto& item : cases)
         for (const bool strings : {false, true})
@@ -2219,8 +2284,11 @@ void TestMarkdownParseReuseDirectedCases()
                 parser.Begin(document.Snapshot(), document.Revision(), item.profile);
             static_cast<void>(MarkdownParseReuseTests::Complete(parser, Require));
             bool changed{};
-            Require(document.TryReplace(item.first, item.last, item.insert, {item.first, item.first}, changed) == SourceResult::Success && changed,
-                    "a directed reuse case applies its edit");
+            const bool applied = document.TryReplace(item.first, item.last, item.insert, {item.first, item.first}, changed) == SourceResult::Success && changed;
+            if (! applied)
+                std::cout << std::format(
+                    "  directed reuse case \"{}\" [{}, {}) does not apply\n", MarkdownParseReuseTests::Escape(item.previous), item.first, item.last);
+            Require(applied, "a directed reuse case applies its edit");
             if (strings)
                 parser.Begin(document.Text(), document.Revision(), item.profile);
             else
@@ -2311,7 +2379,19 @@ void TestMarkdownParseReuseOracleFuzz()
         total.referenceChanges += result.referenceChanges;
         total.lazyDocuments += result.lazyDocuments;
         total.setextChanges += result.setextChanges;
+        total.windowParses += result.windowParses;
+        total.wholeParses += result.wholeParses;
+        total.footnoteEdits += result.footnoteEdits;
+        total.footnoteWindowParses += result.footnoteWindowParses;
+        total.footnoteWholeParses += result.footnoteWholeParses;
     }
+    std::cout << std::format(
+        "  parse reuse fuzz W7.1: {} window parses (blocks shared), {} whole-text parses; on documents with footnotes {} edits: {} window, {} whole\n",
+        total.windowParses,
+        total.wholeParses,
+        total.footnoteEdits,
+        total.footnoteWindowParses,
+        total.footnoteWholeParses);
     std::cout << std::format("  parse reuse fuzz total: {} edits equal to a full parse; front matter created {}, removed {}; fences opened {}, "
                              "closed {}; reference resolution changes {}; edits on documents with lazy lines {}; setext changes {}\n",
                              total.compared,
@@ -2354,6 +2434,7 @@ void RunRichMarkdownTests()
     DXUI_RUN_TEST(TestMarkdownParseReuseInlineReferences);
     DXUI_RUN_TEST(TestMarkdownParseReuseDirectedCases);
     DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzz);
+    RunMarkdownBlockStorageTests();
     DXUI_RUN_TEST(TestRichMarkdownPrototypeContracts);
     DXUI_RUN_TEST(TestRichMarkdownSnapshotAndValidationContracts);
     DXUI_RUN_TEST(TestRichMarkdownV0StylesCommandsAndMalformedMappings);

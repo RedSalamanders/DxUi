@@ -1,5 +1,6 @@
 #pragma once
 #include "DxUi.MarkdownLabels.h"
+#include "DxUi.MarkdownStorage.h"
 #include "DxUi.MarkdownTableCells.h"
 #include "DxUi.MarkdownWork.h"
 #include "Support/WorkCounters.h"
@@ -20,7 +21,7 @@ class MarkdownBlocks
 {
     using Kind = MarkdownBlockKind;
     std::wstring_view source_;
-    std::vector<Detail::MarkdownNodeData>& nodes_;
+    std::vector<Detail::MarkdownNodeStaging>& nodes_;
     std::vector<MarkdownEmptyLine>& emptyLines_;
     unsigned containerIndent_{};
     unsigned activeFootnotes_{};
@@ -45,6 +46,10 @@ class MarkdownBlocks
     bool sourceRegionStarted_{};
     bool emptyInlineRegion_{};
     bool capacityExceeded_{};
+    // W7.1: whether the parsed text starts the document (only there may front matter open) and the source starts of the
+    // staging shells reference extraction retired (each stays counted against the capacity of its block).
+    bool documentStart_ = true;
+    std::vector<std::size_t> retired_;
 
     void StartSourceRegion(std::size_t bodyEnd)
     {
@@ -689,7 +694,7 @@ class MarkdownBlocks
         }
         // No indentation, leading blank line, container or later thematic break
         // can open metadata. An optional initial Unicode BOM remains in Source.
-        if (first != 0u)
+        if (first != 0u || ! documentStart_)
             return false;
         const auto bom    = body.starts_with(L'\ufeff') ? 1u : 0u;
         const auto marker = body.substr(bom);
@@ -991,7 +996,7 @@ public:
     }
     MarkdownBlocks(std::wstring_view source,
                    MarkdownProfile profile,
-                   std::vector<Detail::MarkdownNodeData>& nodes,
+                   std::vector<Detail::MarkdownNodeStaging>& nodes,
                    std::vector<MarkdownEmptyLine>& emptyLines,
                    MarkdownExtensions extensions,
                    std::optional<MarkdownSourceRegion> sourceRegion = std::nullopt,
@@ -1006,6 +1011,7 @@ public:
           blank_(0u),
           sourceRegion_(sourceRegion),
           emptyInlineRegion_(emptyInlineRegion),
+          retired_(0u),
           sourceProfile_(profile),
           extensions_(extensions)
     {
@@ -1036,105 +1042,31 @@ public:
     // W7.2: a line starting here starts a top-level block exactly as it would with nothing open. Open containers do not
     // matter: a line that starts a top-level block matched none of them and closed them first. A document-level leaf or
     // table row does: the line could continue it, underline it or become its table header.
-    bool StartsFresh() const noexcept
-    {
-        return ! sourceRegion_ && (open_.size() > 1u || (leaf_ == MarkdownNoNode && ! tableRow_));
-    }
-    bool CanImportClosedRoot() const noexcept
+    // W7.1: nothing is open but the document (no container, leaf or generated table row): a line starting here parses as it
+    // would at the start of a document, so a window parse may start or stop here.
+    bool NothingOpen() const noexcept
     {
         return ! sourceRegion_ && open_.size() == 1u && leaf_ == MarkdownNoNode && ! tableRow_;
     }
-    bool CanImportNodeCount(std::size_t count) const noexcept
+    // W7.1: the parsed text is a window of a document that does not start at its first unit, so front matter cannot open.
+    void SetDocumentStart(bool documentStart) noexcept
     {
-        return count <= MarkdownSyntax::MaximumNodeRecords - nodes_.size();
+        documentStart_ = documentStart;
     }
-    std::size_t ImportClosedNode(const Detail::MarkdownNodeData& old, std::size_t parent, std::size_t oldFirst, std::size_t currentFirst)
+    // W7.1: the parsed text grew (a window extended past an unstable cut); positions are unchanged.
+    void Rebind(std::wstring_view source) noexcept
     {
-        const auto shift = [&](std::size_t at) noexcept { return currentFirst + (at - oldFirst); };
-        const auto range = [&](MarkdownRange value) noexcept
-        { return value.first == 0u && value.last == 0u ? value : MarkdownRange{shift(value.first), shift(value.last)}; };
-        lineFirst_       = currentFirst;
-        lineEnd_         = currentFirst + (old.block.source.last - oldFirst);
-        const auto index = Add(old.block.kind, parent);
-        if (index == MarkdownNoNode)
-            return MarkdownNoNode;
-        auto& node           = nodes_[index];
-        node.block           = old.block;
-        node.block.source    = {shift(old.block.source.first), shift(old.block.source.last)};
-        node.block.content   = {shift(old.block.content.first), shift(old.block.content.last)};
-        node.block.info      = range(old.block.info);
-        node.label           = range(old.label);
-        node.destination     = range(old.destination);
-        node.title           = range(old.title);
-        node.listStart       = old.listStart;
-        node.contentIndent   = old.contentIndent;
-        node.htmlType        = old.htmlType;
-        node.listMarker      = old.listMarker;
-        node.tight           = old.tight;
-        node.alignment       = old.alignment;
-        node.task            = old.task;
-        node.tableHeader     = old.tableHeader;
-        node.frontMatterKind = old.frontMatterKind;
-        // Add constructed new parent/sibling links and an empty line vector.
-        // Identity and inlines are rebuilt by the ordinary later passes.
-        return index;
+        source_ = source;
     }
-    void ImportClosedLine(std::size_t node, const MarkdownContentLine& old, std::size_t oldFirst, std::size_t currentFirst)
+    // Source starts of the retired staging shells, in no particular order.
+    const std::vector<std::size_t>& RetiredShells() const noexcept
     {
-        nodes_[node].lines.push_back({{currentFirst + (old.source.first - oldFirst), currentFirst + (old.source.last - oldFirst)}, old.leadingSpaces});
+        return retired_;
     }
-    void ImportClosedEmptyLine(const MarkdownEmptyLine& old, std::size_t owner, std::size_t oldFirst, std::size_t currentFirst)
+    // Staging records so far, with retired shells (the block pass's capacity count).
+    std::size_t StagedNodes() const noexcept
     {
-        emptyLines_.push_back({{currentFirst + (old.source.first - oldFirst), currentFirst + (old.source.last - oldFirst)},
-                               currentFirst + (old.insertion - oldFirst),
-                               owner,
-                               old.indent});
-    }
-    // W7.2: a document-level blank line copied from the previous parse while nothing is open, exactly as Line records
-    // it (owner document, the whole physical line, insertion before its line ending) without scanning it.
-    void ImportDocumentBlankLine(const MarkdownEmptyLine& old, std::size_t oldFirst, std::size_t currentFirst)
-    {
-        const auto shift = [&](std::size_t at) noexcept { return currentFirst + (at - oldFirst); };
-        lineFirst_       = shift(old.source.first);
-        lineEnd_         = shift(old.source.last);
-        lastOtherMarker_.fill(MarkdownNoNode);
-        emptyLines_.push_back({{lineFirst_, lineEnd_}, shift(old.insertion), 0u, containerIndent_});
-        blank_[0] = true;
-        Extend();
-    }
-    void FinishClosedRoot(std::size_t end) noexcept
-    {
-        acceptedEnd_ = end;
-        ++statistics_.reusedClosedRoots;
-    }
-    void ImportClosedRootParagraph(const Detail::MarkdownNodeData& old, std::size_t currentFirst)
-    {
-        if (! CanImportClosedRoot() || old.parent != 0u || old.block.kind != Kind::Paragraph || old.firstChild != MarkdownNoNode ||
-            old.block.source.first > old.block.source.last)
-            DxUi::Failure::FailContract(E_INVALIDARG);
-        const auto oldFirst   = old.block.source.first;
-        const auto shift      = [&](std::size_t position) { return currentFirst + (position - oldFirst); };
-        const auto shiftRange = [&](MarkdownRange range)
-        { return range.first == 0u && range.last == 0u ? range : MarkdownRange{shift(range.first), shift(range.last)}; };
-        lineFirst_       = currentFirst;
-        lineEnd_         = shift(old.block.source.last);
-        const auto index = Add(Kind::Paragraph, 0u);
-        if (index == MarkdownNoNode)
-            return;
-        auto copy          = old;
-        copy.block.source  = shiftRange(copy.block.source);
-        copy.block.content = shiftRange(copy.block.content);
-        copy.block.info    = shiftRange(copy.block.info);
-        copy.label         = shiftRange(copy.label);
-        copy.destination   = shiftRange(copy.destination);
-        copy.title         = shiftRange(copy.title);
-        for (auto& line : copy.lines)
-            line.source = shiftRange(line.source);
-        copy.parent     = 0u;
-        copy.firstChild = copy.nextSibling = copy.firstInline = MarkdownNoNode;
-        nodes_[index]                                         = copy;
-        acceptedEnd_                                          = lineEnd_;
-        ++statistics_.reusedClosedRoots;
+        return nodes_.size();
     }
     void Line(std::size_t first, std::size_t bodyEnd, std::size_t end)
     {
@@ -1560,7 +1492,9 @@ public:
         }
         Extend();
     }
-    void Finish()
+    // documentEnd: the parsed text ends the document. A window that stops before the end (with nothing open) records no
+    // end-of-source insertion line.
+    void Finish(bool documentEnd = true)
     {
         if (emptyInlineRegion_ && source_.empty())
         {
@@ -1599,6 +1533,8 @@ public:
         for (std::size_t i = 0; i < nodes_.size(); ++i)
             if (! i || nodes_[i].parent != MarkdownNoNode)
                 remap[i] = count++;
+            else
+                retired_.push_back(nodes_[i].block.source.first);
         for (std::size_t i = 0; i < nodes_.size(); ++i)
         {
             if (remap[i] == MarkdownNoNode)
@@ -1618,7 +1554,7 @@ public:
             line.owner = remap[line.owner];
         // The final source insertion line is real even when no block node owns
         // text there. Do not copy code-body blank lines: Content handled those.
-        if (! trailingInLeaf && (source_.empty() || source_.back() == L'\r' || source_.back() == L'\n'))
+        if (documentEnd && ! trailingInLeaf && (source_.empty() || source_.back() == L'\r' || source_.back() == L'\n'))
             emptyLines_.push_back({{source_.size(), source_.size()}, source_.size(), 0u, 0u});
     }
     MarkdownBlockStatistics Statistics() const noexcept

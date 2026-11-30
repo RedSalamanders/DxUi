@@ -167,19 +167,22 @@
     X(rich, identityMapNodes)     /* Nodes or boxes inserted into an identity map to pair an old revision with a new one; block-range pairing adds none. */    \
     X(rich, imageUploadBytes)     /* Pixel bytes rich-image preparation uploaded into Direct2D bitmaps (creation with pixels or CopyFromMemory). */            \
     X(rich, luminanceEvaluations) /* Relative-luminance evaluations (up to three std::pow each) that math and diagram contrast decisions ran (W7.7). */        \
-    X(rich, markdownBlockUnitsScanned) /* Source units the Markdown block scanner stepped over; closed roots imported from the previous parse add none. */     \
+    X(rich, markdownBlockUnitsScanned) /* Source units the Markdown block scanner stepped over; blocks shared with the previous parse add none. */             \
+    X(rich, markdownBytesCopied)       /* Bytes a Markdown parse wrote into its publication beyond the blocks it rebuilt: index leaves, root, storage object,  \
+                                          document-wide tables. */                                                                                             \
     X(rich, markdownFrontMatterValidations)       /* YAML or TOML front-matter validations a Markdown parse ran. */                                            \
-    X(rich, markdownFrontMatterValidationsReused) /* Front-matter results a Markdown parse carried from its previous parse (unchanged envelope). */            \
-    X(rich, markdownInlineFullReparses)     /* Markdown parses with a previous parse that rebuilt every leaf's inlines (reference definitions changed). */     \
-    X(rich, markdownInlineLeavesCopied)     /* Leaves and opaque HTML blocks whose inline forest a Markdown parse copied, shifted, from its previous parse. */ \
-    X(rich, markdownInlineLeavesParsed)     /* Leaves and opaque HTML blocks whose inlines a Markdown parse built from source. */                              \
-    X(rich, markdownInlineUnitsScanned)     /* Source units inline parsing read to build parsed leaves and opaque HTML blocks; copied leaves add none. */      \
-    X(rich, markdownLexicalUnitsScanned)    /* Source units the Markdown lexical scanner stepped over; prefix and suffix tokens copied add none. */            \
-    X(rich, markdownNodesCopied)            /* Block and inline nodes a Markdown parse copied, shifted, from its previous parse. */                            \
-    X(rich, markdownParses)                 /* Markdown parse preparations staged (MarkdownParser::Begin and its variants that did not coalesce). */           \
-    X(rich, markdownReferenceUnitsRead)     /* Source units link reference definition extraction (blocks) and collection (inlines) read. */                    \
-    X(rich, markdownRootTriviaUnitsScanned) /* Source units of trivia lines between top-level blocks the root partition scanned; copied lines add none. */     \
-    X(rich, markdownSourceUnitsCopied)      /* UTF-16 units written into a Markdown parse's owned source copy. */                                              \
+    X(rich, markdownFrontMatterValidationsReused) /* Front-matter results a Markdown parse kept from its previous parse (unchanged envelope, shared or parsed  \
+                                                     again). */                                                                                                \
+    X(rich, markdownInlineFullReparses) /* Markdown parses with a previous parse that rebuilt every leaf's inlines (reference definitions changed). */         \
+    X(rich, markdownInlineLeavesCopied) /* Leaves whose inline forest a Markdown parse copied from its previous parse (none since W7.1: blocks are shared). */ \
+    X(rich, markdownInlineLeavesParsed) /* Leaves and opaque HTML blocks whose inlines a Markdown parse built from source. */                                  \
+    X(rich, markdownInlineUnitsScanned) /* Source units inline parsing read to build parsed leaves and opaque HTML blocks; copied leaves add none. */          \
+    X(rich, markdownLexicalUnitsScanned)     /* Source units the Markdown lexical scanner stepped over; blocks shared with the previous parse add none. */     \
+    X(rich, markdownNodesCopied)             /* Block and inline nodes a Markdown parse copied, shifted, from its previous parse. */                           \
+    X(rich, markdownParses)                  /* Markdown parse preparations staged (MarkdownParser::Begin and its variants that did not coalesce). */          \
+    X(rich, markdownReferenceUnitsRead)      /* Source units link reference definition extraction (blocks) and collection (inlines) read. */                   \
+    X(rich, markdownRootTriviaUnitsScanned)  /* Source units of trivia lines between top-level blocks the root partition scanned; shared lines add none. */    \
+    X(rich, markdownSourceUnitsCopied)       /* UTF-16 units a Markdown parse wrote into its own text: its window, and each small block's own copy (W7.1). */  \
     X(rich, markdownSourceUnitsMaterialized) /* Of those, units read out of the document's piece tree rather than the previous parse's source. */              \
     X(rich, mathFontReads)                   /* Math fonts read from DirectWrite: family, face and MATH table copied and parsed (W7.7). */                     \
     X(rich, mathPreparations)                /* Prepared math formulas built (beside the testRichMathPreparations seam). */                                    \

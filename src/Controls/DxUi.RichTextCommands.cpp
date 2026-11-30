@@ -42,7 +42,7 @@ std::size_t InlineStyleDelimiterWidth(MarkdownInlineKind kind) noexcept
 size_t CommandNodeAt(const MarkdownSyntax& syntax, MarkdownBlockKind kind, size_t at) noexcept
 {
     const auto& nodes = syntax.Nodes();
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     size_t best = MarkdownNoNode;
     for (size_t i = 1u; i < nodes.size(); ++i)
     {
@@ -63,7 +63,7 @@ struct RuleAdmission
 };
 std::optional<RuleAdmission> InspectThematicBreak(const MarkdownSyntax& syntax, Selection selection) noexcept
 {
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     if (syntax.SourceRegion() || selection.Start() != selection.End() || ! IsEditBoundary(text, selection.caret))
         return std::nullopt;
     const auto caret  = selection.caret;
@@ -106,10 +106,12 @@ std::optional<RuleAdmission> InspectThematicBreak(const MarkdownSyntax& syntax, 
     for (const auto& node : syntax.Inlines())
         if (node.kind != MarkdownInlineKind::Text && node.source.first < caret && caret < node.source.last)
             return std::nullopt;
-    auto eolAt      = lineEnd < text.size() ? lineEnd : text.find_first_of(L"\r\n");
+    auto eolAt = lineEnd < text.size() ? lineEnd : text.find_first_of(L"\r\n");
+    // The line ending the rule repeats, named by its units: a literal, never a slice of the source.
     const auto eol  = eolAt == text.npos                                                              ? std::wstring_view(L"\r\n")
-                      : text[eolAt] == L'\r' && eolAt + 1u < text.size() && text[eolAt + 1u] == L'\n' ? text.substr(eolAt, 2u)
-                                                                                                      : text.substr(eolAt, 1u);
+                      : text[eolAt] == L'\r' && eolAt + 1u < text.size() && text[eolAt + 1u] == L'\n' ? std::wstring_view(L"\r\n")
+                      : text[eolAt] == L'\r'                                                          ? std::wstring_view(L"\r")
+                                                                                                      : std::wstring_view(L"\n");
     unsigned before = 0u, after = 0u;
     for (auto at = caret; at > 0u && before < 2u; ++before)
     {
@@ -183,15 +185,18 @@ bool IsCommandFeatureEnabled(const MarkdownSyntax& syntax, MarkdownCommand comma
 }
 bool IsSingleLineCommandSelection(const MarkdownSyntax& syntax, Selection selection) noexcept
 {
-    const Detail::TextWindow source(syntax.Source());
+    const Detail::TextUnits source(syntax.Source());
     const auto first = selection.Start(), last = selection.End();
-    return last <= source.size() && source.substr(first, last - first).find_first_of(L"\r\n") == std::wstring_view::npos;
+    if (last > source.size())
+        return false;
+    const auto eol = source.find_first_of(L"\r\n", first);
+    return eol == source.npos || eol >= last;
 }
 static MarkdownRange JoinVisibleBody(const MarkdownSyntax& syntax, std::size_t leaf) noexcept
 {
     const auto& block = syntax.Nodes()[leaf].block.content;
     auto first = block.last, last = block.first;
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     for (const auto& node : syntax.Inlines())
     {
         if (node.source.first < block.first || node.source.last > block.last)
@@ -207,7 +212,7 @@ static MarkdownRange JoinVisibleBody(const MarkdownSyntax& syntax, std::size_t l
             while (range.last > range.first && text[range.last - 1u] == L'`')
                 --range.last;
             if (range.first < range.last && text[range.first] == L' ' && text[range.last - 1u] == L' ' &&
-                text.substr(range.first, range.last - range.first).find_first_not_of(L' ') != std::wstring_view::npos)
+                syntax.SliceInBlock(range).find_first_not_of(L' ') != std::wstring_view::npos)
             {
                 ++range.first;
                 --range.last;
@@ -279,7 +284,7 @@ std::optional<std::size_t> FindJoinLeaf(const MarkdownSyntax& syntax, Selection 
 }
 static std::optional<size_t> FindInlineInsertionSite(const MarkdownSyntax& syntax, Selection selection) noexcept
 {
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     const auto first = selection.Start(), last = selection.End();
     if (syntax.SourceRegion() || ! IsEditBoundary(text, first) || ! IsEditBoundary(text, last))
         return std::nullopt;
@@ -343,14 +348,19 @@ bool CanInsertMath(const MarkdownSyntax& syntax, Selection selection, std::wstri
     if (! site)
         return false;
     const auto leaf = site.value();
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     const auto& nodes = syntax.Nodes();
     const auto first = selection.Start(), last = selection.End();
-    const auto payload = first == last ? requested : text.substr(first, last - first);
-    const auto closer  = display ? std::wstring_view(L"\\]") : std::wstring_view(L"\\)");
-    if (payload.empty() || payload.size() > MathMaximumSourceUnits || ! IsValidUtf16(payload) || payload.find(closer) != payload.npos ||
-        payload.size() + (display ? 8u : 4u) > Document::MaximumUnits - (text.size() - (last - first)))
+    // The payload is the request or the selected units, read in place: the limits first, then the units.
+    const bool selected = first != last;
+    const auto size     = selected ? last - first : requested.size();
+    const auto closer   = display ? std::wstring_view(L"\\]") : std::wstring_view(L"\\)");
+    if (size == 0u || size > MathMaximumSourceUnits || size + (display ? 8u : 4u) > Document::MaximumUnits - (text.size() - (last - first)))
         return false;
+    if (selected ? ! text.IsValidUtf16(first, last) || text.Find(closer, first, last) != text.npos
+                 : ! IsValidUtf16(requested) || requested.find(closer) != requested.npos)
+        return false;
+    const bool multiline = selected ? text.find_first_of(L"\r\n", first) < last : requested.find_first_of(L"\r\n") != requested.npos;
     if (display)
     {
         // The owner must be a complete physical paragraph line; preserve its
@@ -372,39 +382,47 @@ bool CanInsertMath(const MarkdownSyntax& syntax, Selection selection, std::wstri
                     return false;
         // Multiline selected/requested values need line-by-line container
         // prefixing and cannot be committed as one selection-preserving edit.
-        if (payload.find_first_of(L"\r\n") != payload.npos && first != physicalStart)
+        if (multiline && first != physicalStart)
             return false;
         const auto prefixBound = (first - physicalStart) * 4u;
-        if (prefixBound > (Document::MaximumUnits - (text.size() - (last - first)) - payload.size() - 8u) / 2u)
+        if (prefixBound > (Document::MaximumUnits - (text.size() - (last - first)) - size - 8u) / 2u)
             return false;
         return true;
     }
-    return payload.find_first_of(L"\r\n") == payload.npos;
+    return ! multiline;
 }
 bool CanInsertEscapedText(const MarkdownSyntax& syntax, Selection selection, std::wstring_view requested) noexcept
 {
     if (! FindInlineInsertionSite(syntax, selection))
         return false;
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     const auto first = selection.Start(), last = selection.End();
-    const auto payload = first == last ? requested : text.substr(first, last - first);
-    if (payload.empty() || ! IsValidUtf16(payload) || payload.find_first_of(L"\r\n") != payload.npos || payload.size() > Document::MaximumUnits)
+    // The payload is the request or the selected units, read in place: the limits first, then the units.
+    const bool selected = first != last;
+    const auto size     = selected ? last - first : requested.size();
+    if (size == 0u || size > Document::MaximumUnits)
         return false;
-    auto units = payload.size();
-    for (const auto c : payload)
+    if (selected ? ! text.IsValidUtf16(first, last) || text.find_first_of(L"\r\n", first) < last
+                 : ! IsValidUtf16(requested) || requested.find_first_of(L"\r\n") != requested.npos)
+        return false;
+    auto units = size;
+    for (std::size_t index = 0u; index < size; ++index)
+    {
+        const auto c = selected ? text[first + index] : requested[index];
         if ((c >= L'!' && c <= L'/') || (c >= L':' && c <= L'@') || (c >= L'[' && c <= L'`') || (c >= L'{' && c <= L'~'))
         {
             if (units == Document::MaximumUnits)
                 return false;
             ++units;
         }
+    }
     return units <= Document::MaximumUnits - (text.size() - (last - first));
 }
 std::optional<std::size_t> FindCodeLanguageTarget(const MarkdownSyntax& syntax, Selection selection, std::wstring_view language) noexcept
 {
     if (language.size() > 255u || ! IsValidUtf16(language) || language.find_first_of(L"\r\n") != language.npos)
         return std::nullopt;
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     const auto& nodes = syntax.Nodes();
     for (std::size_t i = 1u; i < nodes.size(); ++i)
     {
@@ -427,7 +445,9 @@ std::optional<std::size_t> FindCodeLanguageTarget(const MarkdownSyntax& syntax, 
     }
     return std::nullopt;
 }
-static std::optional<std::wstring_view> CodeExitPrefix(const MarkdownSyntax& syntax, std::size_t index) noexcept
+// The container prefix of a fenced block's lines as its source range on one line of that block (read it with SliceInBlock):
+// empty for a top-level block, nullopt when the prefix cannot be proven. A range, not a view, so no reader assembles.
+static std::optional<MarkdownRange> CodeExitPrefix(const MarkdownSyntax& syntax, std::size_t index) noexcept
 {
     const auto& nodes = syntax.Nodes();
     const auto& node  = nodes[index];
@@ -442,8 +462,8 @@ static std::optional<std::wstring_view> CodeExitPrefix(const MarkdownSyntax& syn
             return std::nullopt;
     }
     if (nodes[node.parent].block.kind == MarkdownBlockKind::Document)
-        return std::wstring_view{};
-    const Detail::TextWindow text(syntax.Source());
+        return MarkdownRange{node.block.source.first, node.block.source.first};
+    const Detail::TextUnits text(syntax.Source());
     if (inList)
     {
         std::size_t content{};
@@ -475,7 +495,7 @@ static std::optional<std::wstring_view> CodeExitPrefix(const MarkdownSyntax& syn
             --line;
         if (line == content)
             return std::nullopt;
-        return text.substr(line, content - line);
+        return MarkdownRange{line, content};
     }
     auto marker = node.block.info.first;
     while (marker > node.block.source.first && (text[marker - 1u] == L' ' || text[marker - 1u] == L'\t'))
@@ -488,14 +508,14 @@ static std::optional<std::wstring_view> CodeExitPrefix(const MarkdownSyntax& syn
     auto line = marker;
     while (line && text[line - 1u] != L'\r' && text[line - 1u] != L'\n')
         --line;
-    return text.substr(line, marker - line);
+    return MarkdownRange{line, marker};
 }
 std::optional<std::size_t> FindExitCodeBlock(const MarkdownSyntax& syntax, Selection selection) noexcept
 {
     if (selection.Start() != selection.End())
         return std::nullopt;
     const auto& nodes = syntax.Nodes();
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     for (std::size_t i = 1u; i < nodes.size(); ++i)
     {
         const auto& node = nodes[i];
@@ -512,8 +532,8 @@ std::optional<std::size_t> FindExitCodeBlock(const MarkdownSyntax& syntax, Selec
             eol = text.find_first_of(L"\r\n");
         const std::size_t eolUnits = eol == text.npos ? 2u : text[eol] == L'\r' && eol + 1u < text.size() && text[eol + 1u] == L'\n' ? 2u : 1u;
         const bool hasEnd          = range.last > 0u && (text[range.last - 1u] == L'\r' || text[range.last - 1u] == L'\n');
-        const auto inserted =
-            (hasEnd ? 0u : eolUnits) + (node.block.closed ? 0u : prefix->size() + node.block.fenceLength + eolUnits) + prefix->size() + eolUnits;
+        const auto prefixUnits     = prefix->last - prefix->first;
+        const auto inserted = (hasEnd ? 0u : eolUnits) + (node.block.closed ? 0u : prefixUnits + node.block.fenceLength + eolUnits) + prefixUnits + eolUnits;
         if (inserted > Document::MaximumUnits - text.size())
             return std::nullopt;
         return i;
@@ -546,6 +566,13 @@ unsigned Columns(std::wstring_view value, unsigned column = 0u) noexcept
 {
     for (const auto c : value)
         column = c == L'\t' ? column + 4u - column % 4u : column + 1u;
+    return column;
+}
+// The same count over the units [first, last) of a text read in place.
+template <class Text> unsigned Columns(const Text& text, std::size_t first, std::size_t last, unsigned column = 0u) noexcept
+{
+    for (auto at = first; at < last; ++at)
+        column = text[at] == L'\t' ? column + 4u - column % 4u : column + 1u;
     return column;
 }
 std::wstring ListMarker(bool ordered, unsigned number)
@@ -651,7 +678,7 @@ bool CommandOuterOffset(const Text& text, const RecordSequence<MarkdownNode>& no
             {
                 if (owner.block.content.first < at || owner.block.content.first > line.bodyEnd)
                     return false;
-                column = Columns(text.substr(line.first, owner.block.content.first - line.first));
+                column = Columns(text, line.first, owner.block.content.first);
                 at     = owner.block.content.first;
             }
             else if (! takeSpace(owner.contentIndent))
@@ -713,7 +740,7 @@ bool CommandOuterOffset(const Text& text, const RecordSequence<MarkdownNode>& no
 
 static bool InspectHeading(const MarkdownSyntax& syntax, Selection selection, unsigned level) noexcept
 {
-    const Detail::TextWindow text(syntax.Source());
+    const Detail::TextUnits text(syntax.Source());
     const auto& nodes = syntax.Nodes();
     if (syntax.SourceRegion() || level > 6u || selection.End() > text.size() || ! IsEditBoundary(text, selection.Start()) ||
         ! IsEditBoundary(text, selection.End()))
@@ -847,6 +874,10 @@ bool TextLeaf(Kind kind) noexcept
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
+// The one library reader of a parse's source that assembles (plan item W7.1). It is not noexcept: Slice reads a range
+// through its text window, which assembles a range that crosses stored pieces into storage the window owns, so the views
+// Slice returns live as long as the planner. Its noexcept Admission compares units only (MatchesText). Every noexcept
+// reader in this file reads through Detail::TextUnits instead, which cannot assemble.
 struct MarkdownCommandPlanner
 {
     MarkdownCommandPlan plan;
@@ -2362,7 +2393,7 @@ void MarkdownCommandPlanner::ExitCode()
     if (! found)
         return;
     const auto& node  = nodes[found.value()];
-    const auto prefix = CodeExitPrefix(*plan.syntax_, found.value()).value();
+    const auto prefix = plan.syntax_->SliceInBlock(CodeExitPrefix(*plan.syntax_, found.value()).value());
     const auto at     = node.block.source.last;
     const auto eol    = Eol(Line(node.block.source.first));
     const bool hasEnd = at > 0u && (text[at - 1u] == L'\r' || text[at - 1u] == L'\n');

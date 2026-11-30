@@ -87,6 +87,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.LocalizedLayout.h"
 #include "Embedded.Tests.MarkdownParseReuse.h"
 #include "Embedded.Tests.MemoryMetrics.h"
+#include "Embedded.Tests.ParseFullPathPrice.h"
 #include "Embedded.Tests.PerformanceFixtures.h"
 #include "Embedded.Tests.PerformanceGridDataPaths.h"
 #include "Embedded.Tests.PerformanceHeapRetention.h"
@@ -2267,6 +2268,8 @@ __declspec(noinline) static int RunFunctionalTests()
     {
         MarkdownParseReuseFx8::TestFx8ParserInsertKinds();
         MarkdownParseReuseFx8::TestFx8ParseWorkPerInsert();
+        MarkdownParseReuseFx8::TestFx8BlockStorage();
+        ParseFullPathPrice::Measure();
         return 0;
     }
     // Plan W2.10 alone: every public setter twice to the same value on FX5, and Assign's equality.
@@ -2549,6 +2552,7 @@ __declspec(noinline) static int RunFunctionalTests()
     RichReuseAcrossEditsEmbedded::TestRichObjectsOracleCatchesAWrongCarry(gpu);
     MarkdownParseReuseFx8::TestFx8ParserInsertKinds();
     MarkdownParseReuseFx8::TestFx8ParseWorkPerInsert();
+    MarkdownParseReuseFx8::TestFx8BlockStorage();
     SemanticConcurrentReads::TestHeldPublicationsReadTheSameFromOtherThreads();
     ChunkPlacementFx8::TestFx8ChunksPerEditAndViewportFirst();
     MathDiagramsFx8::Run();

@@ -231,7 +231,8 @@ template <typename Check> inline void ClosedRootDifferential(Check&& check)
         {L"- one\n  - nested\n\n  tail\n- two\n", MarkdownBlockKind::List, true, true},
         {L"| a | b |\n| - | - |\n| c | d |\n", MarkdownBlockKind::Table, true, true},
         {L"[^note]: first\n    continuation\n", MarkdownBlockKind::FootnoteDefinition, true, true},
-        {L"[key]: /target \"title\"\n", MarkdownBlockKind::ReferenceDefinition, true, false},
+        // W7.1: a closed definition root next to an unrelated edit is shared with the previous parse (W7.2 parsed it again).
+        {L"[key]: /target \"title\"\n", MarkdownBlockKind::ReferenceDefinition, true, true},
         {L"---\nname: value\n---\n", MarkdownBlockKind::FrontMatter, false, true},
     };
     const auto equal = [&](const MarkdownSyntax& a, const MarkdownSyntax& b, bool compareIdentity = true)

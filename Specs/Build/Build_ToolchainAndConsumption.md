@@ -498,7 +498,9 @@ consumer, never closed by a library change.
    `RecordSequence` values computed on read with revision 5's absolute values, each record returned by value as
    exactly its record type; inline and footnote strings are views borrowed from the parse, `FootnoteReferenceFor`
    returns an optional, and the one-argument `Slice` is replaced by
-   `SliceInBlock(range)` and `Slice(range, buffer)`.
+   `SliceInBlock(range)` and `Slice(range, buffer)`. A `RecordSequence` may be made with its reader's initial state
+   (`RecordSequence(owner, size, reader, hint)`), which a nested sequence of block-shared storage uses as its block's
+   absolute base.
 4. Semantic document records and display map read on demand (`W7.1`): `SemanticDocument::Elements`, `Paragraphs`,
    `Headings`, `Navigation`, `Diagnostics`, `Runs` and `SourceRuns` return `RecordSequence` values of exactly their
    record types; element and heading strings are views borrowed from the publication; `Map()` returns a

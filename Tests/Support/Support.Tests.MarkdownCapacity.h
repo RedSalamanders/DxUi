@@ -112,7 +112,7 @@ template <typename Check> inline void ParserBounds(Check&& check)
         check(Complete(parser, check)->Source() == L"retry", "a parser can explicitly retry after every capacity failure");
     }
     const auto pending = Table(1000u, 1u);
-    std::vector<Detail::MarkdownNodeData> stagedNodes(0u);
+    std::vector<Detail::MarkdownNodeStaging> stagedNodes(0u);
     std::vector<MarkdownEmptyLine> stagedEmptyLines(0u);
     Detail::MarkdownBlocks blocks(pending, MarkdownProfile::Gfm029, stagedNodes, stagedEmptyLines, MarkdownExtensions::All);
     const auto headerEnd = pending.find(L'\n');
