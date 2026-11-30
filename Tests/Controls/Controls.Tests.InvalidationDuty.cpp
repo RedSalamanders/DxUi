@@ -677,6 +677,229 @@ void TestInvalidationDutyTooltipLayerInAControlTreeReachesThePresentedImage()
     }
     ReportFailures(failures, "W4.9: a tooltip layer placed in a control tree reaches the presented image");
 }
+
+namespace
+{
+// Pumps the window's messages, with its frames, until `done` holds or `limitMs` of real time pass; whether it held.
+template <typename Done> [[nodiscard]] bool PumpUntil(AttachedHostWindow& window, uint64_t limitMs, const Done& done)
+{
+    const uint64_t started = GetTickCount64();
+    while (! done() && GetTickCount64() - started < limitMs)
+    {
+        window.PumpMessages(10u);
+        PumpFrames(window);
+        static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 10u, QS_ALLINPUT));
+    }
+    PumpFrames(window);
+    return done();
+}
+} // namespace
+
+void TestInvalidationDutyTooltipLayerInAControlTreeEveryMethodReachesThePresentedImage()
+{
+    std::vector<std::string> failures;
+    const bool ran = RunOnProbeThread([&]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the tooltip window is per-monitor DPI aware");
+        for (const auto mode : kModes)
+        {
+            const bool composition = mode == DxUi::WindowHost::PresentationMode::CompositionSwapChain;
+            AttachedHostWindow window(mode, true);
+            DxUi::WindowHost& host = window.Host();
+            auto root              = std::make_unique<DxUi::Panel>();
+            auto* layer            = root->AddChild<DxUi::TooltipLayer>();
+            auto* marker           = root->AddChild<Marker>();
+            PlaceAt96Dpi(window, kClientPx);
+            root->SetBounds(D2D1::RectF(0.0f, 0.0f, 360.0f, 240.0f));
+            layer->SetBounds(D2D1::RectF(0.0f, 0.0f, 40.0f, 20.0f)); // the tooltip paints at its origin, outside them
+            marker->SetBounds(kMarkerDip);
+            host.SetRoot(std::move(root));
+            window.PumpMessages();
+            PumpFrames(window);
+            const std::string scene = std::format("tooltip layer {}", ModeName(mode));
+            const auto now          = [&host] { return host.GetAnimationTickMs(); };
+            std::vector<Change> changes;
+            changes.push_back({"SetTooltip (shown)", [layer] { layer->SetTooltip(L"First tooltip", D2D1::Point2F(40.0f, 60.0f)); }});
+            // Before the fix: it stayed where it was (no present; 5,840 stale pixels).
+            changes.push_back({"SetTooltipDelayed (same text, moved)",
+                               [layer, now] { Require(layer->SetTooltipDelayed(L"First tooltip", D2D1::Point2F(150.0f, 150.0f), now(), 400u), "it moves"); }});
+            changes.push_back({"SetTooltip (back)", [layer] { layer->SetTooltip(L"First tooltip", D2D1::Point2F(40.0f, 60.0f)); }});
+            // Before the fix: the shown tooltip stayed on the screen (2,920 stale pixels), and the Clear after it did not repair it.
+            changes.push_back({"SetTooltipDelayed (other text, waiting)",
+                               [layer, now]
+            {
+                Require(layer->SetTooltipDelayed(L"Second tooltip", D2D1::Point2F(40.0f, 60.0f), now(), 100000u), "the other text waits");
+                Require(! layer->HasTooltip(), "nothing shows while it waits");
+            }});
+            changes.push_back({"Clear (waiting)", [layer] { Require(layer->Clear(), "the waiting tooltip goes"); }});
+            // Before the fix: a delayed show never appeared in a tree (nothing armed its deadline, and the layer was hidden).
+            changes.push_back({"SetTooltipDelayed, then its deadline",
+                               [layer, now, &window]
+            {
+                Require(layer->SetTooltipDelayed(L"Delayed tooltip", D2D1::Point2F(100.0f, 100.0f), now(), 50u), "the show waits");
+                Require(PumpUntil(window, 3000u, [layer] { return layer->HasTooltip(); }), "the delayed tooltip shows at its deadline");
+            }});
+            // A delayed show hides after 5 seconds: withdrawn, the tooltip stays.
+            changes.push_back({"CancelHideDelay (the hide of the delayed show)", [layer] { Require(layer->CancelHideDelay(), "the hide is withdrawn"); }});
+            changes.push_back({"BeginHideDelay, then its deadline",
+                               [layer, now, &window]
+            {
+                Require(layer->BeginHideDelay(now(), 50u), "the hide waits");
+                Require(PumpUntil(window, 3000u, [layer] { return ! layer->HasTooltip(); }), "the tooltip hides at its deadline");
+            }});
+            changes.push_back({"SetTooltipDelayed then BeginHideDelay (the show withdrawn)",
+                               [layer, now]
+            {
+                Require(layer->SetTooltipDelayed(L"Withdrawn tooltip", D2D1::Point2F(60.0f, 120.0f), now(), 100000u), "the show waits");
+                Require(layer->BeginHideDelay(now(), 50u), "the waiting show is withdrawn");
+            }});
+            // A value taller than the view, so the inspection scrolls.
+            std::wstring inspected = L"Inspected value";
+            for (int line = 2; line <= 40; ++line)
+                inspected += std::format(L"\nline {}", line);
+            changes.push_back({"Inspect", [layer, inspected] { Require(layer->Inspect(inspected, D2D1::Point2F(30.0f, 30.0f)), "it inspects"); }});
+            changes.push_back({"HandleInspectionKey(Down)", [layer, &host] { Require(layer->HandleInspectionKey(host, VK_DOWN), "the inspection scrolls"); }});
+            changes.push_back({"Inspect (same value, back to its first line)",
+                               [layer, inspected] { Require(layer->Inspect(inspected, D2D1::Point2F(30.0f, 30.0f)), "it inspects again"); }});
+            changes.push_back({"HandleInspectionKey(Escape)", [layer, &host] { Require(layer->HandleInspectionKey(host, VK_ESCAPE), "the inspection ends"); }});
+            changes.push_back({"SetTooltip (shown again)", [layer] { layer->SetTooltip(L"Third tooltip", D2D1::Point2F(60.0f, 120.0f)); }});
+            changes.push_back({"SetVisible(false)", [layer] { layer->SetVisible(false); }});
+            changes.push_back({"SetVisible(true)", [layer] { layer->SetVisible(true); }});
+            changes.push_back({"SetTooltip(empty)", [layer] { layer->SetTooltip(std::wstring(), D2D1::Point2F(60.0f, 120.0f)); }});
+            RunChanges(window, *marker, composition, scene.c_str(), changes, failures);
+        }
+    });
+    if (! ran)
+    {
+        SkipDxUiTest("the presented-image capture needs an interactive desktop compositor");
+        return;
+    }
+    ReportFailures(failures, "W4.9: every method of a tooltip layer placed in a control tree reaches the presented image");
+}
+
+void TestInvalidationDutyUnchangedCallsPresentNoFrame()
+{
+    std::vector<std::string> failures;
+    const bool ran = RunOnProbeThread(
+        [&]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the window is per-monitor DPI aware");
+        for (const auto mode : kModes)
+        {
+            std::vector<DxUi::TreeItemData> items = TreeItems();
+            MutableTreeModel treeModel;
+            treeModel.SetVisibleItems(items);
+            LargeGridModel gridModel(512u, 5u, 72.0f);
+            AttachedHostWindow window(mode, true);
+            DxUi::WindowHost& host = window.Host();
+            auto theme             = host.GetTheme();
+            theme.reducedMotion    = true;
+            host.SetTheme(theme);
+            PlaceAt96Dpi(window, SIZE{640, 400});
+            auto root    = std::make_unique<DxUi::Panel>();
+            auto* tree   = root->AddChild<DxUi::Tree>();
+            auto* grid   = root->AddChild<DxUi::Grid>();
+            auto* editor = root->AddChild<DxUi::RichTextEditor>();
+            auto* layer  = root->AddChild<DxUi::TooltipLayer>();
+            tree->SetModel(&treeModel);
+            grid->SetModel(&gridModel);
+            grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+            grid->SetAccessibleName(L"Unchanged grid");
+            editor->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::RichMarkdown);
+            editor->SetMarkdownRenderingEnabled(true);
+            editor->SetCodeTokenizer(&MarkInt);
+            root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 400.0f));
+            tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 380.0f));
+            grid->SetBounds(D2D1::RectF(210.0f, 0.0f, 420.0f, 380.0f));
+            editor->SetBounds(D2D1::RectF(430.0f, 0.0f, 620.0f, 300.0f));
+            layer->SetBounds(D2D1::RectF(0.0f, 0.0f, 20.0f, 20.0f));
+            host.SetRoot(std::move(root));
+            editor->SetText(L"```cpp\nint x = 1;\n```\n");
+            Require(tree->RequestSelectVisibleItem(3u), "the tree selects");
+            Require(grid->RequestSelectRow(4u, 0u), "the grid selects");
+            layer->SetTooltip(L"Tip", D2D1::Point2F(300.0f, 200.0f));
+            for (int settle = 0; settle < 8; ++settle)
+            {
+                window.PumpMessages();
+                PumpFrames(window);
+            }
+            PumpUntilCodeInkPrepared(window, *editor);
+            const HWND hwnd = window.Hwnd();
+            // Each call, then every frame it asked for: the presents counted.
+            const auto presentsFor = [&](const std::function<void()>& call)
+            {
+                const DxUi::Detail::WorkCounterScope scope;
+                call();
+                for (int settle = 0; settle < 4; ++settle)
+                {
+                    window.PumpMessages();
+                    PumpFrames(window);
+                }
+                return scope.Delta().frame.presents;
+            };
+            const auto unchanged = [&](const char* what, const std::function<void()>& call)
+            {
+                const uint64_t presents = presentsFor(call);
+                std::cout << std::format("    [W4.9] unchanged {}, {}: {} present(s)\n", ModeName(mode), what, presents);
+                if (presents != 0u)
+                    failures.push_back(std::format("{} {}: {} present(s) for a call that changes nothing", ModeName(mode), what, presents));
+            };
+            // The invalidations the duty to invalidate added (Tree, Grid, RichTextEditor) and the tooltip layer's own.
+            unchanged("Tree RequestSelectVisibleItem of the selected item", [tree] { Require(tree->RequestSelectVisibleItem(3u), "the tree selects"); });
+            unchanged("Tree RequestRemoveVisibleItemFromSelection of an item not selected",
+                      [tree] { static_cast<void>(tree->RequestRemoveVisibleItemFromSelection(9u)); });
+            unchanged("Grid RequestSelectRow of the selected row", [grid] { Require(grid->RequestSelectRow(4u, 0u), "the grid selects"); });
+            unchanged("Grid RequestRemoveRowSelection of a row not selected", [grid] { static_cast<void>(grid->RequestRemoveRowSelection(9u)); });
+            unchanged("Grid EnsureRowVisible of a visible row", [grid] { grid->EnsureRowVisible(1u); });
+            unchanged("Grid ApplyColumnLayout of its own layout", [grid] { grid->ApplyColumnLayout(grid->CaptureColumnLayout()); });
+            unchanged("Grid cell ScrollIntoView of a visible cell (RevealColumn)",
+                      [hwnd]
+            {
+                const auto gridElement = Element(hwnd, L"Unchanged grid");
+                const auto pattern     = PatternOf<IGridProvider>(*gridElement.get(), UIA_GridPatternId);
+                wil::com_ptr_nothrow<IRawElementProviderSimple> cell;
+                RequireSucceeded(pattern->GetItem(2, 0, cell.put()), "the grid answers a cell");
+                wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
+                RequireSucceeded(cell.query_to(fragment.put()), "the cell is a fragment");
+                RequireSucceeded(PatternOf<IScrollItemProvider>(*fragment.get(), UIA_ScrollItemPatternId)->ScrollIntoView(), "ScrollIntoView");
+            });
+            unchanged("RichTextEditor SetCodeTokenizer of the same function", [editor] { editor->SetCodeTokenizer(&MarkInt); });
+            unchanged("TooltipLayer SetTooltip of the same tooltip",
+                      [layer] { Require(! layer->SetTooltip(L"Tip", D2D1::Point2F(300.0f, 200.0f)), "no change"); });
+            unchanged("TooltipLayer SetTooltipDelayed of the shown tooltip", [layer, &host] {
+                Require(! layer->SetTooltipDelayed(L"Tip", D2D1::Point2F(300.0f, 200.0f), host.GetAnimationTickMs(), 400u), "no change");
+            });
+            unchanged("TooltipLayer BeginHideDelay (a hide that waits)",
+                      [layer, &host] { Require(layer->BeginHideDelay(host.GetAnimationTickMs(), 100000u), "it waits"); });
+            unchanged("TooltipLayer SetTooltip that only withdraws the waiting hide",
+                      [layer] { Require(layer->SetTooltip(L"Tip", D2D1::Point2F(300.0f, 200.0f)), "the hide is withdrawn"); });
+            unchanged("TooltipLayer CancelHideDelay (none)", [layer] { Require(! layer->CancelHideDelay(), "no hide"); });
+            unchanged("nothing", [] {});
+            // Removed and set again: the second call changes nothing.
+            static_cast<void>(presentsFor([editor] { editor->SetCodeTokenizer(nullptr); }));
+            unchanged("RichTextEditor SetCodeTokenizer(none) again", [editor] { editor->SetCodeTokenizer(nullptr); });
+            static_cast<void>(presentsFor([layer] { static_cast<void>(layer->Clear()); }));
+            unchanged("TooltipLayer Clear (nothing to clear)", [layer] { Require(! layer->Clear(), "no change"); });
+            // A callable that is not a plain function cannot be compared: setting it again prepares the colouring again (stated in
+            // docs/rich-text.md). A figure, without a rule.
+            const auto lambda = [](std::wstring_view language, std::wstring_view text, std::vector<DxUi::RichText::CodeToken>& tokens)
+            { return MarkInt(language, text, tokens); };
+            static_cast<void>(presentsFor([editor, lambda] { editor->SetCodeTokenizer(lambda); }));
+            std::cout << std::format("    [W4.9] {} RichTextEditor SetCodeTokenizer of the same lambda again: {} present(s) (not comparable)\n",
+                                     ModeName(mode),
+                                     presentsFor([editor, lambda] { editor->SetCodeTokenizer(lambda); }));
+        }
+    },
+        true);
+    if (! ran)
+    {
+        SkipDxUiTest("the presented-image capture needs an interactive desktop compositor");
+        return;
+    }
+    ReportFailures(failures, "W4.9: a call that changes nothing asks for no frame");
+}
 namespace
 {
 // A control that runs `onLeave` once when the pointer leaves it: an application's hover handler that changes another control.

@@ -7883,6 +7883,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestInvalidationDutyUiAutomationActionsReachThePresentedImage);
     DXUI_RUN_TEST(TestInvalidationDutyRichTextEditorCodeTokenizerReachesThePresentedImage);
     DXUI_RUN_TEST(TestInvalidationDutyTooltipLayerInAControlTreeReachesThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyTooltipLayerInAControlTreeEveryMethodReachesThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyUnchangedCallsPresentNoFrame);
     DXUI_RUN_TEST(TestInvalidationDutyRichTextEditorSourceEditReenteredFromCaptureReleaseReachesThePresentedImage);
     DXUI_RUN_TEST(TestPresentationModeAlphaRecoveryIsExact);
     DXUI_RUN_TEST(TestPresentationModeImageComparisonClassifiesPixels);

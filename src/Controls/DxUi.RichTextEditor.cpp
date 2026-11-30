@@ -3271,6 +3271,19 @@ bool RichText::TokenizeBuiltinCode(std::wstring_view language, std::wstring_view
 void RichTextEditor::SetCodeTokenizer(RichText::CodeTokenizer tokenizer)
 {
     const Failure::Scope failureScope;
+    // The tokenizer it has changes nothing: none again, or the same plain function again (a lambda or another callable object
+    // cannot be compared, so setting one again prepares the colouring again).
+    using PlainTokenizer                         = bool (*)(std::wstring_view, std::wstring_view, std::vector<RichText::CodeToken>&);
+    const RichText::CodeTokenizer* const current = _state->codeTokenizer.get();
+    if (! tokenizer && ! current)
+        return;
+    if (tokenizer && current && *current)
+    {
+        const PlainTokenizer* const nextFunction    = tokenizer.target<PlainTokenizer>();
+        const PlainTokenizer* const currentFunction = current->target<PlainTokenizer>();
+        if (nextFunction && currentFunction && *nextFunction == *currentFunction)
+            return;
+    }
     auto next = tokenizer ? std::make_shared<const RichText::CodeTokenizer>(std::move(tokenizer)) : nullptr;
     _state->codeTokenizer.swap(next);
     _state->codeInkDocument.reset();

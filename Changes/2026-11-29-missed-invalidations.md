@@ -19,6 +19,18 @@
   - A `TooltipLayer` placed in a control tree repaints where its tooltip is. The tooltip is drawn at its origin, anywhere in
     the view, but the layer's setters asked for no repaint and its paint extent was its bounds: a tooltip shown, given new text
     or moved with `SetTooltip` did not appear or stayed where it was, and one removed with `Clear` stayed on the screen. While
-    it has text its extent is now unbounded, and `SetTooltip` and `Clear` repaint the tooltip it showed and the one it shows
-    (whole frames). The host's own tooltip, which the host repaints, is unchanged. Test:
-    `TestInvalidationDutyTooltipLayerInAControlTreeReachesThePresentedImage`.
+    it has text its extent is now unbounded, and every method that changes what it draws repaints the tooltip it showed, taken
+    before the change, and the one it shows (whole frames): `SetTooltip`, `Clear`, `SetTooltipDelayed` (the shown text moved
+    stayed where it was, 5,840 stale pixels; another text that waits for its delay left the shown tooltip on the screen, 2,920
+    pixels, which a later `Clear` did not repair), `Inspect` of the same value scrolled, and a hide at its deadline. Its delayed
+    show never appeared: nothing armed its deadline, and the layer was hidden while it waited, so its host would not have ticked
+    it. It now asks its host for its show and hide deadlines itself and stays visible, painting nothing, while a show waits. A
+    call that changes nothing it draws asks for no frame. The host's own tooltip, which the host repaints and ticks, is
+    unchanged. Tests: `TestInvalidationDutyTooltipLayerInAControlTreeReachesThePresentedImage` and
+    `TestInvalidationDutyTooltipLayerInAControlTreeEveryMethodReachesThePresentedImage`.
+  - A call that changes nothing asks for no frame. `Tree::RequestSelectVisibleItem` of the selected item, `Grid::RequestSelectRow`
+    of the selected row and `Grid::ApplyColumnLayout` of the grid's own layout each presented a frame (77,749 and 82,728 pixels),
+    and `RichTextEditor::SetCodeTokenizer` of the same tokenizer two and prepared the colouring again; now none does, the
+    tokenizer when it is none again or the same plain function again (a lambda cannot be compared and still prepares again, as
+    `docs/rich-text.md` says). Test: `TestInvalidationDutyUnchangedCallsPresentNoFrame`, which counts the presents of every
+    unchanged call of the paths above, both presentation modes.

@@ -12696,8 +12696,11 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     }
 
     // Placed in a control tree (a host's own layer has no host and is repainted by it), the tooltip it showed and the one it
-    // shows now repaint: while it has text its extent is unbounded (Control::GetPaintOverhang), so each is a whole frame.
-    RequestInvalidate();
+    // shows now repaint: while it has text its extent is unbounded (Control::GetPaintOverhang), so each is a whole frame. A
+    // call that only withdraws a pending hide draws nothing new and asks for no frame.
+    const bool drawnChanges = _text != text || ! TooltipPointsMatch(_originDip, originDip) || IsVisible() != nextVisible;
+    if (drawnChanges)
+        RequestInvalidate();
     _text      = std::move(text);
     _originDip = originDip;
     _pendingText.clear();
@@ -12708,15 +12711,18 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     InvalidateLayoutCache();
     SetVisible(nextVisible);
     PaintExtentAccess::ExtentChanged(*this);
-    RequestInvalidate();
+    if (drawnChanges)
+        RequestInvalidate();
     return true;
 }
 
 bool TooltipLayer::Inspect(std::wstring text, const D2D1_POINT_2F& originDip)
 {
-    // Replacing an inspection starts at the first line, even for the same value.
-    _inspecting = false;
-    static_cast<void>(SetTooltip(std::move(text), originDip));
+    // Replacing an inspection starts at the first line, even for the same value (in a control tree, a scrolled one repaints).
+    _inspecting                 = false;
+    const bool shownAndScrolled = HasTooltip() && _scrollOffsetDip != 0.0f;
+    if (! SetTooltip(std::move(text), originDip) && shownAndScrolled)
+        RequestInvalidate();
     _scrollOffsetDip    = 0.0f;
     _inspectionDragging = false;
     _inspecting         = HasTooltip();
@@ -12738,8 +12744,11 @@ void TooltipLayer::ScrollInspection(ControlHost& host, float offsetDip) noexcept
     static_cast<void>(EnsureLayoutCache(host));
     const float viewportHeight = (std::max)(0.0f, _layoutCache.bounds.bottom - _layoutCache.bounds.top - 2.0f * kTooltipPaddingYDip);
     const float maximum        = (std::max)(0.0f, _layoutCache.textHeightDip - viewportHeight);
+    const float previous       = _scrollOffsetDip;
     _scrollOffsetDip           = std::clamp(offsetDip, 0.0f, maximum);
-    host.Invalidate();
+    // A scroll that moves nothing (at either end) asks for no frame.
+    if (_scrollOffsetDip != previous)
+        host.Invalidate();
 }
 
 bool TooltipLayer::HandleInspectionKey(ControlHost& host, UINT virtualKey) noexcept
@@ -12842,8 +12851,11 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
         {
             return false;
         }
+        // The shown tooltip moves: in a control tree it repaints where it was and where it is (see SetTooltip).
+        RequestInvalidate();
         _originDip = originDip;
         InvalidateLayoutCache();
+        RequestInvalidate();
         return true;
     }
 
@@ -12863,15 +12875,35 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
     _hideScheduled    = false;
     _hideTickMs       = 0u;
 
-    bool changed = true;
-    if (IsVisible() || ! _text.empty())
+    // A layer placed in a control tree (it has a host; the host's own layer has none and the host repaints and ticks it).
+    ControlHost* const treeHost = GetHost();
+    if (! _text.empty())
     {
+        // The tooltip it showed goes now, before its text does: while it has text its reach is unbounded (see SetTooltip).
+        RequestInvalidate();
         _text.clear();
         InvalidateLayoutCache();
-        SetVisible(false);
+        PaintExtentAccess::ExtentChanged(*this);
     }
-
-    return changed;
+    if (! treeHost)
+    {
+        if (IsVisible())
+            SetVisible(false);
+        return true;
+    }
+    // In a tree the layer stays visible while its show waits, painting nothing, since the host holds a hidden control's request
+    // without ticking it; a hidden one is shown for it (a frame of its own bounds, which paints nothing). It then asks its host
+    // for the show deadline itself, as its Tick asks for the next one.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (! IsVisible())
+    {
+        SetVisible(true);
+        if (lifetime.expired() || GetHost() != treeHost)
+            return true;
+    }
+    if (_showScheduled)
+        treeHost->RequestAnimationAt(*this, _showTickMs);
+    return true;
 }
 
 bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
@@ -12883,6 +12915,9 @@ bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
         _pendingText.clear();
         _showScheduled = false;
         _showTickMs    = 0u;
+        // In a control tree the layer was visible only for its show (see SetTooltipDelayed): it hides again, as one outside.
+        if (GetHost() && _text.empty() && IsVisible())
+            SetVisible(false);
         return true;
     }
 
@@ -12899,6 +12934,9 @@ bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
 
     _hideScheduled = true;
     _hideTickMs    = nextHideTickMs;
+    // A layer in a control tree asks its host for the hide deadline itself (the host's own layer is read by its host).
+    if (ControlHost* const treeHost = GetHost())
+        treeHost->RequestAnimationAt(*this, _hideTickMs);
     return true;
 }
 
@@ -12926,7 +12964,8 @@ bool TooltipLayer::Clear() noexcept
         return false;
     }
 
-    RequestInvalidate(); // the tooltip it showed (see SetTooltip)
+    if (! _text.empty())
+        RequestInvalidate(); // the tooltip it showed (see SetTooltip); a pending one painted nothing
     _text.clear();
     _pendingText.clear();
     InvalidateLayoutCache();
@@ -12967,7 +13006,8 @@ std::optional<TooltipLayer::PendingDeadline> TooltipLayer::GetPendingDeadline() 
 
 // Show and hide are deadlines (W3.3): Tick does something only when one is reached and asks for no next frame, since
 // nothing about a tooltip moves between them. The owning host ticks its layer at the deadline GetPendingDeadline names.
-// A layer placed in a control tree instead names its next deadline to its host's frame schedule itself.
+// A layer placed in a control tree instead names its deadlines to its host's frame schedule itself: SetTooltipDelayed and
+// BeginHideDelay the one they set, Tick the next one.
 bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     // Invalidate may run application code (an embedded view's callback) that destroys a layer placed in a tree.

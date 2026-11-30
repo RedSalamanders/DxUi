@@ -1996,6 +1996,11 @@ void Grid::ApplyColumnLayout(std::span<const GridColumnLayoutEntry> layout) noex
         {
             return;
         }
+        // The layout the grid already has changes nothing: no frame.
+        if (widths == _columnWidths && displayOrder == _columnDisplayOrder)
+        {
+            return;
+        }
         _columnWidths       = std::move(widths);
         _columnDisplayOrder = std::move(displayOrder);
         RebuildColumnDisplayIndexLookup();
@@ -7379,9 +7384,10 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
         return true;
     }
 
-    const SelectionSnapshot previousSelection   = CaptureSelection();
-    const std::optional<uint64_t> previousFocus = _currentRowId;
-    const uint64_t rowId                        = model->GetStableRowId(rowIndex);
+    const SelectionSnapshot previousSelection           = CaptureSelection();
+    const std::optional<uint64_t> previousFocus         = _currentRowId;
+    const std::optional<size_t> previousFocusedRowIndex = _focusedRowIndex;
+    const uint64_t rowId                                = model->GetStableRowId(rowIndex);
     if (! guard.IsCurrent())
     {
         return false;
@@ -7564,8 +7570,10 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
         _focusedRowIndex = rowIndex;
     }
     // The selection and focus shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection has no
-    // input handler that repaints after it, and under partial present nothing else would repaint them).
-    RequestInvalidate();
+    // input handler that repaints after it, and under partial present nothing else would repaint them). A request that changed
+    // neither (the selected row selected again; the epoch moves exactly when the ordered selection changes) asks for no frame.
+    if (previousSelection.epoch != _selectionModel.GetEpoch() || previousFocus != _currentRowId || previousFocusedRowIndex != _focusedRowIndex)
+        RequestInvalidate();
 
     if (! NotifySelectionAndFocusChanges(previousSelection, previousFocus))
     {

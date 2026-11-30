@@ -3432,8 +3432,10 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
             return false;
     }
 
-    const std::optional<uint64_t> previousFocus = _focusedItemId;
-    std::vector<uint64_t> previousSelection     = GetSelectedItemIds();
+    const std::optional<uint64_t> previousFocus   = _focusedItemId;
+    const std::optional<uint64_t> previousPrimary = _selectedItemId;
+    const float previousScrollDip                 = _verticalScrollDip;
+    std::vector<uint64_t> previousSelection       = GetSelectedItemIds();
     if (_multiSelect)
     {
         switch (mode)
@@ -3493,8 +3495,11 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
     if (! guard.IsCurrent())
         return false;
     // The selection, focus and scroll shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection
-    // has no input handler that repaints after it, and under partial present nothing else would repaint them).
-    RequestInvalidate();
+    // has no input handler that repaints after it, and under partial present nothing else would repaint them). A request that
+    // changed none of them (the selected item selected again) asks for no frame.
+    if (previousFocus != _focusedItemId || previousPrimary != _selectedItemId || previousScrollDip != _verticalScrollDip ||
+        ! SameSelectedItems(previousSelection, GetSelectedItemIds()))
+        RequestInvalidate();
     if (notifyDelegate && _delegate)
     {
         // The selection is committed. The reports below run application code, which may refresh the model or change

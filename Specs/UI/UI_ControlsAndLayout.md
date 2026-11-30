@@ -238,8 +238,9 @@ orientation, the labels) the control adds its painted extent to the region befor
 while a `ComboBox` popup is open or a `PageHost` page transition runs, when the reach is unbounded (an infinite side): the popup's
 shadow and backdrop and the translated, faded pages lie outside any fixed reach, so every invalidation of such a control,
 and the popup's close and the transition's end, repaint the whole view. So is a `TooltipLayer` placed in a control tree while it
-has text, since its tooltip is drawn at its origin anywhere in the view; its `SetTooltip` and `Clear` invalidate before and
-after the change. A control whose value changes invalidates while the
+has text, since its tooltip is drawn at its origin anywhere in the view; every one of its methods that changes what it draws
+(`SetTooltip`, `SetTooltipDelayed`, `Clear`, `Inspect`, an inspection's scroll, a shown tooltip's hide) invalidates the tooltip it
+showed before the change and the one it shows after it, and a call that changes nothing it draws asks for no frame. A control whose value changes invalidates while the
 larger value is returned. A transform or opacity a control applies to what it paints belongs to its reach as the box of
 its transformed extent; a control that cannot bound it (an animated transform, a translated or faded subtree) returns an
 unbounded reach while it lasts and invalidates when it ends, as `PageHost` does. Text whose ink the host draws outside the

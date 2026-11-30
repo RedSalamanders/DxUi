@@ -415,6 +415,9 @@ perform document-wide side effects. `TokenizeBuiltinCode` returns at most
 `MaximumCodeTokens` (4,096) spans: a longer block keeps its first 4,096 spans
 coloured and the rest of its code in ordinary ink. A declined block or invalid returned token set keeps ordinary ink;
 an unexpected exception escaping the tokenizer takes the host fatal path.
+Setting the tokenizer the editor already has changes nothing and asks for no frame when it is none again or the same plain
+function again; a lambda or another callable object cannot be compared, so setting it again clears the colouring, prepares it
+again and repaints the editor.
 Content remains usable while later visual requests prepare other visible blocks.
 List marker ink uses the parser's exact source token range, so nested, ordered,
 quoted and task-list prefixes stay aligned with their original UTF-16 offsets.

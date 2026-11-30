@@ -28,6 +28,20 @@ void TestInvalidationDutyRichTextEditorCodeTokenizerReachesThePresentedImage();
 // cleared through its own setters, read as above.
 void TestInvalidationDutyTooltipLayerInAControlTreeReachesThePresentedImage();
 
+// The same layer through every public method that changes what it draws: SetTooltipDelayed with the shown text at a new origin
+// and with another text that waits (its shown tooltip goes at once), Clear of a waiting tooltip, a delayed show reaching its
+// deadline (the layer arms it itself and stays visible while it waits), BeginHideDelay reaching its deadline, a waiting show
+// withdrawn, an inspection scrolled and started again at its first line, Escape, SetVisible and SetTooltip with no text, read as
+// above.
+void TestInvalidationDutyTooltipLayerInAControlTreeEveryMethodReachesThePresentedImage();
+
+// A call that changes nothing asks for no frame: the selected Tree item and Grid row selected again, an item or row not selected
+// taken out of the selection, a visible row scrolled into view, a visible cell's UI Automation ScrollIntoView, the Grid's own
+// column layout applied, the same code tokenizer function set again (and none after none), and a tooltip layer's same tooltip,
+// same delayed tooltip, a waiting hide begun and withdrawn, nothing to cancel or clear: 0 presents each, both presentation
+// modes. A lambda tokenizer set again cannot be compared and is printed as a figure.
+void TestInvalidationDutyUnchangedCallsPresentNoFrame();
+
 // RichTextEditor: a link's source opened while the editor holds the mouse capture; the capture's release runs an
 // application hover handler that replaces the text (the presentation change's early return after that re-entry), read as above.
 void TestInvalidationDutyRichTextEditorSourceEditReenteredFromCaptureReleaseReachesThePresentedImage();
