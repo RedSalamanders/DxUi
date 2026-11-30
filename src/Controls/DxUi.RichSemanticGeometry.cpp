@@ -1771,11 +1771,13 @@ struct PreparedSemanticGeometry::Preparation
     }
     // The previous generation's element of `table` when the semantic builder took the top-level block holding it from the
     // previous publication unchanged (W7.1), or MarkdownNoNode. The carry of a table's sizing (W7.5) rests on exactly this
-    // fact from the builder, read here and nowhere else: a block the projection index marks as reused from block `b` of the
-    // previous publication has the display text, the spans (their kinds decide the first-strong direction), the style runs
-    // and the enclosing list items' task states of that block, shifted only; its element indices move by the difference of
-    // the two cuts. The builder shares the block's body by reference (SemanticBuilder ShareBlocks); whatever its storage becomes, this
-    // function must keep returning an element only when that holds, or the carried measurements could be stale.
+    // fact from the builder, and this function is the only place that grants a carry (PairedBoxCursor reads the same reuse
+    // fact, but only as a search hint: a starting position that accept() then checks). A block the projection index marks
+    // as reused from block `b` of the previous publication has the display text, the spans (their kinds decide the
+    // first-strong direction), the style runs and the enclosing list items' task states of that block, shifted only; its
+    // element indices move by the difference of the two cuts. The builder shares the block's body by reference
+    // (SemanticBuilder ShareBlocks); whatever its storage becomes, this function must keep returning an element only when
+    // that holds, or the carried measurements could be stale.
     std::size_t CopiedTable(std::size_t table) const noexcept
     {
         const auto* old = previousTableState;

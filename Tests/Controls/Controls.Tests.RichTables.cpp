@@ -163,6 +163,63 @@ LayoutOptions TableOptions()
     options.markdownPresentation = MarkdownPresentationStyle::Subtle;
     return options;
 }
+// How a carried geometry's drawing compares with a fresh one's. Windows draws some font faces slightly differently for a
+// fraction of a second after a face and size is first used on the machine, then switches once (sometimes in two steps), so
+// two drawings made at different moments can differ although the geometries are equal. The drawings are therefore made in
+// the order carried, fresh, carried again. When the two carried drawings agree with each other, the renderer did not change
+// between the three and the carried drawing is compared with the fresh one: a difference then is real. When they differ from
+// each other the renderer changed under the comparison, and the three are drawn again, at most MaxDrawingRounds rounds in all;
+// a comparison that never settles fails.
+constexpr int MaxDrawingRounds = 5;
+enum class DrawingVerdict
+{
+    Same,
+    Different,
+    Unsettled
+};
+struct DrawingComparison
+{
+    DrawingVerdict verdict = DrawingVerdict::Unsettled;
+    int rounds             = 0;
+    int repeated           = 0;               // rounds drawn again because the renderer changed during them
+    std::vector<std::uint8_t> carried, fresh; // the last round's drawings
+};
+std::size_t CountDifferences(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) noexcept
+{
+    std::size_t differ = a.size() > b.size() ? a.size() - b.size() : b.size() - a.size();
+    for (std::size_t i = 0u; i < std::min(a.size(), b.size()); ++i)
+        differ += a[i] != b[i];
+    return differ;
+}
+// `pause` is the time to wait between two drawings (zero in the ordinary comparison).
+DrawingComparison CompareDrawings(const PreparedSemanticGeometry& carried, const PreparedSemanticGeometry& fresh, DWORD pause = 0u)
+{
+    const auto wait = [&]
+    {
+        if (pause)
+            Sleep(pause);
+    };
+    DrawingComparison result;
+    for (result.rounds = 1; result.rounds <= MaxDrawingRounds; ++result.rounds)
+    {
+        result.carried = Pixels(carried);
+        wait();
+        result.fresh = Pixels(fresh);
+        wait();
+        const auto again = Pixels(carried);
+        if (result.carried == again)
+        {
+            result.verdict = result.carried == result.fresh ? DrawingVerdict::Same : DrawingVerdict::Different;
+            return result;
+        }
+        ++result.repeated;
+        std::cout << "    the renderer changed during the comparison (the carried geometry's two drawings differ by " << CountDifferences(result.carried, again)
+                  << " bytes): round " << result.rounds << " of " << MaxDrawingRounds << " discarded" << std::endl;
+        wait();
+    }
+    result.rounds = MaxDrawingRounds;
+    return result;
+}
 void CheckFresh(const PreparedSemanticGeometry& carried,
                 IDWriteFactory* factory,
                 const std::shared_ptr<const SemanticDocument>& document,
@@ -172,15 +229,12 @@ void CheckFresh(const PreparedSemanticGeometry& carried,
     PreparedSemanticGeometry fresh;
     static_cast<void>(Prepare(fresh, factory, document, options));
     Require(SameGeometry(carried, fresh), what);
-    const auto a = Pixels(carried), b = Pixels(fresh), c = Pixels(fresh);
-    std::size_t differ = 0u, differFresh = 0u;
-    for (std::size_t i = 0u; i < std::min(a.size(), b.size()); ++i)
-    {
-        differ += a[i] != b[i];
-        differFresh += b[i] != c[i];
-    }
-    std::cout << "    pixels: " << a.size() << " vs " << b.size() << " bytes, " << differ << " differ; fresh twice " << differFresh << std::endl;
-    if (differ && a.size() == b.size())
+    const auto comparison = CompareDrawings(carried, fresh);
+    const auto& a         = comparison.carried;
+    const auto& b         = comparison.fresh;
+    std::cout << "    pixels: " << a.size() << " vs " << b.size() << " bytes, " << CountDifferences(a, b) << " differ, settled in " << comparison.rounds
+              << " round(s)" << std::endl;
+    if (comparison.verdict == DrawingVerdict::Different && a.size() == b.size())
     {
         const auto width = static_cast<std::size_t>(std::ceil(fresh.Width())) + 2u;
         std::size_t left = SIZE_MAX, top = SIZE_MAX, right = 0u, bottom = 0u;
@@ -196,7 +250,8 @@ void CheckFresh(const PreparedSemanticGeometry& carried,
         std::wcout << L"    differing pixels in (" << left << L',' << top << L")-(" << right << L',' << bottom << L") near display \""
                    << std::wstring(text.substr(from, std::min<std::size_t>(16u, text.size() - from))) << L"\"" << std::endl;
     }
-    Require(a == b, "the carried geometry draws the pixels a fresh one draws");
+    Require(comparison.verdict != DrawingVerdict::Unsettled, "the renderer settles: the carried geometry draws alike twice within the bounded rounds");
+    Require(comparison.verdict == DrawingVerdict::Same, "the carried geometry draws the pixels a fresh one draws");
 }
 // Whether the document's table lies inside a checked or unchecked task item, as the task case means it to.
 bool TableInsideTask(const SemanticDocument& document)
@@ -279,10 +334,12 @@ void TestRichTableMeasurementsAreNeverStale()
         {"wider still (no measurement input)", [](LayoutOptions& options) { options.widthDip = 1400.0f; }, false},
     };
     const auto document = Chain().Publish(TableSource());
-    // Every typography is used once before the comparisons. The first layouts a process makes in a font it has not used yet
-    // were seen to draw 147 bytes differently from later ones of identical metrics (twice in 30 runs, each the first run of
-    // a newly built program, in the font family case, where nothing is carried): a first-use effect of the system, not of a
-    // carry, which would otherwise make the carried-versus-fresh pixel comparison depend on the order of preparation.
+    // Every typography is used once before the comparisons. Windows draws a font face at a size slightly differently (a
+    // hundred bytes or so of a drawing) for a fraction of a second after the first use of that face and size on the
+    // machine, then switches once, sometimes in two steps, and never again. The effect belongs to the machine, per face and
+    // size, and to time: it is not tied to the first layouts of a process, and the carried and the fresh geometries are
+    // equal throughout. Warming here only helps when the switch is over before the comparisons start, so each comparison
+    // also draws carried, fresh and carried again and repeats a round in which the renderer changed (CompareDrawings).
     for (const auto& change : changes)
     {
         auto options = TableOptions();
@@ -386,23 +443,6 @@ void TestRichTableMeasurementsAreNeverStale()
         else
             Require(work.probes == 4u, "of two equal tables only the edited one is measured again (its four cells)");
     }
-#if DXUI_ENABLE_DIAGNOSTICS
-    // Negative control: a carry that ignores the options (a deliberately wrong key) is caught by this comparison.
-    {
-        DxUi::RichText::Detail::testRichTableCarryIgnoresOptions = true;
-        const auto restore = wil::scope_exit([]() noexcept { DxUi::RichText::Detail::testRichTableCarryIgnoresOptions = false; });
-        PreparedSemanticGeometry wrong;
-        static_cast<void>(Prepare(wrong, factory.get(), document, TableOptions()));
-        auto larger        = TableOptions();
-        larger.fontSizeDip = 21.0f;
-        const auto work    = Prepare(wrong, factory.get(), document, larger);
-        PreparedSemanticGeometry fresh;
-        static_cast<void>(Prepare(fresh, factory.get(), document, larger));
-        std::cout << "  negative control (carry ignoring the options): " << work.probes << " measurements, geometry "
-                  << (SameGeometry(wrong, fresh) ? "equal" : "different") << std::endl;
-        Require(work.probes == 0u && ! SameGeometry(wrong, fresh), "a deliberately wrong carry is caught by the comparison with a fresh geometry");
-    }
-#endif
     // A presentation change, and another factory: measured again.
     {
         PreparedSemanticGeometry carried;
@@ -418,6 +458,71 @@ void TestRichTableMeasurementsAreNeverStale()
         Require(other.probes > 0u, "another factory measures again: no layout of one factory is carried to another");
         CheckFresh(carried, isolated.get(), document, TableOptions(), "after a factory change the geometry equals a fresh one");
     }
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// Negative control: a carry that ignores the options (a deliberately wrong key) is caught by both comparisons of
+// TestRichTableMeasurementsAreNeverStale, the geometry's and the three-drawing comparison of the pixels.
+void TestRichTableCarryIgnoringOptionsIsCaught()
+{
+    const auto factory                                       = RichSemanticGeometryTests::Factory();
+    const auto document                                      = Chain().Publish(TableSource());
+    DxUi::RichText::Detail::testRichTableCarryIgnoresOptions = true;
+    const auto restore = wil::scope_exit([]() noexcept { DxUi::RichText::Detail::testRichTableCarryIgnoresOptions = false; });
+    PreparedSemanticGeometry wrong;
+    static_cast<void>(Prepare(wrong, factory.get(), document, TableOptions()));
+    auto larger        = TableOptions();
+    larger.fontSizeDip = 21.0f;
+    const auto work    = Prepare(wrong, factory.get(), document, larger);
+    PreparedSemanticGeometry fresh;
+    static_cast<void>(Prepare(fresh, factory.get(), document, larger));
+    const auto comparison = CompareDrawings(wrong, fresh);
+    std::cout << "  negative control (carry ignoring the options): " << work.probes << " measurements, geometry "
+              << (SameGeometry(wrong, fresh) ? "equal" : "different") << ", drawings "
+              << (comparison.verdict == DrawingVerdict::Different ? "different" : "not reported different") << " (" << comparison.carried.size() << " vs "
+              << comparison.fresh.size() << " bytes, " << CountDifferences(comparison.carried, comparison.fresh) << " differ, " << comparison.rounds
+              << " round(s))" << std::endl;
+    Require(work.probes == 0u && ! SameGeometry(wrong, fresh), "a deliberately wrong carry is caught by the comparison with a fresh geometry");
+    Require(comparison.verdict == DrawingVerdict::Different, "a deliberately wrong carry is reported by the three-drawing comparison of the pixels");
+}
+#endif
+
+// The three-drawing comparison passes while the system's drawing of a font face changes under it. A face and size no other
+// test uses is prepared (the carried geometry from another typography, the fresh one with none), then compared again and
+// again for longer than the effect lasts (a fraction of a second after the first use of the face and size on the machine),
+// with a pause between drawings so that a switch falls inside some comparison. Every comparison must settle and agree. The
+// effect cannot be forced twice on one machine, because the system keeps the face warm afterwards (and no system cache is
+// reset here): when the face is already warm the test reports that the effect did not occur and still passes.
+void TestRichTableComparisonSurvivesTheFirstUseOfAFont()
+{
+    const auto factory  = RichSemanticGeometryTests::Factory();
+    const auto document = Chain().Publish(TableSource());
+    auto options        = TableOptions();
+    options.fontFamily  = L"Palatino Linotype";
+    options.fontSizeDip = 16.37f;
+    PreparedSemanticGeometry carried;
+    static_cast<void>(Prepare(carried, factory.get(), document, TableOptions()));
+    const auto start = GetTickCount64();
+    static_cast<void>(Prepare(carried, factory.get(), document, options));
+    PreparedSemanticGeometry fresh;
+    static_cast<void>(Prepare(fresh, factory.get(), document, options));
+    Require(SameGeometry(carried, fresh), "the carried and the fresh geometries are equal");
+    constexpr DWORD pause = 40u, windowMs = 1500u;
+    int comparisons = 0, repeated = 0;
+    do
+    {
+        const auto comparison = CompareDrawings(carried, fresh, pause);
+        ++comparisons;
+        repeated += comparison.repeated;
+        Require(comparison.verdict != DrawingVerdict::Unsettled, "the comparison settles within its bounded rounds");
+        Require(comparison.verdict == DrawingVerdict::Same, "the carried geometry draws the pixels a fresh one draws, whenever the comparison is made");
+        Sleep(pause);
+    } while (GetTickCount64() - start < windowMs);
+    std::cout << "  " << comparisons << " comparisons over " << (GetTickCount64() - start) << " ms from the first use of the face: ";
+    if (repeated)
+        std::cout << repeated << " round(s) repeated because the renderer changed; the effect occurred and every comparison still agreed" << std::endl;
+    else
+        std::cout << "the effect did not occur in this run (the face was already warm on this machine)" << std::endl;
 }
 
 // What bounds one Advance call when every measurement is carried: each cell is still one block step of the measuring
@@ -466,5 +571,9 @@ void RunRichTableTests()
 {
     DXUI_RUN_TEST(TestRichTableMeasurementsCarryAcrossEdits);
     DXUI_RUN_TEST(TestRichTableMeasurementsAreNeverStale);
+#if DXUI_ENABLE_DIAGNOSTICS
+    DXUI_RUN_TEST(TestRichTableCarryIgnoringOptionsIsCaught);
+#endif
+    DXUI_RUN_TEST(TestRichTableComparisonSurvivesTheFirstUseOfAFont);
     DXUI_RUN_TEST(TestRichTableTurnsAreBoundedWhenCarried);
 }

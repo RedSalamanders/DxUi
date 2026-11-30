@@ -1868,9 +1868,12 @@ Adjacent labeled links reserve measured text space between boxes and use that co
 diagrams. Branching links also reserve cross-axis room between sibling boxes. Dense joins that mix fan-in and
 fan-out retain distinct exterior label lanes, as do other complex routes. Subtle table cells have ten-DIP side insets
 when space permits; inline-code chips add three DIP at each text endpoint in native layout metrics. A Subtle table's
-column measurements are kept from one preparation to the next: typing outside a table or resizing the editor does not
-measure its cells again (a resize lays out only the cells at their new widths), while editing the table or changing its
-font, DPI, direction or presentation measures it again.
+column measurements are kept from one preparation to the next while the table's top-level block is reused unchanged:
+typing outside a table or resizing the editor then does not measure its cells again (a resize lays out only the cells at
+their new widths). Editing the table or changing its font, DPI, direction or presentation measures it again, and so does
+a table that holds an image, a formula or a diagram, a table whose top-level block was rebuilt (another item of the list
+that holds it, or the table becoming the first block of the document), and any step after a publication that was never
+laid out.
 
 Task markers use the current theme accent, with foreground ink in high contrast. Set
 `RichTextEditorAppearance::strikeCompletedTasks` (or `RichText::LayoutOptions::strikeCompletedTasks`) to opt into
