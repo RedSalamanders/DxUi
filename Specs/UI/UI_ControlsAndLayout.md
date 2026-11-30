@@ -1000,7 +1000,7 @@ the inset, so an insertion line on the edge keeps its full 2 DIP.
 
 ### Tree expansion animation capacity
 
-Tree expansion and collapse retain their model, selection, focus, delegate and accessibility semantics at any model size. Row and chevron transitions are optional: if either visible-row snapshot would exceed 4096 rows, or animation preparation cannot allocate, the accepted change appears immediately. Admitted transitions prepare stable-ID indexes once and reuse them during painting. Reduced-motion settings also apply the change immediately.
+Tree expansion and collapse retain their model, selection, focus, delegate and accessibility semantics at any model size. Row and chevron transitions are optional: if either visible-row snapshot would exceed 4096 rows, or animation preparation cannot allocate, the accepted change appears immediately. Admitted transitions prepare stable-ID indexes once and reuse them during painting. Reduced-motion settings also apply the change immediately. A row in motion draws its label, icon, badge and expander glyph at its moved position with the box size it has at rest, so it lays no text out again while it slides ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
 
 An admitted transition reads every visible row once before the change and once after it. It keeps the ids of those rows
 (the sorted id-to-row indexes above) and whole row records only for the rows a collapse takes away: the collapsed item's

@@ -1131,11 +1131,35 @@ void DrawCenteredText(ControlHost& host,
     }
 }
 
+void DrawCenteredTextBox(ControlHost& host,
+                         std::wstring_view text,
+                         D2D1_POINT_2F origin,
+                         D2D1_SIZE_F size,
+                         FontRole fontRole,
+                         const D2D1_COLOR_F& color,
+                         DWRITE_TEXT_ALIGNMENT alignment,
+                         DWRITE_PARAGRAPH_ALIGNMENT paragraphAlignment,
+                         bool wrap,
+                         FlowDirection flowDirection) noexcept
+{
+    auto* dc     = host.GetDeviceContext();
+    auto* format = host.GetTextFormat(fontRole, alignment, paragraphAlignment, wrap, ResolveReadingDirection(flowDirection));
+    if (! dc || ! format)
+        return;
+    if (auto* brush = host.GetSolidBrush(color))
+        DrawHostText(host, dc, text, format, origin, size, brush, kTextDrawOptions);
+}
+
 namespace
 {
-// The chevron glyph centered in `rect`, drawn with `options` (DrawCenteredText's format and options when they are kTextDrawOptions).
-void DrawChevronGlyphWithOptions(
-    ControlHost& host, const D2D1_RECT_F& rect, ChevronDirection direction, const D2D1_COLOR_F& color, D2D1_DRAW_TEXT_OPTIONS options) noexcept
+// The chevron glyph centered in `rect`, drawn with `options` (DrawCenteredText's format and options when they are kTextDrawOptions);
+// with `glyphBox`, its layout box has that size at `rect`'s origin instead of `rect`'s own size.
+void DrawChevronGlyphWithOptions(ControlHost& host,
+                                 const D2D1_RECT_F& rect,
+                                 ChevronDirection direction,
+                                 const D2D1_COLOR_F& color,
+                                 D2D1_DRAW_TEXT_OPTIONS options,
+                                 const D2D1_SIZE_F* glyphBox = nullptr) noexcept
 {
     auto* dc = host.GetDeviceContext();
     if (! dc || rect.right <= rect.left || rect.bottom <= rect.top)
@@ -1174,9 +1198,19 @@ void DrawChevronGlyphWithOptions(
     }
     if (auto* brush = host.GetSolidBrush(color))
     {
-        DrawHostText(host, dc, std::wstring_view(&glyph, 1u), format, rect, brush, options);
+        if (glyphBox)
+            DrawHostText(host, dc, std::wstring_view(&glyph, 1u), format, D2D1::Point2F(rect.left, rect.top), *glyphBox, brush, options);
+        else
+            DrawHostText(host, dc, std::wstring_view(&glyph, 1u), format, rect, brush, options);
     }
 }
+
+void DrawDisclosureChevronBox(ControlHost& host,
+                              const D2D1_RECT_F& rect,
+                              const D2D1_SIZE_F* glyphBox,
+                              float expandedProgress,
+                              const D2D1_COLOR_F& color,
+                              ChevronDirection collapsedDirection) noexcept;
 } // namespace
 
 void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirection direction, const D2D1_COLOR_F& color) noexcept
@@ -1187,6 +1221,28 @@ void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirecti
 void DrawDisclosureChevron(
     ControlHost& host, const D2D1_RECT_F& rect, float expandedProgress, const D2D1_COLOR_F& color, ChevronDirection collapsedDirection) noexcept
 {
+    DrawDisclosureChevronBox(host, rect, nullptr, expandedProgress, color, collapsedDirection);
+}
+
+void DrawDisclosureChevron(ControlHost& host,
+                           const D2D1_RECT_F& rect,
+                           D2D1_SIZE_F glyphBox,
+                           float expandedProgress,
+                           const D2D1_COLOR_F& color,
+                           ChevronDirection collapsedDirection) noexcept
+{
+    DrawDisclosureChevronBox(host, rect, &glyphBox, expandedProgress, color, collapsedDirection);
+}
+
+namespace
+{
+void DrawDisclosureChevronBox(ControlHost& host,
+                              const D2D1_RECT_F& rect,
+                              const D2D1_SIZE_F* glyphBox,
+                              float expandedProgress,
+                              const D2D1_COLOR_F& color,
+                              ChevronDirection collapsedDirection) noexcept
+{
     auto* context = host.GetDeviceContext();
     if (! context || rect.right <= rect.left || rect.bottom <= rect.top)
     {
@@ -1196,7 +1252,7 @@ void DrawDisclosureChevron(
     const DisclosureChevronVisualState visual = ResolveDisclosureChevronVisualState(expandedProgress, collapsedDirection);
     if (visual.rotationDegrees == 0.0f)
     {
-        DrawChevronGlyph(host, rect, visual.direction, color);
+        DrawChevronGlyphWithOptions(host, rect, visual.direction, color, kTextDrawOptions, glyphBox);
         return;
     }
 
@@ -1210,8 +1266,10 @@ void DrawDisclosureChevron(
     // one level, anywhere in the rotated box (TestDirect2DRotatedClippedTextChangesPixelsItDoesNotInk shows it), and a rotated
     // box reaches outside `rect` (a 180 x 32 Button's by up to 91 DIP from its center), outside the control's declared reach.
     // The glyph's ink is centered and small, so without the clip only its ink is drawn, where it was.
-    DrawChevronGlyphWithOptions(host, rect, visual.direction, color, static_cast<D2D1_DRAW_TEXT_OPTIONS>(kTextDrawOptions & ~D2D1_DRAW_TEXT_OPTIONS_CLIP));
+    DrawChevronGlyphWithOptions(
+        host, rect, visual.direction, color, static_cast<D2D1_DRAW_TEXT_OPTIONS>(kTextDrawOptions & ~D2D1_DRAW_TEXT_OPTIONS_CLIP), glyphBox);
 }
+} // namespace
 
 DisclosureChevronVisualState ResolveDisclosureChevronVisualState(float expandedProgress, ChevronDirection collapsedDirection) noexcept
 {

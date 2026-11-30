@@ -11,6 +11,7 @@
 #include "GraphicsFixture.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/MeasureCache.Tests.Hooks.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 #include <DxUi/Diagnostics.h>
@@ -149,25 +150,44 @@ void TestFx12PositionOnlyMovesCreateNoTextLayout()
 
 void TestFx11TreeExpandCreatesLayoutsOnlyForNewRows()
 {
+    // A sliding row draws its strings at its nominal box size (the stable layout box), so it hits its one layout in every frame:
+    // over the whole window an expand creates layouts for its 6 newly shown rows and nothing else, and a collapse only for the
+    // strings that come into view and were not still retained: the rows below that slide up into the 6 places the removed rows
+    // leave, and the chevron's other glyph (which of them the table still held from earlier phases differs with the rate). With
+    // W9.5's region release on (as shipped) and off.
     constexpr uint64_t kNewRows = Fx11::MotionTreeModel::kChildren;
-    const RunRecord run         = RunWindowFixture(Fx11::kDefinition, Fx11::kVariants[0]);
-    for (size_t rate = 0u; rate < Fx11::kRates.size(); ++rate)
+    for (const bool regionRelease : {true, false})
     {
-        const size_t phase  = Fx11::PhaseIndex(rate, Fx11::Transition::TreeExpand);
-        const auto& record  = run.phases[phase];
-        const auto created  = Summarize(record, "resources.textLayout.created");
-        const auto implicit = Summarize(record, "resources.implicitTextLayout.created");
-        PrintLine(std::format("    [W6.3] FX11 {} (window): text layouts created {} (first step {}), implicit {}\n",
-                              Fx11::kPhases[phase].name,
-                              created.total,
-                              record.steps.empty() ? 0u : CounterValue(record.steps.front(), "resources.textLayout.created").value_or(0u),
-                              implicit.total));
-        // OPEN (reported, not met): the animation frames after the change create more layouts in the host's layout table. Its key
-        // is the drawn box's width and height, computed by the Tree as bottom - top from fractional row positions while the
-        // rows slide, so the same row height rounds to a neighbouring float on some frames (W2.1's table and the Tree's row
-        // geometry, outside W6.3). Asserted here: the change itself lays out exactly the newly shown rows.
-        const uint64_t first = record.steps.empty() ? 0u : CounterValue(record.steps.front(), "resources.textLayout.created").value_or(0u);
-        Require(first <= kNewRows && implicit.total == 0u, "W6.3 FX11: the Tree expand itself creates text layouts only for its newly shown rows");
+        DxUi::Detail::SetTextLayoutRegionReleaseForTest(regionRelease);
+        const RunRecord run = RunWindowFixture(Fx11::kDefinition, Fx11::kVariants[0]);
+        DxUi::Detail::SetTextLayoutRegionReleaseForTest(true);
+        for (size_t rate = 0u; rate < Fx11::kRates.size(); ++rate)
+            for (const Fx11::Transition transition : {Fx11::Transition::TreeExpand, Fx11::Transition::TreeCollapse})
+            {
+                const size_t phase   = Fx11::PhaseIndex(rate, transition);
+                const auto& record   = run.phases[phase];
+                const auto created   = Summarize(record, "resources.textLayout.created");
+                const auto implicit  = Summarize(record, "resources.implicitTextLayout.created");
+                const auto hits      = Summarize(record, "text.textLayoutCacheHits");
+                const auto misses    = Summarize(record, "text.textLayoutCacheMisses");
+                const uint64_t first = record.steps.empty() ? 0u : CounterValue(record.steps.front(), "resources.textLayout.created").value_or(0u);
+                PrintLine(std::format("    [W6.3] FX11 {} (window, region release {}): text layouts created {} (first step {}), table hits {}, misses {}, "
+                                      "implicit {}\n",
+                                      Fx11::kPhases[phase].name,
+                                      regionRelease ? "on" : "off",
+                                      created.total,
+                                      first,
+                                      hits.total,
+                                      misses.total,
+                                      implicit.total));
+                Require(implicit.total == 0u, "W6.3 FX11: the Tree transitions draw no text through DrawText");
+                if (transition == Fx11::Transition::TreeExpand)
+                    Require(created.total == kNewRows && first == kNewRows,
+                            "W6.3 FX11: a Tree expand creates text layouts for its newly shown rows only, in its first frame and over the animation");
+                else
+                    Require(created.total <= kNewRows + 1u && first == 0u,
+                            "W6.3 FX11: a Tree collapse creates layouts only for the strings that come into view");
+            }
     }
 }
 } // namespace

@@ -281,7 +281,7 @@ inline int RunReceiptCommand(int argc, wchar_t** argv)
     if ((argc != 5 && argc != 6) || ! known || (std::wstring_view(argv[2]) != L"Warp" && std::wstring_view(argv[2]) != L"Hardware"))
     {
         std::fputs("--heap-retention-receipt requires Warp|Hardware, an output directory, an embedded FX<N> (FX9 and FX3 for clause 1) and optionally "
-                   "TableLimit=<n>, TableOff or RegionKeep.\n",
+                   "TableLimit=<n>, TableOff, RegionKeep, DerivedBox or RegionKeep+DerivedBox.\n",
                    stderr);
         return 2;
     }
@@ -308,15 +308,24 @@ inline int RunReceiptCommand(int argc, wchar_t** argv)
             options.beforePhases = [limit](PerformanceFixtures::EmbeddedInstance& instance)
             { instance.View().Controls().DebugSetTextLayoutCacheLimitForTest(limit); };
         }
-        else if (argument == L"RegionKeep")
+        else if (argument == L"RegionKeep" || argument == L"DerivedBox" || argument == L"RegionKeep+DerivedBox")
         {
             // W9.5's baseline: region paints release nothing from the host's text layout table, as before W9.5 (process-wide).
-            experiment = "-region-keep";
-            DxUi::Detail::SetTextLayoutRegionReleaseForTest(false);
+            // DerivedBox: a Tree draws its rows' text into boxes sized bottom - top of moved positions, as before the stable box (process-wide).
+            if (argument.starts_with(L"RegionKeep"))
+            {
+                experiment += "-region-keep";
+                DxUi::Detail::SetTextLayoutRegionReleaseForTest(false);
+            }
+            if (argument.ends_with(L"DerivedBox"))
+            {
+                experiment += "-derived-box";
+                DxUi::Detail::SetTreeNominalTextBoxForTest(false);
+            }
         }
         else
         {
-            std::fputs("--heap-retention-receipt: the experiment is TableLimit=<n>, TableOff or RegionKeep.\n", stderr);
+            std::fputs("--heap-retention-receipt: the experiment is TableLimit=<n>, TableOff, RegionKeep, DerivedBox or RegionKeep+DerivedBox.\n", stderr);
             return 2;
         }
         std::cout << "Experiment" << experiment << " (test seam, set before the first phase)\n";

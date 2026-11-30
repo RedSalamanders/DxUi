@@ -12,6 +12,9 @@ void TestFrameScheduleGatesOnWindowFixtures();
 // W2.8 (Specs/Core/Core_PerformanceAndResources.md, "Format and brush caches") on the window host.
 void TestFormatBrushCacheGatesOnWindowFixtures();
 void TestFormatBrushCachesAcrossDeviceLossAndDpiOnWindowHost();
+// W6.3's stable layout box (Tree suite): FX11's sliding Tree rows draw the same pixels with their nominal box as with the old
+// rectangle, at 100 to 200 %, on the window host.
+void TestTreeNominalTextBoxDrawsTheSamePixelsOnWindowHost();
 // DxUi.ControlTests.exe --fixture-frame-hashes <FX<N>[@variant]> <output>: a hash of a full frame per step on the window host.
 int RunWindowFixtureFrameHashCommand(int argc, wchar_t** argv);
 void TestTooltipDeadlineGatesOnWindowFx14();

@@ -13,3 +13,6 @@ void TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint();
 // off, and the behaviour before W9.5 through the seam as the negative control.
 void TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion();
 void TestRetainedTextLayoutsWindowRegionPaintReleasesWhatLeftItsRegion();
+// W6.3's stable layout box: a Tree row presented at many fractional positions creates one layout per string (its label and its
+// expander glyph) and then only hits; with the old rectangle (the seam off, the negative control) it creates more.
+void TestRetainedTextLayoutsSlidingTreeRowCreatesOneLayoutPerString();

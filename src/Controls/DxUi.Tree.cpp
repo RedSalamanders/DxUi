@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Support/Diagnostics.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 namespace DxUi
@@ -19,6 +20,10 @@ namespace DxUi
 namespace
 {
 using TreeModelQueryGuard = BorrowedControlModelGuard<Tree, ITreeModel>;
+
+// A row's text boxes have the row's nominal size wherever the row is drawn (W6.3's stable layout box); off, as before, their
+// size is bottom - top of the row's positions (Detail::SetTreeNominalTextBoxForTest).
+bool g_treeNominalTextBox = true;
 
 constexpr float kTreeBadgeMinWidthDip           = 28.0f;
 constexpr float kTreeBadgeMinHeightDip          = 16.0f;
@@ -214,8 +219,13 @@ void DrawTreeRow(ControlHost& host,
                  float alpha,
                  FlowDirection flowDirection,
                  const std::optional<Tree::TypographyOverride>& typographyOverride,
-                 bool neutralDecorations) noexcept
+                 bool neutralDecorations,
+                 const TreeItemLayoutMetrics* nominal) noexcept
 {
+    // With `nominal` (the same item's metrics at a row top of 0), each text box is drawn at its place in `layout` with its size
+    // in `nominal`: the row's resting size, not bottom - top of two moved positions (Tree::Paint, stable layout box).
+    const auto origin  = [](const D2D1_RECT_F& rect) noexcept { return D2D1::Point2F(rect.left, rect.top); };
+    const auto boxSize = [](const D2D1_RECT_F& rect) noexcept { return D2D1::SizeF(rect.right - rect.left, rect.bottom - rect.top); };
     // A row fading in or out draws its faded colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(host, alpha < 1.0f);
     const TreeResolvedRowVisuals rowVisuals =
@@ -242,25 +252,38 @@ void DrawTreeRow(ControlHost& host,
 
     if (layout.hasExpander)
     {
-        DrawDisclosureChevron(host,
-                              layout.expanderRect,
-                              expanderProgress,
-                              WithAlpha(rowVisuals.expander, alpha),
-                              flowDirection == FlowDirection::RightToLeft ? ChevronDirection::Left : ChevronDirection::Right);
+        const ChevronDirection collapsed = flowDirection == FlowDirection::RightToLeft ? ChevronDirection::Left : ChevronDirection::Right;
+        if (nominal)
+            DrawDisclosureChevron(
+                host, layout.expanderRect, boxSize(nominal->expanderRect), expanderProgress, WithAlpha(rowVisuals.expander, alpha), collapsed);
+        else
+            DrawDisclosureChevron(host, layout.expanderRect, expanderProgress, WithAlpha(rowVisuals.expander, alpha), collapsed);
     }
 
     if (layout.hasIcon)
     {
         const D2D1_COLOR_F iconColor = WithAlpha(rowVisuals.icon, alpha);
-        DrawCenteredText(host,
-                         item.iconText,
-                         layout.iconRect,
-                         ResolveIconTextFontRole(item.iconText),
-                         iconColor,
-                         DWRITE_TEXT_ALIGNMENT_CENTER,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         false,
-                         flowDirection);
+        if (nominal)
+            DrawCenteredTextBox(host,
+                                item.iconText,
+                                origin(layout.iconRect),
+                                boxSize(nominal->iconRect),
+                                ResolveIconTextFontRole(item.iconText),
+                                iconColor,
+                                DWRITE_TEXT_ALIGNMENT_CENTER,
+                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                false,
+                                flowDirection);
+        else
+            DrawCenteredText(host,
+                             item.iconText,
+                             layout.iconRect,
+                             ResolveIconTextFontRole(item.iconText),
+                             iconColor,
+                             DWRITE_TEXT_ALIGNMENT_CENTER,
+                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                             false,
+                             flowDirection);
     }
 
     if (layout.hasBadge)
@@ -270,15 +293,27 @@ void DrawTreeRow(ControlHost& host,
         else
         {
             DrawRoundedRect(host, layout.badgeRect, WithAlpha(rowVisuals.badgeFill, alpha), transparent, 9.0f);
-            DrawCenteredText(host,
-                             item.badgeText,
-                             layout.badgeRect,
-                             FontRole::Small,
-                             WithAlpha(rowVisuals.badgeText, alpha),
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                             false,
-                             flowDirection);
+            if (nominal)
+                DrawCenteredTextBox(host,
+                                    item.badgeText,
+                                    origin(layout.badgeRect),
+                                    boxSize(nominal->badgeRect),
+                                    FontRole::Small,
+                                    WithAlpha(rowVisuals.badgeText, alpha),
+                                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                    false,
+                                    flowDirection);
+            else
+                DrawCenteredText(host,
+                                 item.badgeText,
+                                 layout.badgeRect,
+                                 FontRole::Small,
+                                 WithAlpha(rowVisuals.badgeText, alpha),
+                                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                 false,
+                                 flowDirection);
         }
     }
 
@@ -295,8 +330,26 @@ void DrawTreeRow(ControlHost& host,
         if (dc && format)
         {
             if (auto* brush = host.GetSolidBrush(textColor))
-                DrawHostText(host, dc, item.text, format, layout.textRect, brush, kTextDrawOptions);
+            {
+                if (nominal)
+                    DrawHostText(host, dc, item.text, format, origin(layout.textRect), boxSize(nominal->textRect), brush, kTextDrawOptions);
+                else
+                    DrawHostText(host, dc, item.text, format, layout.textRect, brush, kTextDrawOptions);
+            }
         }
+    }
+    else if (nominal)
+    {
+        DrawCenteredTextBox(host,
+                            item.text,
+                            origin(layout.textRect),
+                            boxSize(nominal->textRect),
+                            FontRole::Body,
+                            textColor,
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                            false,
+                            flowDirection);
     }
     else
     {
@@ -313,6 +366,14 @@ void DrawTreeRow(ControlHost& host,
 }
 
 } // namespace
+
+namespace Detail
+{
+void SetTreeNominalTextBoxForTest(bool enabled) noexcept
+{
+    g_treeNominalTextBox = enabled;
+}
+} // namespace Detail
 
 std::optional<size_t> ITreeModel::FindVisibleItemById(uint64_t itemId) const noexcept
 {
@@ -1472,12 +1533,13 @@ void Tree::Paint(ControlHost& host) const
             continue;
         }
 
-        const bool selected          = IsItemSelected(item.id);
-        const bool current           = _focusedItemId && _focusedItemId.value() == item.id;
-        const bool hovered           = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
-        const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
-        const float expanderProgress = theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
-        paintedTurningChevron        = paintedTurningChevron || isTurning(item.id);
+        const bool selected                 = IsItemSelected(item.id);
+        const bool current                  = _focusedItemId && _focusedItemId.value() == item.id;
+        const bool hovered                  = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
+        const bool keyboardFocused          = current && HasFocus() && host.IsKeyboardFocusVisible();
+        const float expanderProgress        = theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
+        paintedTurningChevron               = paintedTurningChevron || isTurning(item.id);
+        const TreeItemLayoutMetrics nominal = ComputeItemLayoutMetrics(host, 0.0f, item);
         DrawTreeRow(host,
                     theme,
                     layout,
@@ -1491,7 +1553,8 @@ void Tree::Paint(ControlHost& host) const
                     rowAlpha,
                     GetFlowDirection(),
                     _typographyOverride,
-                    _appearance.neutralDecorations);
+                    _appearance.neutralDecorations,
+                    g_treeNominalTextBox ? &nominal : nullptr);
     }
 
     if (animateTreeExpansion && _treeExpansionAnimation.has_value() && ! _treeExpansionAnimation->toExpanded)
@@ -1523,11 +1586,12 @@ void Tree::Paint(ControlHost& host) const
                     continue;
                 }
 
-                const bool selected          = IsItemSelected(removedItem.id);
-                const bool current           = _focusedItemId && _focusedItemId.value() == removedItem.id;
-                const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
-                const float expanderProgress = theme.reducedMotion ? 0.0f : GetExpanderProgress(removedItem.id, false, nowTickMs);
-                paintedTurningChevron        = paintedTurningChevron || isTurning(removedItem.id);
+                const bool selected                 = IsItemSelected(removedItem.id);
+                const bool current                  = _focusedItemId && _focusedItemId.value() == removedItem.id;
+                const bool keyboardFocused          = current && HasFocus() && host.IsKeyboardFocusVisible();
+                const float expanderProgress        = theme.reducedMotion ? 0.0f : GetExpanderProgress(removedItem.id, false, nowTickMs);
+                paintedTurningChevron               = paintedTurningChevron || isTurning(removedItem.id);
+                const TreeItemLayoutMetrics nominal = ComputeItemLayoutMetrics(host, 0.0f, removedItem);
                 DrawTreeRow(host,
                             theme,
                             layout,
@@ -1541,7 +1605,8 @@ void Tree::Paint(ControlHost& host) const
                             1.0f - progress,
                             GetFlowDirection(),
                             _typographyOverride,
-                            _appearance.neutralDecorations);
+                            _appearance.neutralDecorations,
+                            g_treeNominalTextBox ? &nominal : nullptr);
             }
         }
     }

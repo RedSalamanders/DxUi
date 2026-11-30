@@ -445,6 +445,8 @@ The heap retention gates ([receipt](../Measurements/PerformanceAndMotion_2026-11
 ./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX9 TableLimit=64 # experiment: a smaller host layout table
 ./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX5 RegionKeep # any embedded fixture; baseline: region paints release nothing (before W9.5)
 ./.build/x64/Release/DxUi.ControlTests.exe --fixture-receipt FX1 <out.json> RegionKeep  # the window host's receipt with the same baseline
+./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX11 DerivedBox # baseline: Tree rows' text boxes sized from moved positions (before the stable box); RegionKeep+DerivedBox combines both
+./.build/x64/Release/DxUi.ControlTests.exe --fixture-receipt FX11 <out.json> DerivedBox  # the window host's receipt with the same baseline
 ./.build/x64/Release/DxUi.EmbeddedTests.exe --grid-hide-release Hardware Runs FX9          # the Grid cell probe's swept hide figure
 ./.build/x64/Release/DxUi.ControlTests.exe --heap-retention <out.json> 5 5 --no-activate   # fresh FX13 window processes, hardware and WARP
 ./.build/x64/Release/DxUi.ControlTests.exe --heap-retention-bare <out.json> 5 5 --no-activate # attribution: a device stack without DxUi, released and created again twice

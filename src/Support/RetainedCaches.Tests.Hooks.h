@@ -33,6 +33,11 @@ void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
 // same-binary baseline of the W9.5 receipt and the negative control of its tests. Set it between paints.
 void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept;
 [[nodiscard]] bool TextLayoutRegionReleaseEnabled() noexcept;
+// A Tree draws a row's text, icon, badge and expander glyph at the row's origin with the row's nominal box size (on by default,
+// process-wide). Off, it draws them into rectangles whose size is bottom - top of the row's positions, as before: a row sliding
+// over fractional positions then lands on neighbouring float sizes, each a new key of the host's layout table. The same-binary
+// baseline of the stable-box measurements and the old computation of its pixel proof. Set it between paints.
+void SetTreeNominalTextBoxForTest(bool enabled) noexcept;
 // The frame verifier of paint regions and culling (W4.10), dormant until a test program turns it on (the Debug test programs
 // do, for every suite). While on, every embedded preparation that painted a region, culled a child or skipped a clip paints
 // the same scene again, at the same time, whole and with regions and culling off, into a scratch surface it creates and

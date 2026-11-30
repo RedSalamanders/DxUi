@@ -1128,3 +1128,90 @@ void TestRetainedTextLayoutsWindowRegionPaintReleasesWhatLeftItsRegion()
     CheckRegionScenario(verified, true, "window host");
     CheckRegionScenario(RunWindowRegionScenario(false, false), false, "window host");
 }
+
+namespace
+{
+struct SlideTotals
+{
+    uint64_t created = 0u, hits = 0u, misses = 0u, implicit = 0u, firstCreated = 0u;
+    std::vector<std::vector<uint8_t>> frames;
+};
+
+// One Tree of a folder and two items, moved down by a fractional amount each frame (60 positions over 22.2 DIP), every
+// frame a whole paint on an embedded view; the work of every frame after the first, and every frame's pixels.
+SlideTotals SlideTreeRows(bool nominalBox)
+{
+    Detail::SetTreeNominalTextBoxForTest(nominalBox);
+    constexpr UINT kWidth = 320u, kHeight = 240u;
+    GraphicsFixture gpu;
+    gpu.width  = kWidth;
+    gpu.height = kHeight;
+    RequireSucceeded(gpu.Create(), "slide WARP device");
+    std::shared_ptr<GraphicsDevice> graphics;
+    RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), graphics), "slide graphics device");
+    EmbeddedHost view;
+    RequireSucceeded(view.Attach(std::move(graphics), StoppedTestClock()), "slide view attaches");
+    auto theme          = MakeDefaultThemePalette(true);
+    theme.reducedMotion = true;
+    view.Controls().SetTheme(theme);
+    MutableTreeModel model;
+    model.SetVisibleItems({TreeItemData{.id = 1, .text = L"Folder", .hasChildren = true, .expanded = true},
+                           TreeItemData{.id = 2, .parentId = 1, .text = L"First item", .depth = 1},
+                           TreeItemData{.id = 3, .parentId = 1, .text = L"Second item", .depth = 1}});
+    auto root  = std::make_unique<Panel>();
+    auto* tree = root->AddChild<Tree>();
+    tree->SetModel(&model);
+    view.Controls().SetRoot(std::move(root));
+    SlideTotals totals;
+    for (size_t frame = 0u; frame < 60u; ++frame)
+    {
+        const float top = 4.0f + static_cast<float>(frame) * 0.3713f;
+        tree->SetBounds(D2D1::RectF(8.0f, top, 248.0f, top + 120.0f));
+        view.MarkDirty();
+        const Detail::WorkCounterScope scope;
+        RequireSucceeded(view.Prepare(kWidth, kHeight), "slide preparation");
+        const Detail::WorkCounters work = scope.Delta();
+        gpu.Bind();
+        RequireSucceeded(view.Composite(gpu.context.get(), gpu.Viewport()), "slide composition");
+        std::vector<uint8_t> pixels;
+        RequireSucceeded(gpu.Read(pixels), "slide readback");
+        totals.frames.push_back(std::move(pixels));
+        if (frame == 0u)
+        {
+            totals.firstCreated = work.resources.textLayout.created;
+            continue;
+        }
+        totals.created += work.resources.textLayout.created;
+        totals.hits += work.text.textLayoutCacheHits;
+        totals.misses += work.text.textLayoutCacheMisses;
+        totals.implicit += work.resources.implicitTextLayout.created;
+    }
+    view.Detach();
+    Detail::SetTreeNominalTextBoxForTest(true);
+    return totals;
+}
+} // namespace
+
+void TestRetainedTextLayoutsSlidingTreeRowCreatesOneLayoutPerString()
+{
+    const SlideTotals nominal = SlideTreeRows(true);
+    const SlideTotals derived = SlideTreeRows(false);
+    std::cerr << std::format("    [W6.3] a Tree sliding over 60 fractional positions: first frame {} layouts; then created {}, hits {}, misses {} "
+                             "(old rectangle: created {}, hits {}, misses {})\n",
+                             nominal.firstCreated,
+                             nominal.created,
+                             nominal.hits,
+                             nominal.misses,
+                             derived.created,
+                             derived.hits,
+                             derived.misses);
+    // Three labels and the folder's expander glyph.
+    Require(nominal.firstCreated == 4u, "the first frame lays out each of the Tree's strings once");
+    Require(nominal.created == 0u && nominal.misses == 0u && nominal.implicit == 0u && nominal.hits == 59u * 4u,
+            "a sliding Tree row hits its one layout in every later frame");
+    Require(derived.created > 0u, "negative control: with the old rectangle the sliding rows lay their strings out again");
+    size_t differing = 0u;
+    for (size_t frame = 0u; frame < nominal.frames.size(); ++frame)
+        differing += nominal.frames[frame] != derived.frames[frame] ? 1u : 0u;
+    Require(differing == 0u, "the nominal box draws the same pixels as the old rectangle at every position");
+}

@@ -525,6 +525,30 @@ struct TextLayoutCacheAccess final
                      const D2D1_RECT_F& rect,
                      ID2D1Brush* brush,
                      D2D1_DRAW_TEXT_OPTIONS options) noexcept;
+    // The same at a box given as its origin and its size: the size is the key's and the layout's as given, never derived from
+    // two positions (a row sliding over fractional positions keeps its resting size).
+    static void Draw(ControlHost& host,
+                     ID2D1RenderTarget* target,
+                     std::wstring_view text,
+                     IDWriteTextFormat* format,
+                     D2D1_POINT_2F origin,
+                     D2D1_SIZE_F size,
+                     ID2D1Brush* brush,
+                     D2D1_DRAW_TEXT_OPTIONS options) noexcept;
+
+private:
+    // Both: `rect` is the box DrawText and the ink use, `width` and `height` the box size the key and the layout use.
+    static void DrawBox(ControlHost& host,
+                        ID2D1RenderTarget* target,
+                        std::wstring_view text,
+                        IDWriteTextFormat* format,
+                        const D2D1_RECT_F& rect,
+                        float width,
+                        float height,
+                        ID2D1Brush* brush,
+                        D2D1_DRAW_TEXT_OPTIONS options) noexcept;
+
+public:
     // A host paint: nested paints share the outer one's paint and generation. A whole paint starts a generation; a paint of a
     // region only (W4.10), the rectangles `region` in device pixels of the view, starts none. Each outermost paint is a new
     // paint serial, which tells the entries a paint drew from those it did not.
@@ -1483,6 +1507,35 @@ void DrawHostText(ControlHost& host,
                   const D2D1_RECT_F& rect,
                   ID2D1Brush* brush,
                   D2D1_DRAW_TEXT_OPTIONS options) noexcept;
+// The same box given as its origin and its size. A control whose box moves over fractional positions passes its nominal size
+// here, so the box is not bottom - top of two moved positions (which lands on neighbouring floats from frame to frame and
+// would be a new key of the host's layout table each time).
+void DrawHostText(ControlHost& host,
+                  ID2D1RenderTarget* target,
+                  std::wstring_view text,
+                  IDWriteTextFormat* format,
+                  D2D1_POINT_2F origin,
+                  D2D1_SIZE_F size,
+                  ID2D1Brush* brush,
+                  D2D1_DRAW_TEXT_OPTIONS options) noexcept;
+// DrawCenteredText's format and brush, drawn at `origin` with the box size `size` (see the DrawHostText above).
+void DrawCenteredTextBox(ControlHost& host,
+                         std::wstring_view text,
+                         D2D1_POINT_2F origin,
+                         D2D1_SIZE_F size,
+                         FontRole fontRole,
+                         const D2D1_COLOR_F& color,
+                         DWRITE_TEXT_ALIGNMENT alignment,
+                         DWRITE_PARAGRAPH_ALIGNMENT paragraphAlignment,
+                         bool wrap,
+                         FlowDirection flowDirection) noexcept;
+// DrawDisclosureChevron whose glyph box has the size `glyphBox` (the rotation and the checks still use `rect`).
+void DrawDisclosureChevron(ControlHost& host,
+                           const D2D1_RECT_F& rect,
+                           D2D1_SIZE_F glyphBox,
+                           float expandedProgress,
+                           const D2D1_COLOR_F& color,
+                           ChevronDirection collapsedDirection) noexcept;
 
 void DrawCenteredText(ControlHost& host,
                       std::wstring_view text,

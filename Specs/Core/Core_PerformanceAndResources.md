@@ -1287,7 +1287,12 @@ keeps one table (`ControlHost::_textLayoutCache`, a registered retained cache) i
 cell tables above (32 ways a set; 32 entries growing to 2,048, `kTextLayoutCacheMaxEntries`). An entry is keyed by the whole string (hashed to choose
 its set, compared in full on a hit, which allocates nothing), its text format (held by the entry, so a released format's
 address can never match) and the exact width and height of the box. Its layout is created with that format at that size
-and drawn at the box's origin with the caller's draw options; that draws exactly what `DrawText` draws. A host text
+and drawn at the box's origin with the caller's draw options; that draws exactly what `DrawText` draws. A box given as a
+rectangle has the size `right - left` by `bottom - top`. A box that moves over fractional positions would get, from those
+two subtractions, a size that lands on neighbouring floats from frame to frame (28 and 27.9999962), each a new key; such a
+caller gives its box as an origin and a size instead (an internal `DrawHostText` overload), the size being its nominal one,
+the same at rest and in motion. A `Tree` row does so: a row that only slides hits its one entry in every frame, so an expand
+creates layouts for its new rows only and a collapse only for the strings that come into view (`FX11`, plan item `W6.3`). A host text
 format is immutable once created: the key holds a format by identity and hashes only its size, weight, style, stretch,
 alignments, wrapping and reading direction, so a format changed afterwards would be drawn with layouts made before the
 change. Debug builds compare, on every hit, the format's trimming, line spacing, flow direction, tab stop, locale and

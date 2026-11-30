@@ -6742,6 +6742,32 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
                                  ID2D1Brush* brush,
                                  D2D1_DRAW_TEXT_OPTIONS options) noexcept
 {
+    DrawBox(host, target, text, format, rect, rect.right - rect.left, rect.bottom - rect.top, brush, options);
+}
+
+void TextLayoutCacheAccess::Draw(ControlHost& host,
+                                 ID2D1RenderTarget* target,
+                                 std::wstring_view text,
+                                 IDWriteTextFormat* format,
+                                 D2D1_POINT_2F origin,
+                                 D2D1_SIZE_F size,
+                                 ID2D1Brush* brush,
+                                 D2D1_DRAW_TEXT_OPTIONS options) noexcept
+{
+    DrawBox(
+        host, target, text, format, D2D1::RectF(origin.x, origin.y, origin.x + size.width, origin.y + size.height), size.width, size.height, brush, options);
+}
+
+void TextLayoutCacheAccess::DrawBox(ControlHost& host,
+                                    ID2D1RenderTarget* target,
+                                    std::wstring_view text,
+                                    IDWriteTextFormat* format,
+                                    const D2D1_RECT_F& rect,
+                                    const float width,
+                                    const float height,
+                                    ID2D1Brush* brush,
+                                    D2D1_DRAW_TEXT_OPTIONS options) noexcept
+{
     if (! target || ! format || ! brush)
         return;
     const auto drawText = [&]() noexcept
@@ -6764,8 +6790,6 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
     // DrawText of an empty string draws nothing (the equivalence oracle compares it).
     if (text.empty())
         return;
-    const float width             = rect.right - rect.left;
-    const float height            = rect.bottom - rect.top;
     IDWriteFactory* const factory = host._dwriteFactory.get();
     if (host._textLayoutPaintDepth == 0u || ! factory || text.size() > kMaxRetainedTextLayoutUnits || ! (width > 0.0f) || ! (height > 0.0f) ||
         ! std::isfinite(width) || ! std::isfinite(height))
@@ -7018,6 +7042,18 @@ void DrawHostText(ControlHost& host,
                   D2D1_DRAW_TEXT_OPTIONS options) noexcept
 {
     TextLayoutCacheAccess::Draw(host, target, text, format, rect, brush, options);
+}
+
+void DrawHostText(ControlHost& host,
+                  ID2D1RenderTarget* target,
+                  std::wstring_view text,
+                  IDWriteTextFormat* format,
+                  D2D1_POINT_2F origin,
+                  D2D1_SIZE_F size,
+                  ID2D1Brush* brush,
+                  D2D1_DRAW_TEXT_OPTIONS options) noexcept
+{
+    TextLayoutCacheAccess::Draw(host, target, text, format, origin, size, brush, options);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS

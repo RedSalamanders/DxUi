@@ -23,6 +23,7 @@
 #include <dxgi.h>
 #include <psapi.h>
 
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <iomanip>
@@ -798,6 +799,73 @@ void TestFormatBrushCachesAcrossDeviceLossAndDpiOnWindowHost()
     Require(incremental.bgraPixels == fresh.bgraPixels, "W2.8: after a DPI change with 120 formats live the window host draws what a fresh host draws");
 }
 
+namespace
+{
+// FX11's warm-up, then its 60 Hz Tree expand and collapse windows on the fixture clock (held between steps), on the window
+// host at `dpi`: the full frame captured after every step of the two Tree windows.
+std::vector<std::vector<uint8_t>> Fx11TreeWindowFrames(float dpi, bool nominalBox)
+{
+    DxUi::Detail::SetTreeNominalTextBoxForTest(nominalBox);
+    const Variant variant{"scaled", static_cast<UINT>(480.0f * dpi / 96.0f), static_cast<UINT>(360.0f * dpi / 96.0f), dpi, false};
+    std::vector<std::vector<uint8_t>> frames;
+    {
+        WindowInstance instance;
+        instance.Instantiate(Fx11::kDefinition);
+        instance.Create(variant);
+        for (size_t step = 0u; step < Fx11::kPhases[Fx11::kWarm].steps; ++step)
+        {
+            instance.Step(Fx11::kWarm, step);
+            instance.Frame();
+        }
+        for (const Fx11::Transition transition : {Fx11::Transition::TreeExpand, Fx11::Transition::TreeCollapse})
+        {
+            const size_t phase = Fx11::PhaseIndex(1u, transition); // 60 Hz
+            for (size_t step = 0u; step < Fx11::kPhases[phase].steps; ++step)
+            {
+                instance.Step(phase, step);
+                instance.Frame();
+                DxUi::WindowHostBitmapCapture capture;
+                Require(instance.Host().DebugCaptureBitmap(capture, true), "an FX11 Tree frame is captured on the window host");
+                frames.push_back(std::move(capture.bgraPixels));
+            }
+        }
+    }
+    DxUi::Detail::SetTreeNominalTextBoxForTest(true);
+    return frames;
+}
+} // namespace
+
+// W6.3's stable layout box, pixel proof on the window host: a Tree row drawn at its origin with its nominal box size draws
+// exactly what the old rectangle (bottom - top of the moved positions) drew, in every sampled frame of an expand and a
+// collapse (25 fixture-clock times each, 0 to 400 ms of a 320 ms slide), at 100, 125, 150 and 200 %. The frames move (most
+// differ from the one before), so the comparison is not of still images.
+void TestTreeNominalTextBoxDrawsTheSamePixelsOnWindowHost()
+{
+    for (const float dpi : {96.0f, 120.0f, 144.0f, 192.0f})
+    {
+        const auto derived = Fx11TreeWindowFrames(dpi, false);
+        const auto nominal = Fx11TreeWindowFrames(dpi, true);
+        Require(derived.size() == nominal.size() && derived.size() >= 16u, "both FX11 Tree plays capture every step");
+        size_t differingPixels = 0u, differingFrames = 0u, movingFrames = 0u;
+        for (size_t frame = 0u; frame < derived.size(); ++frame)
+        {
+            Require(derived[frame].size() == nominal[frame].size(), "FX11 Tree frames have one size");
+            size_t pixels = 0u;
+            for (size_t offset = 0u; offset + 4u <= derived[frame].size(); offset += 4u)
+                pixels += std::memcmp(derived[frame].data() + offset, nominal[frame].data() + offset, 4u) != 0 ? 1u : 0u;
+            differingPixels += pixels;
+            differingFrames += pixels != 0u ? 1u : 0u;
+            movingFrames += frame > 0u && derived[frame] != derived[frame - 1u] ? 1u : 0u;
+            if (pixels != 0u)
+                std::cerr << "FX11 Tree (window, " << dpi << " DPI) frame " << frame << ": " << pixels << " pixels differ\n";
+        }
+        std::cerr << "    [W6.3] FX11 Tree expand and collapse (window, " << dpi << " DPI): " << derived.size() << " frames, " << movingFrames << " moving, "
+                  << differingFrames << " differing, " << differingPixels << " pixels differ\n";
+        Require(movingFrames >= 16u, "the sampled FX11 Tree frames show the rows moving");
+        Require(differingPixels == 0u, "W6.3: a Tree row drawn with its nominal box draws the same pixels as the old rectangle");
+    }
+}
+
 int RunWindowFixtureFrameHashCommand(int argc, wchar_t** argv)
 {
     if (argc != 4)
@@ -857,16 +925,21 @@ int RunWindowFixtureReceiptCommand(int argc, wchar_t** argv)
 {
     const bool interactive = argc == 5 && std::wstring_view(argv[4]) == L"--interactive";
     // W9.5's same-binary baseline: region paints release nothing from the host's text layout table, as before W9.5.
-    const bool regionKeep = argc == 5 && std::wstring_view(argv[4]) == L"RegionKeep";
-    if (argc != 4 && ! interactive && ! regionKeep)
+    // DerivedBox: a Tree draws its rows' text into boxes sized bottom - top of moved positions, as before the stable box; it combines with RegionKeep.
+    const std::wstring_view experiment = argc == 5 ? std::wstring_view(argv[4]) : std::wstring_view();
+    const bool regionKeep              = experiment == L"RegionKeep" || experiment == L"RegionKeep+DerivedBox";
+    const bool derivedBox              = experiment == L"DerivedBox" || experiment == L"RegionKeep+DerivedBox";
+    if (argc != 4 && ! interactive && ! regionKeep && ! derivedBox)
     {
         std::fputs("--fixture-receipt requires FX<N>[@variant] and an output path, and --interactive for an interactive-only fixture "
-                   "(or RegionKeep, W9.5's baseline).\n",
+                   "(or RegionKeep, W9.5's baseline; DerivedBox, the stable box's baseline; or RegionKeep+DerivedBox).\n",
                    stderr);
         return 2;
     }
     if (regionKeep)
         DxUi::Detail::SetTextLayoutRegionReleaseForTest(false);
+    if (derivedBox)
+        DxUi::Detail::SetTreeNominalTextBoxForTest(false);
     const FixtureSelection selection = ParseSelection(argv[2]);
     const Definition* definition     = FindFixture(selection.id);
     const Variant* variant           = definition ? FindVariant(*definition, selection.variant) : nullptr;
