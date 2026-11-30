@@ -90,40 +90,6 @@ struct SemanticHeading
 };
 namespace Detail
 {
-// Library-private storage of a semantic publication. The public records above are computed from it when read; no
-// consumer names these.
-struct SemanticElementData
-{
-    SemanticElementData() : name(0u, L' '), destination(0u, L' '), title(0u, L' ')
-    {
-    }
-    SemanticElementData(const SemanticElementData&)            = default;
-    SemanticElementData& operator=(const SemanticElementData&) = default;
-    SemanticRole role{};
-    MarkdownRange source, display, taskMarker;
-    std::size_t parent = MarkdownNoNode, firstChild = MarkdownNoNode, nextSibling = MarkdownNoNode;
-    std::uint64_t blockIdentity{};
-    std::size_t syntaxNode = MarkdownNoNode;
-    unsigned heading{};
-    MarkdownTask task{};
-    MarkdownAlignment alignment{};
-    bool tableHeader{}, nativeHtml{}, wiki{}, disclosureExpanded{};
-    std::size_t rows{}, columns{};
-    unsigned imageWidth{}, imageHeight{};
-    std::wstring name, destination, title;
-};
-struct SemanticHeadingData
-{
-    SemanticHeadingData() : name(0u, L' '), slug(0u, L' ')
-    {
-    }
-    SemanticHeadingData(const SemanticHeadingData&)            = default;
-    SemanticHeadingData& operator=(const SemanticHeadingData&) = default;
-    std::size_t element{};
-    unsigned level{};
-    MarkdownRange source, target;
-    std::wstring name, slug;
-};
 struct SemanticDisplayMapAccess;
 } // namespace Detail
 // Internal navigation never changes source. Generated backlinks own an empty
@@ -184,8 +150,8 @@ public:
 
 private:
     SemanticDisplayMap() noexcept = default;
-    // Today the publication keeps one flat map; block-shared storage replaces it without changing this surface.
-    std::shared_ptr<const SourceDisplayMap> map_;
+    // The publication's block storage (library-private): one display piece and its spans per top-level block.
+    const Detail::SemanticProjectionIndex* index_{};
     friend class SemanticDocument;
     friend class SemanticBuilder;
     friend struct Detail::SemanticDisplayMapAccess;
@@ -263,16 +229,11 @@ private:
     std::uint64_t identity_{};
     bool hasCallouts_{}, hasPropertiesBody_{};
     SemanticDisplayMap map_;
-    std::vector<Detail::SemanticElementData> elements_;
-    std::vector<SemanticParagraph> paragraphs_;
-    std::vector<SemanticNavigation> navigation_;
-    std::vector<Detail::SemanticHeadingData> headings_;
-    std::vector<StyleRun> runs_, sourceRuns_;
     // Optional document-level state keeps native graphs out of ordinary inline
     // values and unrelated controls. No SDK/host resource belongs to semantics.
     std::shared_ptr<Detail::SemanticExtensions> extensions_;
-    // Where each top-level block's output starts, so the next revision can
-    // reuse unchanged blocks. Library-private; never part of the published values.
+    // The records, display text and spans: one immutable body per top-level block, shared with the publications before
+    // and after this one, behind a two-level index (library-private; DxUi.SemanticExtensions.h).
     std::shared_ptr<const Detail::SemanticProjectionIndex> projection_;
     std::size_t sourceBlock_ = MarkdownNoNode;
     friend class SemanticBuilder;

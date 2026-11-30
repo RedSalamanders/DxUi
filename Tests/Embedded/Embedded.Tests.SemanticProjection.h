@@ -1,7 +1,8 @@
 #pragma once
 // W7.1 gate on FX8 (plan item W7.1, block-incremental semantic projection, part 1): one-character inserts and Enter
 // presses in the rich typing fixture build only the edited top-level block of the semantic document. The unchanged blocks
-// are still copied, O(document) per edit; the copy counters are printed (and recorded by the receipts), not bounded here.
+// are shared by reference (commit 6): no element or display unit is copied; the bytes copied (index entries, root,
+// document-level objects) are printed and recorded by the receipts, not bounded here.
 // Included by Embedded.Tests.Embedded.cpp after Embedded.Tests.PerformanceFixtures.h; uses its Check.
 #include "Embedded.Tests.PerformanceFixtureFx8.h"
 #include "Embedded.Tests.PerformanceFixtures.h"
@@ -39,8 +40,7 @@ inline void TestFx8RebuildsOnlyTheEditedBlock()
         Check(full == 0u && builds.minimum >= 1u, "every FX8 edit builds the semantic document incrementally");
         Check(elements.maximum <= (phase == "enter" ? kEnterElements : kInsertElements),
               "FX8 builder work per edit is at most the edited block (plus the document root)");
-        Check(written.maximum < units.minimum, "FX8 display units built per edit are a fraction of the copied ones");
-        Check(copied.minimum > 0u && bytes.minimum > 0u, "FX8 copied work is counted (it remains O(document) per edit)");
+        Check(units.maximum == 0u && copied.maximum == 0u, "FX8 shares the unchanged blocks: no element or display unit is copied");
     }
     const auto arrows = summarize("arrow", "rich.elementsBuilt");
     Check(arrows.maximum == 0u, "FX8 arrow keys build no semantic element");

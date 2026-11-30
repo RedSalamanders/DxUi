@@ -5981,21 +5981,13 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
         {
             const auto& map     = document->Map();
             const auto position = map.ToDisplay(selection.caret);
-            // The word and text-element rules read the whole display text: one view of the publication while it is stored
-            // in one piece (assembled by the window otherwise).
-            const RichText::Detail::TextWindow displayWindow(map.Display());
-            const auto display = displayWindow.substr(0u);
+            // The word and text-element rules read a window of the display text around the position (the stored pieces
+            // there), never the whole document: the results equal the same rules over the whole text (W7.1).
             std::pair<size_t, size_t> range;
-            if (byWord)
-                range =
-                    backwards ? std::pair{FindPreviousWordBoundary(display, position), position} : std::pair{position, FindNextWordBoundary(display, position)};
-            else if (LayoutIsCurrent(host) && _state->layout.Semantic())
+            if (! byWord && LayoutIsCurrent(host) && _state->layout.Semantic())
                 range = _state->layout.DeletionRange(position, backwards);
             else
-            {
-                const auto element = GetTextElementDeletionRange(display, position, backwards);
-                range              = {element.first, element.last};
-            }
+                range = RichText::Detail::SemanticEraseRange(map.Display(), position, byWord, backwards);
             // A raw source client may place its caret inside an entity/object.
             // Visual delete owns that complete token, in either direction.
             for (const auto& span : map.Spans())

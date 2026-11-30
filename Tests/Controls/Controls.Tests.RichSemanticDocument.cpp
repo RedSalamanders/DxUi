@@ -1,8 +1,11 @@
 #include "Controls.Tests.RichSemanticDocument.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MarkdownCorpus.h"
+#include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.NativeFlowchart.h"
 #include "Controls/DxUi.PreparedMath.h"
+#include "Controls/DxUi.RichEditorLayout.h"
+#include "Controls/DxUi.TextElements.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.Footnotes.h"
 #include "Support.Tests.MathCorpus.h"
@@ -12,9 +15,12 @@
 #include "Support.Tests.SemanticProjection.h"
 #include "Support.Tests.SemanticSourceBlock.h"
 #include <DxUi/RichMath.h>
+#include <functional>
 #include <iterator>
+#include <set>
 #include <tuple>
 #include <type_traits>
+#include <wil/resource.h>
 
 namespace
 {
@@ -1211,12 +1217,13 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
         Require(document != nullptr && delta.semanticIncrementalBuilds == 1u, "every insert reuses the unchanged blocks");
         // The edited block: the cut that contains the insert.
         const auto* index = DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document);
-        Require(index && index->blocks.size() >= 2u, "the publication records its block cuts");
+        Require(index && index->Blocks().size() >= 2u, "the publication records its block cuts");
+        const auto blocks = index->Blocks();
         std::size_t block = 0u;
-        while (block + 1u < index->blocks.size() && index->blocks[block + 1u].source.first <= editAt)
+        while (block + 1u < blocks.size() && blocks[block + 1u].source.first <= editAt)
             ++block;
-        const auto& cut  = index->blocks[block];
-        const auto& next = index->blocks[block + 1u];
+        const auto cut  = blocks[block];
+        const auto next = blocks[block + 1u];
         Require(cut.reusedFrom == MarkdownNoNode, "the edited block is the one rebuilt");
         if (delta.elementsBuilt > next.element - cut.element + 1u || delta.displayUnitsWritten > next.display - cut.display)
             std::cout << std::format("  insert {}: built {} written {} reused blocks {} of {}; edited block {} [{}, {}) elements {} units {}\n",
@@ -1224,7 +1231,7 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
                                      delta.elementsBuilt,
                                      delta.displayUnitsWritten,
                                      delta.semanticBlocksReused,
-                                     index->blocks.size() - 1u,
+                                     blocks.size() - 1u,
                                      block,
                                      cut.source.first,
                                      cut.source.last,
@@ -1232,7 +1239,7 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
                                      next.display - cut.display);
         Require(delta.elementsBuilt <= next.element - cut.element + 1u, "elements built per insert are the edited block's plus the document root");
         Require(delta.displayUnitsWritten <= next.display - cut.display, "display units written per insert are at most those of the edited block");
-        Require(delta.semanticBlocksReused + 1u == index->blocks.size() - 1u, "every other top-level block is reused");
+        Require(delta.semanticBlocksReused + 1u == blocks.size() - 1u, "every other top-level block is reused");
         Require(delta.identityMapNodes == 0u, "no identity map of old nodes is built");
         builtTotal += delta.elementsBuilt;
         writtenTotal += delta.displayUnitsWritten;
@@ -1260,7 +1267,7 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
                              map.DisplayLength(),
                              map.Spans().size(),
                              document->Elements().size(),
-                             DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document)->blocks.size() - 1u);
+                             DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document)->BlockCount());
     std::cout << std::format("  per insert (100): elements built {:.1f} (edited block {:.1f}; fresh build {:.1f}), display units written {:.1f} "
                              "(edited block {:.1f}; fresh build {:.1f}), identity map nodes {} (parse: {:.1f})\n",
                              static_cast<double>(builtTotal) / 100.0,
@@ -2045,6 +2052,313 @@ void TestRevision5ShapesReadEveryPublishedValue()
     Require(Revision5Shapes::Hash(changed) != Revision5Shapes::Hash(shape) && Revision5Shapes::Hash(*document) == Revision5Shapes::Hash(shape),
             "the digest covers element names and reproduces itself");
 }
+namespace
+{
+// One editor-like pair: a persistent parser and a persistent builder, so each publication reuses the previous one.
+struct BlockSharingProbe
+{
+    BlockSharingProbe()                                    = default;
+    BlockSharingProbe(const BlockSharingProbe&)            = delete;
+    BlockSharingProbe& operator=(const BlockSharingProbe&) = delete;
+    BlockSharingProbe(BlockSharingProbe&&)                 = delete;
+    BlockSharingProbe& operator=(BlockSharingProbe&&)      = delete;
+    DxUi::RichText::MarkdownParser parser;
+    DxUi::RichText::SemanticBuilder builder;
+    std::uint64_t revision = 1u;
+    std::shared_ptr<const DxUi::RichText::SemanticDocument> Build(const std::wstring& text)
+    {
+        using namespace DxUi::RichText;
+        parser.Begin(text, revision++, MarkdownProfile::RichMarkdown);
+        while (parser.HasPendingPreparation())
+            parser.Advance(1u << 20u);
+        return SemanticProjectionTests::CompleteBuild(builder, parser.Published(), 1u << 20u);
+    }
+};
+struct BlockSharing
+{
+    std::size_t blocks{}, shared{}, rebuilt{}, newSlugs{}, leaves{}, sharedLeaves{};
+};
+// Identity, not equality: every block the new publication took from the old one IS the old one's body (and slug table
+// unless a renumbering replaced it); every other block is a body the old publication does not hold.
+BlockSharing CountBlockSharing(const DxUi::RichText::SemanticDocument& before, const DxUi::RichText::SemanticDocument& after)
+{
+    using namespace DxUi::RichText;
+    const auto* a = Detail::SemanticExtensionAccess::ProjectionIndex(before);
+    const auto* b = Detail::SemanticExtensionAccess::ProjectionIndex(after);
+    Require(a && b && b->previousIdentity == before.Identity(), "the publication names the one it took blocks from");
+    std::set<const Detail::SemanticBlockBody*> old;
+    for (std::size_t block = 0u; block <= a->BlockCount(); ++block)
+        old.insert(a->Body(block));
+    BlockSharing result;
+    result.blocks     = b->BlockCount();
+    const auto blocks = b->Blocks();
+    for (std::size_t block = 0u; block < b->BlockCount(); ++block)
+    {
+        const auto from = blocks[block].reusedFrom;
+        if (from != MarkdownNoNode)
+        {
+            Require(b->Body(block) == a->Body(from), "a block reused from the previous publication is that publication's body");
+            ++result.shared;
+            if (b->Slugs(block) != a->Slugs(from))
+                ++result.newSlugs;
+        }
+        else
+        {
+            Require(! old.contains(b->Body(block)), "a rebuilt block is a new body");
+            ++result.rebuilt;
+        }
+    }
+    Require(b->Body(b->BlockCount()) != a->Body(a->BlockCount()), "the tail is rebuilt");
+    std::set<const Detail::SemanticLeaf*> oldLeaves;
+    for (std::size_t leaf = 0u; leaf < a->LeafCount(); ++leaf)
+        oldLeaves.insert(a->Leaf(leaf));
+    result.leaves = b->LeafCount();
+    for (std::size_t leaf = 0u; leaf < b->LeafCount(); ++leaf)
+        result.sharedLeaves += oldLeaves.contains(b->Leaf(leaf)) ? 1u : 0u;
+    return result;
+}
+} // namespace
+// W7.1 commit 6: after an edit, the unedited blocks of the new publication ARE the previous publication's blocks, for an
+// edit in the first, a middle and the last block, a split, a merge, a deletion of whole blocks and a heading whose slug
+// renumbers later headings; a held old publication still reads its old values; every publication equals a fresh build.
+void TestSemanticBlocksAreSharedAcrossEdits()
+{
+    using namespace DxUi::RichText;
+    std::wstring text;
+    for (int block = 0; block < 300; ++block)
+    {
+        if (block == 5)
+            text += L"## Intro\n\n";
+        else if (block == 100 || block == 200)
+            text += L"## Setup\n\n";
+        else if (block % 10 == 0)
+            text += std::format(L"# Part {}\n\n", block);
+        else
+            text += std::format(L"Paragraph {} with *some* text.\n\n", block);
+    }
+    BlockSharingProbe probe;
+    auto previous = probe.Build(text);
+    Require(previous != nullptr, "the first publication builds");
+    struct Edit
+    {
+        const char* name;
+        std::size_t maximumRebuilt, slugTables;
+        std::function<void(std::wstring&)> apply;
+    };
+    const auto at = [](const std::wstring& value, std::wstring_view needle)
+    {
+        const auto found = value.find(needle);
+        Require(found != std::wstring::npos, "the edit site exists");
+        return found;
+    };
+    const Edit edits[] = {
+        {"first block", 1u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Part 0") + 4u, L"x"); }},
+        {"middle block", 1u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Paragraph 151 ") + 9u, L"y"); }},
+        {"last block", 1u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Paragraph 299 ") + 9u, L"z"); }},
+        {"split a block", 2u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Paragraph 152 with") + 13u, L"\n\nSplit "); }},
+        {"merge two blocks", 1u, 0u, [&](std::wstring& value) { value.erase(at(value, L"text.\n\nParagraph 154 ") + 5u, 2u); }},
+        {"delete whole blocks",
+         1u,
+         0u,
+         [&](std::wstring& value)
+    {
+        const auto first = at(value, L"Paragraph 161 ");
+        value.erase(first, at(value, L"Paragraph 164 ") - first);
+    }},
+        // Intro becomes a second "setup": the later two headings renumber (setup-1, setup-2). Only the edited block is
+        // rebuilt; the two blocks whose slugs change keep their bodies and take new slug tables.
+        {"slug renumbering", 1u, 2u, [&](std::wstring& value) { value.replace(at(value, L"## Intro"), 8u, L"## Setup"); }},
+    };
+    for (const auto& edit : edits)
+    {
+        edit.apply(text);
+        const auto digest = Revision5Shapes::Hash(*previous);
+        const auto held   = previous;
+        const auto next   = probe.Build(text);
+        Require(next != nullptr, "the edited publication builds");
+        const auto sharing = CountBlockSharing(*held, *next);
+        std::cout << std::format("  sharing after {}: {} blocks, {} shared, {} rebuilt, {} new slug tables, {} of {} leaves shared\n",
+                                 edit.name,
+                                 sharing.blocks,
+                                 sharing.shared,
+                                 sharing.rebuilt,
+                                 sharing.newSlugs,
+                                 sharing.sharedLeaves,
+                                 sharing.leaves);
+        Require(sharing.shared + sharing.rebuilt == sharing.blocks && sharing.rebuilt <= edit.maximumRebuilt, "every unedited block is shared");
+        Require(sharing.newSlugs == edit.slugTables, "only the blocks whose slugs change take new slug tables");
+        // A leaf holding a block whose slug table was replaced is copied too (its entries point to the new table).
+        Require(sharing.leaves - sharing.sharedLeaves <= 2u + sharing.newSlugs,
+                "at most the edited leaf and one more are rebuilt, plus leaves of renumbered slugs");
+        Require(Revision5Shapes::Hash(*held) == digest, "the held old publication still reads its old values");
+        SemanticBuilder fresh;
+        SemanticProjectionTests::CompareDocuments(*next, *SemanticProjectionTests::CompleteBuild(fresh, next->Syntax(), 1u << 20u), edit.name);
+        previous = next;
+    }
+    // The old publications released, the last one stands alone.
+    const auto last = previous;
+    previous.reset();
+    probe.builder.Clear();
+    Require(Revision5Shapes::Hash(*last) == Revision5Shapes::Hash(*last), "a publication outlives the builder and the publications before it");
+}
+// W7.1 commit 6: the index stays two-level and bounded through a long session of block insertions and deletions. Every
+// leaf holds at least 16 blocks unless it is the only one, so leaves <= max(1, blocks / 16) and the root rewritten per
+// publication is bounded by that many entries.
+void TestSemanticIndexLeavesStayBounded()
+{
+    using namespace DxUi::RichText;
+    std::vector<std::wstring> blocks;
+    for (int block = 0; block < 400; ++block)
+        blocks.push_back(std::format(L"Block {} text.\n\n", block));
+    SemanticProjectionTests::Random random{0x1EAF0001u};
+    BlockSharingProbe probe;
+    const auto join = [&]
+    {
+        std::wstring text;
+        for (const auto& block : blocks)
+            text += block;
+        return text;
+    };
+    std::size_t maximumLeaves = 0u, maximumRoot = 0u, next = 400u;
+    for (std::size_t edit = 0u; edit < 600u; ++edit)
+    {
+        // Phase one deletes most blocks of every leaf, phase two grows the document again, phase three mixes.
+        const bool remove = edit < 200u ? random.Below(10u) < 9u : edit < 400u ? random.Below(10u) == 0u : random.Below(2u) == 0u;
+        if (remove && blocks.size() > 1u)
+            blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(random.Below(blocks.size())));
+        else
+            blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(random.Below(blocks.size() + 1u)), std::format(L"Inserted {} text.\n\n", next++));
+        const auto document = probe.Build(join());
+        Require(document != nullptr, "every session edit publishes");
+        const auto* index = Detail::SemanticExtensionAccess::ProjectionIndex(*document);
+        const auto count  = index->BlockCount();
+        Require(index->LeafCount() <= std::max<std::size_t>(1u, count / 16u), "leaves are at most max(1, blocks / 16)");
+        for (std::size_t leaf = 0u; leaf < index->LeafCount(); ++leaf)
+            Require((index->LeafCount() == 1u || index->Leaf(leaf)->entries.size() >= 16u) && index->Leaf(leaf)->entries.size() <= 64u,
+                    "every leaf holds 16 to 64 blocks unless it is the only one");
+        const auto rootBytes = index->LeafCount() * sizeof(Detail::SemanticRootEntry);
+        Require(rootBytes <= std::max<std::size_t>(1u, count / 16u) * sizeof(Detail::SemanticRootEntry), "the root is bounded by the leaf bound");
+        maximumLeaves = std::max(maximumLeaves, index->LeafCount());
+        maximumRoot   = std::max(maximumRoot, rootBytes);
+        if (edit % 50u == 0u || edit == 599u)
+        {
+            SemanticBuilder fresh;
+            SemanticProjectionTests::CompareDocuments(
+                *document, *SemanticProjectionTests::CompleteBuild(fresh, document->Syntax(), 1u << 20u), std::format("leaf session edit {}", edit));
+        }
+    }
+    std::cout << std::format("  leaf session: 600 edits, at most {} leaves, root at most {} bytes ({} bytes per root entry), {} blocks at the end\n",
+                             maximumLeaves,
+                             maximumRoot,
+                             sizeof(Detail::SemanticRootEntry),
+                             blocks.size());
+}
+// W7.1 commit 6: the rendered view's collapsed erase reads a window of the display text, never the whole document; its
+// word and text-element results equal the same rules over the whole display text at every probed caret: both edges of
+// every block, an empty block, surrogate pairs, long words and clusters past the window, and the document's ends.
+void TestSemanticEraseBoundedEqualsWholeText()
+{
+    using namespace DxUi::RichText;
+    std::wstring longWord(300u, L'w');
+    std::wstring cjk;
+    for (int unit = 0; unit < 300; ++unit)
+        cjk += static_cast<wchar_t>(0x4E00 + unit);
+    std::wstring flags;
+    for (int pair = 0; pair < 80; ++pair)
+        flags += L"\U0001F1EB\U0001F1F7";
+    const std::wstring documents[] = {
+        L"First \U0001F600 block.\n\n- \n\n\U0001F600\U0001F600 second\n\n# Heading \U0001F468\u200D\U0001F469\u200D\U0001F467\n\nlast",
+        L"alpha beta\n\n" + longWord + L"\n\n" + cjk + L"\n\nend " + flags + L"\n\n" + longWord + L"x",
+        L"> quote one\n> two\n\n| a | b |\n| --- | --- |\n| \U0001F600 | e\u0301 |\n\n```\ncode line\n```\n\nTail."};
+    std::size_t probes = 0u;
+    for (const auto& source : documents)
+    {
+        BlockSharingProbe probe;
+        const auto document = probe.Build(source);
+        Require(document != nullptr, "the erase document publishes");
+        const auto display = document->Map().Display();
+        const auto whole   = TextCopy(display);
+        std::wstring_view piece;
+        Require(! Detail::TextWindow::Piece(display, 0u, display.size(), piece), "the display text is stored in several pieces");
+        std::set<std::size_t> carets{0u, display.size()};
+        for (const auto& cut : Detail::SemanticExtensionAccess::ProjectionIndex(*document)->Blocks())
+            for (const auto offset : {cut.display, cut.display + 1u, cut.display ? cut.display - 1u : 0u})
+                carets.insert(std::min(offset, display.size()));
+        for (std::size_t offset = 0u; offset <= display.size(); offset += 7u)
+            carets.insert(offset);
+        for (std::size_t offset = 0u; offset < display.size(); ++offset)
+            if (DxUi::IsUtf16LeadSurrogate(whole[offset]) || DxUi::IsUtf16TrailSurrogate(whole[offset]))
+                carets.insert(offset);
+        for (const auto caret : carets)
+            for (const bool byWord : {false, true})
+                for (const bool backwards : {false, true})
+                {
+                    std::pair<std::size_t, std::size_t> expected;
+                    if (byWord)
+                        expected = backwards ? std::pair{DxUi::FindPreviousWordBoundary(whole, caret), caret}
+                                             : std::pair{caret, DxUi::FindNextWordBoundary(whole, caret)};
+                    else
+                    {
+                        const auto element = DxUi::GetTextElementDeletionRange(whole, caret, backwards);
+                        expected           = {element.first, element.last};
+                    }
+                    const auto bounded = Detail::SemanticEraseRange(display, caret, byWord, backwards);
+                    if (bounded != expected)
+                        std::cout << std::format("  erase differs at {} (word {}, backwards {}): [{}, {}) vs [{}, {})\n",
+                                                 caret,
+                                                 byWord,
+                                                 backwards,
+                                                 bounded.first,
+                                                 bounded.second,
+                                                 expected.first,
+                                                 expected.second);
+                    Require(bounded == expected, "the bounded erase equals the whole-text rule");
+                    ++probes;
+                }
+    }
+    std::cout << std::format("  bounded erase: {} probes equal to the whole-text rules\n", probes);
+}
+// W7.1 commit 6, negative control: a shared block paired with the wrong top-level node. Debug's pairing check catches it
+// (the build restarts, counted as Structure, and equals a fresh build); with the check skipped, the incremental-against-fresh
+// comparison sees the wrong values.
+void TestSemanticSharedBlockPairingNegativeControl()
+{
+    using namespace DxUi::RichText;
+    const std::wstring before = L"# A\n\n- item one\n- item two\n\nB para\n\nC para\n";
+    const std::wstring after  = L"# A\n\n- item one\n- item two\n\nB para\n\nC parax\n";
+    const auto differs        = [](const SemanticDocument& a, const SemanticDocument& b)
+    {
+        const auto x = Revision5Shapes::Flatten(a), y = Revision5Shapes::Flatten(b);
+        return ! SemanticProjectionTests::SameRange<Revision5Shapes::Element>(x.elements, y.elements, SemanticProjectionTests::SameElement) ||
+               ! SemanticProjectionTests::SameRange<SemanticParagraph>(x.paragraphs, y.paragraphs, SemanticProjectionTests::SameParagraph);
+    };
+#ifdef _DEBUG
+    {
+        BlockSharingProbe probe;
+        Require(probe.Build(before) != nullptr, "the first publication builds");
+        Detail::testSemanticMisPairSharedBlock = 1u;
+        const auto restore                     = wil::scope_exit([]() noexcept { Detail::testSemanticMisPairSharedBlock = 0u; });
+        DxUi::Detail::WorkCounterScope scope;
+        const auto document = probe.Build(after);
+        Require(document && scope.Delta().rich.semanticFullBuildStructure == 1u, "Debug's pairing check catches the wrong pairing and rebuilds");
+        SemanticBuilder fresh;
+        Require(! differs(*document, *SemanticProjectionTests::CompleteBuild(fresh, document->Syntax(), 4096u)),
+                "the rebuilt publication equals a fresh build");
+    }
+#endif
+    {
+        BlockSharingProbe probe;
+        Require(probe.Build(before) != nullptr, "the first publication builds");
+        Detail::testSemanticMisPairSharedBlock = 1u;
+        Detail::testSemanticSkipPairingCheck   = 1u;
+        const auto restore  = wil::scope_exit([]() noexcept { Detail::testSemanticMisPairSharedBlock = Detail::testSemanticSkipPairingCheck = 0u; });
+        const auto document = probe.Build(after);
+        Require(document != nullptr, "the wrongly paired publication builds");
+        SemanticBuilder fresh;
+        Require(differs(*document, *SemanticProjectionTests::CompleteBuild(fresh, document->Syntax(), 4096u)),
+                "the incremental-against-fresh comparison sees the wrong pairing");
+    }
+}
 // W7.1: an exact-source leaf (presented as its raw source) whose last line ends with a lone CR. The block-close separator
 // used to add a generated LF after that CR, forming one CRLF across two spans; no map admits a span edge inside CRLF, so
 // the builder failed its contract (E_UNEXPECTED) and the process ended. Each case is built in its three line-ending forms
@@ -2184,6 +2498,10 @@ void TestSemanticExactSourceLeafEndingInLoneCr()
 void RunRichSemanticDocumentTests()
 {
     DXUI_RUN_TEST(TestSemanticExactSourceLeafEndingInLoneCr);
+    DXUI_RUN_TEST(TestSemanticBlocksAreSharedAcrossEdits);
+    DXUI_RUN_TEST(TestSemanticIndexLeavesStayBounded);
+    DXUI_RUN_TEST(TestSemanticEraseBoundedEqualsWholeText);
+    DXUI_RUN_TEST(TestSemanticSharedBlockPairingNegativeControl);
     DXUI_RUN_TEST(TestSemanticProjectionMalformedMapIsFatal);
     DXUI_RUN_TEST(TestMarkdownRecordReadsOutOfRangeAreFatal);
     DXUI_RUN_TEST(TestMarkdownRecordMemberReferencesOutliveTheExpression);

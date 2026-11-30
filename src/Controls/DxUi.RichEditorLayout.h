@@ -1,6 +1,8 @@
 #pragma once
 #include "DxUi.RichLayoutOptions.h"
 #include "DxUi.RichSemanticGeometry.h"
+#include "DxUi.RichSourceWindow.h"
+#include "DxUi.TextElements.h"
 #include "DxUi.TextWindow.h"
 #include "Support/WorkCounters.h"
 #include <optional>
@@ -12,6 +14,44 @@ namespace DxUi::RichText::Detail
 #if DXUI_ENABLE_DIAGNOSTICS
 inline thread_local std::size_t testRichLayoutDrawCalls{};
 #endif
+// The collapsed visual erase of the rendered view (Backspace, Delete, Ctrl+Backspace, Ctrl+Delete) at a display position:
+// the word rule or the text-element rule over a window of the display text around the position (the stored pieces there,
+// read by unit), never the whole document (plan item W7.1). Each window starts and ends at a proven ASCII break (or the
+// text's edge) and is doubled while the answer reaches a window edge that is not the text's, so the result equals the
+// same rule over the whole text.
+inline std::pair<std::size_t, std::size_t> SemanticEraseRange(const TextSequence& display, std::size_t position, bool byWord, bool backwards)
+{
+    const auto length = display.size();
+    const auto unitAt = [&display](std::size_t index) { return display[index]; };
+    position          = (std::min)(position, length);
+    if (byWord)
+        return backwards ? std::pair{WindowedPreviousWordBoundary(length, position, unitAt), position}
+                         : std::pair{position, WindowedNextWordBoundary(length, position, unitAt)};
+    const auto stableLeft = [&](std::size_t at)
+    {
+        while (at && at < length && ! StableSourceBreak(unitAt(at - 1u), unitAt(at)))
+            --at;
+        return at;
+    };
+    const auto stableRight = [&](std::size_t at)
+    {
+        while (at && at < length && ! StableSourceBreak(unitAt(at - 1u), unitAt(at)))
+            ++at;
+        return at;
+    };
+    for (std::size_t span = kWordWindowUnits;; span *= 2u)
+    {
+        const auto first = stableLeft(position > span ? position - span : 0u);
+        const auto last  = stableRight(position + (std::min)(span, length - position));
+        std::wstring text(last - first, L'\0');
+        for (auto index = first; index < last; ++index)
+            text[index - first] = unitAt(index);
+        ::DxUi::Detail::Work().rich.documentBytesCopied += text.size() * sizeof(wchar_t);
+        const auto element = GetTextElementDeletionRange(text, position - first, backwards);
+        if ((element.first || ! first) && (element.last < text.size() || last == length))
+            return {first + element.first, first + element.last};
+    }
+}
 // The retained control keeps its v0 behavior until semantic rendering is
 // explicitly enabled. Each target stages its complete graph before switching;
 // a new source request cannot mix one map with the other engine's geometry.

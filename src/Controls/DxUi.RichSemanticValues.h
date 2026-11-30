@@ -3,6 +3,7 @@
 #include <DxUi/Configuration.h>
 #include <DxUi/Failure.h>
 #include <DxUi/RichSemanticDocument.h>
+#include <optional>
 #include <span>
 #include <stdexcept>
 
@@ -25,29 +26,26 @@ struct SourceDisplayMapAccess
     static std::size_t Bytes(const SourceDisplayMap& map) noexcept;
     static std::size_t ReservedBytes(const SourceDisplayMap& map) noexcept;
 };
-// Library-private view of a semantic publication's map storage (today one flat SourceDisplayMap), for byte accounting.
+// Library-private view of a semantic publication's map storage (its block bodies), for byte accounting and the oracle.
 struct SemanticDisplayMapAccess
 {
-    static std::size_t Bytes(const SemanticDisplayMap& map) noexcept
-    {
-        return SourceDisplayMapAccess::Bytes(*map.map_);
-    }
-    static std::size_t ReservedBytes(const SemanticDisplayMap& map) noexcept
-    {
-        return SourceDisplayMapAccess::ReservedBytes(*map.map_);
-    }
-    // Whether the map reads the syntax's own source rather than a copy of it.
-    static bool BorrowsSource(const SemanticDisplayMap& map, const MarkdownSyntax& syntax) noexcept
-    {
-        const auto source = map.map_->Source();
-        return source.empty() || source.data() == syntax.SliceInBlock({0u, 1u}).data();
-    }
+    // Bytes of the map's own storage over every body: display text, spans and any primary order (by size, and by reserved
+    // capacity). No body holds source text.
+    static std::size_t Bytes(const SemanticDisplayMap& map) noexcept;
+    static std::size_t ReservedBytes(const SemanticDisplayMap& map) noexcept;
+    // Whether the map reads the syntax's own source rather than a copy of it: the map reads this syntax, every top-level
+    // block's source range is a root partition entry of it, and every name resolved from a source range is a view into
+    // the syntax's own storage of that root block.
+    static bool BorrowsSource(const SemanticDisplayMap& map, const MarkdownSyntax& syntax) noexcept;
 };
 #if DXUI_ENABLE_DIAGNOSTICS
 // Test seam: while nonzero on the calling thread, the semantic builder drops the
 // last display span before it publishes the map, a malformed publication that
 // map validation must refuse in every configuration (a fatal contract failure).
 extern thread_local unsigned testSemanticMapDefect;
+// Test seams of the negative control for the pairing of shared blocks (plan item W7.1): while nonzero, the builder gives the
+// first shared block of an incremental publication the wrong top-level node, and the second skips Debug's pairing check.
+extern thread_local unsigned testSemanticMisPairSharedBlock, testSemanticSkipPairingCheck;
 #endif
 struct SemanticValueUnit
 {
@@ -220,38 +218,92 @@ inline void ResolveSemanticValue(const MarkdownSyntax& syntax, const SemanticVal
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
 #pragma warning(disable : 4626 5027)
+// Emit's merge rule: whether span continues back (same kind, and contiguous source or, for a non-source kind, the same source).
+inline bool SpanContinues(const DisplaySpan& back, const DisplaySpan& span) noexcept
+{
+    return back.kind == span.kind && ((span.kind == DisplaySpanKind::Source && back.source.last == span.source.first) ||
+                                      (back.source == span.source && span.kind != DisplaySpanKind::Source));
+}
+// The builder's display output for one top-level block at a time (plan item W7.1): the text, spans and runs of the block
+// being built, with absolute display positions. Start() begins the next block after displayBase units and spanBase merged
+// spans, given the previous block's last span and run: a first span or run that a fresh build would merge into them is
+// kept as this block's first piece and recorded as joining (spanJoins, runJoins), with exactly Emit's merge rule.
 class SemanticOutput
 {
 public:
-    SemanticOutput(std::vector<StyleRun>& runs) : text(0u, L' '), spans(0u), runs_(runs)
+    SemanticOutput() : text(0u, L' '), spans(0u), runs(0u)
     {
     }
-    std::wstring text;
-    std::vector<DisplaySpan> spans;
-    bool capacityExceeded{};
+    std::wstring text;              // This block's display units.
+    std::vector<DisplaySpan> spans; // This block's spans.
+    std::vector<StyleRun> runs;     // This block's style runs.
+    bool capacityExceeded{}, spanJoins{}, runJoins{};
+    void Start(std::size_t displayBase,
+               std::size_t spanBase,
+               const std::optional<DisplaySpan>& previousSpan,
+               const std::optional<StyleRun>& previousRun,
+               wchar_t lastUnit)
+    {
+        text.clear();
+        spans.clear();
+        runs.clear();
+        displayBase_  = displayBase;
+        spanBase_     = spanBase;
+        previousSpan_ = previousSpan;
+        previousRun_  = previousRun;
+        lastUnit_     = lastUnit;
+        spanJoins = runJoins = false;
+    }
+    std::size_t Size() const noexcept
+    {
+        return displayBase_ + text.size();
+    }
+    bool Empty() const noexcept
+    {
+        return Size() == 0u;
+    }
+    // The last display unit so far, in this block or before it.
+    wchar_t Back() const noexcept
+    {
+        return text.empty() ? lastUnit_ : text.back();
+    }
+    std::size_t DisplayBase() const noexcept
+    {
+        return displayBase_;
+    }
+    // The document's merged spans so far (what a fresh build's span count is).
+    std::size_t SpanCount() const noexcept
+    {
+        return spanBase_ + spans.size() - (spanJoins ? 1u : 0u);
+    }
     void Emit(std::wstring_view value, MarkdownRange source, DisplaySpanKind kind, unsigned flags, unsigned heading)
     {
         if (value.empty() || capacityExceeded)
             return;
-        if (value.size() > SourceDisplayMap::MaximumDisplayUnits - text.size())
+        if (value.size() > SourceDisplayMap::MaximumDisplayUnits - Size())
         {
             capacityExceeded = true;
             return;
         }
-        const auto first      = text.size();
-        const auto last       = first + value.size();
-        const bool generated  = kind == DisplaySpanKind::Generated;
-        const bool sameSource = ! spans.empty() && spans.back().source == source;
-        const bool linearJoin = kind == DisplaySpanKind::Source && ! spans.empty() && spans.back().source.last == source.first;
-        if (! spans.empty() && spans.back().kind == kind && (linearJoin || (sameSource && kind != DisplaySpanKind::Source)))
+        const auto first     = Size();
+        const auto last      = first + value.size();
+        const bool generated = kind == DisplaySpanKind::Generated;
+        const auto merges    = [&](const DisplaySpan& back) noexcept { return SpanContinues(back, {source, {first, last}, kind, ! generated}); };
+        if (! spans.empty() && merges(spans.back()))
         {
             spans.back().display.last = last;
-            if (linearJoin)
+            if (kind == DisplaySpanKind::Source)
                 spans.back().source.last = source.last;
+        }
+        else if (spans.empty() && previousSpan_ && merges(*previousSpan_))
+        {
+            // A fresh build extends the previous block's last span here: this block keeps the continuation as its first piece.
+            spans.push_back({source, {first, last}, kind, ! generated});
+            spanJoins = true;
         }
         else
         {
-            if (spans.size() == SourceDisplayMap::MaximumSpans)
+            if (SpanCount() == SourceDisplayMap::MaximumSpans)
             {
                 capacityExceeded = true;
                 return;
@@ -260,52 +312,14 @@ public:
         }
         text.append(value);
         ::DxUi::Detail::Work().rich.displayUnitsWritten += value.size();
-        if (! runs_.empty() && runs_.back().start + runs_.back().length == first && runs_.back().flags == flags && runs_.back().heading == heading)
-            runs_.back().length += value.size();
+        if (! runs.empty() && runs.back().start + runs.back().length == first && runs.back().flags == flags && runs.back().heading == heading)
+            runs.back().length += value.size();
         else
-            runs_.push_back({first, value.size(), flags, heading});
-    }
-    // Reused-block copies. Text is appended first; then each clipped span and
-    // run of the copied display range is re-merged with Emit's exact rule, so a
-    // copy produces the same partition as emitting the same values again.
-    void AppendText(std::wstring_view value)
-    {
-        if (capacityExceeded)
-            return;
-        if (value.size() > SourceDisplayMap::MaximumDisplayUnits - text.size())
         {
-            capacityExceeded = true;
-            return;
+            if (runs.empty() && previousRun_ && previousRun_->flags == flags && previousRun_->heading == heading)
+                runJoins = true;
+            runs.push_back({first, value.size(), flags, heading});
         }
-        text.append(value);
-        ::DxUi::Detail::Work().rich.semanticDisplayUnitsCopied += value.size();
-    }
-    void AppendSpan(const DisplaySpan& span)
-    {
-        if (capacityExceeded)
-            return;
-        const bool sameSource = ! spans.empty() && spans.back().source == span.source;
-        const bool linearJoin = span.kind == DisplaySpanKind::Source && ! spans.empty() && spans.back().source.last == span.source.first;
-        if (! spans.empty() && spans.back().kind == span.kind && (linearJoin || (sameSource && span.kind != DisplaySpanKind::Source)))
-        {
-            spans.back().display.last = span.display.last;
-            if (linearJoin)
-                spans.back().source.last = span.source.last;
-            return;
-        }
-        if (spans.size() == SourceDisplayMap::MaximumSpans)
-        {
-            capacityExceeded = true;
-            return;
-        }
-        spans.push_back(span);
-    }
-    void AppendRun(const StyleRun& run)
-    {
-        if (! runs_.empty() && runs_.back().start + runs_.back().length == run.start && runs_.back().flags == run.flags && runs_.back().heading == run.heading)
-            runs_.back().length += run.length;
-        else
-            runs_.push_back(run);
     }
     void Value(const SemanticValue& value, unsigned flags, unsigned heading)
     {
@@ -327,7 +341,10 @@ public:
     }
 
 private:
-    std::vector<StyleRun>& runs_;
+    std::size_t displayBase_{}, spanBase_{};
+    std::optional<DisplaySpan> previousSpan_;
+    std::optional<StyleRun> previousRun_;
+    wchar_t lastUnit_{};
 };
 #pragma warning(pop)
 } // namespace DxUi::RichText::Detail

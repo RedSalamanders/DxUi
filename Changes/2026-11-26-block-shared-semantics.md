@@ -30,3 +30,9 @@
     configuration. The library's export kept pointers to loop elements in five lists; they now keep indices. The storage is still
     flat, so nothing an editor user sees changes and the revision-5 equality oracles compare every published value unchanged. See
     the upgrade guide, "Semantic document records and display map read on demand".
+  - A `SemanticDocument` publication now stores one immutable block of records, display text and spans per top-level syntax
+    block behind a two-level index, and shares every unchanged block (and every unchanged leaf of the index) with the publication
+    it was built from: an edit builds the edited block and copies no element and no display unit (W7.1). Every value a reader
+    gets is unchanged; the revision-5 equality oracles compare every published value with a fresh build, and new tests prove
+    that unedited blocks are the previous publication's own and that a held publication keeps its values. The rendered view's
+    Backspace, Delete and their word forms read a window of the display text around the caret instead of the whole text.

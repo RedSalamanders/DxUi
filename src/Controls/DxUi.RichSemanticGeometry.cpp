@@ -1570,14 +1570,15 @@ struct PreparedSemanticGeometry::Preparation
     {
         const auto* index    = SemanticExtensionAccess::ProjectionIndex(*state->document);
         const auto* oldIndex = SemanticExtensionAccess::ProjectionIndex(*previousState->document);
-        if (! index || ! oldIndex || index->previousIdentity != previousState->document->Identity() || index->blocks.empty())
+        if (! index || ! oldIndex || index->previousIdentity != previousState->document->Identity())
             return MarkdownNoNode;
-        const auto block =
-            std::upper_bound(index->blocks.begin(), index->blocks.end(), newParagraph, [](auto value, const auto& cut) { return value < cut.paragraph; });
-        if (block == index->blocks.begin() || std::prev(block)->reusedFrom >= oldIndex->blocks.size())
+        const auto blocks    = index->Blocks();
+        const auto oldBlocks = oldIndex->Blocks();
+        const auto block     = std::upper_bound(blocks.begin(), blocks.end(), newParagraph, [](auto value, const auto& cut) { return value < cut.paragraph; });
+        if (block == blocks.begin() || std::prev(block)->reusedFrom >= oldBlocks.size())
             return MarkdownNoNode;
-        const auto& cut          = *std::prev(block);
-        const auto oldParagraph  = newParagraph - cut.paragraph + oldIndex->blocks[cut.reusedFrom].paragraph;
+        const auto cut           = *std::prev(block);
+        const auto oldParagraph  = newParagraph - cut.paragraph + oldBlocks[cut.reusedFrom].paragraph;
         const auto oldParagraphs = previousState->document->Paragraphs();
         if (oldParagraph >= oldParagraphs.size())
             return MarkdownNoNode;
@@ -1773,7 +1774,7 @@ struct PreparedSemanticGeometry::Preparation
     // fact from the builder, read here and nowhere else: a block the projection index marks as reused from block `b` of the
     // previous publication has the display text, the spans (their kinds decide the first-strong direction), the style runs
     // and the enclosing list items' task states of that block, shifted only; its element indices move by the difference of
-    // the two cuts. Today the builder copies the block (SemanticBuilder CopyBlocks); whatever its storage becomes, this
+    // the two cuts. The builder shares the block's body by reference (SemanticBuilder ShareBlocks); whatever its storage becomes, this
     // function must keep returning an element only when that holds, or the carried measurements could be stale.
     std::size_t CopiedTable(std::size_t table) const noexcept
     {
@@ -1782,13 +1783,15 @@ struct PreparedSemanticGeometry::Preparation
             return table;
         const auto* index    = SemanticExtensionAccess::ProjectionIndex(*state->document);
         const auto* oldIndex = SemanticExtensionAccess::ProjectionIndex(*old->document);
-        if (! index || ! oldIndex || index->previousIdentity != old->document->Identity() || index->blocks.empty())
+        if (! index || ! oldIndex || index->previousIdentity != old->document->Identity())
             return MarkdownNoNode;
-        const auto block = std::upper_bound(index->blocks.begin(), index->blocks.end(), table, [](auto value, const auto& cut) { return value < cut.element; });
-        if (block == index->blocks.begin() || block == index->blocks.end() || std::prev(block)->reusedFrom >= oldIndex->blocks.size())
+        const auto blocks    = index->Blocks();
+        const auto oldBlocks = oldIndex->Blocks();
+        const auto block     = std::upper_bound(blocks.begin(), blocks.end(), table, [](auto value, const auto& cut) { return value < cut.element; });
+        if (block == blocks.begin() || block == blocks.end() || std::prev(block)->reusedFrom >= oldBlocks.size())
             return MarkdownNoNode;
-        const auto& cut     = *std::prev(block);
-        const auto previous = table - cut.element + oldIndex->blocks[cut.reusedFrom].element;
+        const auto cut      = *std::prev(block);
+        const auto previous = table - cut.element + oldBlocks[cut.reusedFrom].element;
         return previous < old->document->Elements().size() ? previous : MarkdownNoNode;
     }
     // Whether an image, formula or diagram lies in the table's display: their sizes enter the measurement.

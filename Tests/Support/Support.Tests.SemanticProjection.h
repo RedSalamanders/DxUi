@@ -312,7 +312,16 @@ inline constexpr std::wstring_view kSnippets[] = {L"a",
                                                   L"---\ntitle: x\n---\n",
                                                   L"*[HTML]: Hyper Text\n",
                                                   L"HTML ",
-                                                  L"```mermaid\nflowchart LR\nC-->D\n```\n"};
+                                                  L"```mermaid\nflowchart LR\nC-->D\n```\n",
+                                                  // W7.1 block storage: blank gaps and the trivia between top-level blocks.
+                                                  L"<!-- comment -->\n",
+                                                  L"<div>\nblock\n</div>\n",
+                                                  L" \t\n",
+                                                  L"\t \t\n\n",
+                                                  L"\uFEFF",
+                                                  L"\r",
+                                                  L"line\rcr\r\r",
+                                                  L"\n\n\n"};
 
 // Without documentWide, snippets that create constructs with document-wide effect (footnotes, reference definitions,
 // front matter, abbreviation definitions) are never inserted, so almost every edit can reuse blocks.

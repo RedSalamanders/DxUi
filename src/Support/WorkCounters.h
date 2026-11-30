@@ -185,12 +185,12 @@
     X(rich, estimateSampleLayouts)           /* Sample layouts measuring line height and wrapping before any v0 chunk height is known (W7.3). */               \
     X(rich, otherDocumentFlattens)           /* Copies of such a whole non-empty other Document (a subset of otherDocumentBytesCopied). */                     \
     X(rich, preparationTurns)                /* RichTextEditor::PrepareContent calls: owner turns of cooperative rich-content preparation. */                  \
-    X(rich, semanticBlocksReused)            /* Top-level semantic blocks a SemanticBuilder copied from its previous publication instead of building. */       \
-    X(rich, semanticBytesCopied) /* Bytes a semantic build copied from reused blocks: display text, elements with their strings, paragraphs, spans, runs,      \
-    \                                                                                                                                                          \
-                                    headings, records and source formats. */                                                                                   \
-    X(rich, semanticDisplayUnitsCopied)     /* Display UTF-16 units copied, with their spans and runs, from reused semantic blocks. */                         \
-    X(rich, semanticElementsCopied)         /* Semantic elements copied (shifted) from reused blocks. */                                                       \
+    X(rich, semanticBlocksReused)            /* Top-level semantic blocks a SemanticBuilder took from its previous publication instead of building. */         \
+    X(rich, semanticBytesCopied)        /* Bytes a semantic build copied from the previous publication: index entries of shared blocks in re-chunked leaves,   \
+           \                                                                                                                                                   \
+                                           the index root, shifted document-level objects and replaced slug tables. */                                         \
+    X(rich, semanticDisplayUnitsCopied) /* Display UTF-16 units copied from reused semantic blocks (none since blocks are shared). */                          \
+    X(rich, semanticElementsCopied)     /* Semantic elements copied from reused blocks (none since blocks are shared). */                                      \
     X(rich, semanticFullBuildAbbreviations) /* Full semantic builds because abbreviation definitions exist or were edited. */                                  \
     X(rich, semanticFullBuildCapacity)      /* Full semantic builds because an object, record or paragraph admission bound could change. */                    \
     X(rich, semanticFullBuildFootnotes)     /* Full semantic builds because the document has footnotes (document-wide numbering and footer). */                \
