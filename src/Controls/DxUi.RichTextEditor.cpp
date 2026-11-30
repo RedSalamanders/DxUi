@@ -3279,6 +3279,8 @@ void RichTextEditor::SetCodeTokenizer(RichText::CodeTokenizer tokenizer)
     _state->codeInkCursor   = 0u;
     _state->codeInkComplete = false;
     RequestVisualContentPreparation(false);
+    // The code colouring cleared above shows at the next paint, and that paint prepares the new one: ask for it.
+    RequestInvalidate();
 }
 void RichTextEditor::SetHtmlPasteConverter(std::function<std::optional<std::wstring>(std::wstring_view)> converter)
 {

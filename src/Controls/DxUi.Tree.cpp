@@ -3492,6 +3492,9 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
     EnsureVisibleIndex(visibleIndex);
     if (! guard.IsCurrent())
         return false;
+    // The selection, focus and scroll shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection
+    // has no input handler that repaints after it, and under partial present nothing else would repaint them).
+    RequestInvalidate();
     if (notifyDelegate && _delegate)
     {
         // The selection is committed. The reports below run application code, which may refresh the model or change
@@ -3731,6 +3734,8 @@ try
     {
         _selectedItemId.reset();
     }
+    // The row's highlight goes: it repaints whoever asked (see SelectVisibleIndex).
+    RequestInvalidate();
     const std::vector<uint64_t> currentSelection = GetSelectedItemIds();
     if (_delegate && ! SameSelectedItems(previousSelection, currentSelection))
     {

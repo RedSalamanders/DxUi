@@ -3,6 +3,7 @@
 #include "Controls.Tests.FramePacing.h"
 #include "Controls.Tests.HeapRetention.h"
 #include "Controls.Tests.HostControlRegressions.h"
+#include "Controls.Tests.InvalidationDuty.h"
 #include "Controls.Tests.NativeDevicePolicy.h"
 #include "Controls.Tests.PartialPresent.h"
 #include "Controls.Tests.PointerPacing.h"
@@ -7866,6 +7867,12 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPartialPresentDisclosureChevronStaysInItsReach);
     DXUI_RUN_TEST(TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameAfterAnUnseenRelease);
+    DXUI_RUN_TEST(TestInvalidationDutyTreeProgrammaticChangesReachThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyGridProgrammaticChangesReachThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyUiAutomationActionsReachThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyRichTextEditorCodeTokenizerReachesThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyTooltipLayerInAControlTreeReachesThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyRichTextEditorSourceEditReenteredFromCaptureReleaseReachesThePresentedImage);
     DXUI_RUN_TEST(TestPresentationModeAlphaRecoveryIsExact);
     DXUI_RUN_TEST(TestPresentationModeImageComparisonClassifiesPixels);
     DXUI_RUN_TEST(TestPresentationModeScopeAnchorsResolve);

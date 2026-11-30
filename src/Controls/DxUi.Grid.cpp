@@ -2000,6 +2000,7 @@ void Grid::ApplyColumnLayout(std::span<const GridColumnLayoutEntry> layout) noex
         _columnDisplayOrder = std::move(displayOrder);
         RebuildColumnDisplayIndexLookup();
         ClampScrollOffsets();
+        RequestInvalidate(); // the columns are drawn at their new widths and places
         if (guard.IsCurrent())
         {
             RefreshAccessibilitySnapshot();
@@ -2669,6 +2670,7 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
         const float viewportHeight = std::max(0.0f, contentRect.bottom - contentRect.top);
         const float rowTop         = GetRowTopDip(groups, rowIndex);
         const float rowBottom      = rowTop + _rowHeightDip;
+        const float scrollBefore   = _verticalScrollDip;
         if (rowTop < _verticalScrollDip)
         {
             _verticalScrollDip = rowTop;
@@ -2679,6 +2681,9 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
         }
 
         ClampScrollOffsets();
+        // A scroll repaints the rows whoever asked for it (a programmatic or UI Automation scroll into view).
+        if (_verticalScrollDip != scrollBefore)
+            RequestInvalidate();
     }
     catch (const std::bad_alloc&)
     {
@@ -3523,6 +3528,7 @@ bool Grid::RequestRemoveRowSelection(size_t rowIndex)
         _selectionModel.Toggle(rowId);
     }
     _selectionModel.SetAnchor(previousAnchor);
+    RequestInvalidate(); // the row's highlight goes (see SelectRow)
 
     // The delegate may rebuild the controls and destroy this grid; the caller revalidates its element.
     if (! NotifySelectionAndFocusChanges(previousSelection, _currentRowId) || ! guard.ResumeAfterCallback())
@@ -3713,7 +3719,11 @@ bool Grid::RevealColumn(size_t columnIndex)
     {
         return false;
     }
-    _horizontalScrollDip = ClampScroll(scrollDip, horizontalExtent);
+    const float scrollBefore = _horizontalScrollDip;
+    _horizontalScrollDip     = ClampScroll(scrollDip, horizontalExtent);
+    // A scroll repaints the columns whoever asked for it (a UI Automation cell's ScrollIntoView, see EnsureRowVisible).
+    if (_horizontalScrollDip != scrollBefore)
+        RequestInvalidate();
     return true;
 }
 
@@ -7553,6 +7563,9 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
         _currentRowId    = rowId;
         _focusedRowIndex = rowIndex;
     }
+    // The selection and focus shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection has no
+    // input handler that repaints after it, and under partial present nothing else would repaint them).
+    RequestInvalidate();
 
     if (! NotifySelectionAndFocusChanges(previousSelection, previousFocus))
     {

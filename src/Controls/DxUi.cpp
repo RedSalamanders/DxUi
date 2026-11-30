@@ -1970,6 +1970,11 @@ PaintOverhang Control::GetPaintOverhang(const ControlHost& /*host*/) const noexc
                 constexpr float reach = 3.0f * (6.0f / kButtonCornerRadiusDip);
                 return {reach, reach, reach, reach};
             }
+            // A tooltip layer placed in a control tree paints its tooltip at its origin, clamped to the view, wherever that is
+            // and not within its bounds: unbounded while it has text to paint.
+            const auto* tooltip = dynamic_cast<const TooltipLayer*>(this);
+            if (tooltip && ! tooltip->GetTooltipText().empty())
+                return {std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 0.0f};
             break;
         }
         case PaintKind::Panel:

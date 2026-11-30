@@ -12666,6 +12666,9 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
         return false;
     }
 
+    // Placed in a control tree (a host's own layer has no host and is repainted by it), the tooltip it showed and the one it
+    // shows now repaint: while it has text its extent is unbounded (Control::GetPaintOverhang), so each is a whole frame.
+    RequestInvalidate();
     _text      = std::move(text);
     _originDip = originDip;
     _pendingText.clear();
@@ -12675,6 +12678,8 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     _hideTickMs    = 0u;
     InvalidateLayoutCache();
     SetVisible(nextVisible);
+    PaintExtentAccess::ExtentChanged(*this);
+    RequestInvalidate();
     return true;
 }
 
@@ -12892,10 +12897,12 @@ bool TooltipLayer::Clear() noexcept
         return false;
     }
 
+    RequestInvalidate(); // the tooltip it showed (see SetTooltip)
     _text.clear();
     _pendingText.clear();
     InvalidateLayoutCache();
     SetVisible(false);
+    PaintExtentAccess::ExtentChanged(*this);
     _showScheduled = false;
     _showTickMs    = 0u;
     _hideScheduled = false;
