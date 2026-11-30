@@ -375,14 +375,18 @@ RunRecord RunWindow(const Definition& definition, const Variant& variant, Window
         run.phases[phase].steps.reserve(definition.phases[phase].steps);
     }
     run.memory.reserve(definition.phases.size() + 3u);
-    const auto sample = [&](std::string_view at, std::string_view phase)
+    // W9.5: the heap walks' storage (a walk allocates nothing).
+    const auto heapScratch = std::make_unique<DxUi::TestSupport::HeapWalkSample>();
+    const auto sample      = [&](std::string_view at, std::string_view phase)
     {
         const auto process = ProcessMemory();
+        DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
         MemorySample value{};
         value.at              = at;
         value.phase           = phase;
         value.privateBytes    = process.PrivateUsage;
         value.workingSetBytes = process.WorkingSetSize;
+        value.heap            = *heapScratch;
         run.memory.push_back(value);
     };
     std::vector<DxUi::Detail::TrackedResource> storage(262144u);
@@ -403,13 +407,25 @@ RunRecord RunWindow(const Definition& definition, const Variant& variant, Window
                 const DxUi::Detail::WorkCounterScope scope;
                 instance.Step(phase, step);
                 instance.Frame();
+                // W9.5: the phase's unswept heap figures, before the last step's sweep; a walk changes no counter.
+                const bool lastStep = step + 1u == definition.phases[phase].steps;
+                if (lastStep)
+                    DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
+                const std::optional<DxUi::TestSupport::HeapWalkFigures> unswept =
+                    lastStep ? std::optional<DxUi::TestSupport::HeapWalkFigures>(heapScratch->total) : std::nullopt;
                 static_cast<void>(tracker.Sweep());
                 run.phases[phase].steps.push_back(StepRecord{scope.Delta(), 0u});
                 instance.EndStepEvents();
                 if (events)
                     events->durationsUs.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
+                if (unswept)
+                {
+                    sample("phase", definition.phases[phase].name);
+                    run.memory.back().heapUnswept = unswept;
+                }
             }
-            sample("phase", definition.phases[phase].name);
+            if (definition.phases[phase].steps == 0u)
+                sample("phase", definition.phases[phase].name);
         }
         run.trackedResources = tracker.Held();
         run.trackerOverflow  = tracker.Overflow();

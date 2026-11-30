@@ -9,6 +9,7 @@
 #include <DxUi/DxUi.h>
 #include <DxUi/Embedded.h>
 
+#include "Support.Tests.HeapWalk.h"
 #include "Support/WorkCounters.h"
 
 #include <algorithm>
@@ -245,6 +246,20 @@ struct MemorySample
     uint64_t localVideoBudgetBytes    = 0u;
     uint64_t nonLocalVideoUsageBytes  = 0u;
     uint64_t nonLocalVideoBudgetBytes = 0u;
+    // W9.5: the heap walk of every process heap (Support.Tests.HeapWalk.h), taken after the run's resource tracker was swept
+    // (a "phase" sample follows the sweep of the phase's last step; "built" and the hidden samples have no tracker). Like
+    // private bytes and working set, advisory: never compared by the determinism gate. heapUnswept is the same walk taken
+    // before that last sweep, while the tracker still held every layout created in the step (phase samples only).
+    std::optional<DxUi::TestSupport::HeapWalkSample> heap;
+    std::optional<DxUi::TestSupport::HeapWalkFigures> heapUnswept;
+};
+
+// W9.5: a heap walk inside a phase, after the sweep of `step` (RunOptions::heapTraceEverySteps). Advisory, as above.
+struct HeapTracePoint
+{
+    std::string_view phase;
+    size_t step = 0u;
+    DxUi::TestSupport::HeapWalkFigures figures;
 };
 
 struct PhaseRecord
@@ -325,6 +340,7 @@ struct RunRecord
     std::optional<uint64_t> richEditors; // RichTextEditor controls: their history is not in largestTextHistoryBytes
     std::vector<CacheRecord> caches;
     std::optional<GridCellRelease> gridCells;
+    std::vector<HeapTracePoint> heapTrace; // W9.5, empty unless the runner was asked for it
 
     [[nodiscard]] const PhaseRecord& Phase(std::string_view name) const
     {
@@ -657,6 +673,80 @@ struct BudgetResult
     return failures;
 }
 
+// ---- Heap retention (W9.5) -------------------------------------------------------------------------------------------
+// Gate clause 1 of W9.5: on FX9 (10 s of scrolling) and FX3, the growth of free-but-committed heap bytes after warm-up is at
+// most 2 MB (2,000,000 B, the plan's MB as in G13). The baseline is the swept heap walk after the last warm-up phase; the
+// growth is the largest free-but-committed figure of every later measured point (each measured phase's end sample and the
+// in-phase trace) minus the baseline. Hidden samples are not in it (clause 2 judges a hide). Advisory like every heap figure:
+// the determinism gate never compares it.
+inline constexpr uint64_t kHeapRetentionGrowthLimitBytes = 2'000'000u;
+struct HeapRetention
+{
+    bool measured = false;
+    std::string_view baselinePhase;
+    uint64_t baselineFreeCommittedBytes = 0u;
+    uint64_t baselineCommittedBytes     = 0u;
+    uint64_t baselineLiveBytes          = 0u;
+    int64_t peakGrowthBytes             = 0;
+    std::string_view peakPhase;
+    std::optional<size_t> peakStep;      // nullopt: the phase's end sample
+    int64_t endGrowthBytes          = 0; // the last measured phase's end sample
+    int64_t endCommittedGrowthBytes = 0;
+    int64_t endLiveGrowthBytes      = 0;
+    size_t points                   = 0u;
+};
+
+[[nodiscard]] inline HeapRetention EvaluateHeapRetention(const RunRecord& run)
+{
+    HeapRetention result;
+    const auto kindOf = [&](std::string_view phase) -> std::optional<PhaseKind>
+    {
+        if (const std::optional<size_t> index = run.definition->FindPhase(phase))
+            return run.definition->phases[*index].kind;
+        return std::nullopt;
+    };
+    const MemorySample* baseline = nullptr;
+    for (const MemorySample& sample : run.memory)
+        if (sample.at == "phase" && sample.heap && kindOf(sample.phase) == PhaseKind::Warmup)
+            baseline = &sample;
+    if (! baseline)
+        return result;
+    const auto growth                              = [](uint64_t after, uint64_t before) { return static_cast<int64_t>(after) - static_cast<int64_t>(before); };
+    const DxUi::TestSupport::HeapWalkFigures& base = baseline->heap->total;
+    result.measured                                = true;
+    result.baselinePhase                           = baseline->phase;
+    result.baselineFreeCommittedBytes              = base.FreeCommittedBytes();
+    result.baselineCommittedBytes                  = base.committedBytes;
+    result.baselineLiveBytes                       = base.liveBytes;
+    bool first                                     = true;
+    const auto consider                            = [&](const DxUi::TestSupport::HeapWalkFigures& figures, std::string_view phase, std::optional<size_t> step)
+    {
+        const int64_t value = growth(figures.FreeCommittedBytes(), result.baselineFreeCommittedBytes);
+        ++result.points;
+        if (first || value > result.peakGrowthBytes)
+        {
+            result.peakGrowthBytes = value;
+            result.peakPhase       = phase;
+            result.peakStep        = step;
+        }
+        first = false;
+    };
+    for (const HeapTracePoint& point : run.heapTrace)
+        if (kindOf(point.phase) == PhaseKind::Measured)
+            consider(point.figures, point.phase, point.step);
+    for (const MemorySample& sample : run.memory)
+        if (sample.at == "phase" && sample.heap && kindOf(sample.phase) == PhaseKind::Measured)
+        {
+            consider(sample.heap->total, sample.phase, std::nullopt);
+            result.endGrowthBytes          = growth(sample.heap->total.FreeCommittedBytes(), result.baselineFreeCommittedBytes);
+            result.endCommittedGrowthBytes = growth(sample.heap->total.committedBytes, result.baselineCommittedBytes);
+            result.endLiveGrowthBytes      = growth(sample.heap->total.liveBytes, result.baselineLiveBytes);
+        }
+    if (result.points == 0u)
+        result.measured = false;
+    return result;
+}
+
 // ---- Receipt JSON ----------------------------------------------------------------------------------------------------
 // The native part of a receipt; performance-fixtures.ps1 adds provenance, input hashes and the README.
 
@@ -748,10 +838,42 @@ inline void WriteCachesJson(std::ostream& output, const RunRecord& run)
     output << ']';
 }
 
+inline void WriteHeapFiguresJson(std::ostream& output, const DxUi::TestSupport::HeapWalkFigures& figures)
+{
+    output << "{\"liveBytes\":" << figures.liveBytes << ",\"liveBlocks\":" << figures.liveBlocks << ",\"freeCommittedBytes\":" << figures.FreeCommittedBytes()
+           << ",\"freeListedBytes\":" << figures.freeListedBytes << ",\"freeListedBlocks\":" << figures.freeListedBlocks
+           << ",\"unlistedCommittedBytes\":" << figures.UnlistedCommittedBytes() << ",\"committedBytes\":" << figures.committedBytes
+           << ",\"reservedBytes\":" << figures.reservedBytes << ",\"largeBytes\":" << figures.largeBytes << ",\"largeBlocks\":" << figures.largeBlocks
+           << ",\"overheadBytes\":" << figures.liveOverheadBytes + figures.freeOverheadBytes << '}';
+}
+
+// The heap walk of one sample: the totals, the walk's own counts, and the live and listed free bytes by size class.
+inline void WriteHeapSampleJson(std::ostream& output, const DxUi::TestSupport::HeapWalkSample& heap)
+{
+    output << "{\"total\":";
+    WriteHeapFiguresJson(output, heap.total);
+    output << ",\"heaps\":" << heap.heaps << ",\"walked\":" << heap.walked << ",\"skipped\":" << heap.skipped << ",\"failed\":" << heap.failed
+           << ",\"truncated\":" << (heap.truncated ? "true" : "false") << ",\"lowFragmentationHeaps\":" << DxUi::TestSupport::LowFragmentationHeaps(heap);
+    for (const auto& [name, classes] :
+         {std::pair{"liveBytesBySizeClass", &heap.liveBytesByClass}, std::pair{"freeListedBytesBySizeClass", &heap.freeListedBytesByClass}})
+    {
+        output << ",\"" << name << "\":[";
+        for (size_t index = 0u; index < classes->size(); ++index)
+            output << (index ? "," : "") << (*classes)[index];
+        output << ']';
+    }
+    output << '}';
+}
+
 inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
 {
     const auto delta = [](uint64_t after, uint64_t before) { return static_cast<int64_t>(after) - static_cast<int64_t>(before); };
-    output << "{\"entryPrivateBytes\":" << run.entryPrivateBytes << ",\"videoMemory\":{\"applicable\":" << (run.adapter.software ? "false" : "true");
+    output << "{\"entryPrivateBytes\":" << run.entryPrivateBytes << ",\"heapWalk\":{\"status\":\"advisory: not compared by the determinism gate\","
+           << "\"systemHeap\":" << (DxUi::TestSupport::HeapWalkUsesSystemHeap() ? "true" : "false")
+           << ",\"method\":\"every process heap walked under its own lock (Tests/Support/Support.Tests.HeapWalk.h), after a sweep of the run's resource "
+              "tracker; freeCommittedBytes is committed bytes minus live blocks and their headers; size class n holds blocks of (8 << n, 16 << n] "
+              "bytes\"},\"videoMemory\":{\"applicable\":"
+           << (run.adapter.software ? "false" : "true");
     if (run.adapter.software)
         output << ",\"reason\":\"software adapter: rendering uses system memory, which privateBytes counts\"";
     output << "},\"trackedLiveBytes\":";
@@ -781,9 +903,49 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
             output << ",\"retained\":";
             WriteRetainedJson(output, *sample.retained);
         }
+        if (sample.heap)
+        {
+            output << ",\"heap\":";
+            WriteHeapSampleJson(output, *sample.heap);
+        }
+        if (sample.heapUnswept)
+        {
+            output << ",\"heapUnswept\":";
+            WriteHeapFiguresJson(output, *sample.heapUnswept);
+        }
         output << '}';
     }
     output << ']';
+    if (! run.heapTrace.empty())
+    {
+        output << ",\"heapTrace\":[";
+        for (size_t index = 0u; index < run.heapTrace.size(); ++index)
+        {
+            const HeapTracePoint& point = run.heapTrace[index];
+            output << (index ? "," : "") << "{\"phase\":";
+            WriteJsonString(output, point.phase);
+            output << ",\"step\":" << point.step << ",\"heap\":";
+            WriteHeapFiguresJson(output, point.figures);
+            output << '}';
+        }
+        output << ']';
+    }
+    if (const HeapRetention retention = EvaluateHeapRetention(run); retention.measured)
+    {
+        output << ",\"heapRetention\":{\"status\":\"advisory\",\"baselinePhase\":";
+        WriteJsonString(output, retention.baselinePhase);
+        output << ",\"baselineFreeCommittedBytes\":" << retention.baselineFreeCommittedBytes
+               << ",\"peakFreeCommittedGrowthBytes\":" << retention.peakGrowthBytes << ",\"peakPhase\":";
+        WriteJsonString(output, retention.peakPhase);
+        output << ",\"peakStep\":";
+        if (retention.peakStep)
+            output << *retention.peakStep;
+        else
+            output << "\"phase end\"";
+        output << ",\"endFreeCommittedGrowthBytes\":" << retention.endGrowthBytes << ",\"endCommittedGrowthBytes\":" << retention.endCommittedGrowthBytes
+               << ",\"endLiveGrowthBytes\":" << retention.endLiveGrowthBytes << ",\"points\":" << retention.points
+               << ",\"limitBytes\":" << kHeapRetentionGrowthLimitBytes << '}';
+    }
     // Hiding is how an embedded view is minimized: the "hidden" sample, and the one before it is the shown state (W9.2's
     // samples of the application's hint and trim follow it).
     const auto hiddenSample = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);

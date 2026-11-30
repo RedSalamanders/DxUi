@@ -1,6 +1,7 @@
 #include "Controls.Tests.AccessibilityClientGate.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FrameSchedule.h"
+#include "Controls.Tests.HeapRetention.h"
 #include "Controls.Tests.PerformanceFixtureColdStart.h"
 #include "Controls.Tests.PerformanceFixtures.h"
 #include "Controls.Tests.PresentationModes.h"
@@ -356,6 +357,9 @@ __declspec(noinline) int RunHostedCommand(int argc, wchar_t** argv)
         return coldStart;
     if (argc >= 2 && std::wstring_view(argv[1]) == L"--fx13-cold-start")
         return RunFx13ColdStartCommand(argc, argv);
+    // W9.5: the native window clauses of heap retention, measured in fresh child processes.
+    if (const int heapRetention = RunHeapRetentionCommandLine(argc, argv); heapRetention >= 0)
+        return heapRetention;
     return -1;
 }
 
@@ -996,6 +1000,8 @@ __declspec(noinline) int RunSuitesCommand(int argc, wchar_t** argv)
 // taken from each test's stack headroom; the commands and the suite run live in functions of their own.
 int wmain(int argc, wchar_t** argv)
 {
+    // W9.5: process entry for the heap retention child, before any DxUi call of the runner.
+    CaptureHeapRetentionProcessEntry();
     DxUiTestFailureReports::RouteAwayFromDialogs();
     // Tests drive their windows with UpdateWindow and SendMessage and seldom run a message loop. After five seconds
     // without one, Windows would mark such a window hung and ghost it, after which its invalidations leave no update

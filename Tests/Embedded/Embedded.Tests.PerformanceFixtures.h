@@ -295,6 +295,9 @@ struct RunOptions
     // frame.drawCalls counts every Direct2D draw call; without them that counter stays 0.
     bool countDrawCalls            = false;
     size_t trackedResourceCapacity = 262144u; // FX2 creates over 16,384 tracked text layouts in one step
+    // Called after the build, before the first phase, outside every counted step: an experiment sets a test seam here
+    // (W9.5's text-layout table limit).
+    std::function<void(EmbeddedInstance&)> beforePhases;
     // Called after the last phase, before the view is hidden: a gate test inspects the live scene or measures its own
     // action here. It runs outside every counted step.
     std::function<void(EmbeddedInstance&, GraphicsFixture&)> afterPhases;
@@ -305,6 +308,9 @@ struct RunOptions
     // The simulated application's loop (W3.5) and, optionally, the record of each advance it makes (reserved by the caller).
     ApplicationLoop applicationLoop                 = ApplicationLoop::PollEveryStep;
     std::vector<ApplicationAdvance>* applicationLog = nullptr;
+    // W9.5: nonzero adds a heap walk after the sweep of every this-many steps inside each phase (RunRecord::heapTrace), outside
+    // every counted step. The heap retention gate uses it; receipts and other gates leave it off.
+    size_t heapTraceEverySteps = 0u;
 };
 
 // The controls of a tree, and those that keep a text history (TextField, ComboBox).
@@ -462,6 +468,10 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
         run.phases[phase].steps.reserve(definition.phases[phase].steps);
     }
     run.memory.reserve(definition.phases.size() + 5u);
+    if (options.heapTraceEverySteps != 0u)
+        run.heapTrace.reserve(TotalSteps(definition) / options.heapTraceEverySteps + definition.phases.size());
+    // W9.5: the heap walks' storage, on the heap before the scene is tracked (a walk allocates nothing).
+    const auto heapScratch = std::make_unique<DxUi::TestSupport::HeapWalkSample>();
     // W9.2: DxUi never trims, clears or flushes the application's device or context, in any part of a run.
     const DxUi::Detail::WorkCounterScope applicationDevice;
     std::vector<DxUi::Detail::TrackedResource> storage(options.trackedResourceCapacity);
@@ -471,11 +481,13 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
         gpu.context->Flush(); // a released texture leaves video memory once its destruction is submitted
         const auto video   = MemoryMetricsTests::QueryVideoMemory(adapter3.get());
         const auto process = ComplexUiBenchmark::Memory();
+        DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
         MemorySample value{};
         value.at              = at;
         value.phase           = phase;
         value.privateBytes    = process.PrivateUsage;
         value.workingSetBytes = process.WorkingSetSize;
+        value.heap            = *heapScratch;
         if (tracked)
         {
             value.trackedLiveBytes = liveBytes;
@@ -507,6 +519,8 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     run.controls    = controls;
     run.editors     = editors;
     run.richEditors = richEditors;
+    if (options.beforePhases)
+        options.beforePhases(instance);
     {
         DxUi::Detail::ResourceLifetimeTracker tracker(storage);
         for (size_t phase = 0u; phase < definition.phases.size(); ++phase)
@@ -531,10 +545,28 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
                 const size_t counted        = allocations;
                 const size_t large          = largeAllocations;
                 Hr(framed, "performance fixture frame");
+                // W9.5: the phase's unswept heap figures, while the tracker still holds what the last step created. A walk
+                // changes no counter of the step.
+                const bool lastStep = step + 1u == definition.phases[phase].steps;
+                if (lastStep)
+                    DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
+                const std::optional<DxUi::TestSupport::HeapWalkFigures> unswept =
+                    lastStep ? std::optional<DxUi::TestSupport::HeapWalkFigures>(heapScratch->total) : std::nullopt;
                 static_cast<void>(tracker.Sweep());
                 steps.push_back(StepRecord{scope.Delta(), counted, large});
+                if (unswept)
+                {
+                    sample("phase", definition.phases[phase].name, true);
+                    run.memory.back().heapUnswept = unswept;
+                }
+                else if (options.heapTraceEverySteps != 0u && (step + 1u) % options.heapTraceEverySteps == 0u)
+                {
+                    DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
+                    run.heapTrace.push_back(HeapTracePoint{definition.phases[phase].name, step, heapScratch->total});
+                }
             }
-            sample("phase", definition.phases[phase].name, true);
+            if (definition.phases[phase].steps == 0u)
+                sample("phase", definition.phases[phase].name, true);
         }
         run.trackedResources = tracker.Held();
         run.trackerOverflow  = tracker.Overflow();

@@ -1,6 +1,7 @@
 #include "Controls.Tests.DxUiFocusEventClient.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FramePacing.h"
+#include "Controls.Tests.HeapRetention.h"
 #include "Controls.Tests.HostControlRegressions.h"
 #include "Controls.Tests.NativeDevicePolicy.h"
 #include "Controls.Tests.PartialPresent.h"
@@ -7921,6 +7922,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestVideoMemoryCompositionCommitFailureRetries);
     DXUI_RUN_TEST(TestVideoMemoryMessageOrdersPresentWholeFrames);
     DXUI_RUN_TEST(TestVideoMemoryIdleWhileUnseen);
+    DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnHardware);
+    DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnWarp);
     DXUI_RUN_TEST(TestFramePacingSampleTimeIsTargetTimeOnHardware);
     DXUI_RUN_TEST(TestPointerPacingIdleMoveDispatchesAtOnce);
     DXUI_RUN_TEST(TestPointerPacingAtMostOneDispatchPerPresentedFrame);

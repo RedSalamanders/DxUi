@@ -1265,6 +1265,16 @@ struct PresentedFrameAccess
     {
         ++host._frameInvalidationEpoch;
     }
+    // Tests only (W9.5, the "device stack" sample of a native host before its show): what EnsureSizeDependentResources makes
+    // before the swap chain, nothing more. The thread's shared stack (Direct3D 11 device and immediate context, Direct2D
+    // factory and device, DirectWrite factory) and the host's own Direct2D device context and brush cache; no swap chain, no
+    // target bitmap, no frame. False when they cannot be created.
+#if DXUI_ENABLE_DIAGNOSTICS
+    [[nodiscard]] static bool EnsureDeviceStackForTest(ControlHost& host) noexcept
+    {
+        return host.EnsureDeviceIndependentResources() && host.EnsureDeviceResources();
+    }
+#endif
 };
 
 // W2.4 (Specs/Core/Core_PerformanceAndResources.md, "Popup surfaces"): the material surface of a ComboBox list and of a menu

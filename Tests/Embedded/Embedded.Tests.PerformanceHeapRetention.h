@@ -1,0 +1,319 @@
+#pragma once
+// W9.5 heap retention (plan item "W9.5 Heap retention"; Specs/Core/Core_PerformanceAndResources.md, "Heap retention"): the
+// heap-walk probe's validation against known allocations, and gate clause 1, the growth of free-but-committed heap bytes after
+// warm-up on FX9 (10 s of scrolling) and FX3. Clauses 2 and 3 need a native window in a fresh process and live in
+// Tests/Controls/Controls.Tests.HeapRetention.cpp. Included once, from Embedded.Tests.Embedded.cpp, after the performance
+// fixtures (RunEmbedded) and the counting allocator.
+#include "Support.Tests.HeapWalk.h"
+
+#include <format>
+
+namespace HeapRetentionTests
+{
+using DxUi::TestSupport::HeapWalkFigures;
+using DxUi::TestSupport::HeapWalkSample;
+
+[[nodiscard]] inline int64_t Delta(uint64_t after, uint64_t before) noexcept
+{
+    return static_cast<int64_t>(after) - static_cast<int64_t>(before);
+}
+
+[[nodiscard]] inline const DxUi::TestSupport::HeapWalkHeap* FindHeap(const HeapWalkSample& sample, HANDLE heap) noexcept
+{
+    for (const DxUi::TestSupport::HeapWalkHeap& entry : sample.perHeap)
+        if (entry.walked && entry.handle == reinterpret_cast<uintptr_t>(heap))
+            return &entry;
+    return nullptr;
+}
+
+// The probe against known amounts. On a heap of the test's own (no other thread touches it, so the figures are exact) with the
+// low-fragmentation front end turned on: small blocks, a segment-sized retention case and blocks too large for a segment. Then
+// on the process heap, through the C++ allocator, which is where DxUi's allocations go (inexact by what other threads do).
+__declspec(noinline) inline void TestHeapWalkProbeMeasuresKnownAllocations()
+{
+    const auto walk = []
+    {
+        auto sample = std::make_unique<HeapWalkSample>();
+        DxUi::TestSupport::WalkProcessHeaps(*sample);
+        Check(sample->taken && sample->failed == 0u && ! sample->truncated, "the heap walk completes on every heap");
+        return sample;
+    };
+#if defined(__SANITIZE_ADDRESS__)
+    // AddressSanitizer serves HeapAlloc on every heap from its own allocator, as it does the C++ allocator: a known allocation
+    // never reaches a heap the walk lists, so the exact checks below cannot hold here. Asserted instead: every heap walks, and
+    // 2,000 known blocks of 1,000 B move the walk's live bytes by less than a quarter of their size.
+    {
+        const wil::unique_hheap heap(HeapCreate(0u, 0u, 0u));
+        Check(heap != nullptr, "the probe's private test heap");
+        std::vector<void*> known(2'000u, nullptr);
+        const auto before = walk();
+        for (void*& block : known)
+            block = HeapAlloc(heap.get(), 0u, 1'000u);
+        const auto after = walk();
+        for (void* block : known)
+            static_cast<void>(HeapFree(heap.get(), 0u, block));
+        const int64_t seen = Delta(after->total.liveBytes, before->total.liveBytes);
+        std::cout << std::format("Heap walk probe under AddressSanitizer: 2,000 x 1,000 B through HeapAlloc move the walked live bytes by {} B over {} "
+                                 "heaps: ASan's allocator is not a process heap, so no figure of the system heap is taken here\n",
+                                 seen,
+                                 after->walked);
+        Check(seen < 500'000, "under AddressSanitizer known heap allocations do not reach the walked heaps");
+    }
+    return;
+#else
+    const wil::unique_hheap privateHeap(HeapCreate(0u, 0u, 0u));
+    Check(privateHeap != nullptr, "the probe's private test heap");
+    ULONG lowFragmentation = 2u;
+    // Test code on the test's own heap: the product sets no heap policy.
+    static_cast<void>(HeapSetInformation(privateHeap.get(), HeapCompatibilityInformation, &lowFragmentation, sizeof(lowFragmentation)));
+    const auto figuresOf = [&](const HeapWalkSample& sample) -> HeapWalkFigures
+    {
+        const DxUi::TestSupport::HeapWalkHeap* heap = FindHeap(sample, privateHeap.get());
+        Check(heap != nullptr, "the walk finds the private test heap");
+        return heap->figures;
+    };
+    std::vector<void*> blocks;
+    blocks.reserve(4'000u);
+    const auto cycle = [&](size_t count, size_t bytes, const char* what)
+    {
+        const auto before = walk();
+        for (size_t index = 0u; index < count; ++index)
+        {
+            blocks.push_back(HeapAlloc(privateHeap.get(), 0u, bytes));
+            Check(blocks.back() != nullptr, "a known test block is allocated");
+        }
+        const auto allocated = walk();
+        for (void* block : blocks)
+            Check(HeapFree(privateHeap.get(), 0u, block) != FALSE, "a known test block is freed");
+        blocks.clear();
+        const auto freed            = walk();
+        const HeapWalkFigures a     = figuresOf(*before);
+        const HeapWalkFigures b     = figuresOf(*allocated);
+        const HeapWalkFigures c     = figuresOf(*freed);
+        const uint64_t expected     = static_cast<uint64_t>(count) * bytes;
+        const int64_t freeCommitted = Delta(c.FreeCommittedBytes(), b.FreeCommittedBytes());
+        std::cout << std::format("Heap walk probe, {} ({} x {} B = {} B, low-fragmentation {}): allocating moves live bytes by {} and blocks by {}, "
+                                 "committed by {}, large blocks by {}; freeing moves live bytes by {}, free-but-committed by {} (listed free {}, "
+                                 "unlisted {}), committed by {}\n",
+                                 what,
+                                 count,
+                                 bytes,
+                                 expected,
+                                 FindHeap(*allocated, privateHeap.get())->lowFragmentation ? "on" : "off",
+                                 Delta(b.liveBytes, a.liveBytes),
+                                 Delta(b.liveBlocks, a.liveBlocks),
+                                 Delta(b.committedBytes, a.committedBytes),
+                                 Delta(b.largeBlocks, a.largeBlocks),
+                                 Delta(c.liveBytes, b.liveBytes),
+                                 freeCommitted,
+                                 Delta(c.freeListedBytes, b.freeListedBytes),
+                                 Delta(c.UnlistedCommittedBytes(), b.UnlistedCommittedBytes()),
+                                 Delta(c.committedBytes, b.committedBytes));
+        Check(b.liveBytes - a.liveBytes == expected && b.liveBlocks - a.liveBlocks == count,
+              "allocating moves live bytes and blocks by exactly the known amount");
+        Check(c.liveBytes == a.liveBytes && c.liveBlocks == a.liveBlocks, "freeing returns live bytes and blocks exactly");
+        // What a free leaves committed is free-but-committed: the freed bytes and headers, less what the heap decommitted.
+        Check(freeCommitted == static_cast<int64_t>(expected + (b.liveOverheadBytes - c.liveOverheadBytes)) + Delta(c.committedBytes, b.committedBytes),
+              "freeing moves free-but-committed by the freed bytes and headers less what the heap decommitted");
+        Check(c.reservedBytes >= c.committedBytes && c.committedBytes >= c.liveBytes + c.liveOverheadBytes, "reserved >= committed >= live and headers");
+        return std::tuple{a, b, c};
+    };
+    static_cast<void>(cycle(4'000u, 64u, "small blocks"));
+    Check(FindHeap(*walk(), privateHeap.get())->lowFragmentation, "the private test heap has its low-fragmentation front end");
+    const auto [retainBefore, retainAllocated, retainFreed] = cycle(2'000u, 1'000u, "1,000 B blocks");
+    // The heap may decommit a page of its own bookkeeping meanwhile: 64 KB of tolerance on the committed figure.
+    Check(retainFreed.committedBytes + 65'536u >= retainAllocated.committedBytes &&
+              retainFreed.FreeCommittedBytes() >= retainBefore.FreeCommittedBytes() + 2'000'000u,
+          "freed 1,000 B blocks stay committed and are counted free-but-committed");
+    const auto [largeBefore, largeAllocated, largeFreed] = cycle(3u, 2u * 1024u * 1024u, "blocks too large for a segment");
+    Check(largeAllocated.largeBlocks == largeBefore.largeBlocks + 3u && largeAllocated.committedBytes >= largeBefore.committedBytes + 3u * 2u * 1024u * 1024u,
+          "a block too large for a segment is a large block, committed while it lives");
+    Check(largeFreed.committedBytes <= largeBefore.committedBytes + 65'536u && largeFreed.FreeCommittedBytes() <= largeBefore.FreeCommittedBytes() + 65'536u,
+          "a freed large block leaves nothing committed (64 KB of tolerance for the heap's own bookkeeping)");
+
+    // Through the C++ allocator, on the process heap, with other threads alive: inexact by their concurrent allocations.
+    constexpr size_t kCount = 2'000u;
+    constexpr size_t kBytes = 1'000u;
+    std::vector<std::unique_ptr<char[]>> owned(kCount);
+    const auto before = walk();
+    for (auto& block : owned)
+        block = std::make_unique_for_overwrite<char[]>(kBytes);
+    const auto after = walk();
+    owned.clear(); // the vector keeps its own storage: only the blocks are released
+    const auto freed   = walk();
+    const int64_t seen = Delta(after->total.liveBytes, before->total.liveBytes);
+    std::cout << std::format("Heap walk probe, C++ allocator ({} x {} B = {} B, {} of {} heaps low-fragmentation): live bytes move by {} on allocation and {} "
+                             "on release; free-but-committed by {} on release\n",
+                             kCount,
+                             kBytes,
+                             kCount * kBytes,
+                             DxUi::TestSupport::LowFragmentationHeaps(*after),
+                             after->walked,
+                             seen,
+                             Delta(freed->total.liveBytes, after->total.liveBytes),
+                             Delta(freed->total.FreeCommittedBytes(), after->total.FreeCommittedBytes()));
+    // The Debug CRT adds its own header to every block, inside the heap block.
+    Check(seen >= static_cast<int64_t>(kCount * kBytes) && seen <= static_cast<int64_t>(kCount * (kBytes + 64u) + 256u * 1024u),
+          "C++ allocations are live heap bytes: the probe sees them");
+#endif
+}
+
+// One heap retention run: the fixture on the embedded host, a heap walk every kTraceSteps steps inside each phase.
+inline constexpr size_t kTraceSteps = 20u;
+inline PerformanceFixtures::RunRecord RunWithHeapTrace(const PerformanceFixtures::Definition& definition,
+                                                       const PerformanceFixtures::Variant& variant,
+                                                       bool hardware)
+{
+    PerformanceFixtures::RunOptions options;
+    options.hardware            = hardware;
+    options.heapTraceEverySteps = kTraceSteps;
+    return PerformanceFixtures::RunEmbedded(definition, variant, options);
+}
+
+inline void PrintRetention(const PerformanceFixtures::RunRecord& run, const PerformanceFixtures::HeapRetention& retention)
+{
+    std::cout << std::format("{} {} ({}, {}): free-but-committed after warm-up '{}' {} B; growth after warm-up: peak {} B at {} {}, end {} B "
+                             "(committed {} B, live {} B); {} points; bound {} B: {}\n",
+                             run.definition->id,
+                             run.variant->name,
+                             run.hardware ? "hardware" : "WARP",
+                             PerformanceFixtures::ConfigurationName(),
+                             retention.baselinePhase,
+                             retention.baselineFreeCommittedBytes,
+                             retention.peakGrowthBytes,
+                             retention.peakPhase,
+                             retention.peakStep ? "step " + std::to_string(*retention.peakStep) : std::string("end"),
+                             retention.endGrowthBytes,
+                             retention.endCommittedGrowthBytes,
+                             retention.endLiveGrowthBytes,
+                             retention.points,
+                             PerformanceFixtures::kHeapRetentionGrowthLimitBytes,
+                             retention.peakGrowthBytes <= static_cast<int64_t>(PerformanceFixtures::kHeapRetentionGrowthLimitBytes) ? "met" : "NOT MET");
+    for (const PerformanceFixtures::MemorySample& sample : run.memory)
+        if (sample.heap)
+            std::cout << std::format(
+                "  {}{}{}: private {} B; heap live {} B in {} blocks, free-but-committed {} B (listed free {}, unlisted {}), committed {} B, "
+                "reserved {} B{}\n",
+                sample.at,
+                sample.phase.empty() ? "" : " ",
+                sample.phase,
+                sample.privateBytes,
+                sample.heap->total.liveBytes,
+                sample.heap->total.liveBlocks,
+                sample.heap->total.FreeCommittedBytes(),
+                sample.heap->total.freeListedBytes,
+                sample.heap->total.UnlistedCommittedBytes(),
+                sample.heap->total.committedBytes,
+                sample.heap->total.reservedBytes,
+                sample.heapUnswept
+                    ? std::format("; unswept: live {} B, free-but-committed {} B", sample.heapUnswept->liveBytes, sample.heapUnswept->FreeCommittedBytes())
+                    : std::string());
+}
+
+// Gate clause 1 on WARP, in the suite: FX9 and FX3, default variants. Judged as worded and reported met or NOT MET, as W9.2's
+// video memory gates are (the verdict and its attribution are in the W9.5 receipt); a heap walk is not deterministic, so the
+// figure is evidence, not a pass/fail line of the suite. Asserted: the method (a warm-up baseline, later points, every heap
+// walked in every sample). Under AddressSanitizer the figure is not the system heap's and is printed as such.
+__declspec(noinline) inline void TestFx9AndFx3HeapRetentionAfterWarmup()
+{
+    for (const auto* definition : {&PerformanceFixtures::Fx9::kDefinition, &PerformanceFixtures::Fx3::kDefinition})
+    {
+        const PerformanceFixtures::RunRecord run        = RunWithHeapTrace(*definition, definition->variants.front(), false);
+        const PerformanceFixtures::HeapRetention result = PerformanceFixtures::EvaluateHeapRetention(run);
+        Check(result.measured && result.points > 2u, "the heap retention gate has a warm-up baseline and later points");
+        if constexpr (! DxUi::TestSupport::HeapWalkUsesSystemHeap())
+            std::cout << "AddressSanitizer: the C++ allocator is not a process heap; the figures below are not the system heap's and are not judged\n";
+        PrintRetention(run, result);
+        for (const PerformanceFixtures::MemorySample& sample : run.memory)
+            Check(sample.heap && sample.heap->failed == 0u && sample.heap->skipped == 0u, "every sample walks every heap");
+    }
+}
+
+// DxUi.EmbeddedTests.exe --grid-hide-release Warp|Hardware Layouts|Runs FX5|FX9: the G13 Grid cell probe's swept hide figures
+// (gridCellRelease) of one run, with the cells drawn from retained layouts (as before W9.4) or from glyph runs. W9.5 uses it to
+// re-measure W9.1's "hiding a Grid returns about 3 KB" in fresh processes.
+inline int RunGridHideCommand(int argc, wchar_t** argv)
+{
+    const auto is = [&](int index, std::wstring_view a, std::wstring_view b)
+    { return argc > index && (std::wstring_view(argv[index]) == a || std::wstring_view(argv[index]) == b); };
+    if (argc != 5 || ! is(2, L"Warp", L"Hardware") || ! is(3, L"Layouts", L"Runs") || ! is(4, L"FX5", L"FX9"))
+    {
+        std::fputs("--grid-hide-release requires Warp|Hardware, Layouts|Runs and FX5|FX9.\n", stderr);
+        return 2;
+    }
+    const bool layouts = std::wstring_view(argv[3]) == L"Layouts";
+    const PerformanceFixtures::Definition& fixture =
+        std::wstring_view(argv[4]) == L"FX5" ? PerformanceFixtures::Fx5::kDefinition : PerformanceFixtures::Fx9::kDefinition;
+    DxUi::Grid::DebugSetGlyphRunCellsEnabled(! layouts);
+    PerformanceFixtures::RunOptions options;
+    options.hardware                         = std::wstring_view(argv[2]) == L"Hardware";
+    options.probeGridCells                   = true;
+    const PerformanceFixtures::RunRecord run = PerformanceFixtures::RunEmbedded(fixture, fixture.variants.front(), options);
+    DxUi::Grid::DebugSetGlyphRunCellsEnabled(true);
+    Check(run.gridCells.has_value() && run.gridCells->cells > 0u, "the probe found Grid cells to release");
+    std::cout << std::format("{} {} {} cells ({}): first hide returns {} B (swept), second show adds {} B, over {} cells ({} layouts, {} from glyph runs), "
+                             "{} visible cells\n",
+                             fixture.id,
+                             options.hardware ? "hardware" : "WARP",
+                             layouts ? "layout" : "glyph-run",
+                             PerformanceFixtures::ConfigurationName(),
+                             run.gridCells->releasedHeapBytes,
+                             run.gridCells->rebuiltHeapBytes,
+                             run.gridCells->cells,
+                             run.gridCells->layouts,
+                             run.gridCells->glyphRunCells,
+                             run.gridCells->visibleCells);
+    return 0;
+}
+
+// DxUi.EmbeddedTests.exe --heap-retention-receipt Warp|Hardware <directory> FX9|FX3 [TableLimit=<n>|TableOff]: the run of clause
+// 1 on one fixture (one per fresh process: an earlier fixture's freed heap would be the next one's baseline), with its heap
+// trace, written as a fixture receipt; the figures are printed. Not judged here: the receipt is evidence. The optional
+// experiment sets the host text-layout table's test seam before the first phase (ControlHost::DebugSetTextLayoutCacheLimitForTest,
+// DebugSetTextLayoutCacheEnabledForTest): what a smaller table, or none, would retain. It changes no product default.
+inline int RunReceiptCommand(int argc, wchar_t** argv)
+{
+    const bool known = argc >= 5 && (std::wstring_view(argv[4]) == L"FX9" || std::wstring_view(argv[4]) == L"FX3");
+    if ((argc != 5 && argc != 6) || ! known || (std::wstring_view(argv[2]) != L"Warp" && std::wstring_view(argv[2]) != L"Hardware"))
+    {
+        std::fputs("--heap-retention-receipt requires Warp|Hardware, an output directory, FX9|FX3 and optionally TableLimit=<n> or TableOff.\n", stderr);
+        return 2;
+    }
+    const bool hardware = std::wstring_view(argv[2]) == L"Hardware";
+    const PerformanceFixtures::Definition& fixture =
+        std::wstring_view(argv[4]) == L"FX9" ? PerformanceFixtures::Fx9::kDefinition : PerformanceFixtures::Fx3::kDefinition;
+    std::string experiment;
+    PerformanceFixtures::RunOptions options;
+    options.hardware            = hardware;
+    options.heapTraceEverySteps = kTraceSteps;
+    if (argc == 6)
+    {
+        const std::wstring_view argument(argv[5]);
+        constexpr std::wstring_view kLimit = L"TableLimit=";
+        if (argument == L"TableOff")
+        {
+            experiment           = "-table-off";
+            options.beforePhases = [](PerformanceFixtures::EmbeddedInstance& instance)
+            { instance.View().Controls().DebugSetTextLayoutCacheEnabledForTest(false); };
+        }
+        else if (argument.starts_with(kLimit) && _wtoi(argument.substr(kLimit.size()).data()) > 0)
+        {
+            const auto limit     = static_cast<size_t>(_wtoi(argument.substr(kLimit.size()).data()));
+            experiment           = "-table-limit-" + std::to_string(limit);
+            options.beforePhases = [limit](PerformanceFixtures::EmbeddedInstance& instance)
+            { instance.View().Controls().DebugSetTextLayoutCacheLimitForTest(limit); };
+        }
+        else
+        {
+            std::fputs("--heap-retention-receipt: the experiment is TableLimit=<n> or TableOff.\n", stderr);
+            return 2;
+        }
+        std::cout << "Experiment" << experiment << " (test seam, set before the first phase)\n";
+    }
+    const PerformanceFixtures::RunRecord run = PerformanceFixtures::RunEmbedded(fixture, fixture.variants.front(), options);
+    PrintRetention(run, PerformanceFixtures::EvaluateHeapRetention(run));
+    PerformanceFixtures::WriteReceiptFile(
+        run, std::filesystem::path(argv[3]) / (std::string(fixture.id) + "@default-embedded-" + (hardware ? "hardware" : "warp") + experiment + ".json"));
+    return 0;
+}
+} // namespace HeapRetentionTests

@@ -56,9 +56,15 @@ window; it is reported as the advisory band the item names.
   the gate enforce the budget; a row on a line that meets its budget fails the gate.
 - A single-line Grid cell holds about 21 KB on hardware (rebuild of 12 cells: 250,542-251,580 heap bytes), in line
   with the plan's 20 KB figure and the 17 KB-per-layout measurement of the
-  [described-menu study](../../MenuDescriptions/2026-09-30/row-layout/README.md). Hiding returns far less than the
-  rebuild costs (3,424 bytes on hardware): released DirectWrite storage stays busy in the process heaps, which is the
-  heap retention `W9.5` addresses.
+  [described-menu study](../../MenuDescriptions/2026-09-30/row-layout/README.md). Corrected by `W9.5` (29 November 2026):
+  this README first said that hiding returns far less than the rebuild costs (3,424 bytes on hardware) because released
+  DirectWrite storage stays busy in the heaps. That figure came from a probe that did not sweep the run's resource
+  tracker, which keeps every layout created since its last sweep alive (found by `W9.4`). Swept, on the same `FX5`
+  scene with layout cells (RTX 5080, x64 Release, five fresh processes), the first hide returns 217,472 B and the second
+  show adds 217,248 B in all five: hiding returns what the cells cost. With the glyph-run
+  cells of `W9.4` the same probe reads 7,536 B and 6,080 B
+  ([W9.5 receipt](../W9.5/README.md#the-w91-hide-figure-re-measured)). The 250,542-251,580 B rebuild figures above
+  are unswept too.
 - On WARP the live-heap probe is not stable: WARP's own threads allocate in the same heaps while the cells are
   rebuilt. Five Release runs before the line was restricted to hardware measured 1,549 to 14,291 bytes a cell while
   hiding returned 47,160 to 71,624 (12 cells), so a WARP run could fall under the budget by chance. The line is

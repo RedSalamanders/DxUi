@@ -1555,8 +1555,12 @@ fixture clock, `HostPort::AdvanceTime`), no sleep, no randomness and no dependen
 counter is recorded per step and summarized per phase; the embedded runner adds the C++ allocation sink and the W0.3
 memory fields (live tracked bytes from the scene build, retained-resource statistics, process memory, video memory on
 hardware, hidden residency), the retained-cache rows and every `G13` memory budget line (W9.1; see
-[memory metrics](../Core/Core_PerformanceAndResources.md#g13-budget-lines)). Warm-up phases settle process first-use
-state; they are recorded but not compared.
+[memory metrics](../Core/Core_PerformanceAndResources.md#g13-budget-lines)). Both runners add a heap walk of every
+process heap to each memory sample (W9.5, `Tests/Support/Support.Tests.HeapWalk.h`; see
+[heap retention](../Core/Core_PerformanceAndResources.md#heap-retention)), taken after the run's resource tracker was
+swept, with the walk taken before the sweep beside each phase sample. Like private bytes and working set, the heap figures
+are advisory: the determinism gate never compares them and no counted field depends on them. Warm-up phases settle process
+first-use state; they are recorded but not compared.
 
 The determinism gate runs every built fixture twice on each of its hosts at every WARP variant (the embedded host in
 the Embedded suite, the window host in the Rendering suite) except a variant declared receipt-only: a full-size scene too

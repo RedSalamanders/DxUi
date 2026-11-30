@@ -1951,6 +1951,65 @@ well, so the item that closes a line deletes its exception and the gate then enf
 Embedded suite apply this gate; the current exceptions and measurements are in
 [the W9.1 receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.1/README.md).
 
+#### Heap retention
+
+DxUi sets no heap policy: the process heap's policy (its front end, decommit thresholds, a private heap, `HeapCompact`)
+is the application's, and no product code calls `HeapSetInformation`, `HeapCompact` or `HeapCreate`. Retention is removed
+at its source instead: retained layouts (`W2.1`), bounded caches (`W2.8`) and released Grid cell layouts (`W9.4`).
+
+Every memory sample of a fixture receipt carries `heap`, a walk of every process heap by the test probe
+`Tests/Support/Support.Tests.HeapWalk.h` (plan item `W9.5`), and every phase sample `heapUnswept`, the same walk taken before
+the sweep of the phase's last step. The probe locks one heap at a time and allocates nothing between the lock and the unlock.
+It counts, as HeapWalk reports them:
+
+- live bytes and blocks: busy entries at the size their caller asked for; the low-fragmentation heap reports its blocks one by
+  one, and a block too large for a segment (VirtualAlloc'd) is a live "large" block outside every region;
+- listed free bytes: free entries, free low-fragmentation slots of a subsegment in use among them;
+- committed bytes: the regions' committed size plus the large blocks; reserved bytes add the regions' uncommitted size;
+- free-but-committed bytes: committed bytes minus live blocks and their headers. Besides the listed free blocks this holds
+  committed pages that no entry lists, such as an emptied low-fragmentation subsegment the heap keeps.
+
+A heap that cannot be locked is skipped and counted. The heaps are walked one after another, so a sample is not one instant
+of the process. Under AddressSanitizer the C++ allocator and `HeapAlloc` are served by ASan's own allocator, not a
+process heap, so the probe sees only what system code allocates there and no ASan figure is judged.
+Heap figures are advisory, like private bytes and working set: the determinism gate never compares them and no counted
+field depends on them.
+
+The gate of `W9.5` has three clauses; [the W9.5 receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.5/README.md)
+records each figure with its verdict. The developer decided on 29 November 2026 that a native host keeps its device while
+its window is hidden, as while it is minimized (`W9.2`): the Direct3D device's own cost is the adapter driver's and stays for
+as long as the device does, so the last two clauses are stated above the device, and the device stack's cost is recorded per
+adapter and not bounded:
+
+| Clause | Measured as |
+| --- | --- |
+| `FX9` (10 s of scrolling) and `FX3`: free-but-committed growth after warm-up at most 2 MB | the largest free-but-committed figure after the warm-up phase (each measured phase's end and a walk every 20 steps) minus the figure after warm-up, embedded host |
+| hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | a fresh process: private bytes 2 s after the second `SW_HIDE` minus private bytes 2 s after the first (a show-and-hide cycle is flat; the first show's cost stays) |
+| idle native window at most 8 MB private above its device stack at 1080p (`G13`) | a fresh process: private bytes after an idle wait of the shown 1920x1080 `FX13` window minus private bytes once the host's device stack exists and before any swap chain or frame (the thread's shared Direct3D 11 device and immediate context, Direct2D factory and device and DirectWrite factory, the host's Direct2D device context) |
+| the device stack's own cost, recorded per adapter | private bytes at that sample minus private bytes with the application built and its window sized, not shown |
+
+As first worded, the last two clauses read "after hide, private bytes within 1 MB of pre-show" and "at most 8 MB private
+above process entry" (process entry: the first statement of the test runner's `wmain`); the receipt keeps their figures.
+
+The fixture receipts' `idle-private` line stays the advisory figure above the runner's own entry; the native window clause
+is the fresh-process measurement.
+
+Measured on 29 November 2026 (RTX 5080, x64 Release, five fresh processes each), and not met except on `FX3`:
+- `FX3` grows 0.14 to 0.42 MB after warm-up: met. `FX9` grows 12.0 to 17.4 MB: its 10 s `Tree` scroll paints regions
+  only, and a region paint starts no generation of the host text-layout table ([retained text layouts](#retained-text-layouts),
+  `W2.1`), so the table fills to its 2,048 entries (about 33 MB of DirectWrite layouts) until the next whole paint
+  releases them and the heap keeps their pages committed. With the table's test seam at 64 entries, or off, the same
+  scene meets the clause. The `Grid` scroll itself adds none. On WARP both fixtures grow more, by WARP's own heap use.
+- The original clauses: after a hide a 1080p `FX13` window holds 64.6 to 66.1 MB above pre-show, and idle 65.6 to 67.0 MB
+  above process entry (WARP: 6.9 to 7.7 MB and 12.8 to 14.1 MB), not met. Creating the hardware Direct3D 11 device alone,
+  without DxUi, costs 54.3 to 55.8 MB on that driver; DxUi's tree and window before any device cost about 160 KB.
+- The restated clauses (30 November 2026): a second hide ends 626,688 to 643,072 B above the first on hardware, met in 5 of
+  5 (WARP 4 of 5); idle above the device stack is 7.2 to 8.8 MB on hardware, met in 3 of 5, all of it the first frame (the
+  chain itself adds no private bytes there), and 10.7 to 11.6 MB on WARP, met in 0 of 5. The device stack costs 57.6 to
+  58.2 MB on the RTX 5080 and 2.1 to 2.4 MB on WARP.
+- Hiding a `Grid` returns what its cells cost: on `FX5` 217,472 B against 217,248 B rebuilt with layout cells, 7,536 B
+  with glyph-run cells. The earlier "about 3 KB" came from a probe that did not sweep the resource tracker.
+
 #### Control object allocation
 
 `Control::operator new` and `operator delete` (`src/Foundation/ControlAllocation.cpp`) take every control object's storage

@@ -434,6 +434,24 @@ sense of a `receiptOnly` variant (its receipt command runs it, the determinism g
 `FX13` application on a WARP `WindowHost` shown without activation off every monitor, and stamps its entry and its first
 present from the trace provider's test sink; the presented image must show a drawn frame. Its numbers are never a verdict.
 
+Every memory sample of both runners carries a heap walk (`Support.Tests.HeapWalk.h`, plan item `W9.5`): live, listed
+free, free-but-committed, committed and reserved heap bytes, taken after a sweep of the run's resource tracker, with the
+unswept walk beside each phase sample. It is advisory, like private bytes, and never compared by the determinism gate.
+The heap retention gates ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.5/README.md)):
+
+```powershell
+./.build/x64/Release/DxUi.EmbeddedTests.exe --test-heap-retention                       # probe validation, FX9 and FX3 growth after warm-up (WARP)
+./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX9 # one fixture per process, as a receipt with its heap trace
+./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX9 TableLimit=64 # experiment: a smaller host layout table
+./.build/x64/Release/DxUi.EmbeddedTests.exe --grid-hide-release Hardware Runs FX9          # the Grid cell probe's swept hide figure
+./.build/x64/Release/DxUi.ControlTests.exe --heap-retention <out.json> 5 5 --no-activate   # fresh FX13 window processes, hardware and WARP
+./.build/x64/Release/DxUi.ControlTests.exe --heap-retention-bare <out.json> 5 5 --no-activate # attribution: a device stack without DxUi, released and created again twice
+```
+
+The last command starts each child as `--heap-retention-child`; process entry is recorded by the first statement of the
+runner's `wmain`, before any DxUi call. The children's windows are shown off every monitor with `SW_SHOWNOACTIVATE` and
+hidden with `SW_HIDE`, under the activation guard, as the `W9.2` video memory tests do.
+
 The ordinary Embedded and Rendering suites run the self-tests and the determinism gate. The receipt script records
 provenance (source commit and dirty flag, build profile, compiler, OS build, adapter and driver or WARP version, display
 refresh rates, power plan and a host-idle observation), changes nothing on the machine, never overwrites a receipt

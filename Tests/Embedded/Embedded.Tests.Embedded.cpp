@@ -89,6 +89,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.MemoryMetrics.h"
 #include "Embedded.Tests.PerformanceFixtures.h"
 #include "Embedded.Tests.PerformanceGridDataPaths.h"
+#include "Embedded.Tests.PerformanceHeapRetention.h"
 // After the performance fixtures: the W2.2 gate drives FX2, the W0.7 attribution runs catalog fixtures.
 #include "Embedded.Tests.AssignSetters.h"
 #include "Embedded.Tests.ChunkPlacementFx8.h"
@@ -2120,6 +2121,17 @@ __declspec(noinline) static int RunFunctionalTests()
         PerformanceFixtures::TestFx13G13Budgets();
         return 0;
     }
+    // W9.5 alone: the heap-walk probe's validation and heap retention clause 1 (FX9, FX3) on WARP.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-heap-retention")
+    {
+        HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
+        HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
+        return 0;
+    }
+    if (__argc >= 2 && std::wstring_view(__wargv[1]) == L"--heap-retention-receipt")
+        return HeapRetentionTests::RunReceiptCommand(__argc, __wargv);
+    if (__argc >= 2 && std::wstring_view(__wargv[1]) == L"--grid-hide-release")
+        return HeapRetentionTests::RunGridHideCommand(__argc, __wargv);
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-text-history")
     {
         TextHistoryTests::TestTextHistoryEntryCosts();
@@ -2515,6 +2527,8 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestFx5MatchesWorkCounterReceipt();
     PerformanceFixtures::TestFx5G13Budgets();
     PerformanceFixtures::TestFx13G13Budgets();
+    HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
+    HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
     GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
     GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
     GridGlyphRunTests::TestFx9GlyphRunCells();

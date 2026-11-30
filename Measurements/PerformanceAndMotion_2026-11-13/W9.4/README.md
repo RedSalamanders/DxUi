@@ -117,7 +117,8 @@ layouts and 125,146 B with runs.
 W9.1's finding that hiding a Grid returns about 3 KB of the 250 KB its cells added rests on the unswept probe, and is
 understated. The swept probe now returns 3,120,437 B on the first hide of `FX9` default with layout cells (84 layouts),
 and 1,645,601 B with glyph-run cells. Those figures include the first cycle's cache fill and the other controls'
-release on the hiding frame.
+release on the hiding frame. On W9.1's own scene (`FX5`, 12 layout cells) the swept hide returns 217,472 B against
+217,248 B rebuilt ([W9.5](../W9.5/README.md#the-w91-hide-figure-re-measured)).
 
 Bytes per cell do not depend on the row count:
 - default (100,000 rows): 575 B per visible cell (69,024 B row);
