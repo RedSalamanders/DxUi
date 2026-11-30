@@ -246,7 +246,7 @@ struct MemorySample
     uint64_t localVideoBudgetBytes    = 0u;
     uint64_t nonLocalVideoUsageBytes  = 0u;
     uint64_t nonLocalVideoBudgetBytes = 0u;
-    // W9.5: the heap walk of every process heap (Support.Tests.HeapWalk.h), taken after the run's resource tracker was swept
+    // W9.5: the heap walk of the process heaps (Support.Tests.HeapWalk.h), taken after the run's resource tracker was swept
     // (a "phase" sample follows the sweep of the phase's last step; "built" and the hidden samples have no tracker). Like
     // private bytes and working set, advisory: never compared by the determinism gate. heapUnswept is the same walk taken
     // before that last sweep, while the tracker still held every layout created in the step (phase samples only).
@@ -852,8 +852,9 @@ inline void WriteHeapSampleJson(std::ostream& output, const DxUi::TestSupport::H
 {
     output << "{\"total\":";
     WriteHeapFiguresJson(output, heap.total);
-    output << ",\"heaps\":" << heap.heaps << ",\"walked\":" << heap.walked << ",\"skipped\":" << heap.skipped << ",\"failed\":" << heap.failed
-           << ",\"truncated\":" << (heap.truncated ? "true" : "false") << ",\"lowFragmentationHeaps\":" << DxUi::TestSupport::LowFragmentationHeaps(heap);
+    output << ",\"heaps\":" << heap.heaps << ",\"walked\":" << heap.walked << ",\"skipped\":" << heap.skipped << ",\"faulted\":" << heap.faulted
+           << ",\"bounded\":" << heap.bounded << ",\"failed\":" << heap.failed << ",\"truncated\":" << (heap.truncated ? "true" : "false")
+           << ",\"lowFragmentationHeaps\":" << DxUi::TestSupport::LowFragmentationHeaps(heap);
     for (const auto& [name, classes] :
          {std::pair{"liveBytesBySizeClass", &heap.liveBytesByClass}, std::pair{"freeListedBytesBySizeClass", &heap.freeListedBytesByClass}})
     {
@@ -870,8 +871,10 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
     const auto delta = [](uint64_t after, uint64_t before) { return static_cast<int64_t>(after) - static_cast<int64_t>(before); };
     output << "{\"entryPrivateBytes\":" << run.entryPrivateBytes << ",\"heapWalk\":{\"status\":\"advisory: not compared by the determinism gate\","
            << "\"systemHeap\":" << (DxUi::TestSupport::HeapWalkUsesSystemHeap() ? "true" : "false")
-           << ",\"method\":\"every process heap walked under its own lock (Tests/Support/Support.Tests.HeapWalk.h), after a sweep of the run's resource "
-              "tracker; freeCommittedBytes is committed bytes minus live blocks and their headers; size class n holds blocks of (8 << n, 16 << n] "
+           << ",\"method\":\"the process heap and every heap with its low-fragmentation front end on walked under its own lock, every other heap "
+              "listed and skipped, its bytes in no figure (Tests/Support/Support.Tests.HeapWalk.h); heaps, walked, skipped, faulted and bounded "
+              "count them in each sample; after a sweep of the run's resource tracker; freeCommittedBytes is committed bytes minus live blocks and their "
+              "headers; size class n holds blocks of (8 << n, 16 << n] "
               "bytes\"},\"videoMemory\":{\"applicable\":"
            << (run.adapter.software ? "false" : "true");
     if (run.adapter.software)

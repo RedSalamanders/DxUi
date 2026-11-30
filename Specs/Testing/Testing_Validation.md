@@ -1572,10 +1572,22 @@ fixture clock, `HostPort::AdvanceTime`), no sleep, no randomness and no dependen
 counter is recorded per step and summarized per phase; the embedded runner adds the C++ allocation sink and the W0.3
 memory fields (live tracked bytes from the scene build, retained-resource statistics, process memory, video memory on
 hardware, hidden residency), the retained-cache rows and every `G13` memory budget line (W9.1; see
-[memory metrics](../Core/Core_PerformanceAndResources.md#g13-budget-lines)). Both runners add a heap walk of every
-process heap to each memory sample (W9.5, `Tests/Support/Support.Tests.HeapWalk.h`; see
+[memory metrics](../Core/Core_PerformanceAndResources.md#g13-budget-lines)). Both runners add a heap walk to each memory
+sample (W9.5, `Tests/Support/Support.Tests.HeapWalk.h`; see
 [heap retention](../Core/Core_PerformanceAndResources.md#heap-retention)), taken after the run's resource tracker was
-swept, with the walk taken before the sweep beside each phase sample. Like private bytes and working set, the heap figures
+swept, with the walk taken before the sweep beside each phase sample. The walk locks and walks only the heaps whose lock is
+known to exclude other threads (the process heap and every heap with its low-fragmentation front end on); `HeapLock` excludes
+nobody from a heap created with `HEAP_NO_SERIALIZE`, and no documented call tells how a heap was created, so every other heap
+is listed, never walked, counted in `skipped` and in no figure. Each heap's query, lock, walk and unlock run under a
+structured exception handler that catches access faults, and each walk is bounded: a heap whose query, lock or walk faults
+(one destroyed under the walk) or whose walk does not end is counted in `faulted` or `bounded`, its figures are dropped,
+its lock is released if it was taken, and the other heaps are still walked. The probe's test raises an access violation in
+the middle of the walk of a locked heap of its own and shows exactly that. What the probe guarantees: the figures of a
+walked heap are those of a heap no other thread changed during its walk, and every listed heap is walked, skipped, faulted
+or bounded, which each sample states. What it does not: bytes in a skipped heap are in no figure, so a receipt states the
+heaps skipped beside every figure; a heap destroyed while it is walked may be read without a fault (its memory reused);
+and a heap the system's own heap code finds corrupt ends the process by its fail-fast report, which no handler catches.
+Like private bytes and working set, the heap figures
 are advisory: the determinism gate never compares them and no counted field depends on them. Warm-up phases settle process
 first-use state; they are recorded but not compared.
 

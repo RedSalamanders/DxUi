@@ -159,6 +159,117 @@ __declspec(noinline) inline void TestHeapWalkProbeMeasuresKnownAllocations()
 #endif
 }
 
+// What the probe promises about the heaps it does not walk (Support.Tests.HeapWalk.h). A heap created with HEAP_NO_SERIALIZE
+// takes HeapLock and excludes nobody: it is listed, never walked, counted in `skipped`, and its bytes are in no figure. A
+// handle that is no heap (reserved address space that faults on any access) answers no query and is skipped. An access
+// violation raised while a heap of the test's own is locked and half walked is caught: that heap is counted faulted with no
+// figure, its lock is released, every other heap is still walked and the process goes on.
+__declspec(noinline) inline void TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers()
+{
+    using DxUi::TestSupport::HeapWalkOutcome;
+    const auto sample = std::make_unique<HeapWalkSample>();
+    const auto find   = [&](HANDLE handle) -> const DxUi::TestSupport::HeapWalkHeap*
+    {
+        const uint32_t listed = (std::min)(sample->heaps, static_cast<uint32_t>(sample->perHeap.size()));
+        for (uint32_t index = 0u; index < listed; ++index)
+            if (sample->perHeap[index].handle == reinterpret_cast<uintptr_t>(handle))
+                return &sample->perHeap[index];
+        return nullptr;
+    };
+    {
+        const wil::unique_hheap unserialized(HeapCreate(HEAP_NO_SERIALIZE, 0u, 0u));
+        Check(unserialized != nullptr, "a HEAP_NO_SERIALIZE heap of the test's own");
+        void* const block = HeapAlloc(unserialized.get(), 0u, 4'096u);
+        Check(block != nullptr, "a block of that heap");
+        DxUi::TestSupport::WalkProcessHeaps(*sample);
+        const DxUi::TestSupport::HeapWalkHeap* const heap = find(unserialized.get());
+        std::cout << std::format("Heap walk probe, a HEAP_NO_SERIALIZE heap: listed {}, outcome {}, walked {}, live bytes {}; heaps {}, walked {}, "
+                                 "skipped {}, faulted {}, bounded {}\n",
+                                 heap != nullptr,
+                                 heap ? static_cast<int>(heap->outcome) : -1,
+                                 heap && heap->walked,
+                                 heap ? heap->figures.liveBytes : 0u,
+                                 sample->heaps,
+                                 sample->walked,
+                                 sample->skipped,
+                                 sample->faulted,
+                                 sample->bounded);
+        static_cast<void>(HeapFree(unserialized.get(), 0u, block));
+        Check(heap != nullptr, "the HEAP_NO_SERIALIZE heap is among the process heaps");
+        Check(heap->outcome == HeapWalkOutcome::Skipped && ! heap->walked && heap->figures.liveBytes == 0u && sample->skipped >= 1u,
+              "a heap whose lock excludes nobody is never walked, is counted skipped and is in no figure");
+        Check(sample->walked + sample->skipped + sample->faulted + sample->bounded == (std::min)(sample->heaps, static_cast<uint32_t>(sample->perHeap.size())),
+              "every listed heap is walked, skipped, faulted or bounded");
+        Check(find(GetProcessHeap()) && find(GetProcessHeap())->walked, "the process heap is walked");
+    }
+    {
+        // Address space reserved and never committed: any read of it faults.
+        void* const reserved = VirtualAlloc(nullptr, 64u * 1024u, MEM_RESERVE, PAGE_NOACCESS);
+        Check(reserved != nullptr, "reserved address space for a handle that is no heap");
+        DxUi::TestSupport::HeapWalkHeap heap;
+        DxUi::TestSupport::HeapWalkHistograms histograms;
+        DxUi::TestSupport::WalkOneHeap(static_cast<HANDLE>(reserved), heap, histograms);
+        static_cast<void>(VirtualFree(reserved, 0u, MEM_RELEASE));
+        std::cout << std::format("Heap walk probe, a handle that is no heap: outcome {}, walked {}, live bytes {}\n",
+                                 static_cast<int>(heap.outcome),
+                                 heap.walked,
+                                 heap.figures.liveBytes);
+        Check(! heap.walked && heap.figures.liveBytes == 0u && heap.figures.committedBytes == 0u && heap.outcome == HeapWalkOutcome::Skipped,
+              "a handle that is no heap answers no query: it is skipped, never locked nor walked");
+    }
+    {
+        // The handler's own path: an access violation raised in the middle of the walk of a locked heap of the test's own (its
+        // low-fragmentation front end on, so it is walked), after its first entry was counted.
+        wil::unique_hheap owned(HeapCreate(0u, 0u, 0u));
+        Check(owned != nullptr, "a heap of the test's own for the fault");
+        ULONG lowFragmentation = 2u;
+        static_cast<void>(HeapSetInformation(owned.get(), HeapCompatibilityInformation, &lowFragmentation, sizeof(lowFragmentation)));
+        void* const block = HeapAlloc(owned.get(), 0u, 4'096u);
+        Check(block != nullptr, "a block of that heap");
+        DxUi::TestSupport::HeapWalkDetail::g_raiseAccessViolationInWalkOf = owned.get();
+        DxUi::TestSupport::WalkProcessHeaps(*sample);
+        DxUi::TestSupport::HeapWalkDetail::g_raiseAccessViolationInWalkOf = nullptr;
+        const DxUi::TestSupport::HeapWalkHeap* const heap                 = find(owned.get());
+        // The lock was released by the handler: another thread takes it (it would wait forever on a lock left held; the
+        // heap and the thread are then left behind and the check below fails).
+        const auto allocated = std::make_shared<std::atomic<bool>>(false);
+        std::thread other([heapHandle = owned.get(), allocated]
+        {
+            void* const more = HeapAlloc(heapHandle, 0u, 64u);
+            *allocated       = more != nullptr;
+            static_cast<void>(HeapFree(heapHandle, 0u, more));
+        });
+        const bool joined = WaitForSingleObject(other.native_handle(), 10'000u) == WAIT_OBJECT_0;
+        if (joined)
+            other.join();
+        else
+        {
+            other.detach();
+            static_cast<void>(owned.release());
+        }
+        static_cast<void>(joined && HeapFree(owned.get(), 0u, block));
+        std::cout << std::format("Heap walk probe, an access violation raised in the walk of a locked heap: outcome {}, walked {}, live bytes {}; heaps {}, "
+                                 "walked {}, skipped {}, faulted {}, bounded {}; the lock taken again by another thread {}\n",
+                                 heap ? static_cast<int>(heap->outcome) : -1,
+                                 heap && heap->walked,
+                                 heap ? heap->figures.liveBytes : 0u,
+                                 sample->heaps,
+                                 sample->walked,
+                                 sample->skipped,
+                                 sample->faulted,
+                                 sample->bounded,
+                                 joined && allocated->load());
+        Check(heap != nullptr && heap->outcome == HeapWalkOutcome::Faulted && ! heap->walked && heap->figures.liveBytes == 0u &&
+                  heap->figures.committedBytes == 0u && sample->faulted == 1u,
+              "a fault in the walk of a locked heap is caught: that heap is counted faulted and its partial figures are dropped");
+        Check(sample->walked + sample->skipped + sample->faulted + sample->bounded ==
+                      (std::min)(sample->heaps, static_cast<uint32_t>(sample->perHeap.size())) &&
+                  find(GetProcessHeap()) && find(GetProcessHeap())->walked && sample->walked >= 1u,
+              "after the fault every other heap is still walked or skipped");
+        Check(joined && allocated->load(), "the handler released the faulted heap's lock: another thread allocates in it");
+    }
+}
+
 // One heap retention run: the fixture on the embedded host, a heap walk every kTraceSteps steps inside each phase.
 inline constexpr size_t kTraceSteps = 20u;
 inline PerformanceFixtures::RunRecord RunWithHeapTrace(const PerformanceFixtures::Definition& definition,
@@ -226,7 +337,9 @@ __declspec(noinline) inline void TestFx9AndFx3HeapRetentionAfterWarmup()
             std::cout << "AddressSanitizer: the C++ allocator is not a process heap; the figures below are not the system heap's and are not judged\n";
         PrintRetention(run, result);
         for (const PerformanceFixtures::MemorySample& sample : run.memory)
-            Check(sample.heap && sample.heap->failed == 0u && sample.heap->skipped == 0u, "every sample walks every heap");
+            Check(sample.heap && sample.heap->failed == 0u && sample.heap->faulted == 0u && sample.heap->bounded == 0u && sample.heap->walked != 0u &&
+                      sample.heap->walked + sample.heap->skipped == sample.heap->heaps,
+                  "every sample walks every heap whose lock excludes other threads, to its end");
     }
 }
 

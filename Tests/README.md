@@ -436,7 +436,10 @@ present from the trace provider's test sink; the presented image must show a dra
 
 Every memory sample of both runners carries a heap walk (`Support.Tests.HeapWalk.h`, plan item `W9.5`): live, listed
 free, free-but-committed, committed and reserved heap bytes, taken after a sweep of the run's resource tracker, with the
-unswept walk beside each phase sample. It is advisory, like private bytes, and never compared by the determinism gate.
+unswept walk beside each phase sample. It walks only the heaps whose lock excludes other threads (the process heap and
+the low-fragmentation heaps) and counts the others as skipped, guards each walk and counts a heap it faulted on or could not
+finish; the header states what is and is not guaranteed. It is advisory, like private bytes, and never compared by the
+determinism gate.
 The heap retention gates ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.5/README.md)):
 
 ```powershell

@@ -2001,7 +2001,7 @@ DxUi sets no heap policy: the process heap's policy (its front end, decommit thr
 is the application's, and no product code calls `HeapSetInformation`, `HeapCompact` or `HeapCreate`. Retention is removed
 at its source instead: retained layouts (`W2.1`), bounded caches (`W2.8`) and released Grid cell layouts (`W9.4`).
 
-Every memory sample of a fixture receipt carries `heap`, a walk of every process heap by the test probe
+Every memory sample of a fixture receipt carries `heap`, a walk of the process heaps by the test probe
 `Tests/Support/Support.Tests.HeapWalk.h` (plan item `W9.5`), and every phase sample `heapUnswept`, the same walk taken before
 the sweep of the phase's last step. The probe locks one heap at a time and allocates nothing between the lock and the unlock.
 It counts, as HeapWalk reports them:
@@ -2013,8 +2013,14 @@ It counts, as HeapWalk reports them:
 - free-but-committed bytes: committed bytes minus live blocks and their headers. Besides the listed free blocks this holds
   committed pages that no entry lists, such as an emptied low-fragmentation subsegment the heap keeps.
 
-A heap that cannot be locked is skipped and counted. The heaps are walked one after another, so a sample is not one instant
-of the process. Under AddressSanitizer the C++ allocator and `HeapAlloc` are served by ASan's own allocator, not a
+Only a heap whose lock is known to exclude other threads is locked and walked: the process heap, and every heap whose
+low-fragmentation front end is on (Windows does not enable it on a heap created with `HEAP_NO_SERIALIZE`, on which `HeapLock`
+succeeds and excludes nobody). Every other heap is listed, never walked, counted as skipped and in no figure; the figures the
+gate judges are those of the walked heaps, and each sample states the heaps listed, walked, skipped, faulted and bounded. A heap
+whose query, lock or walk faults (one destroyed under the walk) or whose walk does not end within its bound is caught,
+counted (faulted, bounded), its lock released and its figures dropped, and the other heaps are still walked; the probe's
+test raises such a fault in the walk of a locked heap of its own. A heap the system itself reports corrupt ends the process,
+and a heap destroyed while it is walked may be read without a fault; the probe cannot prevent either. The heaps are walked one after another, so a sample is not one instant of the process. Under AddressSanitizer the C++ allocator and `HeapAlloc` are served by ASan's own allocator, not a
 process heap, so the probe sees only what system code allocates there and no ASan figure is judged.
 Heap figures are advisory, like private bytes and working set: the determinism gate never compares them and no counted
 field depends on them.

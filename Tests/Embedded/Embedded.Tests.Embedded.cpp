@@ -2126,6 +2126,7 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-heap-retention")
     {
         HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
+        HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
         HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
         return 0;
     }
@@ -2531,6 +2532,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestFx5G13Budgets();
     PerformanceFixtures::TestFx13G13Budgets();
     HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
+    HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
     HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
     GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
     GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
