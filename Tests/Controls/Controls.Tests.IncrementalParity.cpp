@@ -345,9 +345,13 @@ void TestNativeIncrementalParityPageHostCulling()
 void TestNativeIncrementalParityUnseenMotion()
 {
     const DxUi::Detail::WorkCounterScope scope;
+    const uint64_t cutsBefore = AttachedHostWindow::PacedWaitsCutForTest();
     RunParityScript(UnseenMotionScript::UnseenMotionScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
     const DxUi::Detail::WorkCounters work = scope.Delta();
-    std::cout << "  native unseen-motion oracle: " << work.frame.tickHeldUnseen << " held, " << work.frame.tickCatchUps << " caught up\n";
+    // Both scenes animate on every frame (the ProgressBars), so a pump returns at its bound, not on an empty queue, whenever a
+    // frame takes longer than a refresh interval (the frame verifier in x64 ASan Debug): printed, not failed.
+    std::cout << "  native unseen-motion oracle: " << work.frame.tickHeldUnseen << " held, " << work.frame.tickCatchUps << " caught up, "
+              << (AttachedHostWindow::PacedWaitsCutForTest() - cutsBefore) << " paced waits stopped on their bound\n";
     Require(work.frame.tickHeldUnseen > 0u && work.frame.tickCatchUps > 0u, "W3.4: the native oracle compares frames that held and caught up motion");
     DxUi::Detail::SetMotionCatchUpDisabledForTest(true);
     const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetMotionCatchUpDisabledForTest(false); });

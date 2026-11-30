@@ -1217,19 +1217,57 @@ public:
         // W3.6: a paint that found no frame-latency credit is rendered by the host's next paced frame, a message a pool wait
         // posts once the previous frame retires (within a refresh interval). Wait for that frame too, bounded, so a pump after
         // UpdateWindow still leaves the window painted. A pointer move waiting for that frame (W3.7) is dispatched by it too.
+        // The drain inside the wait empties the queue as before, but within the wait's own bound (500 ms, 4096 messages): hosts
+        // that animate on every paced frame and take longer to render one than a refresh interval (the two hosts of the
+        // incremental-versus-fresh oracle with their ProgressBars, every region frame checked by the frame verifier in x64 ASan
+        // Debug) never leave the queue empty, and the unbounded drain never returned. A drain its bound stops is counted
+        // (PacedWaitsCutForTest) and printed: the pump then returns with messages still queued, which a caller that needs an
+        // idle window asserts itself (GetUpdateRect, the pacer state).
         const ULONGLONG pacedDeadline = GetTickCount64() + 500u;
-        while ((_host.DebugGetFramePacerStateForTest().deferred || _host.DebugGetFramePacerStateForTest().pointerMovePending) &&
+        size_t pacedCount             = 0u;
+        const auto drainWithinBound   = [&]() noexcept { return pacedCount < 4096u && GetTickCount64() < pacedDeadline; };
+        bool cut                      = false;
+        while ((_host.DebugGetFramePacerStateForTest().deferred || _host.DebugGetFramePacerStateForTest().pointerMovePending) && ! cut &&
                GetTickCount64() < pacedDeadline && (maximumDurationMs == INFINITE || GetTickCount64() - started < maximumDurationMs))
         {
             static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 20u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) != FALSE)
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE) != FALSE)
+            {
+                if (! drainWithinBound())
+                {
+                    cut = true;
+                    break;
+                }
+                if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) == FALSE)
+                    break;
                 static_cast<void>(DispatchQueuedMessageForTest(msg));
+                ++pacedCount;
+            }
+        }
+        if (cut)
+        {
+            const uint64_t cuts = ++PacedWaitsCut();
+            std::fprintf(stderr,
+                         "    [PUMP] the paced wait stopped on its bound after %zu messages with more queued (%llu such stops in this program)\n",
+                         pacedCount,
+                         static_cast<unsigned long long>(cuts));
         }
 #endif
     }
 
+    // How many paced waits of PumpMessages (any window) stopped on their bound with messages still queued.
+    [[nodiscard]] static uint64_t PacedWaitsCutForTest() noexcept
+    {
+        return PacedWaitsCut();
+    }
+
 private:
     static constexpr PCWSTR kWindowClassName = L"DxUiTests.AttachedHostWindow";
+    [[nodiscard]] static uint64_t& PacedWaitsCut() noexcept
+    {
+        static uint64_t cuts = 0u;
+        return cuts;
+    }
 
     static ATOM EnsureWindowClass()
     {
