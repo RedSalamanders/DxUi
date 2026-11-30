@@ -1,0 +1,345 @@
+PASS performance fixture framework self-test
+Performance fixture FX1@default (embedded, WARP): two runs record equal counters (414 ms)
+Performance fixture FX2@default (embedded, WARP): two runs record equal counters (1723 ms)
+Performance fixture FX3@default (embedded, WARP): two runs record equal counters (1266 ms)
+Performance fixture FX4: interactive, not run
+Performance fixture FX5@default (embedded, WARP): two runs record equal counters (490 ms)
+Performance fixture FX6@default (embedded, WARP): two runs record equal counters (1252 ms)
+Performance fixture FX7@default (embedded, WARP): two runs record equal counters (1492 ms)
+Performance fixture FX8@default (embedded, WARP): two runs record equal counters (2315 ms)
+Performance fixture FX8@source (embedded, WARP): two runs record equal counters (1218 ms)
+Performance fixture FX8@multiplier (embedded, WARP): two runs record equal counters (1205 ms)
+Performance fixture FX8@plain (embedded, WARP): two runs record equal counters (2299 ms)
+Performance fixture FX9@default (embedded, WARP): two runs record equal counters (8036 ms)
+Performance fixture FX10@default (embedded, WARP): two runs record equal counters (232 ms)
+Performance fixture FX11@default (embedded, WARP): two runs record equal counters (6002 ms)
+Performance fixture FX12@default (embedded, WARP): two runs record equal counters (1028 ms)
+Performance fixture FX12@typography-120 (embedded, WARP): two runs record equal counters (1291 ms)
+Performance fixture FX12@form-layout (embedded, WARP): two runs record equal counters (689 ms)
+Performance fixture FX13@default (embedded, WARP): two runs record equal counters (871 ms)
+Performance fixture FX14@default (embedded, WARP): two runs record equal counters (459 ms)
+FX5 on the fixture framework: dirty frame cppAllocations 2, paintExecutions 83, created 7, churn 7; clean frame cppAllocations 0; tracked live bytes built/warm 52224/70247
+Frame schedule on FX1 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX2 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX3 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX5 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX6 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX7 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX8 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX9 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX10 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX11 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX12 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX13 (embedded): ticks only due requesters, no legacy walk
+Frame schedule on FX14 (embedded): ticks only due requesters, no legacy walk
+FX1 editable (embedded, fixture clock): 10 caret ticks at 10 wakes in 10 s
+FX1 editable (embedded, W3.2): 10 caret wakes in 10 s, the last at step 53, 0 after it; per flip 1 preparation(s) and 2 paint executions
+FX1 read-only (embedded, W3.2): caret shown in all 100 frames, nothing scheduled
+  FX8 default prose (replay): 100 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     194 against the edited block's display units (largest 194)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10440 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3176 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     196 against the enclosing block + the next (largest 374)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 default fence (replay): 100 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max    1490 against the edited block's display units (largest 1490)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10440 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3160 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max    1501 against the enclosing block + the next (largest 1681)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 default next to the table (replay): 100 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     190 against the edited block's display units (largest 190)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10440 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3176 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     192 against the enclosing block + the next (largest 279)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 default enter (replay): 10 steps
+    elementsBuilt                max       3 against the edited block's elements + 1 (largest 3)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     135 against the edited block's display units (largest 135)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10664 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3496 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     141 against the enclosing block + the next (largest 316)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 default prose-insert (editor): 40 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     134 against the edited block's display units (largest 134)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10440 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3176 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     136 against the enclosing block + the next (largest 314)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 default enter (editor): 10 steps
+    elementsBuilt                max       3 against the edited block's elements + 1 (largest 3)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     135 against the edited block's display units (largest 135)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10664 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3336 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     141 against the enclosing block + the next (largest 316)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 default fence-insert (editor): 30 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max    1420 against the edited block's display units (largest 1420)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10552 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3352 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max    1431 against the enclosing block + the next (largest 1611)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 default table-insert (editor): 30 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     120 against the edited block's display units (largest 120)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   10552 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3384 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     122 against the enclosing block + the next (largest 209)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full prose (replay): 100 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     194 against the edited block's display units (largest 194)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12136 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3624 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     196 against the enclosing block + the next (largest 374)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full fence (replay): 100 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max   12990 against the edited block's display units (largest 12990)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12136 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3608 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max   13001 against the enclosing block + the next (largest 13181)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full next to the table (replay): 100 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     190 against the edited block's display units (largest 190)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12136 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3624 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     192 against the enclosing block + the next (largest 279)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full enter (replay): 10 steps
+    elementsBuilt                max       3 against the edited block's elements + 1 (largest 3)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     135 against the edited block's display units (largest 135)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12360 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    6472 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     141 against the enclosing block + the next (largest 316)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full prose-insert (editor): 40 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     134 against the edited block's display units (largest 134)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12136 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3624 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     136 against the enclosing block + the next (largest 314)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full enter (editor): 10 steps
+    elementsBuilt                max       3 against the edited block's elements + 1 (largest 3)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     135 against the edited block's display units (largest 135)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12360 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    6472 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     141 against the enclosing block + the next (largest 316)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full fence-insert (editor): 30 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max   12920 against the edited block's display units (largest 12920)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12248 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3672 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max   12931 against the enclosing block + the next (largest 13111)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+  FX8 full table-insert (editor): 30 steps
+    elementsBuilt                max       2 against the edited block's elements + 1 (largest 2)
+    semanticElementsCopied       max       0 against 0 (largest 0)
+    displayUnitsWritten          max     120 against the edited block's display units (largest 120)
+    semanticDisplayUnitsCopied   max       0 against 0 (largest 0)
+    semanticBytesCopied          max   12248 against 24 KiB (largest 24576)
+    markdownBytesCopied          max    3880 against 24 KiB (largest 24576)
+    markdownSourceUnitsCopied    max     122 against the enclosing block + the next (largest 209)
+    markdownNodesCopied          max       0 against 0 (largest 0)
+    identityMapNodes             max       0 against 0 (largest 0)
+    semantic full builds         max       0 against 0 (largest 0)
+    whole-text parses            max       0 against 0 (largest 0)
+FX14 enter (embedded): 0 tooltip deadline ticks, 0 control Tick calls, 0 advances
+FX14 pending (embedded): 0 tooltip deadline ticks, 0 control Tick calls, 0 advances
+FX14 show (embedded): 1 tooltip deadline ticks, 0 control Tick calls, 2 advances
+FX14 shown (embedded): 0 tooltip deadline ticks, 0 control Tick calls, 0 advances
+FX14 hide (embedded): 1 tooltip deadline ticks, 0 control Tick calls, 1 advances
+FX14 leave (embedded): 0 tooltip deadline ticks, 0 control Tick calls, 0 advances
+  FX8 prose-insert per step (max): maths 0, SVG rasterizations 0, diagrams 0, upload bytes 0; bitmaps created 0, destroyed 0 over the phase
+  FX8 enter per step (max): maths 0, SVG rasterizations 0, diagrams 0, upload bytes 0; bitmaps created 0, destroyed 0 over the phase
+  FX8 arrow per step (max): maths 0, SVG rasterizations 0, diagrams 0, upload bytes 0; bitmaps created 0, destroyed 0 over the phase
+  FX8 fence-insert per step (max): maths 0, SVG rasterizations 0, diagrams 0, upload bytes 0; bitmaps created 0, destroyed 0 over the phase
+  FX8 table-insert per step (max): maths 0, SVG rasterizations 0, diagrams 0, upload bytes 0; bitmaps created 0, destroyed 0 over the phase
+  FX8 resize per step (max): maths 0, SVG rasterizations 0, diagrams 0, upload bytes 0; bitmaps created 30, destroyed 30 over the phase
+  FX8 memory built: retained bitmaps 0 (0 B), retained cache entries 0 (352 B), tracked live C++ bytes 68184
+  FX8 memory phase warm: retained bitmaps 4 (37179 B), retained cache entries 479 (282224 B), tracked live C++ bytes 1160886
+  FX8 memory phase prose-insert: retained bitmaps 4 (37179 B), retained cache entries 479 (282224 B), tracked live C++ bytes 1187463
+  FX8 memory phase enter: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1241931
+  FX8 memory phase arrow: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1241931
+  FX8 memory phase seek-fence: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1241931
+  FX8 memory phase fence-insert: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1271750
+  FX8 memory phase seek-table: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1271750
+  FX8 memory phase table-insert: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1280024
+  FX8 memory phase resize: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1296688
+  FX8 memory phase seek-formula: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1296688
+  FX8 memory phase formula-insert: retained bitmaps 4 (37179 B), retained cache entries 489 (282224 B), tracked live C++ bytes 1286456
+  FX8 memory hidden: retained bitmaps 4 (37179 B), retained cache entries 17 (2200 B), tracked live C++ bytes 446761
+  FX8 memory hidden-hint: retained bitmaps 4 (37179 B), retained cache entries 17 (2200 B), tracked live C++ bytes 446761
+  FX8 memory hidden-application-trim: retained bitmaps 4 (37179 B), retained cache entries 17 (2200 B), tracked live C++ bytes 446761
+  W7.2 FX8 default prose-insert: 40 steps; scanned per insert max: block 135, lexical 135, inline 134; bound 314 units
+  W7.2 FX8 default fence-insert: 30 steps; scanned per insert max: block 1431, lexical 1431, inline 0; bound 1611 units
+  W7.2 FX8 default table-insert: 30 steps; scanned per insert max: block 121, lexical 121, inline 120; bound 209 units
+  W7.2 FX8 source prose-insert: 40 steps; scanned per insert max: block 135, lexical 135, inline 134; bound 314 units
+  W7.2 FX8 source fence-insert: 30 steps; scanned per insert max: block 1431, lexical 1431, inline 0; bound 1611 units
+  W7.2 FX8 source table-insert: 30 steps; scanned per insert max: block 121, lexical 121, inline 120; bound 209 units
+  FX8 source warm: chunks laid outside an incomplete viewport window 0, viewport publications 1
+  FX8 source prose-insert per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 source enter per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 source arrow per step: chunks laid 0..0, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 source fence-insert per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 source table-insert per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 source resize per step: chunks laid 8..8, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 1..1
+  FX8 multiplier warm: chunks laid outside an incomplete viewport window 0, viewport publications 1
+  FX8 multiplier prose-insert per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 multiplier enter per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 multiplier arrow per step: chunks laid 0..0, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 multiplier fence-insert per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 multiplier table-insert per step: chunks laid 1..1, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 0..0
+  FX8 multiplier resize per step: chunks laid 8..8, whole layouts 0, chunks laid outside an incomplete viewport window 0, viewport publications 1..1
+  FX8 warm: math font reads 1 for 3 formulas, SVG rasterizations 2, device contexts created per step (max) 1, luminance evaluations 38
+  FX8 prose-insert (40 steps): math font reads 0, formulas prepared 0, luminance evaluations 0, edge connector draws 120 for 120 edges drawn, device contexts created (max per step) 0
+  FX8 enter (10 steps): math font reads 0, formulas prepared 0, luminance evaluations 0, edge connector draws 12 for 12 edges drawn, device contexts created (max per step) 0
+  FX8 arrow (50 steps): math font reads 0, formulas prepared 0, luminance evaluations 0, edge connector draws 36 for 36 edges drawn, device contexts created (max per step) 0
+  FX8 fence-insert (30 steps): math font reads 0, formulas prepared 0, luminance evaluations 0, edge connector draws 0 for 0 edges drawn, device contexts created (max per step) 0
+  FX8 table-insert (30 steps): math font reads 0, formulas prepared 0, luminance evaluations 0, edge connector draws 60 for 60 edges drawn, device contexts created (max per step) 0
+  FX8 resize (30 steps): math font reads 0, formulas prepared 0, luminance evaluations 0, edge connector draws 60 for 60 edges drawn, device contexts created (max per step) 0
+  FX8 seek-formula (1 steps): math font reads 0, formulas prepared 0, luminance evaluations 0, edge connector draws 3 for 3 edges drawn, device contexts created (max per step) 0
+  FX8 formula-insert (10 steps): math font reads 0, formulas prepared 10, luminance evaluations 220, edge connector draws 30 for 30 edges drawn, device contexts created (max per step) 0
+  acute 3 px connector ink: segments (30,58)-(370,211), default miter join (30,58)-(375,211)
+  solid bevel-joined connector ink (30,58)-(370,211)
+  dashed bevel-joined connector ink (30,58)-(370,211)
+  factory references: 1 before, 4 after its formula is released and its cache dropped; a factory that only built a system font collection, a text format and a layout holds 3
+  math font cache row on a fresh thread: 0 allocations, 0 entries, 0 bytes
+  colored math paint, page 0 round 0: 0 allocations, 6 luminance evaluations
+  colored math paint, page 1 round 0: 0 allocations, 10 luminance evaluations
+  colored math paint, page 2 round 0: 0 allocations, 10 luminance evaluations
+  colored math paint, page 0 round 1: 0 allocations, 6 luminance evaluations
+  colored math paint, page 1 round 1: 0 allocations, 10 luminance evaluations
+  colored math paint, page 2 round 1: 0 allocations, 10 luminance evaluations
+  FX8 default warm: number layouts 250, badge layouts 1
+  FX8 default prose-insert per step (max): number layouts 0, badge layouts 0 (total 0 and 0)
+  FX8 default enter per step (max): number layouts 0, badge layouts 0 (total 0 and 0)
+  FX8 default arrow per step (max): number layouts 0, badge layouts 0 (total 0 and 0)
+  FX8 default fence-insert per step (max): number layouts 0, badge layouts 0 (total 0 and 0)
+  FX8 default table-insert per step (max): number layouts 0, badge layouts 0 (total 0 and 0)
+  FX8 default formula-insert per step (max): number layouts 0, badge layouts 0 (total 0 and 0)
+  FX8 default resize per step (max): number layouts 0, badge layouts 1 (total 0 and 30)
+  FX8 full text, source: 61 chunks, caret reads per visible-range query: search max 34 mean 9, stepping max 178 mean 90
+  FX8 full text, multiplier 1.5: 61 chunks, caret reads per visible-range query: search max 24 mean 8, stepping max 158 mean 70
+  FX8 default warm: table measurements 130, table cell layouts 125 (table 832 source units)
+  FX8 default prose-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 33280)
+  FX8 default enter per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 8320)
+  FX8 default arrow per step (max): table measurements 0, table cell layouts 0, table units compared 0 (total 0, 0 and 0)
+  FX8 default fence-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 24960)
+  FX8 default table-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 24960)
+  FX8 default formula-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 8320)
+  FX8 default resize per step (max): table measurements 0, table cell layouts 125, table units compared 0 (total 0, 3750 and 0)
+  FX8 plain warm: table measurements 0, table cell layouts 130 (table 832 source units)
+  FX8 plain prose-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 33280)
+  FX8 plain enter per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 8320)
+  FX8 plain arrow per step (max): table measurements 0, table cell layouts 0, table units compared 0 (total 0, 0 and 0)
+  FX8 plain fence-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 24960)
+  FX8 plain table-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 24960)
+  FX8 plain formula-insert per step (max): table measurements 0, table cell layouts 0, table units compared 832 (total 0, 0 and 8320)
+  FX8 plain resize per step (max): table measurements 0, table cell layouts 130, table units compared 0 (total 0, 3900 and 0)
+W3.5 FX1: every advance ticks only the due requests; no deadline wake ticks nothing
+W3.5 FX1: 46 polling advances before a deadline, each walking nothing
+W3.5 FX1 editable: polling application 54 advances (10 Tick calls, 0 tooltip ticks, 4 tick tree visits, 0 tooltip target walks); sleeping application 11 wakes, 11 advances (10 Tick calls, 0 tooltip ticks, 4 tick tree visits, 0 tooltip target walks)
+W3.5 FX1 editable: 10 caret flips, at most 2 wakes in one 1060 ms blink period, 0 advances after the last flip
+W3.5 FX1 multiline: polling application 11 advances (9 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 10 wakes, 11 advances (10 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX1 multiline: 10 caret flips, at most 2 wakes in one 1060 ms blink period, 0 advances after the last flip
+W3.5 FX1 readonly: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX13: every advance ticks only the due requests; no deadline wake ticks nothing
+W3.5 FX13: 0 polling advances before a deadline, each walking nothing
+W3.5 FX13 idle-nothing-armed: polling application 1 advances (0 Tick calls, 0 tooltip ticks, 35 tick tree visits, 0 tooltip target walks); sleeping application 1 wakes, 1 advances (0 Tick calls, 0 tooltip ticks, 35 tick tree visits, 0 tooltip target walks)
+W3.5 FX13 idle-focused-caret: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX13 caret-timer-period: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX13 hidden for 60 s: 0 wakes
+W3.5 FX14: every advance ticks only the due requests; no deadline wake ticks nothing
+W3.5 FX14: 0 polling advances before a deadline, each walking nothing
+W3.5 FX14 warm: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX14 enter: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX14 pending: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX14 show: polling application 2 advances (0 Tick calls, 1 tooltip ticks, 2 tick tree visits, 1 tooltip target walks); sleeping application 3 wakes, 3 advances (0 Tick calls, 2 tooltip ticks, 2 tick tree visits, 2 tooltip target walks)
+W3.5 FX14 shown: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX14 hide: polling application 1 advances (0 Tick calls, 1 tooltip ticks, 0 tick tree visits, 1 tooltip target walks); sleeping application 1 wakes, 2 advances (0 Tick calls, 1 tooltip ticks, 0 tick tree visits, 1 tooltip target walks)
+W3.5 FX14 leave: polling application 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks); sleeping application 0 wakes, 0 advances (0 Tick calls, 0 tooltip ticks, 0 tick tree visits, 0 tooltip target walks)
+W3.5 FX14: 3 tooltip wakes for 3 tooltip deadlines (2 shows)

@@ -1,0 +1,9 @@
+[WATCHDOG] each test may run 300 s; a test that outlives it ends the run with exit code 124
+[START] EditorControls
+  [START] TestSemanticProjectionPerInsertWorkAtCapacity
+  semantic capacity: source 63107 units, display 52473 units, 2193 spans, 804 elements, 342 top-level blocks
+  per insert (100): elements built 3.0 (edited block 2.0; fresh build 804.0), display units written 116.5 (edited block 116.5; fresh build 52411.5), identity map nodes 0 (parse: 0.0)
+  map bytes 192666 (reserved 206360), display text plus spans 192666, former dense map 1328608
+  [DONE] TestSemanticProjectionPerInsertWorkAtCapacity (0.648 s)
+[DONE] EditorControls (0.655 s)
+All DxUi tests passed.

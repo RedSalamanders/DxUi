@@ -249,6 +249,9 @@ inline void TestFx8ParseWorkPerInsert()
 // written beyond the rebuilt blocks (markdownBytesCopied), the source units copied against the enclosing block plus the
 // next, and the nodes copied; then a long random session on FX8 full (index shape, text the publication keeps alive), and
 // the most blocks a document at the cap can hold (the root's bound).
+// The committed bound of the bytes a parse writes into its publication beyond the blocks it rebuilt, on FX8 (W7.1).
+inline constexpr std::uint64_t kCopiedBytes = 24u * 1024u;
+
 inline void TestFx8BlockStorage()
 {
     using Access = DxUi::RichText::Detail::MarkdownSyntaxAccess;
@@ -272,7 +275,7 @@ inline void TestFx8BlockStorage()
             Document document(text);
             MarkdownParser parser;
             auto previous          = Parse(parser, document);
-            std::uint64_t bytesMax = 0u, sourceMax = 0u, nodes = 0u, overSource = 0u;
+            std::uint64_t bytesMax = 0u, sourceMax = 0u, nodes = 0u, overSource = 0u, identityMap = 0u, wholeText = 0u;
             std::size_t blocksMax = 0u, rebuiltMax = 0u, unitsRebuiltMax = 0u;
             for (std::size_t insert = 0u; insert < 100u; ++insert)
             {
@@ -284,6 +287,8 @@ inline void TestFx8BlockStorage()
                 bytesMax          = (std::max)(bytesMax, work.markdownBytesCopied);
                 sourceMax         = (std::max)(sourceMax, work.markdownSourceUnitsCopied);
                 nodes += work.markdownNodesCopied;
+                identityMap += work.identityMapNodes;
+                wholeText += work.markdownInlineFullReparses;
                 overSource += work.markdownSourceUnitsCopied > EnclosingAndNext(*syntax, at);
                 const auto old = Access::Blocks(*previous), now = Access::Blocks(*syntax);
                 std::size_t rebuilt = 0u;
@@ -308,6 +313,12 @@ inline void TestFx8BlockStorage()
                 unitsRebuiltMax,
                 Access::Leaves(*previous),
                 Access::RootBytes(*previous));
+            const auto where = std::format("FX8 {} {} (parser alone)", shapeName, site.name);
+            Check(bytesMax <= kCopiedBytes,
+                  std::format("{}: markdownBytesCopied at most 24 KiB beyond the rebuilt window at every one of 100 inserts (largest {})", where, bytesMax)
+                      .c_str());
+            Check(identityMap == 0u, std::format("{}: identity map nodes 0 at every one of 100 inserts", where).c_str());
+            Check(wholeText == 0u, std::format("{}: whole-text parses (markdownInlineFullReparses) 0 at every one of 100 inserts", where).c_str());
             Check(nodes == 0u, "FX8 inserts copy no node from the previous parse (W7.1)");
             Check(overSource == 0u, "FX8 inserts copy no more source than the enclosing block plus the next (W7.1)");
         }

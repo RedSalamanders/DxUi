@@ -1,0 +1,15 @@
+elementsBuilt                  exit 1 FAIL: FX8 default prose (replay): elementsBuilt at most the edited block's elements + 1 at every one of 100 steps (largest observed 2)
+semanticElementsCopied         exit 1 FAIL: FX8 default prose (replay): semanticElementsCopied at most 0 at every one of 100 steps (largest observed 1)
+displayUnitsWritten            exit 1 FAIL: FX8 default prose (replay): displayUnitsWritten at most the edited block's display units at every one of 100 steps (largest observed 194)
+semanticDisplayUnitsCopied     exit 1 FAIL: FX8 default prose (replay): semanticDisplayUnitsCopied at most 0 at every one of 100 steps (largest observed 1)
+semanticBytesCopied            exit 1 FAIL: FX8 default prose (replay): semanticBytesCopied at most 24 KiB at every one of 100 steps (largest observed 10440)
+markdownBytesCopied            exit 1 FAIL: FX8 default prose (replay): markdownBytesCopied at most 24 KiB at every one of 100 steps (largest observed 3176)
+markdownSourceUnitsCopied      exit 1 FAIL: FX8 default prose (replay): markdownSourceUnitsCopied at most the enclosing block + the next at every one of 100 steps (largest observed 196)
+markdownNodesCopied            exit 1 FAIL: FX8 default prose (replay): markdownNodesCopied at most 0 at every one of 100 steps (largest observed 1)
+identityMapNodes               exit 1 FAIL: FX8 default prose (replay): identityMapNodes at most 0 at every one of 100 steps (largest observed 1)
+semantic full builds           exit 1 FAIL: FX8 default prose (replay): semantic full builds at most 0 at every one of 100 steps (largest observed 1)
+whole-text parses              exit 1 FAIL: FX8 default prose (replay): whole-text parses at most 0 at every one of 100 steps (largest observed 1)
+semanticIncrementalBuilds      exit 1 FAIL: FX8 default prose (replay): every step builds incrementally (semanticIncrementalBuilds at least 1)
+parser markdownBytesCopied     exit 1 FAIL: FX8 default prose (parser alone): markdownBytesCopied at most 24 KiB beyond the rebuilt window at every one of 100 inserts (largest 3176)
+parser identityMapNodes        exit 1 FAIL: FX8 default prose (parser alone): identity map nodes 0 at every one of 100 inserts
+parser whole-text parses       exit 1 FAIL: FX8 default prose (parser alone): whole-text parses (markdownInlineFullReparses) 0 at every one of 100 inserts

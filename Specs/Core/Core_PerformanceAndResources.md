@@ -113,18 +113,28 @@ units), one staged result and one published result per parser. Advance has an
 operation budget; source validation/copy/comparison and allocator work are not
 hard wall-clock bounds. Block transitions inspect one bounded physical line;
 reference finalization, block-tree compaction, construct lookahead, emphasis resolution and sorting are
-indivisible bounded work. An incremental revision (plan item W7.2, rules in [controls and
-layout](../UI/UI_ControlsAndLayout.md)) scans block lines, lexemes and inline leaves only from the enclosing top-level
-block to the next stable cut, imports unchanged top-level subtrees and their inline forests, and validates front matter
-only when its envelope may have changed. Imports are copies with shifted absolute ranges, so node, inline, lexeme,
-root and identity passes still visit every published record once per revision, and the owned source is one complete
-copy (prefix and suffix from the previous publication, the edit window from the piece tree). Work counters
-`rich.markdownBlockUnitsScanned`, `rich.markdownLexicalUnitsScanned`, `rich.markdownInlineUnitsScanned`,
-`rich.markdownFrontMatterValidations`, `rich.markdownRootTriviaUnitsScanned` (trivia lines of the root partition;
-unchanged ones are copied), `rich.markdownReferenceUnitsRead` and their copy counterparts record it; on `FX8` each of
-these source reads of a one-character insert stays within the enclosing block plus the next. Link reference
-definitions are the remaining whole-document source read: a top-level block holding one is scanned, and every
-definition is collected, on every edit. Lexical reference recognition examines at most
+indivisible bounded work. A parse keeps its source and records as one immutable block per root partition entry behind a
+two-level index (plan item W7.1, rules in [controls and layout](../UI/UI_ControlsAndLayout.md)), and an incremental
+revision (plan items W7.2 and W7.1) parses a window of top-level blocks: from the enclosing block back to one the
+recognizer began with nothing open, on to the first old block where it again has nothing open. It scans block lines,
+lexemes and inline leaves only there, shares every other block with the previous parse by pointer (no node, inline,
+lexeme or source unit of it is copied or visited), rewrites only the index leaves holding the window and the root, and
+validates front matter only when its envelope may have changed. Work counters `rich.markdownBlockUnitsScanned`,
+`rich.markdownLexicalUnitsScanned`, `rich.markdownInlineUnitsScanned`, `rich.markdownFrontMatterValidations`,
+`rich.markdownRootTriviaUnitsScanned` (trivia lines of the root partition; shared ones add none) and
+`rich.markdownReferenceUnitsRead` record the scans; on `FX8` each of these source reads of a one-character insert stays
+within the enclosing block plus the next. Three counters record what a parse copies. `rich.markdownSourceUnitsCopied` is
+the UTF-16 units it writes into its own text: its window, and each small block's own copy (a block keeps its parse's
+buffer only if it uses at least half of it); on `FX8` at most the enclosing top-level block plus the next.
+`rich.markdownNodesCopied` is the block and inline nodes it copied, shifted, from the previous parse: 0, since blocks
+are shared. `rich.markdownBytesCopied` is the bytes it writes into its publication beyond the blocks it rebuilt (index
+leaves, root, the storage object and the document-wide tables): on `FX8` at most 24 KiB per insert, measured at most
+3,624 bytes. That 24 KiB is committed for `FX8`; the index root grows with the number of blocks, and a document at the
+editor's cap made of the smallest blocks (65,528 blank lines, one block each, 1,024 leaves) writes about 68,584 bytes
+per insert, mostly its 64 KiB root. An edit that changes a link reference definition, a footnote label or the spelling
+of a footnote reference parses the whole text again, counted as `rich.markdownInlineFullReparses`: link reference
+definitions and footnotes are the remaining document-wide effect of an edit, and the first parse of a document is
+always whole. Lexical reference recognition examines at most
 33 source units per candidate and uses a fixed sorted standard-data table.
 Native tests bound scanner/root/index/reconciliation steps by
 16 * (current source units + previous source units) + 32. M3 adds global-reference,
@@ -376,14 +386,20 @@ snapshot, delta and receipt.
   it compares to decide whether a table's cells may be reused or its sizing carried (`tableReuseUnitsCompared`).
   Document layout counts each text chunk it lays out rather than reuses (`chunksLaid`) and each whole-document layout it builds (`wholeLayoutsLaid`). Each owner turn of a
   `RichTextEditor`'s cooperative content preparation counts `preparationTurns`.
-  A semantic build also counts the top-level blocks it reuses (`semanticBlocksReused`) and what it copies from the
-  previous publication for them: elements (`semanticElementsCopied`), display units (`semanticDisplayUnitsCopied`) and
-  all bytes copied, strings, spans, runs, records and source formats included (`semanticBytesCopied`). A build that reused blocks counts
+  A publication stores one immutable block per top-level block behind a two-level index, and a semantic build shares every
+  unchanged block (and index leaf) with the publication it was built from. It counts the top-level blocks it takes from
+  that publication instead of building (`semanticBlocksReused`) and what it copies: elements (`semanticElementsCopied`)
+  and display units (`semanticDisplayUnitsCopied`), both 0 since a shared block is not copied, and the bytes it copies
+  from the previous publication (`semanticBytesCopied`): the index entries of the shared blocks in the leaves it
+  re-chunks, the index root, the shifted document-level math, image and diagram records and replaced heading slug
+  tables. On `FX8` an insert copies at most 24 KiB there (about 12 KB measured on FX8 full), a figure committed for
+  `FX8`: the index root grows with the number of leaves, and for a document of up to 32,768 top-level blocks (512 to
+  2,048 leaves of 88-byte entries) it is estimated at 45 to 180 KB, not measured. A build that reused blocks counts
   `semanticIncrementalBuilds`; every other build counts exactly one cause: `semanticFullBuildNoPrevious`, `Presentation`,
   `Footnotes`, `References`, `FrontMatter`, `Abbreviations`, `Capacity` or `Structure`. `identityMapNodes` counts nodes or
   boxes inserted into an identity map to pair one revision with the next. None remains: the parser pairs the old nodes
-  outside its imported subtrees by their index gaps and source start, and semantic projection and semantic geometry pair
-  by block range and order; each adds none.
+  of its window by their index gap and source start, and semantic projection and semantic geometry pair by block range
+  and order; each adds none.
 - **UI Automation.** Each whole-window snapshot build counts `snapshotBuilds`, its control records (`snapshotNodes`) and
   the heap bytes the snapshot holds (`snapshotBytes`: everything a generation holds, each block once, as UI_InputAndAccessibility's
   record build cost describes; the retained-cache row `Accessibility.snapshot` counts the same). It counts the same builds as
@@ -2447,10 +2463,11 @@ semantic events (default 4,096), SDK layout calls (4) and geometry metadata even
 elements, plus the source/display/map bounds. One SDK layout, leaf tokenization
 or final map construction remains indivisible. It retains at most a published
 and staged native geometry graph. A source edit builds only the top-level semantic
-blocks between the unchanged leading and trailing blocks, which it copies from the
+blocks between the unchanged leading and trailing blocks, which it shares with the
 previous publication in one indivisible event each (block-incremental projection in
 [controls and layout](../UI/UI_ControlsAndLayout.md#block-incremental-semantic-projection));
-this is not v0 chunk reuse. The copy itself remains proportional to the document. Immutable CPU syntax/document ownership can
+this is not v0 chunk reuse. Nothing is copied per unchanged block: what an edit copies is the index entries of the
+leaves it re-chunks and the index root, which grows with the number of blocks. Immutable CPU syntax/document ownership can
 outlive native geometry when clients hold it. Raster preparation may allocate;
 composition must not call the builder/layout backend or allocate.
 Prepared formulas, diagrams, SVG rasters and image bitmaps carry from the published generation into the next by exact

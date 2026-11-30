@@ -1844,65 +1844,43 @@ MUST equal a fresh parse of the same text in every published field (blocks, node
 lines, empty lines, lexemes, inlines with their resolution, diagnostics, footnotes
 and capacity refusal); only node identities differ by lineage.
 
-Incremental parse reuse (plan item W7.2). A parse with a compatible previous
-publication (same profile and extensions, no source-region request on either,
-an unchanged-prefix/suffix correlation that does not discard identities) scans
-from the start of the top-level block enclosing the edit to the next stable cut.
-A stable cut is the start of a top-level block where, in the new parse, only the
-document is open (no open container, leaf or table row), the position lies wholly
-before the edit with an unchanged document-owned blank line after the old block,
-or wholly after it at the shifted start of an old closed non-empty top-level
-block, and the document-start context is unchanged. The old block must also have
-begun fresh: the recognizer records, per publication, the top-level starts whose
-first line it processed with no document-level leaf or table row open (containers
-that line closed do not matter: a line that starts a top-level block matched none
-of them), and only those are imported. A block born from the tail of a paragraph (a table whose header was
-the paragraph's last line), from reference-definition extraction (the leftover of
-a definition followed by a lone `-`) or from a container's leftover depended on
-what was open before it and is parsed again, whatever its kind. A block that began
-with nothing open parses identically from that state, which is the state the new
-parse has at its shifted start. After an imported block the new parse continues
-with nothing open, so a block after the edit is imported only if the previous
-parse also began the line after it fresh: an unchanged document-owned blank line
-follows it, or only document-owned blank lines separate it from a next block that
-began fresh, or it reaches the end (a paragraph whose last line became a table
-header was still open at that line). That block's whole subtree is
-then imported: its nodes, lines and owned empty lines are copied with their
-source ranges shifted by the edit delta; a document-level blank line at such a
-position is copied the same way. A line before the edit counts as unchanged only
-when its line ending also precedes the edit (a final line without one, or a CR an
-LF could join, is parsed again). A subtree whose code, HTML or envelope leaf
-reaches the end of a source that ends in a line break is not imported when the
-previous parse finished with that leaf open. The edit window is the trusted
-correlation envelope with unchanged edge units trimmed, and the lexical margins
-stop at a line break. Lazy continuation, setext underlines,
-lists and block quotes that absorb the next line, open fences, unterminated HTML
-blocks and table rows all keep a container or leaf open, so they widen the window
-to the next cut; a top-level block containing a link reference definition is
-never imported. A closed front-matter envelope before the edit is a cut without a
-following blank line when its closing line, line ending included, precedes the
-edit. Each imported leaf (paragraph, heading, table cell) and opaque HTML block
-copies its inline forest, shifted, unless the document's effective link
-reference definitions (first definition per normalized label) differ from the
-previous parse, in which case every leaf is parsed again and counted, or the old
-forest holds a footnote reference. Imported nodes keep their previous identities;
-only nodes outside the imported subtrees enter identity reconciliation, and it builds no identity map: the old nodes
-outside them form a few contiguous index gaps (the window's old blocks), and a new node finds its twin there by binary
-search on source start (a gap whose starts are not in order, such as nodes appended after their siblings, is read in
-full), taking the first unconsumed match in old index order, so each old identity is used once. A closed
-front-matter envelope imported unchanged carries its previous validation result
-and is not validated again; creating, editing, unclosing or destroying the
-envelope validates it. Node-capacity admission counts a copied leaf's previous
-staging, so the incremental and fresh parses refuse the same documents. The owned
-source copy takes the unchanged prefix and suffix from the previous publication
-and reads only the edit window from the snapshot's piece tree. Unchanged trivia
-lines between top-level blocks keep their previous root-partition entries,
-shifted. A top-level block holding a link reference definition is never imported,
-so it is scanned on every edit, and definition collection reads every definition's
-label, destination and title on every edit: a document's definitions are a
-whole-document cost per edit, counted (`rich.markdownReferenceUnitsRead`). Reused
-nodes are copied, not shared: each publication still holds dense absolute-range
-vectors.
+Incremental parse reuse (plan items W7.2 and W7.1). A parse keeps its source and records as immutable blocks, one per
+root partition entry (a top-level node or one trivia line), or the smallest run of entries whose node and inline indices
+interleave, in one store per parse. A two-level index (leaves of 32 to 64 blocks whose bases are relative to the leaf,
+and a root of one 64-byte entry per leaf with absolute bases) gives each record its absolute positions and indices when
+it is read, so every public record is exactly a fresh parse's. A parse with a compatible previous publication (same
+profile and extensions, no source-region request on either, an unchanged-prefix/suffix correlation that does not
+discard identities) parses a window of top-level blocks, not the document: from the block enclosing the edit back to a
+block the block recognizer began with nothing open, and on to the first old block where it again has nothing open (a CR
+and an LF are never split, and a document start never moves). The text before the window and the edit are read from the
+snapshot. Every other block of the new parse is the previous parse's block, shared by pointer: its text, nodes,
+inlines, lexemes, empty lines and diagnostics are not copied, and its records are stored relative to the block, so a
+shift of the edit delta changes nothing in it. A block that began with nothing open parses identically from that
+state, which is the state the new parse has at its shifted start; a block born from the tail of a paragraph (a table
+whose header was the paragraph's last line), from reference-definition extraction or from a container's leftover
+depended on what was open before it, so the window reaches back over it. Lazy continuation, setext underlines, lists
+and block quotes that absorb the next line, open fences, unterminated HTML blocks and table rows keep a container or
+leaf open and widen the window to the next cut. A closed front-matter envelope before the edit is a cut without a
+following blank line when its closing line, line ending included, precedes the edit. The edit window is the trusted
+correlation envelope with unchanged edge units trimmed, and the lexical margins stop at a line break.
+
+Link reference definitions and footnotes have a document-wide effect. A window parse resolves links and footnotes with
+the previous parse's document-wide tables (the footnote tables moved to the new indices) and is admitted only while the
+window defines the same link references and footnote definitions as the old window did, in the same order and with the
+same labels, destinations and titles, and spells its footnote references as before; any other edit of a definition, a
+label or such a spelling parses the whole text again, counted as a full inline reparse
+(`rich.markdownInlineFullReparses`). Nodes of shared blocks keep their previous identities; the window's nodes are
+paired with the old nodes of the old window, which form one contiguous index gap, by binary search on source start (a
+gap whose starts are not in order, such as nodes appended after their siblings, is read in full), taking the first
+unconsumed match in old index order, so each old identity is used once and no identity map is built. A closed
+front-matter envelope in a shared block carries its previous validation result and is not validated again; creating,
+editing, unclosing or destroying the envelope validates it. The incremental and fresh parses refuse the same documents.
+A block keeps its parse's text buffer only if it uses at least half of it; any other block gets a store of its own (the
+copy is counted), so the text a publication keeps alive is at most twice its live text plus the text of its last full
+parse, however many edits it has had. The parse counts what it copies: `rich.markdownSourceUnitsCopied` (the window, and
+each small block's own copy), `rich.markdownNodesCopied` (none: blocks are shared) and `rich.markdownBytesCopied` (the
+bytes it writes into its publication beyond the blocks it rebuilt: index leaves, root, the storage object and the
+document-wide tables).
 
 Prefer Begin(SourceSnapshot, ...):
 tracked source ancestry distinguishes equal paragraphs and pending sibling edits.
@@ -2199,20 +2177,35 @@ do not by themselves implement grammar-aware line joining or empty-format cleanu
 
 #### Block-incremental semantic projection
 
-A `SemanticBuilder` with a current publication prepares the next syntax from it. The two sources' common prefix and
-suffix form the edit envelope. Top-level blocks are paired by range: leading blocks with the same kind and source range
-inside the prefix, and trailing blocks with the same kind and range shifted by the length change inside the suffix.
-Paired blocks copy their elements, geometry paragraphs, display text, spans, runs, headings and native object records
-from the previous publication, shifted by the source and display deltas; only the blocks between them are built from
-syntax. Building is therefore proportional to the edited blocks, but copying is still proportional to the document:
-every unchanged element (with its name, destination and title strings), paragraph, span, run, heading and display
-unit is copied on each edit, because the published values are absolute and contiguous. Removing that copy (storage
-relative to its block, element names as display ranges) changes public types and is remaining work for API revision 6;
-the copy is counted (`semanticElementsCopied`, `semanticDisplayUnitsCopied`, `semanticBytesCopied`). Each copied element and paragraph is checked against the new syntax (kind, shifted range and block identity),
-and the trailing range is copied only when the state where it starts (last display unit, pending native HTML insertion)
-matches; otherwise that block is rebuilt and the next one is tried. Copied spans and runs are clipped at block edges and
-merged with the same rule as emitted ones. A reused-range copy is one indivisible event. Heading slugs are kept when
-the rebuilt blocks hold the same heading bases as before and are otherwise replayed in document order.
+A `SemanticBuilder` with a current publication prepares the next syntax from it. A publication stores its elements,
+geometry paragraphs, headings, navigation, diagnostics, display text, spans, style runs and source format runs as one
+immutable body per top-level syntax block (plus one for the footnote footers), every value relative to its block:
+display offsets to the block's display start, indices to its first records, source offsets to its top-level node and
+syntax indices to that node's index. A two-level index holds each block's bases: leaves of 16 to 64 blocks whose bases
+are relative to the leaf, and a root with each leaf's absolute bases (the node bases come from the publication's own list
+of top-level nodes). A reader adds the bases, so every record and every map query returns what flat absolute storage
+returned; an in-order read keeps the block it last read and any other read searches the index. The three partitions
+(spans, runs and source runs) keep their pieces merged inside each block, and the index records whether a block's first
+piece continues the previous block's last by the builder's own merge rule, so the merged records and their indices equal a
+fresh build's. An element's name, destination and title are read from its block's display text, from the current syntax's
+source or from the block's own string pool; heading slugs live in a small table per block.
+
+The two sources' common prefix and suffix form the edit envelope. Top-level blocks are paired by range: leading blocks
+with the same kind and source range inside the prefix, and trailing blocks with the same kind and range shifted by the
+length change inside the suffix. Only the blocks between them are built from syntax, into per-block staging, and turned
+into bodies at publication; every paired block is the previous publication's own body, shared by reference: no element,
+display unit, span, run or record of it is copied, so building and copying are both proportional to the edited blocks,
+not to the document. Only the leaves holding the rebuilt blocks and the first block after them are re-chunked, the other
+leaves are shared, and the root is rewritten. That is what a keystroke copies (`semanticBytesCopied`): the index entries
+of the shared blocks in the re-chunked leaves, the root and the document-level math, image and diagram records. On
+`FX8` it is at most 24 KiB (about 12 KB measured), and on a document whose index root is largest it grows with the
+number of leaves, as stated below. A trailing paired block is shared only when the state where its output starts (last
+display unit, pending native HTML insertion) matches; otherwise that block is rebuilt and the next one is tried. A
+heading edit that renumbers later slugs gives those blocks new slug tables while their bodies stay shared. Blank trivia
+that is not one unformatted source run keeps its pieces in the block after it, which is then never shared. Each rebuilt
+block is admitted with the public map rules, and a publication whose spans leave a block's range (the footnote footers)
+is admitted whole. Release checks the identity of each shared block in the re-chunked leaves; Debug checks every element
+and paragraph of every shared block against the new syntax (kind, shifted range and block identity).
 
 The result must equal a fresh build of the same syntax: every element, paragraph, heading, navigation target,
 diagnostic, run, source format unit and native object record, and the map in both directions at every offset. Element
@@ -2222,17 +2215,37 @@ definition, front matter or (with the extension) an abbreviation definition in a
 or diagram admission, or an admission or definition-list capacity margin a copy could change; a scoped source block,
 source region, native fallback or changed disclosure override; and a reused block whose syntax node or identity does not
 pair. A different profile, extension set, label set or soft-break policy has no compatible publication. Previous
-publications stay immutable: reused values are copies, except immutable formula trees, which are shared; a copied
-diagram model carries the new syntax revision, as a fresh build's does. The publication records one block cut per
-top-level block (where its output starts, and which old block it was copied from) as the old-to-new pairing later
+publications stay immutable: a held publication reads the same after the next edit, and a shared block is the same
+body in both. The document-level math, image and diagram records are copied into each publication (immutable formula
+trees are shared); a copied diagram model carries the new syntax revision, as a fresh build's does. The publication
+records one block cut per top-level block (where its output starts, and which old block it was shared from) as the
+old-to-new pairing later
 preparation stages follow instead of an identity map of all nodes. Pairing assumes that every node of a reused top-level
 subtree moves by the same index offset as its top-level node: an incremental parse must keep that numbering or replace
 the pairing, or every edit becomes a full build counted as `Structure`. Every publication, copied or built, is checked
 against the public map admission rules in every configuration before it is published, and a refusal is a fatal
 contract failure ([failure handling](../Core/Core_FailureHandling.md)).
 
+What a keystroke builds, shares and copies, with the limits that are stated and not met (plan item W7.1). On `FX8` (7,936
+units by default, 65,280 units in full) a one-character insert or an Enter press builds at most the edited block's elements
+plus the document root and writes at most its display units, copies no element or display unit, copies at most 24 KiB
+into the semantic publication (`semanticBytesCopied`) and parses a window of blocks that copies no node, at most the
+enclosing top-level block plus the next in source units and at most 24 KiB beyond the blocks it rebuilt
+(`markdownBytesCopied`); every block it does not rebuild is the previous publication's or parse's own, and neither side
+falls back to a whole-document build or parse on these inserts. The 24 KiB figures are committed for `FX8`, not for every
+document. They are not met in three places. (1) The index root is rewritten on every edit and grows with the number of
+blocks: a document at the editor's cap made of the smallest blocks writes about 68,584 bytes of parser index per insert
+(65,528 blank lines, one block each, 1,024 leaves, mostly the 64 KiB root), and a semantic publication of up to 32,768
+top-level blocks has 512 to 2,048 leaves and an estimated 45 to 180 KB of root. (2) A document whose list items hold the
+inserted text, such as FX8 with a list added, copies 201 source units for an insert in a list item against 160 for its
+enclosing block and the next, the price of the rule that bounds the text a publication keeps alive (a block keeps its
+parse's buffer only if it uses at least half of it). (3) An edit that changes a link reference definition, a footnote
+label or the spelling of a footnote reference parses the whole text again and builds the whole semantic document, and the
+first open of a document parses and builds all of it.
+
 `SourceDisplayMap` stores no per-unit anchors. A semantic publication's map borrows the immutable syntax source, which
-it keeps alive, and owns its display text and spans; source-to-display lookups binary-search the primary spans, which
+it keeps alive, and reads its display text and spans from the publication's blocks, which neighbouring publications
+share; source-to-display lookups binary-search the primary spans, which
 are already in source order unless the projection reorders them (a footnote footer) or more than 16 non-primary spans
 follow one another, in which case the map also keeps their source order; a lookup visits O(log n + 16) spans. A map from the public `TryBuild` owns a copy of its source. Results equal the former dense anchors.
 Since API revision 6 (plan item W7.1) a publication's map is a `SemanticDisplayMap`, not a `SourceDisplayMap`: it has

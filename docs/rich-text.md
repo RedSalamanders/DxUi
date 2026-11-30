@@ -1310,10 +1310,11 @@ new IDs, and no unbounded syntax history is retained. An edit reparses from the
 top-level block that encloses it (unchanged blocks before it count only when an
 unchanged blank line or a closed front-matter fence ends them) to the first
 unchanged top-level block the new parse reaches with no container, paragraph,
-fence or table still open; unchanged top-level blocks are copied with their inline content and identities, and front
+fence or table still open; every other top-level block is the previous parse's own block, shared with its inline content
+and identities and not copied, and front
 matter is validated again only when its envelope may have changed. The result is
-always identical to parsing the new text from scratch; a change to the link
-reference definitions reparses every paragraph's inlines. Per-line transitions, paragraph
+always identical to parsing the new text from scratch; a change to a link reference
+definition or a footnote label parses the whole text again. Per-line transitions, paragraph
 finalization and tree compaction remain indivisible; step budgets are not hard
 latency guarantees.
 `BlockStatistics()` reports deterministic prefix inspection and container closure
@@ -2265,6 +2266,16 @@ publication, and `Map()` is a `SemanticDisplayMap` whose display text is a
 `TextSequence`: read a range with `DisplayText(range, buffer)` and the source
 through `Syntax()->Source()` (see
 [upgrade](upgrade.md#semantic-document-records-and-display-map-read-on-demand)).
+A publication keeps its records, display text and spans as one immutable block per top-level block, shared with the
+publications before and after it, and a record or a string view it hands out stays valid while you hold the publication
+(or, for a parse, the `MarkdownSyntax`): hold the `std::shared_ptr`, not a pointer into it, and read records through the
+sequences, by value. A keystroke's cost no longer grows with the document. On the `FX8` typing fixture (a 7,936-unit and a
+65,280-unit document) a one-character insert or an Enter press builds only the edited block, copies no element and no
+display unit, copies at most 24 KiB into the publication and at most 24 KiB beyond the blocks it parses again, and parses
+a window of blocks, not the document. The 24 KiB is committed for `FX8`; at the editor's cap the index that every edit
+rewrites grows with the number of blocks (about 68 KB per insert for 65,528 one-line blocks). The cost is the same size for
+a small and for a large document, with two exceptions: an edit that changes a link reference definition, a footnote label
+or the spelling of a footnote reference parses and builds the whole document, and so does the first open.
 `TryBuildHeadingTableOfContents()` returns Markdown links without changing the document and reports capacity
 refusal at the display-unit limit without replacing its output.
 
