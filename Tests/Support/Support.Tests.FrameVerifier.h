@@ -86,11 +86,21 @@ inline void OnMismatchReport(const char* description) noexcept
     std::cerr << std::flush;
 }
 
-// A difference gone after the verifier painted the frame again (a rasterization that changed between the frame and its
-// reference, such as a face's first use on the machine): printed, counted, and not a failure.
-inline void OnTransient(const char* description) noexcept
+// A difference gone after the verifier painted the frame again: a failure of its own kind (the description names its known
+// causes), counted apart from mismatches. DXUI_FRAME_VERIFY=report prints it and lets the run go on.
+inline void OnTransientFail(const char* description) noexcept
 {
-    std::cerr << "[W4.10-VERIFY] transient (not a failure): " << description << '\n' << std::flush;
+    std::cerr << "[W4.10-VERIFY] " << description << '\n'
+              << "FAILED: W4.10 frame verifier: a frame differed from the same scene painted whole and the difference was gone after one repaint\n"
+              << std::flush;
+    DxUiTestFailureReports::EndRunAfterFailedCheck();
+}
+
+inline void OnTransientReport(const char* description) noexcept
+{
+    std::cerr << "[W4.10-VERIFY] " << description << '\n';
+    PrintMismatchStack();
+    std::cerr << std::flush;
 }
 
 // Turns the verifier on for the scope (unless DXUI_FRAME_VERIFY=0) and restores what was there.
@@ -103,7 +113,7 @@ public:
         if (mode == Mode::Off)
             return;
         DxUi::Detail::SetPaintRegionMismatchObserverForTest(mode == Mode::Report ? &OnMismatchReport : &OnMismatchFail);
-        DxUi::Detail::SetPaintRegionTransientObserverForTest(&OnTransient);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(mode == Mode::Report ? &OnTransientReport : &OnTransientFail);
         DxUi::Detail::SetPaintRegionVerificationForTest(true);
     }
     ~Scope()
@@ -119,20 +129,14 @@ private:
     bool _previous = false;
 };
 
-// W4.9: what the verifiers' reference paints asked of their hosts and were refused (schedule requests and invalidations a Paint
-// made), since the program started.
-__declspec(noinline) inline void PrintReferencePaintDrops(const char* name) noexcept
-{
-    uint64_t requests = 0u, invalidations = 0u;
-    DxUi::Detail::GetReferencePaintDropsForTest(requests, invalidations);
-    std::cerr << "[W4.9-VERIFY] " << name << ": reference paints dropped " << requests << " schedule requests and " << invalidations << " invalidations; "
-              << DxUi::Detail::GetPaintRegionTransientsForTest() << " transient differences gone after one repaint (program totals)\n"
-              << std::flush;
-}
-
-// Differences a negative control made on purpose and collected itself (the window verifier's missed-invalidation test): they
-// are not the program's mismatches.
+// Differences a negative control made on purpose and collected itself (the window verifier's missed-invalidation test, the
+// difference gone after one repaint): they are not the program's mismatches or differences gone after a repaint.
 inline uint64_t& ExpectedMismatches() noexcept
+{
+    static uint64_t expected = 0u;
+    return expected;
+}
+inline uint64_t& ExpectedTransients() noexcept
 {
     static uint64_t expected = 0u;
     return expected;
@@ -143,6 +147,16 @@ struct Totals final
 {
     uint64_t verified   = 0u;
     uint64_t mismatches = 0u;
+    // W4.9: differences gone after one repaint (each a failure), the window verifier's outside check, and what reference paints
+    // and repaints asked of their hosts and were refused.
+    uint64_t transients             = 0u;
+    uint64_t windowRegionFrames     = 0u;
+    uint64_t outsideChecked         = 0u;
+    uint64_t timeDependentFrames    = 0u;
+    uint64_t timeDependentPixels    = 0u;
+    uint64_t droppedRequests        = 0u;
+    uint64_t droppedInvalidations   = 0u;
+    uint64_t droppedWholeFrameNeeds = 0u;
 };
 // Out of line: the test runner's wmain calls it, and that frame must not grow.
 [[nodiscard]] __declspec(noinline) inline Totals Read() noexcept
@@ -150,7 +164,32 @@ struct Totals final
     Totals totals;
     DxUi::Detail::GetPaintRegionVerificationTotalsForTest(totals.verified, totals.mismatches);
     totals.mismatches -= (std::min)(totals.mismatches, ExpectedMismatches());
+    const uint64_t transients                         = DxUi::Detail::GetPaintRegionTransientsForTest();
+    totals.transients                                 = transients - (std::min)(transients, ExpectedTransients());
+    const DxUi::Detail::WindowFrameCheckTotals window = DxUi::Detail::GetWindowFrameCheckTotalsForTest();
+    totals.windowRegionFrames                         = window.regionFrames;
+    totals.outsideChecked                             = window.outsideChecked;
+    totals.timeDependentFrames                        = window.timeDependentFrames;
+    totals.timeDependentPixels                        = window.timeDependentPixels;
+    DxUi::Detail::GetReferencePaintDropsForTest(totals.droppedRequests, totals.droppedInvalidations);
+    totals.droppedWholeFrameNeeds = DxUi::Detail::GetReferencePaintDroppedWholeFramesForTest();
     return totals;
+}
+
+// W4.9: one program's or suite's figures between two readings (`name`: the suite or program).
+__declspec(noinline) inline void PrintRegionFrameFigures(const char* name, const Totals& before, const Totals& after) noexcept
+{
+    const uint64_t windowFrames = after.windowRegionFrames - before.windowRegionFrames;
+    const uint64_t outside      = after.outsideChecked - before.outsideChecked;
+    std::cerr << "[W4.9-VERIFY] " << name << ": " << (after.verified - before.verified) << " region frames verified (" << windowFrames
+              << " on window hosts, the outside check active in " << outside << ", "
+              << (windowFrames == 0u ? 0.0 : 100.0 * static_cast<double>(outside) / static_cast<double>(windowFrames)) << "%), mismatches "
+              << (after.mismatches - before.mismatches) << ", differences gone after one repaint " << (after.transients - before.transients)
+              << ", skipped as time-dependent " << (after.timeDependentFrames - before.timeDependentFrames) << " frames and "
+              << (after.timeDependentPixels - before.timeDependentPixels) << " pixels; reference paints dropped "
+              << (after.droppedRequests - before.droppedRequests) << " schedule requests, " << (after.droppedInvalidations - before.droppedInvalidations)
+              << " invalidations and " << (after.droppedWholeFrameNeeds - before.droppedWholeFrameNeeds) << " whole-frame requirements\n"
+              << std::flush;
 }
 
 // A negative control's scope: the verifier on, every difference it reports kept here instead of failing the test and counted as
@@ -161,13 +200,16 @@ public:
     Collecting() noexcept : _previous(DxUi::Detail::GetPaintRegionVerificationForTest())
     {
         Reports().clear();
+        Transients().clear();
         DxUi::Detail::SetPaintRegionMismatchObserverForTest(&Collect);
-        DxUi::Detail::SetPaintRegionTransientObserverForTest(&OnTransient);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(&CollectTransient);
         DxUi::Detail::SetPaintRegionVerificationForTest(true);
     }
     ~Collecting()
     {
-        DxUi::Detail::SetPaintRegionMismatchObserverForTest(SelectedMode() == Mode::Report ? &OnMismatchReport : &OnMismatchFail);
+        const bool report = SelectedMode() == Mode::Report;
+        DxUi::Detail::SetPaintRegionMismatchObserverForTest(report ? &OnMismatchReport : &OnMismatchFail);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(report ? &OnTransientReport : &OnTransientFail);
         DxUi::Detail::SetPaintRegionVerificationForTest(_previous);
     }
     Collecting(const Collecting&)            = delete;
@@ -179,12 +221,23 @@ public:
         static std::vector<std::string> reports;
         return reports;
     }
+    // The differences gone after one repaint, kept apart from the mismatches.
+    [[nodiscard]] static std::vector<std::string>& Transients() noexcept
+    {
+        static std::vector<std::string> transients;
+        return transients;
+    }
 
 private:
     static void Collect(const char* description) noexcept
     {
         Reports().emplace_back(description);
         ++ExpectedMismatches();
+    }
+    static void CollectTransient(const char* description) noexcept
+    {
+        Transients().emplace_back(description);
+        ++ExpectedTransients();
     }
     bool _previous = false;
 };

@@ -2216,8 +2216,9 @@ void ControlHost::Invalidate() const noexcept
 void ControlHost::InvalidateFor(uint8_t traceFrameReason) const noexcept
 {
 #if DXUI_ENABLE_DIAGNOSTICS
-    // W4.9: a verifier's reference paint invalidates nothing (its paint region is put back when it ends).
-    if (Detail::g_paintVerificationActive) [[unlikely]]
+    // W4.9: a verifier's reference paint (or its repaint of a differing frame) invalidates nothing (its paint region is put back
+    // when it ends).
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]]
     {
         Detail::g_referencePaintDroppedInvalidations.fetch_add(1u, std::memory_order_relaxed);
         return;
@@ -2255,7 +2256,7 @@ void ControlHost::InvalidateFor(uint8_t traceFrameReason) const noexcept
 void ControlHost::RequestRegionFrame() const noexcept
 {
 #if DXUI_ENABLE_DIAGNOSTICS
-    if (Detail::g_paintVerificationActive) [[unlikely]] // W4.9, as InvalidateFor
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]] // W4.9, as InvalidateFor
     {
         Detail::g_referencePaintDroppedInvalidations.fetch_add(1u, std::memory_order_relaxed);
         return;
@@ -2447,8 +2448,8 @@ void ControlHost::AddScheduleRequest(
     // The earlier of two transition settle times; 0 is none (W3.4 review: a loop or a landed residue never hides a deadline).
     const auto earlierSettle = [](uint64_t a, uint64_t b) noexcept { return a == 0u ? b : b == 0u ? a : (std::min)(a, b); };
 #if DXUI_ENABLE_DIAGNOSTICS
-    // W4.9: a verifier's reference paint asks the schedule for nothing (the frame it verifies made its own requests).
-    if (Detail::g_paintVerificationActive) [[unlikely]]
+    // W4.9: a verifier's reference paint (or repaint) asks the schedule for nothing (the frame it verifies made its own requests).
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]]
     {
         Detail::g_referencePaintDroppedRequests.fetch_add(1u, std::memory_order_relaxed);
         return;
@@ -3100,11 +3101,59 @@ private:
     VerifiedFrameClockHold _previous;
     bool _active = false;
 };
+
+// The extents the window verifier's reference paint drew from the animation clock, for the frame it checks on this thread
+// (PaintExtentAccess::NoteTimeDependentPaint): the host, and device pixels of its view.
+struct TimeDependentPaint final
+{
+    const ControlHost* host = nullptr;
+    std::vector<RECT> rects;
+};
+thread_local TimeDependentPaint t_timeDependentPaint;
 } // namespace
+
+void PaintExtentAccess::NoteTimeDependentPaint(const ControlHost& host) noexcept
+{
+    const Control* const control = host._paintingControl;
+    if (! control)
+        return;
+    // Only content that is animating: a control that reads the clock while it holds no request draws the same at any time, and
+    // a difference there is still reported.
+    bool animating = false;
+    for (const auto& request : host._tickRequests)
+        animating = animating || (request.control == control && ! request.lifetime.expired());
+    if (! animating)
+        return;
+    RECT px{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
+    if (D2D1_RECT_F extent{}; ViewExtent(host, *control, false, extent))
+    {
+        const float scale  = PixelScale(host);
+        const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+        px                 = RECT{clampPx(std::floor(extent.left * scale), host._widthPx),
+                                  clampPx(std::floor(extent.top * scale), host._heightPx),
+                                  clampPx(std::ceil(extent.right * scale), host._widthPx),
+                                  clampPx(std::ceil(extent.bottom * scale), host._heightPx)};
+    }
+    if (px.right <= px.left || px.bottom <= px.top)
+        return;
+    try
+    {
+        t_timeDependentPaint.rects.push_back(px);
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+}
 #endif
 
 uint64_t ControlHost::GetAnimationTickMs() const noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a reference paint of the window verifier reading the clock (see PaintExtentAccess::NoteTimeDependentPaint).
+    if (t_timeDependentPaint.host == this && Detail::g_paintVerificationActive) [[unlikely]]
+        PaintExtentAccess::NoteTimeDependentPaint(*this);
+#endif
     if (_embedded)
     {
         // A stamp taken outside an advance (input, a setter, a caret restart) is taken at the application's current time.
@@ -7454,6 +7503,15 @@ void ControlHost::FoldUpdateRegion(int updateRegionType) noexcept
 
 void ControlHost::RequireWholeFrame(uint8_t reason) noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a whole-frame requirement a verifier's reference paint (or repaint) raised, such as a show delivered by a message pump
+    // a Paint ran, is dropped like its invalidations: the next frame is the region frame a program without the verifier presents.
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]]
+    {
+        Detail::g_referencePaintDroppedWholeFrames.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
     _forceFullPresentAfterBufferReset = true;
     // A frame with several reasons counts the first recorded.
     if (_wholeFrameReason == 0u)
@@ -8009,6 +8067,11 @@ struct WindowFrameReference final
 thread_local WindowFrameReference t_windowFrameReference;
 std::atomic<uint64_t> g_windowFramesVerified{0u};
 std::atomic<uint64_t> g_windowFrameMismatches{0u};
+// The outside check (Detail::GetWindowFrameCheckTotalsForTest): the region frames it ran in, and those in which, and the pixels
+// at which, it skipped a difference inside content animating from the clock.
+std::atomic<uint64_t> g_windowFramesOutsideChecked{0u};
+std::atomic<uint64_t> g_windowFramesTimeDependent{0u};
+std::atomic<uint64_t> g_windowPixelsTimeDependent{0u};
 
 [[nodiscard]] bool ReadTexture(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11Texture2D& texture, WindowHostBitmapCapture& out)
 {
@@ -8063,6 +8126,15 @@ void GetWindowFrameVerificationTotalsForTest(uint64_t& verified, uint64_t& misma
     verified   = g_windowFramesVerified.load(std::memory_order_relaxed);
     mismatches = g_windowFrameMismatches.load(std::memory_order_relaxed);
 }
+WindowFrameCheckTotals GetWindowFrameCheckTotalsForTest() noexcept
+{
+    WindowFrameCheckTotals totals;
+    totals.regionFrames        = g_windowFramesVerified.load(std::memory_order_relaxed);
+    totals.outsideChecked      = g_windowFramesOutsideChecked.load(std::memory_order_relaxed);
+    totals.timeDependentFrames = g_windowFramesTimeDependent.load(std::memory_order_relaxed);
+    totals.timeDependentPixels = g_windowPixelsTimeDependent.load(std::memory_order_relaxed);
+    return totals;
+}
 } // namespace Detail
 
 void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
@@ -8085,47 +8157,77 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
     });
     try
     {
-        // A frame that differs is painted again (`paintRegion`, its rectangles as it painted them) and checked once more before it
-        // is reported: a difference gone then is a transient (RetainedCaches.Tests.Hooks.h), never a mismatch.
+        // A scratch texture of the back buffer's size and format, as a Direct2D target.
+        const auto makeScratch = [&](wil::com_ptr_nothrow<ID3D11Texture2D>& backBuffer,
+                                     wil::com_ptr_nothrow<ID3D11Texture2D>& scratch,
+                                     wil::com_ptr_nothrow<ID2D1Bitmap1>& bitmap) -> bool
+        {
+            if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) || ! backBuffer)
+                return false;
+            D3D11_TEXTURE2D_DESC desc{};
+            backBuffer->GetDesc(&desc);
+            desc.BindFlags      = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags      = 0u;
+            desc.Usage          = D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags = 0u;
+            if (FAILED(_d3dDevice->CreateTexture2D(&desc, nullptr, scratch.put())) || ! scratch)
+                return false;
+            wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
+            if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
+                return false;
+            const auto dpi = static_cast<float>(_dpi);
+            const auto properties =
+                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, _targetBitmap->GetPixelFormat(), dpi, dpi);
+            return SUCCEEDED(CountedCreateBitmapFromDxgiSurface(_d2dContext, scratchSurface.get(), &properties, bitmap.put())) && bitmap;
+        };
+        // What the reference paint draws from the animation clock (PaintExtentAccess::NoteTimeDependentPaint), per attempt.
+        const auto endRecording = wil::scope_exit([]() noexcept { t_timeDependentPaint.host = nullptr; });
+        // A frame that differs is painted again (`paintRegion`, its rectangles as it painted them) and checked once more: a
+        // difference gone then is reported as such (RetainedCaches.Tests.Hooks.h), apart from a mismatch. The repaint goes into a
+        // scratch copy of the back buffer, never into the back buffer: the verifier never changes what a frame presents.
         std::string firstDifference;
+        WindowHostBitmapCapture presentedFrame; // the back buffer as the frame drew it, which it presents
         for (int attempt = 0; attempt < 2; ++attempt)
         {
-            if (attempt == 1)
+            WindowHostBitmapCapture frame, reference;
+            if (attempt == 0)
+            {
+                if (! CaptureCurrentBackBuffer(frame))
+                    return;
+            }
+            else
             {
                 const PaintExtentAccess::VerificationScope repainting(*this);
-                Detail::g_paintVerificationActive = false; // the frame as it painted: regions and culling on
-                const auto restoreVerifying       = wil::scope_exit([]() noexcept { Detail::g_paintVerificationActive = true; });
+                // The frame as it painted (regions and culling on), asking nothing of the run (Detail::VerifierPaintDropsRequests).
+                Detail::g_paintVerificationActive = false;
+                Detail::g_verifierRepaintActive   = true;
+                const auto restoreVerifying       = wil::scope_exit([]() noexcept
+                {
+                    Detail::g_verifierRepaintActive   = false;
+                    Detail::g_paintVerificationActive = true;
+                });
+                wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer, scratch;
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (! makeScratch(backBuffer, scratch, bitmap))
+                    return;
+                _d3dContext->CopyResource(scratch.get(), backBuffer.get());
+                _d2dContext->SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
                 _d2dContext->BeginDraw();
                 _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
                 const bool painted = paintRegion(context);
                 if (FAILED(Detail::EndDrawNative(_d2dContext.get())) || ! painted)
                     return;
+                if (! ReadTexture(*_d3dDevice, *_d3dContext, *scratch, frame))
+                    return;
             }
-            WindowHostBitmapCapture frame, reference;
-            if (! CaptureCurrentBackBuffer(frame))
-                return;
+            t_timeDependentPaint.host = this;
+            t_timeDependentPaint.rects.clear();
             {
                 const PaintExtentAccess::VerificationScope verifying(*this);
-                wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer;
-                if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) || ! backBuffer)
-                    return;
-                D3D11_TEXTURE2D_DESC desc{};
-                backBuffer->GetDesc(&desc);
-                desc.BindFlags      = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-                desc.MiscFlags      = 0u;
-                desc.Usage          = D3D11_USAGE_DEFAULT;
-                desc.CPUAccessFlags = 0u;
-                wil::com_ptr_nothrow<ID3D11Texture2D> scratch;
-                if (FAILED(_d3dDevice->CreateTexture2D(&desc, nullptr, scratch.put())) || ! scratch)
-                    return;
-                wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
-                if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
-                    return;
-                const auto dpi = static_cast<float>(_dpi);
-                const auto properties =
-                    D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, _targetBitmap->GetPixelFormat(), dpi, dpi);
+                wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer, scratch;
                 wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
-                if (FAILED(CountedCreateBitmapFromDxgiSurface(_d2dContext, scratchSurface.get(), &properties, bitmap.put())))
+                if (! makeScratch(backBuffer, scratch, bitmap))
                     return;
                 _d2dContext->SetTarget(bitmap.get());
                 const auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
@@ -8137,10 +8239,12 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
                 if (! ReadTexture(*_d3dDevice, *_d3dContext, *scratch, reference))
                     return;
             }
+            t_timeDependentPaint.host = nullptr;
             if (attempt == 0)
             {
                 Detail::NotePaintRegionVerificationForTest(nullptr);
                 g_windowFramesVerified.fetch_add(1u, std::memory_order_relaxed);
+                presentedFrame = frame;
             }
             if (frame.bgraPixels.size() != reference.bgraPixels.size() || frame.bgraPixels.size() != before.bgraPixels.size())
                 return;
@@ -8164,6 +8268,9 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
             };
             for (const RECT& rect : rects)
                 mark(rect, 1u);
+            // Content the reference paint drew from the animation clock while it animates (4): not stale between its own frames.
+            for (const RECT& rect : t_timeDependentPaint.rects)
+                mark(rect, 4u);
             uint64_t inside = 0u, outside = 0u;
             UINT left = frame.widthPx, top = frame.heightPx, right = 0u, bottom = 0u;
             size_t first = SIZE_MAX;
@@ -8193,8 +8300,10 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
             // drawn; outside them, where the previous present updated, the previous presented image (Present1 copies it from there);
             // and elsewhere the back buffer as the frame found it. Outside the rectangles that image must already equal the whole
             // frame: a pixel that does not is a visible change no invalidation reported, stale on the screen until a rectangle or a
-            // whole frame covers it. Checked where the verifier knows the previous presented image (PresentedRecord).
-            uint64_t stale = 0u;
+            // whole frame covers it. Checked where the verifier knows the previous presented image (PresentedRecord), except inside
+            // the extent of content that animates from the clock: the reference paints it at this frame's time while the screen shows
+            // its last tick, so a difference there is skipped and counted (a missed invalidation there is not seen).
+            uint64_t stale = 0u, skippedTime = 0u;
             UINT staleLeft = frame.widthPx, staleTop = frame.heightPx, staleRight = 0u, staleBottom = 0u;
             size_t staleFirst                            = SIZE_MAX;
             const PresentedRecord* const presentedRecord = FindPresentedRecord(this);
@@ -8213,7 +8322,7 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
                 }
                 for (size_t index = 0u; index < presentedRecord->rectCount; ++index)
                     mark(presentedRecord->rects[index], 2u);
-                predicted                     = frame;
+                predicted                     = presentedFrame; // the back buffer as the frame drew it (a repaint never touches it)
                 uint8_t* const out            = predicted.bgraPixels.data();
                 const uint8_t* const previous = presentedRecord->image.bgraPixels.data();
                 const uint8_t* const found    = before.bgraPixels.data();
@@ -8228,6 +8337,11 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
                     std::memcpy(out + offset, shown, 4u);
                     if (! checkStale || std::memcmp(shown, whole + offset, 4u) == 0)
                         continue;
+                    if ((covered[pixel] & 4u) != 0u)
+                    {
+                        ++skippedTime;
+                        continue;
+                    }
                     const UINT x = static_cast<UINT>(pixel % width), y = static_cast<UINT>(pixel / width);
                     if (stale++ == 0u)
                         staleFirst = offset;
@@ -8235,6 +8349,16 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
                     staleTop    = (std::min)(staleTop, y);
                     staleRight  = (std::max)(staleRight, x + 1u);
                     staleBottom = (std::max)(staleBottom, y + 1u);
+                }
+            }
+            if (attempt == 0)
+            {
+                if (presentedKnown && checkStale)
+                    g_windowFramesOutsideChecked.fetch_add(1u, std::memory_order_relaxed);
+                if (skippedTime != 0u)
+                {
+                    g_windowFramesTimeDependent.fetch_add(1u, std::memory_order_relaxed);
+                    g_windowPixelsTimeDependent.fetch_add(skippedTime, std::memory_order_relaxed);
                 }
             }
             const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
@@ -8248,7 +8372,7 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
                 {
                     firstDifference = std::format("W4.9 window frame verifier: {} pixels inside the region differed from the whole frame, {} outside it "
                                                   "changed and {} outside it were stale, in a {}x{} window frame at {} DPI (rectangles{}), and none after "
-                                                  "the frame was painted again",
+                                                  "the frame was painted again into a scratch target",
                                                   inside,
                                                   outside,
                                                   stale,
@@ -8261,7 +8385,7 @@ void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
                 g_windowFrameMismatches.fetch_add(1u, std::memory_order_relaxed);
             }
             else if (attempt == 1)
-                Detail::NotePaintRegionTransientForTest(firstDifference.c_str());
+                Detail::NotePaintRegionTransientForTest(Detail::DescribeDifferenceGoneAfterRepaint(firstDifference).c_str());
             if (stale != 0u)
             {
                 std::string under;

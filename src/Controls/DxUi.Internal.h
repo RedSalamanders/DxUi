@@ -934,6 +934,11 @@ struct PaintExtentAccess final
         bool outerClipBounded = false;
     };
 #if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9, the window verifier's outside check: the control painting now (`host._paintingControl`) read the animation clock in
+    // a reference paint. Content that draws from the clock is not stale between its own frames, so while the control holds a
+    // request on its host's frame schedule its own extent (device pixels of the view) is recorded as time-dependent for the
+    // frame being checked (src/Controls/DxUi.WindowHost.cpp).
+    static void NoteTimeDependentPaint(const ControlHost& host) noexcept;
     // The frame verifier's reference paint (test programs only; RetainedCaches.Tests.Hooks.h). While it lives, culling and ink
     // escape are off, and the host's retained caches (brushes, formats, text layouts, transition brushes), its paint region, its
     // new-escape note, the paint observer and the work counters are set aside; its end puts each back exactly as the frame left
@@ -993,11 +998,28 @@ inline thread_local bool g_paintVerificationActive = false;
 // makes while it runs are dropped at the host's entry points and counted here (process totals, RetainedCaches.Tests.Hooks.h).
 inline std::atomic<uint64_t> g_referencePaintDroppedRequests{0u};
 inline std::atomic<uint64_t> g_referencePaintDroppedInvalidations{0u};
+// And the whole-frame requirements (ControlHost::RequireWholeFrame): a Debug program presents the region frame Release does.
+inline std::atomic<uint64_t> g_referencePaintDroppedWholeFrames{0u};
+// Set while a verifier paints a differing frame again (its rectangles, regions and culling on, so g_paintVerificationActive is
+// off) into a scratch target: that paint, too, asks nothing of the run.
+inline thread_local bool g_verifierRepaintActive = false;
+// Whether the host's entry points drop what a Paint asks for now (a verifier's reference paint or repaint).
+[[nodiscard]] inline bool VerifierPaintDropsRequests() noexcept
+{
+    return g_paintVerificationActive || g_verifierRepaintActive;
+}
 // The frame verifiers' hint at what drew a differing pixel: the path of class names from `control` to the deepest visible
 // control whose bounds hold `point` (DIPs of `control`'s parent space), through scroll offsets (src/Rendering/Embedded.cpp).
 void DescribeControlAt(const Control& control, D2D1_POINT_2F point, std::string& path);
+// The report of a difference gone after the verifier painted the frame again (both verifiers): `firstDifference` and the two
+// known causes (src/Rendering/Embedded.cpp).
+[[nodiscard]] std::string DescribeDifferenceGoneAfterRepaint(const std::string& firstDifference);
 #else
 inline constexpr bool g_paintVerificationActive = false;
+[[nodiscard]] constexpr bool VerifierPaintDropsRequests() noexcept
+{
+    return false;
+}
 #endif
 } // namespace Detail
 struct safearray_deleter

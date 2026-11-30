@@ -2571,8 +2571,8 @@ void PaintExtentAccess::AddPx(const ControlHost& host, const RECT& rectPx) noexc
 
 void PaintExtentAccess::NoteClipDependentDraw(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& boundsDip) noexcept
 {
-    // The verifier's whole reference paint changes nothing the frame keeps.
-    if (Detail::g_paintVerificationActive)
+    // The verifier's whole reference paint, and its repaint of a differing frame, change nothing the frame keeps.
+    if (Detail::VerifierPaintDropsRequests())
         return;
     const float scale     = PixelScale(host);
     const D2D1_RECT_F box = TransformBox(transform, boundsDip);
@@ -2664,7 +2664,7 @@ void PaintExtentAccess::SetPaintArea(ControlHost& host, const RECT* areaPx) noex
     host._paintAreaBounded = areaPx != nullptr;
     host._paintAreaPx      = areaPx ? *areaPx : RECT{};
     // A whole frame records every clip-dependent drawing afresh: one that no longer draws leaves none behind.
-    if (! areaPx && ! Detail::g_paintVerificationActive)
+    if (! areaPx && ! Detail::VerifierPaintDropsRequests())
         host._clipDependentExtents = ControlHost::ClipDependentExtents{};
 }
 
@@ -2934,6 +2934,11 @@ void Detail::GetReferencePaintDropsForTest(uint64_t& requests, uint64_t& invalid
 {
     requests      = g_referencePaintDroppedRequests.load(std::memory_order_relaxed);
     invalidations = g_referencePaintDroppedInvalidations.load(std::memory_order_relaxed);
+}
+
+uint64_t Detail::GetReferencePaintDroppedWholeFramesForTest() noexcept
+{
+    return g_referencePaintDroppedWholeFrames.load(std::memory_order_relaxed);
 }
 
 PaintExtentAccess::VerificationScope::VerificationScope(ControlHost& host) noexcept

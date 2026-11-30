@@ -735,9 +735,11 @@ __declspec(noinline) void EndSuite(const char* name, SuiteRun& run)
     std::cerr << "[W4.10-VERIFY] " << name << ": verified " << (framesAfter.verified - run.framesBefore.verified) << ", mismatches "
               << (framesAfter.mismatches - run.framesBefore.mismatches) << '\n'
               << std::flush;
-    FrameVerifier::PrintReferencePaintDrops(name); // W4.9
+    FrameVerifier::PrintRegionFrameFigures(name, run.framesBefore, framesAfter); // W4.9
     Require(framesAfter.mismatches == run.framesBefore.mismatches,
             "W4.10: every region or culled frame equals the same scene painted whole with regions and culling off");
+    Require(framesAfter.transients == run.framesBefore.transients,
+            "W4.9: no frame differs from the same scene painted whole, not even by a difference gone after one repaint");
     if (DxUi::Detail::LayoutScopeVerificationEnabled())
     {
         const DxUi::Detail::LayoutScopeVerificationTotals layoutsAfter = DxUi::Detail::ReadLayoutScopeVerificationTotals();

@@ -125,6 +125,8 @@
   "Tests/Controls/Controls.Tests.UnicodeGraphemeCorpus.h",
   "Tests/Controls/Controls.Tests.UnseenMotion.cpp",
   "Tests/Controls/Controls.Tests.UnseenMotion.h",
+  "Tests/Controls/Controls.Tests.WindowFrameVerifier.cpp",
+  "Tests/Controls/Controls.Tests.WindowFrameVerifier.h",
   "Tests/Controls/Controls.Tests.WorkCounters.cpp",
   "Tests/Controls/Controls.Tests.WorkCounters.h",
   "Tests/Controls/DxUi.Tests.Accessibility.cpp",

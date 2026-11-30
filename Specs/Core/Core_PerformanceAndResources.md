@@ -1480,8 +1480,21 @@ the oracle). A blurred backdrop drawn from its kept bitmap, a shadow drawn from 
 and text do not depend on the clip. Each declaration records the drawing's output bounds, in device pixels of the view, in
 fixed storage of sixteen per host; past sixteen a drawing is merged into the recorded extent whose union with it is the
 smallest (`frame.clipDependentMerges`). A union encloses both drawings, so a rectangle that meets it grows to all of it and cuts
-neither: merging repaints more around those drawings and never makes a frame whole, and a change that meets no extent stays a
-region frame however many drawings there are. A whole frame records them afresh. Before a frame takes its region, a rectangle that meets a recorded drawing and does not enclose it grows to
+neither: merging keeps every frame's image right, at the cost of repainting more around those drawings. That cost can make
+frames whole: a rectangle grown to a union of distant drawings can take the region past half the view. Measured on 30 November
+2026 (x64 Debug, WARP, an 800 x 480 view, popup shadows scattered at random, 40 seeded steps of a small move or one to four marker
+repaints; `TestPartialPresentScatteredClipDependentDrawingsMatchWholeFrames...`, the same in both presentation modes):
+
+| Drawings | Whole frames of 40 | of which a cut drawing | of which a region over half the view |
+| ---: | ---: | ---: | ---: |
+| 17 | 8 | 8 | 0 |
+| 24 | 4 | 4 | 0 |
+| 48 | 36 | 2 | 34 |
+| 100 | 40 | 0 | 40 |
+| 200 | 40 | 0 | 40 |
+
+Every frame equalled the whole frame (no verifier report, the presented image equal to a whole draw). A change that meets no
+recorded extent stays a region frame whatever their number. A whole frame records them afresh. Before a frame takes its region, a rectangle that meets a recorded drawing and does not enclose it grows to
 it (and merges as any rectangle does), so the clip never cuts such a drawing; a region frame in which a rectangle still cuts one
 (it draws there for the first time) repaints whole at once. Both hosts apply it.
 

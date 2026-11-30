@@ -127,9 +127,11 @@ paint regions and culling. While a test program turns it on (`SetPaintRegionVeri
 `src/Support/RetainedCaches.Tests.Hooks.h`), every `EmbeddedHost::Prepare` that painted a region, culled a child or skipped a
 viewport clip paints the same scene again at the same time, whole and with regions and culling off, into a scratch surface it
 creates and releases on the spot, and compares the two frames exactly in premultiplied BGRA. The reference paint changes
-nothing a test reads: the work counters, the host's brush, format and text layout caches and their ages, the paint
-observer, ink escape, the paint region and the program's allocation counts (through `verificationScopeObserver`) are as
-the frame left them. A difference fails the running test at once with the count and bounding box of the differing pixels,
+nothing a test reads, with one exception: the work counters, the host's brush, format and text layout caches and their ages,
+the paint observer, ink escape, the paint region and the program's allocation counts (through `verificationScopeObserver`) are
+as the frame left them, and the invalidations, schedule requests and whole-frame requirements a `Paint` raises while it runs
+are dropped and counted (`GetReferencePaintDropsForTest`, `GetReferencePaintDroppedWholeFramesForTest`); the exception is a
+`Paint` with a side effect on its own control's state, which runs again in a verified frame. A difference fails the running test at once with the count and bounding box of the differing pixels,
 the region's rectangles and the first pixel (`Tests/Support/Support.Tests.FrameVerifier.h`). It is on in every suite of
 the Debug and ASan Debug test programs (`DxUi.EmbeddedTests.exe`, and per suite in `DxUi.ControlTests.exe`), which
 report `[W4.10-VERIFY] <program or suite>: verified N, mismatches M`; `DXUI_FRAME_VERIFY=report` logs every difference and
@@ -142,20 +144,31 @@ Outside the rectangles it also predicts the image the frame will present from th
 presented image where the previous present updated, the back buffer as the frame found it elsewhere) and requires it to equal
 the reference: a pixel that does not is reported as stale, with the control under it, because something changed what it shows
 without an invalidation ([the duty to invalidate](../Rendering/Rendering_Win32Host.md#partial-present)). The report comes in the
-first region frame presented after the change; a whole frame repaints it and nothing is reported. To know the previous
-presented image the verifier reads the back buffer of every whole frame while it is on, and it starts again after any present
-that did not return `S_OK` or a chain made again. A difference goes to the same observer and the same totals, and fails the
+first region frame presented after the change while the verifier knows the presented image; a whole frame repaints it and
+nothing is reported. To know the previous presented image the verifier reads the back buffer of every whole frame while it is
+on, and it starts again after any present that did not return `S_OK`, a frame it did not read or a chain made again: until then
+a region frame is checked inside only, and a change followed only by such frames is not seen. Content that draws from the
+animation clock is not stale between its own frames: a control whose `Paint` reads the clock in the reference paint while it
+holds a request on its host's frame schedule has its own extent recorded as time-dependent for that frame, and a difference of
+the outside check there is skipped and counted, never reported, so a missed invalidation inside the extent of animating content
+is not seen (`TestPartialPresentVerifierSkipsContentAnimatingFromTheClock`: a `Grid` busy spinner, an indeterminate
+`ProgressBar` and a `Slider` value animation report nothing over 24 region frames elsewhere, and a cell changed without an
+invalidation in the same frame is still reported). A difference goes to the same observer and the same totals, and fails the
 running test like the inside check (`TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation` is its negative
-control). Both verifiers check a frame that differs once more before reporting it: the frame is painted again as it was
-(its rectangles, regions and culling on, with the run's state kept as the reference paint keeps it) and compared with a new
-reference. Windows rasterizes some faces (among them Arial, Times New Roman, Courier New, Georgia, Tahoma and Palatino
-Linotype, not Segoe UI) slightly differently for about half a second after a face and size is first used on the machine, so a
-switch between a frame's paint and its reference paint makes them differ without a defect; a real difference is deterministic
-and survives the repaint. A difference gone after it is a transient: printed (`[W4.10-VERIFY] transient`), counted
-(`GetPaintRegionTransientsForTest`, in each program's `[W4.9-VERIFY]` line) and not a failure
-(`TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference`). A switch between an earlier frame and this one
-leaves the earlier rasterization outside the repainted rectangles, which the repaint cannot change: a test that draws an
-affected face in a verified frame must warm that face and size first. While a frame is checked the host's animation clock holds at
+control). Both verifiers check a frame that differs once more: the frame is painted again as it was (its rectangles, regions
+and culling on, asking nothing of the run, as the reference paint) into a scratch copy of the frame, never into what the host
+presents, so a verifier never changes what a frame presents (`TestPartialPresentVerifierLeavesThePresentedImageAsWithoutIt`, a
+control whose paint shows its previous value, on both hosts), and compared with a new reference. A difference that survives is
+a mismatch. A difference gone after the repaint is a failure too, with a report of its own that names its two known causes, a
+`Paint` that changes what the next paint draws and a font face and size first used moments before, counted apart
+(`GetPaintRegionTransientsForTest`); both test programs print the count per suite (the Embedded program for the whole program)
+in their `[W4.9-VERIFY]` line, with the window region frames, the share in which the outside check ran, the frames and pixels
+skipped as time-dependent and what reference paints dropped, and fail on a count above zero
+(`TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint` is its negative control). The font cause is an observation,
+not reproduced on demand: on 30 November 2026 one `TestRichTableMeasurementsAreNeverStale` run under ASan drew some faces
+(Arial among them) differently for 0.35 to 0.6 s after a face and size was first used on the machine (plan item `W7.5`), and an
+attempt to provoke it with Palatino Linotype at a size chosen afresh for each run never did in its runs. A test that draws a
+face in verified frames soon after its first use paints it once first. While a frame is checked the host's animation clock holds at
 the frame's first reading of it (between paced samples a native clock runs on at real time, and the reference paint comes
 after the read-backs, so it would otherwise paint motion at a later time). The reference is kept per window (`GetLastWindowFrameReferenceForTest`)
 for the second check, which a test makes after the present with the presented-image capture: the image the compositor shows

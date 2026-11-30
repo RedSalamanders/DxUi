@@ -41,15 +41,10 @@ void TestPartialPresentTransparentContentInCompositionMode();
 // more than 8 whole walks) and the region frame paints no more than the whole frame; which one is faster is not judged.
 void TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle();
 
-// The verifiers' second check of a difference: text in a face Windows rasterizes differently for a moment after its first use
-// on the machine (Palatino Linotype at a size chosen afresh for each run), drawn in region frames back to back for about two
-// seconds while the verifier fails tests by default. A switch that falls between a frame and its reference paint is a transient:
-// it is printed and counted, and no test fails. When the face and size were already warm the test says the effect did not
-// occur in this run.
-void TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference();
-
-// The same rule without fonts: a control whose next paint, and only that one, adds a mark, repainted in one region frame on a
-// window host (both presentation modes) and on an embedded host. Each verifier counts exactly one transient and reports
-// nothing. (A difference that survives the repaint is the negative controls' case: the 576 stale and 36 inside pixels of
-// TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation are deterministic and still fail.)
-void TestPartialPresentVerifierCountsADifferenceGoneAfterOneRepaintAsATransient();
+// The negative control of the rule that a difference gone after one repaint is a failure: a control whose next paint, and only
+// that one, adds a mark, repainted in one region frame on a window host (both presentation modes) and on an embedded host. Each
+// verifier reports exactly one difference gone after one repaint, with its own message naming its known causes, apart from
+// mismatches (collected here, so the test does not fail), and the host presents the frame as it drew it, mark and all: the
+// repaint went into a scratch copy. (A difference that survives the repaint is the other negative controls' case: the 576
+// stale and 36 inside pixels of TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation.)
+void TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint();

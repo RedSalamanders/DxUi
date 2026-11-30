@@ -14,6 +14,7 @@
 #include "Controls.Tests.SharedDeviceStack.h"
 #include "Controls.Tests.TextInputSyncOnce.h"
 #include "Controls.Tests.VideoMemory.h"
+#include "Controls.Tests.WindowFrameVerifier.h"
 #include "Controls/DxUi.Typography.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.PerformanceCapture.h"
@@ -7876,8 +7877,12 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives);
     DXUI_RUN_TEST(TestPartialPresentTransparentContentInCompositionMode);
     DXUI_RUN_TEST(TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle);
-    DXUI_RUN_TEST(TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference);
-    DXUI_RUN_TEST(TestPartialPresentVerifierCountsADifferenceGoneAfterOneRepaintAsATransient);
+    DXUI_RUN_TEST(TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint);
+    DXUI_RUN_TEST(TestPartialPresentVerifierLeavesThePresentedImageAsWithoutIt);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAReferencePaintIsDropped);
+    DXUI_RUN_TEST(TestPartialPresentVerifierSkipsContentAnimatingFromTheClock);
+    DXUI_RUN_TEST(TestPartialPresentScatteredClipDependentDrawingsMatchWholeFramesInHwndMode);
+    DXUI_RUN_TEST(TestPartialPresentScatteredClipDependentDrawingsMatchWholeFramesInCompositionMode);
     DXUI_RUN_TEST(TestInvalidationDutyTreeProgrammaticChangesReachThePresentedImage);
     DXUI_RUN_TEST(TestInvalidationDutyGridProgrammaticChangesReachThePresentedImage);
     DXUI_RUN_TEST(TestInvalidationDutyUiAutomationActionsReachThePresentedImage);

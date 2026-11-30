@@ -1637,6 +1637,7 @@ struct Report final
         // W4.10: the frame verifier's totals (each difference already failed the test that made it, unless DXUI_FRAME_VERIFY=report).
         const FrameVerifier::Totals frames = FrameVerifier::Read();
         std::cout << "[W4.10-VERIFY] Embedded: verified " << frames.verified << ", mismatches " << frames.mismatches << '\n';
+        FrameVerifier::PrintRegionFrameFigures("Embedded", FrameVerifier::Totals{}, frames); // W4.9, the program's totals
         DxUi::Detail::verificationScopeObserver = nullptr;
         uint64_t verified = 0u, mismatches = 0u;
         DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(verified, mismatches);
@@ -1645,6 +1646,7 @@ struct Report final
             std::wcerr << L"[W8.2-VERIFY] first difference from a whole build: " << DxUi::DebugGetAccessibilityFirstProgramMismatchForTest() << L'\n';
         Check(mismatches == 0u, "every incremental publication equals a whole build of the same tree");
         Check(frames.mismatches == 0u, "W4.10: every region or culled frame equals the same scene painted whole with regions and culling off");
+        Check(frames.transients == 0u, "W4.9: no frame differs from the same scene painted whole, not even by a difference gone after one repaint");
         // W6.3: with DXUI_LAYOUT_VERIFY=1, every pruned preparation pass was compared with a whole layout.
         if (DxUi::Detail::LayoutScopeVerificationEnabled())
         {

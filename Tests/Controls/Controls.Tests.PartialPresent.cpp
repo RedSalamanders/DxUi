@@ -163,6 +163,7 @@ public:
     ForcedFrameVerifier() noexcept : _previous(DxUi::Detail::GetPaintRegionVerificationForTest())
     {
         DxUi::Detail::SetPaintRegionMismatchObserverForTest(&FrameVerifier::OnMismatchFail);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(&FrameVerifier::OnTransientFail);
         DxUi::Detail::SetPaintRegionVerificationForTest(true);
     }
     ~ForcedFrameVerifier()

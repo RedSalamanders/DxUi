@@ -603,7 +603,7 @@ std::atomic<bool> g_paintRegionVerification{false};
 std::atomic<uint64_t> g_paintRegionVerified{0u};
 std::atomic<uint64_t> g_paintRegionMismatches{0u};
 std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionMismatchObserver{nullptr};
-// Differences gone after one repaint (RetainedCaches.Tests.Hooks.h, SetPaintRegionTransientObserverForTest).
+// Differences gone after one repaint, a failure counted apart (RetainedCaches.Tests.Hooks.h, SetPaintRegionTransientObserverForTest).
 std::atomic<uint64_t> g_paintRegionTransients{0u};
 std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionTransientObserver{nullptr};
 
@@ -639,6 +639,14 @@ std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionTransientObserver{
 }
 
 } // namespace
+std::string Detail::DescribeDifferenceGoneAfterRepaint(const std::string& firstDifference)
+{
+    return std::format("a difference gone after one repaint (a failure, counted apart from mismatches): {}. Its known causes: a Paint that "
+                       "changes what the next paint draws (state a paint keeps, so the frame, its reference and the repaint each draw "
+                       "something else), or a font face and size first used moments before, which Windows was once seen to rasterize "
+                       "differently for a fraction of a second (paint that text once before verified frames draw it)",
+                       firstDifference);
+}
 // The path of class names to the deepest visible control whose bounds hold `point` (DIPs of `parent`'s children's space),
 // through scroll offsets: a mismatch report's hint at what drew the first differing pixel.
 void Detail::DescribeControlAt(const Control& control, D2D1_POINT_2F point, std::string& path)
@@ -665,7 +673,8 @@ namespace
 // Paints the scene again, whole, with regions and culling off, into a scratch surface of the same size and DPI, and compares
 // it with the frame `surface` holds. `paintWhole` is the preparation's own paint of the whole view; `repaintFrame` paints the
 // frame again as it was painted (its rectangles, or whole), into `target`, between BeginDraw and EndDraw. A frame that differs
-// is painted again and checked once more before it is reported: a difference gone then is a transient (RetainedCaches.Tests.Hooks.h).
+// is painted again, into a copy of the frame, and checked once more: a difference gone then is reported as such, apart from a
+// mismatch (RetainedCaches.Tests.Hooks.h).
 template <typename Region, typename PaintWhole, typename RepaintFrame>
 void VerifyPaintedFrame(ControlHost& host,
                         ID2D1DeviceContext& dc,
@@ -696,14 +705,35 @@ void VerifyPaintedFrame(ControlHost& host,
             std::vector<uint8_t> frame, reference;
             D3D11_TEXTURE2D_DESC desc{};
             surface->GetDesc(&desc);
+            wil::com_ptr_nothrow<ID3D11Texture2D> repainted;
             if (attempt == 1)
             {
                 // The frame once more, as it was painted (regions and culling on), with the run's state kept as the verification
-                // scope keeps it: it changes nothing of the run either.
+                // scope keeps it and nothing asked of the run (Detail::VerifierPaintDropsRequests). It paints into a copy of the
+                // frame, never into the view's surface: the verifier never changes what the view presents.
                 const PaintExtentAccess::VerificationScope repainting(host);
                 Detail::g_paintVerificationActive = false;
-                const auto restoreVerifying       = wil::scope_exit([]() noexcept { Detail::g_paintVerificationActive = true; });
-                dc.SetTarget(target);
+                Detail::g_verifierRepaintActive   = true;
+                const auto restoreVerifying       = wil::scope_exit([]() noexcept
+                {
+                    Detail::g_verifierRepaintActive   = false;
+                    Detail::g_paintVerificationActive = true;
+                });
+                if (FAILED(device.CreateTexture2D(&desc, nullptr, repainted.put())))
+                    return;
+                wil::com_ptr_nothrow<ID3D11DeviceContext> context;
+                device.GetImmediateContext(context.put());
+                context->CopyResource(repainted.get(), surface);
+                wil::com_ptr_nothrow<IDXGISurface> repaintedSurface;
+                if (FAILED(repainted->QueryInterface(IID_PPV_ARGS(repaintedSurface.put()))))
+                    return;
+                const auto properties = D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (FAILED(CountedCreateBitmapFromDxgiSurface(&dc, repaintedSurface.get(), &properties, bitmap.put())))
+                    return;
+                dc.SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(target); });
                 dc.BeginDraw();
                 dc.SetTransform(D2D1::Matrix3x2F::Identity());
                 const bool painted = repaintFrame();
@@ -730,7 +760,7 @@ void VerifyPaintedFrame(ControlHost& host,
                 const bool painted = paintWhole();
                 if (FAILED(Detail::EndDrawNative(&dc)) || ! painted)
                     return;
-                if (FAILED(ReadTexturePixels(device, *surface, frame)) || FAILED(ReadTexturePixels(device, *scratch, reference)))
+                if (FAILED(ReadTexturePixels(device, repainted ? *repainted : *surface, frame)) || FAILED(ReadTexturePixels(device, *scratch, reference)))
                     return;
             }
             if (attempt == 0)
@@ -754,9 +784,9 @@ void VerifyPaintedFrame(ControlHost& host,
             }
             if (differing == 0u)
             {
-                // Gone after the repaint: a transient, counted and passed on, never a mismatch.
+                // Gone after the repaint: a failure of its own kind, counted and passed to its own observer, never a mismatch.
                 if (attempt == 1)
-                    Detail::NotePaintRegionTransientForTest(firstDifference.c_str());
+                    Detail::NotePaintRegionTransientForTest(Detail::DescribeDifferenceGoneAfterRepaint(firstDifference).c_str());
                 return;
             }
             std::string rects;

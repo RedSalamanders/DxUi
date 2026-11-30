@@ -17,7 +17,7 @@ host paints and presents the paint region of `W4.10` and passes its rectangles t
 | --- | --- | --- |
 | Native `FX1`: dirty-rectangle area per caret flip <= caret ink + 2 px | **Met**. Every flip is one partial present of one rectangle: editable field 60 px (ink 2 x 30, bound 128), multiline field 26 px (ink 1 x 26, bound 84); 12 flips per configuration, 516 px against a bound of 1,272, on WARP and the RTX 5080 in both modes (Release). | `TestPartialPresentFx1CaretFlipOnWarp`, `...OnHardware`; `gates-release.txt` |
 | `W0.6` read-back of the presented image after every partial present: 0 differences, WARP and one hardware adapter, both modes | **Met**: 12 partial presents read back per configuration, 0 differences; buffer history 4 frames per configuration, 0 differences; clip at 120/144/168 DPI and the `Solid` shadow, 0 differences. | `TestPartialPresent*`, `TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOn*`; `gates-release.txt` |
-| With the scroll rectangle, `FX9` at 120 Hz: 0 missed frames (`G6`) | **Open by scope**: `pScrollRect` is not used; waits for `W0.10`'s judged measurement. | |
+| With the scroll rectangle, `FX9` at 120 Hz: 0 missed frames (`G6`) | **Not part of this step**: the scroll rectangle (`pScrollRect`) is not built here and was moved to a later step by the developer on 30 November 2026. | |
 
 The comparison tests' read counts (`[READS]`, hwnd-first and composition-first): all 1/1/1 except `FX5` on WARP, where the
 composition read in the hwnd-first order needed 2 attempts (the compositor shows a frame up to one frame late).
@@ -82,6 +82,8 @@ small marker far from it and reads the presented image. Each defect below failed
 | A `Grid` cell's UI Automation `ScrollIntoView` (`RevealColumn`) | 14,004 / 11,886 | invalidates when the scroll changed |
 | `RichTextEditor::SetCodeTokenizer` | 273 / 216, with no frame at all | invalidates |
 | `TooltipLayer` in a control tree: `SetTooltip` shown, new text, moved; `Clear` | 2,920; 4,270; 8,540; 4,270 (both modes) | unbounded reach while it has text; `SetTooltip` and `Clear` invalidate before and after |
+| The same layer: `SetTooltipDelayed` of the shown text at a new origin; of another text that waits, then `Clear` | 5,840 with no present; 2,920, and 2,920 still after the `Clear` (both modes) | every method that changes what it draws invalidates where it was before the change and where it is after it |
+| The same layer: a delayed show | never shown (no present in 400 ms) | it asks its host for its show and hide deadlines and stays visible, painting nothing, while its show waits |
 
 Clean, no change: the other `Tree` and `Grid` setters tested, the UI Automation actions of `Tree` items (`Select`,
 `SetFocus`, `Expand`, `Collapse`, `AddToSelection`, `RemoveFromSelection`), `Grid` rows and cells, `Button`, `Checkbox`,
@@ -107,6 +109,20 @@ Over the seven suites 798 s with the verifier and 796 s without; no suite double
 which present many whole frames: to know the presented image the verifier reads the back buffer of every whole frame while it
 is on (inferred: the outside check has no switch of its own to time it alone). WindowHost's difference is the noise of its
 hardware-adapter tests (`TestPresentationModeComparisonOnHardware` took 21 s with the verifier and 73 s without).
+
+**Many scattered clip-dependent drawings**
+(`TestPartialPresentScatteredClipDependentDrawingsMatchWholeFramesInHwndMode` and `...InCompositionMode`, x64 Debug, WARP, an
+800 x 480 view, popup shadows at seeded random places, 40 steps of a small move or one to four marker repaints): every frame
+equals the whole frame (no verifier report; the presented image equals a whole draw every 8 steps), but merged unions of
+distant drawings can take a region past half the view, so frames turn whole. Whole frames of 40, the same in both modes:
+
+| Drawings | Whole | A cut drawing | A region over half the view |
+| ---: | ---: | ---: | ---: |
+| 17 | 8 | 8 | 0 |
+| 24 | 4 | 4 | 0 |
+| 48 | 36 | 2 | 34 |
+| 100 | 40 | 0 | 40 |
+| 200 | 40 | 0 | 40 |
 
 **Whole-frame counters.** A window hidden with `SetWindowPos` and shown again receives no `WM_SHOWWINDOW`; the hide released its
 chain ([video memory](../../../Specs/Rendering/Rendering_Win32Host.md#video-memory)), so its whole frame counts once, under the buffer

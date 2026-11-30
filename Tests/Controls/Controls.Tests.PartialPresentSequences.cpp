@@ -20,8 +20,6 @@
 #include <utility>
 #include <vector>
 
-#include <dwrite.h>
-
 namespace
 {
 using namespace RegionFrameProbe;
@@ -170,12 +168,14 @@ public:
     FailingVerifier() noexcept : _previous(DxUi::Detail::GetPaintRegionVerificationForTest())
     {
         DxUi::Detail::SetPaintRegionMismatchObserverForTest(&FrameVerifier::OnMismatchFail);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(&FrameVerifier::OnTransientFail);
         DxUi::Detail::SetPaintRegionVerificationForTest(true);
     }
     ~FailingVerifier()
     {
-        DxUi::Detail::SetPaintRegionMismatchObserverForTest(FrameVerifier::SelectedMode() == FrameVerifier::Mode::Report ? &FrameVerifier::OnMismatchReport
-                                                                                                                         : &FrameVerifier::OnMismatchFail);
+        const bool report = FrameVerifier::SelectedMode() == FrameVerifier::Mode::Report;
+        DxUi::Detail::SetPaintRegionMismatchObserverForTest(report ? &FrameVerifier::OnMismatchReport : &FrameVerifier::OnMismatchFail);
+        DxUi::Detail::SetPaintRegionTransientObserverForTest(report ? &FrameVerifier::OnTransientReport : &FrameVerifier::OnTransientFail);
         DxUi::Detail::SetPaintRegionVerificationForTest(_previous);
     }
     FailingVerifier(const FailingVerifier&)            = delete;
@@ -1123,111 +1123,9 @@ void TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle()
 
 namespace
 {
-// Text in one face and size, clipped to its bounds; each Repaint asks for a region frame of its extent alone.
-class FirstUseText final : public DxUi::Control
-{
-public:
-    explicit FirstUseText(wil::com_ptr_nothrow<IDWriteTextFormat> format) noexcept : _format(std::move(format))
-    {
-        DeclarePaintOverhang();
-    }
-    ~FirstUseText() override                     = default;
-    FirstUseText(const FirstUseText&)            = delete;
-    FirstUseText& operator=(const FirstUseText&) = delete;
-    FirstUseText(FirstUseText&&)                 = delete;
-    FirstUseText& operator=(FirstUseText&&)      = delete;
-    void Paint(DxUi::ControlHost& host) const override
-    {
-        ID2D1DeviceContext* const dc = host.GetDeviceContext();
-        ID2D1Brush* const brush      = host.GetSolidBrush(D2D1::ColorF(0.1f, 0.1f, 0.1f, 1.0f));
-        if (! dc || ! brush || ! _format)
-            return;
-        const D2D1_RECT_F bounds = GetBounds();
-        dc->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_ALIASED);
-        static constexpr std::wstring_view kText = L"Quartz glyphs vex a jumpy fiend 0123456789";
-        dc->DrawText(kText.data(), static_cast<UINT32>(kText.size()), _format.get(), bounds, brush);
-        dc->PopAxisAlignedClip();
-    }
-    void Repaint(DxUi::ControlHost& host) const
-    {
-        Invalidate(host);
-    }
-
-private:
-    wil::com_ptr_nothrow<IDWriteTextFormat> _format;
-};
-} // namespace
-
-void TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference()
-{
-    if (FrameVerifier::SelectedMode() == FrameVerifier::Mode::Off)
-    {
-        SkipDxUiTest("DXUI_FRAME_VERIFY=0 turns the verifier off");
-        return;
-    }
-    uint64_t frames = 0u, transients = 0u, mismatches = 0u;
-    float size     = 0.0f;
-    const bool ran = RunOnProbeThread([&]
-    {
-        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
-        Require(awareness.Applied(), "per-monitor DPI aware");
-        wil::com_ptr_nothrow<IDWriteFactory> factory;
-        RequireSucceeded(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(factory.put())),
-                         "a DirectWrite factory");
-        // A size this machine has most likely never drawn the face at: the effect happens once per face and size.
-        size = 17.0f + static_cast<float>(GetTickCount64() % 9000u) / 1000.0f;
-        wil::com_ptr_nothrow<IDWriteTextFormat> format;
-        RequireSucceeded(
-            factory->CreateTextFormat(
-                L"Palatino Linotype", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", format.put()),
-            "the text format");
-        AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
-        DxUi::WindowHost& host = window.Host();
-        PlaceAt96Dpi(window, SIZE{480, 160});
-        auto root   = std::make_unique<DxUi::Panel>();
-        auto* text  = root->AddChild<FirstUseText>(format);
-        auto* other = root->AddChild<Marker>();
-        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 480.0f, 160.0f));
-        text->SetBounds(D2D1::RectF(10.0f, 40.0f, 470.0f, 80.0f));
-        other->SetBounds(D2D1::RectF(460.0f, 140.0f, 470.0f, 150.0f));
-        host.SetRoot(std::move(root)); // the first frame is whole: the face's first use, unverified
-        window.PumpMessages();
-        PumpFrames(window);
-        const FrameVerifier::Scope verifier;
-        uint64_t verifiedBefore = 0u, mismatchesBefore = 0u;
-        DxUi::Detail::GetPaintRegionVerificationTotalsForTest(verifiedBefore, mismatchesBefore);
-        const uint64_t transientsBefore = DxUi::Detail::GetPaintRegionTransientsForTest();
-        const uint64_t start            = GetTickCount64();
-        while (GetTickCount64() - start < 2000u)
-        {
-            text->Repaint(host);
-            PumpFrames(window);
-        }
-        uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
-        DxUi::Detail::GetPaintRegionVerificationTotalsForTest(verifiedAfter, mismatchesAfter);
-        frames     = verifiedAfter - verifiedBefore;
-        transients = DxUi::Detail::GetPaintRegionTransientsForTest() - transientsBefore;
-        mismatches = mismatchesAfter - mismatchesBefore;
-    });
-    if (! ran)
-    {
-        SkipDxUiTest("the window frame verifier needs an interactive desktop compositor");
-        return;
-    }
-    std::cout << std::format("    [W4.9] Palatino Linotype at {:.3f} DIP: {} region frames verified, {} transient difference(s), {} mismatch(es){}\n",
-                             size,
-                             frames,
-                             transients,
-                             mismatches,
-                             transients == 0u ? "; the effect did not occur in this run" : "");
-    Require(frames >= 20u, "the text repainted in region frames the verifier checked");
-    Require(mismatches == 0u, "a rasterization that switches between a frame and its reference is never a mismatch");
-}
-
-namespace
-{
 // Paints a filled square; armed, its next paint, and only that one, adds a mark inside its bounds. In a region frame the frame
-// then differs from its reference paint, and a repaint agrees with a fresh reference: a transient.
+// then differs from its reference paint, and a repaint agrees with a fresh reference: a difference gone after one repaint, the
+// kind a paint that changes what its next paint draws makes.
 class DiffersOnce final : public DxUi::Control
 {
 public:
@@ -1253,18 +1151,40 @@ public:
         Invalidate(host);
     }
 };
+
+// The mark's pixel (26,26) in premultiplied BGRA (the bounds start at 20,20; the mark is opaque magenta).
+[[nodiscard]] bool ShowsMark(const std::vector<uint8_t>& bgra, UINT widthPx) noexcept
+{
+    const size_t offset = (static_cast<size_t>(26u) * widthPx + 26u) * 4u;
+    return offset + 4u <= bgra.size() && bgra[offset] == 0xFFu && bgra[offset + 1u] == 0x00u && bgra[offset + 2u] == 0xFFu;
+}
 } // namespace
 
-void TestPartialPresentVerifierCountsADifferenceGoneAfterOneRepaintAsATransient()
+void TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint()
 {
     std::vector<std::string> failures;
-    const auto check = [&](const char* where, uint64_t transients, const std::vector<std::string>& reports)
+    const auto check = [&](const char* where, uint64_t transients, bool markShown)
     {
-        std::cout << std::format("    [W4.9] {}: {} transient(s), {} report(s)\n", where, transients, reports.size());
-        for (const std::string& report : reports)
+        const auto& gone    = FrameVerifier::Collecting::Transients();
+        const auto& reports = FrameVerifier::Collecting::Reports();
+        std::cout << std::format("    [W4.9] {}: {} difference(s) gone after one repaint, {} mismatch report(s); the frame as drawn {}\n",
+                                 where,
+                                 transients,
+                                 reports.size(),
+                                 markShown ? "is what the host presents" : "is NOT what the host presents");
+        for (const std::string& report : gone)
             std::cout << std::format("    [W4.9] {}: verifier: {}\n", where, report);
-        if (transients != 1u || ! reports.empty())
-            failures.push_back(std::format("{}: {} transients and {} reports; expected 1 and 0", where, transients, reports.size()));
+        if (transients != 1u || gone.size() != 1u || ! reports.empty())
+            failures.push_back(std::format("{}: {} differences gone after a repaint ({} collected) and {} mismatch reports; expected 1, 1 and 0",
+                                           where,
+                                           transients,
+                                           gone.size(),
+                                           reports.size()));
+        else if (gone.front().find("a difference gone after one repaint") == std::string::npos || gone.front().find("font face") == std::string::npos)
+            failures.push_back(std::format("{}: the report does not say what it is and its known causes: {}", where, gone.front()));
+        // The repaint went into a scratch copy: the host presents the frame as it drew it, mark and all, as without the verifier.
+        if (! markShown)
+            failures.push_back(std::format("{}: the verifier changed what the frame presents", where));
     };
     // The window host, both presentation modes.
     const bool ran = RunOnProbeThread([&]
@@ -1273,6 +1193,7 @@ void TestPartialPresentVerifierCountsADifferenceGoneAfterOneRepaintAsATransient(
         Require(awareness.Applied(), "per-monitor DPI aware");
         for (const auto mode : kModes)
         {
+            const char* const where = mode == DxUi::WindowHost::PresentationMode::CompositionSwapChain ? "window composition" : "window hwnd";
             AttachedHostWindow window(mode, true);
             DxUi::WindowHost& host = window.Host();
             PlaceAt96Dpi(window, SIZE{240, 160});
@@ -1294,11 +1215,12 @@ void TestPartialPresentVerifierCountsADifferenceGoneAfterOneRepaintAsATransient(
             once->Repaint(host);
             PumpFrames(window);
             if (scope.Delta().frame.presentsPartial != 1u)
-                failures.push_back(std::format("window {}: the armed paint was not one region frame",
-                                               mode == DxUi::WindowHost::PresentationMode::CompositionSwapChain ? "composition" : "hwnd"));
-            check(mode == DxUi::WindowHost::PresentationMode::CompositionSwapChain ? "window composition" : "window hwnd",
-                  DxUi::Detail::GetPaintRegionTransientsForTest() - before,
-                  FrameVerifier::Collecting::Reports());
+                failures.push_back(std::format("{}: the armed paint was not one region frame", where));
+            // Read without a capture (a capture paints, and would draw the square without its mark).
+            PresentedWindowImage shown;
+            const auto status = DxUi::TestSupport::WaitForPresentedFrame(
+                window.Hwnd(), [](const PresentedWindowImage& image) { return ShowsMark(image.bgraPixels, image.widthPx); }, shown, kBackdrop);
+            check(where, DxUi::Detail::GetPaintRegionTransientsForTest() - before, status == PresentedCaptureStatus::Captured);
         }
     });
     if (! ran)
@@ -1332,8 +1254,10 @@ void TestPartialPresentVerifierCountsADifferenceGoneAfterOneRepaintAsATransient(
         RequireSucceeded(view.Prepare(gpu.width, gpu.height), "the armed preparation");
         if (scope.Delta().frame.paintRegionRects == 0u)
             failures.push_back("embedded: the armed paint was not a region frame");
-        check("embedded", DxUi::Detail::GetPaintRegionTransientsForTest() - before, FrameVerifier::Collecting::Reports());
+        DxUi::WindowHostBitmapCapture surface;
+        RequireSucceeded(view.DebugReadSurfaceForTest(surface), "the view's surface reads");
+        check("embedded", DxUi::Detail::GetPaintRegionTransientsForTest() - before, ShowsMark(surface.bgraPixels, surface.widthPx));
         view.Detach();
     }
-    ReportFailures(failures, "W4.9: a difference gone after one repaint is one transient on both hosts, never a mismatch");
+    ReportFailures(failures, "W4.9: a difference gone after one repaint is reported on both hosts, apart from mismatches, and changes nothing presented");
 }

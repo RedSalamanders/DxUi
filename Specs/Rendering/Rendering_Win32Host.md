@@ -480,7 +480,12 @@ or motion of its own, so it never requests every frame. A Ctrl change over a ric
 tooltip at the next wake. The layer is host-owned, not a request of the control schedule: within a wake its deadline is
 read after every control's `Tick`, so a `Tick` that dismisses, replaces or re-arms the tooltip is honoured in the same
 wake, and detach clears the layer after leaving the dispatcher, so nothing fires after detach. A `TooltipLayer` placed in
-a control tree instead requests its next deadline from its host with `RequestAnimationAt` when it is ticked.
+a control tree instead requests its deadlines from its host with `RequestAnimationAt`: `SetTooltipDelayed` the show it
+schedules, `BeginHideDelay` the hide, and `Tick` the next one. Since the host holds a hidden control's request without ticking
+it, such a layer stays visible, painting nothing, while its show waits (a hidden one is shown for it, a frame of its own bounds
+that paints nothing) and hides again when the show is withdrawn. Every one of its calls that changes what it draws repaints
+the tooltip it showed and the one it shows (while it has text its reach is unbounded, so these are whole frames), and a call
+that changes nothing it draws asks for no frame.
 
 A host that is hidden (`SetNativePresentationVisible(false)`, minimized, its window hidden as observed at a wake, or an
 embedded view's `SetVisible(false)`) drops a tooltip still waiting to show, since the pointer that asked for it is no
@@ -711,8 +716,12 @@ while `ShowWindow` records the show first (`frame.wholeFramesShown`).
 input handler, a setter, a `Request…` method, a UI Automation pattern method or a model notification. Before partial present
 a missed invalidation was repaired by the next frame, which was whole; now the next frame repaints only its own rectangles,
 and outside them the window goes on showing the earlier pixels until a rectangle or a whole frame covers them. The window
-frame verifier of the Debug test programs reports such a pixel in the first region frame presented after the change, and the
-test that made it fails.
+frame verifier of the Debug test programs reports such a pixel in the first region frame presented after the change while it
+knows the image the window presents, and the test that made it fails. It does not see two cases: a change inside the extent of
+content that is animating from the animation clock (below), and a change followed only by frames presented while it did not
+know the presented image (after an unread present, until the next whole frame). The converse also holds: a call that changes
+nothing a control shows asks for no frame (a selected `Tree` item or `Grid` row selected again, a `Grid`'s own column layout
+applied again, the same code tokenizer function set again).
 
 The window frame verifier (test programs only, on the switch of the embedded one; [validation](../Testing/Testing_Validation.md#frame-verifier))
 checks every region frame before it presents: the scene painted whole with regions and culling off into a scratch target
@@ -723,8 +732,16 @@ present updated (all of it after a whole frame) and the back buffer as this fram
 between frames is the capture's whole draw). It knows the previous presented image while it has read every presented frame of
 the window since a whole one (it reads the back buffer of each whole frame while it is on); a new, resized or recreated chain,
 a present that did not return `S_OK` and the first frames of a window, which are whole, start it again, so a region frame
-before it knows nothing is checked inside only. It keeps that whole frame, and a test compares the presented image with it
-after the present. A verified frame and its reference
+before it knows nothing is checked inside only. Content that draws from the animation clock is not stale between its own
+frames: the reference paints it at the frame's time while the screen shows its last tick (a `Grid`'s busy header spinner). So a
+control whose paint reads the clock in the reference paint while it holds a request on the host's frame schedule has its own
+extent recorded as time-dependent for that frame, and a difference of the outside check inside it is skipped and counted
+(`GetWindowFrameCheckTotalsForTest`), never reported; a missed invalidation inside the extent of animating content is
+therefore not seen by the outside check, and one outside it in the same frame still is
+(`TestPartialPresentVerifierSkipsContentAnimatingFromTheClock`). It keeps that whole frame, and a test compares the presented
+image with it after the present. The verifier never changes what a frame presents, and its reference paint asks nothing of the
+run: the invalidations, schedule requests and whole-frame requirements a `Paint` raises while it runs (a show delivered by a
+message pump the paint runs) are dropped and counted. A verified frame and its reference
 are painted at one clock reading: from the frame's first reading of the host's animation clock (`GetAnimationTickMs`, which
 between paced samples otherwise runs on at real time) until its reference is painted, the clock holds at that reading, unless a
 test clock already holds it. The hold takes no reading of its own: reading a paced clock raises its floor, so an earlier read

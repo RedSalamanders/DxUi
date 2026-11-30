@@ -16,8 +16,8 @@
   Validated by the WindowHost suite's `TestPartialPresent*` tests (the buffer history and the native `FX1` gate on WARP and the
   hardware adapter in both presentation modes, the clip at 120, 144 and 168 DPI, the `Solid` shadow) and the embedded
   `TestSolidShadowRegionFramesEqualWholeFrames`; a menu popup's presented image is read after its keyboard highlight moves
-  (`TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage`). Open: the scroll rectangle (`FX9` at 120 Hz), which waits for W0.10's judged
-  measurement on a quiet machine; the focus-taking `Menu` suites were not run.
+  (`TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage`). The scroll rectangle (`FX9` at 120 Hz) is not built
+  here and was moved to a later step by the developer on 30 November 2026. Open: the focus-taking `Menu` suites were not run.
   - The frame verifier also checks outside a region frame's rectangles: from the swap chain's buffer history it predicts the
     image the frame will present and requires it to equal the whole frame, so a visible change that no invalidation reported
     (the duty to invalidate, now stated in the contract) fails the test that made it in the first region frame presented
@@ -27,7 +27,11 @@
     inside a region rectangle past the extent it declares. A census of the whole Debug list found no missed invalidation
     made by the existing tests; the ones new tests found are fixed in their own change.
   - Past sixteen recorded clip-dependent drawings (four before) a drawing is merged into the extent whose union with it is the
-    smallest (`frame.clipDependentMerges`), so many shadows no longer make every frame whole. A whole-frame requirement
+    smallest (`frame.clipDependentMerges`). The image stays right, but frames turn whole: of 40 seeded steps over an 800 x 480
+    view, 8 frames were whole with 17 scattered shadows and 4 with 24 (each a drawing a rectangle cut), 36 with 48 (34 of them a
+    union of distant drawings taking the region past half the view) and all 40 with 100 or 200 (all of them past half the view)
+    (`TestPartialPresentScatteredClipDependentDrawingsMatchWholeFrames...`, which checks the image and prints these figures
+    without a rule). A whole-frame requirement
     raised while a frame paints (a nested message pump delivering a show or a DPI change) is kept for the next frame instead of
     being cleared by the frame already running. Contract sentences corrected: a success status other than `S_OK`, which a
     flip-model chain is not expected to return; a whole frame counted once, under its first reason (a `SetWindowPos` hide and
@@ -37,7 +41,18 @@
     `TestPartialPresentWholeFrameReasonsCountOnce`, `TestPartialPresentManyClipDependentDrawingsKeepRegionFrames`,
     `TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives`, `TestPartialPresentTransparentContentInCompositionMode`
     and `TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle` (WindowHost suite).
-  - Both frame verifiers (the window host's and the embedded one) paint a frame that differs again and check it once more
-    before reporting it: some faces rasterize differently for about half a second after their first use on the machine, and
-    a switch between a frame and its reference paint is a transient (printed and counted, not a failure); a real difference
-    survives, as both negative controls show. Test: `TestPartialPresentVerifierRepaintsBeforeReportingATransientDifference`.
+  - Both frame verifiers (the window host's and the embedded one) paint a frame that differs again, into a scratch copy of the
+    frame, and check it once more. A difference gone after that repaint is a failure with a report of its own naming its two
+    known causes (a paint that changes what the next paint draws; a font face and size first used moments before, observed once
+    on 30 November 2026 and not reproduced on demand), counted apart from mismatches; both test programs print the count per
+    suite and fail on one. Before, it was excused as a transient and the repaint went into the real back buffer, so a control
+    whose paint shows its previous value presented the new value with the verifier and the old one without it. A verifier now
+    never changes what a frame presents, and its reference paint also drops the whole-frame requirements a `Paint` raises (a
+    show delivered by a message pump), as it drops their invalidations and schedule requests: a Debug program presented a whole
+    frame there where Release presented a region frame. The outside check no longer reports content animating from the clock
+    between its own frames (a `Grid` busy spinner was reported in 9 or 10 of 12 frames elsewhere): the extent of a control whose
+    paint reads the clock in the reference paint while it holds a schedule request is skipped for that frame and counted, so a
+    missed invalidation inside it is not seen. Tests: `TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint` (the
+    negative control), `TestPartialPresentVerifierLeavesThePresentedImageAsWithoutIt`,
+    `TestPartialPresentWholeFrameRequirementRaisedDuringAReferencePaintIsDropped` and
+    `TestPartialPresentVerifierSkipsContentAnimatingFromTheClock`.

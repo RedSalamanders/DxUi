@@ -41,10 +41,12 @@ void SetTreeNominalTextBoxForTest(bool enabled) noexcept;
 // The frame verifier of paint regions and culling (W4.10), dormant until a test program turns it on (the Debug test programs
 // do, for every suite). While on, every embedded preparation that painted a region, culled a child or skipped a clip paints
 // the same scene again, at the same time, whole and with regions and culling off, into a scratch surface it creates and
-// releases on the spot, and compares the two exactly. The second paint changes nothing a test can see: work counters, the
-// host's retained caches and their ages, the paint observer, ink escape, the paint region and allocation counts (through
-// verificationScopeObserver) are as the first left them. A mismatch is counted, described (count, bounding box, first pixel)
-// and passed to the observer, which a test program uses to fail the running test.
+// releases on the spot, and compares the two exactly. The second paint never changes what the frame presents, and work
+// counters, the host's retained caches and their ages, the paint observer, ink escape, the paint region, allocation counts
+// (through verificationScopeObserver), schedule requests, invalidations and whole-frame requirements are as the first paint
+// left them; the one exception is a Paint with a side effect on its control's own state, which runs again in a verified frame.
+// A mismatch is counted, described (count, bounding box, first pixel) and passed to the observer, which a test program uses to
+// fail the running test.
 using PaintRegionMismatchObserver = void (*)(const char* description) noexcept;
 void SetPaintRegionVerificationForTest(bool verify) noexcept;
 [[nodiscard]] bool GetPaintRegionVerificationForTest() noexcept;
@@ -52,10 +54,11 @@ void SetPaintRegionVerificationForTest(bool verify) noexcept;
 void GetPaintRegionVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept;
 void SetPaintRegionMismatchObserverForTest(PaintRegionMismatchObserver observer) noexcept;
 // Both verifiers check a frame that differs once more before reporting it: the frame's rectangles (the whole frame for a culled
-// whole frame) are painted again and compared with a new reference. Windows rasterizes some faces differently for a moment
-// after their first use on the machine, so a switch between the frame's paint and its reference paint makes them differ
-// without a defect; a real difference is deterministic and survives. A difference gone after the repaint is a transient: it
-// is counted here and passed to its own observer (never to the mismatch observer), and is not a mismatch.
+// whole frame) are painted again into a scratch copy of the frame, never into what the host presents, and compared with a new
+// reference. A difference gone after that repaint is a failure of its own kind, counted here apart from mismatches and passed to
+// its own observer (never to the mismatch observer); its description names its two known causes: a Paint that changes what the
+// next paint draws, and a font face and size first used moments before (observed once, not reproduced on demand). The test
+// programs fail the test that made it, print the count per suite and fail a suite whose count is not zero.
 void SetPaintRegionTransientObserverForTest(PaintRegionMismatchObserver observer) noexcept;
 [[nodiscard]] uint64_t GetPaintRegionTransientsForTest() noexcept;
 // The window host's frame verifier (W4.9), on the same switch: every native frame that painted and presents a region is checked
@@ -71,11 +74,26 @@ void NotePaintRegionTransientForTest(const char* description) noexcept;
 // thread for its scope.
 void SetMissedInvalidationCheckForTest(bool enabled) noexcept;
 [[nodiscard]] bool GetMissedInvalidationCheckForTest() noexcept;
-// The schedule requests and invalidations the verifiers' reference paints made and the host dropped (a reference paint changes
-// nothing of the run it verifies), since the process started.
+// The schedule requests and invalidations the verifiers' reference paints and repaints made and the host dropped (they change
+// nothing of the run they verify), since the process started.
 void GetReferencePaintDropsForTest(uint64_t& requests, uint64_t& invalidations) noexcept;
+// The whole-frame requirements they raised (a show delivered by a message pump a Paint ran) and the host dropped likewise.
+[[nodiscard]] uint64_t GetReferencePaintDroppedWholeFramesForTest() noexcept;
 // The window frames checked and those that differed, since the process started.
 void GetWindowFrameVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept;
+// The window verifier's outside check, since the process started: region frames checked, those in which the outside check ran
+// (the verifier knew the previous presented image), and the frames in which, and the pixels at which, it skipped a difference
+// inside the extent of content that animates from the animation clock (a control whose paint reads the clock in the reference
+// paint while it holds a request on its host's frame schedule: the reference draws it at the frame's time, the screen shows its
+// last tick). A missed invalidation inside such an extent is not seen by the outside check.
+struct WindowFrameCheckTotals final
+{
+    uint64_t regionFrames        = 0u;
+    uint64_t outsideChecked      = 0u;
+    uint64_t timeDependentFrames = 0u;
+    uint64_t timeDependentPixels = 0u;
+};
+[[nodiscard]] WindowFrameCheckTotals GetWindowFrameCheckTotalsForTest() noexcept;
 // The whole reference of the last region frame the verifier checked on `hwnd` (this thread), premultiplied BGRA as the back buffer
 // holds it: after that frame presents, the presented image must equal it (the second check, which tests make with the
 // presented-image capture). False when the last checked frame was another window's, or none was.
