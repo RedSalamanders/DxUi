@@ -1741,6 +1741,7 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(), "grid glyph-run WARP fixture");
         GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
         GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
+        GridGlyphRunTests::TestGridGlyphRunCellsAtTheTextLayoutEntryLimit(gpu);
         GridGlyphRunTests::TestFx9GlyphRunCells();
         return 0;
     }
@@ -2563,6 +2564,7 @@ __declspec(noinline) static int RunFunctionalTests()
     HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
     GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
     GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
+    GridGlyphRunTests::TestGridGlyphRunCellsAtTheTextLayoutEntryLimit(gpu);
     GridGlyphRunTests::TestFx9GlyphRunCells();
     TextHistoryTests::TestTextHistoryEntryCosts();
     TextHistoryTests::TestTextHistoryBudgetEvictsOldestFirst();

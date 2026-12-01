@@ -510,6 +510,99 @@ __declspec(noinline) inline void TestGridSceneGlyphRunCells(GraphicsFixture& gpu
     }
 }
 
+// 24 rows of single-line cells, each a different value, so a Grid whose layout table is held to a few entries must re-key the
+// entries it already drew.
+class DistinctValueGridModel final : public DxUi::IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 24u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 3u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        DxUi::GridColumnDesc desc;
+        desc.id       = std::to_wstring(column);
+        desc.title    = L"C" + std::to_wstring(column);
+        desc.widthDip = column == 0u ? 230.0f : column == 1u ? 64.0f : 90.0f;
+        return desc;
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        cell.textAlignment = column == 2u ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
+        cell.text          = column == 0u   ? L"Alpha value " + std::to_wstring(row * 7919u)
+                             : column == 1u ? L"B" + std::to_wstring(row * 31u)
+                                            : std::to_wstring(row * 1009u) + L" KB";
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id < 24u ? std::optional<size_t>(static_cast<size_t>(id)) : std::nullopt;
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        return row;
+    }
+};
+
+// The Grid's layout table held at its entry ceiling (32 entries) while the view shows more distinct values than the table has
+// ways: a paint re-keys entries it already drew, and an entry re-keyed to another value must drop the runs captured for the
+// old one. Glyph-run cells and layout cells, same history, draw the same pixels; a re-keyed entry that kept its old runs draws
+// the old value's text.
+__declspec(noinline) inline void TestGridGlyphRunCellsAtTheTextLayoutEntryLimit(GraphicsFixture& gpu)
+{
+    std::vector<uint8_t> pixels[2];
+    DxUi::Grid::GridDebugTextLayoutStatistics held{};
+    for (const bool glyphRuns : {true, false})
+    {
+        DxUi::Grid::DebugSetGlyphRunCellsEnabled(glyphRuns);
+        const auto restore = wil::scope_exit([] { DxUi::Grid::DebugSetGlyphRunCellsEnabled(true); });
+        DxUi::EmbeddedHost view;
+        DistinctValueGridModel model;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        CheckHr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "entry limit scene graphics");
+        CheckHr(view.Attach(std::move(graphics), StoppedTestClock()), "entry limit scene attachment");
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(4.0f, 3.33f, 404.0f, 480.0f));
+        grid->SetModel(&model);
+        grid->DebugSetTextLayoutEntryLimit(32u);
+        view.Controls().SetRoot(std::move(root));
+        const auto frame = [&]
+        {
+            for (int turn = 0; turn < 64; ++turn)
+            {
+                const HRESULT prepared = view.Prepare(420u, 500u, 96.0f);
+                Require(SUCCEEDED(prepared) || prepared == E_ABORT, "entry limit scene preparation");
+                if (! view.NeedsPreparation())
+                    break;
+            }
+            DxUi::WindowHostBitmapCapture surface;
+            CheckHr(view.DebugReadSurfaceForTest(surface), "entry limit scene surface read");
+            return std::move(surface.bgraPixels);
+        };
+        static_cast<void>(frame());
+        DxUi::PointerEvent wheel{DxUi::PointerAction::Wheel, 200.0f, 200.0f};
+        wheel.wheelDelta = -120.0f;
+        static_cast<void>(view.DispatchPointer(wheel));
+        pixels[glyphRuns ? 0 : 1] = frame();
+        if (glyphRuns)
+            held = grid->DebugGetTextLayoutStatistics();
+        view.Controls().SetRoot(nullptr);
+        view.Detach();
+    }
+    Require(pixels[0].size() == pixels[1].size() && pixels[0].size() == size_t(420u) * 500u * 4u, "both grids read the same surface size");
+    const Comparison comparison = Compare(pixels[1], pixels[0], 420u, 500u);
+    std::cout << "W9.4 Grid at the layout table's entry limit: " << comparison.differing << " of " << comparison.pixels << " pixels differ, largest "
+              << comparison.largestLevel << " levels, displaced " << (comparison.displaced ? "yes" : "no") << "; table of " << held.capacity << " entries, "
+              << held.glyphRunCells << " cells from glyph runs\n";
+    Require(held.glyphRunCells > 0u, "the Grid at its entry limit draws cells from glyph runs");
+    Require(comparison.largestLevel <= 8u && ! comparison.displaced, "glyph-run cells in a table at its entry limit draw the same pixels as layout cells");
+}
+
 // FX9 (the 100,000-row Grid) with glyph-run cells and, through the test seam, without: the work of every scroll frame and
 // what the grid holds after the run. Run on WARP; memory in bytes is a hardware receipt (W9.1), here only the counts.
 __declspec(noinline) inline void TestFx9GlyphRunCells()
