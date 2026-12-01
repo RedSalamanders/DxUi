@@ -67,3 +67,15 @@
     insert). The counters `rich.markdownNodesCopied` and `rich.markdownInlineLeavesCopied`, which nothing wrote, are
     removed; the tests now compare every block outside a parse's window with the previous parse's by pointer instead.
     The parse oracle runs as five tests with the same seeds and edits, so that none nears the per-test deadline under ASan.
+  - Corrections of the semantic half (W7.1). In Release only, an incremental publication could keep stale block identities
+    in a shared block (a table followed by a line holding one space, the space deleted: a cell with identity 8 where a fresh
+    build gives 9; a builder fed by a second parser: 51 of 202 elements), because Release compared only the top element's
+    identity while Debug compared every element and silently rebuilt. A block is now shared only when its node lies at the
+    same place of the same stored parse block, in every configuration; Debug's full check only counts and the test programs
+    fail on a count; a parse from another parser shares nothing. The counters `rich.semanticElementsCopied` and
+    `rich.semanticDisplayUnitsCopied`, which nothing wrote, are removed; the `FX8` gate compares every block outside the edit
+    by pointer, and its negative control fails it. A keystroke with layout on the 65,280-unit `FX8` document had become
+    slower (Release median 28.2 ms against 18.6 ms before the storage); the readers that paid now read once per publication
+    or a stored piece at a time, and the keystroke is 17.9 ms against 17.2 ms (+3.8 %). The projection fuzz runs as 16
+    tests plus Release-only seeds. Index and map sizes at the editor's cap are measured: the root is at most 12,936 B (link
+    reference definitions, 9,362 blocks), and the map holds 28 % more than its display text and spans.

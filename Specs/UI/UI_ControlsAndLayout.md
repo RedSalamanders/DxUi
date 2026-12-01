@@ -2221,8 +2221,12 @@ display unit, pending native HTML insertion) matches; otherwise that block is re
 heading edit that renumbers later slugs gives those blocks new slug tables while their bodies stay shared. Blank trivia
 that is not one unformatted source run keeps its pieces in the block after it, which is then never shared. Each rebuilt
 block is admitted with the public map rules, and a publication whose spans leave a block's range (the footnote footers)
-is admitted whole. Release checks the identity of each shared block in the re-chunked leaves; Debug checks every element
-and paragraph of every shared block against the new syntax (kind, shifted range and block identity).
+is admitted whole. A paired block is shared only when its top-level node lies at the same place of the same stored block
+of the parse (compared by pointer: the parser shares an unchanged stored block, which is immutable), so its whole subtree,
+every record and every block identity, is the one the old body was built from; a block of a parser's reparsed window, or
+of another parser, is built again. Debug and Release decide this with the same code. Debug then checks every element and
+paragraph of every shared block against the new syntax (kind, shifted range, subtree and block identity); that check
+decides nothing: it counts, and the test programs fail the test under way and the suite on any failure.
 
 The result must equal a fresh build of the same syntax: every element, paragraph, heading, navigation target,
 diagnostic, run, source format unit and native object record, and the map in both directions at every offset. Element
@@ -2230,8 +2234,9 @@ indices, syntax node indices and block identities are those a fresh build assign
 build the whole document and count the cause: footnotes or footnote references in either revision; a link reference
 definition, front matter or (with the extension) an abbreviation definition in an edited block; a refused object, record
 or diagram admission, or an admission or definition-list capacity margin a copy could change; a scoped source block,
-source region, native fallback or changed disclosure override; and a reused block whose syntax node or identity does not
-pair. A different profile, extension set, label set or soft-break policy has no compatible publication. Previous
+source region, native fallback or changed disclosure override; and blank trivia before the first shared trailing block
+that keeps format pieces (`Structure`). A parse whose stored blocks are not the previous parse's (another parser, a
+cleared parser) shares no block and builds every block again. A different profile, extension set, label set or soft-break policy has no compatible publication. Previous
 publications stay immutable: a held publication reads the same after the next edit, and a shared block is the same
 body in both. The document-level math, image and diagram records are copied into each publication (immutable formula
 trees are shared); a copied diagram model carries the new syntax revision, as a fresh build's does. The publication
@@ -2253,8 +2258,11 @@ falls back to a whole-document build or parse on these inserts. The 24 KiB figur
 document. They are not met in three places. (1) The index root is rewritten on every edit and grows with the number of
 blocks: a document at the editor's cap made of the smallest blocks writes 68,584 to 71,288 bytes of parser index per insert
 (about 65,500 blank lines, one block each, 1,024 leaves, mostly the 64 KiB root; the most at the document's end and on the
-last block of a leaf, where two leaves are rebuilt), and a semantic publication of up to 32,768
-top-level blocks has 512 to 2,048 leaves and an estimated 45 to 180 KB of root. (2) A document whose list items hold the
+last block of a leaf, where two leaves are rebuilt). The semantic root, measured at the cap over the shapes that reach the
+most top-level blocks (`TestSemanticSeamIndexAtTheCap`): a shape with paragraphs publishes at most about 4,080 top-level
+blocks (`MaximumParagraphs`), 64 leaves and a root of 5,632 to 5,720 bytes, and an insert copies at most 12,688 bytes; link
+reference definitions, which make no paragraph, publish 9,362 top-level blocks in 65,534 units, 147 leaves and a root of
+12,936 bytes, and every edit of them is a whole build (`References`). (2) A document whose list items hold the
 inserted text, such as FX8 with a list added, copies 201 source units on average and at most 222 for an insert in a
 list item against 121 to 160 for its enclosing block and the next, the price of the rule that bounds the text a publication keeps alive (a block keeps its
 parse's buffer only if it uses at least half of it). The parser's index at the cap and this list document are limits the

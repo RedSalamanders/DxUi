@@ -460,4 +460,7 @@ private:
         return result;
     }
 };
+// The merged style run whose display range holds offset, or the run count at or past the display's end: the run a binary
+// search of Runs() by run end finds, with one index search instead of one per probe (plan item W7.1).
+std::size_t RunAtDisplay(const SemanticDocument& document, std::size_t offset) noexcept;
 } // namespace DxUi::RichText::Detail

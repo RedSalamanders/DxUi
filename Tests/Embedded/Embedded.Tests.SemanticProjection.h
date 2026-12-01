@@ -6,9 +6,9 @@
 // asserted per insert:
 //
 //   elements built                at most the edited block's elements + 1 (the document root every build creates)
-//   elements copied               0
+//   blocks outside the edit       every one the previous publication's own body (compared by pointer; a negative control
+//                                 that copies the bodies fails it)
 //   display units written         at most the edited block's display units
-//   display units copied          0
 //   semanticBytesCopied           at most 24 KiB (index entries of shared blocks in re-chunked leaves, the root, the
 //                                 document-level math, image and diagram records)
 //   markdownBytesCopied           at most 24 KiB beyond the rebuilt window (index leaves, root, storage object, tables)
@@ -27,6 +27,7 @@
 //     replay. The full variant is run through the editor in Release only: it takes about 70 s in Debug.
 // Included by Embedded.Tests.Embedded.cpp after Embedded.Tests.PerformanceFixtures.h and Embedded.Tests.MarkdownParseReuse.h;
 // uses its Check.
+#include "Controls/DxUi.RichSemanticValues.h"
 #include "Controls/DxUi.SemanticExtensions.h"
 #include "Embedded.Tests.MarkdownParseReuse.h"
 #include "Embedded.Tests.PerformanceFixtureFx8.h"
@@ -65,6 +66,9 @@ struct Step
 {
     StepBounds bounds;
     DxUi::Detail::WorkCounters work;
+    // Blocks of the publication outside the edited block(s), and how many of them are not the previous publication's own
+    // body (compared by pointer).
+    std::size_t outside{}, notShared{};
 };
 struct Edit
 {
@@ -95,6 +99,38 @@ inline StepBounds BoundsAround(const SemanticDocument& document, std::size_t fro
     return bounds;
 }
 
+// The blocks of `after` outside the edited ones (the cuts holding source [from, to]): each must be the same body object as
+// the block of `before` it continues (the same index before the edit, shifted by the change in block count after it).
+// Returns {blocks compared, blocks whose body is another object}.
+inline std::pair<std::size_t, std::size_t> SharedOutsideEdit(const SemanticDocument& before, const SemanticDocument& after, std::size_t from, std::size_t to)
+{
+    const auto* oldIndex = Detail::SemanticExtensionAccess::ProjectionIndex(before);
+    const auto* index    = Detail::SemanticExtensionAccess::ProjectionIndex(after);
+    Check(oldIndex && index, "both publications have a block index");
+    const auto blocks = index->Blocks();
+    const auto cut    = [&](std::size_t position)
+    {
+        std::size_t block = 0u;
+        while (block + 1u < blocks.size() && blocks[block + 1u].source.first <= position)
+            ++block;
+        return block;
+    };
+    const auto first = cut(from), last = (std::min)(cut(to), index->BlockCount() - 1u);
+    const auto delta     = static_cast<std::ptrdiff_t>(index->BlockCount()) - static_cast<std::ptrdiff_t>(oldIndex->BlockCount());
+    std::size_t compared = 0u, other = 0u;
+    for (std::size_t block = 0u; block < index->BlockCount(); ++block)
+    {
+        if (block >= first && block <= last)
+            continue;
+        const auto oldBlock = block < first ? static_cast<std::ptrdiff_t>(block) : static_cast<std::ptrdiff_t>(block) - delta;
+        ++compared;
+        if (oldBlock < 0 || static_cast<std::size_t>(oldBlock) >= oldIndex->BlockCount() ||
+            index->Body(block) != oldIndex->Body(static_cast<std::size_t>(oldBlock)))
+            ++other;
+    }
+    return {compared, other};
+}
+
 // The fixture's edits on a Document with one parser and one builder, as an editor makes them; the bounds of each measured
 // edit are those of the publication it produced.
 inline std::vector<Step> Replay(const std::wstring& text, const std::vector<Edit>& edits)
@@ -118,6 +154,7 @@ inline std::vector<Step> Replay(const std::wstring& text, const std::vector<Edit
         // it) plus the next, as the document stood before the edit, and the units the edit adds to them.
         const auto sourceBound = MarkdownParseReuseFx8::EnclosingAndNext(*current->Syntax(), at) + edit.text.size();
         document.Replace(at, at, edit.text, {at + edit.text.size(), at + edit.text.size()});
+        const auto previous = current;
         DxUi::Detail::WorkCounterScope scope;
         current         = build();
         const auto work = scope.Delta();
@@ -125,7 +162,8 @@ inline std::vector<Step> Replay(const std::wstring& text, const std::vector<Edit
         {
             auto bounds        = BoundsAround(*current, at, at + edit.text.size());
             bounds.sourceUnits = sourceBound;
-            steps.push_back({bounds, work});
+            const auto shared  = SharedOutsideEdit(*previous, *current, at, at + edit.text.size());
+            steps.push_back({bounds, work, shared.first, shared.second});
         }
     }
     return steps;
@@ -195,11 +233,9 @@ inline void HoldAll(std::string_view where, std::span<const StepBounds> bounds, 
     Hold(where, "elementsBuilt", "the edited block's elements + 1", steps, [&](auto s) { return rich(s).elementsBuilt; }, [&](auto s) {
         return bounds[s].elements + 1u;
     });
-    Hold(where, "semanticElementsCopied", "0", steps, [&](auto s) { return rich(s).semanticElementsCopied; }, [](auto) { return 0u; });
     Hold(where, "displayUnitsWritten", "the edited block's display units", steps, [&](auto s) { return rich(s).displayUnitsWritten; }, [&](auto s) {
         return bounds[s].displayUnits;
     });
-    Hold(where, "semanticDisplayUnitsCopied", "0", steps, [&](auto s) { return rich(s).semanticDisplayUnitsCopied; }, [](auto) { return 0u; });
     Hold(where, "semanticBytesCopied", "24 KiB", steps, [&](auto s) { return rich(s).semanticBytesCopied; }, [](auto) { return kCopiedBytes; });
     Hold(where, "markdownBytesCopied", "24 KiB", steps, [&](auto s) { return rich(s).markdownBytesCopied; }, [](auto) { return kCopiedBytes; });
     Hold(where, "markdownSourceUnitsCopied", "the enclosing block + the next", steps, [&](auto s) { return rich(s).markdownSourceUnitsCopied; }, [&](auto s) {
@@ -233,7 +269,17 @@ inline void HoldReplay(std::string_view shapeName, std::string_view site, const 
         bounds.push_back(step.bounds);
         works.push_back(step.work);
     }
-    HoldAll(std::format("FX8 {} {} (replay)", shapeName, site), bounds, works);
+    const auto where = std::format("FX8 {} {} (replay)", shapeName, site);
+    HoldAll(where, bounds, works);
+    // Nothing outside the edited block is copied: every other block is the previous publication's own body, by pointer.
+    std::size_t outside = 0u, fewest = (std::numeric_limits<std::size_t>::max)();
+    for (const auto& step : steps)
+        fewest = (std::min)(fewest, step.outside);
+    Hold(where, "blocks outside the edit not shared", "0", steps.size(), [&](auto s) { return steps[s].notShared; }, [](auto) { return 0u; });
+    for (const auto& step : steps)
+        outside += step.outside;
+    std::cout << std::format("    blocks outside the edit compared by pointer: {} over {} steps (at least {} per step)\n", outside, steps.size(), fewest);
+    Check(fewest > 0u, std::format("{}: every step compares the blocks outside the edit", where).c_str());
 }
 
 // The committed element bounds follow from the fixture's blocks: one element per edited block, two for the split paragraph.
@@ -314,6 +360,20 @@ inline void TestFx8RebuildsOnlyTheEditedBlock()
         }
 #endif
         HoldEditorRun(kVariants[full ? 1u : 0u], set);
+    }
+    // Negative control of the sharing line: a builder that publishes a copy of every body it would share (the same values)
+    // fails it at every step.
+    {
+        const auto text                                      = BuildSource(kSmallShape);
+        const auto sites                                     = SitesOf(kSmallShape, text);
+        DxUi::RichText::Detail::testSemanticCopySharedBodies = 1u;
+        const auto steps                                     = Replay(text, Typing(sites.prose, 3u));
+        DxUi::RichText::Detail::testSemanticCopySharedBodies = 0u;
+        std::size_t failing                                  = 0u;
+        for (const auto& step : steps)
+            failing += step.notShared != 0u ? 1u : 0u;
+        std::cout << std::format("  negative control (bodies copied): {} of {} steps fail the sharing line\n", failing, steps.size());
+        Check(failing == steps.size() && ! steps.empty(), "a builder that copies shared bodies fails the sharing line at every step");
     }
 }
 } // namespace SemanticProjectionFx8

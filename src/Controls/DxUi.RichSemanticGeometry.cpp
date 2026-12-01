@@ -877,15 +877,23 @@ float AddHeight(float y, float height, HRESULT& failure)
     return next;
 }
 #pragma warning(pop)
+// The first style run that ends after offset (std::lower_bound by run end), located with one index search: a binary search
+// through the sequence would search the block index at every probe (plan item W7.1).
+RecordSequence<StyleRun>::iterator FirstRunEndingAfter(const SemanticDocument& document, const RecordSequence<StyleRun>& runs, std::size_t offset) noexcept
+{
+    auto run = runs.begin() + static_cast<std::ptrdiff_t>(RunAtDisplay(document, offset));
+    while (run != runs.end() && run->start + run->length <= offset)
+        ++run;
+    return run;
+}
 void SemanticDisplayInput(const SemanticDocument& document, MarkdownRange range, PreparedLayoutAccess::SemanticInput& projection)
 {
     const ::DxUi::RichText::Detail::TextWindow display(document.Map().Display());
     const auto text     = display.substr(range.first, range.last - range.first);
     projection.revision = document.Syntax()->Revision();
     projection.text.assign(text);
-    const auto runs  = document.Runs();
-    const auto first = std::lower_bound(runs.begin(), runs.end(), range.first, [](const auto& run, auto offset) { return run.start + run.length <= offset; });
-    for (auto run = first; run != runs.end() && run->start < range.last; ++run)
+    const auto runs = document.Runs();
+    for (auto run = FirstRunEndingAfter(document, runs, range.first); run != runs.end() && run->start < range.last; ++run)
     {
         const auto begin = std::max(run->start, range.first), end = std::min(run->start + run->length, range.last);
         projection.runs.push_back({begin - range.first, end - begin, run->flags, run->heading});
@@ -1475,15 +1483,16 @@ struct PreparedSemanticGeometry::Preparation
     }
     float Gutter(const SemanticParagraph& content)
     {
-        float result      = 0.0f;
-        const auto& nodes = state->document->Syntax()->Nodes();
-        auto node         = content.syntaxNode;
+        float result        = 0.0f;
+        const auto& nodes   = state->document->Syntax()->Nodes();
+        const auto elements = state->document->Elements(); // One reader for the walk: the ancestors share its block.
+        auto node           = content.syntaxNode;
         // Container indentation already caps at 64 levels. Marker columns use
         // the same bounded ancestor walk and are clamped again to the viewport.
         for (unsigned depth = 0u; node != MarkdownNoNode && depth < 64u; ++depth, node = nodes[node].parent)
         {
             const auto element = state->nodeElements[node];
-            if (element != MarkdownNoNode && state->document->Elements()[element].role == SemanticRole::Footnote)
+            if (element != MarkdownNoNode && elements[element].role == SemanticRole::Footnote)
                 break;
             if (nodes[node].block.kind == MarkdownBlockKind::ListItem)
                 result += gutters[nodes[node].parent];
@@ -1500,9 +1509,13 @@ struct PreparedSemanticGeometry::Preparation
         unsigned quotes{};
         const auto elements = state->document->Elements();
         auto owner          = content.element;
-        for (unsigned depth = 0u; owner != MarkdownNoNode && depth < 64u; ++depth, owner = elements[owner].parent)
-            if (elements[owner].role == SemanticRole::Quote || elements[owner].role == SemanticRole::Callout)
+        for (unsigned depth = 0u; owner != MarkdownNoNode && depth < 64u; ++depth)
+        {
+            const auto element = elements[owner]; // One read per level.
+            if (element.role == SemanticRole::Quote || element.role == SemanticRole::Callout)
                 ++quotes;
+            owner = element.parent;
+        }
         // The frame expansion in ParentBounds mirrors this content reservation.
         // Keep one DIP of text even inside deeply nested, narrow containers.
         return std::min(6.0f * static_cast<float>(quotes), std::max(0.0f, (available - 1.0f) * 0.5f));
@@ -1535,19 +1548,23 @@ struct PreparedSemanticGeometry::Preparation
     bool SameDisplayInput(MarkdownRange range, unsigned extraFlags, const Projection& prior) const noexcept
     {
         const auto& document = *state->document;
-        // Unit by unit: this check never assembles a range of the display text.
+        // In place: the range as a view of its stored piece when it lies in one (one comparison), otherwise unit by unit;
+        // this check never assembles a range of the display text.
         const auto display = document.Map().Display();
         if (prior.text.size() != range.last - range.first)
             return false;
-        for (std::size_t index = 0u; index < prior.text.size(); ++index)
-            if (prior.text[index] != display[range.first + index])
+        if (std::wstring_view piece; TextUnits(display).Piece(range.first, range.last, piece))
+        {
+            if (piece != std::wstring_view(prior.text))
                 return false;
+        }
+        else
+            for (std::size_t index = 0u; index < prior.text.size(); ++index)
+                if (prior.text[index] != display[range.first + index])
+                    return false;
         const auto runs  = document.Runs();
         std::size_t used = 0u;
-        for (auto run =
-                 std::lower_bound(runs.begin(), runs.end(), range.first, [](const auto& item, auto offset) { return item.start + item.length <= offset; });
-             run != runs.end() && run->start < range.last;
-             ++run, ++used)
+        for (auto run = FirstRunEndingAfter(document, runs, range.first); run != runs.end() && run->start < range.last; ++run, ++used)
         {
             const auto begin = std::max(run->start, range.first), end = std::min(run->start + run->length, range.last);
             if (used == prior.runs.size())

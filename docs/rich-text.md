@@ -566,12 +566,12 @@ Held documents remain immutable. Queries and coalesced requests do not advance
 work or start a worker.
 
 Keep one builder per edited document: each `Begin` after an edit builds only the
-top-level blocks the edit touched and copies the unchanged blocks before and after
-them from the current publication, shifted. Building then costs the edited block,
-but the copy still touches the whole document (every element, its strings and the
-display text), so an edit is cheaper than a rebuild yet not yet proportional to the
-edited block; removing the copy is remaining work. The result is the same document
-a fresh builder would produce. Footnotes, an edited link reference definition, front matter or
+top-level blocks the edit touched and shares the unchanged blocks before and after
+them with the current publication: no element, string or display unit of them is
+copied, only a few kilobytes of index. A block is shared only when the parse kept
+its stored block (so keep one parser per document as well); a parse from another
+parser shares nothing and builds every block again. The result is the same document
+a fresh builder would produce, block identities included. Footnotes, an edited link reference definition, front matter or
 abbreviation definition, a scoped source block and the other cases listed in the
 [contract](../Specs/UI/UI_ControlsAndLayout.md#block-incremental-semantic-projection)
 build the whole document. `Clear` (or a new builder) always starts from scratch.
@@ -2275,7 +2275,11 @@ through `Syntax()->Source()` (see
 A publication keeps its records, display text and spans as one immutable block per top-level block, shared with the
 publications before and after it, and a record or a string view it hands out stays valid while you hold the publication
 (or, for a parse, the `MarkdownSyntax`): hold the `std::shared_ptr`, not a pointer into it, and read records through the
-sequences, by value. A keystroke's cost grows with the top-level block that encloses it, not with the document: the parse
+sequences, by value. A record read costs more than an array element (in Release on the 65,280-unit `FX8` document about
+48 ns per element in order, 6 ns per display unit, 76 ns per display-to-source and 264 ns per source-to-display query):
+read in order through one sequence or iterator you keep for the loop, which remembers its block, rather than calling
+`Elements()` again for each read, which searches the block index every time; the publication itself keeps no reading
+position, so a held publication is read from any thread. A keystroke's cost grows with the top-level block that encloses it, not with the document: the parse
 reads a window from that block to the first one it can stop at, and the build rebuilds the edited block. On the `FX8`
 typing fixture (a 7,936-unit and a 65,280-unit document) a one-character insert or an Enter press builds only the edited
 block, copies no element and no display unit, copies at most 24 KiB into the publication and at most 24 KiB beyond the

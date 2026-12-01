@@ -151,23 +151,22 @@
 
 // Rich documents.
 #define DXUI_WORK_COUNTERS_RICH(X)                                                                                                                             \
-    X(rich, caretHitTests)       /* DirectWrite HitTestTextPosition calls a prepared rich layout made for a caret box (PreparedLayout::TryCaret, W7.6). */     \
-    X(rich, chunksLaid)          /* Rich text layout chunks laid out by a document-layout preparation (not reused). */                                         \
-    X(rich, codeBadgeLayouts)    /* Language badge layouts a code fence's semantic geometry prepared, cached ones excluded (W7.6). */                          \
-    X(rich, codeNumberLayouts)   /* Line number layouts a numbered code fence's semantic geometry prepared, cached ones excluded (W7.6). */                    \
-    X(rich, diagramPreparations) /* Native diagram paint objects begun by a semantic geometry preparation (not carried). */                                    \
-    X(rich,                                                                                                                                                    \
-      displayUnitsWritten) /* Display UTF-16 units a semantic build emitted from syntax; units copied from reused blocks are semanticDisplayUnitsCopied. */    \
-    X(rich, documentBytesCopied)       /* Bytes of a RichTextEditor's own source or display text copied into a string: slices, flattens, text-input copies. */ \
-    X(rich, documentFlattens)          /* Copies of an editor's whole non-empty source or display text (a subset of documentBytesCopied). */                   \
-    X(rich, edgeConnectorDraws)        /* Direct2D draw calls that stroked a flowchart edge's connector (one DrawGeometry per edge; W7.7). */                  \
-    X(rich, edgesDrawn)                /* Flowchart edges whose connector a paint drew: the denominator of edgeConnectorDraws. */                              \
-    X(rich, elementsBuilt)             /* Semantic elements a semantic document build created. */                                                              \
-    X(rich, hoveredTitleCalls)         /* RichTextEditor::HoveredTitle resolutions: the hover title under a point, for the host's tooltip. */                  \
-    X(rich, hoverScanElements)         /* Semantic elements a pointer-hover lookup tested one by one; the prepared hover index adds none. */                   \
-    X(rich, identityMapNodes)          /* Old Markdown nodes put into the pairing index of a gap out of source order (W7.1); a gap in order adds none. */      \
-    X(rich, imageUploadBytes)          /* Pixel bytes rich-image preparation uploaded into Direct2D bitmaps (creation with pixels or CopyFromMemory). */       \
-    X(rich, luminanceEvaluations)      /* Relative-luminance evaluations (up to three std::pow each) that math and diagram contrast decisions ran (W7.7). */   \
+    X(rich, caretHitTests)        /* DirectWrite HitTestTextPosition calls a prepared rich layout made for a caret box (PreparedLayout::TryCaret, W7.6). */    \
+    X(rich, chunksLaid)           /* Rich text layout chunks laid out by a document-layout preparation (not reused). */                                        \
+    X(rich, codeBadgeLayouts)     /* Language badge layouts a code fence's semantic geometry prepared, cached ones excluded (W7.6). */                         \
+    X(rich, codeNumberLayouts)    /* Line number layouts a numbered code fence's semantic geometry prepared, cached ones excluded (W7.6). */                   \
+    X(rich, diagramPreparations)  /* Native diagram paint objects begun by a semantic geometry preparation (not carried). */                                   \
+    X(rich, displayUnitsWritten)  /* Display UTF-16 units a semantic build emitted from syntax; a block shared with the previous publication adds none. */     \
+    X(rich, documentBytesCopied)  /* Bytes of a RichTextEditor's own source or display text copied into a string: slices, flattens, text-input copies. */      \
+    X(rich, documentFlattens)     /* Copies of an editor's whole non-empty source or display text (a subset of documentBytesCopied). */                        \
+    X(rich, edgeConnectorDraws)   /* Direct2D draw calls that stroked a flowchart edge's connector (one DrawGeometry per edge; W7.7). */                       \
+    X(rich, edgesDrawn)           /* Flowchart edges whose connector a paint drew: the denominator of edgeConnectorDraws. */                                   \
+    X(rich, elementsBuilt)        /* Semantic elements a semantic document build created. */                                                                   \
+    X(rich, hoveredTitleCalls)    /* RichTextEditor::HoveredTitle resolutions: the hover title under a point, for the host's tooltip. */                       \
+    X(rich, hoverScanElements)    /* Semantic elements a pointer-hover lookup tested one by one; the prepared hover index adds none. */                        \
+    X(rich, identityMapNodes)     /* Old Markdown nodes put into the pairing index of a gap out of source order (W7.1); a gap in order adds none. */           \
+    X(rich, imageUploadBytes)     /* Pixel bytes rich-image preparation uploaded into Direct2D bitmaps (creation with pixels or CopyFromMemory). */            \
+    X(rich, luminanceEvaluations) /* Relative-luminance evaluations (up to three std::pow each) that math and diagram contrast decisions ran (W7.7). */        \
     X(rich, markdownBlockUnitsScanned) /* Source units the Markdown block scanner stepped over; blocks shared with the previous parse add none. */             \
     X(rich, markdownBytesCopied)       /* Bytes a Markdown parse wrote into its publication beyond the blocks it rebuilt: index leaves, root, storage object,  \
                                           document-wide tables. */                                                                                             \
@@ -192,11 +191,9 @@
     X(rich, otherDocumentFlattens)           /* Copies of such a whole non-empty other Document (a subset of otherDocumentBytesCopied). */                     \
     X(rich, preparationTurns)                /* RichTextEditor::PrepareContent calls: owner turns of cooperative rich-content preparation. */                  \
     X(rich, semanticBlocksReused)            /* Top-level semantic blocks a SemanticBuilder took from its previous publication instead of building. */         \
-    X(rich, semanticBytesCopied)        /* Bytes a semantic build copied from the previous publication: index entries of shared blocks in re-chunked leaves,   \
-           \                                                                                                                                                   \
-                                           the index root, shifted document-level objects and replaced slug tables. */                                         \
-    X(rich, semanticDisplayUnitsCopied) /* Display UTF-16 units copied from reused semantic blocks (none since blocks are shared). */                          \
-    X(rich, semanticElementsCopied)     /* Semantic elements copied from reused blocks (none since blocks are shared). */                                      \
+    X(rich, semanticBytesCopied) /* Bytes a semantic build copied from the previous publication: index entries of shared blocks in re-chunked leaves,          \
+    \                                                                                                                                                          \
+                                    the index root, shifted document-level objects and replaced slug tables. */                                                \
     X(rich, semanticFullBuildAbbreviations) /* Full semantic builds because abbreviation definitions exist or were edited. */                                  \
     X(rich, semanticFullBuildCapacity)      /* Full semantic builds because an object, record or paragraph admission bound could change. */                    \
     X(rich, semanticFullBuildFootnotes)     /* Full semantic builds because the document has footnotes (document-wide numbering and footer). */                \
@@ -204,7 +201,7 @@
     X(rich, semanticFullBuildNoPrevious)    /* Full semantic builds with no compatible previous publication (first build, other options or syntax). */         \
     X(rich, semanticFullBuildPresentation)  /* Full semantic builds because a source block, source region or native fallback presentation is active. */        \
     X(rich, semanticFullBuildReferences)    /* Full semantic builds because the edit touched a link reference definition. */                                   \
-    X(rich, semanticFullBuildStructure)     /* Full semantic builds because a reused block's syntax nodes or identities did not pair. */                       \
+    X(rich, semanticFullBuildStructure)     /* Full semantic builds because the gap before the first shared trailing block keeps format pieces. */             \
     X(rich, semanticIncrementalBuilds)      /* Semantic builds that reused the previous publication's unchanged top-level blocks. */                           \
     X(rich, svgRasterizations)              /* SVG strips rasterized into image bitmaps (beside the testRichSvgRasterizations seam). */                        \
     X(rich, tableCellLayouts)               /* Table cell layouts a semantic geometry prepared for drawing; reused and carried ones excluded (W7.5). */        \

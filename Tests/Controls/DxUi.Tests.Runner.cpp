@@ -5,6 +5,7 @@
 #include "Controls.Tests.PerformanceFixtureColdStart.h"
 #include "Controls.Tests.PerformanceFixtures.h"
 #include "Controls.Tests.PresentationModes.h"
+#include "Controls/DxUi.RichSemanticValues.h"
 #include "Controls/TextClipboard.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
@@ -702,6 +703,7 @@ struct SuiteRun final
     FrameVerifier::Totals framesBefore{};
     std::optional<FrameVerifier::Scope> frameVerifier;
     DxUi::Detail::LayoutScopeVerificationTotals layoutsBefore{};
+    DxUi::RichText::Detail::SemanticPairingTotals pairingsBefore{};
 #endif
 };
 
@@ -720,6 +722,13 @@ __declspec(noinline) std::unique_ptr<SuiteRun> BeginSuite(const char* name)
     run->frameVerifier.emplace();
     // W6.3: with DXUI_LAYOUT_VERIFY=1, every pruned preparation pass is compared with a whole layout.
     run->layoutsBefore = DxUi::Detail::ReadLayoutScopeVerificationTotals();
+    // W7.1: every incremental semantic publication checks its pairing of shared blocks; a failure fails the test under way.
+    run->pairingsBefore = DxUi::RichText::Detail::ReadSemanticPairingTotals();
+    static_cast<void>(DxUi::RichText::Detail::SetSemanticPairingObserverForTest([](std::uint64_t failed) noexcept
+    {
+        std::cerr << "[W7.1-VERIFY] a shared semantic block does not pair with the new syntax (" << failed << " failures)\n" << std::flush;
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
+    }));
 #endif
     if (IsFixtureSuite(name))
         run->fixtureDeadline.emplace(name);
@@ -749,6 +758,11 @@ __declspec(noinline) void EndSuite(const char* name, SuiteRun& run)
                   << std::flush;
         Require(layoutsAfter.mismatches == run.layoutsBefore.mismatches, "W6.3: every pruned preparation pass equals a whole layout");
     }
+    const auto pairingsAfter = DxUi::RichText::Detail::ReadSemanticPairingTotals();
+    std::cerr << "[W7.1-VERIFY] " << name << ": shared-block pairings checked " << (pairingsAfter.checked - run.pairingsBefore.checked) << ", failed "
+              << (pairingsAfter.failed - run.pairingsBefore.failed) << '\n'
+              << std::flush;
+    Require(pairingsAfter.failed == run.pairingsBefore.failed, "W7.1: every shared semantic block pairs with the new syntax");
     DxUi::DebugSetAccessibilityIncrementalVerificationForTest(false);
     uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
     DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(verifiedAfter, mismatchesAfter);

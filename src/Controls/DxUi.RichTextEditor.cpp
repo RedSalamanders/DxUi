@@ -477,6 +477,10 @@ struct RichTextEditor::State
     }
     D2D1_COLOR_F calloutAccentColor{}, propertiesInkColor{};
     uint64_t calloutAccentResources{}, calloutAccentBinding{}, propertiesInkResources{}, propertiesInkBinding{};
+    // Whether the publication taskScanDocument holds a task element: every preparation turn asks, and the answer is a fact of
+    // the immutable publication, so its elements are scanned once per publication, not once per turn (plan item W7.1).
+    std::weak_ptr<const RichText::SemanticDocument> taskScanDocument;
+    bool taskScanFound{};
     std::shared_ptr<const RichText::MarkdownSyntax> disclosureSyntax;
     std::optional<RichText::SourceSnapshot> disclosureSource;
     RichText::Detail::RichSourceInk sourceInk;
@@ -4281,8 +4285,13 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 resources = host.GetResourceGeneration();
                 binding   = state.bindingRevision;
             };
-            if (document->HasCallouts() ||
-                std::ranges::any_of(document->Elements(), [](const auto& element) { return element.role == RichText::SemanticRole::Task; }))
+            if (state.taskScanDocument.owner_before(document) || document.owner_before(state.taskScanDocument) || state.taskScanDocument.expired())
+            {
+                state.taskScanFound =
+                    std::ranges::any_of(document->Elements(), [](const auto& element) { return element.role == RichText::SemanticRole::Task; });
+                state.taskScanDocument = document;
+            }
+            if (document->HasCallouts() || state.taskScanFound)
                 prepare(host.GetTheme().accent, state.calloutAccent, state.calloutAccentColor, state.calloutAccentResources, state.calloutAccentBinding);
             if (document->HasPropertiesBody())
                 prepare(host.GetTheme().subduedText, state.propertiesInk, state.propertiesInkColor, state.propertiesInkResources, state.propertiesInkBinding);

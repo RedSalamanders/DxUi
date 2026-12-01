@@ -3,6 +3,7 @@
 #include <DxUi/FileDrop.h>
 
 #include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.RichSemanticValues.h"
 #include "Controls/DxUi.TextElements.h"
 #include "EmbeddedScene.h"
 #include "GraphicsFixture.h"
@@ -107,6 +108,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.AccessibilityBuildCost.h"
 #include "Embedded.Tests.AccessibilityResidency.h"
 #include "Embedded.Tests.CaretFlipRegions.h"
+#include "Embedded.Tests.Fx8KeystrokeTiming.h"
 #include "Embedded.Tests.IncrementalPublication.h"
 #include "Embedded.Tests.PaintRegions.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
@@ -1630,6 +1632,12 @@ struct Report final
             std::cerr << "[W6.3-VERIFY] a pruned preparation pass differs from a whole layout (" << mismatches << " mismatches)\n" << std::flush;
             DxUiTestFailureReports::EndRunAfterFailedCheck();
         }));
+        // W7.1: a shared semantic block that does not pair with the new syntax (Debug's check) fails the run at once.
+        static_cast<void>(DxUi::RichText::Detail::SetSemanticPairingObserverForTest([](std::uint64_t failed) noexcept
+        {
+            std::cerr << "[W7.1-VERIFY] a shared semantic block does not pair with the new syntax (" << failed << " failures)\n" << std::flush;
+            DxUiTestFailureReports::EndRunAfterFailedCheck();
+        }));
     }
     ~Report()
     {
@@ -1647,6 +1655,9 @@ struct Report final
         Check(mismatches == 0u, "every incremental publication equals a whole build of the same tree");
         Check(frames.mismatches == 0u, "W4.10: every region or culled frame equals the same scene painted whole with regions and culling off");
         Check(frames.transients == 0u, "W4.9: no frame differs from the same scene painted whole, not even by a difference gone after one repaint");
+        const auto pairings = DxUi::RichText::Detail::ReadSemanticPairingTotals();
+        std::cout << "[W7.1-VERIFY] Embedded: shared-block pairings checked " << pairings.checked << ", failed " << pairings.failed << '\n';
+        Check(pairings.failed == 0u, "W7.1: every shared semantic block pairs with the new syntax");
         // W6.3: with DXUI_LAYOUT_VERIFY=1, every pruned preparation pass was compared with a whole layout.
         if (DxUi::Detail::LayoutScopeVerificationEnabled())
         {
@@ -2224,6 +2235,12 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tables")
     {
         TablesFx8::TestFx8TableWorkPerEdit();
+        return 0;
+    }
+    // Plan W7.1: a measurement of FX8 full keystrokes with layout and paint (not a check; run it in Release).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-fx8-keystroke")
+    {
+        Fx8KeystrokeTiming::Measure();
         return 0;
     }
     // W3.5 alone: the embedded animation request (API revision 6) and its application-wake gates on FX1, FX13 and FX14.

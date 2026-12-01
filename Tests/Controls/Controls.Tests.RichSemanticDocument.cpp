@@ -1,6 +1,7 @@
 #include "Controls.Tests.RichSemanticDocument.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MarkdownCorpus.h"
+#include "Controls.Tests.RichSemanticSeams.h"
 #include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.NativeFlowchart.h"
 #include "Controls/DxUi.PreparedMath.h"
@@ -1121,57 +1122,104 @@ void TestRichSemanticContainerPrefixOwnership()
 }
 // W7.1: seeded edit fuzz, incremental publication equal to a fresh build after every edit. DXUI_SEMANTIC_FUZZ_EDITS and
 // DXUI_SEMANTIC_FUZZ_SEED (decimal or 0x hex) run a longer or single-seed replay.
-void TestSemanticProjectionEditFuzzEqualsFreshBuild()
+// The projection fuzz, one test per seed and profile so that each stays well under the per-test deadline in Debug and ASan
+// (where it compares every edit's held publication too), with the step count of every configuration. Release adds more
+// seeds (DXUI_SEMANTIC_FUZZ_SEED replaces them, DXUI_SEMANTIC_FUZZ_EDITS sets the step count everywhere).
+namespace
 {
-    using namespace DxUi::RichText;
+struct SemanticFuzzProfile
+{
+    const char* name;
+    DxUi::RichText::MarkdownProfile profile;
+    std::optional<DxUi::RichText::MarkdownExtensions> extensions;
+    bool documentWide = true;
+    double minimumIncremental{}; // Share of publications that must reuse blocks.
+};
+// The local profile never inserts a construct with document-wide effect, so nearly every edit must be incremental; the others
+// insert footnotes and the like, which correctly turn later edits into counted full builds.
+const SemanticFuzzProfile kSemanticFuzzProfiles[] = {
+    {"rich", DxUi::RichText::MarkdownProfile::RichMarkdown, std::nullopt},
+    {"rich+definitions+abbreviations", DxUi::RichText::MarkdownProfile::RichMarkdown, DxUi::RichText::MarkdownExtensions::RichOptionalMask},
+    {"gfm", DxUi::RichText::MarkdownProfile::Gfm029, std::nullopt},
+    {"rich local", DxUi::RichText::MarkdownProfile::RichMarkdown, DxUi::RichText::MarkdownExtensions::RichOptionalMask, false, 0.9}};
+constexpr std::uint64_t kSemanticFuzzSeeds[] = {0x7E1A0001u, 0x7E1A0002u, 0x7E1A0003u, 0x7E1A0004u};
+// 0xA11C0000 found the Release-only stale block identity (gfm, edit 45) that Debug's pairing check used to hide.
+constexpr std::uint64_t kSemanticFuzzReleaseSeeds[] = {0xA11C0000u, 0xA11C0001u, 0xA11C0002u, 0xA11C0003u, 0x5EED7101u};
+std::size_t SemanticFuzzEdits()
+{
     std::size_t edits = 160u;
-    std::vector<std::uint64_t> seeds{0x7E1A0001u, 0x7E1A0002u, 0x7E1A0003u, 0x7E1A0004u};
-    char* value   = nullptr;
-    size_t length = 0u;
+    char* value       = nullptr;
+    size_t length     = 0u;
     if (_dupenv_s(&value, &length, "DXUI_SEMANTIC_FUZZ_EDITS") == 0 && value)
     {
         edits = static_cast<std::size_t>(std::strtoull(value, nullptr, 0));
         std::free(value);
     }
-    value = nullptr;
+    return edits;
+}
+void RunSemanticFuzzCase(std::uint64_t seed, const SemanticFuzzProfile& profile)
+{
+    const auto edits  = SemanticFuzzEdits();
+    const auto start  = std::chrono::steady_clock::now();
+    const auto result = SemanticProjectionTests::RunEditFuzz(seed, edits, profile.profile, profile.extensions, profile.documentWide);
+    const auto ms     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    Require(result.edits == edits + 1u, "every fuzz edit publishes and is compared");
+    Require(result.incremental > 0u && static_cast<double>(result.incremental) >= profile.minimumIncremental * static_cast<double>(result.edits),
+            "fuzz edits reuse blocks instead of rebuilding, at the profile's required share");
+    std::cout << std::format("  semantic fuzz seed 0x{:08X} {}: {} publications equal to fresh ({} incremental, {} full) in {} ms\n",
+                             seed,
+                             profile.name,
+                             result.edits,
+                             result.incremental,
+                             result.full,
+                             ms);
+}
+} // namespace
+#define DXUI_SEMANTIC_FUZZ_CASE(Seed, Profile, Name)                                                                                                           \
+    void TestSemanticProjectionEditFuzz##Name()                                                                                                                \
+    {                                                                                                                                                          \
+        RunSemanticFuzzCase(kSemanticFuzzSeeds[Seed], kSemanticFuzzProfiles[Profile]);                                                                         \
+    }
+DXUI_SEMANTIC_FUZZ_CASE(0, 0, Seed1Rich)
+DXUI_SEMANTIC_FUZZ_CASE(0, 1, Seed1RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(0, 2, Seed1Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(0, 3, Seed1RichLocal)
+DXUI_SEMANTIC_FUZZ_CASE(1, 0, Seed2Rich)
+DXUI_SEMANTIC_FUZZ_CASE(1, 1, Seed2RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(1, 2, Seed2Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(1, 3, Seed2RichLocal)
+DXUI_SEMANTIC_FUZZ_CASE(2, 0, Seed3Rich)
+DXUI_SEMANTIC_FUZZ_CASE(2, 1, Seed3RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(2, 2, Seed3Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(2, 3, Seed3RichLocal)
+DXUI_SEMANTIC_FUZZ_CASE(3, 0, Seed4Rich)
+DXUI_SEMANTIC_FUZZ_CASE(3, 1, Seed4RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(3, 2, Seed4Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(3, 3, Seed4RichLocal)
+#undef DXUI_SEMANTIC_FUZZ_CASE
+// Release only: more seeds at the full step count, every profile (DXUI_SEMANTIC_FUZZ_SEED runs that one seed instead, in any
+// configuration).
+void TestSemanticProjectionEditFuzzMoreSeeds()
+{
+    std::vector<std::uint64_t> seeds(std::begin(kSemanticFuzzReleaseSeeds), std::end(kSemanticFuzzReleaseSeeds));
+    char* value   = nullptr;
+    size_t length = 0u;
     if (_dupenv_s(&value, &length, "DXUI_SEMANTIC_FUZZ_SEED") == 0 && value)
     {
         seeds = {std::strtoull(value, nullptr, 0)};
         std::free(value);
     }
-    struct Profile
+#ifdef _DEBUG
+    else
     {
-        const char* name;
-        MarkdownProfile profile;
-        std::optional<MarkdownExtensions> extensions;
-        bool documentWide = true;
-        double minimumIncremental{}; // Share of publications that must reuse blocks.
-    };
-    // The local profile never inserts a construct with document-wide effect, so nearly every edit must be incremental;
-    // the others insert footnotes and the like, which correctly turn later edits into counted full builds.
-    const Profile profiles[] = {{"rich", MarkdownProfile::RichMarkdown, std::nullopt},
-                                {"rich+definitions+abbreviations", MarkdownProfile::RichMarkdown, MarkdownExtensions::RichOptionalMask},
-                                {"gfm", MarkdownProfile::Gfm029, std::nullopt},
-                                {"rich local", MarkdownProfile::RichMarkdown, MarkdownExtensions::RichOptionalMask, false, 0.9}};
+        std::cout << "  more semantic fuzz seeds: Release only (Debug and ASan run the four seeds, one test per seed and profile)\n";
+        return;
+    }
+#endif
     for (const auto seed : seeds)
-        for (const auto& profile : profiles)
-        {
-            const auto start  = std::chrono::steady_clock::now();
-            const auto result = SemanticProjectionTests::RunEditFuzz(seed, edits, profile.profile, profile.extensions, profile.documentWide);
-            const auto ms     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-            Require(result.edits == edits + 1u, "every fuzz edit publishes and is compared");
-            Require(result.incremental > 0u && static_cast<double>(result.incremental) >= profile.minimumIncremental * static_cast<double>(result.edits),
-                    "fuzz edits reuse blocks instead of rebuilding, at the profile's required share");
-            std::cout << std::format("  semantic fuzz seed 0x{:08X} {}: {} publications equal to fresh ({} incremental, {} full) in {} ms\n",
-                                     seed,
-                                     profile.name,
-                                     result.edits,
-                                     result.incremental,
-                                     result.full,
-                                     ms);
-        }
-}
-// W7.1 gate on a 64 Ki-unit document: per one-character insert, elements built and display units written are at most
+        for (const auto& profile : kSemanticFuzzProfiles)
+            RunSemanticFuzzCase(seed, profile);
+} // W7.1 gate on a 64 Ki-unit document: per one-character insert, elements built and display units written are at most
 // those of the edited block, no identity map is built, and the map holds no more than its display text and spans.
 void TestSemanticProjectionPerInsertWorkAtCapacity()
 {
@@ -1279,6 +1327,46 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
                              mapNodes,
                              static_cast<double>(parseMapNodes) / 100.0);
     std::cout << std::format("  map bytes {} (reserved {}), display text plus spans {}, former dense map {}\n", bytes, reserved, displaySpans, formerBytes);
+    // What the map really holds beyond its display text and spans (plan item W7.1): every body's reserved display, span and
+    // primary-order storage, the index (root, leaves, entries, top-level node list) and the body objects themselves. Shared
+    // bodies are counted once.
+    {
+        const auto* index = DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document);
+        std::size_t bodies{}, bodyObjects{}, entries{}, leaves{};
+        std::set<const void*> seen;
+        const auto body = [&](const DxUi::RichText::Detail::SemanticBlockEntry& entry)
+        {
+            if (! seen.insert(entry.body.get()).second)
+                return;
+            bodies += entry.body->display.capacity() * sizeof(wchar_t) + entry.body->spans.capacity() * sizeof(DisplaySpan) +
+                      entry.body->primaryOrder.capacity() * sizeof(std::uint32_t);
+            bodyObjects += sizeof(DxUi::RichText::Detail::SemanticBlockBody);
+        };
+        for (const auto& item : index->root)
+        {
+            leaves += sizeof(DxUi::RichText::Detail::SemanticLeaf);
+            entries += item.leaf->entries.capacity() * sizeof(DxUi::RichText::Detail::SemanticBlockEntry);
+            for (const auto& entry : item.leaf->entries)
+                body(entry);
+        }
+        body(index->tail);
+        const auto indexBytes = index->root.capacity() * sizeof(DxUi::RichText::Detail::SemanticRootEntry) + leaves + entries +
+                                index->topNodes.capacity() * sizeof(std::uint32_t) + sizeof(*index);
+        const auto mapBytes   = bodies + indexBytes;
+        std::cout << std::format("  map footprint: body display, spans and primary order (reserved) {} B, index {} B (root {} B, leaves {} B, entries {} B, "
+                                 "top-level nodes {} B), map total {} B against display text plus spans {} B: {:+.1f} %; body objects (they also hold "
+                                 "the publication's records) {} B\n",
+                                 bodies,
+                                 indexBytes,
+                                 index->root.capacity() * sizeof(DxUi::RichText::Detail::SemanticRootEntry),
+                                 leaves,
+                                 entries,
+                                 index->topNodes.capacity() * sizeof(std::uint32_t),
+                                 mapBytes,
+                                 displaySpans,
+                                 100.0 * (static_cast<double>(mapBytes) - static_cast<double>(displaySpans)) / static_cast<double>(displaySpans),
+                                 bodyObjects);
+    }
 }
 // W7.1: each cause of a full rebuild is counted, and the rebuilt publication still equals a fresh build.
 void TestSemanticProjectionFullRebuildCauses()
@@ -1405,8 +1493,10 @@ void TestSemanticProjectionFullRebuildCauses()
             builder.Advance(4096u);
         Require(builder.Published() && scope.Delta().rich.semanticFullBuildPresentation == 1u, "a scoped source block rebuilds fully");
     }
-    // Structure: identities that do not pair (a different parser numbered the new revision).
-    std::cout << "  cause case: Structure: identities th\n" << std::flush;
+    // Another parser numbered the new revision: its stored blocks are other objects, so no block is shared (a block is
+    // shared only when its node lies at the same place of the same stored parse block) and every block is built again,
+    // with the new identities; that is no full build of its own cause.
+    std::cout << "  cause case: another parser shares no block\n" << std::flush;
     {
         MarkdownParser first, second;
         SemanticBuilder builder;
@@ -1422,7 +1512,8 @@ void TestSemanticProjectionFullRebuildCauses()
             second.Advance(4096u);
         DxUi::Detail::WorkCounterScope scope;
         const auto document = SemanticProjectionTests::CompleteBuild(builder, second.Published(), 4096u);
-        Require(document && scope.Delta().rich.semanticFullBuildStructure == 1u, "unpaired identities rebuild fully and count structure");
+        Require(document && scope.Delta().rich.semanticBlocksReused == 0u && scope.Delta().rich.semanticFullBuildStructure == 0u,
+                "a parse from another parser shares no block of the previous publication");
         SemanticBuilder fresh;
         SemanticProjectionTests::CompareDocuments(*document, *SemanticProjectionTests::CompleteBuild(fresh, second.Published(), 4096u), "structure");
     }
@@ -2318,9 +2409,9 @@ void TestSemanticEraseBoundedEqualsWholeText()
     }
     std::cout << std::format("  bounded erase: {} probes equal to the whole-text rules\n", probes);
 }
-// W7.1 commit 6, negative control: a shared block paired with the wrong top-level node. Debug's pairing check catches it
-// (the build restarts, counted as Structure, and equals a fresh build); with the check skipped, the incremental-against-fresh
-// comparison sees the wrong values.
+// W7.1, negative control: a shared block paired with the wrong top-level node. Debug's pairing check counts it (and would
+// fail the test under way through the test program's observer) but decides nothing, so both configurations publish the same
+// wrong values, which the incremental-against-fresh comparison sees.
 void TestSemanticSharedBlockPairingNegativeControl()
 {
     using namespace DxUi::RichText;
@@ -2332,31 +2423,31 @@ void TestSemanticSharedBlockPairingNegativeControl()
         return ! SemanticProjectionTests::SameRange<Revision5Shapes::Element>(x.elements, y.elements, SemanticProjectionTests::SameElement) ||
                ! SemanticProjectionTests::SameRange<SemanticParagraph>(x.paragraphs, y.paragraphs, SemanticProjectionTests::SameParagraph);
     };
-#ifdef _DEBUG
     {
         BlockSharingProbe probe;
         Require(probe.Build(before) != nullptr, "the first publication builds");
+        // The pairing check reports to nobody here: this failure is made on purpose and taken back below.
+        const auto observer                    = Detail::SetSemanticPairingObserverForTest(nullptr);
         Detail::testSemanticMisPairSharedBlock = 1u;
-        const auto restore                     = wil::scope_exit([]() noexcept { Detail::testSemanticMisPairSharedBlock = 0u; });
-        DxUi::Detail::WorkCounterScope scope;
-        const auto document = probe.Build(after);
-        Require(document && scope.Delta().rich.semanticFullBuildStructure == 1u, "Debug's pairing check catches the wrong pairing and rebuilds");
-        SemanticBuilder fresh;
-        Require(! differs(*document, *SemanticProjectionTests::CompleteBuild(fresh, document->Syntax(), 4096u)),
-                "the rebuilt publication equals a fresh build");
-    }
-#endif
-    {
-        BlockSharingProbe probe;
-        Require(probe.Build(before) != nullptr, "the first publication builds");
-        Detail::testSemanticMisPairSharedBlock = 1u;
-        Detail::testSemanticSkipPairingCheck   = 1u;
-        const auto restore  = wil::scope_exit([]() noexcept { Detail::testSemanticMisPairSharedBlock = Detail::testSemanticSkipPairingCheck = 0u; });
-        const auto document = probe.Build(after);
+        const auto restore                     = wil::scope_exit([observer]() noexcept
+        {
+            Detail::testSemanticMisPairSharedBlock = 0u;
+            static_cast<void>(Detail::SetSemanticPairingObserverForTest(observer));
+        });
+        const auto totals                      = Detail::ReadSemanticPairingTotals();
+        const auto document                    = probe.Build(after);
+        const auto checked                     = Detail::ReadSemanticPairingTotals();
         Require(document != nullptr, "the wrongly paired publication builds");
+#ifdef _DEBUG
+        // Debug decides nothing: it counts the failure and publishes what Release publishes.
+        Require(checked.checked == totals.checked + 1u && checked.failed == totals.failed + 1u, "Debug's pairing check counts the wrong pairing");
+        Detail::ForgetSemanticPairingFailuresForTest(1u);
+#else
+        Require(checked.checked == totals.checked && checked.failed == totals.failed, "Release checks no pairing");
+#endif
         SemanticBuilder fresh;
         Require(differs(*document, *SemanticProjectionTests::CompleteBuild(fresh, document->Syntax(), 4096u)),
-                "the incremental-against-fresh comparison sees the wrong pairing");
+                "the incremental-against-fresh comparison sees the wrong pairing, in every configuration");
     }
 }
 // W7.1: an exact-source leaf (presented as its raw source) whose last line ends with a lone CR. The block-close separator
@@ -2510,11 +2601,33 @@ void RunRichSemanticDocumentTests()
     DXUI_RUN_TEST(TestMarkdownSliceInBlockCoversEveryOwnRange);
     DXUI_RUN_TEST(TestRevision5ShapesReadEveryPublishedValue);
     DXUI_RUN_TEST(TestRichSemanticCalloutBodyLiteralHtml);
-    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzEqualsFreshBuild);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzMoreSeeds);
     DXUI_RUN_TEST(TestSemanticProjectionPerInsertWorkAtCapacity);
     DXUI_RUN_TEST(TestSemanticProjectionFullRebuildCauses);
     DXUI_RUN_TEST(TestSemanticProjectionCapacityEdges);
     DXUI_RUN_TEST(TestSemanticProjectionSparseMapMatchesDenseAnchors);
+    DXUI_RUN_TEST(TestSemanticSeamReplayFromFile);
+    DXUI_RUN_TEST(TestSemanticSeamTableThenBlankLineEdit);
+    DXUI_RUN_TEST(TestSemanticSeamFuzzTiming);
+    DXUI_RUN_TEST(TestSemanticSeamBuilderAcrossParsers);
+    DXUI_RUN_TEST(TestSemanticSeamIndexAtTheCap);
+    DXUI_RUN_TEST(TestSemanticSeamWindowedEraseEqualsWholeText);
     DXUI_RUN_TEST(TestRichSemanticSupplementaryWordStarts);
     DXUI_RUN_TEST(TestRichSemanticSupplementaryWordNavigation);
     DXUI_RUN_TEST(TestRichSemanticContainerPrefixOwnership);

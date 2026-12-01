@@ -1,4 +1,5 @@
 #include "DxUi.MarkdownLabels.h"
+#include "DxUi.MarkdownSyntaxAccess.h"
 #include "DxUi.RichSemanticHtml.h"
 #include "DxUi.RichSourceWindow.h"
 #include "DxUi.SemanticExtensions.h"
@@ -21,9 +22,40 @@ namespace DxUi::RichText::Detail
 {
 thread_local unsigned testSemanticMapDefect{};
 thread_local unsigned testSemanticMisPairSharedBlock{};
-thread_local unsigned testSemanticSkipPairingCheck{};
+thread_local unsigned testSemanticCopySharedBodies{};
+thread_local std::uint64_t testSemanticIndexSearches{};
+thread_local std::uint64_t testSemanticBlockRefs{};
 } // namespace DxUi::RichText::Detail
 #endif
+namespace DxUi::RichText::Detail
+{
+namespace
+{
+std::atomic<std::uint64_t> pairingChecked{}, pairingFailed{};
+std::atomic<SemanticPairingObserver> pairingObserver{};
+} // namespace
+SemanticPairingTotals ReadSemanticPairingTotals() noexcept
+{
+    return {pairingChecked.load(), pairingFailed.load()};
+}
+void RecordSemanticPairingCheck(bool holds) noexcept
+{
+    pairingChecked.fetch_add(1u);
+    if (holds)
+        return;
+    const auto failed = pairingFailed.fetch_add(1u) + 1u;
+    if (const auto observer = pairingObserver.load())
+        observer(failed);
+}
+SemanticPairingObserver SetSemanticPairingObserverForTest(SemanticPairingObserver observer) noexcept
+{
+    return pairingObserver.exchange(observer);
+}
+void ForgetSemanticPairingFailuresForTest(std::uint64_t count) noexcept
+{
+    pairingFailed.fetch_sub(count);
+}
+} // namespace DxUi::RichText::Detail
 namespace DxUi::RichText
 {
 namespace
@@ -527,9 +559,116 @@ std::size_t EntryCount(const SemanticBlockEntry& entry, SemanticBase kind) noexc
         default: return 0u;
     }
 }
+// A located block for the readers (plan item W7.1): its entry and leaf, with each base computed only when a reader asks for
+// it. The reader's state (its hint) names the block it read last, so a read in that block, or in the next one, costs neither
+// an index search nor a full block reference; the publication itself keeps no reading state (it is read from any thread).
+struct LocatedEntry
+{
+    const SemanticProjectionIndex* index{};
+    const SemanticBlockEntry* entry{};
+    const SemanticRootEntry* leaf{}; // nullptr for the tail.
+    std::size_t root{}, at{};
+    std::size_t Base(SemanticBase kind) const noexcept
+    {
+        if (! leaf)
+            return kind == BaseNode ? 0u : static_cast<std::size_t>(entry->base[kind]);
+        if (kind == BaseNode)
+            return index->topNodes[leaf->block + at];
+        return static_cast<std::size_t>(leaf->base[kind]) + entry->base[kind];
+    }
+    std::size_t Source(std::size_t relative) const noexcept
+    {
+        return relative + (entry->body->absolute ? 0u : Base(BaseSource));
+    }
+    std::size_t Node(std::size_t relative) const noexcept
+    {
+        return relative == MarkdownNoNode ? MarkdownNoNode : relative + (entry->body->absolute ? 0u : Base(BaseNode));
+    }
+    std::size_t End(SemanticBase kind) const noexcept
+    {
+        return Base(kind) + EntryCount(*entry, kind);
+    }
+    std::size_t Hint() const noexcept
+    {
+        return leaf ? ((root << 8u) | at) + 1u : kTailHint;
+    }
+};
+LocatedEntry EntryAt(const SemanticProjectionIndex& index, std::size_t root, std::size_t at) noexcept
+{
+    if (root >= index.root.size())
+        return {&index, &index.tail, nullptr, index.root.size(), 0u};
+    const auto& leaf = index.root[root];
+    return {&index, &leaf.leaf->entries[at], &leaf, root, at};
+}
+// The block holding record `at` of kind: the hint's block, the one after it, or an index search (which sets the hint).
+LocatedEntry LocateEntry(const SemanticProjectionIndex& index, SemanticBase kind, std::size_t at, std::size_t& hint) noexcept
+{
+    const auto& root    = index.root;
+    const auto contains = [&](const LocatedEntry& located) noexcept
+    {
+        const auto base = located.Base(kind);
+        return base <= at && at < base + EntryCount(*located.entry, kind);
+    };
+    if (hint)
+    {
+        if (hint == kTailHint)
+        {
+            const auto tail = EntryAt(index, root.size(), 0u);
+            if (contains(tail))
+                return tail;
+        }
+        else if (const auto r = (hint - 1u) >> 8u, e = (hint - 1u) & 0xffu; r < root.size() && e < root[r].leaf->entries.size())
+        {
+            const auto candidate = EntryAt(index, r, e);
+            if (contains(candidate))
+                return candidate;
+            const auto next = e + 1u < root[r].leaf->entries.size() ? EntryAt(index, r, e + 1u) : EntryAt(index, r + 1u, 0u);
+            if (contains(next))
+            {
+                hint = next.Hint();
+                return next;
+            }
+        }
+    }
+    if (root.empty() || at >= index.tail.base[kind])
+    {
+        hint = kTailHint;
+        return EntryAt(index, root.size(), 0u);
+    }
+    ++testSemanticIndexSearches;
+    auto leaf        = static_cast<std::size_t>(std::upper_bound(root.begin(), root.end(), at, [&](std::size_t value, const SemanticRootEntry& item) {
+        return value < item.base[kind];
+    }) - root.begin());
+    leaf             = leaf ? leaf - 1u : 0u;
+    const auto& list = root[leaf].leaf->entries;
+    const auto local = at - root[leaf].base[kind];
+    auto entry       = static_cast<std::size_t>(std::upper_bound(list.begin(), list.end(), local, [&](std::size_t value, const SemanticBlockEntry& item) {
+        return value < item.base[kind];
+    }) - list.begin());
+    entry            = entry ? entry - 1u : 0u;
+    const auto found = EntryAt(index, leaf, entry);
+    hint             = found.Hint();
+    return found;
+}
+// The first top-level element after a block (absolute), or MarkdownNoNode: the later entries of its leaf, the later leaves,
+// then the tail.
+std::size_t NextTopLevelAfter(const LocatedEntry& located) noexcept
+{
+    const auto& index = *located.index;
+    if (! located.leaf)
+        return MarkdownNoNode;
+    for (auto r = located.root, e = located.at + 1u; r < index.root.size(); ++r, e = 0u)
+        for (const auto& entries = index.root[r].leaf->entries; e < entries.size(); ++e)
+            if (entries[e].body->topElement != MarkdownNoNode)
+                return EntryAt(index, r, e).Base(BaseElement) + entries[e].body->topElement;
+    if (index.tail.body->topElement != MarkdownNoNode)
+        return index.tail.base[BaseElement] + index.tail.body->topElement;
+    return MarkdownNoNode;
+}
 } // namespace
 SemanticBlockRef MakeBlockRef(const SemanticProjectionIndex& index, std::size_t root, std::size_t entry) noexcept
 {
+    ++testSemanticBlockRefs;
     SemanticBlockRef ref;
     if (root >= index.root.size())
     {
@@ -555,6 +694,7 @@ SemanticBlockRef SemanticProjectionIndex::AtBlock(std::size_t block) const noexc
 {
     if (block >= blocks)
         return MakeBlockRef(*this, root.size(), 0u);
+    ++testSemanticIndexSearches;
     const auto found = std::upper_bound(root.begin(), root.end(), block, [](std::size_t value, const SemanticRootEntry& item) { return value < item.block; });
     const auto at    = static_cast<std::size_t>(found - root.begin()) - 1u;
     return MakeBlockRef(*this, at, block - root[at].block);
@@ -583,43 +723,8 @@ std::size_t SemanticProjectionIndex::End(const SemanticBlockRef& at, SemanticBas
 }
 SemanticBlockRef SemanticProjectionIndex::Find(SemanticBase kind, std::size_t index, std::size_t& hint) const noexcept
 {
-    const auto contains = [&](const SemanticBlockRef& ref) noexcept { return ref.entry && ref.base[kind] <= index && index < End(ref, kind); };
-    if (hint)
-    {
-        SemanticBlockRef candidate;
-        if (hint == kTailHint)
-            candidate = MakeBlockRef(*this, root.size(), 0u);
-        else if (const auto r = (hint - 1u) >> 8u, e = (hint - 1u) & 0xffu; r < root.size() && e < root[r].leaf->entries.size())
-            candidate = MakeBlockRef(*this, r, e);
-        if (contains(candidate))
-            return candidate;
-        if (candidate.entry && candidate.root < root.size())
-        {
-            const auto next = Next(candidate);
-            if (contains(next))
-            {
-                hint = next.root >= root.size() ? kTailHint : ((next.root << 8u) | next.index) + 1u;
-                return next;
-            }
-        }
-    }
-    if (root.empty() || index >= tail.base[kind])
-    {
-        hint = kTailHint;
-        return MakeBlockRef(*this, root.size(), 0u);
-    }
-    auto leaf        = static_cast<std::size_t>(std::upper_bound(root.begin(), root.end(), index, [&](std::size_t value, const SemanticRootEntry& item) {
-        return value < item.base[kind];
-    }) - root.begin());
-    leaf             = leaf ? leaf - 1u : 0u;
-    const auto& list = root[leaf].leaf->entries;
-    const auto local = index - root[leaf].base[kind];
-    auto entry       = static_cast<std::size_t>(std::upper_bound(list.begin(), list.end(), local, [&](std::size_t value, const SemanticBlockEntry& item) {
-        return value < item.base[kind];
-    }) - list.begin());
-    entry            = entry ? entry - 1u : 0u;
-    hint             = ((leaf << 8u) | entry) + 1u;
-    return MakeBlockRef(*this, leaf, entry);
+    const auto located = LocateEntry(*this, kind, index, hint);
+    return MakeBlockRef(*this, located.root, located.at);
 }
 std::size_t SemanticProjectionIndex::NextTopLevel(const SemanticBlockRef& at) const noexcept
 {
@@ -674,7 +779,7 @@ RecordSequence<SemanticBlockCut> SemanticProjectionIndex::Blocks() const noexcep
 }
 namespace
 {
-std::wstring_view ResolveText(const SemanticProjectionIndex& index, const SemanticBlockRef& ref, const SemanticTextRef& text) noexcept
+template <class Ref> std::wstring_view ResolveText(const SemanticProjectionIndex& index, const Ref& ref, const SemanticTextRef& text) noexcept
 {
     const auto& body = *ref.entry->body;
     switch (text.kind)
@@ -710,26 +815,28 @@ SemanticElement DocumentElement(const SemanticProjectionIndex& index) noexcept
     element.columns            = data.columns;
     element.imageWidth         = data.imageWidth;
     element.imageHeight        = data.imageHeight;
-    for (auto at = index.AtBlock(0u); at.entry; at = index.Next(at))
-        if (at.entry->body->topElement != MarkdownNoNode)
-        {
-            element.firstChild = at.base[BaseElement] + at.entry->body->topElement;
-            break;
-        }
+    if (! index.root.empty())
+    {
+        const auto first = EntryAt(index, 0u, 0u);
+        element.firstChild =
+            first.entry->body->topElement != MarkdownNoNode ? first.Base(BaseElement) + first.entry->body->topElement : NextTopLevelAfter(first);
+    }
+    else if (index.tail.body->topElement != MarkdownNoNode)
+        element.firstChild = index.tail.base[BaseElement] + index.tail.body->topElement;
     return element;
 }
-SemanticElement ElementAt(const SemanticProjectionIndex& index, const SemanticBlockRef& ref, std::size_t local) noexcept
+SemanticElement ElementAt(const SemanticProjectionIndex& index, const LocatedEntry& ref, std::size_t local) noexcept
 {
     const auto& data       = ref.entry->body->elements[local];
-    const auto elementBase = ref.base[BaseElement];
+    const auto elementBase = ref.Base(BaseElement);
     SemanticElement element;
     element.role       = data.role;
     element.source     = {ref.Source(data.source.first), ref.Source(data.source.last)};
-    element.display    = Shift(data.display, ref.base[BaseDisplay]);
+    element.display    = Shift(data.display, ref.Base(BaseDisplay));
     element.taskMarker = data.role == SemanticRole::Task ? MarkdownRange{ref.Source(data.taskMarker.first), ref.Source(data.taskMarker.last)} : data.taskMarker;
     element.parent     = data.parent == SemanticElementRecord::kDocumentParent ? 0u : Absolute(data.parent, elementBase);
     element.firstChild = Absolute(data.firstChild, elementBase);
-    element.nextSibling        = data.nextSibling == SemanticElementRecord::kNextTopLevel ? index.NextTopLevel(ref) : Absolute(data.nextSibling, elementBase);
+    element.nextSibling        = data.nextSibling == SemanticElementRecord::kNextTopLevel ? NextTopLevelAfter(ref) : Absolute(data.nextSibling, elementBase);
     element.blockIdentity      = data.blockIdentity;
     element.syntaxNode         = ref.Node(data.syntaxNode);
     element.heading            = data.heading;
@@ -753,20 +860,21 @@ SemanticElement ReadElement(const void* owner, std::size_t at, std::size_t& hint
     const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
     if (! at)
         return DocumentElement(index);
-    const auto ref = index.Find(BaseElement, at, hint);
-    return ElementAt(index, ref, at - ref.base[BaseElement]);
+    const auto ref = LocateEntry(index, BaseElement, at, hint);
+    return ElementAt(index, ref, at - ref.Base(BaseElement));
 }
 SemanticParagraph ReadParagraph(const void* owner, std::size_t at, std::size_t& hint) noexcept
 {
-    const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
-    const auto ref    = index.Find(BaseParagraph, at, hint);
-    auto paragraph    = ref.entry->body->paragraphs[at - ref.base[BaseParagraph]];
-    paragraph.display = Shift(paragraph.display, ref.base[BaseDisplay]);
-    paragraph.element += ref.base[BaseElement];
+    const auto& index  = *static_cast<const SemanticProjectionIndex*>(owner);
+    const auto ref     = LocateEntry(index, BaseParagraph, at, hint);
+    auto paragraph     = ref.entry->body->paragraphs[at - ref.Base(BaseParagraph)];
+    const auto display = ref.Base(BaseDisplay), element = ref.Base(BaseElement);
+    paragraph.display = Shift(paragraph.display, display);
+    paragraph.element += element;
     paragraph.syntaxNode = ref.Node(paragraph.syntaxNode);
-    paragraph.table      = Absolute(paragraph.table, ref.base[BaseElement]);
+    paragraph.table      = Absolute(paragraph.table, element);
     if (paragraph.markerEnd)
-        paragraph.markerEnd += ref.base[BaseDisplay];
+        paragraph.markerEnd += display;
     paragraph.markerOwner    = ref.Node(paragraph.markerOwner);
     paragraph.emptyInsertion = paragraph.emptyInsertion == MarkdownNoNode ? MarkdownNoNode : ref.Source(paragraph.emptyInsertion);
     return paragraph;
@@ -774,11 +882,11 @@ SemanticParagraph ReadParagraph(const void* owner, std::size_t at, std::size_t& 
 SemanticHeading ReadHeading(const void* owner, std::size_t at, std::size_t& hint) noexcept
 {
     const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
-    const auto ref    = index.Find(BaseHeading, at, hint);
-    const auto local  = at - ref.base[BaseHeading];
+    const auto ref    = LocateEntry(index, BaseHeading, at, hint);
+    const auto local  = at - ref.Base(BaseHeading);
     const auto& data  = ref.entry->body->headings[local];
     SemanticHeading heading;
-    heading.element = data.element + ref.base[BaseElement];
+    heading.element = data.element + ref.Base(BaseElement);
     heading.level   = data.level;
     heading.source  = {ref.Source(data.source.first), ref.Source(data.source.last)};
     heading.target  = {ref.Source(data.target.first), ref.Source(data.target.last)};
@@ -789,46 +897,43 @@ SemanticHeading ReadHeading(const void* owner, std::size_t at, std::size_t& hint
 SemanticNavigation ReadNavigation(const void* owner, std::size_t at, std::size_t& hint) noexcept
 {
     const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
-    const auto ref    = index.Find(BaseNavigation, at, hint);
-    auto item         = ref.entry->body->navigation[at - ref.base[BaseNavigation]];
-    item.element += ref.base[BaseElement];
+    const auto ref    = LocateEntry(index, BaseNavigation, at, hint);
+    auto item         = ref.entry->body->navigation[at - ref.Base(BaseNavigation)];
+    item.element += ref.Base(BaseElement);
     item.target = {ref.Source(item.target.first), ref.Source(item.target.last)};
     return item;
 }
 SemanticDiagnostic ReadDiagnostic(const void* owner, std::size_t at, std::size_t& hint) noexcept
 {
     const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
-    const auto ref    = index.Find(BaseDiagnostic, at, hint);
-    auto item         = ref.entry->body->diagnostics[at - ref.base[BaseDiagnostic]];
-    item.element += ref.base[BaseElement];
+    const auto ref    = LocateEntry(index, BaseDiagnostic, at, hint);
+    auto item         = ref.entry->body->diagnostics[at - ref.Base(BaseDiagnostic)];
+    item.element += ref.Base(BaseElement);
     item.source = {ref.Source(item.source.first), ref.Source(item.source.last)};
     return item;
 }
-// The piece where merged record `at` of a partition starts (spans or runs).
-template <class Piece>
-const Piece& StartPiece(
-    const SemanticBlockRef& ref, const std::vector<Piece>& pieces, bool joins, SemanticBase kind, std::size_t at, std::size_t& local) noexcept
+// The piece where merged record `at` of a partition starts (spans or runs), given the record's base in its block.
+std::size_t StartPieceIndex(std::size_t base, bool joins, std::size_t at) noexcept
 {
-    local = at - ref.base[kind] + (joins ? 1u : 0u);
-    return pieces[local];
+    return at - base + (joins ? 1u : 0u);
 }
 std::size_t RunStart(const SemanticProjectionIndex& index, std::size_t at, std::size_t& hint) noexcept
 {
-    const auto ref = index.Find(BaseRun, at, hint);
-    std::size_t local{};
-    return StartPiece(ref, ref.entry->body->runs, ref.entry->runJoins, BaseRun, at, local).start + ref.base[BaseDisplay];
+    const auto ref = LocateEntry(index, BaseRun, at, hint);
+    return ref.entry->body->runs[StartPieceIndex(ref.Base(BaseRun), ref.entry->runJoins, at)].start + ref.Base(BaseDisplay);
 }
 StyleRun ReadRun(const void* owner, std::size_t at, std::size_t& hint) noexcept
 {
-    const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
-    const auto ref    = index.Find(BaseRun, at, hint);
-    std::size_t local{};
-    const auto& runs  = ref.entry->body->runs;
-    const auto& piece = StartPiece(ref, runs, ref.entry->runJoins, BaseRun, at, local);
-    StyleRun run{piece.start + ref.base[BaseDisplay], 0u, piece.flags, piece.heading};
+    const auto& index  = *static_cast<const SemanticProjectionIndex*>(owner);
+    const auto ref     = LocateEntry(index, BaseRun, at, hint);
+    const auto& runs   = ref.entry->body->runs;
+    const auto local   = StartPieceIndex(ref.Base(BaseRun), ref.entry->runJoins, at);
+    const auto display = ref.Base(BaseDisplay);
+    const auto& piece  = runs[local];
+    StyleRun run{piece.start + display, 0u, piece.flags, piece.heading};
     std::size_t end{};
     if (local + 1u < runs.size())
-        end = runs[local + 1u].start + ref.base[BaseDisplay];
+        end = runs[local + 1u].start + display;
     else if (at + 1u < index.runs)
     {
         auto next = hint;
@@ -839,24 +944,21 @@ StyleRun ReadRun(const void* owner, std::size_t at, std::size_t& hint) noexcept
     run.length = end - run.start;
     return run;
 }
-DisplaySpan SpanPiece(const SemanticBlockRef& ref, const DisplaySpan& piece) noexcept
-{
-    return {{ref.Source(piece.source.first), ref.Source(piece.source.last)}, Shift(piece.display, ref.base[BaseDisplay]), piece.kind, piece.primary};
-}
 std::size_t SpanStart(const SemanticProjectionIndex& index, std::size_t at, std::size_t& hint) noexcept
 {
-    const auto ref = index.Find(BaseSpan, at, hint);
-    std::size_t local{};
-    return StartPiece(ref, ref.entry->body->spans, ref.entry->spanJoins, BaseSpan, at, local).display.first + ref.base[BaseDisplay];
+    const auto ref = LocateEntry(index, BaseSpan, at, hint);
+    return ref.entry->body->spans[StartPieceIndex(ref.Base(BaseSpan), ref.entry->spanJoins, at)].display.first + ref.Base(BaseDisplay);
 }
 DisplaySpan ReadSpanAt(const SemanticProjectionIndex& index, std::size_t at, std::size_t& hint) noexcept
 {
-    const auto ref = index.Find(BaseSpan, at, hint);
-    std::size_t local{};
-    const auto& spans = ref.entry->body->spans;
-    auto span         = SpanPiece(ref, StartPiece(ref, spans, ref.entry->spanJoins, BaseSpan, at, local));
+    const auto ref     = LocateEntry(index, BaseSpan, at, hint);
+    const auto& spans  = ref.entry->body->spans;
+    const auto local   = StartPieceIndex(ref.Base(BaseSpan), ref.entry->spanJoins, at);
+    const auto display = ref.Base(BaseDisplay);
+    const auto& piece  = spans[local];
+    DisplaySpan span{{ref.Source(piece.source.first), ref.Source(piece.source.last)}, Shift(piece.display, display), piece.kind, piece.primary};
     if (local + 1u < spans.size())
-        span.display.last = spans[local + 1u].display.first + ref.base[BaseDisplay];
+        span.display.last = spans[local + 1u].display.first + display;
     else if (at + 1u < index.spans)
     {
         auto next         = hint;
@@ -873,46 +975,47 @@ DisplaySpan ReadSpan(const void* owner, std::size_t at, std::size_t& hint) noexc
     return ReadSpanAt(*static_cast<const SemanticProjectionIndex*>(owner), at, hint);
 }
 // Source format runs: the s-th run starting in a block's gap or own pieces.
-StyleRun SourcePiece(const SemanticBlockRef& ref, std::size_t local) noexcept
+StyleRun SourcePiece(const LocatedEntry& ref, std::size_t local) noexcept
 {
     const auto& entry = *ref.entry;
     const auto gap    = GapPieces(entry);
+    const auto source = ref.Base(BaseSource);
     if (local < gap)
     {
         if (entry.body->gapRuns.empty())
-            return {ref.base[BaseSource] - entry.gap, entry.gap, Regular, 0u};
+            return {source - entry.gap, entry.gap, Regular, 0u};
         auto piece = entry.body->gapRuns[local];
-        piece.start += ref.base[BaseSource];
+        piece.start += source;
         return piece;
     }
     auto piece = entry.body->sourceRuns[local - gap];
-    piece.start += ref.base[BaseSource];
+    piece.start += source;
     return piece;
 }
-std::size_t SourceStartPiece(const SemanticBlockRef& ref, std::size_t at) noexcept
+std::size_t SourceStartPiece(const LocatedEntry& ref, std::size_t at) noexcept
 {
     const auto& entry = *ref.entry;
     const auto gap    = GapPieces(entry);
     const auto skip   = gap && ! entry.sourceGapStarts ? 1u : 0u;
     const auto starts = gap - skip;
-    const auto s      = at - ref.base[BaseSourceRun];
+    const auto s      = at - ref.Base(BaseSourceRun);
     if (s < starts)
         return s + skip;
     return gap + (s - starts) + (entry.body->sourceRuns.empty() || ! entry.sourceRunJoins ? 0u : 1u);
 }
 std::size_t SourceRunStart(const SemanticProjectionIndex& index, std::size_t at, std::size_t& hint) noexcept
 {
-    const auto ref = index.Find(BaseSourceRun, at, hint);
+    const auto ref = LocateEntry(index, BaseSourceRun, at, hint);
     return SourcePiece(ref, SourceStartPiece(ref, at)).start;
 }
 StyleRun ReadSourceRun(const void* owner, std::size_t at, std::size_t& hint) noexcept
 {
     const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
-    const auto ref    = index.Find(BaseSourceRun, at, hint);
+    const auto ref    = LocateEntry(index, BaseSourceRun, at, hint);
     const auto local  = SourceStartPiece(ref, at);
     auto run          = SourcePiece(ref, local);
     std::size_t end{};
-    if (at + 1u < index.End(ref, BaseSourceRun))
+    if (at + 1u < ref.End(BaseSourceRun))
         end = SourcePiece(ref, SourceStartPiece(ref, at + 1u)).start;
     else if (at + 1u < index.sourceRuns)
     {
@@ -927,8 +1030,8 @@ StyleRun ReadSourceRun(const void* owner, std::size_t at, std::size_t& hint) noe
 wchar_t ReadDisplayUnit(const void* owner, std::size_t at, std::size_t& hint) noexcept
 {
     const auto& index = *static_cast<const SemanticProjectionIndex*>(owner);
-    const auto ref    = index.Find(BaseDisplay, at, hint);
-    return ref.entry->body->display[at - ref.base[BaseDisplay]];
+    const auto ref    = LocateEntry(index, BaseDisplay, at, hint);
+    return ref.entry->body->display[at - ref.Base(BaseDisplay)];
 }
 bool DisplayPiece(const void* owner, std::size_t first, std::size_t last, std::wstring_view& view, std::size_t& hint) noexcept
 {
@@ -938,10 +1041,11 @@ bool DisplayPiece(const void* owner, std::size_t first, std::size_t last, std::w
         view = {};
         return true;
     }
-    const auto ref = index.Find(BaseDisplay, first, hint);
-    if (last > index.End(ref, BaseDisplay))
+    const auto ref  = LocateEntry(index, BaseDisplay, first, hint);
+    const auto base = ref.Base(BaseDisplay);
+    if (last > base + ref.entry->body->display.size())
         return false;
-    view = std::wstring_view(ref.entry->body->display).substr(first - ref.base[BaseDisplay], last - first);
+    view = std::wstring_view(ref.entry->body->display).substr(first - base, last - first);
     return true;
 }
 std::wstring_view SliceDisplay(const void* owner, std::size_t first, std::size_t last, std::wstring& buffer, std::size_t& hint)
@@ -954,9 +1058,10 @@ std::wstring_view SliceDisplay(const void* owner, std::size_t first, std::size_t
     buffer.reserve(last - first);
     for (auto at = first; at < last;)
     {
-        const auto ref = index.Find(BaseDisplay, at, hint);
-        const auto end = std::min(last, index.End(ref, BaseDisplay));
-        buffer.append(std::wstring_view(ref.entry->body->display).substr(at - ref.base[BaseDisplay], end - at));
+        const auto ref  = LocateEntry(index, BaseDisplay, at, hint);
+        const auto base = ref.Base(BaseDisplay);
+        const auto end  = std::min(last, base + ref.entry->body->display.size());
+        buffer.append(std::wstring_view(ref.entry->body->display).substr(at - base, end - at));
         at = end;
     }
     return buffer;
@@ -1124,6 +1229,7 @@ private:
         const auto& root = index_->root;
         if (root.empty() || offset < root.front().base[BaseSource])
             return {};
+        ++testSemanticIndexSearches;
         const auto leaf =
             static_cast<std::size_t>(
                 std::upper_bound(
@@ -1231,13 +1337,18 @@ std::size_t SpanAtDisplay(const SemanticProjectionIndex& index, std::size_t offs
 {
     if (offset >= index.displayLength)
         return index.spans;
-    const auto ref    = index.Find(BaseDisplay, offset, hint);
+    const auto ref    = LocateEntry(index, BaseDisplay, offset, hint);
     const auto& spans = ref.entry->body->spans;
-    const auto local  = offset - ref.base[BaseDisplay];
+    const auto local  = offset - ref.Base(BaseDisplay);
     const auto piece  = static_cast<std::size_t>(std::upper_bound(spans.begin(), spans.end(), local, [](std::size_t value, const DisplaySpan& span) {
         return value < span.display.last;
     }) - spans.begin());
-    return ref.base[BaseSpan] + piece - (ref.entry->spanJoins ? 1u : 0u);
+    return ref.Base(BaseSpan) + piece - (ref.entry->spanJoins ? 1u : 0u);
+}
+// A reader's hint naming a piece's block: the span read next starts from it instead of searching the index.
+std::size_t HintOf(const SemanticProjectionIndex& index, const SemanticBlockRef& ref) noexcept
+{
+    return ref.root >= index.root.size() ? kTailHint : ((ref.root << 8u) | ref.index) + 1u;
 }
 struct Primaries
 {
@@ -1250,13 +1361,18 @@ Primaries FindPrimaries(const SemanticProjectionIndex& index, std::size_t offset
     std::size_t hint{};
     if (const auto current = lookup.AtOrBefore(offset); current.Valid())
     {
+        hint           = HintOf(index, current.ref);
         result.current = ReadSpanAt(index, MergedSpan(current), hint);
         if (result.current->source.first)
             if (const auto previous = lookup.AtOrBefore(result.current->source.first - 1u); previous.Valid())
+            {
+                hint            = HintOf(index, previous.ref);
                 result.previous = ReadSpanAt(index, MergedSpan(previous), hint);
+            }
     }
     for (auto next = lookup.After(offset); next.Valid(); next = lookup.After(next.first))
     {
+        hint            = HintOf(index, next.ref);
         const auto span = ReadSpanAt(index, MergedSpan(next), hint);
         if (span.source.first > offset)
         {
@@ -1280,6 +1396,23 @@ bool ValidAffinityValue(MappingAffinity affinity) noexcept
     return affinity == MappingAffinity::Leading || affinity == MappingAffinity::Trailing;
 }
 } // namespace
+std::size_t RunAtDisplay(const SemanticDocument& document, std::size_t offset) noexcept
+{
+    const auto& index = *SemanticExtensionAccess::ProjectionIndex(document);
+    if (offset >= index.displayLength)
+        return index.runs;
+    std::size_t hint{};
+    const auto ref   = LocateEntry(index, BaseDisplay, offset, hint);
+    const auto& runs = ref.entry->body->runs;
+    const auto local = offset - ref.Base(BaseDisplay);
+    // The last piece of the block that starts at or before offset; none means the run that continues into the block.
+    const auto after = static_cast<std::size_t>(
+        std::upper_bound(runs.begin(), runs.end(), local, [](std::size_t value, const StyleRun& run) { return value < run.start; }) - runs.begin());
+    // Merged run of piece p: the runs that start before the block, plus p, less the first piece when it continues the
+    // previous block's last run.
+    const auto base = ref.Base(BaseRun);
+    return after ? base + (after - 1u) - (ref.entry->runJoins ? 1u : 0u) : (base ? base - 1u : 0u);
+}
 } // namespace Detail
 SourceResult SemanticDisplayMap::TryToDisplay(std::size_t offset, MappingAffinity affinity, std::size_t& output) const noexcept
 {
@@ -1910,6 +2043,74 @@ struct SemanticBuilder::Preparation
         const auto* extensions = document->extensions_.get();
         return extensions ? extensions->images.size() + extensions->maths.size() + extensions->diagrams.size() : 0u;
     }
+    // Where a parse stores a node: its stored block and its place in that block. Two parses hold the same subtree (records,
+    // inlines, block identities) exactly when these are equal, since a stored block is immutable and shared by pointer.
+    struct SyntaxOrigin
+    {
+        const Detail::StoredBlock* block{};
+        std::size_t local{};
+        bool operator==(const SyntaxOrigin&) const = default;
+    };
+    static SyntaxOrigin SyntaxOriginOf(const MarkdownSyntax& syntax, std::size_t node, std::size_t& hint) noexcept
+    {
+        const auto& storage = Detail::MarkdownSyntaxAccess::Storage(syntax);
+        if (! node || node > storage.Total(Detail::StoredKind::Node))
+            return {};
+        const auto at = Detail::Locate(storage, Detail::StoredKind::Node, node - 1u, hint);
+        return {at.block, node - 1u - at.Base(Detail::StoredKind::Node)};
+    }
+    // The units two texts share at their start (at most limit), compared a stored piece at a time where both texts hold the
+    // range in one piece (a keystroke compares the whole document), a unit at a time across piece edges (plan item W7.1).
+    static std::size_t CommonPrefix(const TextSequence& a, const TextSequence& b, std::size_t limit) noexcept
+    {
+        const Detail::TextUnits x(a), y(b);
+        std::size_t at = 0u;
+        while (at < limit)
+        {
+            auto chunk = std::min<std::size_t>(limit - at, 1024u);
+            std::wstring_view p, q;
+            while (chunk > 8u && ! (x.Piece(at, at + chunk, p) && y.Piece(at, at + chunk, q)))
+                chunk /= 4u;
+            if (chunk <= 8u)
+            {
+                // Across a piece edge: the next units one by one, then pieces again.
+                for (const auto end = std::min(limit, at + 16u); at < end; ++at)
+                    if (a[at] != b[at])
+                        return at;
+                continue;
+            }
+            const auto same = static_cast<std::size_t>(std::mismatch(p.begin(), p.end(), q.begin()).first - p.begin());
+            at += same;
+            if (same < chunk)
+                return at;
+        }
+        return at;
+    }
+    // The units two texts share at their end (at most limit), compared the same way from the end.
+    static std::size_t CommonSuffix(const TextSequence& a, const TextSequence& b, std::size_t limit) noexcept
+    {
+        const Detail::TextUnits x(a), y(b);
+        std::size_t matched = 0u;
+        while (matched < limit)
+        {
+            auto chunk = std::min<std::size_t>(limit - matched, 1024u);
+            std::wstring_view p, q;
+            while (chunk > 8u && ! (x.Piece(a.size() - matched - chunk, a.size() - matched, p) && y.Piece(b.size() - matched - chunk, b.size() - matched, q)))
+                chunk /= 4u;
+            if (chunk <= 8u)
+            {
+                for (const auto end = std::min(limit, matched + 16u); matched < end; ++matched)
+                    if (a[a.size() - 1u - matched] != b[b.size() - 1u - matched])
+                        return matched;
+                continue;
+            }
+            const auto same = static_cast<std::size_t>(std::mismatch(p.rbegin(), p.rend(), q.rbegin()).first - p.rbegin());
+            matched += same;
+            if (same < chunk)
+                return matched;
+        }
+        return matched;
+    }
     void PlanReuse(std::shared_ptr<const SemanticDocument> candidate)
     {
         const auto& syntax = *document->syntax_;
@@ -1934,12 +2135,9 @@ struct SemanticBuilder::Preparation
             return CountFullBuild(FullBuild::Capacity);
         // Edit envelope: the unchanged prefix and suffix of the two sources.
         const auto a = oldSyntax.Source(), b = syntax.Source();
-        const auto limit = std::min(a.size(), b.size());
-        std::size_t prefix{}, suffix{};
-        while (prefix < limit && a[prefix] == b[prefix])
-            ++prefix;
-        while (suffix < limit - prefix && a[a.size() - 1u - suffix] == b[b.size() - 1u - suffix])
-            ++suffix;
+        const auto limit  = std::min(a.size(), b.size());
+        const auto prefix = CommonPrefix(a, b, limit);
+        const auto suffix = CommonSuffix(a, b, limit - prefix);
         const auto& nodes = syntax.Nodes();
         for (auto child = nodes[0u].firstChild; child != MarkdownNoNode; child = nodes[child].nextSibling)
             topNodes.push_back(child);
@@ -1951,11 +2149,15 @@ struct SemanticBuilder::Preparation
         const auto newCount = topNodes.size();
         const auto delta    = b.size() - a.size();
         std::size_t leading = 0u, trailing = 0u;
+        // A block is shared only when its top-level node lies at the same place of the same stored block of the parse (the
+        // parser shares an unchanged block by pointer): the whole subtree, every record and every block identity, is then the
+        // one the old block was built from, by construction. A parser's reparsed window, or another parser, shares nothing.
+        std::size_t oldHint{}, newHint{};
         for (; leading < oldCount && leading < newCount; ++leading)
         {
             const auto cut = cuts[leading];
             if (cut.kind != nodes[topNodes[leading]].block.kind || cut.source != nodes[topNodes[leading]].block.source || cut.source.last > prefix ||
-                ! oldIndex.Body(leading)->shareable)
+                ! oldIndex.Body(leading)->shareable || SyntaxOriginOf(oldSyntax, cut.node, oldHint) != SyntaxOriginOf(syntax, topNodes[leading], newHint))
                 break;
         }
         for (; trailing < oldCount - leading && trailing < newCount - leading; ++trailing)
@@ -1963,7 +2165,8 @@ struct SemanticBuilder::Preparation
             const auto cut  = cuts[oldCount - 1u - trailing];
             const auto node = nodes[topNodes[newCount - 1u - trailing]];
             if (cut.kind != node.block.kind || cut.source.first < a.size() - suffix || Shift(cut.source, delta) != node.block.source ||
-                ! oldIndex.Body(oldCount - 1u - trailing)->shareable)
+                ! oldIndex.Body(oldCount - 1u - trailing)->shareable ||
+                SyntaxOriginOf(oldSyntax, cut.node, oldHint) != SyntaxOriginOf(syntax, topNodes[newCount - 1u - trailing], newHint))
                 break;
         }
         // Constructs with document-wide effect in an edited block rebuild everything.
@@ -4871,6 +5074,38 @@ struct SemanticBuilder::Preparation
             result[kind] = static_cast<std::uint32_t>(base[kind] - leaf[kind]);
         return result;
     }
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The negative control of block sharing: a copy of a body (the same values, another object).
+    static std::shared_ptr<const Detail::SemanticBlockBody> CopyBody(const Detail::SemanticBlockBody& from)
+    {
+        auto copy          = std::make_shared<Detail::SemanticBlockBody>();
+        copy->elements     = from.elements;
+        copy->paragraphs   = from.paragraphs;
+        copy->headings     = from.headings;
+        copy->diagnostics  = from.diagnostics;
+        copy->navigation   = from.navigation;
+        copy->display      = from.display;
+        copy->spans        = from.spans;
+        copy->runs         = from.runs;
+        copy->sourceRuns   = from.sourceRuns;
+        copy->gapRuns      = from.gapRuns;
+        copy->primaryOrder = from.primaryOrder;
+        copy->strings      = from.strings;
+        copy->kind         = from.kind;
+        copy->sourceLength = from.sourceLength;
+        copy->topElement   = from.topElement;
+        copy->maths        = from.maths;
+        copy->images       = from.images;
+        copy->diagrams     = from.diagrams;
+        copy->records      = from.records;
+        copy->candidates   = from.candidates;
+        copy->callouts     = from.callouts;
+        copy->absolute     = from.absolute;
+        copy->local        = from.local;
+        copy->shareable    = from.shareable;
+        return copy;
+    }
+#endif
     // The whole publication with the public admission rules, when some block's spans leave its own range (a full build:
     // footnote footers). One linear pass over copies of the source and display text, as the former flat map's was.
     bool AdmitWhole(const Detail::SemanticProjectionIndex& index)
@@ -4896,10 +5131,6 @@ struct SemanticBuilder::Preparation
     // identity) and its subtree is equal apart from the shift; the parser's reuse fact the Release build trusts.
     bool PairingHolds(const Detail::SemanticProjectionIndex& index) const
     {
-#if DXUI_ENABLE_DIAGNOSTICS
-        if (Detail::testSemanticSkipPairingCheck)
-            return true;
-#endif
         const auto& oldIndex     = *previous->projection_;
         const auto& oldNodes     = previous->syntax_->Nodes();
         const auto& newNodes     = document->syntax_->Nodes();
@@ -5085,6 +5316,10 @@ struct SemanticBuilder::Preparation
                 for (const auto& [overridden, replacement] : slugOverrides)
                     if (overridden == block)
                         table = replacement;
+#if DXUI_ENABLE_DIAGNOSTICS
+                if (Detail::testSemanticCopySharedBodies)
+                    return {CopyBody(*ref.entry->body), table, ref.entry, ref.entry->htmlPending};
+#endif
                 return {ref.entry->body, table, ref.entry, ref.entry->htmlPending};
             }
             const auto stage = position == blockCount ? stages.size() - 1u : position - prefix;
@@ -5092,7 +5327,11 @@ struct SemanticBuilder::Preparation
         };
         // The window [windowFirst, windowLast) of new positions, and the old leaves [firstLeaf, lastLeaf] it replaces.
         std::size_t windowFirst = 0u, windowLast = blockCount, firstLeaf = 0u, lastLeaf = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+        const bool chunkAll = ! old || old->root.empty() || ! old->BlockCount() || Detail::testSemanticCopySharedBodies;
+#else
         const bool chunkAll = ! old || old->root.empty() || ! old->BlockCount();
+#endif
         if (! chunkAll)
         {
             const auto oldCount = old->BlockCount();
@@ -5143,9 +5382,8 @@ struct SemanticBuilder::Preparation
             predecessor.sourcePiece = body.sourceRuns.empty() ? std::optional<StyleRun>{} : std::optional(body.sourceRuns.back());
             predecessor.sourceEnd   = previousRef.base[Detail::BaseSource] + body.sourceLength;
         }
-        std::uint64_t copied  = bytesCopied;
-        bool identityMismatch = false;
-        const auto entryFor   = [&](std::size_t position, Bases& at) -> Detail::SemanticBlockEntry
+        std::uint64_t copied = bytesCopied;
+        const auto entryFor  = [&](std::size_t position, Bases& at) -> Detail::SemanticBlockEntry
         {
             const auto from = sourceAt(position);
             Detail::SemanticBlockEntry entry;
@@ -5156,14 +5394,7 @@ struct SemanticBuilder::Preparation
             at[Detail::BaseSource] = nodeStart(position);
             Judge(entry, at, predecessor);
             if (from.old)
-            {
                 copied += sizeof(Detail::SemanticBlockEntry);
-                // Release: a shared block in the rebuilt window still has its top-level node's identity.
-                const auto top = from.body->topElement;
-                if (top != MarkdownNoNode && from.body->elements[top].blockIdentity &&
-                    from.body->elements[top].blockIdentity != nodes[topNodes[position]].identity)
-                    identityMismatch = true;
-            }
             return entry;
         };
         std::vector<Detail::SemanticRootEntry> root(0u);
@@ -5258,11 +5489,6 @@ struct SemanticBuilder::Preparation
                 Failure::FailContract(E_UNEXPECTED);
         }
         copied += root.size() * sizeof(Detail::SemanticRootEntry);
-        if (identityMismatch)
-        {
-            RestartFull(FullBuild::Structure);
-            return false;
-        }
         // The tail.
         {
             auto& tail               = index->tail;
@@ -5310,12 +5536,11 @@ struct SemanticBuilder::Preparation
         if (global && ! AdmitWhole(*index))
             return false;
 #ifdef _DEBUG
-        // Debug: every shared element and paragraph still pairs with the new syntax (kind, shifted range, identity).
-        if (incremental && ! PairingHolds(*index))
-        {
-            RestartFull(FullBuild::Structure);
-            return false;
-        }
+        // Debug proof of the pairing (every shared element and paragraph against the new syntax: kind, shifted range,
+        // subtree and identity). It decides nothing: a failure is counted and reported to the test program, which fails the
+        // test that made it, and the publication is the one Release makes.
+        if (incremental)
+            Detail::RecordSemanticPairingCheck(PairingHolds(*index));
 #endif
         if (document->extensions_)
             document->extensions_->diagnostics.clear();

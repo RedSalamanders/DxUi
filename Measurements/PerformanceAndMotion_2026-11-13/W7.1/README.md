@@ -12,7 +12,8 @@ the edited blocks; every other block, on both sides, is the previous parse's or 
 that encloses it, and with the whole text for the edits of section 4. Measured on `FX8` (a one-character insert, per step):
 - Elements built: **2** against 1,712 on the 65,280-unit document (224 on the 7,936-unit one); display units written:
   **134** against 53,880 (prose insert).
-- Elements and display units copied from the previous publication: **0**.
+- Elements and display units copied from the previous publication: **none**: every block outside the edit is the previous
+  publication's own body, compared by pointer (39 blocks per step on the 7,936-unit document, 258 on the 65,280-unit one).
 - `semanticBytesCopied` at most **12,376 B** and `markdownBytesCopied` at most **6,520 B** (24 KiB is the committed bound
   of each); Markdown source units copied at most the enclosing top-level block plus the next.
 - Neither side falls back to a whole-document build or parse on any of these inserts.
@@ -52,9 +53,8 @@ Every line is asserted by the `Embedded` suite (`TestFx8RebuildsOnlyTheEditedBlo
 | Counter | Committed bound | `FX8` default, Release | `FX8` default, Debug | `FX8` full, Release | `FX8` full, Debug | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | elements built | at most the edited block's elements + 1 | 3 | 3 | 3 | 3 | met |
-| elements copied | 0 | 0 | 0 | 0 | 0 | met |
+| blocks outside the edit | each the previous publication's own body (compared by pointer) | all (39 per step) | all (39 per step) | all (258 per step) | all (258 per step) | met |
 | display units written | at most the edited block's display units | 1,490 | 1,490 | 12,990 | 12,990 | met |
-| display units copied | 0 | 0 | 0 | 0 | 0 | met |
 | `semanticBytesCopied` | at most 24 KiB (24,576 B) | 10,664 | 10,680 | 12,360 | 12,376 | met |
 | `markdownBytesCopied` | at most 24 KiB beyond the rebuilt window | 3,496 | 3,536 | 6,472 | 6,520 | met |
 | `markdownSourceUnitsCopied` | at most the enclosing block + the next | 1,501 | 1,501 | 13,001 | 13,001 | met |
@@ -62,7 +62,7 @@ Every line is asserted by the `Embedded` suite (`TestFx8RebuildsOnlyTheEditedBlo
 | `identityMapNodes` (pairing index entries) | 0 | 0 | 0 | 0 | 0 | met |
 | semantic full builds | 0 | 0 | 0 | 0 | 0 | met |
 | parser whole-text parses | 0 | 0 | 0 | 0 | 0 | met |
-| map bytes at the cap | at most display text + spans (`TestSemanticProjectionPerInsertWorkAtCapacity`) | 192,666 against 192,666 | 192,666 against 192,666 | (one document at the cap, not per shape) | | met |
+| map bytes at the cap | at most display text + spans (`TestSemanticProjectionPerInsertWorkAtCapacity`) | 247,256 against 192,666 (Release) | not measured | (one document at the cap, not per shape) | | **not met** (+28.3 %) |
 
 Maximum over the sites of the replay (prose, fence, next to the table, Enter) and the editor run, per step. The three bounds
 that depend on the edited block, by site (measured maximum of 100 steps against the largest bound over those steps; the
@@ -94,8 +94,8 @@ The editor run, by phase (same form):
 | full | table-insert | 30 | 2 of 2 | 120 of 120 | 122 of 209 |
 
 The map line: `TestSemanticProjectionPerInsertWorkAtCapacity` (`EditorControls`, a 63,107-unit document with 804 elements and
-342 top-level blocks) holds the map's bytes to at most its display text plus spans: **192,666 B against 192,666 B**
-(Release and Debug; the former dense map was 1,328,608 B). Its per-insert figures there: elements built 3.0 (edited block
+342 top-level blocks) measures the map: its display text plus spans are 192,666 B, and what it holds is **247,256 B**
+(Release; section 9), so the line is not met; the former dense map was 1,328,608 B. Its per-insert figures there: elements built 3.0 (edited block
 2.0), display units written 116.5 (edited block 116.5), identity map nodes 0.
 
 Every line of the table is met on `FX8`. The lowered-bound runs of [negative-controls.txt](receipts/negative-controls.txt)
@@ -118,9 +118,9 @@ true by construction and not measured, and both counters are gone (section 8).
 | Counter (per step, maximum) | prose insert (40) | Enter (10) | fence insert (30) | next to the table (30) |
 | --- | --- | --- | --- | --- |
 | elements built | 1,712 to 2 | 1,713 to 3 | 1,713 to 2 | 1,713 to 2 |
-| elements copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| elements copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | display units written | 53,880 to 134 | 53,881 to 135 | 53,911 to 12,920 | 53,941 to 120 |
-| display units copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| display units copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | `semanticBytesCopied` | not counted to 12,136 | not counted to 12,360 | not counted to 12,248 | not counted to 12,248 |
 | `markdownBytesCopied` | not counted to 3,624 | not counted to 6,472 | not counted to 3,672 | not counted to 3,880 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 12,931 | not counted to 122 |
@@ -134,9 +134,9 @@ true by construction and not measured, and both counters are gone (section 8).
 | Counter (per step, maximum) | prose insert (40) | Enter (10) | fence insert (30) | next to the table (30) |
 | --- | --- | --- | --- | --- |
 | elements built | 224 to 2 | 225 to 3 | 225 to 2 | 225 to 2 |
-| elements copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| elements copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | display units written | 6,445 to 134 | 6,446 to 135 | 6,476 to 1,420 | 6,506 to 120 |
-| display units copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| display units copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | `semanticBytesCopied` | not counted to 10,440 | not counted to 10,664 | not counted to 10,552 | not counted to 10,552 |
 | `markdownBytesCopied` | not counted to 3,176 | not counted to 3,336 | not counted to 3,352 | not counted to 3,384 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 1,431 | not counted to 122 |
@@ -150,9 +150,9 @@ true by construction and not measured, and both counters are gone (section 8).
 | Counter (per step, maximum) | prose insert (40) | Enter (10) | fence insert (30) | next to the table (30) |
 | --- | --- | --- | --- | --- |
 | elements built | 1,712 to 2 | 1,713 to 3 | 1,713 to 2 | 1,713 to 2 |
-| elements copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| elements copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | display units written | 53,880 to 134 | 53,881 to 135 | 53,911 to 12,920 | 53,941 to 120 |
-| display units copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| display units copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | `semanticBytesCopied` | not counted to 12,152 | not counted to 12,376 | not counted to 12,264 | not counted to 12,264 |
 | `markdownBytesCopied` | not counted to 3,664 | not counted to 6,520 | not counted to 3,712 | not counted to 3,920 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 12,931 | not counted to 122 |
@@ -166,9 +166,9 @@ true by construction and not measured, and both counters are gone (section 8).
 | Counter (per step, maximum) | prose insert (40) | Enter (10) | fence insert (30) | next to the table (30) |
 | --- | --- | --- | --- | --- |
 | elements built | 224 to 2 | 225 to 3 | 225 to 2 | 225 to 2 |
-| elements copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| elements copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | display units written | 6,445 to 134 | 6,446 to 135 | 6,476 to 1,420 | 6,506 to 120 |
-| display units copied | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
+| display units copied | not counted; counter removed | not counted; counter removed | not counted; counter removed | not counted; counter removed |
 | `semanticBytesCopied` | not counted to 10,456 | not counted to 10,680 | not counted to 10,568 | not counted to 10,568 |
 | `markdownBytesCopied` | not counted to 3,216 | not counted to 3,376 | not counted to 3,392 | not counted to 3,424 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 1,431 | not counted to 122 |
@@ -231,12 +231,15 @@ made for them.
      block of a leaf, 71,288 B at the document's end (fresh parses of a 65,512-line document), 71,272 B next to the first
      leaf boundary after earlier inserts (`TestFx8BlockStorage`, 15 positions, each on a fresh parse and then in turn on one
      session; section 8).
-   - The semantic index: a publication of up to 32,768 top-level blocks has 512 to 2,048 leaves (16 to 64 blocks each) and a
-     root of one 88-byte entry per leaf, so **45 to 180 KB** of root, rewritten on every edit. This is an estimate from the
-     entry size (`sizeof` of the root entry and the leaf bounds), **not measured**: no test builds a document of 32,768
-     top-level blocks.
-   - The semantic map at the cap is not affected: `TestSemanticProjectionPerInsertWorkAtCapacity` holds the map's bytes to
-     at most its display text plus spans on a 64 Ki-unit document (192,666 B against 192,666 B).
+   - The semantic index, measured at the cap (`TestSemanticSeamIndexAtTheCap`, `DXUI_SEMANTIC_SEAM_CAP=1`, Release,
+     section 9): no shape with paragraphs publishes more than about 4,080 top-level blocks (`MaximumParagraphs`); at 4,080
+     blocks (rules, blank-separated rules, paragraphs, HTML comments, fences, headings) the root is 64 leaves, 5,632 to
+     5,720 B, and an insert copies at most 12,688 B. Link reference definitions make no paragraph: 9,362 top-level blocks in
+     65,534 units publish, 147 leaves, a 12,936-B root, and every edit of them is a whole build (`References`). The former
+     estimate of 45 to 180 KB for 32,768 blocks described documents that cannot publish.
+   - The semantic map at the cap: its storage is **247,256 B against 192,666 B** of display text plus spans (+28.3 %,
+     section 9), so the line `map bytes at the cap at most display text plus spans` is **not met** as worded; the former
+     figure compared a sum with itself.
 2. **The derived list document: 201 source units copied on average and 222 at most, against a bound of 121 to 160.** An
    insert in a list item of `FX8` with a list added (the parser tests' `WithFrontMatterAndList`) copies 201 source units on
    average of 40 inserts and 222 at the last, against 121 to 160 for its enclosing block and the next (the block grows with
@@ -293,7 +296,6 @@ Shown (measured or asserted by a run recorded in the receipts):
 - The map's bytes at the cap (`TestSemanticProjectionPerInsertWorkAtCapacity`).
 
 Inferred (not measured here):
-- The semantic index root of 45 to 180 KB for 32,768 top-level blocks: from the 88-byte root entry and leaves of 16 to 64 blocks.
 - The cause of the first parse's rise in requested bytes (the staging vectors and the stored copy): read from the code by the
   landed commit, not measured by kind.
 - That the bounds hold for documents other than `FX8` (they are committed for `FX8` only).
@@ -498,3 +500,33 @@ single test required, on the parts that hold it (front matter: the `RichMarkdown
 
 Together they compare 22,449 and 11,482 edits in Release (`alone-release-*.log`), the counts of the single test. The longest,
 alone under ASan, took 54.0 s on this shared machine, a fifth of the deadline.
+
+## 9. Corrections of the semantic half (1 December 2026)
+
+Measured on the corrected tree in Release, x64, on the same shared machine (WARP, embedded host); details in the commit
+messages.
+
+- **Shared blocks and identities.** A block is shared only when its top-level node lies at the same place of the same stored
+  parse block (pointer comparison), in Debug and Release alike; Debug's full check of every shared element and paragraph now
+  only counts, and the test programs fail on a count (`[W7.1-VERIFY]` lines: Debug `EditorControls` 6,871 checks, `Embedded`
+  3,138, 0 failed). Release before the correction published stale identities (`TestSemanticSeamTableThenBlankLineEdit`:
+  element 7 identity 8 against 9; one builder fed by a second parser: 51 of 202 elements).
+- **The two semantic lines that could not fail** (`semanticElementsCopied`, `semanticDisplayUnitsCopied`) are removed; the
+  gate compares every block outside the edit by pointer instead, and its negative control (a builder that publishes a
+  copy of each body it would share, a product-side seam) fails 3 of 3 steps.
+- **The cost of a keystroke with layout** (`DxUi.EmbeddedTests.exe --measure-fx8-keystroke`: `FX8` full through the editor,
+  60 timed prose inserts per process, the two binaries alternated 12 times in one session, 720 keystrokes each): before the
+  semantic storage (`c43e82760`, built with the same harness) median **17.23 ms** (quartiles 15.92 and 18.44 ms); after the
+  correction median **17.89 ms** (quartiles 16.28 and 19.08 ms), **+3.8 %**, within the 5 % the item allows. Before the
+  correction the same measurement gave 18.61 ms against 28.23 ms (+51.7 %); a stack sampler inside the test process and
+  per-call-site read counts named the readers that paid: a task scan over every element on every preparation turn (133,770
+  element reads per keystroke, now once per publication), the edit envelope compared unit by unit through the source
+  sequence (now a stored piece at a time), style-run lookups by binary search through the run sequence (now one index
+  search), and three geometry readers that opened a new sequence per read.
+- **Reads, for information** (not judged; `DXUI_SEMANTIC_SEAM_TIMING=1`, `FX8` full, Release): an element in order 48 ns
+  (6.6 ns before the storage), a display unit 6.0 ns (1.1), a span 19 ns (2.2), a style run 19 ns (2.5), a source-to-display
+  query 264 ns (12.8), a display-to-source query 76 ns (9.8). What remains: each element read resolves its name, destination
+  and title and adds its block's bases; a source-to-display query makes 3 index searches and builds about 7 full block
+  references through the primary lookup; a display-to-source query makes 2 searches. A parse and semantic build of a
+  keystroke without layout: 0.88 and 0.61 ms.
+- **The index at the cap** and **the map's storage**: section 4.

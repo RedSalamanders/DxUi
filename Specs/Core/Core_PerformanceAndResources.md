@@ -395,13 +395,15 @@ snapshot, delta and receipt.
   `RichTextEditor`'s cooperative content preparation counts `preparationTurns`.
   A publication stores one immutable block per top-level block behind a two-level index, and a semantic build shares every
   unchanged block (and index leaf) with the publication it was built from. It counts the top-level blocks it takes from
-  that publication instead of building (`semanticBlocksReused`) and what it copies: elements (`semanticElementsCopied`)
-  and display units (`semanticDisplayUnitsCopied`), both 0 since a shared block is not copied, and the bytes it copies
-  from the previous publication (`semanticBytesCopied`): the index entries of the shared blocks in the leaves it
-  re-chunks, the index root, the shifted document-level math, image and diagram records and replaced heading slug
-  tables. On `FX8` an insert copies at most 24 KiB there (about 12 KB measured on FX8 full), a figure committed for
-  `FX8`: the index root grows with the number of leaves, and for a document of up to 32,768 top-level blocks (512 to
-  2,048 leaves of 88-byte entries) it is estimated at 45 to 180 KB, not measured. A build that reused blocks counts
+  that publication instead of building (`semanticBlocksReused`) and the bytes it copies from the previous publication
+  (`semanticBytesCopied`): the index entries of the shared blocks in the leaves it re-chunks, the index root, the
+  shifted document-level math, image and diagram records and replaced heading slug tables. That no element or display
+  unit is copied is checked by pointer: the `FX8` gate requires every block outside the edit to be the previous
+  publication's own body, and its negative control (a builder that publishes a copy of each body it would share) fails it.
+  On `FX8` an insert copies at most 24 KiB there (about 12 KB measured on FX8 full), a figure committed for `FX8`: the
+  index root grows with the number of leaves. Measured at the editor's cap: a document with paragraphs publishes at most
+  about 4,080 top-level blocks (64 leaves, a 5,632 to 5,720-byte root, at most 12,688 bytes copied per insert); link
+  reference definitions publish 9,362 (147 leaves, a 12,936-byte root, every edit a whole build). A build that reused blocks counts
   `semanticIncrementalBuilds`; every other build counts exactly one cause: `semanticFullBuildNoPrevious`, `Presentation`,
   `Footnotes`, `References`, `FrontMatter`, `Abbreviations`, `Capacity` or `Structure`. `identityMapNodes` counts the old Markdown
   nodes the parser puts into the pairing index of a gap whose old nodes are not in source order: a gap in order is

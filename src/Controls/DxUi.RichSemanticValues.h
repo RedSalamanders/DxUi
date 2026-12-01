@@ -11,9 +11,9 @@ namespace DxUi::RichText::Detail
 {
 // Library-private construction of a semantic publication's map. The builder
 // moves its display text and spans in and lends the immutable syntax source,
-// which the map keeps alive through sourceOwner instead of copying it. Debug
-// builds run the complete public admission validation; every configuration
-// rejects ambiguous primary ownership.
+// which the map keeps alive through sourceOwner instead of copying it. Every
+// configuration runs the complete public admission validation and rejects
+// ambiguous primary ownership.
 struct SourceDisplayMapAccess
 {
     [[nodiscard]] static SourceResult TryBuildBorrowed(std::shared_ptr<const void> sourceOwner,
@@ -43,10 +43,29 @@ struct SemanticDisplayMapAccess
 // last display span before it publishes the map, a malformed publication that
 // map validation must refuse in every configuration (a fatal contract failure).
 extern thread_local unsigned testSemanticMapDefect;
-// Test seams of the negative control for the pairing of shared blocks (plan item W7.1): while nonzero, the builder gives the
-// first shared block of an incremental publication the wrong top-level node, and the second skips Debug's pairing check.
-extern thread_local unsigned testSemanticMisPairSharedBlock, testSemanticSkipPairingCheck;
+// Test seams of the pairing of shared blocks (plan item W7.1): while testSemanticMisPairSharedBlock is nonzero, the builder
+// gives the first shared block of an incremental publication the wrong top-level node; while testSemanticCopySharedBodies is
+// nonzero, it publishes a copy of every body it would share (both are negative controls).
+extern thread_local unsigned testSemanticMisPairSharedBlock, testSemanticCopySharedBodies;
+// Work of the readers of a semantic publication on the calling thread (plan item W7.1): index searches (a binary search of the
+// root and a leaf) and block references built with every base.
+extern thread_local std::uint64_t testSemanticIndexSearches, testSemanticBlockRefs;
 #endif
+// Debug's proof of the pairing of shared blocks (plan item W7.1). Every incremental Debug publication checks every element
+// and paragraph of every shared block against the new syntax; the check decides nothing (the publication is Release's), it
+// is counted here, and a failure is reported to the observer a test program installs, which fails the test under way. The
+// test programs print the totals per suite and require no failure. Release never checks, so its totals stay zero.
+struct SemanticPairingTotals
+{
+    std::uint64_t checked{}, failed{};
+};
+SemanticPairingTotals ReadSemanticPairingTotals() noexcept;
+void RecordSemanticPairingCheck(bool holds) noexcept;
+// Returns the previous observer; nullptr removes it. Called on the building thread, after the failure is counted.
+using SemanticPairingObserver = void (*)(std::uint64_t failed) noexcept;
+SemanticPairingObserver SetSemanticPairingObserverForTest(SemanticPairingObserver observer) noexcept;
+// A negative control that makes a failure on purpose takes it back, so the suite's total stays the count of real ones.
+void ForgetSemanticPairingFailuresForTest(std::uint64_t count) noexcept;
 struct SemanticValueUnit
 {
     MarkdownRange source;
