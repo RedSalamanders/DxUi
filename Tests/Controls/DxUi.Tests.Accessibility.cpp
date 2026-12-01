@@ -1,4 +1,5 @@
 #include "Controls.Tests.AccessibilityClientGate.h"
+#include "Controls.Tests.AccessibilityScrolledControls.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FormAccessibility.h"
 #include "Controls.Tests.GridMultilineFixtures.h"
@@ -12166,6 +12167,8 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityGridFragmentsRespectAncestorScrollPanelClipping);
     DXUI_RUN_TEST(TestAccessibilityProviderPointHitsClipAndTranslateScrollPanelChildren);
     DXUI_RUN_TEST(TestAccessibilityPointHitsFollowAWheelScroll);
+    DXUI_RUN_TEST(TestAccessibilityScrolledControlsWindowOffscreenAgreesWithBounds);
+    DXUI_RUN_TEST(TestAccessibilityScrolledControlsEmbeddedOffscreenAgreesWithBounds);
     DXUI_RUN_TEST(TestAccessibilityRefusesAForgedTargetProperty);
     DXUI_RUN_TEST(TestAccessibilityProviderExposesGridCellToggleAndRangePatterns);
     DXUI_RUN_TEST(TestAccessibilityProviderExposesSliderRangeValuePattern);
