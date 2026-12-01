@@ -476,7 +476,9 @@ A native window host gives its video memory back when its own window is minimize
 `SWP_HIDEWINDOW`). It releases its swap chain, and a `Flush` of DxUi's own immediate context straight after the release is
 what returns the chain's memory to the system, whether or not other windows of the thread are still shown. When no other
 native window or popup on the thread still presents, it also trims DxUi's own device (`ClearResources`, `ClearState` and
-`Flush`, `Trim`); a window that has released does nothing more until it has a swap chain again. The restore or show
+`Flush`, `Trim`), or later, once, when the last such window closes; a window that has released does nothing more until it
+has a swap chain again. A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
+of its own window waits for the frame being drawn to end: that frame presents nothing, and the release follows it. The restore or show
 (`WM_SIZE`, `WM_SHOWWINDOW`, or `SetWindowPos(SWP_SHOWWINDOW)`, which sends no `WM_SHOWWINDOW`) paints one whole frame,
 which creates the chain again. A hidden window used to keep its chain, so a show after a hide cost nothing; now each show
 creates a chain and paints a whole frame, and an application that hides and shows a window often pays that on every show.

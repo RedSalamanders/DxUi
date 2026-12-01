@@ -262,6 +262,20 @@ constexpr uint8_t kUnpresented   = 6u; // a render drew into the back buffer and
 constexpr uint8_t kTargetRead    = 7u; // a caller read the target (a capture)
 } // namespace WholeFrame
 
+// W9.2: what a message delivered while the host is inside its frame asked for, carried out when the frame has ended
+// (ControlHost::_frameEndWork, EndFrameInFlight).
+namespace FrameEndWork
+{
+constexpr uint8_t kReleaseHidden    = 1u << 0u; // ReleaseVideoMemoryWhileUnseen(L"hidden")
+constexpr uint8_t kReleaseMinimized = 1u << 1u; // ReleaseVideoMemoryWhileUnseen(L"minimized")
+constexpr uint8_t kDiscardSize      = 1u << 2u; // DiscardSizeDependentResources (a zero size, a detach, a device loss)
+constexpr uint8_t kDiscardDevice    = 1u << 3u; // DiscardDeviceResources (a detach, a device loss)
+constexpr uint8_t kResetTarget      = 1u << 4u; // PrepareForSwapChainResize (a DPI change)
+constexpr uint8_t kRepaint          = 1u << 5u; // a nested render was refused: its region is painted by a frame of its own
+// The frame in flight no longer paints what will be shown: it presents nothing.
+constexpr uint8_t kTeardown = kReleaseHidden | kReleaseMinimized | kDiscardSize | kDiscardDevice | kResetTarget;
+} // namespace FrameEndWork
+
 void CountWholeFrame(uint8_t reason) noexcept
 {
     auto& frame = Detail::Work().frame;
@@ -1932,10 +1946,17 @@ void ControlHost::Detach(bool processExit) noexcept
     {
         _root->PropagateHost(nullptr);
     }
+    // W9.2: a detach delivered while a frame is in flight (a control's Paint destroying its window) keeps the tree that frame is
+    // painting, and the resources it draws with, until the frame has ended (EndFrameInFlight).
+    if (_frameInFlight && _root && ! _rootDetachedInFrame)
+        _rootDetachedInFrame = std::move(_root);
     _root.reset();
     _tooltipLayer.Clear();
     DiscardSizeDependentResources(L"detach");
     DiscardDeviceResources();
+    // W9.2: the last window of the thread holding a chain closes while another is unseen: that one's skipped trim is given now.
+    if (! processExit)
+        GiveOwedUnseenTrim();
     // The pacer's wait is drained and its handle closed with the chain; a paced-frame message still queued names a request
     // no later pacer can hold, so it is ignored after a re-attach.
     _framePacer.reset();
@@ -6357,6 +6378,10 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
     {
         return false;
     }
+    // W9.2: inside a frame (a caller re-entered from it) the frame's chain and target are what they are: nothing is created,
+    // resized or discarded until it has ended.
+    if (_frameInFlight)
+        return _swapChain && _targetBitmap;
 
     if (! allowHidden && ! IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx))
     {
@@ -6434,7 +6459,10 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             hrSwapChain = createChain();
         }
         if (SUCCEEDED(hrSwapChain) && _swapChain)
+        {
             _releasedWhileUnseen = false; // a chain again: the next unseen transition has something to release
+            _unseenTrimOwed      = false; // and the trim this host was owed is no longer due
+        }
         if (_presentationMode == PresentationMode::CompositionSwapChain)
         {
             if (SUCCEEDED(hrSwapChain) && _swapChain)
@@ -6591,6 +6619,12 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
 
 void ControlHost::PrepareForSwapChainResize() noexcept
 {
+    // W9.2: the frame in flight draws into this target: it is let go when that frame has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kResetTarget;
+        return;
+    }
     if (_d2dContext && _targetBitmap)
     {
         // EndDraw has already submitted D2D work.  Flushing the D2D context
@@ -6612,6 +6646,15 @@ void ControlHost::PrepareForSwapChainResize() noexcept
 
 void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) noexcept
 {
+    // W9.2: the frame in flight presents through this chain: it is discarded when that frame has ended.
+    if (_frameInFlight)
+    {
+        Debug::Info(L"DxUi::ControlHost: DiscardSizeDependentResources hwnd=0x{:X} reason={} waits for the frame in flight",
+                    reinterpret_cast<uintptr_t>(_hwnd),
+                    reason.empty() ? L"(unspecified)" : reason);
+        _frameEndWork |= FrameEndWork::kDiscardSize;
+        return;
+    }
     Debug::Warning(L"DxUi::ControlHost: DiscardSizeDependentResources hwnd=0x{:X} reason={} size={}x{} swap={}x{} visible={} focused={} hovered={} captured={} "
                    L"textInput={}",
                    reinterpret_cast<uintptr_t>(_hwnd),
@@ -6642,6 +6685,13 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
 {
     if (_embedded || ! _hwnd || ! unseenVideoMemoryRelease)
         return;
+    // A hide or minimize delivered while the host is inside its frame (a control's Paint, a nested message pump) releases when
+    // that frame has ended (EndFrameInFlight): the frame presents through the chain and draws into its target until then.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= reason == L"minimized" ? FrameEndWork::kReleaseMinimized : FrameEndWork::kReleaseHidden;
+        return;
+    }
     // Once per unseen spell: a host that has released stays released until it has a swap chain again, so a hide of a minimized
     // window, a show-minimized and a minimize-hide-restore sequence release and trim at most once.
     if (_releasedWhileUnseen)
@@ -6666,11 +6716,66 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
     // (another host of the thread holds a chain) this flush submits the destruction, so the chain's video memory returns now and
     // not at that other host's next present. The context is the library's own shared one (_embedded returned above), never an
     // application's, and this clears nothing.
-    if (! TrimSharedDeviceStackWhileUnseen() && hadSwapChain && _d3dContext)
+    if (TrimSharedDeviceStackWhileUnseen())
+        return;
+    // The trim is owed: given once, when the last window of the thread holding a chain closes (GiveOwedUnseenTrim).
+    _unseenTrimOwed = true;
+    if (hadSwapChain && _d3dContext)
     {
         _d3dContext->Flush();
         ++Detail::Work().memory.immediateContextFlushes;
     }
+}
+
+// W9.2: a host that released beside another chain skipped its trim. When the last native host of the thread holding a chain
+// lets it go by closing (Detach), the trim is given, once for all the hosts that were owed it. A host that is shown again,
+// or a trim made meanwhile, settles what it was owed.
+void ControlHost::GiveOwedUnseenTrim() noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        bool owed = false;
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+        {
+            if (attachment.ownerThreadId != thread || ! attachment.host)
+                continue;
+            if (attachment.host->_swapChain)
+                return;
+            owed = owed || attachment.host->_unseenTrimOwed;
+        }
+        if (! owed)
+            return;
+    }
+    // TrimSharedDeviceStackWhileUnseen settles every owed host of the thread when it trims.
+    static_cast<void>(TrimSharedDeviceStackWhileUnseen());
+}
+
+// W9.2: the frame in flight has ended (Render returns, or reaches its own device-loss discards). What a message delivered during
+// it asked for is carried out in the order the messages' own handlers would have: the unseen release (only if the window is still
+// minimized or hidden: a show during the frame cancels it), what is left of the size-dependent resources, the device resources,
+// the target a DPI change let go; then the tree a detach let go, and a frame for a render that was refused.
+void ControlHost::EndFrameInFlight() noexcept
+{
+    _frameInFlight          = false;
+    const uint8_t work      = std::exchange(_frameEndWork, uint8_t{0u});
+    const auto detachedRoot = std::move(_rootDetachedInFrame);
+    if (work == 0u)
+        return;
+    if ((work & (FrameEndWork::kReleaseHidden | FrameEndWork::kReleaseMinimized)) != 0u && _hwnd &&
+        (IsIconic(_hwnd) != FALSE || IsWindowVisible(_hwnd) == FALSE))
+        ReleaseVideoMemoryWhileUnseen((work & FrameEndWork::kReleaseMinimized) != 0u ? L"minimized" : L"hidden");
+    if ((work & FrameEndWork::kDiscardSize) != 0u && (_swapChain || _targetBitmap))
+        DiscardSizeDependentResources(L"after-frame");
+    if ((work & FrameEndWork::kDiscardDevice) != 0u)
+        DiscardDeviceResources();
+    if ((work & FrameEndWork::kResetTarget) != 0u && _targetBitmap)
+        PrepareForSwapChainResize();
+    // A window closed during the frame let its chain go only now: an unseen host of the thread may be owed its trim.
+    if ((work & (FrameEndWork::kDiscardSize | FrameEndWork::kDiscardDevice)) != 0u && ! _hwnd)
+        GiveOwedUnseenTrim();
+    if ((work & FrameEndWork::kRepaint) != 0u && _hwnd)
+        InvalidatePaintRegion();
 }
 
 // The first frame of a new composition chain has been presented: it becomes the visual's content in one commit, so the
@@ -6681,15 +6786,18 @@ void ControlHost::CommitPendingCompositionContent() noexcept
 {
     if (! _swapChain || ! _dcompVisual || ! _dcompDevice)
         return;
-    HRESULT hrSetContent = _dcompVisual->SetContent(_swapChain.get());
-    HRESULT hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+    HRESULT hrSetContent = E_FAIL;
+    HRESULT hrCommit     = E_FAIL;
 #if DXUI_ENABLE_DIAGNOSTICS
+    // The test seam fails the commit for real: no SetContent and no Commit are made, so the visual does not show the chain.
     if (const HRESULT injected = std::exchange(t_nextCompositionContentResultForTest, S_OK); injected != S_OK) [[unlikely]]
-    {
         hrSetContent = injected;
-        hrCommit     = E_FAIL;
-    }
+    else
 #endif
+    {
+        hrSetContent = _dcompVisual->SetContent(_swapChain.get());
+        hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+    }
     if (FAILED(hrSetContent) || FAILED(hrCommit))
     {
         Debug::Error(L"DxUi::ControlHost: DirectComposition content commit failed ({:08X}, {:08X})", hrSetContent, hrCommit);
@@ -6711,6 +6819,10 @@ bool ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
         for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
             if (attachment.ownerThreadId == thread && attachment.host && attachment.host->_swapChain)
                 return false;
+        // This trim is the one any host of the thread was owed (GiveOwedUnseenTrim).
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+            if (attachment.ownerThreadId == thread && attachment.host)
+                attachment.host->_unseenTrimOwed = false;
     }
     TrimNativeDeviceStack();
     return true;
@@ -6797,6 +6909,12 @@ void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noex
 
 void ControlHost::DiscardDeviceResources() noexcept
 {
+    // W9.2: the frame in flight draws with this device context: it is discarded when that frame has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kDiscardDevice;
+        return;
+    }
     // Device loss and detach end any pointer event; no hit result is kept across the recreation.
     EndPointerHitEvent();
     if (HitRevisionSiteLive(HitRevisionSite::DeviceLoss))
@@ -8797,6 +8915,13 @@ void ControlHost::Render(const RECT* dirtyRectPx, WindowHostBitmapCapture* captu
 try
 {
     const Failure::Scope failureScope;
+    // W9.2: a render asked for from inside this host's frame (a WM_PAINT a control's Paint delivers, a capture) begins no second
+    // frame on that frame's target: its region is painted by a frame of its own once this one has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kRepaint;
+        return;
+    }
     _frameReadyForShow.valid = false; // W2.4: whatever this renders replaces the frame presented for the show
     if (! _nativePresentationVisible)
         return;
@@ -8833,6 +8958,15 @@ try
     paintPerf.SetValue0(_widthPx);
     paintPerf.SetValue1(_heightPx);
 
+    // W9.2 (Rendering_Win32Host.md, "Video memory"): once its resources are ensured the frame is in flight until it returns. As
+    // with a whole-frame requirement raised while it runs (below), what a message delivered meanwhile asks for (a release, a
+    // discard, a resize, another render) is recorded and carried out after it, and the frame ends without presenting when its
+    // chain or target is due to go (treeStillCurrent).
+    const auto endFrameInFlight = wil::scope_exit([this]() noexcept
+    {
+        if (_frameInFlight)
+            EndFrameInFlight();
+    });
     {
         FrameStageScope updateScope(frameStage, FrameStage::Update);
         const auto updateStartedAt  = frameClock.Now();
@@ -8847,6 +8981,7 @@ try
             EmitPendingNativeTextInputPaintMetric(E_FAIL);
             return;
         }
+        _frameInFlight = true;
         if (_root)
         {
             // A root installed by a paint callback receives its bounds in this update stage.
@@ -9034,7 +9169,7 @@ try
         const auto treeStillCurrent        = [&]() noexcept
         {
             return _nativePresentationVisible && _nativePresentationRevision == presentationRevision && (! paintRoot || ! rootLifetime.expired()) &&
-                   _root.get() == paintRoot && _interactionRevision == interactionRevision;
+                   _root.get() == paintRoot && _interactionRevision == interactionRevision && (_frameEndWork & FrameEndWork::kTeardown) == 0u;
         };
         InitialRootChildBatchFrame initialBatchFrame{};
         const bool batchInitialFrame =
@@ -9242,7 +9377,8 @@ try
         // W3.6: a present that returns S_OK spends the pacer's credit and any other result keeps it; without one the frame is
         // not presented (a capture never presents) (DxUi.FramePacer.h).
         // A render that painted a region but finds no credit presents nothing: the scope above makes the next frame whole.
-        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && AcquirePresentCredit(nullptr))
+        // W9.2: nor does a frame whose chain or target is due to go when it ends (a hide, a discard delivered during it).
+        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && (_frameEndWork & FrameEndWork::kTeardown) == 0u && AcquirePresentCredit(nullptr))
         {
             presented = true;
             if (_framePacer)
@@ -9341,6 +9477,7 @@ try
         const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : hrPresent);
         paintPerf.SetHr(renderHr);
         EmitPendingNativeTextInputPaintMetric(renderHr);
+        EndFrameInFlight(); // the frame is over: its own discards below run now
         DiscardSizeDependentResources(L"render-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();

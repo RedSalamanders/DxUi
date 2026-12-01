@@ -892,6 +892,25 @@ A host releases once for each time it is unseen: a host that has released stays 
 minimized window, a show that leaves it minimized and a repeated hide release, flush and trim nothing, until the host has a
 swap chain again. Every flush is on DxUi's own context, never on an application's device.
 
+A release whose step 4 was skipped because another host of the thread held a chain is owed that trim. When the last host
+of the thread holding a chain lets it go by closing (its detach, `WM_NCDESTROY` included) while an owed host is still
+minimized or hidden, the trim is made then, once for every owed host. A host shown again (a new chain) or a trim made
+meanwhile settles what it was owed; a process-exit detach trims nothing.
+
+Nothing a message delivered while the host is inside its frame does takes away what that frame uses. The frame is in
+flight from the moment its resources are ensured until its render returns; a message can reach the host meanwhile through
+anything the frame re-enters (a control's `Paint` that hides, minimizes, resizes or destroys its own window, a sent
+message, a nested message pump). As with a whole-frame requirement raised while a frame runs (it is the next frame's), what
+such a message asks for is recorded and carried out when the frame has ended: the unseen release (only if the window is
+still minimized or hidden then), the discard of the chain and target (a zero size, a detach, a device loss), the discard of
+the device resources (a detach, a device loss) and the target a DPI change lets go. While any of these is owed, the frame
+ends without presenting, as a frame whose tree changed under its paint does, so it never presents through a chain that no
+longer exists and the next frame is whole. A detach during the frame also keeps the tree that frame paints until it ends. A
+render asked for during the frame (a nested `WM_PAINT`, a capture) begins no second frame on the same target: its region is
+invalidated again when the frame ends and painted by a frame of its own, and while the frame is in flight
+`EnsureSizeDependentResources` neither creates, resizes nor discards anything. After a hide or minimize made inside a frame
+the window holds what any hide or minimize holds, and the show presents a whole frame.
+
 Before W9.2 a minimized window's chain was already released (its client area is 0x0, so the zero-size rule applied), but
 its destruction was never submitted: the `Flush` after the release is what returns it (whatever the trim then does). DxUi releases the
 chain and what Direct2D caches without a reference. What stays is the device's own: a D3D11 device that has presented
@@ -923,7 +942,8 @@ hides and shows a window often pays that on every show (the receipt measures it)
 visual's content, in one commit, only after its first frame was presented into it, so the compositor never shows a chain
 that holds no frame. This holds for every new composition chain, the first one included. A commit that fails arms the
 [recovery retry](#shared-device-stack) (one frame, doubling to one second); the retry commits again and asks for a frame, so an idle window
-does not wait for another invalidation. A restore to another size, a
+does not wait for another invalidation. Until a commit succeeds the visual shows nothing of the new chain (the
+diagnostics-only seam that injects the failure makes no `SetContent` and no `Commit`, so a test sees exactly that). A restore to another size, a
 DPI change while minimized and a device loss while minimized take the same path. A failed creation at the restore leaves
 no chain: an ordinary failure is retried at the next paint, a device loss takes the
 [device-loss path](#shared-device-stack) and its recovery retry.

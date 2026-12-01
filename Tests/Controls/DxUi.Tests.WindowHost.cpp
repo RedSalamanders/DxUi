@@ -7955,6 +7955,10 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestVideoMemoryCompositionCommitFailureRetries);
     DXUI_RUN_TEST(TestVideoMemoryMessageOrdersPresentWholeFrames);
     DXUI_RUN_TEST(TestVideoMemoryIdleWhileUnseen);
+    DXUI_RUN_TEST(TestVideoMemoryHideFromPaintReleasesAfterTheFrame);
+    DXUI_RUN_TEST(TestVideoMemoryTeardownFromPaintWaitsForTheFrame);
+    DXUI_RUN_TEST(TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses);
+    DXUI_RUN_TEST(TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware);
     DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnHardware);
     DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnWarp);
     DXUI_RUN_TEST(TestFramePacingSampleTimeIsTargetTimeOnHardware);

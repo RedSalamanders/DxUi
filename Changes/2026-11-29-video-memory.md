@@ -37,3 +37,19 @@
   changes to the window host: `TestVideoMemoryMessageOrdersPresentWholeFrames` (sixteen orders of minimize, hide, show
   and restore messages, both modes, WARP and hardware, each presenting the whole frame of the current state) and
   `TestVideoMemoryIdleWhileUnseen` (an animating window is idle while minimized or hidden and animates again when seen).
+  Second corrections. A control whose `Paint` hid or minimized its own window crashed the application: the hide's release
+  ran inside the frame and the frame then presented through the released chain (a minimize from `Paint` crashed the same
+  way before this item, through the zero-size discard). Nothing a message delivered during a frame does now takes away
+  what that frame uses: a release, a discard of the chain, target or device context (a zero size, a detach, a device loss)
+  and the target a DPI change lets go are carried out when the frame has ended, a frame that has any of them owed presents
+  nothing, a detach keeps the tree being painted until then, and a render asked for during the frame waits for a frame
+  of its own (`TestVideoMemoryHideFromPaintReleasesAfterTheFrame`, `TestVideoMemoryTeardownFromPaintWaitsForTheFrame`: a
+  hide, a minimize, a DPI change, a device loss, a nested paint, a destroy and a presentation-mode change from `Paint`,
+  which crashed in ASan Debug or presented a partly drawn frame before). A window hidden beside a shown window that then
+  closed kept 573,440 B (HWND) and 704,512 B (composition) above its device's floor, with no trim, against the restated
+  256 KiB: the trim its hide skipped is now given once when the last window holding a chain closes (0 and 131,072 B above;
+  `TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware`, `TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses`). The commit
+  failure seam replaced the result after the real commit had succeeded, so the test's last assertion could not fail; it
+  now makes no commit, and the test shows that the window shows nothing of the chain until a commit has succeeded. The
+  receipt no longer says the stale first image after a restore is an older frame: it shows the current frame over white.
+  `ControlHost` gains four more data members.

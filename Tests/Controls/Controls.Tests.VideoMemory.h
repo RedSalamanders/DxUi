@@ -24,3 +24,7 @@ void TestVideoMemoryShowAfterHideCost();
 void TestVideoMemoryCompositionCommitFailureRetries();
 void TestVideoMemoryMessageOrdersPresentWholeFrames();
 void TestVideoMemoryIdleWhileUnseen();
+void TestVideoMemoryHideFromPaintReleasesAfterTheFrame();
+void TestVideoMemoryTeardownFromPaintWaitsForTheFrame();
+void TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses();
+void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware();
