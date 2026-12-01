@@ -95,6 +95,13 @@ device; the application owns immediate-context scheduling and presentation.
    Submit the immediate context every frame (Present does it; call `Flush` when you compose offscreen without
    presenting): DxUi never flushes your context, and an unsubmitted software (WARP) context keeps every frame's queued
    work and released surfaces in process memory.
+   A view makes one surface for each pixel size it is prepared at and releases the previous one, so a view that goes
+   through many sizes (a live resize) hands the driver many released surfaces. Drivers keep internal buffers for later
+   rendering, and those count in your process's memory. DxUi does not hold them: hiding a view, detaching it or
+   replacing its device does not return them. An application that presents needs nothing more. One that renders views
+   without presenting from that process, or that wants the memory back as soon as it goes idle, calls
+   [`IDXGIDevice3::Trim`](https://learn.microsoft.com/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim) on its
+   own device at that moment; the first frames afterwards pay a brief cost. DxUi never trims your device.
 
 The view's surface persists between preparations, so a preparation repaints only what changed since the last one: the
 painted extent of each control that was invalidated, moved or changed hover, in at most eight rectangles; a host-level
