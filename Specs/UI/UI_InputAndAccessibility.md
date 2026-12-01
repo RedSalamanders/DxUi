@@ -1004,8 +1004,8 @@ What a build reads per control is bounded by that control (performance plan `W8.
   of a record share once; a rich editor's semantic document and a tree's prepared rows are their controls'. On x64 Release the
   count equals the bytes the heap frees when the generation goes; Debug containers add their proxies, which it leaves out.
   Two figures per control, never one: a non-text record's own bytes, its hot core and the parts it holds (none), are 376 B
-  (gate `W9.7`: at most 512 B); what a non-text control costs in a generation all-in is 574 B on `FX12`'s form (655 B averaged
-  over the whole form, whose text fields add about 990 B each): the record 376 B and the rest of its share of the record
+  (gate `W9.7`: at most 512 B); what a non-text control costs in a generation all-in is 574 B on `FX12`'s form (658 B averaged
+  over the whole form, whose text fields add about 994 B each): the record 376 B and the rest of its share of the record
   block, spine and chunks, the name strings, the bounding rectangles and scroll scopes, the path index and the address,
   ordinal and fragment tables, which the receipt lists per control. The 376 B is not what a control costs.
 - Container-relative bounds. A fragment's rectangle is kept in the content coordinates of its scroll scope, the content of

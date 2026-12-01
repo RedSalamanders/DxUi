@@ -374,8 +374,10 @@ __declspec(noinline) inline void TestTheLastListenerLeaves()
     pattern.reset();
     text.reset();
     fieldFragment.reset();
+    // `first` and `rootFragment` still belong to the pinned generation, so releasing the test's own reference is not the last one and the
+    // heap frees nothing.
     const ptrdiff_t last = FreedWhenReleased(pinned);
-    std::cout << "W9.7 a client's last reference to the generation it held frees " << last << " B" << std::endl;
+    std::cout << "W9.7 a client releasing one reference while another to the same generation is held frees " << last << " B" << std::endl;
     Check(DxUi::DebugGetAccessibilityIncrementalMismatchCountForTest() == 0u, "W9.7 every incremental publication equals a whole build");
 }
 

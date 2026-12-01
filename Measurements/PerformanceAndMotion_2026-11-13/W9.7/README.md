@@ -63,3 +63,12 @@ it hears nothing of the change owed to it or made unheard while it was gone, and
 
 Narrator, NVDA and an out-of-process client; ARM64; a window host's baseline (unchanged: its drain advances it, and its providers pin no
 snapshot); hardware adapters (the counts are heap bytes and do not depend on the adapter).
+
+## Measured on 1 December 2026: the cost of a whole build
+
+A whole build of `form-10k` (x64 Release, WARP; median of 21 whole builds, three rounds, on a machine running other builds) has a live
+peak of 10,337,616 B above its start, against 6,573,179 B with the sealing of before the item (+3.76 MB), 6,357 allocations against
+4,355, and 12.65 MB asked against 8.69 MB. "Before the item" is the earlier sealing restored at the tip, not a build of the parent
+commit. The cause: the build vector and the new vector of light records live side by side while the build is sealed. An incremental
+update is unchanged (8 allocations, 6,767 B). A record that owns heavy storage costs 16 B more by the test allocator and about 24 B with
+heap block headers. These are costs of the item, stated as measured and not corrected.
