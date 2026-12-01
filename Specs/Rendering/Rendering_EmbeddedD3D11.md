@@ -312,6 +312,11 @@ The application submits the immediate context at least once per frame it composi
 or `Flush` when it composes without presenting); the view never flushes the borrowed context. Until it is submitted, a
 driver keeps the queued work and resources the view released (a replaced surface, retired targets); a software adapter
 such as WARP keeps them in process memory, so a frame loop that never submits grows private bytes with every frame.
+The view makes one surface per prepared pixel size and never calls `IDXGIDevice3::Trim` on the borrowed device. A
+driver's internal buffers for surfaces the view released are the application's to trim, on its own device when it goes
+idle ([Trim](https://learn.microsoft.com/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim)); this matters for an
+application that renders views without presenting from that process. No view call (hiding, detach, device replacement)
+returns memory the driver holds.
 
 ReplaceDevice cancels capture and drops old surface resources while preserving the logical tree/model; a successful
 prepare is required before interaction resumes. Recovery never reapplies application commands. EmbeddedTests checks an actual
