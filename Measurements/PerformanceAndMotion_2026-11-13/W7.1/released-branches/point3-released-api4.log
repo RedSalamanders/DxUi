@@ -1,4 +1,4 @@
-exe: Z:\src\DxUi\.claude\worktrees\agent-aa3d9f8090f994420\.build\w7-1-semantic-fix-b\released-api4\.build\x64\Release\DxUi.ControlTests.exe
+exe: <scratch>\released-api4\.build\x64\Release\DxUi.ControlTests.exe
 published : 336
 exit 0x00000003 : 264
 case 18: exit 0x00000003: PROBE "- [ ] \n  ```\n  code\n  ```\n\nafter\n" profile 2: parse

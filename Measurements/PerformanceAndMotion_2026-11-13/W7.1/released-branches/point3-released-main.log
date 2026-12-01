@@ -1,4 +1,4 @@
-exe: Z:\src\DxUi\.claude\worktrees\agent-aa3d9f8090f994420\.build\w7-1-semantic-fix-b\released-main\.build\x64\Release\DxUi.ControlTests.exe
+exe: <scratch>\released-main\.build\x64\Release\DxUi.ControlTests.exe
 exit 0xE0445855 : 360
 published : 240
 case 0: exit 0xE0445855: PROBE "- [ ] \n  a|b\n  -|-\n\nafter\n" profile 2: parse
