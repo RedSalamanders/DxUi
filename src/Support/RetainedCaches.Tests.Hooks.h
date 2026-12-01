@@ -33,6 +33,9 @@ void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
 // same-binary baseline of the W9.5 receipt and the negative control of its tests. Set it between paints.
 void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept;
 [[nodiscard]] bool TextLayoutRegionReleaseEnabled() noexcept;
+// W9.5: draws that showed none of their string's ink, since the process started, by what became of the entry's place: kept where
+// its ink was last on screen, given the visible part of the drawing control, or nowhere (TextLayoutCacheAccess::BeginPaint).
+void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t& nowhere) noexcept;
 // A Tree draws a row's text, icon, badge and expander glyph at the row's origin with the row's nominal box size (on by default,
 // process-wide). Off, it draws them into rectangles whose size is bottom - top of the row's positions, as before: a row sliding
 // over fractional positions then lands on neighbouring float sizes, each a new key of the host's layout table. The same-binary

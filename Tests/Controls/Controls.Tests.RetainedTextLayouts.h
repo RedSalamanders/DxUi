@@ -27,3 +27,18 @@ void TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded();
 // W6.3's stable layout box: a Tree row presented at many fractional positions creates one layout per string (its label and its
 // expander glyph) and then only hits; with the old rectangle (the seam off, the negative control) it creates more.
 void TestRetainedTextLayoutsSlidingTreeRowCreatesOneLayoutPerString();
+// No draw leaves an entry that only a whole paint releases: a ScrollPanel of Labels scrolled by fractional steps with region
+// paints only keeps the table bounded by the labels it shows, on the embedded host (96, 120 and 144 DPI) and on a window host.
+void TestRetainedTextLayoutsScrolledLabelsStayBounded();
+void TestRetainedTextLayoutsWindowScrolledLabelsStayBounded();
+// Long sessions of region paints (2,000 steps): a Tree, a Grid, Labels and a RichTextEditor scrolled, overscan rows beside
+// small repaints, a Tree under pointer moves and selection: bounded on both hosts.
+void TestRetainedTextLayoutsLongRegionSessionsStayBounded();
+void TestRetainedTextLayoutsWindowLongRegionSessionsStayBounded();
+// The overscan strip of RowsDrawnOutsideAViewportStayBounded on a window host, both presentation modes.
+void TestRetainedTextLayoutsWindowRowsDrawnOutsideAViewportStayBounded();
+// A region frame whose present reports the device removed releases nothing.
+void TestRetainedTextLayoutsFailedRegionFrameReleasesNothing();
+// A string drawn at two places far apart: kept while one place still shows it, released by region paints of each place once
+// neither does, without a whole paint and without a rectangle enclosing both.
+void TestRetainedTextLayoutsStringAtTwoPlacesLeavesByRegionsOfEach();

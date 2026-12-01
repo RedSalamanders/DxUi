@@ -7978,14 +7978,20 @@ private:
         float height     = 0.0f;
         // How far the layout's ink reaches beyond its box (IDWriteTextLayout::GetOverhangMetrics), read once when it is made.
         DWRITE_OVERHANG_METRICS overhang{};
-        // Where the entry's string is on screen (W9.5): the device pixels of its ink in the host's view, the union of its places
-        // when it was drawn at more than one since its place was last renewed (drawnTwice), and the host paint that last drew it.
-        // A region paint releases an entry it did not draw whose place it painted over (TextLayoutCacheAccess).
+        // Where the entry's string is on screen (W9.5): up to two places, each the device pixels of its ink in the host's view,
+        // and the host paint that last drew it. A place is the union of several when the string was drawn at more than two since
+        // its place was last renewed (drawnTwice, or a flag of placeFlags for the second place). A region paint
+        // drops a place it painted over twice in a row without drawing the string there, and releases the entry when it has no
+        // place left (TextLayoutCacheAccess).
         RECT drawnPx{};
+        RECT secondPx{}; // the second place, empty when the string is at one place only
         uint32_t lastPaint     = 0u;
-        bool drawnTwice        = false;
+        bool drawnTwice        = false; // drawnPx is a union of places, or unknown: only a rectangle enclosing it paints it over
         bool releasedByRegion  = false; // released by a region paint, its key and place kept: a later miss there is counted
-        uint8_t regionAbsences = 0u;    // region paints in a row that painted over its place without drawing it (released at 2)
+        uint8_t regionAbsences = 0u;    // region paints in a row that painted over drawnPx without drawing it there (dropped at 2)
+        // Which places the last paint drew it at, whether its last draw showed no ink, whether secondPx is a union, and the region
+        // paints in a row that painted over secondPx without drawing it there (TextLayoutCacheAccess, DxUi.WindowHost.cpp).
+        uint8_t placeFlags = 0u;
     };
     friend struct TextLayoutCacheAccess;
     mutable std::vector<RetainedTextLayout> _textLayoutCache;

@@ -2736,9 +2736,11 @@ RECT PaintExtentAccess::PaintingControlPixels(const ControlHost& host) noexcept
 {
     // The cull compares the control's Extent, under the world transform its parent paints it with, with the paint clip. Each
     // paint starts at the identity, and the transforms the walk sets between the root and a control are the ScrollPanel
-    // offsets, which MapToView applies too, and a PageHost's slide, during which MapToView refuses. The box is rounded inward
-    // as NarrowTextBound rounds the bound, so a region that meets the place shares a whole pixel with the box and the cull
-    // paints the control there.
+    // offsets and viewports, which MapToView applies too, and a PageHost's slide, during which MapToView refuses. The box is
+    // rounded outward to whole device pixels, so a sliver of a control under one pixel still has a place, but an edge counts a
+    // pixel only when the box covers more than kSliver of it: a region that meets the place then shares at least that much of
+    // a pixel with the box, which the cull's comparison in DIPs meets whatever its float rounding, and paints the control.
+    constexpr float kSliver      = 1.0f / 64.0f;
     const Control* const control = host._paintingControl;
     D2D1_RECT_F box{};
     if (! control || ! ViewExtent(host, *control, true, box))
@@ -2748,12 +2750,11 @@ RECT PaintExtentAccess::PaintingControlPixels(const ControlHost& host) noexcept
     for (const float edge : edges)
         if (! std::isfinite(edge))
             return RECT{};
-    const auto inward = [](float value) noexcept { return static_cast<LONG>(std::clamp(value, -1.0e9f, 1.0e9f)); };
-    const RECT& bound = host._paintTextBoundPx;
-    const RECT place{(std::max)(bound.left, inward(std::ceil(edges[0]))),
-                     (std::max)(bound.top, inward(std::ceil(edges[1]))),
-                     (std::min)(bound.right, inward(std::floor(edges[2]))),
-                     (std::min)(bound.bottom, inward(std::floor(edges[3])))};
+    const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    const RECT place{clampPx(std::floor(edges[0] + kSliver), host._widthPx),
+                     clampPx(std::floor(edges[1] + kSliver), host._heightPx),
+                     clampPx(std::ceil(edges[2] - kSliver), host._widthPx),
+                     clampPx(std::ceil(edges[3] - kSliver), host._heightPx)};
     return place.right > place.left && place.bottom > place.top ? place : RECT{};
 }
 

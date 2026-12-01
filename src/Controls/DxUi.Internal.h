@@ -547,6 +547,8 @@ private:
                         float height,
                         ID2D1Brush* brush,
                         D2D1_DRAW_TEXT_OPTIONS options) noexcept;
+    // The absences of a completed region paint (BeginPaint, below): each place it painted over without drawing the string there.
+    static void CountRegionAbsences(ControlHost& host) noexcept;
 
 public:
     // A host paint: nested paints share the outer one's paint and generation. A whole paint starts a generation; a paint of a
@@ -556,30 +558,41 @@ public:
     // Where an entry is (W9.5): each draw records the device pixels of its ink (its box and overhang through the target's
     // transform, snapped outward, clamped to the view) cut to ControlHost::_paintTextBoundPx, where a region paint makes the
     // drawing control paint (PaintExtentAccess::NarrowTextBound), or the whole view with drawnTwice when the target is not the
-    // host's own context (a command list, an effect input: its pixels are not known). The first draw in a paint renews the entry's place
-    // when the paint is whole or the old place is gone, and otherwise joins it (drawnTwice); a later draw in the same paint at
-    // another place joins it. A place is gone for a region when one of its rectangles encloses it, or when the entry was drawn
-    // at one place only and a rectangle meets it: the region was cleared there, and a string still shown there would have been
-    // drawn again by the control that paints it. A draw whose ink the bound cuts off entirely (a row in an overscan beyond a
-    // viewport) records instead the visible part of the control drawing it (PaintExtentAccess::PaintingControlPixels): a region
-    // that meets it paints that control, which then draws the string or leaves it absent. When that control has no visible part
-    // or cannot be mapped (a PageHost in a transition), the place stays empty, and an empty place is never gone: the entry waits
-    // for a whole paint.
+    // host's own context (a command list, an effect input: its pixels are not known). An entry keeps up to two places. The
+    // first draw in a paint renews its places (one place, the draw's) when the paint is whole or every place is gone; otherwise,
+    // and for later draws of the same paint, a draw at one of its places is drawn there, a draw elsewhere takes the second place
+    // when it has none, and a third place joins the place it enlarges least, which becomes a union (drawnTwice, or a flag for
+    // the second place). A place is gone for a region when one of its rectangles encloses it, or when it is not a union and a
+    // rectangle meets it: the region was cleared there, and a string still shown there would have been drawn again by the
+    // control that paints it. A draw whose ink the bound cuts off entirely (a row in an overscan beyond a viewport, a label
+    // leaving a viewport by less than a pixel) shows nothing, so it never moves a place: (a) it keeps the places where the
+    // entry's ink was last on screen and only restarts their absences; (b) an entry that has no place takes the visible part of
+    // the control drawing it, rounded outward (PaintExtentAccess::PaintingControlPixels): a region that meets it paints that
+    // control, which then draws the string or leaves it absent; (c) when that control has no visible part or cannot be mapped
+    // (a PageHost in a transition, an undeclared control), the place stays empty: the entry is nowhere, and every completed
+    // region paint that does not draw it is an absence. A draw later in the same paint that shows ink places the entry as the
+    // first draw would (placeFlags). The cost of (c): an entry in it that is drawn in some frames only can be laid out again.
     //
-    // A region paint that painted all its rectangles and whose drawing ended well (RegionCompleted, called after EndDraw)
-    // counts, when it ends, an absence of every entry it did not draw whose place is gone, and releases an entry at its second
-    // absence in a row (text.textLayoutCacheRegionReleases): a string missing from one frame only keeps its layout. A draw
-    // resets the count; a region paint that does not paint over an entry's place neither counts nor resets it (it says nothing
-    // about that string); a whole paint releases what it does not draw, as ever. One that painted nothing (no rectangle) counts
-    // nothing, as does one that ended early or whose EndDraw failed. A region paint that turns whole (PaintWhole: ink escape, a
-    // cut clip-dependent drawing) starts its generation and a new paint serial there and ends as a whole paint. An entry of two
-    // places that a region covers only in part stays until a whole paint, which costs a miss later, never a pixel (a miss at the
+    // A region paint that painted all its rectangles and whose drawing ended well (RegionCompleted, called after EndDraw; on a
+    // window host, RegionPresented, once its present returned S_OK) counts an absence at every place of an entry that is gone and where it did not draw the
+    // entry, drops a place at its second absence in a row (the other place, if any, stays), and releases an entry that has no place left
+    // (text.textLayoutCacheRegionReleases): a string missing from one frame only keeps its layout, and a string drawn at two
+    // places leaves each by region paints of that place, without a whole paint. A draw at a place resets that place's count;
+    // a region paint that does not paint over a place neither counts nor resets it (it says nothing about that string there);
+    // a whole paint releases what it does not draw, as ever. One that painted nothing (no rectangle) counts nothing, as does
+    // one that ended early, whose EndDraw failed or, on a window host, that was not presented. A region paint that turns whole (PaintWhole: ink escape, a cut
+    // clip-dependent drawing) starts its generation and a new paint serial there and ends as a whole paint. What still waits
+    // for a whole paint: a union of places (a string drawn at three places or more since its places were renewed, or by a
+    // target the host does not know) that no single rectangle encloses; that costs a miss later, never a pixel (a miss at the
     // very place a region released it from is counted, text.textLayoutCacheRegionRemisses). The frame verifier's reference
     // paint works on a table of its own (PaintExtentAccess::VerificationScope) and changes none of this.
     static void BeginPaint(ControlHost& host, bool partial = false, std::span<const RECT> region = {}) noexcept;
     static void RegionCompleted(ControlHost& host) noexcept;
     static void PaintWhole(ControlHost& host) noexcept;
     static void EndPaint(ControlHost& host) noexcept;
+    // A window host: the region frame that just ended painted every rectangle, its drawing ended well and its present returned
+    // S_OK. Its absences are counted now (a region frame not presented counts nothing); the embedded host counts at EndPaint.
+    static void RegionPresented(ControlHost& host) noexcept;
     // Returns every layout, string and the table itself.
     static void Release(ControlHost& host) noexcept;
     [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
@@ -904,11 +917,12 @@ struct PaintExtentAccess final
     // Narrows ControlHost::_paintTextBoundPx to `rect` (world space under `transform`): a ScrollPanel's viewport, a clipping
     // control's own extent. The caller's ClipScope or PaintingScope restores it.
     static void NarrowTextBound(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;
-    // The place of a string drawn now whose ink lies wholly outside ControlHost::_paintTextBoundPx (W9.5): the device pixels of
-    // the view where a region makes the control painting now paint again, that is the box the paint walk culls it by (its
-    // Extent mapped through its ancestors as ViewExtent maps it) cut to _paintTextBoundPx, each edge rounded inward. Empty when
-    // there is no painting control, when the mapping refuses (an undeclared control or ancestor, a PageHost in a transition) or
-    // when nothing of the control is visible. Called only for such draws: it walks up from the painting control.
+    // The place of a string drawn now with none of its ink inside ControlHost::_paintTextBoundPx, for an entry that has no place
+    // yet (W9.5): the device pixels of the view where a region makes the control painting now paint again, that is the box the
+    // paint walk culls it by (its Extent mapped through its ancestors and their viewports as ViewExtent maps it), each edge
+    // rounded outward when the box covers more than 1/64 of that pixel, clamped to the view. Empty when there is no painting
+    // control, when the mapping refuses (an undeclared control or ancestor, a PageHost in a transition) or when the control
+    // covers no pixel by more than that. Called only for such draws: it walks up from the painting control.
     [[nodiscard]] static RECT PaintingControlPixels(const ControlHost& host) noexcept;
     // Sets the paint clip of one frame (a region rectangle, the system's damage or the whole view, in DIPs of the target);
     // ClipScope restores the unbounded clip after it.

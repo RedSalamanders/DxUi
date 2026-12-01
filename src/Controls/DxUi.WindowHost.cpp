@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -6791,14 +6792,71 @@ namespace
 bool g_textLayoutRegionRelease = true;
 // The region paints in a row that must paint over an entry's place without drawing it before it is released.
 constexpr uint8_t kTextLayoutRegionAbsences = 2u;
+// RetainedTextLayout::placeFlags. kTextLayoutPlaceKept: the last draw showed no ink and kept the place (or gave one to an entry
+// that had none); a draw later in the same paint that shows ink places the entry as the first draw of the paint would.
+// kTextLayoutSecondJoined: secondPx is the union of several places, gone only for a rectangle that encloses it.
+// kTextLayoutDrawnFirst, kTextLayoutDrawnSecond: the paint lastPaint drew the string at drawnPx, at secondPx (a draw that showed
+// no ink counts as both). The two bits under kTextLayoutSecondAbsences: the region paints in a row that painted over secondPx
+// without drawing the string there.
+constexpr uint8_t kTextLayoutPlaceKept           = 0x01u;
+constexpr uint8_t kTextLayoutSecondJoined        = 0x02u;
+constexpr uint8_t kTextLayoutDrawnFirst          = 0x04u;
+constexpr uint8_t kTextLayoutDrawnSecond         = 0x08u;
+constexpr uint8_t kTextLayoutSecondAbsences      = 0x30u;
+constexpr uint8_t kTextLayoutSecondAbsencesShift = 4u;
+
+template <typename Entry> [[nodiscard]] uint8_t SecondAbsences(const Entry& entry) noexcept
+{
+    return static_cast<uint8_t>((entry.placeFlags & kTextLayoutSecondAbsences) >> kTextLayoutSecondAbsencesShift);
+}
+
+template <typename Entry> void SetSecondAbsences(Entry& entry, uint8_t absences) noexcept
+{
+    const uint8_t stored = static_cast<uint8_t>((std::min)(absences, kTextLayoutRegionAbsences) << kTextLayoutSecondAbsencesShift);
+    entry.placeFlags     = static_cast<uint8_t>((entry.placeFlags & ~kTextLayoutSecondAbsences) | stored);
+}
+
+// Forgets an entry's second place.
+template <typename Entry> void ClearSecondPlace(Entry& entry) noexcept
+{
+    entry.secondPx   = RECT{};
+    entry.placeFlags = static_cast<uint8_t>(entry.placeFlags & ~(kTextLayoutSecondJoined | kTextLayoutDrawnSecond | kTextLayoutSecondAbsences));
+}
+
+// Draws that showed none of their string's ink, by what became of the entry's place (TextLayoutCacheAccess::BeginPaint), since
+// the process started: the test programs print them per suite (Detail::GetTextLayoutPlaceTotalsForTest).
+enum class TextLayoutPlace : uint8_t
+{
+    Kept,    // the entry kept the place where its ink was last on screen
+    Control, // it had none and took the visible part of the drawing control
+    Nowhere, // it had none and the drawing control has no visible part or cannot be placed
+};
+std::atomic<uint64_t> g_textLayoutPlaceTotals[3]{};
+
+void NoteTextLayoutPlace(TextLayoutPlace place) noexcept
+{
+    switch (place)
+    {
+        case TextLayoutPlace::Kept: ++Detail::Work().text.textLayoutCachePlaceKept; break;
+        case TextLayoutPlace::Control: ++Detail::Work().text.textLayoutCachePlacedByControl; break;
+        case TextLayoutPlace::Nowhere: ++Detail::Work().text.textLayoutCachePlacedNowhere; break;
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    // A frame verifier's reference paint or repaint works on a table of its own and puts the work counters back: its draws are
+    // not the run's, and the process totals leave them out too.
+    if (Detail::VerifierPaintDropsRequests())
+        return;
+#endif
+    g_textLayoutPlaceTotals[static_cast<size_t>(place)].fetch_add(1u, std::memory_order_relaxed);
+}
 
 // Whether a retained string's place on screen is gone for a region paint of `region`: a rectangle encloses it, or the string was
-// drawn at one place only and a rectangle meets it (TextLayoutCacheAccess::BeginPaint). An empty place is never gone: the last
-// resort of a draw with no visible ink whose control has no place either (DrawBox), which waits for a whole paint.
+// drawn at one place only and a rectangle meets it (TextLayoutCacheAccess::BeginPaint). The caller treats an empty place (an
+// entry placed nowhere) as gone from every region paint.
 [[nodiscard]] bool TextLayoutPlaceGone(const RECT& placePx, bool drawnTwice, std::span<const RECT> region) noexcept
 {
     if (IsRectEmpty(&placePx) != FALSE)
-        return false;
+        return true;
     bool meets = false;
     for (const RECT& rect : region)
     {
@@ -6820,6 +6878,13 @@ void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept
 bool TextLayoutRegionReleaseEnabled() noexcept
 {
     return g_textLayoutRegionRelease;
+}
+
+void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t& nowhere) noexcept
+{
+    kept    = g_textLayoutPlaceTotals[static_cast<size_t>(TextLayoutPlace::Kept)].load(std::memory_order_relaxed);
+    control = g_textLayoutPlaceTotals[static_cast<size_t>(TextLayoutPlace::Control)].load(std::memory_order_relaxed);
+    nowhere = g_textLayoutPlaceTotals[static_cast<size_t>(TextLayoutPlace::Nowhere)].load(std::memory_order_relaxed);
 }
 } // namespace Detail
 
@@ -6903,8 +6968,9 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         D2D1_MATRIX_3X2_F transform{};
         if (ownTarget)
             target->GetTransform(&transform);
-        // The ink is bounded by where a region paint makes the drawing control paint (ControlHost::_paintTextBoundPx): the ink a
-        // clipping control or a viewport cuts off is not on screen, and a region meeting it would not paint that control.
+        // The pixels of this draw's ink that are on screen, cut to where a region paint makes the drawing control paint
+        // (ControlHost::_paintTextBoundPx): the ink a clipping control or a viewport cuts off is not on screen, and a region
+        // meeting it would not paint that control. Empty when no ink is on screen.
         const auto inkPixels = [&](const DWRITE_OVERHANG_METRICS& overhang) noexcept
         {
             if (! ownTarget)
@@ -6914,35 +6980,108 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
             const RECT& bound = host._paintTextBoundPx;
             const RECT place{
                 (std::max)(ink.left, bound.left), (std::max)(ink.top, bound.top), (std::min)(ink.right, bound.right), (std::min)(ink.bottom, bound.bottom)};
-            if (place.right > place.left && place.bottom > place.top)
-                return place;
-            // No ink on screen says nothing about where the string is, but the control drawing it is somewhere: a region that
-            // meets the visible part of that control paints it, and a string it then does not draw is absent.
-            return PaintExtentAccess::PaintingControlPixels(host);
+            return place.right > place.left && place.bottom > place.top ? place : RECT{};
         };
-        // A hit's place: the first draw in a paint renews it when the paint is whole or the old place is gone, and otherwise
-        // joins it; a later draw elsewhere in the same paint joins it. Joined places are drawnTwice.
-        const auto notePlace = [&](ControlHost::RetainedTextLayout& entry, const RECT& placePx, bool unknown) noexcept
+        // The place of an entry that has none when a draw shows none of its ink: the visible part of the drawing control, rounded
+        // outward (PaintExtentAccess::PaintingControlPixels), or nowhere (an empty place) when it has none.
+        const auto placeUnseen = [&](RECT& placePx) noexcept
         {
-            const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
-            entry.regionAbsences = 0u; // drawn: its absences start again
-            if (entry.lastPaint != host._textLayoutPaintSerial)
+            placePx = PaintExtentAccess::PaintingControlPixels(host);
+            NoteTextLayoutPlace(IsRectEmpty(&placePx) != FALSE ? TextLayoutPlace::Nowhere : TextLayoutPlace::Control);
+        };
+        // A hit's places (the rule of TextLayoutCacheAccess::BeginPaint): a draw that shows ink renews them when it is the first
+        // of a paint that is whole or whose region left every place gone; otherwise it is drawn at the place it lies at, or takes
+        // the second place, or joins the place it enlarges least (which then is a union). A draw that shows none keeps the places
+        // the entry has; an entry with none takes the drawing control's or stays nowhere.
+        const auto notePlace = [&](ControlHost::RetainedTextLayout& entry, const RECT& inkPx, bool unknown) noexcept
+        {
+            const bool newPaint = entry.lastPaint != host._textLayoutPaintSerial;
+            if (newPaint)
+                entry.placeFlags = static_cast<uint8_t>(entry.placeFlags & ~(kTextLayoutPlaceKept | kTextLayoutDrawnFirst | kTextLayoutDrawnSecond));
+            // The first draw of this paint, or the first that shows ink after draws that showed none.
+            const bool first  = newPaint || (entry.placeFlags & kTextLayoutPlaceKept) != 0u;
+            entry.lastPaint   = host._textLayoutPaintSerial;
+            const bool placed = IsRectEmpty(&entry.drawnPx) == FALSE;
+            if (IsRectEmpty(&inkPx) != FALSE)
             {
-                entry.lastPaint = host._textLayoutPaintSerial;
-                if (! host._textLayoutPaintPartial || IsRectEmpty(&entry.drawnPx) != FALSE || TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region))
+                // Drawn where it shows nothing: at whichever of its places, so neither counts an absence of this paint.
+                entry.regionAbsences = 0u;
+                SetSecondAbsences(entry, 0u);
+                entry.placeFlags |= kTextLayoutDrawnFirst | kTextLayoutDrawnSecond;
+                if (! newPaint)
+                    return; // a draw of this paint already placed it
+                if (placed)
+                    NoteTextLayoutPlace(TextLayoutPlace::Kept);
+                else
                 {
-                    entry.drawnPx    = placePx;
-                    entry.drawnTwice = unknown;
-                    return;
+                    placeUnseen(entry.drawnPx);
+                    entry.drawnTwice = false;
+                    ClearSecondPlace(entry);
+                    entry.placeFlags |= kTextLayoutDrawnFirst;
                 }
+                entry.placeFlags |= kTextLayoutPlaceKept; // a draw later in this paint that shows ink places it as the first would
+                return;
             }
-            if (EqualRect(&entry.drawnPx, &placePx) == FALSE)
+            entry.placeFlags        = static_cast<uint8_t>(entry.placeFlags & ~kTextLayoutPlaceKept);
+            const bool secondPlaced = IsRectEmpty(&entry.secondPx) == FALSE;
+            const bool secondJoined = (entry.placeFlags & kTextLayoutSecondJoined) != 0u;
+            const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
+            const bool gone = ! placed || (TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region) &&
+                                           (! secondPlaced || TextLayoutPlaceGone(entry.secondPx, secondJoined, region)));
+            if (first && (! host._textLayoutPaintPartial || gone))
             {
-                if (IsRectEmpty(&placePx) == FALSE)
-                    static_cast<void>(UnionRect(&entry.drawnPx, &entry.drawnPx, &placePx));
-                entry.drawnTwice = true;
+                entry.drawnPx        = inkPx;
+                entry.drawnTwice     = unknown;
+                entry.regionAbsences = 0u;
+                ClearSecondPlace(entry);
+                entry.placeFlags |= kTextLayoutDrawnFirst;
+                return;
             }
-            entry.drawnTwice = entry.drawnTwice || unknown;
+            // Drawn at a place it has: that place's absences start again.
+            const auto at = [&](const RECT& placePx, bool joined) noexcept
+            {
+                if (unknown)
+                    return false;
+                if (EqualRect(&placePx, &inkPx) != FALSE)
+                    return true;
+                return joined && inkPx.left >= placePx.left && inkPx.top >= placePx.top && inkPx.right <= placePx.right && inkPx.bottom <= placePx.bottom;
+            };
+            if (at(entry.drawnPx, entry.drawnTwice))
+            {
+                entry.regionAbsences = 0u;
+                entry.placeFlags |= kTextLayoutDrawnFirst;
+                return;
+            }
+            if (secondPlaced && at(entry.secondPx, secondJoined))
+            {
+                SetSecondAbsences(entry, 0u);
+                entry.placeFlags |= kTextLayoutDrawnSecond;
+                return;
+            }
+            if (! secondPlaced && ! unknown)
+            {
+                entry.secondPx = inkPx;
+                SetSecondAbsences(entry, 0u);
+                entry.placeFlags = static_cast<uint8_t>((entry.placeFlags & ~kTextLayoutSecondJoined) | kTextLayoutDrawnSecond);
+                return;
+            }
+            // A third place, or one the host does not know: it joins the place it enlarges least, which only a rectangle that
+            // encloses the union paints over.
+            const auto area = [](const RECT& rect) noexcept { return int64_t(rect.right - rect.left) * int64_t(rect.bottom - rect.top); };
+            RECT withFirst{}, withSecond{};
+            static_cast<void>(UnionRect(&withFirst, &entry.drawnPx, &inkPx));
+            static_cast<void>(UnionRect(&withSecond, &entry.secondPx, &inkPx));
+            if (! secondPlaced || area(withFirst) - area(entry.drawnPx) <= area(withSecond) - area(entry.secondPx))
+            {
+                entry.drawnPx        = withFirst;
+                entry.drawnTwice     = true;
+                entry.regionAbsences = 0u;
+                entry.placeFlags |= kTextLayoutDrawnFirst;
+                return;
+            }
+            entry.secondPx = withSecond;
+            SetSecondAbsences(entry, 0u);
+            entry.placeFlags |= kTextLayoutSecondJoined | kTextLayoutDrawnSecond;
         };
         bool hit    = false;
         auto& entry = FindTextLayoutEntry(host._textLayoutCache,
@@ -6987,7 +7126,10 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         DWRITE_OVERHANG_METRICS overhang{};
         if (FAILED(layout->GetOverhangMetrics(&overhang)))
             overhang = DWRITE_OVERHANG_METRICS{width + height, width + height, width + height, width + height};
-        const RECT placePx = inkPixels(overhang);
+        RECT placePx      = inkPixels(overhang);
+        const bool unseen = IsRectEmpty(&placePx) != FALSE;
+        if (unseen)
+            placeUnseen(placePx);
         // W9.5: the string laid out again where a region paint released it (that slot of its set still holds its key).
         const auto ways = std::span(host._textLayoutCache).subspan(FindTextLayoutSetStart(keyHash, host._textLayoutCache.size()), kTextLayoutWays);
         for (ControlHost::RetainedTextLayout& way : ways)
@@ -7008,8 +7150,10 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         entry.height           = height;
         entry.overhang         = overhang;
         entry.drawnPx          = placePx;
+        entry.secondPx         = RECT{};
         entry.drawnTwice       = ! ownTarget;
         entry.lastPaint        = host._textLayoutPaintSerial;
+        entry.placeFlags       = unseen ? kTextLayoutPlaceKept | kTextLayoutDrawnFirst | kTextLayoutDrawnSecond : kTextLayoutDrawnFirst;
         entry.releasedByRegion = false;
         entry.regionAbsences   = 0u;
         noteInk(entry.overhang);
@@ -7075,25 +7219,10 @@ void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
         return;
     if (std::exchange(host._textLayoutPaintPartial, false))
     {
-        // W9.5: a completed region paint releases the strings it painted over and did not draw.
-        if (! std::exchange(host._textLayoutRegionCompleted, false) || ! g_textLayoutRegionRelease)
-            return;
-        const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
-        uint64_t released = 0u;
-        for (ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
-        {
-            if (! entry.layout || entry.lastPaint == host._textLayoutPaintSerial || ! TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region))
-                continue;
-            // Two region paints in a row over its place without drawing it: a string absent from one frame only (a row sliding
-            // out and back, a value changed and changed back) keeps its layout.
-            if (++entry.regionAbsences < kTextLayoutRegionAbsences)
-                continue;
-            entry.layout.reset();
-            entry.format.reset();
-            entry.releasedByRegion = true;
-            ++released;
-        }
-        Detail::Work().text.textLayoutCacheRegionReleases += released;
+        // W9.5: a completed region paint releases the strings it painted over and did not draw (the embedded host: its frame is
+        // the application's to show; a window host counts after its present, RegionPresented).
+        if (std::exchange(host._textLayoutRegionCompleted, false) && g_textLayoutRegionRelease)
+            CountRegionAbsences(host);
         return;
     }
     EndTextLayoutPaint(host._textLayoutCache,
@@ -7108,8 +7237,76 @@ void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
     });
 }
 
+void TextLayoutCacheAccess::RegionPresented(ControlHost& host) noexcept
+{
+    // The region paint that just ended (no paint has begun since: its rectangles and paint serial are still the host's).
+    if (host._textLayoutPaintDepth == 0u && g_textLayoutRegionRelease)
+        CountRegionAbsences(host);
+}
+
+void TextLayoutCacheAccess::CountRegionAbsences(ControlHost& host) noexcept
+{
+    {
+        const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
+        if (region.empty())
+            return; // it painted nothing: it says nothing about any string
+        uint64_t released = 0u;
+        for (ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
+        {
+            if (! entry.layout)
+                continue;
+            // Each place this paint painted over without drawing the string there counts an absence. An entry placed nowhere
+            // (an empty place) is absent from every completed region paint that does not draw it.
+            const bool drawn        = entry.lastPaint == host._textLayoutPaintSerial;
+            const bool secondPlaced = IsRectEmpty(&entry.secondPx) == FALSE;
+            const bool firstAbsent =
+                ! (drawn && (entry.placeFlags & kTextLayoutDrawnFirst) != 0u) && TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region);
+            const bool secondAbsent = secondPlaced && ! (drawn && (entry.placeFlags & kTextLayoutDrawnSecond) != 0u) &&
+                                      TextLayoutPlaceGone(entry.secondPx, (entry.placeFlags & kTextLayoutSecondJoined) != 0u, region);
+            if (! firstAbsent && ! secondAbsent)
+                continue;
+            const auto counted = [](uint8_t absences, bool absent) noexcept
+            { return absent ? static_cast<uint8_t>((std::min)(absences + 1u, unsigned{kTextLayoutRegionAbsences})) : absences; };
+            const uint8_t firstAbsences  = counted(entry.regionAbsences, firstAbsent);
+            const uint8_t secondAbsences = counted(SecondAbsences(entry), secondAbsent);
+            // Two region paints in a row over a place without drawing the string there: the place is dropped. A string absent
+            // from one frame only (a row sliding out and back, a value changed and changed back) keeps it. An entry with no
+            // place left is released.
+            const bool firstDropped  = firstAbsences >= kTextLayoutRegionAbsences;
+            const bool secondDropped = secondPlaced && secondAbsences >= kTextLayoutRegionAbsences;
+            if (firstDropped && (! secondPlaced || secondDropped) && ! drawn)
+            {
+                entry.layout.reset();
+                entry.format.reset();
+                entry.releasedByRegion = true;
+                ++released;
+                continue;
+            }
+            entry.regionAbsences = firstAbsences;
+            SetSecondAbsences(entry, secondAbsences);
+            if (secondDropped)
+                ClearSecondPlace(entry);
+            else if (firstDropped && secondPlaced)
+            {
+                // The second place becomes the only one.
+                entry.drawnPx         = entry.secondPx;
+                entry.drawnTwice      = (entry.placeFlags & kTextLayoutSecondJoined) != 0u;
+                entry.regionAbsences  = secondAbsences;
+                const bool drawnThere = (entry.placeFlags & kTextLayoutDrawnSecond) != 0u;
+                ClearSecondPlace(entry);
+                entry.placeFlags = static_cast<uint8_t>((entry.placeFlags & ~kTextLayoutDrawnFirst) | (drawnThere ? kTextLayoutDrawnFirst : 0u));
+            }
+        }
+        Detail::Work().text.textLayoutCacheRegionReleases += released;
+    }
+}
+
 void TextLayoutCacheAccess::Release(ControlHost& host) noexcept
 {
+#if defined(_WIN64) && ! defined(_DEBUG)
+    // W9.5: two places and their flags fit the entry's 128 bytes in Release (Core_PerformanceAndResources.md).
+    static_assert(sizeof(ControlHost::RetainedTextLayout) == 128u);
+#endif
     std::vector<ControlHost::RetainedTextLayout>().swap(host._textLayoutCache);
 }
 
@@ -8674,6 +8871,8 @@ try
     // The back buffer as this frame drew it, while the verifier is on: its record of what the window presents (PresentedRecord).
     WindowHostBitmapCapture verifyDrawn;
 #endif
+    // W9.5: the region frame painted every rectangle and its drawing ended well; its absences are counted once it is presented.
+    bool textLayoutRegionCompleted = false;
     {
         FrameStageScope renderScope(frameStage, FrameStage::Render);
         const auto renderStartedAt = frameClock.Now();
@@ -8902,10 +9101,10 @@ try
                 observer(false);
         }
 #endif
-        // W9.5: only a region frame that painted every rectangle and whose drawing ended well counts the absences of the strings
-        // it did not draw; a frame whose EndDraw failed is never presented and counts nothing.
-        if (isPartialDirty && ! paintedWhole && drawCompleted)
-            textLayoutPaint.RegionCompleted();
+        // W9.5: only a region frame that painted every rectangle, whose drawing ended well and that was presented (S_OK, below)
+        // counts the absences of the strings it did not draw; a frame whose EndDraw or present failed, or that found no present
+        // credit, is not on screen and counts nothing.
+        textLayoutRegionCompleted = isPartialDirty && ! paintedWhole && drawCompleted;
 
         if (capture && FAILED(hrBatchFlush))
         {
@@ -8995,6 +9194,8 @@ try
             if (Detail::Trace::Listening()) [[unlikely]]
                 Detail::Trace::Presented(_trace, Detail::Trace::Event::Present, partialPresent, hrPresent);
             presentedOk = hrPresent == S_OK;
+            if (presentedOk && textLayoutRegionCompleted)
+                TextLayoutCacheAccess::RegionPresented(*this);
 #if DXUI_ENABLE_DIAGNOSTICS
             if (Detail::GetPaintRegionVerificationForTest() || FindPresentedRecord(this)) [[unlikely]]
                 NotePresentedForVerifier(presentedOk, paintedWhole, std::span<const RECT>(presentRects.data(), presentRectCount), verifyDrawn);

@@ -9,6 +9,7 @@
 #include "Controls/TextClipboard.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include "Support.Tests.FailureHost.h"
 #include "Support.Tests.FailureReports.h"
@@ -16,6 +17,7 @@
 #include "Support.Tests.FrameVerifier.h"
 #include "Support.Tests.PerformanceCapture.h"
 #include "Support.Tests.PreparedTreeSemanticFixture.h"
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -697,6 +699,7 @@ struct SuiteRun final
 
     std::chrono::steady_clock::time_point started{};
     std::optional<DxUi::TestSupport::ScopedTestDeadline> fixtureDeadline;
+    std::array<uint64_t, 3> placesBefore{}; // W9.5: draws with no ink on screen, by place (kept, the control's, nowhere)
 #if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
     uint64_t verifiedBefore   = 0u;
     uint64_t mismatchesBefore = 0u;
@@ -713,6 +716,7 @@ __declspec(noinline) std::unique_ptr<SuiteRun> BeginSuite(const char* name)
     std::cerr << "[START] " << name << '\n' << std::flush;
     auto run     = std::make_unique<SuiteRun>();
     run->started = std::chrono::steady_clock::now();
+    DxUi::Detail::GetTextLayoutPlaceTotalsForTest(run->placesBefore[0], run->placesBefore[1], run->placesBefore[2]);
 #if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
     // W8.2: in Debug every incremental UI Automation publication of every suite is checked against a whole build.
     DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(run->verifiedBefore, run->mismatchesBefore);
@@ -738,6 +742,13 @@ __declspec(noinline) std::unique_ptr<SuiteRun> BeginSuite(const char* name)
 __declspec(noinline) void EndSuite(const char* name, SuiteRun& run)
 {
     run.fixtureDeadline.reset();
+    std::array<uint64_t, 3> places{};
+    DxUi::Detail::GetTextLayoutPlaceTotalsForTest(places[0], places[1], places[2]);
+    std::cerr << std::format("[W9.5-PLACE] {}: draws with no ink on screen: place kept {}, placed by its control {}, placed nowhere {}\n",
+                             name,
+                             places[0] - run.placesBefore[0],
+                             places[1] - run.placesBefore[1],
+                             places[2] - run.placesBefore[2]);
 #if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
     run.frameVerifier.reset();
     const FrameVerifier::Totals framesAfter = FrameVerifier::Read();

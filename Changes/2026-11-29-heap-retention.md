@@ -25,17 +25,32 @@
     layout; a draw resets the count, a region paint elsewhere leaves it, and a whole paint does what it did. A place is the
     string's ink cut to where a region paint makes the drawing control paint (the `ScrollPanel` viewports and the extents of
     the controls that clip their text, as the cull compares them), so text cut by a `Tree`, a `Grid` or a viewport is never
-    released while a neighbour repaints beside it. A string drawn wholly outside that bound (a row in an overscan) is placed
-    at the visible part of the control drawing it, so it is released once that control repaints without it and never by a
-    neighbour's repaint; when that control cannot be placed (a `PageHost` in a transition) the string waits for a whole
-    paint. Only a region frame whose drawing succeeded counts, on both hosts. Before, the 10 s `Tree` scroll of `FX9` filled
+    released while a neighbour repaints beside it. A draw that shows none of its string's ink (a row in an overscan, a label
+    leaving a viewport by less than a pixel) never moves a place: an entry keeps the place where its ink was last on screen;
+    one that has none takes the visible part of the control drawing it, rounded outward so a sliver under one pixel still
+    counts; and one whose control has no visible part or cannot be placed (a `PageHost` in a transition) is placed nowhere
+    and counts an absence at every region paint that does not draw it. An entry keeps up to two places, and a string drawn by
+    two controls far apart leaves each place through region paints of that place; only a union of three places or more that
+    no single region rectangle encloses still waits for a whole paint. Only a region frame whose drawing succeeded counts, and
+    on a window host only one whose present returned `S_OK`. An earlier form of this rule gave such a sliver an empty place
+    that no region paint released: a `ScrollPanel` of 4,000 `Label`s scrolled by fractional steps with region paints only
+    grew the table in a straight line, to 85-100 entries after 1,500 steps at 96 and 120 DPI and 59-63 at 144 DPI; it now
+    holds 11-12 entries at every step (2.6, 7.3 and 13 DIP, half-pixel steps, a session reversing every 37 steps), on the
+    embedded host at 96, 120 and 144 DPI and on a window host in both presentation modes. Before, the 10 s `Tree` scroll of `FX9` filled
     the table to 2,048 layouts (about 33 MB) and drew 13,068 strings through `DrawText`, and the next whole paint left
-    12.0-17.4 MB of the heap free but committed; now free-but-committed growth after warm-up is -0.49 to -0.12 MB on `FX9`
-    and 0.39-1.54 MB on `FX3` (RTX 5080, bound 2 MB, met 5 of 5 each), the scroll draws nothing through `DrawText` and
-    creates 4,800 layouts (3,220 before). WARP still exceeds the bound (`FX9` 7.7-14.4 MB, `FX3` 5.0-10.0 MB) by heap growth
-    outside DxUi's allocations. Cost: on the window host an `FX11` `Tree` collapse lays out again the 7 strings its expand
-    drew in the `Tree`'s overscan (7 layouts at each rate, 0 with the correction off); an expand creates 6 on both hosts.
-    Each table entry grows from 88 to 112 B in Release. New counters `text.textLayoutCacheRegionReleases` and
-    `text.textLayoutCacheRegionRemisses`; tests `TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion`,
-    `TestRetainedTextLayoutsClippedTextStaysWhileANeighbourRepaints`, `TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded`
-    and the window-host twins of the first two (Rendering suite), with the behaviour before through a test seam as the negative control.
+    12.0-17.4 MB of the heap free but committed; now free-but-committed growth after warm-up is -0.12 MB on `FX9` and
+    0.37-0.48 MB on `FX3` (RTX 5080, x64 Release, five fresh processes on 1 December 2026, bound 2 MB, met 5 of 5 each;
+    20.2 MB on `FX9` with the region release off), the scroll draws nothing through `DrawText` and creates 4,800 layouts
+    (3,220 before). WARP still exceeds the bound (`FX9` 7.7-14.4 MB, `FX3` 5.0-10.0 MB) by heap growth
+    outside DxUi's allocations. Cost: an `FX11` `Tree` collapse lays out again the 7 strings its expand drew in the `Tree`'s
+    overscan (7 layouts at each rate on both hosts; 0 on the window host with the correction off); an expand creates 6 on both hosts.
+    Each table entry grows from 88 to 128 B in Release. New counters `text.textLayoutCacheRegionReleases`,
+    `text.textLayoutCacheRegionRemisses` and, for the draws that show no ink, `text.textLayoutCachePlaceKept`,
+    `text.textLayoutCachePlacedByControl` and `text.textLayoutCachePlacedNowhere` (each test program prints their totals per
+    suite as `[W9.5-PLACE]`); tests `TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion`,
+    `TestRetainedTextLayoutsClippedTextStaysWhileANeighbourRepaints` (a scene per text-clipping control: `Tree`, `Grid` cut
+    at its edge and by its column, `TextField` scrolled sideways, `ComboBox`, `RichTextEditor`, `TabControl`, nested
+    `ScrollPanel`s, a scale, a translation and an application control that clips), `TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded`,
+    `TestRetainedTextLayoutsScrolledLabelsStayBounded`, `TestRetainedTextLayoutsLongRegionSessionsStayBounded`,
+    `TestRetainedTextLayoutsFailedRegionFrameReleasesNothing`, `TestRetainedTextLayoutsStringAtTwoPlacesLeavesByRegionsOfEach`
+    and the window-host twins (Rendering suite), with the behaviour before through a test seam as the negative control.

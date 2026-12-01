@@ -17,6 +17,7 @@
 #include "Support.Tests.UniformSourceChunks.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/PostedPayload.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include <DxUi/AccessibilityTextUnits.h>
 #include <DxUi/ControlCatalog.h>
 #include <DxUi/Diagnostics.h>
@@ -1646,6 +1647,11 @@ struct Report final
         const FrameVerifier::Totals frames = FrameVerifier::Read();
         std::cout << "[W4.10-VERIFY] Embedded: verified " << frames.verified << ", mismatches " << frames.mismatches << '\n';
         FrameVerifier::PrintRegionFrameFigures("Embedded", FrameVerifier::Totals{}, frames); // W4.9, the program's totals
+        // W9.5: draws that showed none of their string's ink, by what became of the entry's place.
+        uint64_t kept = 0u, control = 0u, nowhere = 0u;
+        DxUi::Detail::GetTextLayoutPlaceTotalsForTest(kept, control, nowhere);
+        std::cout << "[W9.5-PLACE] Embedded: draws with no ink on screen: place kept " << kept << ", placed by its control " << control << ", placed nowhere "
+                  << nowhere << '\n';
         DxUi::Detail::verificationScopeObserver = nullptr;
         uint64_t verified = 0u, mismatches = 0u;
         DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(verified, mismatches);

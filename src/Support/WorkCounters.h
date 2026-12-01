@@ -121,7 +121,10 @@
     X(text, textLayoutCacheHits)      /* Host-drawn strings drawn with a layout the host's table already held. */                                              \
     X(text, textLayoutCacheMisses)    /* Host-drawn strings whose layout the host's table created and kept. */                                                 \
     X(text, textLayoutCacheOverflows) /* Host-drawn strings drawn through DrawText because the table was at its bound and every way of the set was in use. */  \
-    X(text, textLayoutCacheRegionReleases) /* Retained layouts a region paint released: not drawn by it, and their place on screen was inside it (W9.5). */    \
+    X(text, textLayoutCachePlaceKept) /* Retained strings drawn with none of their ink on screen that kept the place where it last was (W9.5). */              \
+    X(text, textLayoutCachePlacedByControl) /* Retained strings drawn with no ink on screen and no place, placed at the drawing control's visible part. */     \
+    X(text, textLayoutCachePlacedNowhere)   /* Retained strings drawn with no ink on screen, no place and no visible drawing control: placed nowhere. */       \
+    X(text, textLayoutCacheRegionReleases)  /* Retained layouts a region paint released: not drawn by it, and their place on screen was inside it (W9.5). */   \
     X(text,                                                                                                                                                    \
       textLayoutCacheRegionRemisses) /* Host-drawn strings laid out again at the very place a region paint released them from, its slot still holding them. */
 
