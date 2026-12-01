@@ -200,8 +200,8 @@ struct ShapeOutcome
                [&]
     {
         Host host(window);
-        auto root = std::make_unique<Panel>();
-        float top = 0.0f;
+        auto root         = std::make_unique<Panel>();
+        float top         = 0.0f;
         const auto addRow = [&]
         {
             auto* row = root->AddChild<FlexPanel>();
@@ -321,10 +321,10 @@ void TestInvalidationDuringAPassIntoALeftBranchIsLaidOut()
             first->SetBounds(D2D1::RectF(0.0f, 0.0f, 600.0f, 40.0f));
             second->SetBounds(D2D1::RectF(0.0f, 44.0f, 600.0f, 84.0f));
         }
-        auto* label    = first->AddChild<Label>(L"Short");
-        auto* follower = first->AddChild<Follower>();
-        auto* assigner = second->AddChild<Assigner>();
-        uint64_t count = 0u;
+        auto* label      = first->AddChild<Label>(L"Short");
+        auto* follower   = first->AddChild<Follower>();
+        auto* assigner   = second->AddChild<Assigner>();
+        uint64_t count   = 0u;
         assigner->onFire = [label, &count]
         {
             ++count;
@@ -334,8 +334,8 @@ void TestInvalidationDuringAPassIntoALeftBranchIsLaidOut()
         static_cast<void>(host.Settle(4));
         follower->onMoved = [assigner] { assigner->Arm(); };
         assigner->Arm();
-        turns       = host.Settle(16);
-        assignments = count;
+        turns             = host.Settle(16);
+        assignments       = count;
         follower->onMoved = nullptr;
     });
     return turns;
