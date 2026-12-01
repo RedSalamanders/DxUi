@@ -1,0 +1,51 @@
+// Scratch probe (not committed): the class of an empty task item followed by an interrupting block, through the public
+// parser and semantic builder; DXUI_PROBE_CASE picks one document (one process per document, since a failure is fatal).
+void TestProbeEmptyTaskItemHoldingATable()
+{
+    using namespace DxUi::RichText;
+    char* value   = nullptr;
+    size_t length = 0u;
+    if (_dupenv_s(&value, &length, "DXUI_PROBE_CASE") != 0 || ! value)
+        return;
+    auto index = static_cast<std::size_t>(std::strtoul(value, nullptr, 10));
+    std::free(value);
+    constexpr std::wstring_view interrupting[] = {L"a|b\n-|-", L"| h |\n| - |\n| c |", L"a||\n-|-\nx", L"```\ncode\n```", L"# Heading",
+                                                  L"---", L"> quoted", L"<div>\nhtml\n</div>", L"$$\nx^2\n$$", L"- nested"};
+    constexpr std::wstring_view items[]   = {L"- [ ] ", L"- [x]", L"* [X] ", L"1. [ ] ", L"> - [ ] "};
+    constexpr std::wstring_view endings[] = {L"\n", L"\r\n", L"\r"};
+    const MarkdownProfile profiles[]      = {MarkdownProfile::RichMarkdown, MarkdownProfile::Gfm029};
+    const auto indented = index % 2u == 0u; index /= 2u;
+    const auto ending   = endings[index % 3u]; index /= 3u;
+    const auto block    = interrupting[index % 10u]; index /= 10u;
+    const auto item     = items[index % 5u]; index /= 5u;
+    const auto profile  = profiles[index % 2u];
+    const std::wstring indent = indented ? std::wstring(item.starts_with(L"1.") ? 3u : 2u, L' ') : std::wstring();
+    const std::wstring prefix = item.starts_with(L">") ? L"> " : L"";
+    std::wstring text(item);
+    text += ending;
+    for (std::size_t at = 0u, start = 0u; at <= block.size(); ++at)
+        if (at == block.size() || block[at] == L'\n')
+        {
+            text += prefix + indent + std::wstring(block.substr(start, at - start));
+            text += ending;
+            start = at + 1u;
+        }
+    text += ending;
+    text += L"after";
+    text += ending;
+    std::string shown;
+    for (const auto unit : text)
+        shown += unit == L'\n' ? std::string("\\n") : unit == L'\r' ? std::string("\\r") : std::string(1u, static_cast<char>(unit));
+    std::cout << "PROBE \"" << shown << "\" profile " << static_cast<int>(profile) << ": parse\n" << std::flush;
+    MarkdownParser parser;
+    parser.Begin(text, 1u, profile);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    std::cout << "PROBE semantic build\n" << std::flush;
+    SemanticBuilder builder;
+    builder.Begin(parser.Published());
+    while (builder.HasPendingPreparation())
+        builder.Advance(4096u);
+    std::cout << "PROBE published " << (builder.Published() != nullptr) << "\n" << std::flush;
+}
+

@@ -1,0 +1,22 @@
+param([Parameter(Mandatory)][string] $Exe, [Parameter(Mandatory)][string] $Log)
+# Runs every document of the scratch probe class (600 = 2 indents x 3 endings x 10 blocks x 5 items x 2 profiles), one process each.
+$summary = @{}
+$lines = New-Object System.Collections.Generic.List[string]
+foreach ($i in 0..599) {
+    $env:DXUI_PROBE_CASE = "$i"
+    $output = & $Exe --suite=EditorControls --test=TestProbeEmptyTaskItemHoldingATable --no-activate 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $doc = ($output -split "`n" | Where-Object { $_ -like 'PROBE "*' } | Select-Object -First 1)
+    $published = [bool]($output -match 'PROBE published 1')
+    $key = if ($published -and $code -eq 0) { 'published' } else { 'exit 0x{0:X8}' -f $code }
+    $summary[$key] = 1 + [int]$summary[$key]
+    if (-not ($published -and $code -eq 0)) {
+        $lines.Add(("case {0}: exit 0x{1:X8}: {2}" -f $i, $code, ($doc -replace '\s+$', '')))
+        $lines.Add((($output -split "`n" | Where-Object { $_ -match 'FAIL|fatal|Fatal|contract|HRESULT|0x8' } | Select-Object -First 3) -join ' | '))
+    }
+}
+Remove-Item Env:DXUI_PROBE_CASE
+$lines.Insert(0, "exe: $Exe")
+foreach ($k in $summary.Keys) { $lines.Insert(1, "$k : $($summary[$k])") }
+$lines | Set-Content $Log
+Get-Content $Log -TotalCount 12

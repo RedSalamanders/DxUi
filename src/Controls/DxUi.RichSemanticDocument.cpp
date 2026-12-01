@@ -1892,6 +1892,8 @@ struct SemanticBuilder::Preparation
         if (! stageOpen)
             return;
         auto& stage = stages.back();
+        // A block's display never ends with a CR: whatever display the next block starts with, no CR LF straddles them.
+        output.EndLineAtCr();
         stage.text.swap(output.text);
         stage.spans.swap(output.spans);
         stage.runs.swap(output.runs);
@@ -3709,12 +3711,31 @@ struct SemanticBuilder::Preparation
                 auto& target      = ElementAt(task);
                 target.task       = owner.task;
                 target.taskMarker = marker;
+                taskMarkerLeaf    = visit.node;
+                taskMarkerEnd     = marker.last;
                 output.Emit(owner.task == MarkdownTask::Checked ? L"\u2611" : L"\u2610", marker, DisplaySpanKind::Object, visit.flags, visit.heading);
                 target.display.last = output.Size();
                 output.Generated(L" ", anchor, visit.flags, visit.heading);
             }
             break;
         }
+    }
+    // The leaf whose task marker the last prefix projected, and where that marker's source ends: those units are the marker
+    // object's, so the leaf's own text starts after them (and the blanks that follow), as its inlines do.
+    std::size_t taskMarkerLeaf = MarkdownNoNode, taskMarkerEnd{};
+    // A leaf's normalized text without the units its list item's task marker took. A paragraph whose marker line holds
+    // nothing else (an empty task item followed by a table, a fence, a heading or another interrupting block) has no inline
+    // to start after the marker, and its literal text would claim the marker's source a second time.
+    const Detail::SemanticValue& WithoutTaskMarker(std::size_t node, Detail::SemanticValue& scratch) const
+    {
+        if (node != taskMarkerLeaf)
+            return normalized;
+        auto first        = taskMarkerEnd;
+        const auto source = document->syntax_->Source();
+        while (first < source.size() && (source[first] == L' ' || source[first] == L'\t'))
+            ++first;
+        Detail::SliceSemanticValue(normalized, {first, document->syntax_->Nodes()[node].block.source.last}, scratch);
+        return scratch;
     }
     void ParagraphPrefix(const Visit& visit, std::size_t element, std::size_t paragraphIndex)
     {
@@ -4323,7 +4344,7 @@ struct SemanticBuilder::Preparation
             else if (visit.skipUntil > node.block.source.first)
                 Detail::SliceSemanticValue(normalized, {visit.skipUntil, node.block.source.last}, literal);
             else
-                literal = normalized;
+                literal = WithoutTaskMarker(visit.node, literal);
             output.Value(literal, visit.flags | Code, visit.heading);
         }
         else if (node.block.kind == MarkdownBlockKind::HtmlBlock)
@@ -4341,7 +4362,10 @@ struct SemanticBuilder::Preparation
         else if (node.block.kind == MarkdownBlockKind::ThematicBreak)
             output.Emit(L"\ufffc", node.block.source, DisplaySpanKind::Object, visit.flags, visit.heading);
         else
-            output.Value(normalized, visit.flags, visit.heading);
+        {
+            Detail::SemanticValue content;
+            output.Value(WithoutTaskMarker(visit.node, content), visit.flags, visit.heading);
+        }
 
         visits.push_back(close);
     }

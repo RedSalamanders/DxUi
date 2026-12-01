@@ -304,6 +304,14 @@ public:
             capacityExceeded = true;
             return;
         }
+        // An LF of another span after a CR would join the two into one CR LF across a span edge, which no map admits.
+        if (value.front() == L'\n' && ! text.empty() && text.back() == L'\r' &&
+            ! (kind == DisplaySpanKind::Source && spans.back().kind == DisplaySpanKind::Source && spans.back().source.last == source.first))
+        {
+            EndLineAtCr();
+            if (capacityExceeded)
+                return;
+        }
         const auto first     = Size();
         const auto last      = first + value.size();
         const bool generated = kind == DisplaySpanKind::Generated;
@@ -357,6 +365,49 @@ public:
     void Generated(std::wstring_view value, std::size_t anchor, unsigned flags = 0u, unsigned heading = 0u)
     {
         Emit(value, {anchor, anchor}, DisplaySpanKind::Generated, flags, heading);
+    }
+    // The display's rule at span edges: a CR that ends a span is never followed by an LF of another span. A block's display
+    // therefore never ends with a CR (whatever starts the next block), and CRs met by another span's LF inside a block are
+    // shown the same way: the run of CRs that ends the display so far is shown as transformed LFs (one line break each, as
+    // its CR line ends were), so no CR is left before the LF. Called when the block closes and before an LF of another span.
+    // Display offsets and style runs do not change; a source span that holds the start of the run ends where the run starts,
+    // and the run's part of each span becomes a transformed span over the same source.
+    void EndLineAtCr()
+    {
+        if (text.empty() || text.back() != L'\r' || spans.empty() || capacityExceeded)
+            return;
+        auto run = text.size();
+        while (run && text[run - 1u] == L'\r')
+            --run;
+        const auto runFirst = displayBase_ + run;
+        auto index          = spans.size();
+        while (index && spans[index - 1u].display.last > runFirst)
+            --index;
+        // At most one more span: the source span the run starts inside, or the first span when it no longer continues the
+        // previous block's last one.
+        const bool split   = spans[index].kind == DisplaySpanKind::Source && spans[index].display.first < runFirst;
+        const bool unjoins = index == 0u && ! split && spanJoins && spans[0u].kind == DisplaySpanKind::Source;
+        if ((split || unjoins) && SpanCount() == SourceDisplayMap::MaximumSpans)
+        {
+            capacityExceeded = true;
+            return;
+        }
+        if (unjoins)
+            spanJoins = false; // A transformed span continues no earlier span (it has another source).
+        if (split)
+        {
+            auto& head = spans[index];
+            const DisplaySpan part{
+                {head.source.first + (runFirst - head.display.first), head.source.last}, {runFirst, head.display.last}, DisplaySpanKind::Transformed, true};
+            head.display.last = runFirst;
+            head.source.last  = part.source.first;
+            spans.insert(spans.begin() + static_cast<std::ptrdiff_t>(index + 1u), part);
+        }
+        for (auto at = split ? index + 2u : index; at < spans.size(); ++at)
+            if (spans[at].kind == DisplaySpanKind::Source)
+                spans[at].kind = DisplaySpanKind::Transformed;
+        for (auto at = run; at < text.size(); ++at)
+            text[at] = L'\n';
     }
 
 private:

@@ -2580,9 +2580,15 @@ void TestSemanticExactSourceLeafEndingInLoneCr()
                 reference      = breaks(display);
                 referenceSpans = spans.size();
             }
-            else
+            else if (form == 1u)
                 Require(breaks(display) == reference && (! item.raw || spans.size() == referenceSpans),
                         "every line-ending form has the same display structure (line breaks, text and spans)");
+            else
+            {
+                // A run of lone CRs that ends a block, or that meets an LF of another span, is shown as transformed LFs (W7.1): the
+                // same lines and no final CR; those line ends are spans of their own, so the span count is not the LF form's.
+                Require(breaks(display) == reference && display.back() != L'\r', "the lone-CR form has the same lines and no final CR");
+            }
         }
     }
 }
@@ -2622,12 +2628,16 @@ void RunRichSemanticDocumentTests()
     DXUI_RUN_TEST(TestSemanticProjectionFullRebuildCauses);
     DXUI_RUN_TEST(TestSemanticProjectionCapacityEdges);
     DXUI_RUN_TEST(TestSemanticProjectionSparseMapMatchesDenseAnchors);
+    DXUI_RUN_TEST(TestSemanticSeamFuzzEqualsFreshBuild);
     DXUI_RUN_TEST(TestSemanticSeamReplayFromFile);
+    DXUI_RUN_TEST(TestSemanticSeamEmptyTaskItemHoldingATable);
     DXUI_RUN_TEST(TestSemanticSeamTableThenBlankLineEdit);
+    DXUI_RUN_TEST(TestSemanticSeamPublishedMapPassesPublicAdmission);
     DXUI_RUN_TEST(TestSemanticSeamFuzzTiming);
     DXUI_RUN_TEST(TestSemanticSeamBuilderAcrossParsers);
     DXUI_RUN_TEST(TestSemanticSeamIndexAtTheCap);
     DXUI_RUN_TEST(TestSemanticSeamWindowedEraseEqualsWholeText);
+    DXUI_RUN_TEST(TestSemanticSeamConcurrentReadsWhileEditing);
     DXUI_RUN_TEST(TestRichSemanticSupplementaryWordStarts);
     DXUI_RUN_TEST(TestRichSemanticSupplementaryWordNavigation);
     DXUI_RUN_TEST(TestRichSemanticContainerPrefixOwnership);

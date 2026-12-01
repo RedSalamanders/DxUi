@@ -1,0 +1,531 @@
+exe: Z:\src\DxUi\.claude\worktrees\agent-aa3d9f8090f994420\.build\w7-1-semantic-fix-b\released-api4\.build\x64\Release\DxUi.ControlTests.exe
+published : 336
+exit 0x00000003 : 264
+case 18: exit 0x00000003: PROBE "- [ ] \n  ```\n  code\n  ```\n\nafter\n" profile 2: parse
+
+case 19: exit 0x00000003: PROBE "- [ ] \n```\ncode\n```\n\nafter\n" profile 2: parse
+
+case 20: exit 0x00000003: PROBE "- [ ] \r\n  ```\r\n  code\r\n  ```\r\n\r\nafter\r\n" profile 2: parse
+
+case 21: exit 0x00000003: PROBE "- [ ] \r\n```\r\ncode\r\n```\r\n\r\nafter\r\n" profile 2: parse
+
+case 22: exit 0x00000003: PROBE "- [ ] \r  ```\r  code\r  ```\r\rafter\r" profile 2: parse
+
+case 23: exit 0x00000003: PROBE "- [ ] \r```\rcode\r```\r\rafter\r" profile 2: parse
+
+case 24: exit 0x00000003: PROBE "- [ ] \n  # Heading\n\nafter\n" profile 2: parse
+
+case 25: exit 0x00000003: PROBE "- [ ] \n# Heading\n\nafter\n" profile 2: parse
+
+case 26: exit 0x00000003: PROBE "- [ ] \r\n  # Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 27: exit 0x00000003: PROBE "- [ ] \r\n# Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 28: exit 0x00000003: PROBE "- [ ] \r  # Heading\r\rafter\r" profile 2: parse
+
+case 29: exit 0x00000003: PROBE "- [ ] \r# Heading\r\rafter\r" profile 2: parse
+
+case 31: exit 0x00000003: PROBE "- [ ] \n---\n\nafter\n" profile 2: parse
+
+case 33: exit 0x00000003: PROBE "- [ ] \r\n---\r\n\r\nafter\r\n" profile 2: parse
+
+case 35: exit 0x00000003: PROBE "- [ ] \r---\r\rafter\r" profile 2: parse
+
+case 36: exit 0x00000003: PROBE "- [ ] \n  > quoted\n\nafter\n" profile 2: parse
+
+case 37: exit 0x00000003: PROBE "- [ ] \n> quoted\n\nafter\n" profile 2: parse
+
+case 38: exit 0x00000003: PROBE "- [ ] \r\n  > quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 39: exit 0x00000003: PROBE "- [ ] \r\n> quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 40: exit 0x00000003: PROBE "- [ ] \r  > quoted\r\rafter\r" profile 2: parse
+
+case 41: exit 0x00000003: PROBE "- [ ] \r> quoted\r\rafter\r" profile 2: parse
+
+case 42: exit 0x00000003: PROBE "- [ ] \n  <div>\n  html\n  </div>\n\nafter\n" profile 2: parse
+
+case 43: exit 0x00000003: PROBE "- [ ] \n<div>\nhtml\n</div>\n\nafter\n" profile 2: parse
+
+case 44: exit 0x00000003: PROBE "- [ ] \r\n  <div>\r\n  html\r\n  </div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 45: exit 0x00000003: PROBE "- [ ] \r\n<div>\r\nhtml\r\n</div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 46: exit 0x00000003: PROBE "- [ ] \r  <div>\r  html\r  </div>\r\rafter\r" profile 2: parse
+
+case 47: exit 0x00000003: PROBE "- [ ] \r<div>\rhtml\r</div>\r\rafter\r" profile 2: parse
+
+case 54: exit 0x00000003: PROBE "- [ ] \n  - nested\n\nafter\n" profile 2: parse
+
+case 55: exit 0x00000003: PROBE "- [ ] \n- nested\n\nafter\n" profile 2: parse
+
+case 56: exit 0x00000003: PROBE "- [ ] \r\n  - nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 57: exit 0x00000003: PROBE "- [ ] \r\n- nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 58: exit 0x00000003: PROBE "- [ ] \r  - nested\r\rafter\r" profile 2: parse
+
+case 59: exit 0x00000003: PROBE "- [ ] \r- nested\r\rafter\r" profile 2: parse
+
+case 138: exit 0x00000003: PROBE "* [X] \n  ```\n  code\n  ```\n\nafter\n" profile 2: parse
+
+case 139: exit 0x00000003: PROBE "* [X] \n```\ncode\n```\n\nafter\n" profile 2: parse
+
+case 140: exit 0x00000003: PROBE "* [X] \r\n  ```\r\n  code\r\n  ```\r\n\r\nafter\r\n" profile 2: parse
+
+case 141: exit 0x00000003: PROBE "* [X] \r\n```\r\ncode\r\n```\r\n\r\nafter\r\n" profile 2: parse
+
+case 142: exit 0x00000003: PROBE "* [X] \r  ```\r  code\r  ```\r\rafter\r" profile 2: parse
+
+case 143: exit 0x00000003: PROBE "* [X] \r```\rcode\r```\r\rafter\r" profile 2: parse
+
+case 144: exit 0x00000003: PROBE "* [X] \n  # Heading\n\nafter\n" profile 2: parse
+
+case 145: exit 0x00000003: PROBE "* [X] \n# Heading\n\nafter\n" profile 2: parse
+
+case 146: exit 0x00000003: PROBE "* [X] \r\n  # Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 147: exit 0x00000003: PROBE "* [X] \r\n# Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 148: exit 0x00000003: PROBE "* [X] \r  # Heading\r\rafter\r" profile 2: parse
+
+case 149: exit 0x00000003: PROBE "* [X] \r# Heading\r\rafter\r" profile 2: parse
+
+case 151: exit 0x00000003: PROBE "* [X] \n---\n\nafter\n" profile 2: parse
+
+case 153: exit 0x00000003: PROBE "* [X] \r\n---\r\n\r\nafter\r\n" profile 2: parse
+
+case 155: exit 0x00000003: PROBE "* [X] \r---\r\rafter\r" profile 2: parse
+
+case 156: exit 0x00000003: PROBE "* [X] \n  > quoted\n\nafter\n" profile 2: parse
+
+case 157: exit 0x00000003: PROBE "* [X] \n> quoted\n\nafter\n" profile 2: parse
+
+case 158: exit 0x00000003: PROBE "* [X] \r\n  > quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 159: exit 0x00000003: PROBE "* [X] \r\n> quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 160: exit 0x00000003: PROBE "* [X] \r  > quoted\r\rafter\r" profile 2: parse
+
+case 161: exit 0x00000003: PROBE "* [X] \r> quoted\r\rafter\r" profile 2: parse
+
+case 162: exit 0x00000003: PROBE "* [X] \n  <div>\n  html\n  </div>\n\nafter\n" profile 2: parse
+
+case 163: exit 0x00000003: PROBE "* [X] \n<div>\nhtml\n</div>\n\nafter\n" profile 2: parse
+
+case 164: exit 0x00000003: PROBE "* [X] \r\n  <div>\r\n  html\r\n  </div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 165: exit 0x00000003: PROBE "* [X] \r\n<div>\r\nhtml\r\n</div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 166: exit 0x00000003: PROBE "* [X] \r  <div>\r  html\r  </div>\r\rafter\r" profile 2: parse
+
+case 167: exit 0x00000003: PROBE "* [X] \r<div>\rhtml\r</div>\r\rafter\r" profile 2: parse
+
+case 174: exit 0x00000003: PROBE "* [X] \n  - nested\n\nafter\n" profile 2: parse
+
+case 175: exit 0x00000003: PROBE "* [X] \n- nested\n\nafter\n" profile 2: parse
+
+case 176: exit 0x00000003: PROBE "* [X] \r\n  - nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 177: exit 0x00000003: PROBE "* [X] \r\n- nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 178: exit 0x00000003: PROBE "* [X] \r  - nested\r\rafter\r" profile 2: parse
+
+case 179: exit 0x00000003: PROBE "* [X] \r- nested\r\rafter\r" profile 2: parse
+
+case 198: exit 0x00000003: PROBE "1. [ ] \n   ```\n   code\n   ```\n\nafter\n" profile 2: parse
+
+case 199: exit 0x00000003: PROBE "1. [ ] \n```\ncode\n```\n\nafter\n" profile 2: parse
+
+case 200: exit 0x00000003: PROBE "1. [ ] \r\n   ```\r\n   code\r\n   ```\r\n\r\nafter\r\n" profile 2: parse
+
+case 201: exit 0x00000003: PROBE "1. [ ] \r\n```\r\ncode\r\n```\r\n\r\nafter\r\n" profile 2: parse
+
+case 202: exit 0x00000003: PROBE "1. [ ] \r   ```\r   code\r   ```\r\rafter\r" profile 2: parse
+
+case 203: exit 0x00000003: PROBE "1. [ ] \r```\rcode\r```\r\rafter\r" profile 2: parse
+
+case 204: exit 0x00000003: PROBE "1. [ ] \n   # Heading\n\nafter\n" profile 2: parse
+
+case 205: exit 0x00000003: PROBE "1. [ ] \n# Heading\n\nafter\n" profile 2: parse
+
+case 206: exit 0x00000003: PROBE "1. [ ] \r\n   # Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 207: exit 0x00000003: PROBE "1. [ ] \r\n# Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 208: exit 0x00000003: PROBE "1. [ ] \r   # Heading\r\rafter\r" profile 2: parse
+
+case 209: exit 0x00000003: PROBE "1. [ ] \r# Heading\r\rafter\r" profile 2: parse
+
+case 211: exit 0x00000003: PROBE "1. [ ] \n---\n\nafter\n" profile 2: parse
+
+case 213: exit 0x00000003: PROBE "1. [ ] \r\n---\r\n\r\nafter\r\n" profile 2: parse
+
+case 215: exit 0x00000003: PROBE "1. [ ] \r---\r\rafter\r" profile 2: parse
+
+case 216: exit 0x00000003: PROBE "1. [ ] \n   > quoted\n\nafter\n" profile 2: parse
+
+case 217: exit 0x00000003: PROBE "1. [ ] \n> quoted\n\nafter\n" profile 2: parse
+
+case 218: exit 0x00000003: PROBE "1. [ ] \r\n   > quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 219: exit 0x00000003: PROBE "1. [ ] \r\n> quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 220: exit 0x00000003: PROBE "1. [ ] \r   > quoted\r\rafter\r" profile 2: parse
+
+case 221: exit 0x00000003: PROBE "1. [ ] \r> quoted\r\rafter\r" profile 2: parse
+
+case 222: exit 0x00000003: PROBE "1. [ ] \n   <div>\n   html\n   </div>\n\nafter\n" profile 2: parse
+
+case 223: exit 0x00000003: PROBE "1. [ ] \n<div>\nhtml\n</div>\n\nafter\n" profile 2: parse
+
+case 224: exit 0x00000003: PROBE "1. [ ] \r\n   <div>\r\n   html\r\n   </div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 225: exit 0x00000003: PROBE "1. [ ] \r\n<div>\r\nhtml\r\n</div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 226: exit 0x00000003: PROBE "1. [ ] \r   <div>\r   html\r   </div>\r\rafter\r" profile 2: parse
+
+case 227: exit 0x00000003: PROBE "1. [ ] \r<div>\rhtml\r</div>\r\rafter\r" profile 2: parse
+
+case 234: exit 0x00000003: PROBE "1. [ ] \n   - nested\n\nafter\n" profile 2: parse
+
+case 235: exit 0x00000003: PROBE "1. [ ] \n- nested\n\nafter\n" profile 2: parse
+
+case 236: exit 0x00000003: PROBE "1. [ ] \r\n   - nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 237: exit 0x00000003: PROBE "1. [ ] \r\n- nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 238: exit 0x00000003: PROBE "1. [ ] \r   - nested\r\rafter\r" profile 2: parse
+
+case 239: exit 0x00000003: PROBE "1. [ ] \r- nested\r\rafter\r" profile 2: parse
+
+case 258: exit 0x00000003: PROBE "> - [ ] \n>   ```\n>   code\n>   ```\n\nafter\n" profile 2: parse
+
+case 259: exit 0x00000003: PROBE "> - [ ] \n> ```\n> code\n> ```\n\nafter\n" profile 2: parse
+
+case 260: exit 0x00000003: PROBE "> - [ ] \r\n>   ```\r\n>   code\r\n>   ```\r\n\r\nafter\r\n" profile 2: parse
+
+case 261: exit 0x00000003: PROBE "> - [ ] \r\n> ```\r\n> code\r\n> ```\r\n\r\nafter\r\n" profile 2: parse
+
+case 262: exit 0x00000003: PROBE "> - [ ] \r>   ```\r>   code\r>   ```\r\rafter\r" profile 2: parse
+
+case 263: exit 0x00000003: PROBE "> - [ ] \r> ```\r> code\r> ```\r\rafter\r" profile 2: parse
+
+case 264: exit 0x00000003: PROBE "> - [ ] \n>   # Heading\n\nafter\n" profile 2: parse
+
+case 265: exit 0x00000003: PROBE "> - [ ] \n> # Heading\n\nafter\n" profile 2: parse
+
+case 266: exit 0x00000003: PROBE "> - [ ] \r\n>   # Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 267: exit 0x00000003: PROBE "> - [ ] \r\n> # Heading\r\n\r\nafter\r\n" profile 2: parse
+
+case 268: exit 0x00000003: PROBE "> - [ ] \r>   # Heading\r\rafter\r" profile 2: parse
+
+case 269: exit 0x00000003: PROBE "> - [ ] \r> # Heading\r\rafter\r" profile 2: parse
+
+case 271: exit 0x00000003: PROBE "> - [ ] \n> ---\n\nafter\n" profile 2: parse
+
+case 273: exit 0x00000003: PROBE "> - [ ] \r\n> ---\r\n\r\nafter\r\n" profile 2: parse
+
+case 275: exit 0x00000003: PROBE "> - [ ] \r> ---\r\rafter\r" profile 2: parse
+
+case 276: exit 0x00000003: PROBE "> - [ ] \n>   > quoted\n\nafter\n" profile 2: parse
+
+case 277: exit 0x00000003: PROBE "> - [ ] \n> > quoted\n\nafter\n" profile 2: parse
+
+case 278: exit 0x00000003: PROBE "> - [ ] \r\n>   > quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 279: exit 0x00000003: PROBE "> - [ ] \r\n> > quoted\r\n\r\nafter\r\n" profile 2: parse
+
+case 280: exit 0x00000003: PROBE "> - [ ] \r>   > quoted\r\rafter\r" profile 2: parse
+
+case 281: exit 0x00000003: PROBE "> - [ ] \r> > quoted\r\rafter\r" profile 2: parse
+
+case 282: exit 0x00000003: PROBE "> - [ ] \n>   <div>\n>   html\n>   </div>\n\nafter\n" profile 2: parse
+
+case 283: exit 0x00000003: PROBE "> - [ ] \n> <div>\n> html\n> </div>\n\nafter\n" profile 2: parse
+
+case 284: exit 0x00000003: PROBE "> - [ ] \r\n>   <div>\r\n>   html\r\n>   </div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 285: exit 0x00000003: PROBE "> - [ ] \r\n> <div>\r\n> html\r\n> </div>\r\n\r\nafter\r\n" profile 2: parse
+
+case 286: exit 0x00000003: PROBE "> - [ ] \r>   <div>\r>   html\r>   </div>\r\rafter\r" profile 2: parse
+
+case 287: exit 0x00000003: PROBE "> - [ ] \r> <div>\r> html\r> </div>\r\rafter\r" profile 2: parse
+
+case 294: exit 0x00000003: PROBE "> - [ ] \n>   - nested\n\nafter\n" profile 2: parse
+
+case 295: exit 0x00000003: PROBE "> - [ ] \n> - nested\n\nafter\n" profile 2: parse
+
+case 296: exit 0x00000003: PROBE "> - [ ] \r\n>   - nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 297: exit 0x00000003: PROBE "> - [ ] \r\n> - nested\r\n\r\nafter\r\n" profile 2: parse
+
+case 298: exit 0x00000003: PROBE "> - [ ] \r>   - nested\r\rafter\r" profile 2: parse
+
+case 299: exit 0x00000003: PROBE "> - [ ] \r> - nested\r\rafter\r" profile 2: parse
+
+case 318: exit 0x00000003: PROBE "- [ ] \n  ```\n  code\n  ```\n\nafter\n" profile 1: parse
+
+case 319: exit 0x00000003: PROBE "- [ ] \n```\ncode\n```\n\nafter\n" profile 1: parse
+
+case 320: exit 0x00000003: PROBE "- [ ] \r\n  ```\r\n  code\r\n  ```\r\n\r\nafter\r\n" profile 1: parse
+
+case 321: exit 0x00000003: PROBE "- [ ] \r\n```\r\ncode\r\n```\r\n\r\nafter\r\n" profile 1: parse
+
+case 322: exit 0x00000003: PROBE "- [ ] \r  ```\r  code\r  ```\r\rafter\r" profile 1: parse
+
+case 323: exit 0x00000003: PROBE "- [ ] \r```\rcode\r```\r\rafter\r" profile 1: parse
+
+case 324: exit 0x00000003: PROBE "- [ ] \n  # Heading\n\nafter\n" profile 1: parse
+
+case 325: exit 0x00000003: PROBE "- [ ] \n# Heading\n\nafter\n" profile 1: parse
+
+case 326: exit 0x00000003: PROBE "- [ ] \r\n  # Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 327: exit 0x00000003: PROBE "- [ ] \r\n# Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 328: exit 0x00000003: PROBE "- [ ] \r  # Heading\r\rafter\r" profile 1: parse
+
+case 329: exit 0x00000003: PROBE "- [ ] \r# Heading\r\rafter\r" profile 1: parse
+
+case 331: exit 0x00000003: PROBE "- [ ] \n---\n\nafter\n" profile 1: parse
+
+case 333: exit 0x00000003: PROBE "- [ ] \r\n---\r\n\r\nafter\r\n" profile 1: parse
+
+case 335: exit 0x00000003: PROBE "- [ ] \r---\r\rafter\r" profile 1: parse
+
+case 336: exit 0x00000003: PROBE "- [ ] \n  > quoted\n\nafter\n" profile 1: parse
+
+case 337: exit 0x00000003: PROBE "- [ ] \n> quoted\n\nafter\n" profile 1: parse
+
+case 338: exit 0x00000003: PROBE "- [ ] \r\n  > quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 339: exit 0x00000003: PROBE "- [ ] \r\n> quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 340: exit 0x00000003: PROBE "- [ ] \r  > quoted\r\rafter\r" profile 1: parse
+
+case 341: exit 0x00000003: PROBE "- [ ] \r> quoted\r\rafter\r" profile 1: parse
+
+case 342: exit 0x00000003: PROBE "- [ ] \n  <div>\n  html\n  </div>\n\nafter\n" profile 1: parse
+
+case 343: exit 0x00000003: PROBE "- [ ] \n<div>\nhtml\n</div>\n\nafter\n" profile 1: parse
+
+case 344: exit 0x00000003: PROBE "- [ ] \r\n  <div>\r\n  html\r\n  </div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 345: exit 0x00000003: PROBE "- [ ] \r\n<div>\r\nhtml\r\n</div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 346: exit 0x00000003: PROBE "- [ ] \r  <div>\r  html\r  </div>\r\rafter\r" profile 1: parse
+
+case 347: exit 0x00000003: PROBE "- [ ] \r<div>\rhtml\r</div>\r\rafter\r" profile 1: parse
+
+case 354: exit 0x00000003: PROBE "- [ ] \n  - nested\n\nafter\n" profile 1: parse
+
+case 355: exit 0x00000003: PROBE "- [ ] \n- nested\n\nafter\n" profile 1: parse
+
+case 356: exit 0x00000003: PROBE "- [ ] \r\n  - nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 357: exit 0x00000003: PROBE "- [ ] \r\n- nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 358: exit 0x00000003: PROBE "- [ ] \r  - nested\r\rafter\r" profile 1: parse
+
+case 359: exit 0x00000003: PROBE "- [ ] \r- nested\r\rafter\r" profile 1: parse
+
+case 438: exit 0x00000003: PROBE "* [X] \n  ```\n  code\n  ```\n\nafter\n" profile 1: parse
+
+case 439: exit 0x00000003: PROBE "* [X] \n```\ncode\n```\n\nafter\n" profile 1: parse
+
+case 440: exit 0x00000003: PROBE "* [X] \r\n  ```\r\n  code\r\n  ```\r\n\r\nafter\r\n" profile 1: parse
+
+case 441: exit 0x00000003: PROBE "* [X] \r\n```\r\ncode\r\n```\r\n\r\nafter\r\n" profile 1: parse
+
+case 442: exit 0x00000003: PROBE "* [X] \r  ```\r  code\r  ```\r\rafter\r" profile 1: parse
+
+case 443: exit 0x00000003: PROBE "* [X] \r```\rcode\r```\r\rafter\r" profile 1: parse
+
+case 444: exit 0x00000003: PROBE "* [X] \n  # Heading\n\nafter\n" profile 1: parse
+
+case 445: exit 0x00000003: PROBE "* [X] \n# Heading\n\nafter\n" profile 1: parse
+
+case 446: exit 0x00000003: PROBE "* [X] \r\n  # Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 447: exit 0x00000003: PROBE "* [X] \r\n# Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 448: exit 0x00000003: PROBE "* [X] \r  # Heading\r\rafter\r" profile 1: parse
+
+case 449: exit 0x00000003: PROBE "* [X] \r# Heading\r\rafter\r" profile 1: parse
+
+case 451: exit 0x00000003: PROBE "* [X] \n---\n\nafter\n" profile 1: parse
+
+case 453: exit 0x00000003: PROBE "* [X] \r\n---\r\n\r\nafter\r\n" profile 1: parse
+
+case 455: exit 0x00000003: PROBE "* [X] \r---\r\rafter\r" profile 1: parse
+
+case 456: exit 0x00000003: PROBE "* [X] \n  > quoted\n\nafter\n" profile 1: parse
+
+case 457: exit 0x00000003: PROBE "* [X] \n> quoted\n\nafter\n" profile 1: parse
+
+case 458: exit 0x00000003: PROBE "* [X] \r\n  > quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 459: exit 0x00000003: PROBE "* [X] \r\n> quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 460: exit 0x00000003: PROBE "* [X] \r  > quoted\r\rafter\r" profile 1: parse
+
+case 461: exit 0x00000003: PROBE "* [X] \r> quoted\r\rafter\r" profile 1: parse
+
+case 462: exit 0x00000003: PROBE "* [X] \n  <div>\n  html\n  </div>\n\nafter\n" profile 1: parse
+
+case 463: exit 0x00000003: PROBE "* [X] \n<div>\nhtml\n</div>\n\nafter\n" profile 1: parse
+
+case 464: exit 0x00000003: PROBE "* [X] \r\n  <div>\r\n  html\r\n  </div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 465: exit 0x00000003: PROBE "* [X] \r\n<div>\r\nhtml\r\n</div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 466: exit 0x00000003: PROBE "* [X] \r  <div>\r  html\r  </div>\r\rafter\r" profile 1: parse
+
+case 467: exit 0x00000003: PROBE "* [X] \r<div>\rhtml\r</div>\r\rafter\r" profile 1: parse
+
+case 474: exit 0x00000003: PROBE "* [X] \n  - nested\n\nafter\n" profile 1: parse
+
+case 475: exit 0x00000003: PROBE "* [X] \n- nested\n\nafter\n" profile 1: parse
+
+case 476: exit 0x00000003: PROBE "* [X] \r\n  - nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 477: exit 0x00000003: PROBE "* [X] \r\n- nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 478: exit 0x00000003: PROBE "* [X] \r  - nested\r\rafter\r" profile 1: parse
+
+case 479: exit 0x00000003: PROBE "* [X] \r- nested\r\rafter\r" profile 1: parse
+
+case 498: exit 0x00000003: PROBE "1. [ ] \n   ```\n   code\n   ```\n\nafter\n" profile 1: parse
+
+case 499: exit 0x00000003: PROBE "1. [ ] \n```\ncode\n```\n\nafter\n" profile 1: parse
+
+case 500: exit 0x00000003: PROBE "1. [ ] \r\n   ```\r\n   code\r\n   ```\r\n\r\nafter\r\n" profile 1: parse
+
+case 501: exit 0x00000003: PROBE "1. [ ] \r\n```\r\ncode\r\n```\r\n\r\nafter\r\n" profile 1: parse
+
+case 502: exit 0x00000003: PROBE "1. [ ] \r   ```\r   code\r   ```\r\rafter\r" profile 1: parse
+
+case 503: exit 0x00000003: PROBE "1. [ ] \r```\rcode\r```\r\rafter\r" profile 1: parse
+
+case 504: exit 0x00000003: PROBE "1. [ ] \n   # Heading\n\nafter\n" profile 1: parse
+
+case 505: exit 0x00000003: PROBE "1. [ ] \n# Heading\n\nafter\n" profile 1: parse
+
+case 506: exit 0x00000003: PROBE "1. [ ] \r\n   # Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 507: exit 0x00000003: PROBE "1. [ ] \r\n# Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 508: exit 0x00000003: PROBE "1. [ ] \r   # Heading\r\rafter\r" profile 1: parse
+
+case 509: exit 0x00000003: PROBE "1. [ ] \r# Heading\r\rafter\r" profile 1: parse
+
+case 511: exit 0x00000003: PROBE "1. [ ] \n---\n\nafter\n" profile 1: parse
+
+case 513: exit 0x00000003: PROBE "1. [ ] \r\n---\r\n\r\nafter\r\n" profile 1: parse
+
+case 515: exit 0x00000003: PROBE "1. [ ] \r---\r\rafter\r" profile 1: parse
+
+case 516: exit 0x00000003: PROBE "1. [ ] \n   > quoted\n\nafter\n" profile 1: parse
+
+case 517: exit 0x00000003: PROBE "1. [ ] \n> quoted\n\nafter\n" profile 1: parse
+
+case 518: exit 0x00000003: PROBE "1. [ ] \r\n   > quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 519: exit 0x00000003: PROBE "1. [ ] \r\n> quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 520: exit 0x00000003: PROBE "1. [ ] \r   > quoted\r\rafter\r" profile 1: parse
+
+case 521: exit 0x00000003: PROBE "1. [ ] \r> quoted\r\rafter\r" profile 1: parse
+
+case 522: exit 0x00000003: PROBE "1. [ ] \n   <div>\n   html\n   </div>\n\nafter\n" profile 1: parse
+
+case 523: exit 0x00000003: PROBE "1. [ ] \n<div>\nhtml\n</div>\n\nafter\n" profile 1: parse
+
+case 524: exit 0x00000003: PROBE "1. [ ] \r\n   <div>\r\n   html\r\n   </div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 525: exit 0x00000003: PROBE "1. [ ] \r\n<div>\r\nhtml\r\n</div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 526: exit 0x00000003: PROBE "1. [ ] \r   <div>\r   html\r   </div>\r\rafter\r" profile 1: parse
+
+case 527: exit 0x00000003: PROBE "1. [ ] \r<div>\rhtml\r</div>\r\rafter\r" profile 1: parse
+
+case 534: exit 0x00000003: PROBE "1. [ ] \n   - nested\n\nafter\n" profile 1: parse
+
+case 535: exit 0x00000003: PROBE "1. [ ] \n- nested\n\nafter\n" profile 1: parse
+
+case 536: exit 0x00000003: PROBE "1. [ ] \r\n   - nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 537: exit 0x00000003: PROBE "1. [ ] \r\n- nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 538: exit 0x00000003: PROBE "1. [ ] \r   - nested\r\rafter\r" profile 1: parse
+
+case 539: exit 0x00000003: PROBE "1. [ ] \r- nested\r\rafter\r" profile 1: parse
+
+case 558: exit 0x00000003: PROBE "> - [ ] \n>   ```\n>   code\n>   ```\n\nafter\n" profile 1: parse
+
+case 559: exit 0x00000003: PROBE "> - [ ] \n> ```\n> code\n> ```\n\nafter\n" profile 1: parse
+
+case 560: exit 0x00000003: PROBE "> - [ ] \r\n>   ```\r\n>   code\r\n>   ```\r\n\r\nafter\r\n" profile 1: parse
+
+case 561: exit 0x00000003: PROBE "> - [ ] \r\n> ```\r\n> code\r\n> ```\r\n\r\nafter\r\n" profile 1: parse
+
+case 562: exit 0x00000003: PROBE "> - [ ] \r>   ```\r>   code\r>   ```\r\rafter\r" profile 1: parse
+
+case 563: exit 0x00000003: PROBE "> - [ ] \r> ```\r> code\r> ```\r\rafter\r" profile 1: parse
+
+case 564: exit 0x00000003: PROBE "> - [ ] \n>   # Heading\n\nafter\n" profile 1: parse
+
+case 565: exit 0x00000003: PROBE "> - [ ] \n> # Heading\n\nafter\n" profile 1: parse
+
+case 566: exit 0x00000003: PROBE "> - [ ] \r\n>   # Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 567: exit 0x00000003: PROBE "> - [ ] \r\n> # Heading\r\n\r\nafter\r\n" profile 1: parse
+
+case 568: exit 0x00000003: PROBE "> - [ ] \r>   # Heading\r\rafter\r" profile 1: parse
+
+case 569: exit 0x00000003: PROBE "> - [ ] \r> # Heading\r\rafter\r" profile 1: parse
+
+case 571: exit 0x00000003: PROBE "> - [ ] \n> ---\n\nafter\n" profile 1: parse
+
+case 573: exit 0x00000003: PROBE "> - [ ] \r\n> ---\r\n\r\nafter\r\n" profile 1: parse
+
+case 575: exit 0x00000003: PROBE "> - [ ] \r> ---\r\rafter\r" profile 1: parse
+
+case 576: exit 0x00000003: PROBE "> - [ ] \n>   > quoted\n\nafter\n" profile 1: parse
+
+case 577: exit 0x00000003: PROBE "> - [ ] \n> > quoted\n\nafter\n" profile 1: parse
+
+case 578: exit 0x00000003: PROBE "> - [ ] \r\n>   > quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 579: exit 0x00000003: PROBE "> - [ ] \r\n> > quoted\r\n\r\nafter\r\n" profile 1: parse
+
+case 580: exit 0x00000003: PROBE "> - [ ] \r>   > quoted\r\rafter\r" profile 1: parse
+
+case 581: exit 0x00000003: PROBE "> - [ ] \r> > quoted\r\rafter\r" profile 1: parse
+
+case 582: exit 0x00000003: PROBE "> - [ ] \n>   <div>\n>   html\n>   </div>\n\nafter\n" profile 1: parse
+
+case 583: exit 0x00000003: PROBE "> - [ ] \n> <div>\n> html\n> </div>\n\nafter\n" profile 1: parse
+
+case 584: exit 0x00000003: PROBE "> - [ ] \r\n>   <div>\r\n>   html\r\n>   </div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 585: exit 0x00000003: PROBE "> - [ ] \r\n> <div>\r\n> html\r\n> </div>\r\n\r\nafter\r\n" profile 1: parse
+
+case 586: exit 0x00000003: PROBE "> - [ ] \r>   <div>\r>   html\r>   </div>\r\rafter\r" profile 1: parse
+
+case 587: exit 0x00000003: PROBE "> - [ ] \r> <div>\r> html\r> </div>\r\rafter\r" profile 1: parse
+
+case 594: exit 0x00000003: PROBE "> - [ ] \n>   - nested\n\nafter\n" profile 1: parse
+
+case 595: exit 0x00000003: PROBE "> - [ ] \n> - nested\n\nafter\n" profile 1: parse
+
+case 596: exit 0x00000003: PROBE "> - [ ] \r\n>   - nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 597: exit 0x00000003: PROBE "> - [ ] \r\n> - nested\r\n\r\nafter\r\n" profile 1: parse
+
+case 598: exit 0x00000003: PROBE "> - [ ] \r>   - nested\r\rafter\r" profile 1: parse
+
+case 599: exit 0x00000003: PROBE "> - [ ] \r> - nested\r\rafter\r" profile 1: parse
+

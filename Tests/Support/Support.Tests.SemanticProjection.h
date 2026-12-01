@@ -171,6 +171,18 @@ inline void CompareDocuments(const SemanticDocument& incremental, const Semantic
         Fail(std::format("{}: display text differs at unit {} (incremental {} units, fresh {} units)", context, at, x.display.size(), y.display.size()));
     }
     Expect(SameRange<DisplaySpan>(x.spans, y.spans, SameSpan), context, "display spans");
+    // The whole published map, as one, under the public admission (the builder admits each rebuilt block on its own; the
+    // rule at block seams is what makes the two agree).
+    for (const auto* flat : {&x, &y})
+    {
+        std::shared_ptr<const SourceDisplayMap> whole;
+        const auto admitted = SourceDisplayMap::TryBuild(flat->source, flat->display, flat->spans, whole);
+        if (admitted != SourceResult::Success)
+            Fail(std::format("{}: the {} publication's map is refused by the public map admission ({})",
+                             context,
+                             flat == &x ? "incremental" : "fresh",
+                             static_cast<int>(admitted)));
+    }
     Expect(SameRange<StyleRun>(x.runs, y.runs, SameRun), context, "display style runs");
     Expect(SameRange<StyleRun>(x.sourceRuns, y.sourceRuns, SameRun), context, "source format runs");
     if (! SameRange<Revision5Shapes::Element>(x.elements, y.elements, SameElement))

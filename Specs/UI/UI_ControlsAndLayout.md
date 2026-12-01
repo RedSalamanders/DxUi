@@ -2228,6 +2228,11 @@ of another parser, is built again. Debug and Release decide this with the same c
 paragraph of every shared block against the new syntax (kind, shifted range, subtree and block identity); that check
 decides nothing: it counts, and the test programs fail the test under way and the suite on any failure.
 
+The display obeys one rule at span edges, and so at block seams: a CR that ends a span is never followed by an LF of
+another span. A run of CRs that ends a block's display, or that another span's LF would follow, is shown as transformed
+LFs over the same source (one line break each, as its CR line ends were), so a block's display never ends with a CR and no
+CR LF pair is split between two spans, which the public whole-map admission refuses.
+
 The result must equal a fresh build of the same syntax: every element, paragraph, heading, navigation target,
 diagnostic, run, source format unit and native object record, and the map in both directions at every offset. Element
 indices, syntax node indices and block identities are those a fresh build assigns. Constructs with document-wide effect

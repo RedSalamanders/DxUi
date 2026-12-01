@@ -503,8 +503,8 @@ alone under ASan, took 54.0 s on this shared machine, a fifth of the deadline.
 
 ## 9. Corrections of the semantic half (1 December 2026)
 
-Measured on the corrected tree in Release, x64, on the same shared machine (WARP, embedded host); details in the commit
-messages.
+Measured on the corrected tree in Release, x64, on the same shared machine (WARP, embedded host); evidence in
+[released-branches](released-branches/) and the commit messages.
 
 - **Shared blocks and identities.** A block is shared only when its top-level node lies at the same place of the same stored
   parse block (pointer comparison), in Debug and Release alike; Debug's full check of every shared element and paragraph now
@@ -530,3 +530,8 @@ messages.
   references through the primary lookup; a display-to-source query makes 2 searches. A parse and semantic build of a
   keystroke without layout: 0.88 and 0.61 ms.
 - **The index at the cap** and **the map's storage**: section 4.
+- **Released code.** An empty task item followed by a block that interrupts its paragraph (`- [ ] `, then an indented table,
+  fence, heading, quote, HTML block, rule or nested list) ends the process in released builds: `origin/main` (`0cf18dfb3`)
+  on 360 of 600 documents of that class, including `- [ ] ` followed by an indented table, and `origin/maintenance/api4`
+  (`298c2a4e7`) on 264 of 600 (there the tables publish and the other blocks are fatal), built in scratch worktrees and run
+  through the public parser and builder one document per process.
