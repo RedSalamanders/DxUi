@@ -34,8 +34,9 @@ Not compile breaks either (additive, W2.4): a blurred popup (`ComboBox` list or 
 `MicaAlt` or `Acrylic`) keeps its backdrop blur as a bitmap made when it opens, so its pixels may differ by one level on
 some pixels from earlier builds (`Solid` popups are unchanged), and the backdrop does not follow content that changes behind
 an open popup (see [popup backdrops](controls.md#popup-backdrops)). While an `EmbeddedHost` is attached on a thread, the
-native device stack of that thread's popups is kept between menus; `DxUi::ReleaseRetainedNativeDeviceStack()` gives the
-memory back (see [hosting](hosting.md#device-recovery-and-ownership)). `TransientSurfaceBackdrop` gains retained members
+native device stack of that thread's popups is kept between menus, and released 30 seconds after the thread's last native
+popup or window host closed (on a thread that dispatches messages); `DxUi::ReleaseRetainedNativeDeviceStack()` gives the
+memory back earlier (see [hosting](hosting.md#device-recovery-and-ownership)). `TransientSurfaceBackdrop` gains retained members
 and `ReleaseRetainedBlur`, so its layout differs too.
 
 Not a compile break either (additive, W9.4): `EmbeddedStatistics` gains `retainedGlyphRunCells`

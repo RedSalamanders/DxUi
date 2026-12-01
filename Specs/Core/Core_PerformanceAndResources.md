@@ -1908,12 +1908,25 @@ thread, kept so that each native menu an embedded-only application opens creates
 calls per menu session after the first). Its lifetime rule is in the
 [Win32 host contract](../Rendering/Rendering_Win32Host.md#shared-device-stack). Registry row `SharedDeviceStack.retained`
 counts it and its drop releases it, so an application can give the memory back; the next popup creates a stack again. The row
-has no byte count: the memory belongs to the devices and is not readable. Measured on one machine (Windows 11; the default
-adapter an NVIDIA GeForce RTX 5080, plus WARP), with a standalone probe of the same creation
-sequence, the idle stack holds about 15 to 19 MiB of private bytes and about 8.5 MiB of dedicated video memory on hardware once a popup has presented (8,921,088 B, the device's floor W9.2 measured; 0 before any present)
-(about 1.7 MiB of private bytes on WARP), and keeping it saves about 100 ms per menu open on hardware (about 105 ms from
-attach to the first presented frame with no stack, about 1.5 ms with one; about 5 ms and 0.7 ms on WARP)
+has no byte count: the memory belongs to the devices and is not readable. Measured in DxUi on 1 December 2026 (Windows 11,
+x64 Release, the default adapter an NVIDIA GeForce RTX 5080, three runs each of two measurements), the kept stack with no
+popup shown, after a popup that was shown and hidden, holds about 40 to 43 MiB of private bytes (41 to 43 MiB, and 40.1 to
+40.9 MiB as the bytes its release returns), 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video memory (W9.2
+measured the device's dedicated floor once a popup has presented at 8,921,088 B; 0 before any present). A standalone probe
+of the creation sequence alone, outside DxUi, measured about 15 to 19 MiB of private bytes and 7.5 to 8.5 MiB of dedicated
+video memory (about 1.7 MiB of private bytes on WARP): that is the probe's cost, not what DxUi holds.
+Keeping it saves about 100 ms per menu open on hardware (about 105 ms from attach to the first presented frame with no
+stack, about 1.5 ms with one, in the probe; in DxUi about 101 ms against 5 to 6 ms from the attach, window creation
+included, to the first frame rendered for the show; about 5 ms and 0.7 ms on WARP)
 ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)).
+
+The kept stack is released after it has been idle (developer's decision of 1 December 2026): 30 seconds after the last
+native attachment of the thread went, by one one-shot deadline that is cancelled by the next native attachment and never
+periodic ([Win32 host contract](../Rendering/Rendering_Win32Host.md#shared-device-stack)). The memory above is therefore
+held only between native popups closer together than the idle time and for the idle time after the last one; `G10` (0
+devices per menu session after the first) holds for sessions closer together than the idle time, and the first popup after
+an idle release creates one stack and pays the first-frame cost above. `TestSharedDeviceStackIdleReleaseMemoryOnHardware`
+(WindowHost suite) prints the kept and released figures and checks that the release returns them.
 
 ### Video memory
 
@@ -1924,7 +1937,7 @@ What is released when, and what coming back costs (plan item `W9.2`; behaviour i
 | Moment | Released | Coming back |
 | --- | --- | --- |
 | A native window minimized or hidden | its swap chain (2 x 4 bytes per client pixel: 16,588,800 B at 1080p) and its composition visual's content; the chain's destruction is submitted by a `Flush` of DxUi's own immediate context straight after the release | at the restore or show: one swap-chain creation and a whole frame. A hidden window kept its chain before W9.2, so an application that hides and shows a window often now pays that creation and frame on every show (measured in the receipt) |
-| The last native host of the thread minimized or hidden | Direct2D's unreferenced cached resources and the driver's trimmable allocations on DxUi's own stack (`ClearResources`, `Trim`) | the Direct2D resources the next frame needs, created again |
+| The last native host of the thread minimized or hidden, or the last one holding a chain closed while another is minimized or hidden | Direct2D's unreferenced cached resources and the driver's trimmable allocations on DxUi's own stack (`ClearResources`, `Trim`) | the Direct2D resources the next frame needs, created again |
 | A hidden or zero-extent embedded view | its surface (`surfaceBytes` 0) | at the next visible preparation |
 | `GraphicsDevice::ClearCachedResources()` | Direct2D's unreferenced cached resources on DxUi's Direct2D device of the pool | at the next preparation that needs them |
 

@@ -693,8 +693,20 @@ struct LayoutScopeAccess final
     {
         control._layoutFlags = static_cast<uint8_t>(control._layoutFlags & ~kMeasureDeferred);
     }
-    // Resolves every queued invalidation of `host` (no-op while resolving or when the queue is empty).
-    static void Resolve(ControlHost& host) noexcept;
+    // Resolves every queued invalidation of `host` (no-op while resolving or when the queue is empty). The cutoff checks run
+    // MeasureOverride, which is application code that may change the tree or destroy any control: a caller holds no pointer or
+    // reference to a control across it and checks a lifetime first afterwards. Returns whether a check measured (ran code).
+    static bool Resolve(ControlHost& host) noexcept;
+    // Resolves the queued invalidations of `control` and the controls below it without any check (no cutoff besides a
+    // declared size, as the eager invalidation): it runs no application code, so a measure revision read (GetMeasureRevision)
+    // stays a plain read. The other entries stay queued.
+    static void ResolveBelowWithoutChecks(ControlHost& host, const Control& control) noexcept;
+    // Whether `host`'s queue holds `control` or a control below it.
+    [[nodiscard]] static bool HasQueuedAtOrBelow(const ControlHost& host, const Control& control) noexcept;
+    // One entry taken out of the queue (DxUi.cpp); `check` runs the cutoff check. Returns whether a check measured.
+    static bool PropagateEntry(ControlHost& host, Control& entry, bool check) noexcept;
+    // The topmost ancestor of `control` whose latest arrangement did not succeed, or nullptr.
+    [[nodiscard]] static const Control* TopmostIncompleteAncestor(const Control& control) noexcept;
     [[nodiscard]] static bool HasQueued(const ControlHost& host) noexcept
     {
         return ! host._deferredMeasures.empty() && ! host._resolvingDeferredMeasures;
@@ -705,7 +717,8 @@ struct LayoutScopeAccess final
     // The cutoff check (DxUi.Layout.cpp). True only when the parent is a tracked consumer, the snapshot is a complete record
     // (no slot displaced, no slot answering a maximum it does not store while the control now depends on the maximum), and
     // every live snapshot slot re-measures to the same result; the ancestors' slots that are not live are then dropped.
-    [[nodiscard]] static bool MeasureUnchanged(Control& control, ControlHost& host) noexcept;
+    // `measured`: a re-measurement ran (application code may have run; the caller checks lifetimes before it reads anything).
+    [[nodiscard]] static bool MeasureUnchanged(Control& control, ControlHost& host, bool& measured) noexcept;
     // A measure-cache slot's consumers byte (Control::MeasureCache::Slot): bits 0-3 name the parent slot whose MeasureOverride
     // read the result; this bit, the parent's latest arrangement.
     static constexpr uint8_t kArrangedConsumer = 0x80u;
@@ -1378,6 +1391,24 @@ void SetNextCompositionContentResultForTest(HRESULT failure) noexcept;
 [[nodiscard]] bool HasSharedDeviceBucketForTest(DWORD threadId) noexcept;
 // The next native attachment finds the retained stack's device removed (as a real device loss while idle would).
 void MarkRetainedSharedDeviceStackLostForTest(DWORD threadId) noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Tests only: the idle release of the kept stack (DxUi.WindowHost.cpp, kSharedDeviceStackIdleReleaseMs), on the calling
+// thread. Arms: deadlines armed; cancels: armed deadlines cancelled; fires: deadline callbacks run; releases: stacks they
+// released.
+struct SharedDeviceStackIdleReleaseCounts
+{
+    uint64_t arms     = 0u;
+    uint64_t cancels  = 0u;
+    uint64_t fires    = 0u;
+    uint64_t releases = 0u;
+};
+[[nodiscard]] SharedDeviceStackIdleReleaseCounts GetSharedDeviceStackIdleReleaseCountsForTest() noexcept;
+[[nodiscard]] bool IsSharedDeviceStackIdleReleaseArmedForTest() noexcept;
+// The idle time of deadlines armed after the call on the calling thread; 0 restores the product's 30 seconds.
+void SetSharedDeviceStackIdleTimeForTest(uint64_t idleMs) noexcept;
+// Called by the deadline on the calling thread when it fires, before it decides whether to release (null: none).
+void SetSharedDeviceStackIdleReleaseHookForTest(void (*hook)(void*), void* context) noexcept;
+#endif
 
 // W2.4: a window invalidated with InvalidateRect directly (a menu popup's rows), not through its host, no longer shows the
 // frame its host presented for the show.
@@ -1455,8 +1486,8 @@ struct PopupGradient
 
 // Everything one popup's surface retains. Each object is keyed by every input it was made from (device, DPI, shape,
 // transform, colors, blur, source capture), so a changed input replaces it at the next paint; Release drops all of it
-// (registry: src/Controls/DxUi.RetainedCaches.cpp). Bounded: two passes, at most one popup-sized bitmap, two gradients and
-// one geometry per popup.
+// (registry: src/Controls/DxUi.RetainedCaches.cpp). Bounded per popup: two passes, at most two bitmaps (the shadow bitmap, no
+// larger than its target, and the blurred backdrop, of the capture's size), two gradients and one geometry.
 // The backdrop: the clip of its layer and the blurred capture.
 struct PopupBackdropState
 {

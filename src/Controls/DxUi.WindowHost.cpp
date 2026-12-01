@@ -263,6 +263,20 @@ constexpr uint8_t kUnpresented   = 6u; // a render drew into the back buffer and
 constexpr uint8_t kTargetRead    = 7u; // a caller read the target (a capture)
 } // namespace WholeFrame
 
+// W9.2: what a message delivered while the host is inside its frame asked for, carried out when the frame has ended
+// (ControlHost::_frameEndWork, EndFrameInFlight).
+namespace FrameEndWork
+{
+constexpr uint8_t kReleaseHidden    = 1u << 0u; // ReleaseVideoMemoryWhileUnseen(L"hidden")
+constexpr uint8_t kReleaseMinimized = 1u << 1u; // ReleaseVideoMemoryWhileUnseen(L"minimized")
+constexpr uint8_t kDiscardSize      = 1u << 2u; // DiscardSizeDependentResources (a zero size, a detach, a device loss)
+constexpr uint8_t kDiscardDevice    = 1u << 3u; // DiscardDeviceResources (a detach, a device loss)
+constexpr uint8_t kResetTarget      = 1u << 4u; // PrepareForSwapChainResize (a DPI change)
+constexpr uint8_t kRepaint          = 1u << 5u; // a nested render was refused: its region is painted by a frame of its own
+// The frame in flight no longer paints what will be shown: it presents nothing.
+constexpr uint8_t kTeardown = kReleaseHidden | kReleaseMinimized | kDiscardSize | kDiscardDevice | kResetTarget;
+} // namespace FrameEndWork
+
 void CountWholeFrame(uint8_t reason) noexcept
 {
     auto& frame = Detail::Work().frame;
@@ -795,6 +809,90 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
     resourcesByThread.clear();
 }
 
+// W2.4 (developer's decision of 1 December 2026): a kept stack that no native host has used for the idle time is released, as
+// ReleaseRetainedNativeDeviceStack releases it. One one-shot deadline on the owning thread's AnimationDispatcher (the thread's
+// native wake source: a message-only window and one coalescable one-shot timer), armed when the last native attachment goes
+// and the stack stays kept; cancelled when a native attachment registers, at ReleaseRetainedNativeDeviceStack and the
+// registry's drop, when the last EmbeddedHost of the thread detaches and at thread exit. Never periodic: with no kept stack,
+// and once the deadline has fired or been cancelled, nothing is armed. The callback has no context: it finds the stack by its
+// thread, under the registry's lock, and releases only a stack that no native host uses at that moment. A thread that
+// dispatches no messages never runs it, and keeps the stack as before. Rendering_Win32Host.md, "Shared device stack".
+constexpr uint64_t kSharedDeviceStackIdleReleaseMs        = 30'000u;
+thread_local uint64_t t_sharedDeviceStackIdleSubscription = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+thread_local uint64_t t_sharedDeviceStackIdleMsForTest = 0u; // 0: kSharedDeviceStackIdleReleaseMs
+thread_local SharedDeviceStackIdleReleaseCounts t_sharedDeviceStackIdleCounts{};
+thread_local void (*t_sharedDeviceStackIdleHookForTest)(void*) = nullptr;
+thread_local void* t_sharedDeviceStackIdleHookContextForTest   = nullptr;
+#endif
+
+void CancelSharedDeviceStackIdleRelease() noexcept
+{
+    const uint64_t subscription = std::exchange(t_sharedDeviceStackIdleSubscription, 0u);
+    if (subscription == 0u)
+        return;
+    // At thread exit the dispatcher may already be gone: it dropped the subscription without calling it.
+    if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+        dispatcher->Unsubscribe(subscription);
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++t_sharedDeviceStackIdleCounts.cancels;
+#endif
+}
+
+Ui::AnimationDispatcher::Wake SharedDeviceStackIdleDeadline(void*, uint64_t) noexcept
+{
+    const uint64_t subscription = std::exchange(t_sharedDeviceStackIdleSubscription, 0u);
+    if (subscription != 0u)
+        if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+            dispatcher->Unsubscribe(subscription);
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++t_sharedDeviceStackIdleCounts.fires;
+    if (t_sharedDeviceStackIdleHookForTest)
+        t_sharedDeviceStackIdleHookForTest(t_sharedDeviceStackIdleHookContextForTest);
+#endif
+    // A native attachment registered before this point (on this thread, so in order) holds the stack: it is not released.
+    bool released = false;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        if (const auto it = resourcesByThread.find(GetCurrentThreadId());
+            it != resourcesByThread.end() && it->second.attachedHostCount == 0u && it->second.d3dDevice)
+        {
+            ResetSharedWindowHostGraphicsResourcesLocked(it->second);
+            released = true;
+        }
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (released)
+        ++t_sharedDeviceStackIdleCounts.releases;
+#else
+    static_cast<void>(released);
+#endif
+    return {};
+}
+
+// After the last native detach on `threadId`: arms the deadline when the stack stays kept and the calling thread owns it.
+void ArmSharedDeviceStackIdleRelease(DWORD threadId) noexcept
+{
+    if (threadId != GetCurrentThreadId() || t_sharedDeviceStackIdleSubscription != 0u || RetainedSharedDeviceStacks(threadId) == 0u)
+        return;
+    auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+    if (! dispatcher)
+        return;
+    uint64_t idleMs = kSharedDeviceStackIdleReleaseMs;
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_sharedDeviceStackIdleMsForTest != 0u)
+        idleMs = t_sharedDeviceStackIdleMsForTest;
+#endif
+    const Ui::AnimationDispatcher::Wake wake{Ui::AnimationDispatcher::WakeKind::Deadline, dispatcher->GetCurrentTickMs() + idleMs};
+    // No window or no subscription (out of resources): nothing is armed and the stack stays kept, as before the idle release.
+    t_sharedDeviceStackIdleSubscription = dispatcher->SubscribeSchedule(&SharedDeviceStackIdleDeadline, nullptr, wake);
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_sharedDeviceStackIdleSubscription != 0u)
+        ++t_sharedDeviceStackIdleCounts.arms;
+#endif
+}
+
 // W2.4: a thread that may keep a shared stack past its last native host releases it when the thread exits (not during process
 // shutdown, when graphics objects are left to ExitProcess as everywhere else).
 struct SharedDeviceStackThreadExit final
@@ -813,6 +911,7 @@ struct SharedDeviceStackThreadExit final
         const Failure::Scope failureScope(std::nothrow);
         if (! failureScope.IsActive())
             return;
+        CancelSharedDeviceStackIdleRelease();
         const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
         auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
         if (const auto it = resourcesByThread.find(GetCurrentThreadId()); it != resourcesByThread.end() && it->second.attachedHostCount == 0u)
@@ -1679,6 +1778,8 @@ bool ControlHost::Attach(HWND hwnd, const AttachOptions& options) noexcept
         Debug::Error(L"DxUi::ControlHost: attachment ownership/registry reservation failed ({})", GetLastError());
         return false;
     }
+    // W2.4: this attachment uses the kept stack, if any: its idle deadline is cancelled (this is the stack's own thread).
+    CancelSharedDeviceStackIdleRelease();
     Ui::AnimationDispatcher::GetInstance().RetainIdleWindow();
     _attachmentOwnerThreadId = windowThreadId;
 
@@ -1829,6 +1930,7 @@ void ControlHost::Detach(bool processExit) noexcept
     _tickTreeDiscovery             = false;
     _animationSuspendedWhileHidden = false;
     _hiddenThroughAncestor         = false;
+    _motionHostUnseen              = false;
     _nativePresentationVisible     = true;
 #if DXUI_ENABLE_DIAGNOSTICS
     _debugTextStoreLayoutObserver.reset();
@@ -1839,10 +1941,17 @@ void ControlHost::Detach(bool processExit) noexcept
     {
         _root->PropagateHost(nullptr);
     }
+    // W9.2: a detach delivered while a frame is in flight (a control's Paint destroying its window) keeps the tree that frame is
+    // painting, and the resources it draws with, until the frame has ended (EndFrameInFlight).
+    if (_frameInFlight && _root && ! _rootDetachedInFrame)
+        _rootDetachedInFrame = std::move(_root);
     _root.reset();
     _tooltipLayer.Clear();
     DiscardSizeDependentResources(L"detach");
     DiscardDeviceResources();
+    // W9.2: the last window of the thread holding a chain closes while another is unseen: that one's skipped trim is given now.
+    if (! processExit)
+        GiveOwedUnseenTrim();
     // The pacer's wait is drained and its handle closed with the chain; a paced-frame message still queued names a request
     // no later pacer can hold, so it is ignored after a re-attach.
     _framePacer.reset();
@@ -1859,6 +1968,10 @@ void ControlHost::Detach(bool processExit) noexcept
         // while its own controls/resources are still destructing.
         if (ReleaseSharedWindowHostAttachment(this, attachmentOwnerThreadId))
         {
+            // W2.4: the last native attachment went; a stack kept for an EmbeddedHost is released after the idle time
+            // (subscribed before the window is retired, so the dispatcher keeps its window for the deadline).
+            if (! processExit)
+                ArmSharedDeviceStackIdleRelease(attachmentOwnerThreadId);
             // DestroyWindow can reenter native dispatch; the registry locks have
             // already been released and all controls have relinquished subscriptions.
             if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
@@ -1908,7 +2021,18 @@ void ControlHost::SetTheme(const ThemePalette& palette) noexcept
     }
     // Reduced motion makes a focused caret steady, and lifting it lets the caret blink again.
     if (reducedMotionChanged)
+    {
         RearmCaret();
+        // W3.4: a held loop goes out of motion, or into it again, when a seen one does: at the next wake. Held motion gets no
+        // tick of its own, so that wake walks the visible tree once, and each held loop stops at the phase the clock gives
+        // it then (as a pause or a disable stops it) or starts again from where it stopped; it stays held. Nothing walks
+        // when no motion is held.
+        bool heldMotion = false;
+        for (const TickRequest& request : _tickRequests)
+            heldMotion = heldMotion || (request.motion && request.motionHeld);
+        if (heldMotion)
+            RequestAnimation();
+    }
     Invalidate();
 }
 
@@ -2306,6 +2430,7 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
     ++_nativePresentationRevision;
     if (! visible)
     {
+        _motionHostUnseen = true; // its motion is held with it and caught up by the first frame after the show (W3.4)
         // The schedule is held, not dropped: the host stops waking until it is shown. A tooltip still waiting to show is
         // dropped: its pointer is not known when the host returns. A hidden host paints nothing, so it keeps no retained
         // text layout.
@@ -4983,6 +5108,7 @@ try
             {
                 // W9.2: a real hide (never WM_SETREDRAW's); the show (SWP_SHOWWINDOW) releases the latch and repaints whole. The
                 // latch is taken first, as a minimize takes it, so releasing the chain hands no every-frame request to a timer.
+                _motionHostUnseen = true;
                 if (! _animationSuspendedWhileHidden)
                 {
                     _animationSuspendedWhileHidden = true;
@@ -5036,7 +5162,10 @@ try
                 ReleaseVideoMemoryWhileUnseen(L"minimized");
             OnSize(static_cast<UINT>(LOWORD(lp)), static_cast<UINT>(HIWORD(lp)));
             if (wp == SIZE_MINIMIZED)
+            {
                 TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
+                _motionHostUnseen = true;              // its motion is caught up by the first frame after the restore (W3.4)
+            }
             if (wp == SIZE_MINIMIZED && ! _animationSuspendedWhileHidden)
             {
                 // A minimized host holds its schedule and does not wake until it is restored. A deferred geometry-only
@@ -5078,6 +5207,7 @@ try
             else
             {
                 _frameReadyForShow.valid = false; // a later show paints as before W2.4
+                _motionHostUnseen        = true;  // the first frame after the show catches its motion up (W3.4)
                 // Retire staged/published control content without discarding
                 // the swap chain (including WM_SETREDRAW's asymmetric hide).
                 // The next real visible preparation rebuilds current geometry.
@@ -6252,6 +6382,10 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
     {
         return false;
     }
+    // W9.2: inside a frame (a caller re-entered from it) the frame's chain and target are what they are: nothing is created,
+    // resized or discarded until it has ended.
+    if (_frameInFlight)
+        return _swapChain && _targetBitmap;
 
     if (! allowHidden && ! IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx))
     {
@@ -6329,7 +6463,10 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             hrSwapChain = createChain();
         }
         if (SUCCEEDED(hrSwapChain) && _swapChain)
+        {
             _releasedWhileUnseen = false; // a chain again: the next unseen transition has something to release
+            _unseenTrimOwed      = false; // and the trim this host was owed is no longer due
+        }
         if (_presentationMode == PresentationMode::CompositionSwapChain)
         {
             if (SUCCEEDED(hrSwapChain) && _swapChain)
@@ -6497,6 +6634,12 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
 
 void ControlHost::PrepareForSwapChainResize() noexcept
 {
+    // W9.2: the frame in flight draws into this target: it is let go when that frame has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kResetTarget;
+        return;
+    }
     if (_d2dContext && _targetBitmap)
     {
         // EndDraw has already submitted D2D work.  Flushing the D2D context
@@ -6518,6 +6661,15 @@ void ControlHost::PrepareForSwapChainResize() noexcept
 
 void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) noexcept
 {
+    // W9.2: the frame in flight presents through this chain: it is discarded when that frame has ended.
+    if (_frameInFlight)
+    {
+        Debug::Info(L"DxUi::ControlHost: DiscardSizeDependentResources hwnd=0x{:X} reason={} waits for the frame in flight",
+                    reinterpret_cast<uintptr_t>(_hwnd),
+                    reason.empty() ? L"(unspecified)" : reason);
+        _frameEndWork |= FrameEndWork::kDiscardSize;
+        return;
+    }
     Debug::Warning(L"DxUi::ControlHost: DiscardSizeDependentResources hwnd=0x{:X} reason={} size={}x{} swap={}x{} visible={} focused={} hovered={} captured={} "
                    L"textInput={}",
                    reinterpret_cast<uintptr_t>(_hwnd),
@@ -6548,6 +6700,13 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
 {
     if (_embedded || ! _hwnd || ! unseenVideoMemoryRelease)
         return;
+    // A hide or minimize delivered while the host is inside its frame (a control's Paint, a nested message pump) releases when
+    // that frame has ended (EndFrameInFlight): the frame presents through the chain and draws into its target until then.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= reason == L"minimized" ? FrameEndWork::kReleaseMinimized : FrameEndWork::kReleaseHidden;
+        return;
+    }
     // Once per unseen spell: a host that has released stays released until it has a swap chain again, so a hide of a minimized
     // window, a show-minimized and a minimize-hide-restore sequence release and trim at most once.
     if (_releasedWhileUnseen)
@@ -6572,11 +6731,66 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
     // (another host of the thread holds a chain) this flush submits the destruction, so the chain's video memory returns now and
     // not at that other host's next present. The context is the library's own shared one (_embedded returned above), never an
     // application's, and this clears nothing.
-    if (! TrimSharedDeviceStackWhileUnseen() && hadSwapChain && _d3dContext)
+    if (TrimSharedDeviceStackWhileUnseen())
+        return;
+    // The trim is owed: given once, when the last window of the thread holding a chain closes (GiveOwedUnseenTrim).
+    _unseenTrimOwed = true;
+    if (hadSwapChain && _d3dContext)
     {
         _d3dContext->Flush();
         ++Detail::Work().memory.immediateContextFlushes;
     }
+}
+
+// W9.2: a host that released beside another chain skipped its trim. When the last native host of the thread holding a chain
+// lets it go by closing (Detach), the trim is given, once for all the hosts that were owed it. A host that is shown again,
+// or a trim made meanwhile, settles what it was owed.
+void ControlHost::GiveOwedUnseenTrim() noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        bool owed = false;
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+        {
+            if (attachment.ownerThreadId != thread || ! attachment.host)
+                continue;
+            if (attachment.host->_swapChain)
+                return;
+            owed = owed || attachment.host->_unseenTrimOwed;
+        }
+        if (! owed)
+            return;
+    }
+    // TrimSharedDeviceStackWhileUnseen settles every owed host of the thread when it trims.
+    static_cast<void>(TrimSharedDeviceStackWhileUnseen());
+}
+
+// W9.2: the frame in flight has ended (Render returns, or reaches its own device-loss discards). What a message delivered during
+// it asked for is carried out in the order the messages' own handlers would have: the unseen release (only if the window is still
+// minimized or hidden: a show during the frame cancels it), what is left of the size-dependent resources, the device resources,
+// the target a DPI change let go; then the tree a detach let go, and a frame for a render that was refused.
+void ControlHost::EndFrameInFlight() noexcept
+{
+    _frameInFlight          = false;
+    const uint8_t work      = std::exchange(_frameEndWork, uint8_t{0u});
+    const auto detachedRoot = std::move(_rootDetachedInFrame);
+    if (work == 0u)
+        return;
+    if ((work & (FrameEndWork::kReleaseHidden | FrameEndWork::kReleaseMinimized)) != 0u && _hwnd &&
+        (IsIconic(_hwnd) != FALSE || IsWindowVisible(_hwnd) == FALSE))
+        ReleaseVideoMemoryWhileUnseen((work & FrameEndWork::kReleaseMinimized) != 0u ? L"minimized" : L"hidden");
+    if ((work & FrameEndWork::kDiscardSize) != 0u && (_swapChain || _targetBitmap))
+        DiscardSizeDependentResources(L"after-frame");
+    if ((work & FrameEndWork::kDiscardDevice) != 0u)
+        DiscardDeviceResources();
+    if ((work & FrameEndWork::kResetTarget) != 0u && _targetBitmap)
+        PrepareForSwapChainResize();
+    // A window closed during the frame let its chain go only now: an unseen host of the thread may be owed its trim.
+    if ((work & (FrameEndWork::kDiscardSize | FrameEndWork::kDiscardDevice)) != 0u && ! _hwnd)
+        GiveOwedUnseenTrim();
+    if ((work & FrameEndWork::kRepaint) != 0u && _hwnd)
+        InvalidatePaintRegion();
 }
 
 // The first frame of a new composition chain has been presented: it becomes the visual's content in one commit, so the
@@ -6587,15 +6801,18 @@ void ControlHost::CommitPendingCompositionContent() noexcept
 {
     if (! _swapChain || ! _dcompVisual || ! _dcompDevice)
         return;
-    HRESULT hrSetContent = _dcompVisual->SetContent(_swapChain.get());
-    HRESULT hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+    HRESULT hrSetContent = E_FAIL;
+    HRESULT hrCommit     = E_FAIL;
 #if DXUI_ENABLE_DIAGNOSTICS
+    // The test seam fails the commit for real: no SetContent and no Commit are made, so the visual does not show the chain.
     if (const HRESULT injected = std::exchange(t_nextCompositionContentResultForTest, S_OK); injected != S_OK) [[unlikely]]
-    {
         hrSetContent = injected;
-        hrCommit     = E_FAIL;
-    }
+    else
 #endif
+    {
+        hrSetContent = _dcompVisual->SetContent(_swapChain.get());
+        hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+    }
     if (FAILED(hrSetContent) || FAILED(hrCommit))
     {
         Debug::Error(L"DxUi::ControlHost: DirectComposition content commit failed ({:08X}, {:08X})", hrSetContent, hrCommit);
@@ -6617,6 +6834,10 @@ bool ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
         for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
             if (attachment.ownerThreadId == thread && attachment.host && attachment.host->_swapChain)
                 return false;
+        // This trim is the one any host of the thread was owed (GiveOwedUnseenTrim).
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+            if (attachment.ownerThreadId == thread && attachment.host)
+                attachment.host->_unseenTrimOwed = false;
     }
     TrimNativeDeviceStack();
     return true;
@@ -6703,6 +6924,12 @@ void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noex
 
 void ControlHost::DiscardDeviceResources() noexcept
 {
+    // W9.2: the frame in flight draws with this device context: it is discarded when that frame has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kDiscardDevice;
+        return;
+    }
     // Device loss and detach end any pointer event; no hit result is kept across the recreation.
     EndPointerHitEvent();
     if (HitRevisionSiteLive(HitRevisionSite::DeviceLoss))
@@ -8703,6 +8930,13 @@ void ControlHost::Render(const RECT* dirtyRectPx, WindowHostBitmapCapture* captu
 try
 {
     const Failure::Scope failureScope;
+    // W9.2: a render asked for from inside this host's frame (a WM_PAINT a control's Paint delivers, a capture) begins no second
+    // frame on that frame's target: its region is painted by a frame of its own once this one has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kRepaint;
+        return;
+    }
     _frameReadyForShow.valid = false; // W2.4: whatever this renders replaces the frame presented for the show
     if (! _nativePresentationVisible)
         return;
@@ -8739,6 +8973,15 @@ try
     paintPerf.SetValue0(_widthPx);
     paintPerf.SetValue1(_heightPx);
 
+    // W9.2 (Rendering_Win32Host.md, "Video memory"): once its resources are ensured the frame is in flight until it returns. As
+    // with a whole-frame requirement raised while it runs (below), what a message delivered meanwhile asks for (a release, a
+    // discard, a resize, another render) is recorded and carried out after it, and the frame ends without presenting when its
+    // chain or target is due to go (treeStillCurrent).
+    const auto endFrameInFlight = wil::scope_exit([this]() noexcept
+    {
+        if (_frameInFlight)
+            EndFrameInFlight();
+    });
     {
         FrameStageScope updateScope(frameStage, FrameStage::Update);
         const auto updateStartedAt  = frameClock.Now();
@@ -8753,6 +8996,7 @@ try
             EmitPendingNativeTextInputPaintMetric(E_FAIL);
             return;
         }
+        _frameInFlight = true;
         if (_root)
         {
             // A root installed by a paint callback receives its bounds in this update stage.
@@ -8940,7 +9184,7 @@ try
         const auto treeStillCurrent        = [&]() noexcept
         {
             return _nativePresentationVisible && _nativePresentationRevision == presentationRevision && (! paintRoot || ! rootLifetime.expired()) &&
-                   _root.get() == paintRoot && _interactionRevision == interactionRevision;
+                   _root.get() == paintRoot && _interactionRevision == interactionRevision && (_frameEndWork & FrameEndWork::kTeardown) == 0u;
         };
         InitialRootChildBatchFrame initialBatchFrame{};
         const bool batchInitialFrame =
@@ -9148,7 +9392,8 @@ try
         // W3.6: a present that returns S_OK spends the pacer's credit and any other result keeps it; without one the frame is
         // not presented (a capture never presents) (DxUi.FramePacer.h).
         // A render that painted a region but finds no credit presents nothing: the scope above makes the next frame whole.
-        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && AcquirePresentCredit(nullptr))
+        // W9.2: nor does a frame whose chain or target is due to go when it ends (a hide, a discard delivered during it).
+        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && (_frameEndWork & FrameEndWork::kTeardown) == 0u && AcquirePresentCredit(nullptr))
         {
             presented = true;
             if (_framePacer)
@@ -9247,6 +9492,7 @@ try
         const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : hrPresent);
         paintPerf.SetHr(renderHr);
         EmitPendingNativeTextInputPaintMetric(renderHr);
+        EndFrameInFlight(); // the frame is over: its own discards below run now
         DiscardSizeDependentResources(L"render-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();
@@ -10222,12 +10468,15 @@ ControlHost::FrameScheduleWake ControlHost::OnScheduledWake(uint64_t nowTickMs, 
         SettleAccessibilityGeometry(*this, nowTickMs, true);
     if (! _nativePresentationVisible)
     {
+        _motionHostUnseen = true;
         DropPendingTooltipShowWhileHidden();
         SyncDispatcherSubscription({});
         return {};
     }
     if (_hwnd && ! IsHostWindowEffectivelyVisible(_hwnd))
     {
+        // Its motion is held with it (W3.4): the first frame after the show catches it up.
+        _motionHostUnseen = true;
         // The host's own window hidden or minimized: its show (WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED, WM_SETREDRAW
         // TRUE, WM_PAINT or the next change to the schedule) releases the latch, and nothing wakes meanwhile.
         if (IsIconic(_hwnd) || (GetWindowLongPtrW(_hwnd, GWL_STYLE) & WS_VISIBLE) == 0)
@@ -10257,6 +10506,8 @@ ControlHost::FrameScheduleWake ControlHost::OnScheduledWake(uint64_t nowTickMs, 
         RearmCaret();
         CountHeldDeadlines();
     }
+    // A wake that runs ticks every due motion request at its time: nothing the host held is left for a frame to catch up.
+    _motionHostUnseen = false;
     if (! RunScheduledTicks(nowTickMs))
     {
         if (hostGone)
@@ -10451,14 +10702,21 @@ void NoteEmbeddedHostAttachedToThread(DWORD threadId) noexcept
 
 void NoteEmbeddedHostDetachedFromThread(DWORD threadId) noexcept
 {
-    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
-    auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
-    const auto it           = resourcesByThread.find(threadId);
-    if (it == resourcesByThread.end() || it->second.embeddedHostCount == 0u)
-        return;
-    // The last EmbeddedHost of a thread with no native host: the retained stack (if any) goes with it.
-    if (--it->second.embeddedHostCount == 0u && it->second.attachedHostCount == 0u)
-        resourcesByThread.erase(it);
+    bool lastEmbeddedHost = false;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        const auto it           = resourcesByThread.find(threadId);
+        if (it == resourcesByThread.end() || it->second.embeddedHostCount == 0u)
+            return;
+        lastEmbeddedHost = --it->second.embeddedHostCount == 0u;
+        // The last EmbeddedHost of a thread with no native host: the retained stack (if any) goes with it.
+        if (lastEmbeddedHost && it->second.attachedHostCount == 0u)
+            resourcesByThread.erase(it);
+    }
+    // Nothing is kept any more: the idle deadline (armed only on the stack's own thread) has nothing to release.
+    if (lastEmbeddedHost && threadId == GetCurrentThreadId())
+        CancelSharedDeviceStackIdleRelease();
 }
 
 size_t RetainedSharedDeviceStacks(DWORD threadId) noexcept
@@ -10471,6 +10729,9 @@ size_t RetainedSharedDeviceStacks(DWORD threadId) noexcept
 
 void DropRetainedSharedDeviceStack(DWORD threadId) noexcept
 {
+    // The registry's drop and ReleaseRetainedNativeDeviceStack release now what the idle deadline would release later.
+    if (threadId == GetCurrentThreadId())
+        CancelSharedDeviceStackIdleRelease();
     const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
     auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
     if (const auto it = resourcesByThread.find(threadId); it != resourcesByThread.end() && it->second.attachedHostCount == 0u)
@@ -10483,10 +10744,37 @@ bool ReleaseRetainedNativeDeviceStack() noexcept
 {
     const DWORD thread = GetCurrentThreadId();
     if (RetainedSharedDeviceStacks(thread) == 0u)
+    {
+        // Nothing kept now (a native host uses the stack, or there is none): no idle deadline can be pending either.
+        CancelSharedDeviceStackIdleRelease();
         return false;
+    }
     DropRetainedSharedDeviceStack(thread);
     return true;
 }
+
+#if DXUI_ENABLE_DIAGNOSTICS
+SharedDeviceStackIdleReleaseCounts GetSharedDeviceStackIdleReleaseCountsForTest() noexcept
+{
+    return t_sharedDeviceStackIdleCounts;
+}
+
+bool IsSharedDeviceStackIdleReleaseArmedForTest() noexcept
+{
+    return t_sharedDeviceStackIdleSubscription != 0u;
+}
+
+void SetSharedDeviceStackIdleTimeForTest(uint64_t idleMs) noexcept
+{
+    t_sharedDeviceStackIdleMsForTest = idleMs;
+}
+
+void SetSharedDeviceStackIdleReleaseHookForTest(void (*hook)(void*), void* context) noexcept
+{
+    t_sharedDeviceStackIdleHookForTest        = hook;
+    t_sharedDeviceStackIdleHookContextForTest = context;
+}
+#endif
 
 #if DXUI_ENABLE_DIAGNOSTICS
 void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept
@@ -10595,7 +10883,7 @@ ControlHost::DueTicksOutcome ControlHost::TickDueSnapshot(uint64_t nowTickMs, co
     return DueTicksOutcome::Done;
 }
 
-bool ControlHost::RefreshMotionSeen(bool collectShown) noexcept
+bool ControlHost::RefreshMotionSeen(bool collectShown, bool hostShown) noexcept
 {
     bool anyMotion = false;
     for (const TickRequest& request : _tickRequests)
@@ -10604,15 +10892,17 @@ bool ControlHost::RefreshMotionSeen(bool collectShown) noexcept
         return false;
     // Gated (W3.4): whether a control can be seen changes only with its bounds, visibility or parent (the interaction
     // revision), a scroll offset, page transition, size or scale (the hit revision), the tree or a declared reach (the paint
-    // topology), or the view's size. Between such changes the last answers stand, so a frame tests nothing.
+    // topology), or the view's size. Between such changes the last answers stand, so a frame tests nothing. A native host
+    // shown again after it could not be seen tests every request once: the window's own visibility is in no revision.
     const MotionSeenSignature signature{_interactionRevision, _hitRevision, _paintTopologyRevision, _widthPx, _heightPx, true};
     const MotionSeenSignature& last = _motionSeenSignature;
-    if (last.valid && last.interactionRevision == signature.interactionRevision && last.hitRevision == signature.hitRevision &&
+    if (! hostShown && last.valid && last.interactionRevision == signature.interactionRevision && last.hitRevision == signature.hitRevision &&
         last.topologyRevision == signature.topologyRevision && last.widthPx == signature.widthPx && last.heightPx == signature.heightPx)
         return false;
     _motionSeenSignature = signature;
     ++Detail::Work().frame.motionSeenRefreshes;
-    bool collected = false;
+    const uint64_t nowTickMs = hostShown ? GetAnimationTickMs() : 0u;
+    bool collected           = false;
     for (TickRequest& request : _tickRequests)
     {
         if (! request.motion || request.lifetime.expired() || request.control->GetHost() != this)
@@ -10621,7 +10911,10 @@ bool ControlHost::RefreshMotionSeen(bool collectShown) noexcept
         const bool held     = ! (tickable && MotionScheduleAccess::IsSeen(*this, *request.control));
         if (held && ! request.motionHeld && tickable)
             ++Detail::Work().frame.tickHeldUnseen;
-        if (! held && request.motionHeld && collectShown)
+        // Held by the host (its window could not be seen): a due request its control lets be seen is shown again with the
+        // window, as one its own control held is (a deadline not yet due waits for its wake).
+        const bool heldByHost = hostShown && ! (request.kind == TickRequestKind::Deadline && request.dueTickMs > nowTickMs);
+        if (! held && (request.motionHeld || heldByHost) && collectShown)
         {
             // Shown again by something other than its own change: ticked before the frame that shows it paints.
             request.motionHeld = false;
@@ -10650,8 +10943,12 @@ bool ControlHost::CatchUpShownMotion(bool* ticked) noexcept
     // message, and the frame that shows it must still catch up).
     if (! _embedded && (! _hwnd || ! _nativePresentationVisible || ! IsHostWindowEffectivelyVisible(_hwnd) || ! Ui::AnimationDispatcher::TryGetInstance()))
         return true;
+    // The first frame of a native host that could not be seen (minimized, hidden, hidden through an ancestor, presentation off)
+    // shows every loop at the phase the clock gives it and every transition that ended meanwhile at its end: all its motion
+    // was held with the window, so this frame ticks every due motion request it shows, before it paints.
+    const bool hostShown = std::exchange(_motionHostUnseen, false);
     _tickDue.clear();
-    if (! RefreshMotionSeen(true) || _tickDue.empty())
+    if (! RefreshMotionSeen(true, hostShown) || _tickDue.empty())
         return true;
     const Failure::Scope failureScope;
     // The frame's time: the time the frame's own wake ticked at, or the clock a stamp outside a wake reads.

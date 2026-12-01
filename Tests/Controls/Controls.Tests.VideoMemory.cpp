@@ -1590,8 +1590,9 @@ void TestVideoMemoryShowAfterHideCost()
     }
 }
 
-// A composition chain whose first frame is presented but whose content commit fails (injected): the failure arms the recovery
-// retry (one frame, then doubling), the retry commits again, and the window shows its frame without anything else
+// A composition chain whose first frame is presented but whose content commit fails (injected: the seam makes no real
+// SetContent or Commit, so the window shows nothing of the chain): the failure arms the recovery retry (one frame, then
+// doubling), the retry commits again, and the window shows its frame once a commit has succeeded, without anything else
 // invalidating it. The retry does not reset its backoff on a good present while the commit is pending.
 void TestVideoMemoryCompositionCommitFailureRetries()
 {
@@ -1610,6 +1611,11 @@ void TestVideoMemoryCompositionCommitFailureRetries()
         application.Pump();
         Require(host.DebugGetSwapChainSizeForTest().cx == 640, "the restore presents into a new chain");
         Require(host.DebugGetArmedRecoveryRetryDelayMs() == 16u, "a failed content commit arms the recovery retry, one frame");
+        const PresentedRead whileFailing = ReadUntilEqual(application, expected);
+        std::cout << std::format(
+            "  [COMMIT] while the commit has failed: reads {}, {} pixels differ from the frame\n", whileFailing.reads, whileFailing.differing);
+        Require(whileFailing.status == PresentedCaptureStatus::Captured && whileFailing.differing != 0u,
+                "the window does not show the frame while its content commit has failed");
         DxUi::SetNextCompositionContentResultForTest(E_FAIL);
         host.DebugAdvanceRecoveryRetryClockForTest(16u);
         Require(host.DebugGetArmedRecoveryRetryDelayMs() == 32u, "the retry commits again, fails again and waits twice as long");
@@ -2041,4 +2047,419 @@ void TestVideoMemoryIdleWhileUnseen()
                     ++failures;
             });
     Require(failures == 0, "an animating host is idle while minimized or hidden and animates again when seen");
+}
+
+// A message delivered while the host is inside its frame (here: sent by a control's own Paint) takes nothing away from that frame:
+// the release, discard or resize it asks for is carried out when the frame has ended, and the frame presents nothing that no
+// longer exists (Rendering_Win32Host.md, "Video memory").
+namespace
+{
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+// Runs its action once, from inside its Paint, after it has drawn: a message sent while the frame is in flight.
+class ActionInPaintControl final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (auto* brush = host.GetSolidBrush(D2D1::ColorF(0.8f, 0.2f, 0.2f, 1.0f)))
+            host.GetDeviceContext()->FillRectangle(GetBounds(), brush);
+        if (armed && action)
+        {
+            armed = false;
+            // The action may destroy this control (a destroy, a detach): nothing of it is used afterwards.
+            const std::function<void()> run = action;
+            run();
+        }
+    }
+    std::function<void()> action;
+    mutable bool armed = false;
+};
+#pragma warning(pop)
+
+// Adds the control to the scene's root, lets the scene settle, then arms it and asks for a frame. `fired` counts the action's runs.
+[[nodiscard]] WorkCounters RunActionInPaint(SceneWindow& scene, std::function<void()> action, uint32_t& fired)
+{
+    fired         = 0u;
+    auto* control = static_cast<DxUi::Panel*>(scene.Host().GetRoot())->AddChild<ActionInPaintControl>();
+    control->SetBounds(D2D1::RectF(300.0f, 220.0f, 340.0f, 236.0f));
+    control->action = [&fired, inner = std::move(action)]
+    {
+        ++fired;
+        inner();
+    };
+    scene.Pump();
+    control->armed = true;
+    const WorkCounterScope scope;
+    scene.Host().Invalidate();
+    scene.Pump();
+    return scope.Delta();
+}
+
+// The first read of the shown window equals the whole frame (HwndSwapChain), or the second one does (composition, whose first
+// read after a new chain may be a compositor frame late), with a chain of the client's size.
+[[nodiscard]] bool ShowsWholeFrame(SceneWindow& scene, const PresentedWindowImage& expected, Mode mode, const std::string& what)
+{
+    RECT client{};
+    GetClientRect(scene.Hwnd(), &client);
+    const SIZE chain         = scene.Host().DebugGetSwapChainSizeForTest();
+    const PresentedRead read = ReadUntilEqual(scene, expected);
+    const bool ok = read.status == PresentedCaptureStatus::Captured && read.differing == 0u && chain.cx == client.right && chain.cy == client.bottom &&
+                    (mode == Mode::CompositionSwapChain ? read.reads <= 2u : read.firstReadDiffering == 0u);
+    std::cout << std::format("  [IN FLIGHT] {} {}: {} (reads {}, first read {} pixels differ, last {}; chain {}x{}, client {}x{})\n",
+                             ModeName(mode),
+                             what,
+                             ok ? "whole frame" : "FAIL",
+                             read.reads,
+                             read.firstReadDiffering,
+                             read.differing,
+                             chain.cx,
+                             chain.cy,
+                             client.right,
+                             client.bottom);
+    return ok;
+}
+} // namespace
+
+// A hide (ShowWindow, SetWindowPos) or a minimize from inside a control's Paint: the frame in flight ends without presenting, the
+// chain is released once that frame has ended (the window then holds what a hide holds), and the show presents a whole, right
+// frame. Both modes. Before the rule, the release ran inside the frame and the frame presented through the released chain.
+void TestVideoMemoryHideFromPaintReleasesAfterTheFrame()
+{
+    if (! Desktop())
+        return;
+    struct Way
+    {
+        const char* name;
+        int command;
+        bool setWindowPos;
+    };
+    uint32_t failures = 0u;
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+        for (const Way way : {Way{"ShowWindow(SW_HIDE)", SW_HIDE, false},
+                              Way{"SetWindowPos(SWP_HIDEWINDOW)", SW_HIDE, true},
+                              Way{"ShowWindow(SW_SHOWMINNOACTIVE)", SW_SHOWMINNOACTIVE, false}})
+            OnCleanThread([&]
+            {
+                SceneWindow scene(mode, true);
+                const HWND hwnd = scene.Hwnd();
+                std::cerr << std::format("  [IN FLIGHT] {} {} from Paint\n", ModeName(mode), way.name) << std::flush;
+                uint32_t fired          = 0u;
+                const WorkCounters work = RunActionInPaint(scene,
+                                                           [&]
+                {
+                    if (way.setWindowPos)
+                        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    else
+                        ShowWindow(hwnd, way.command);
+                },
+                                                           fired);
+                const SIZE chain        = scene.Host().DebugGetSwapChainSizeForTest();
+                const bool unseen       = IsWindowVisible(hwnd) == FALSE || IsIconic(hwnd) != FALSE;
+                const bool afterOk =
+                    fired == 1u && unseen && chain.cx == 0 && chain.cy == 0 && work.memory.swapChainsReleasedUnseen == 1u && work.frame.presents == 0u;
+                std::cout << std::format("  [IN FLIGHT] {} {}: fired {} unseen {} chain {}x{} | released {} trims {} renders {} presents {}{}\n",
+                                         ModeName(mode),
+                                         way.name,
+                                         fired,
+                                         unseen,
+                                         chain.cx,
+                                         chain.cy,
+                                         work.memory.swapChainsReleasedUnseen,
+                                         work.memory.deviceTrims,
+                                         work.frame.renders,
+                                         work.frame.presents,
+                                         afterOk ? "" : "  FAIL");
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                scene.Pump();
+                const PresentedWindowImage expected = scene.ExpectedImage();
+                const bool shownOk                  = ShowsWholeFrame(scene, expected, mode, std::format("show after {} from Paint", way.name));
+                if (! afterOk || ! shownOk)
+                    ++failures;
+            });
+    Require(failures == 0u, "a hide or minimize from Paint ends the frame unpresented, releases after it and the show presents a whole frame");
+}
+
+// The other entries with the same shape, each from inside a control's Paint: a DPI change, a (simulated) device loss, a nested
+// paint (UpdateWindow), the window destroyed, and the presentation mode changed (detach, then attach in HWND mode). Each
+// frame ends on what it started with; afterwards the window presents a whole, right frame (or, destroyed, holds nothing and
+// leaves the other window of its thread presenting). Both modes, on WARP. Run under ASan Debug for the lifetimes.
+void TestVideoMemoryTeardownFromPaintWaitsForTheFrame()
+{
+    if (! Desktop())
+        return;
+    uint32_t failures = 0u;
+    bool handled      = false;
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+    {
+        OnCleanThread([&]
+        {
+            SceneWindow scene(mode, true);
+            uint32_t fired          = 0u;
+            const WorkCounters work = RunActionInPaint(
+                scene, [&] { static_cast<void>(scene.Host().HandleMessage(scene.Hwnd(), WM_DPICHANGED, MAKEWPARAM(144, 144), 0, handled)); }, fired);
+            std::cout << std::format(
+                "  [IN FLIGHT] {} DPI change from Paint: fired {} renders {} presents {}\n", ModeName(mode), fired, work.frame.renders, work.frame.presents);
+            scene.Pump();
+            const PresentedWindowImage expected = scene.ExpectedImage();
+            // The frame in flight drew part of the scene at the old DPI: it presents nothing (the frame after it does).
+            if (fired != 1u || work.frame.presents >= work.frame.renders || ! ShowsWholeFrame(scene, expected, mode, "after a DPI change from Paint"))
+                ++failures;
+            static_cast<void>(scene.Host().HandleMessage(scene.Hwnd(), WM_DPICHANGED, MAKEWPARAM(96, 96), 0, handled));
+            scene.Pump();
+        });
+        OnCleanThread([&]
+        {
+            SceneWindow scene(mode, true);
+            uint32_t fired          = 0u;
+            const WorkCounters work = RunActionInPaint(scene, [&] { scene.Host().DebugSimulateDeviceLoss(); }, fired);
+            std::cout << std::format(
+                "  [IN FLIGHT] {} device loss from Paint: fired {} renders {} presents {}\n", ModeName(mode), fired, work.frame.renders, work.frame.presents);
+            for (int turn = 0; turn < 20 && scene.Host().DebugGetSwapChainSizeForTest().cx == 0; ++turn)
+            {
+                static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 20u, QS_ALLINPUT));
+                scene.Pump();
+            }
+            const PresentedWindowImage expected = scene.ExpectedImage();
+            if (fired != 1u || ! ShowsWholeFrame(scene, expected, mode, "after a device loss from Paint"))
+                ++failures;
+        });
+        OnCleanThread([&]
+        {
+            SceneWindow scene(mode, true);
+            uint32_t fired          = 0u;
+            const WorkCounters work = RunActionInPaint(scene,
+                                                       [&]
+            {
+                InvalidateRect(scene.Hwnd(), nullptr, FALSE);
+                UpdateWindow(scene.Hwnd());
+            },
+                                                       fired);
+            std::cout << std::format(
+                "  [IN FLIGHT] {} nested paint from Paint: fired {} renders {} presents {}\n", ModeName(mode), fired, work.frame.renders, work.frame.presents);
+            scene.Pump();
+            const PresentedWindowImage expected = scene.ExpectedImage();
+            if (fired != 1u || ! ShowsWholeFrame(scene, expected, mode, "after a nested paint from Paint"))
+                ++failures;
+        });
+        OnCleanThread([&]
+        {
+            SceneWindow other(mode, true);
+            {
+                SceneWindow scene(mode, true);
+                const HWND hwnd         = scene.Hwnd();
+                uint32_t fired          = 0u;
+                const WorkCounters work = RunActionInPaint(scene, [hwnd] { DestroyWindow(hwnd); }, fired);
+                const bool gone         = IsWindow(hwnd) == FALSE && scene.Host().DebugGetSwapChainSizeForTest().cx == 0;
+                std::cout << std::format("  [IN FLIGHT] {} window destroyed from Paint: fired {} gone {} renders {} presents {}\n",
+                                         ModeName(mode),
+                                         fired,
+                                         gone,
+                                         work.frame.renders,
+                                         work.frame.presents);
+                if (fired != 1u || ! gone)
+                    ++failures;
+            }
+            other.Host().Invalidate();
+            other.Pump();
+            const PresentedWindowImage expected = other.ExpectedImage();
+            if (! ShowsWholeFrame(other, expected, mode, "the other window after one was destroyed from Paint"))
+                ++failures;
+        });
+        // From composition to HWND only: a window that has presented through an HWND chain shows nothing of a composition chain
+        // attached after it, from Paint or outside any frame alike (not a frame-in-flight matter; measured, not changed here).
+        if (mode == Mode::CompositionSwapChain)
+            OnCleanThread([&]
+            {
+                const Mode otherMode = Mode::HwndSwapChain;
+                SceneWindow scene(mode, true);
+                DxUi::WindowHost& host  = scene.Host();
+                const HWND hwnd         = scene.Hwnd();
+                bool attached           = false;
+                uint32_t fired          = 0u;
+                const WorkCounters work = RunActionInPaint(scene,
+                                                           [&]
+                {
+                    host.Detach();
+                    attached  = host.Attach(hwnd, DxUi::WindowHost::AttachOptions{.presentationMode = otherMode, .forceWarp = true});
+                    auto root = std::make_unique<DxUi::Panel>();
+                    root->AddChild<DxUi::Label>(L"Attached again")->SetBounds(D2D1::RectF(16.0f, 16.0f, 190.0f, 40.0f));
+                    host.SetRoot(std::move(root));
+                },
+                                                           fired);
+                std::cout << std::format("  [IN FLIGHT] {} presentation mode changed from Paint: fired {} attached {} renders {} presents {}\n",
+                                         ModeName(mode),
+                                         fired,
+                                         attached,
+                                         work.frame.renders,
+                                         work.frame.presents);
+                scene.Pump();
+                DxUi::WindowHostBitmapCapture back;
+                Require(host.DebugCaptureBitmap(back), "a whole frame of the attached-again host is captured");
+                scene.Pump();
+                const PresentedWindowImage expected =
+                    DxUi::TestSupport::ComposeOverBackdrop(back.widthPx, back.heightPx, back.bgraPixels, otherMode == Mode::CompositionSwapChain, kBackdrop);
+                if (fired != 1u || ! attached || ! ShowsWholeFrame(scene, expected, otherMode, "after the presentation mode changed from Paint"))
+                    ++failures;
+            });
+    }
+    Require(failures == 0u, "a DPI change, a device loss, a nested paint, a destroy and a mode change from Paint wait for the frame to end");
+}
+
+// The trim a hide skips beside a shown window is owed, and given once when the last window holding a chain closes; a show of the
+// owed window, or a trim made meanwhile, settles it, and a window destroyed while hidden takes its debt with it. WARP, counters
+// only, both modes; under ASan Debug this is also the window destroyed while unseen.
+void TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses()
+{
+    if (! Desktop())
+        return;
+    int mismatches = 0;
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+    {
+        struct Case
+        {
+            const char* name;
+            // Runs between the hide of the large window (beside the shown small one) and the close of the small one; returns the
+            // trims it expects itself to make.
+            std::function<uint64_t(std::unique_ptr<Application>& unseen, Application& shown)> between;
+            uint64_t trimsAtClose;
+        };
+        const std::vector<Case> cases = {
+            {"nothing between", [](std::unique_ptr<Application>&, Application&) -> uint64_t { return 0u; }, 1u},
+            {"the hidden window shown again",
+             [](std::unique_ptr<Application>& unseen, Application&) -> uint64_t
+        {
+            unseen->Show();
+            return 0u;
+        },
+             0u},
+            {"the shown window minimized (its release trims)",
+             [](std::unique_ptr<Application>&, Application& shown) -> uint64_t
+        {
+            shown.Minimize();
+            return 1u;
+        },
+             0u},
+            {"the hidden window destroyed while hidden",
+             [](std::unique_ptr<Application>& unseen, Application&) -> uint64_t
+        {
+            unseen.reset();
+            return 0u;
+        },
+             0u},
+        };
+        for (const Case& testCase : cases)
+            OnCleanThread([&]
+            {
+                auto shown  = std::make_unique<Application>(Mode::HwndSwapChain, true, SIZE{320, 200});
+                auto unseen = std::make_unique<Application>(mode, true, SIZE{640, 480});
+                const WorkCounterScope hide;
+                ShowWindow(unseen->Hwnd(), SW_HIDE);
+                unseen->Pump();
+                const uint64_t hideTrims = hide.Delta().memory.deviceTrims;
+                const WorkCounterScope between;
+                const uint64_t expectedBetween = testCase.between(unseen, *shown);
+                const uint64_t betweenTrims    = between.Delta().memory.deviceTrims;
+                const WorkCounterScope close;
+                shown.reset();
+                if (unseen)
+                    unseen->Pump();
+                const uint64_t closeTrims = close.Delta().memory.deviceTrims;
+                const bool ok             = hideTrims == 0u && betweenTrims == expectedBetween && closeTrims == testCase.trimsAtClose;
+                std::cout << std::format("  [OWED] {} {}: trims at the hide {}, between {}, at the close {}{}\n",
+                                         ModeName(mode),
+                                         testCase.name,
+                                         hideTrims,
+                                         betweenTrims,
+                                         closeTrims,
+                                         ok ? "" : std::format("  (expected 0, {}, {})", expectedBetween, testCase.trimsAtClose));
+                if (! ok)
+                    ++mismatches;
+                if (unseen)
+                    unseen->Show();
+            });
+    }
+    Require(mismatches == 0, "a skipped trim is given once when the last chain closes, and settled by a show or another trim");
+}
+
+// The restated gate on hardware (FX13 at 1080p): a minimized or hidden window holds at most 256 KiB above its device's floor (what
+// the closed window leaves), through repeated minimize and hide cycles, and also when it was hidden beside a shown window that
+// then closes: the trim the hide skipped (a chain was held) is given when the last window holding one goes, once.
+void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware()
+{
+    if (! Desktop())
+        return;
+    if (! HardwareAvailable())
+    {
+        SkipDxUiTest("video memory is read on a hardware adapter");
+        return;
+    }
+    constexpr uint64_t kAboveFloor = 256u * 1024u;
+    constexpr int kCycles          = 3;
+    uint32_t failures              = 0u;
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+    {
+        const uint64_t floor = ClosedWindowLeaves(mode);
+        std::cout << std::format("  [FLOOR] {} floor (what the closed window leaves) {} B\n", ModeName(mode), floor);
+        for (const int unseen : {SW_SHOWMINNOACTIVE, SW_HIDE})
+            OnCleanThread([&]
+            {
+                Application application(mode, false);
+                SettleFrames({&application});
+                for (int cycle = 1; cycle <= kCycles; ++cycle)
+                {
+                    ShowWindow(application.Hwnd(), unseen);
+                    application.Pump();
+                    SettleFrames({&application});
+                    const uint64_t held = Video().localUsageBytes;
+                    const int64_t above = static_cast<int64_t>(held) - static_cast<int64_t>(floor);
+                    const bool ok       = above <= static_cast<int64_t>(kAboveFloor);
+                    failures += ok ? 0u : 1u;
+                    std::cout << std::format("  [FLOOR] {} {} cycle {}: holds {} B, {} B above the floor{}\n",
+                                             ModeName(mode),
+                                             unseen == SW_HIDE ? "hidden" : "minimized",
+                                             cycle,
+                                             held,
+                                             above,
+                                             ok ? "" : "  OVER 256 KiB");
+                    ShowWindow(application.Hwnd(), SW_SHOWNOACTIVATE);
+                    application.Pump();
+                    SettleFrames({&application});
+                }
+            });
+        OnCleanThread([&]
+        {
+            Application big(mode, false);
+            uint64_t hiddenBeside = 0u;
+            uint64_t trims        = 0u;
+            {
+                auto other = std::make_unique<Application>(Mode::HwndSwapChain, false, SIZE{320, 200});
+                SettleFrames({&big, other.get()});
+                ShowWindow(big.Hwnd(), SW_HIDE);
+                big.Pump();
+                SettleFrames({&big, other.get()});
+                hiddenBeside = Video().localUsageBytes;
+                const WorkCounterScope scope;
+                other.reset(); // the shown window closes; the hidden one stays
+                big.Pump();
+                trims = scope.Delta().memory.deviceTrims;
+            }
+            SettleFrames({&big});
+            const uint64_t held = Video().localUsageBytes;
+            const int64_t above = static_cast<int64_t>(held) - static_cast<int64_t>(floor);
+            const bool ok       = above <= static_cast<int64_t>(kAboveFloor) && trims == 1u;
+            failures += ok ? 0u : 1u;
+            std::cout << std::format(
+                "  [FLOOR] {} hidden beside a shown window: {} B; after that window closed: holds {} B, {} B above the floor, trims {}{}\n",
+                ModeName(mode),
+                hiddenBeside,
+                held,
+                above,
+                trims,
+                ok ? "" : "  FAIL");
+            ShowWindow(big.Hwnd(), SW_SHOWNOACTIVATE);
+            big.Pump();
+        });
+    }
+    Require(failures == 0u, "a minimized or hidden window holds at most 256 KiB above its device's floor, also after the last shown window closes");
 }

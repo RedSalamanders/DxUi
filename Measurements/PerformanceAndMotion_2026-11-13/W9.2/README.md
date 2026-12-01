@@ -125,9 +125,16 @@ first presented frame without a stack, against about 1.5 ms with one, on this ha
     one window.
   - It never happened after a show after a hide (`TestVideoMemoryShowAfterHideCost`: 0 of 5 in every row), and never in
     `HwndSwapChain` mode.
-  - The stale image is not the empty backdrop: it is an older frame of the window.
-  - The cause is **inferred, not shown**: the compositor's restore animation of a composition visual. Nothing here
-    observed the compositor.
+  - What is known of the stale image (a 480x320 scene window on WARP, 153,600 pixels): the first read after the first
+    restore of a fresh composition window differs from the current frame in about the same number of pixels whatever
+    changed while minimized (a DPI change 106,112, a theme change 106,112, nothing 106,112, the label's text only
+    106,100), and the second read equals it. It does not happen in `HwndSwapChain` mode or after a hide and show.
+  - One first read, saved once and looked at (label text changed while minimized): it shows the current frame, the new
+    text included, over white instead of over what lies behind the window. The pixels that differ are the ones the
+    frame leaves transparent or partly transparent. So it is not an older frame of the window; what draws the white is
+    not identified.
+  - The cause is **not shown**. A guess, not checked: the compositor's restore animation of a composition visual.
+    Nothing here observed the compositor.
   - W9.2's rule (a new composition chain becomes its visual's content, and is committed, only after its first presented
     frame) does not change it, and the item does not claim it fixed. The rule is kept so that the compositor is never
     handed a chain without a frame.
@@ -219,3 +226,38 @@ test run; what is only inferred is said so.
 - **Composition content commit that fails** (`TestVideoMemoryCompositionCommitFailureRetries`, the failure injected through
   a diagnostics-only seam): the retry is armed at 16 ms, a second failure at 32 ms, the third commit succeeds, nothing stays
   armed, and the window shows its frame.
+
+## Second corrections
+
+x64 Debug (and ASan Debug where said), the same hardware and driver, 1 December 2026, on a shared machine.
+
+- **A hide made while a frame is drawn** (`TestVideoMemoryHideFromPaintReleasesAfterTheFrame`, WARP, both modes; a control's
+  `Paint` calls `ShowWindow(SW_HIDE)`, `SetWindowPos(SWP_HIDEWINDOW)` or `ShowWindow(SW_SHOWMINNOACTIVE)` on its own window).
+  Before: the release ran inside the frame and the frame presented through the released chain (ASan Debug: access
+  violation at the frame's `Present`; the minimize crashed there before W9.2 too, through the zero-size discard). After:
+  in all six cases the frame presents nothing, the chain is released once after it (1 release, 1 trim, 0 presents), and
+  the show presents the whole frame (HWND on the first read; composition on the first read after a hide, on the second
+  after a minimize, as any first restore of a fresh composition window).
+- **The other entries of that shape** (`TestVideoMemoryTeardownFromPaintWaitsForTheFrame`, WARP, both modes, ASan Debug):
+  before, a simulated device loss, a destroy of the window and a presentation-mode change from `Paint` each ended in an
+  access violation in the frame's `EndDraw` (the device context was gone); a DPI change presented the frame it was
+  delivered in (2 renders, 2 presents), drawn partly at the old scale into a target let go during the draw; a nested
+  paint did not crash. After: none crashes, the DPI frame presents nothing (2 renders, 1 present), the device-loss frame
+  presents nothing and the next one recovers, the destroyed window holds no chain and the other window of its thread
+  presents its whole frame, and every case ends presenting the whole, right frame. Not changed here: a window that has
+  presented through an HWND chain shows nothing of a composition chain attached to it afterwards, from `Paint` or outside
+  any frame alike (153,371 of 153,600 pixels differ after 30 reads); the test changes the mode from composition to HWND
+  only.
+- **A window hidden beside a shown window that then closes** (`TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware`, FX13 at
+  1080p, the other window 320x200; floor, what the closed window leaves: 9,150,464 B in both modes). Before: after the
+  shown window closed the hidden one held 9,723,904 B (HWND, 573,440 B above the floor) and 9,854,976 B (composition,
+  704,512 B above), 0 trims: the trim runs only from a host's own unseen transition, and the hidden host had already
+  released. After: 9,150,464 B (0 B above) and 9,281,536 B (131,072 B above), 1 trim, within the restated 256 KiB. Ten
+  minimize and ten hide cycles in each mode held 0 B above the floor every time (the committed test runs three).
+  `TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses` (WARP, counters) gives the trim's rules: 1 trim at the close;
+  0 when the hidden window was shown again first, or when the other window's own minimize trimmed first, or when the
+  hidden window was destroyed first.
+- **The commit failure seam**: it used to replace the result after the real `SetContent` and `Commit` had succeeded, so the
+  window showed its frame while the "failure" was armed (0 pixels differed on the first read). Now it makes no
+  `SetContent` and no `Commit`: while the injected failure stands the window shows nothing of the chain (40,082 pixels
+  differ after 30 reads), and it shows its frame once the third commit has succeeded.

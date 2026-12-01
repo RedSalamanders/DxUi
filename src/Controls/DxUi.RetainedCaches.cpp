@@ -112,8 +112,9 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
             // The shared native device stack of the host's thread, kept past its last native host or popup while an EmbeddedHost
             // is attached on the thread (W2.4; DxUi.WindowHost.cpp, SharedWindowHostGraphicsResources): at most one per thread,
             // counted only while no native host uses it. Its memory belongs to the D3D11, Direct2D and DirectComposition
-            // devices and is not readable (about 15 to 19 MiB private bytes and 8 MiB of video memory on hardware, W2.4
-            // receipt), so the row has no byte count. Its drop releases it when no native host is attached.
+            // devices and is not readable (about 40 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of
+            // non-local video memory on hardware, W2.4 receipt), so the row has no byte count. Its drop releases it when no
+            // native host is attached.
             {"SharedDeviceStack.retained",
              [](const ControlHost& host) noexcept { return RetainedSharedDeviceStacks(host._attachmentOwnerThreadId); },
              [](ControlHost& host) noexcept { DropRetainedSharedDeviceStack(host._attachmentOwnerThreadId); }},
@@ -325,8 +326,9 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
             const auto* combo = dynamic_cast<const ComboBox*>(&control);
             return combo ? BitmapBytes(combo->_popupBackdropBitmap.get()) : 0u;
         }},
-            // ComboBox::_popupSurfaceCache, the open list's retained surface (W2.4): shadow pass masks and effects, the blurred
-            // backdrop with its effect and layer clip, the glaze and shade gradients. Bounded per popup (DxUi.Internal.h,
+            // ComboBox::_popupSurfaceCache, the open list's retained surface (W2.4): shadow pass masks and effects, the shadow
+            // bitmap, the blurred backdrop as a bitmap (no blur effect is kept) and its layer clip, the glaze and shade
+            // gradients. Bounded per popup (DxUi.Internal.h,
             // PopupSurfaceCache); keyed by device, DPI, shape, transform, colors and capture; released when the popup closes.
             {"ComboBox._popupSurfaceCache",
              [](const Control& control) noexcept

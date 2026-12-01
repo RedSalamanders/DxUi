@@ -11,9 +11,10 @@ contracts "Popup surfaces" and "Retained native device stack" in
   gallery; the device-stack probe is a standalone x64 `/O2` program.
 - **Adapters**: WARP for every test and gallery capture. The probe's hardware rows ran on the default adapter, an NVIDIA
   GeForce RTX 5080 (15,977 MiB dedicated; the machine also has an AMD Radeon iGPU).
-- **Machine**: Windows 11 Pro 10.0.26300, shared with other workers' builds while every number was taken: times are rough.
+- **Machine**: Windows 11 Pro 10.0.26300, shared with other builds while every number was taken: times are rough.
 - **Developer decisions (25 November 2026)**: keep the thread's native device stack while an `EmbeddedHost` is attached on
   the thread; keep a popup's backdrop blur as a bitmap ("Yes, keep bitmap"), accepting a one-level change in blurred popups.
+- **Developer decision (1 December 2026)**: release the kept stack after it has been idle (see the last section).
 
 ## Why the blur is kept: the per-paint blur depends on the paint region
 
@@ -127,8 +128,37 @@ bytes and the adapter's video memory use after creating a stack and one session 
 | NVIDIA GeForce RTX 5080 | 103.9 to 105.7 ms (min 99.2, max 120.0) | 1.5 to 1.6 ms | +14.7 to +17.6 MiB | +7.5 to +8.5 MiB | +1.0 MiB |
 | WARP | 3.8 to 3.9 ms | 0.5 to 0.7 ms | +1.2 to +1.8 MiB | 0 | 0 |
 
+These are the probe's figures: the creation sequence alone, outside DxUi. What DxUi holds is larger. Measured in DxUi on
+1 December 2026 (x64 Release, the same RTX 5080 as the default adapter, three runs): with an `EmbeddedHost` attached, one
+popup session as a real menu makes it (rendered before the show, shown off screen without activation, hidden, detached)
+leaves the kept stack holding 41 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video
+memory against `ReleaseRetainedNativeDeviceStack()`.
+
 DxUi's Debug build adds `D3D11_CREATE_DEVICE_DEBUG`, so a Debug creation costs more.
 `TestSharedDeviceStackKeptAcrossEmbeddedOnlyMenuSessions` (WindowHost suite, WARP, a hidden popup-like window attached as
 `MenuPopup` attaches, never shown): the first of eleven sessions creates 1 D3D11, 1 Direct2D and 1 DirectComposition device,
 sessions 2 to 11 create none. The real FX4 ten-session count runs only in the interactive Menu suite and is not part of this
 receipt.
+
+## Idle release of the kept stack
+
+Developer's decision of 1 December 2026: the kept stack is released 30 seconds after the last native attachment of the
+thread went (one one-shot deadline on the thread's dispatcher, cancelled by the next native attachment; contract in
+[the Win32 host](../../../Specs/Rendering/Rendering_Win32Host.md#shared-device-stack)).
+`TestSharedDeviceStackIdleReleaseMemoryOnHardware` (WindowHost suite, the default adapter, idle time shortened to 1 s by
+the diagnostics seam): an `EmbeddedHost` attached, one popup session as above, the memory read while the stack is kept,
+then after the idle release; then the attach-to-first-frame time (window creation included, to the frame
+`RenderInitialFrameForShow` presents) of a session after the release and of one on a kept stack. x64 Release, RTX 5080,
+three runs:
+
+| Run | Kept, against before the session | After the idle release, against before | Returned by the release | First frame after the release | On a kept stack |
+| --- | --- | --- | --- | --- | --- |
+| 1 | private +60.4 MiB, dedicated +8.7, non-local +1.6 | private +20.3, dedicated 0, non-local 0 | private 40.1 MiB, dedicated 8.7, non-local 1.6 | 102.3 ms | 4.9 ms |
+| 2 | private +60.0 MiB, dedicated +8.7, non-local +1.6 | private +19.1, dedicated 0, non-local 0 | private 40.9 MiB, dedicated 8.7, non-local 1.6 | 101.2 ms | 5.9 ms |
+| 3 | private +60.1 MiB, dedicated +8.7, non-local +1.6 | private +19.4, dedicated 0, non-local 0 | private 40.6 MiB, dedicated 8.7, non-local 1.6 | 101.4 ms | 6.0 ms |
+
+What stays after the release (about 19 to 20 MiB) is not the stack (inferred: the first popup's other lasting process
+state, such as text and font caches; not itemized): the stack's cost is what the release returns, 40.1 to 40.9 MiB of private bytes and
+all of its video memory. The test judges only that the release returns at least half of what the kept stack held, in
+dedicated video memory and (outside AddressSanitizer, whose quarantine keeps freed blocks) private bytes. The same test
+in x64 Debug returned 44.7 to 44.9 MiB of private bytes and the same video memory.

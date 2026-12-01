@@ -360,3 +360,146 @@ void TestUnseenMotionNativeLoopPhaseDoesNotDependOnTheFirstTick()
     Require(early.left == late.left && early.right == late.right && early.right > early.left,
             "W3.4: a loop's phase depends on the clock since its first paint, not on when its first tick came");
 }
+
+// W3.4: a window host that cannot be seen holds its motion as a control outside every viewport does. A seen loop in a window
+// that is minimized, hidden, has its presentation turned off or whose parent is hidden gets no Tick and presents nothing for
+// 528 ms of the clock; shown again, the first frame it presents shows the phase of a twin ticked all along (the catch-up ticks
+// it before that frame paints), and the next wake keeps it in phase. The show's messages are dispatched one by one and the
+// segment is read at the window's first present; a child shown again by its parent gets no message, so its frame is rendered
+// at once.
+void TestUnseenMotionNativeWindowShownAgainCatchesUpItsFirstFrame()
+{
+    enum class Mode
+    {
+        Minimize,
+        HideWindow,
+        PresentationOff,
+        HiddenParent
+    };
+    constexpr const char* kNames[] = {"minimized", "hidden", "presentation off", "hidden parent"};
+    for (const Mode mode : {Mode::Minimize, Mode::HideWindow, Mode::PresentationOff, Mode::HiddenParent})
+    {
+        const char* const name = kNames[static_cast<int>(mode)];
+        wil::unique_hwnd parent;
+        ScrolledScene scene(true);
+        ScrolledScene twin(true);
+        DxUi::WindowHost& host = scene.window.Host();
+        if (mode == Mode::HiddenParent)
+        {
+            parent.reset(CreateWindowExW(WS_EX_NOACTIVATE,
+                                         L"STATIC",
+                                         L"unseen motion parent",
+                                         WS_OVERLAPPED,
+                                         -32000,
+                                         -32000,
+                                         360,
+                                         240,
+                                         nullptr,
+                                         nullptr,
+                                         GetModuleHandleW(nullptr),
+                                         nullptr));
+            Require(parent != nullptr, "the parent window is created");
+            SetWindowLongPtrW(scene.window.Hwnd(), GWL_STYLE, WS_CHILD | WS_VISIBLE);
+            static_cast<void>(SetParent(scene.window.Hwnd(), parent.get()));
+            SetWindowPos(scene.window.Hwnd(), nullptr, 0, 0, 320, 200, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+            scene.Render();
+        }
+        const auto unparent = wil::scope_exit([&]() noexcept
+        {
+            if (parent)
+                static_cast<void>(SetParent(scene.window.Hwnd(), nullptr));
+        });
+        uint64_t at         = 50'016u;
+        for (; at <= 50'160u; at += 16u)
+        {
+            scene.TickAt(at);
+            twin.TickAt(at);
+        }
+        at -= 16u;
+        Require(host.DebugGetFrameScheduleWakeForTest().kind == 1u, "the seen loop asks for every frame");
+        switch (mode)
+        {
+            case Mode::Minimize: ShowWindow(scene.window.Hwnd(), SW_SHOWMINNOACTIVE); break;
+            case Mode::HideWindow: ShowWindow(scene.window.Hwnd(), SW_HIDE); break;
+            case Mode::PresentationOff: Require(SUCCEEDED(host.SetNativePresentationVisible(false)), "the presentation turns off"); break;
+            case Mode::HiddenParent: ShowWindow(parent.get(), SW_HIDE); break;
+        }
+        scene.window.PumpMessages(20u);
+        // The counters are the thread's: the scene's wakes are measured alone, the twin's outside their scope. Nothing is pumped
+        // meanwhile, so neither window paints.
+        uint64_t sceneTicks    = 0u;
+        uint64_t scenePresents = 0u;
+        const auto sceneWake   = [&](uint64_t wakeAt)
+        {
+            const WorkCounterScope hidden;
+            scene.TickAt(wakeAt);
+            const WorkCounters delta = hidden.Delta();
+            sceneTicks += delta.frame.tickCalls;
+            scenePresents += delta.frame.presents;
+        };
+        at += 16u;
+        sceneWake(at); // the wake that observes the hide
+        twin.TickAt(at);
+        for (at += 16u; at <= 50'700u; at += 16u)
+        {
+            sceneWake(at);
+            twin.TickAt(at);
+        }
+        at -= 16u;
+        const bool subscribed = host.DebugHasActiveAnimationSubscription();
+        switch (mode)
+        {
+            case Mode::Minimize:
+            case Mode::HideWindow: ShowWindow(scene.window.Hwnd(), SW_SHOWNOACTIVATE); break;
+            case Mode::PresentationOff: Require(SUCCEEDED(host.SetNativePresentationVisible(true)), "the presentation turns on"); break;
+            case Mode::HiddenParent: ShowWindow(parent.get(), SW_SHOWNOACTIVATE); break;
+        }
+        // The scene's own presents: the twin's window paints in the same message loop.
+        const auto scenePresentAttempts = [&host] { return host.DebugGetFullPresentAttemptCount() + host.DebugGetPartialPresentAttemptCount(); };
+        const uint64_t presentsBefore   = scenePresentAttempts();
+        const WorkCounterScope shown;
+        const DxUi::ThemePalette theme = host.GetTheme();
+        D2D1_RECT_F first{};
+        bool presented = false;
+        if (mode == Mode::HiddenParent)
+        {
+            // No message reaches a child window when its parent shows it again, and a dispatcher wake may come before its
+            // first paint: the frame is rendered at once, before any message is dispatched (a capture renders through the
+            // same frame, catch-up included).
+            DxUi::WindowHostBitmapCapture capture;
+            presented = host.DebugCaptureBitmap(capture, true);
+            first     = scene.bar->DebugGetIndeterminateSegmentRect(theme);
+        }
+        for (const ULONGLONG started = GetTickCount64(); ! presented && GetTickCount64() - started < 2'000u;)
+        {
+            MSG message{};
+            if (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE))
+                static_cast<void>(DispatchQueuedMessageForTest(message));
+            else
+                static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 20u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+            if (scenePresentAttempts() != presentsBefore)
+            {
+                presented = true;
+                first     = scene.bar->DebugGetIndeterminateSegmentRect(theme);
+            }
+        }
+        const WorkCounters work    = shown.Delta();
+        const D2D1_RECT_F expected = twin.bar->DebugGetIndeterminateSegmentRect(theme);
+        scene.window.PumpMessages(50u);
+        scene.TickAt(at + 16u);
+        twin.TickAt(at + 16u);
+        const D2D1_RECT_F next     = scene.bar->DebugGetIndeterminateSegmentRect(theme);
+        const D2D1_RECT_F nextTwin = twin.bar->DebugGetIndeterminateSegmentRect(theme);
+        std::cout << "  window " << name << " for " << (at - 50'160u) << " ms of the clock: " << sceneTicks << " tick(s) and " << scenePresents
+                  << " present(s) while unseen, subscribed " << subscribed << "; first frame after the show " << (presented ? "" : "NOT ") << "presented: ("
+                  << first.left << ", " << first.right << ") vs twin (" << expected.left << ", " << expected.right << "), " << work.frame.tickCatchUps
+                  << " catch-up(s); next wake (" << next.left << ", " << next.right << ") vs twin (" << nextTwin.left << ", " << nextTwin.right << ")\n";
+        Require(sceneTicks == 0u && scenePresents == 0u, "W3.4: a window that cannot be seen ticks and presents nothing");
+        Require(mode == Mode::HiddenParent || ! subscribed, "W3.4: a window that cannot be seen leaves its dispatcher");
+        Require(presented, "the window presents a frame after the show");
+        Require(work.frame.tickCatchUps >= 1u && first.left == expected.left && first.right == expected.right && expected.right > expected.left,
+                "W3.4: the first frame a window presents after the show shows its loop at the phase the clock gives it");
+        Require(next.left == nextTwin.left && next.right == nextTwin.right, "W3.4: the loop runs on in phase after the show");
+    }
+}

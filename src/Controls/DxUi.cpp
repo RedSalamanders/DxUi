@@ -364,9 +364,9 @@ void EnsurePopupBlurredBackdrop(ControlHost& host, ID2D1DeviceContext& dc, Popup
     state.blurDip       = blurDip;
 }
 // The blurred backdrop inside its rounded layer (ComboBox list, menu popup, transient surface). `retain` false is the code
-// before W2.4: geometry and effect made for this paint and (createLayer) a created layer. Retained: the clip geometry and
-// the blur effect are kept. The blur itself runs every paint: no retained form of its result draws the per-paint pixels on
-// every host (W2.4 receipt).
+// before W2.4: geometry and effect made for this paint and (createLayer) a created layer. Retained: the clip geometry and the
+// blur's result, a bitmap EnsurePopupBlurredBackdrop made once, which every paint draws: 0 blur passes per steady frame. A
+// paint that finds no current blurred bitmap (its source or radius changed, or it could not be made) blurs for this paint.
 void PaintPopupBackdropLayer(ControlHost& host,
                              ID2D1DeviceContext& dc,
                              PopupBackdropState& state,
@@ -3212,7 +3212,6 @@ void LayoutScopeAccess::InvalidateMeasureOfAssignment(Control& control) noexcept
     }
     ++Detail::Work().layout.measureInvalidations;
     ++control._measureRevision;
-    ++host->_deferredMeasureRequests;
     if (control._intrinsicLayoutEnabled)
     {
         control._intrinsicAllocationRetryUsed = false;
@@ -3220,74 +3219,137 @@ void LayoutScopeAccess::InvalidateMeasureOfAssignment(Control& control) noexcept
         MarkPending(control);
     }
     // The resolution runs at the next preparation: ask for one, as the eager path does for a control below an owner. A
-    // preparation pass that is running keeps that request (PreparePendingPageLayout).
+    // preparation pass that is running resolves it before the walk enters its next child or when it ends, and takes another
+    // turn if it left an owner pending (PreparePendingPageLayout).
     host->_pendingIntrinsicLayout = true;
     PaintExtentAccess::Invalidate(*host, control);
 }
 
-void LayoutScopeAccess::Resolve(ControlHost& host) noexcept
+const Control* LayoutScopeAccess::TopmostIncompleteAncestor(const Control& control) noexcept
+{
+    const Control* incomplete = nullptr;
+    for (const Control* ancestor = control._parent; ancestor; ancestor = ancestor->_parent)
+        if (IsArrangementIncomplete(*ancestor))
+            incomplete = ancestor;
+    return incomplete;
+}
+
+// One queue entry, taken out of the queue: level by level, a control whose FlexPanel never reads its measure (a declared size),
+// or (`check`) whose results are unchanged under every constraint the current layout consumed from it, stops the propagation;
+// otherwise its parent's revision moves and the parent is checked. Below an owner whose latest arrangement did not succeed
+// nothing is a cutoff point: the propagation reaches that owner, which is laid out again, as the eager invalidation does on any
+// change below it. Returns whether a check measured: application code ran, which may have changed the tree or destroyed any
+// control, so nothing held across that call is used before its lifetime is checked, and what is used is read again.
+bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool check) noexcept
+{
+    bool ran         = false;
+    Control* control = &entry;
+    // The topmost incomplete ancestor, found once per entry; the levels below it are not checked. While it is set no check runs,
+    // so no application code can destroy it before the propagation reaches it.
+    const Control* incomplete = TopmostIncompleteAncestor(*control);
+    while (control)
+    {
+        if (control == incomplete)
+            incomplete = nullptr;
+        const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*control);
+        bool cutoff                       = Detail::LayoutCutoffUncheckedForTest();
+        if (! cutoff && ! incomplete)
+            cutoff = IsArrangedAtDeclaredSize(*control);
+        if (! cutoff && ! incomplete && check)
+        {
+            bool measured = false;
+            cutoff        = MeasureUnchanged(*control, host, measured);
+            ran           = ran || measured;
+        }
+        // Application code may have run: the control's lifetime first, then everything read again.
+        if (lifetime.expired())
+            return ran;
+        if (cutoff)
+        {
+            ++Detail::Work().layout.measureCutoffs;
+            return ran;
+        }
+        if (control->_host != &host)
+            return ran;
+        Control* const parent = control->_parent;
+        if (! parent)
+            return ran;
+        const bool snapshot = TakeMeasureSnapshot(*parent);
+        ++parent->_measureRevision;
+        if (parent->_intrinsicLayoutEnabled)
+        {
+            parent->_intrinsicAllocationRetryUsed = false;
+            parent->_intrinsicLayoutPending       = true;
+            MarkPending(*parent);
+            host._pendingIntrinsicLayout = true;
+        }
+        if (! snapshot)
+        {
+            // No complete record of what the parent was asked: everything above it is invalidated as before.
+            if (Control* const grandparent = parent->_parent)
+                grandparent->InvalidateMeasure();
+            return ran;
+        }
+        control = parent;
+    }
+    return ran;
+}
+
+bool LayoutScopeAccess::Resolve(ControlHost& host) noexcept
 {
     if (host._resolvingDeferredMeasures || host._deferredMeasures.empty())
-        return;
+        return false;
     host._resolvingDeferredMeasures = true;
     const auto done                 = wil::scope_exit([&host]() noexcept { host._resolvingDeferredMeasures = false; });
-    // Each entry is taken out before it is resolved: a measurement may run code that queues again (it then resolves eagerly,
-    // since the flag is set, through the next resolution of this loop).
+    bool ran                        = false;
+    // Each entry is taken out before it is resolved: a measurement may run code that queues again (the loop resolves it next)
+    // or that changes the tree; the entry holds the control by its lifetime.
     while (! host._deferredMeasures.empty())
     {
         ControlHost::DeferredMeasure entry = std::move(host._deferredMeasures.back());
         host._deferredMeasures.pop_back();
         if (entry.lifetime.expired() || ! entry.control)
             continue;
-        Control* control = entry.control;
+        Control* const control = entry.control;
         // An entry of a control that left this host is stale: PropagateHost invalidated the control eagerly, and the flag, if
         // set, belongs to an entry its new host queued since. Only the host the control is attached to may consume it.
         if ((control->_layoutFlags & kMeasureDeferred) == 0u || control->_host != &host)
             continue;
         control->_layoutFlags = static_cast<uint8_t>(control->_layoutFlags & ~kMeasureDeferred);
-        // Below an owner whose latest arrangement did not succeed nothing is a cutoff point: the propagation reaches that owner,
-        // which is laid out again, as the eager invalidation does on any change below it. The topmost such ancestor is found
-        // once per entry; the levels below it are not checked.
-        const Control* incomplete = nullptr;
-        for (const Control* ancestor = control->_parent; ancestor; ancestor = ancestor->_parent)
-            if (IsArrangementIncomplete(*ancestor))
-                incomplete = ancestor;
-        // Level by level: a control whose FlexPanel never reads its measure (a declared size), or whose results are unchanged
-        // under every constraint the current layout consumed from it, stops the propagation; otherwise its parent's revision
-        // moves and the parent is checked.
-        while (control)
-        {
-            if (control == incomplete)
-                incomplete = nullptr;
-            std::weak_ptr<int> lifetime = GetControlLifetimeToken(*control);
-            if (Detail::LayoutCutoffUncheckedForTest() || (! incomplete && (IsArrangedAtDeclaredSize(*control) || MeasureUnchanged(*control, host))))
-            {
-                ++Detail::Work().layout.measureCutoffs;
-                break;
-            }
-            if (lifetime.expired() || control->_host != &host)
-                break;
-            Control* const parent = control->_parent;
-            if (! parent)
-                break;
-            const bool snapshot = TakeMeasureSnapshot(*parent);
-            ++parent->_measureRevision;
-            if (parent->_intrinsicLayoutEnabled)
-            {
-                parent->_intrinsicAllocationRetryUsed = false;
-                parent->_intrinsicLayoutPending       = true;
-                MarkPending(*parent);
-                host._pendingIntrinsicLayout = true;
-            }
-            if (! snapshot)
-            {
-                // No complete record of what the parent was asked: everything above it is invalidated as before.
-                if (Control* const grandparent = parent->_parent)
-                    grandparent->InvalidateMeasure();
-                break;
-            }
-            control = parent;
-        }
+        ran                   = PropagateEntry(host, *control, true) || ran;
+    }
+    return ran;
+}
+
+bool LayoutScopeAccess::HasQueuedAtOrBelow(const ControlHost& host, const Control& control) noexcept
+{
+    for (const ControlHost::DeferredMeasure& entry : host._deferredMeasures)
+        if (! entry.lifetime.expired() && entry.control && entry.control->_host == &host)
+            for (const Control* at = entry.control; at; at = at->_parent)
+                if (at == &control)
+                    return true;
+    return false;
+}
+
+void LayoutScopeAccess::ResolveBelowWithoutChecks(ControlHost& host, const Control& control) noexcept
+{
+    // Entries are taken out from the back, as Resolve does; no application code runs, so the indices stay valid.
+    for (size_t index = host._deferredMeasures.size(); index-- > 0u;)
+    {
+        if (index >= host._deferredMeasures.size())
+            continue;
+        ControlHost::DeferredMeasure& entry = host._deferredMeasures[index];
+        Control* const queued               = entry.lifetime.expired() ? nullptr : entry.control;
+        bool below                          = false;
+        for (const Control* at = queued; at && ! below; at = at->_parent)
+            below = at == &control;
+        if (! below)
+            continue;
+        host._deferredMeasures.erase(host._deferredMeasures.begin() + static_cast<std::ptrdiff_t>(index));
+        if ((queued->_layoutFlags & kMeasureDeferred) == 0u || queued->_host != &host)
+            continue;
+        queued->_layoutFlags = static_cast<uint8_t>(queued->_layoutFlags & ~kMeasureDeferred);
+        static_cast<void>(PropagateEntry(host, *queued, false));
     }
 }
 

@@ -7446,8 +7446,6 @@ private:
     };
     std::vector<DeferredMeasure> _deferredMeasures;
     bool _resolvingDeferredMeasures = false;
-    // Assignments deferred so far: a preparation pass during which one was deferred ends not prepared (PreparePendingPageLayout).
-    uint64_t _deferredMeasureRequests = 0u;
     friend struct LayoutScopeAccess;
     // Debug builds: the whole-layout comparison Detail::SetLayoutScopeVerificationForTest enables.
     void VerifyLayoutScopesForTest(Control& root) noexcept;
@@ -7478,6 +7476,10 @@ private:
     void CommitPendingCompositionContent() noexcept;
     // True when it trimmed (no native host of the thread held a swap chain).
     static bool TrimSharedDeviceStackWhileUnseen() noexcept;
+    // W9.2: the trim a release skipped beside another chain, given once no native host of the thread holds a chain.
+    static void GiveOwedUnseenTrim() noexcept;
+    // W9.2: the frame in flight has ended: what a message delivered during it asked to release, discard or resize is done now.
+    void EndFrameInFlight() noexcept;
     void DiscardDeviceResources() noexcept;
     void RecreateBrushCache() const;
     // A frame that paints only a region (W4.10) passes false: it neither starts a new cache frame nor trims, so the entries
@@ -7780,7 +7782,9 @@ private:
     void RestoreTickRequest(const TickRequest& request) noexcept;
     // Unseen motion (W3.4): whether the control's pixels can reach the view (MotionScheduleAccess::IsSeen), tested again for
     // every motion request only when something that can change it moved (MotionSeenSignature). Returns whether it tested.
-    bool RefreshMotionSeen(bool collectShown) noexcept;
+    // `hostShown`: the native host is presenting again after it could not be seen, so every due motion request it shows is
+    // collected too, as a request held by its own control would be.
+    bool RefreshMotionSeen(bool collectShown, bool hostShown = false) noexcept;
     // Ticks, before a frame paints, every motion request that RefreshMotionSeen found shown again; false when the host was
     // destroyed or detached meanwhile. `ticked` reports whether any Tick ran.
     [[nodiscard]] bool CatchUpShownMotion(bool* ticked) noexcept;
@@ -7802,6 +7806,10 @@ private:
         bool valid                   = false;
     };
     MotionSeenSignature _motionSeenSignature;
+    // A native host that stopped presenting (minimized, hidden, hidden through an ancestor, its presentation off) holds its
+    // motion as a control outside every viewport does: nothing ticks it, and the first frame after the show catches it up
+    // (W3.4). Set where the host is found unable to present; cleared by that frame's catch-up or by a wake that runs.
+    bool _motionHostUnseen = false;
     // Test seam: a host whose root the oracle's fresh scene installed (SetRoot under IsFreshPreparationForTest) holds no motion for its life,
     // even when another window's pump renders it while the seam is off.
     mutable bool _motionHoldOffForTest = false;
@@ -8061,6 +8069,15 @@ private:
     bool _compositionContentPending = false;
     // W9.2: the host released its swap chain (and trimmed once) for being minimized or hidden and has had no chain since.
     bool _releasedWhileUnseen = false;
+    // W9.2: that release skipped the trim (another host of the thread held a chain); the trim is given once, when the last
+    // window of the thread holding a chain closes.
+    bool _unseenTrimOwed = false;
+    // W9.2: the host is inside its frame (Render, from its resources being ensured to its end). A release, discard or resize a
+    // message delivered meanwhile asks for is recorded in _frameEndWork and carried out when the frame has ended.
+    bool _frameInFlight   = false;
+    uint8_t _frameEndWork = 0u;
+    // W9.2: a root detached while the frame painting it was in flight, destroyed when that frame has ended.
+    std::unique_ptr<Control> _rootDetachedInFrame;
     wil::unique_hrgn _updateRegion; // W4.9: WM_PAINT reads the window's update region into it (made once)
     // The delay of the next recovery retry (0 = the first, one frame) and whether one is armed.
     uint32_t _recoveryRetryNextDelayMs  = 0u;
@@ -8348,7 +8365,9 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
 
 // Releases the calling thread's native device stack that DxUi keeps between native popups while an EmbeddedHost is attached
 // on the thread (Specs/Rendering/Rendering_Win32Host.md, "Shared device stack"). Does nothing, and returns false, while a
-// native host or popup is attached on the thread or when none is kept. The next native popup creates a stack again.
+// native host or popup is attached on the thread or when none is kept. The next native popup creates a stack again. DxUi also
+// releases a kept stack by itself 30 seconds after the thread's last native host or popup detached, on a thread that
+// dispatches messages; this call releases it earlier.
 bool ReleaseRetainedNativeDeviceStack() noexcept;
 
 // The video memory the process uses on the adapter of the calling thread's native device stack, as

@@ -8,3 +8,4 @@ void TestUnseenMotionNativeDisclosureDoesNotJumpOnAHitchWhileSeen();
 void TestUnseenMotionNativeCostOfUnseenWork();
 void TestUnseenMotionNativeCatchUpAfterAnAncestorShowsAgain();
 void TestUnseenMotionNativeLoopPhaseDoesNotDependOnTheFirstTick();
+void TestUnseenMotionNativeWindowShownAgainCatchesUpItsFirstFrame();

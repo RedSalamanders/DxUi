@@ -165,8 +165,12 @@ its dispatcher and pacer, an embedded view reports `None`. "Loops" and "next set
 that loops and has a transition in flight is still woken once at the transition's settle time, since that `Tick` releases
 what the transition holds (a `Tree`'s removed rows). A `Tick` that asks for more when its control states neither has landed:
 that residue is held, wakes nothing, is ticked when seen, and gives way to the next transition's settle time, so it never
-hides a later transition's deadline. A loop stopped while held (paused, disabled, out of motion) keeps the phase the clock
-gives it when it stops; a loop re-seeded at a clock earlier than its phase offset keeps its phase; and a retargeted scrollbar
+hides a later transition's deadline. A loop stopped while held keeps the phase the clock gives it when it stops: paused or
+disabled, at that moment; put out of motion (reduced motion turned on), at the next wake, when a seen loop stops too: a
+change of reduced motion while any motion is held walks the visible tree once at that wake, which ticks each held loop
+(it stays held), and the walk after motion returns starts it again from the phase it stopped at. A loop below a hidden
+control is not walked: put out of motion and back while hidden, it shows the phase the clock gives it as if it had run all
+along. A loop re-seeded at a clock earlier than its phase offset keeps its phase; and a retargeted scrollbar
 transition starts from where the clock puts it, as `Button` and `Slider` transitions do.
 
 Catch-up: tagged motion is computed from its start on the host's animation clock, not accumulated from the ticks it received,
@@ -179,8 +183,13 @@ frame's time; nothing else runs in it. A catch-up `Tick` that leaves layout pend
 same frame: a native host joins its dispatcher or pacer for the next frame; an embedded view asks its application for the
 next preparation and reports the request, with the baseline rule of the [embedded contract](Rendering_EmbeddedD3D11.md). A
 capture renders through the same frame, so whatever it shows is caught up; an unseen control is culled from it. A native
-host that presents no frame (hidden, minimized, presentation off) holds its whole schedule, so a capture of it catches
-nothing up and shows what it last ticked; its first frame after the show catches up.
+host that presents no frame (minimized, hidden, hidden through an ancestor, presentation off) holds its whole schedule, so a
+capture of it catches nothing up and shows what it last ticked. Its motion is held as a control's outside every viewport
+is, one rule for the four cases: no `Tick` and no wake for it while it cannot be seen (a host hidden only through an
+ancestor keeps its once-a-second look, which ticks nothing), and the first frame it presents after
+the show ticks every due motion request it shows before it paints, so every loop shows the phase the clock gives it and
+every transition that ended meanwhile shows its end (the window's own visibility is in no revision of the seen test, so
+that frame tests every motion request once). A wake that runs before that frame ticks them at its own time instead.
 
 Inside a `Tree`, a chevron whose row the last paint did not draw (collapsed away, or scrolled out of the Tree's viewport)
 keeps no frames; the paint that draws its row again asks for them.
@@ -839,9 +848,26 @@ on the thread (W2.4, budget `G10`). Then the stack is kept, so the next native p
 creates no device. A kept stack is released when the last such `EmbeddedHost` detaches and no native host is attached, at
 thread exit (not during process shutdown, which leaves graphics objects to `ExitProcess`), and by its retained-resource
 drop (registry row `SharedDeviceStack.retained`, which counts it only while no native host uses it and releases it only
-then), and by `ReleaseRetainedNativeDeviceStack()`, which an application calls on the thread to give the memory back (it does nothing while a native host is attached). The next native attachment finds a kept stack whose device was removed while idle and replaces it, so the session
-after a device loss creates exactly one stack; one made under the other device policy (`forceWarp`) is replaced too, as if
-there were none, since the final attachment released that policy. Nothing is created early: a thread that never attaches a
+then), and by `ReleaseRetainedNativeDeviceStack()`, which an application calls on the thread to give the memory back (it does nothing while a native host is attached).
+
+It is also released after it has been idle (developer's decision of 1 December 2026): 30 seconds after the last native
+attachment on the thread went while the stack stayed kept, if no native attachment registered since, DxUi releases exactly
+what `ReleaseRetainedNativeDeviceStack()` releases. The idle time is an internal constant, not a setting. The deadline is one
+one-shot timer of the thread's native wake source (the dispatcher's message-only window, the one that wakes native hosts
+for their deadlines), armed when the last native attachment goes and the stack stays kept, and cancelled when a native
+attachment registers, by `ReleaseRetainedNativeDeviceStack()` and the retained-resource drop, when the last `EmbeddedHost`
+of the thread detaches or is destroyed, and at thread exit. It is never periodic: with no kept stack, and once the deadline
+has fired or been cancelled, nothing is armed and the thread has no wake from it. It runs on the stack's thread through that
+thread's message dispatch, so a native attachment made on the thread before it runs (even one the firing itself causes)
+holds the stack and it releases nothing; it runs no callback after its owner is gone. A thread that dispatches no messages
+never runs it and keeps the stack as without the idle release, until one of the other releases above. Consequences: native
+popups closer together than the idle time still create no device (`G10` keeps its meaning for them); the first popup after
+an idle release creates one stack again, and its first frame takes about 105 ms on the hardware measured against about
+1.5 ms on a kept stack (W2.4's probe; about 101 ms against 5 to 6 ms in DxUi, from the attach with window creation to the
+first frame rendered for the show). Nothing listens for a device loss while the stack is idle: a kept stack whose
+device was removed is released at the idle deadline at the latest, and the next native attachment that finds it before then
+replaces it, so the session after a device loss creates exactly one stack; one made under the other device policy
+(`forceWarp`) is replaced too, as if there were none, since the final attachment released that policy. Nothing is created early: a thread that never attaches a
 native host never has a stack. At most one stack exists per thread. The stack stays native-host state: an `EmbeddedHost`
 never draws its surface with it, and its own `ReplaceDevice` does not affect it
 ([embedded D3D11](Rendering_EmbeddedD3D11.md#graphics-and-lifetime)). What a kept stack costs and saves is in the
@@ -875,6 +901,25 @@ A host releases once for each time it is unseen: a host that has released stays 
 minimized window, a show that leaves it minimized and a repeated hide release, flush and trim nothing, until the host has a
 swap chain again. Every flush is on DxUi's own context, never on an application's device.
 
+A release whose step 4 was skipped because another host of the thread held a chain is owed that trim. When the last host
+of the thread holding a chain lets it go by closing (its detach, `WM_NCDESTROY` included) while an owed host is still
+minimized or hidden, the trim is made then, once for every owed host. A host shown again (a new chain) or a trim made
+meanwhile settles what it was owed; a process-exit detach trims nothing.
+
+Nothing a message delivered while the host is inside its frame does takes away what that frame uses. The frame is in
+flight from the moment its resources are ensured until its render returns; a message can reach the host meanwhile through
+anything the frame re-enters (a control's `Paint` that hides, minimizes, resizes or destroys its own window, a sent
+message, a nested message pump). As with a whole-frame requirement raised while a frame runs (it is the next frame's), what
+such a message asks for is recorded and carried out when the frame has ended: the unseen release (only if the window is
+still minimized or hidden then), the discard of the chain and target (a zero size, a detach, a device loss), the discard of
+the device resources (a detach, a device loss) and the target a DPI change lets go. While any of these is owed, the frame
+ends without presenting, as a frame whose tree changed under its paint does, so it never presents through a chain that no
+longer exists and the next frame is whole. A detach during the frame also keeps the tree that frame paints until it ends. A
+render asked for during the frame (a nested `WM_PAINT`, a capture) begins no second frame on the same target: its region is
+invalidated again when the frame ends and painted by a frame of its own, and while the frame is in flight
+`EnsureSizeDependentResources` neither creates, resizes nor discards anything. After a hide or minimize made inside a frame
+the window holds what any hide or minimize holds, and the show presents a whole frame.
+
 Before W9.2 a minimized window's chain was already released (its client area is 0x0, so the zero-size rule applied), but
 its destruction was never submitted: the `Flush` after the release is what returns it (whatever the trim then does). DxUi releases the
 chain and what Direct2D caches without a reference. What stays is the device's own: a D3D11 device that has presented
@@ -906,7 +951,8 @@ hides and shows a window often pays that on every show (the receipt measures it)
 visual's content, in one commit, only after its first frame was presented into it, so the compositor never shows a chain
 that holds no frame. This holds for every new composition chain, the first one included. A commit that fails arms the
 [recovery retry](#shared-device-stack) (one frame, doubling to one second); the retry commits again and asks for a frame, so an idle window
-does not wait for another invalidation. A restore to another size, a
+does not wait for another invalidation. Until a commit succeeds the visual shows nothing of the new chain (the
+diagnostics-only seam that injects the failure makes no `SetContent` and no `Commit`, so a test sees exactly that). A restore to another size, a
 DPI change while minimized and a device loss while minimized take the same path. A failed creation at the restore leaves
 no chain: an ordinary failure is retried at the next paint, a device loss takes the
 [device-loss path](#shared-device-stack) and its recovery retry.

@@ -23,6 +23,9 @@
   <ItemGroup><ClCompile Include="..\Controls\Controls.Tests.RetainedTextLayouts.cpp" /></ItemGroup>
   <ItemGroup><ClCompile Include="..\Controls\Controls.Tests.LayoutScopeFailures.cpp" /></ItemGroup>
   <ItemGroup><ClCompile Include="..\Controls\Controls.Tests.LayoutScopeCallbacks.cpp" /></ItemGroup>
+  <ItemGroup><ClCompile Include="..\Controls\Controls.Tests.LayoutScopeTreeChanges.cpp" /></ItemGroup>
+  <ItemGroup><ClCompile Include="..\Controls\Controls.Tests.PreparationPassInvalidations.cpp" /></ItemGroup>
+  <ItemGroup><ClCompile Include="..\Controls\Controls.Tests.LayoutScopeCallbackTwins.cpp" /></ItemGroup>
   <ItemGroup><ClCompile Include="..\Controls\Controls.Tests.TextInputSyncOnce.cpp" /></ItemGroup>
   <ItemGroup><ClCompile Include="..\Foundation\Foundation.Tests.Failure.cpp" /><ClCompile Include="..\..\Samples\Shared\FailureHost.cpp" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

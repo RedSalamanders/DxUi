@@ -383,12 +383,22 @@ told apart by its painted-extent kind, not by a type test per control.
 A property assignment that affects layout (`Affects::Layout`, every library setter of measured content) advances the
 control's own measure revision and requests its own layout at once; its ancestors are resolved before the next
 preparation pass and before any measurement or measure revision is read, so a measurement made right after the
-assignment, in the same call stack, answers the new size as before. An assignment made during a preparation pass (from a
-content preparation, a size or layout callback, a `MeasureOverride`) is resolved by the next
-measurement of that pass, or by the next pass if none follows; either way the pass during which it was made ends not prepared
-(an embedded view asks for another preparation, a window host for another frame), as the eager invalidation leaves the owner
-above it pending, and the next pass lays it out. An assignment made after the pass, from a paint or between passes (an
-animation tick, a UI Automation call), asks for the next preparation as any assignment does.
+assignment, in the same call stack, answers the new size as before. A measure revision read (`GetMeasureRevision`) resolves
+only the entries at or below its control, without a check (the eager propagation), so a read runs no application code. An
+assignment made during a preparation pass (from a content preparation, a size or layout callback, a `MeasureOverride`) is
+resolved by the next measurement of that pass, before the walk enters its next child, or when the walk ends. A branch the walk
+has not reached yet is then laid out in the same pass; one it has left is laid out by another turn, under the rule of the
+preparation pass that a measure invalidation raised during a pass is never lost
+([intrinsic measurement](#opt-in-intrinsic-measurement-and-flow)), the
+same rule as with layout scopes off; a hidden branch needs no layout. So the scoped pass takes as many turns as the eager pass,
+and fewer where a check cuts the propagation off (a `MeasureOverride` assignment that holds its size). An assignment made after
+the pass, from a paint or between passes (an animation tick, a UI Automation call), asks for the next preparation as any
+assignment does.
+
+The walk and the resolution run application code (an owner's layout, a content or visual preparation, a size callback, a
+`MeasureOverride` a cutoff check runs), which may remove or destroy any control, clear the root, move a subtree to another host
+or elsewhere in the tree, or add children. Neither keeps a pointer or reference to a control across such a call: after each one
+the control's lifetime is checked first, then the root and the host, and only then is anything of it read again.
 
 A control is a cutoff point only when its cache records what its parent consumed: its parent is exactly a library
 `FlexPanel` (not a class derived from it), which reads a child only through `Control::Measure`, inside its own
@@ -404,8 +414,10 @@ that finds a change has measured once at a constraint the new layout may not ask
 guaranteed: over ten alternating one-line and two-line edits at the bottom of chains of 1, 2, 4, 8 and 16 nested
 `FlexPanel`s, at the root and below application-set bounds, the scoped pass ran as many `MeasureOverride` calls as the
 eager pass (`TestCutoffCheckThatFindsAChangeMeasuresNoMoreThanTheEagerPass`; checking the most recent slot first, a chain
-of four ran 110 against 100), but after an application's own measure of the root at another width the check makes one
-measurement more than the eager pass (11 against 10 over ten edits, `TestCheckAfterAnApplicationMeasureOfTheRootMeasuresAtMostOneMore`). A control of which nothing the current layout consumed is on record is no cutoff point. A slot that
+of four ran 110 against 100), but after an application's own measure of the root at another width the check measures each
+level of the chain once at that width, which the new layout never asks: as measured over ten edits, one measurement more per
+level, 11, 32, 74 and 158 against 10, 30, 70 and 150 for chains of 1, 2, 4 and 8 (wrapping rows 11, 32, 94 and 218 against 10,
+30, 90 and 210; `TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel`), a measurement and not a guarantee. A control of which nothing the current layout consumed is on record is no cutoff point. A slot that
 answered constraints it does not store is no complete record: a slot filled while the control declared
 `MeasureDependsOnMaximum()` false answered every maximum but stores the first, so once the control depends on the maximum
 (a `Label`, `Button`, `Checkbox` or `TextField` turned multiline, a multiline `Button` turned `Standard`) the check does
@@ -443,8 +455,8 @@ it, one not attached to a host, and every direct `InvalidateMeasure` (visibility
 flow, density, DPI, and every caller outside the library) invalidate every ancestor at once, as before. A host queues at
 most 64 such controls; an assignment beyond them invalidates at once.
 
-What an application observes: a layout-affecting setter's effect reaches the ancestors when a measurement asks for it,
-otherwise at the next preparation; nothing else changes for it. A `MeasureOverride` must read only what the measure cache
+What an application observes: a layout-affecting setter's effect reaches the ancestors when a measurement or a measure
+revision read asks for it, otherwise during the preparation that follows; nothing else changes for it. A `MeasureOverride` must read only what the measure cache
 contract above allows: the resolution trusts the recorded constraints and results.
 
 `FlexPanel::ApplyLayout` checks its siblings once after arranging every child (it checked them after each child,
@@ -466,7 +478,13 @@ them. It reports only what it verified. An owner whose layout failed, in the che
 by contract, so a fresh layout is no reference for it) or in the whole layout, is excluded with what it places: its
 descendants' bounds and slots and its own content size are not compared. Its own bounds are, and so is everything else in the
 tree, its ancestors included: they were laid out from the failed owner's measured size, as from any child's, and a
-measurement that fails fails its parent's layout too, which is then the excluded owner. A control whose servable slot cannot
+measurement that fails fails its parent's layout too, which is then the excluded owner. Below the excluded owner, an intrinsic
+owner whose own layout succeeded in both and whose bounds the whole layout left where the checked pass had them is a reference
+again for what it places (the whole layout arranged it from the same bounds with fresh caches): its descendants are compared,
+down to the next failed owner. What a failed owner places itself has no reference, and the Debug verification cannot check
+it: a stale control there goes unreported (a `Label` the failed owner places directly, 0 mismatches, against 2 with short
+texts; `TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt`). The randomized twin scenes, which compare with
+the eager pass, are the check for those scenes. A control whose servable slot cannot
 be measured again is excluded the same way. A verified pass counts the owners it excluded, a total the native runners print
 beside the verified passes and mismatches; when the whole layout does not complete, or nothing is left to compare, the pass
 counts as not verified, a total of its own, never as a pass without mismatches. In the native test runner a test whose passes produced a
@@ -490,7 +508,15 @@ accessibility geometry. It preserves the draft, selection, undo/redo history and
 
 Intrinsic owners request work through the shared pending-layout traversal used by native painting and embedded
 `Prepare`. Layout, shaping and allocation remain outside embedded `Composite`. A superseded layout (a callback
-that changed the tree mid-pass) prevents the host from publishing that preparation and requests another one. A
+that changed the tree mid-pass) prevents the host from publishing that preparation and requests another one. A measure
+invalidation raised during a pass is never lost: when the walk ends, a visible intrinsic owner still pending (a callback of
+the pass, such as a content preparation, invalidated it in a branch the walk had already left) leaves the pass not prepared,
+and the host takes another turn (an embedded view asks for another preparation, a window host for another frame), which lays
+it out. An owner the walk reached after the invalidation was laid out by it, and one in a hidden branch needs no layout:
+neither adds a turn. The rule holds with layout scopes on and off, so a plain `Panel` root (no intrinsic owner above both
+branches) behaves as a root that is an intrinsic owner already did; before it, the pass ended prepared and the `Label` kept its
+old width (30.8 DIP against 232.8) until something else laid its branch out. A callback that invalidates again on every turn
+keeps the host asking for turns, under any root. A
 layout that fails (text beyond the shaping budget, an unsupported child without an explicit size, arithmetic
 overflow) keeps the owner's previous geometry, which the frame paints, and is reported once through the diagnostics
 sink; the owner is laid out again when its content, constraints or bounds change. An `E_OUTOFMEMORY` result receives one cooperative retry per layout request; a second failure remains latched until a new request. A failure never blanks the
