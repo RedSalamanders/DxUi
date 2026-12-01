@@ -541,10 +541,13 @@ HRESULT Control::MeasureCounted(const MeasureContext& context, const LayoutConst
         return E_INVALIDARG;
     // W6.3: an assignment's deferred invalidations reach the ancestors they concern before any measurement is read, so a
     // cache hit never answers with a size from before the assignment.
+    // The checks run application code: this control's lifetime is checked first. A caller that skips its own checks on a cache
+    // hit (a FlexPanel's layout) keeps nothing that code can free while this control stays attached with its cache: a change
+    // that destroys the caller destroys or detaches this control too, which then aborts or misses its cache (executed).
     if (LayoutScopeAccess::HasQueued(context.host))
     {
         const auto resolving = GetLifetimeToken();
-        LayoutScopeAccess::Resolve(const_cast<ControlHost&>(context.host));
+        static_cast<void>(LayoutScopeAccess::Resolve(const_cast<ControlHost&>(context.host)));
         if (resolving.expired())
             return E_ABORT;
         if (_host && _host != &context.host)
@@ -710,9 +713,12 @@ HRESULT Control::MeasureCounted(const MeasureContext& context, const LayoutConst
 
 uint64_t Control::GetMeasureRevision() const noexcept
 {
-    // W6.3: a revision read after an assignment below this control already reflects it, as before the queue existed.
-    if (_host && LayoutScopeAccess::HasQueued(*_host))
-        LayoutScopeAccess::Resolve(*_host);
+    // W6.3: a revision read after an assignment below this control already reflects it, as before the queue existed. Only the
+    // entries at or below this control matter, and they are resolved without a check: a read runs no application code (its
+    // callers, a layout in progress among them, read their own state right after it), and an unchecked propagation is the eager
+    // invalidation's.
+    if (_host && LayoutScopeAccess::HasQueuedAtOrBelow(*_host, *this))
+        LayoutScopeAccess::ResolveBelowWithoutChecks(*_host, *this);
     return _measureRevision;
 }
 
@@ -780,8 +786,9 @@ uint8_t LayoutScopeAccess::LiveSlots(Control& control, bool asSnapshot, bool pru
     return live;
 }
 
-bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) noexcept
+bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host, bool& measured) noexcept
 {
+    measured                 = false;
     using Cache              = Control::MeasureCache;
     const Cache* const cache = control._measureCache.get();
     if (! cache || (cache->state & Cache::kSnapshot) == 0u || (cache->state & Cache::kEvicted) != 0u || cache->host != &host ||
@@ -830,9 +837,12 @@ bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) no
         if (slot.maximumHeight >= 0.0f)
             constraints.maximumHeightDip = slot.maximumHeight;
         size_t budget = kMaxIntrinsicTextUnits;
-        DesiredSize measured;
+        DesiredSize result;
         bool executed    = false;
-        const HRESULT hr = control.MeasureCounted(MeasureContext{host, &budget}, constraints, measured, &executed);
+        const HRESULT hr = control.MeasureCounted(MeasureContext{host, &budget}, constraints, result, &executed);
+        measured         = measured || executed;
+        // The measurement ran application code: the control's lifetime first, then everything read again (the slots were
+        // copied above; a parent that changed made the measurement abort).
         if (lifetime.expired())
             return false;
         if ((slot.flags & Cache::kNotImplemented) != 0u)
@@ -840,7 +850,7 @@ bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) no
             if (hr != E_NOTIMPL)
                 return false;
         }
-        else if (FAILED(hr) || ! SameDesired(measured, Cache::Result(slot, constraints)))
+        else if (FAILED(hr) || ! SameDesired(result, Cache::Result(slot, constraints)))
             return false;
         // The new result keeps its readers: they consumed a size it equals.
         if (Cache* const current = control._measureCache.get(); current && current->revision == control._measureRevision)
@@ -848,8 +858,12 @@ bool LayoutScopeAccess::MeasureUnchanged(Control& control, ControlHost& host) no
                 fresh->consumers = static_cast<uint8_t>(fresh->consumers | slot.consumers);
     }
     // The ancestors keep what the current layout consumed; their other slots may hold results computed from a slot of this
-    // control that was not checked (an earlier width), so none of them stays servable.
-    static_cast<void>(LiveSlots(*parent, false, true));
+    // control that was not checked (an earlier width), so none of them stays servable. The parent is read again after the
+    // measurements: a measurement whose parent changed aborted above, so it is the one the records name.
+    Control* const current = control._parent;
+    if (! current || control._host != &host || ! IsTrackedConsumer(*current))
+        return false;
+    static_cast<void>(LiveSlots(*current, false, true));
     return true;
 }
 

@@ -3,9 +3,11 @@
 #include "Controls.Tests.HostControlRegressions.h"
 #include "Controls.Tests.IntrinsicLayout.h"
 #include "Controls.Tests.LayoutScopeCallbacks.h"
+#include "Controls.Tests.LayoutScopeCallbackTwins.h"
 #include "Controls.Tests.LayoutScopeFailures.h"
-#include "Controls.Tests.LayoutScopes.h"
+#include "Controls.Tests.LayoutScopeTreeChanges.h"
 #include "Controls.Tests.PreparationPassInvalidations.h"
+#include "Controls.Tests.LayoutScopes.h"
 #include "Controls.Tests.LocalizedLayoutFixture.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
 #include "Support.Tests.FatalChildren.h"
@@ -3907,6 +3909,8 @@ void RunControlTests()
     RunLayoutScopeTests();
     RunLayoutScopeFailureTests();
     RunLayoutScopeCallbackTests();
+    RunLayoutScopeCallbackTwinTests();
+    RunLayoutScopeTreeChangeTests();
     RunPreparationPassInvalidationTests();
     RunFormLayoutTests();
     DXUI_RUN_TEST(TestLocalizedActionLayout);

@@ -2594,6 +2594,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     {
         ++Detail::Work().frame.treeVisitsPreparation;
         const auto lifetime = GetControlLifetimeToken(control);
+        // W6.3: every call below that can run application code (an owner's layout, a content or visual preparation, a page's
+        // bounds, the resolution of deferred assignments, a child's visit) may destroy this control, its children or the root,
+        // or move them: after each one the lifetime is checked first, then the root and the host, and only then is anything
+        // of the control read again. No child pointer is kept across such a call.
+        const auto current  = [&]() noexcept { return ! lifetime.expired() && rootCurrent() && control.GetHost() == this; };
         const bool visible  = ancestorsVisible && control.IsVisible();
         if (visible && control._intrinsicLayoutEnabled && control._intrinsicLayoutPending)
         {
@@ -2635,7 +2640,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         {
             page->_childBoundsPending = false;
             page->SyncChildBounds();
-            if (lifetime.expired() || ! rootCurrent())
+            if (! current())
                 return;
         }
         // Resource/typography retirement rearms through CancelPreparedContent,
@@ -2693,23 +2698,26 @@ bool ControlHost::PreparePendingPageLayout() noexcept
             // W4.10: so is what it prepares to paint.
             PaintExtentAccess::AddToRegion(*this, control, true);
         }
-        const size_t visitBudget = control.GetLogicalChildCount();
-        if (lifetime.expired() || ! rootCurrent())
+        if (! current())
             return;
+        const size_t visitBudget = control.GetLogicalChildCount();
         // Reacquire each child after virtual callbacks. New additions wait for the next real preparation.
         size_t index = 0u;
         for (size_t visits = 0u; visits < visitBudget; ++visits)
         {
             // W6.3: an assignment a callback of this pass queued reaches the owners it concerns before the walk decides where
-            // to go, so a branch not yet visited is laid out in this pass, as the eager invalidation's mark would have it.
+            // to go, so a branch not yet visited is laid out in this pass, as the eager invalidation's mark would have it. The
+            // checks run application code: the lifetime is checked before the control is read again.
             if (! wholeTree && LayoutScopeAccess::HasQueued(*this))
+            {
                 LayoutScopeAccess::Resolve(*this);
+                if (! current())
+                    return;
+            }
             const size_t count = control.GetLogicalChildCount();
-            if (lifetime.expired() || ! rootCurrent() || index >= count)
+            if (index >= count)
                 return;
             Control* const child = control.GetLogicalChild(index);
-            if (lifetime.expired() || ! rootCurrent())
-                return;
             // W6.3: a child with no work marked in or below it is not entered (every child under a whole-tree broadcast).
             if (child && ! wholeTree && ! LayoutScopeAccess::IsPending(*child))
             {
@@ -2719,17 +2727,14 @@ bool ControlHost::PreparePendingPageLayout() noexcept
             const auto childLifetime = child ? GetControlLifetimeToken(*child) : std::weak_ptr<int>{};
             if (child)
                 self(self, *child, visible);
-            if (lifetime.expired() || ! rootCurrent())
+            if (! current())
                 return;
-            Control* const current = control.GetLogicalChild(index);
-            if (lifetime.expired() || ! rootCurrent())
-                return;
-            if (! child || (! childLifetime.expired() && current == child))
+            // The child pointer is only compared, and only while its lifetime holds.
+            Control* const now = control.GetLogicalChild(index);
+            if (! child || (! childLifetime.expired() && now == child))
                 ++index;
         }
         const size_t remaining = control.GetLogicalChildCount();
-        if (lifetime.expired() || ! rootCurrent())
-            return;
         if (index < remaining)
         {
             _pendingPageLayout = true;
@@ -2742,7 +2747,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         {
             self(self, *pageHost->_outgoingPage, visible);
         }
-        if (lifetime.expired() || ! rootCurrent())
+        if (! current())
             return;
         // W6.3: the mark stays while the control or one below it still holds work (hidden, unfinished, or added during the
         // pass); a pass that ended early above keeps it as it was. A control whose content preparation failed keeps it too:
@@ -3001,10 +3006,40 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
             for (size_t below = index + 1u; below < saved[index].subtreeEnd; ++below)
                 exclusion[below] = 1u;
         };
-        for (size_t index = 0u; index < saved.size(); ++index)
-            if (! saved[index].lifetime.expired() && ((saved[index].layoutFlags & LayoutScopeAccess::kArrangementIncomplete) != 0u ||
-                                                      LayoutScopeAccess::IsArrangementIncomplete(*saved[index].control)))
-                exclude(index);
+        // Inside an excluded subtree, an intrinsic owner whose own layout succeeded in both passes and whose bounds the whole
+        // layout left where the pruned pass had them (its failed ancestor placed nothing new) is a reference again for what it
+        // places: the whole layout arranged it from the same bounds with fresh caches. Its own bounds stay excluded; what it places
+        // is compared, down to the next failed owner. What a failed owner places itself (and a control below it that is no such
+        // owner) has no reference: the randomized twin scenes, which compare with the eager pass, are the check there.
+        const auto failedOwner = [&](size_t index) noexcept
+        {
+            return ! saved[index].lifetime.expired() && ((saved[index].layoutFlags & LayoutScopeAccess::kArrangementIncomplete) != 0u ||
+                                                         LayoutScopeAccess::IsArrangementIncomplete(*saved[index].control));
+        };
+        const auto placesAgain = [&](size_t index) noexcept
+        {
+            if (saved[index].lifetime.expired() || ! saved[index].control->_intrinsicLayoutEnabled)
+                return false;
+            const D2D1_RECT_F now = saved[index].control->GetBounds();
+            const D2D1_RECT_F was = saved[index].bounds;
+            return now.left == was.left && now.top == was.top && now.right == was.right && now.bottom == was.bottom;
+        };
+        const auto assign = [&](const auto& self, size_t index, bool inside) -> void
+        {
+            const bool failed = failedOwner(index);
+            if (failed && ! inside)
+            {
+                exclusion[index] = 2u;
+                ++excludedOwners;
+            }
+            else
+                exclusion[index] = inside ? uint8_t{1u} : uint8_t{0u};
+            const bool below = failed || (inside && ! placesAgain(index));
+            for (size_t child = index + 1u; child < saved[index].subtreeEnd; child = saved[child].subtreeEnd)
+                self(self, child, below);
+        };
+        if (! saved.empty())
+            assign(assign, 0u, false);
         uint64_t mismatches = 0u;
         // The servable slots first, quietly; then the differences are measured again (cache hits now) to report them.
         if (verified)

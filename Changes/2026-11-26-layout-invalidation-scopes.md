@@ -4,15 +4,15 @@
   its painted-extent kind instead of a type test per control. A layout-affecting property assignment (a `Label`'s text,
   a `FlexPanel`'s gap) re-measures its control under the constraints the current layout consumed from it: when every
   result is unchanged, its ancestors keep their measurements and are not laid out again; otherwise the check moves up one parent at
-  a time. A child a `FlexPanel` arranges at `FlexChildOptions::explicitSizeDip` stops propagation. After an independent
-  review the check is sound and bounded: only a child of an exact `FlexPanel` is a cutoff point (below a `FormPanel` an
+  a time. A child a `FlexPanel` arranges at `FlexChildOptions::explicitSizeDip` stops propagation. The check is sound and
+  bounded: only a child of an exact `FlexPanel` is a cutoff point (below a `FormPanel` an
   application's measure of a `FormField` no longer lets a label edit keep the old label column); each cache slot records
   whether its parent's arrangement or a live parent measure read it, the check re-measures only those (it measured every
   recorded width, 40 against 10 for four widths), least recently used first, and drops every ancestor slot the current
   layout does not use (a check that finds a change ran 110 against 100 calls of the eager pass over ten edits in a chain of
   four `FlexPanel`s, and as many as the eager pass on the measured chains of 1 to 16 now, which is measured, not
-  guaranteed: after an application's own measure of the root at another width it makes one measurement more, 11 against 10
-  over ten edits); a slot that answered every maximum no longer stops a flip to wrapping (a `Label`, `Button`,
+  guaranteed: after an application's own measure of the root at another width it makes one measurement more per level of the
+  chain, 11, 32, 74 and 158 against 10, 30, 70 and 150 over ten edits for chains of 1, 2, 4 and 8); a slot that answered every maximum no longer stops a flip to wrapping (a `Label`, `Button`,
   `Checkbox` or `TextField` made multiline after a resize kept its single-line bounds); a queued control moved to another
   host keeps the deferral its new host queued (it kept its old width); and a control whose content preparation failed is
   visited by every pass again, so a gesture on it is still cancelled. The failure paths were unsound,
@@ -34,7 +34,17 @@
   the next preparation and before any measurement or measure revision is read, so a measurement made right after a
   setter sees the new size; an assignment made during a preparation (an application control's content preparation setting a
   `Label`'s text elsewhere) left the view reporting nothing more to prepare and the `Label` at its old width (30.8 against
-  232.8); the pass during which it is made now asks for another, as before W6.3, on both hosts; direct `InvalidateMeasure` calls, visibility, attachment and detached controls stay eager.
+  232.8); it is now resolved before the walk enters its next child or when the walk ends, so a branch not yet reached is
+  laid out in the same pass and one already left by another turn (the rule of the preparation pass), in as many turns as the
+  eager pass (a count of deferred assignments took one more where no owner sits above both controls, 2 against 1); direct
+  `InvalidateMeasure` calls, visibility, attachment and detached controls stay eager. The walk and the resolution run
+  application code (a `MeasureOverride` the check runs, a content preparation, a size callback) that may change the tree: a
+  `MeasureOverride` run by the check before the walk entered a child, clearing the root, had the walk read the freed control
+  (a use-after-free under ASan); now nothing of a control is read after such a call before its lifetime is checked, a measure
+  revision read resolves without running a check. The Debug
+  verification compares again what an intrinsic owner below a failed one places when that owner kept its bounds (a stale
+  `Label` in a row below an owner whose whole layout went over the text budget went unreported); what the failed owner places
+  itself stays unchecked by it, and the twin scenes against the eager pass check it.
   `FlexPanel::ApplyLayout` checks its siblings once per pass instead of after every child, and a `Label` keeps its
   prepared layout on a position-only move. On `FX12` form-layout a same-size `Label` text change went from 1,205
   preparation visits, 3 ancestor arrangements and 107 arranged children per frame to 1 visit and none (x64 Debug, WARP,

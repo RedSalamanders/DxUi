@@ -915,50 +915,167 @@ void TestFailedOwnerExcludesOnlyWhatItPlacesFromTheVerification()
     Require(healthy.excludedOwners >= healthy.verified, "W6.3: each verified pass names the failed owner it excluded");
 }
 
+// What the Debug verification can check below an owner whose whole layout fails. M, a FlexPanel the root arranges at a declared
+// size, holds two multiline Labels of 40,000 characters, laid out one pass at a time (each pass measures one), and the Label S:
+// the verification's whole layout measures both big Labels in M's one arrangement, over its text budget, so M's layout fails
+// there and it has no reference for what M places. S changes from one line to two; the negative control (a cutoff taken without
+// its check) leaves it stale. S inside a row (a FlexPanel M places): the row is laid out again by the whole layout from the
+// same bounds, so S is compared and reported (it was hidden: 0 mismatches, S 30.8 DIP wide against 420.8). S placed by M
+// directly: no reference, 0 mismatches, the limit the contract states; the comparison with the eager pass (the randomized
+// twin scenes' check) sees it. With short texts, S is reported in both.
+struct FailedOwnerScene
+{
+    uint64_t mismatches = 0u;
+    D2D1_RECT_F label{};
+};
+[[nodiscard]] FailedOwnerScene RunFailedOwnerScene(bool bigTexts, bool inRow, bool stale, bool scoped)
+{
+    static const std::wstring big = []
+    {
+        std::wstring words;
+        for (size_t index = 0u; index < 8'000u; ++index)
+            words += L"word ";
+        return words;
+    }();
+    FailedOwnerScene outcome;
+    WithScopes(scoped,
+               [&]
+    {
+        WithVerification(scoped,
+                         [&]
+        {
+            auto view = std::make_unique<View>();
+            auto root = std::make_unique<FlexPanel>();
+            auto* m   = root->AddChild<FlexPanel>();
+            RequireSucceeded(root->SetChildOptions(m, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(700.0f, 500.0f)}), "W6.3 M size");
+            auto* first  = m->AddChild<Label>(L"b");
+            auto* second = m->AddChild<Label>(L"b");
+            first->SetMultiline(true);
+            second->SetMultiline(true);
+            Label* s = nullptr;
+            if (inRow)
+            {
+                auto* row = m->AddChild<FlexPanel>();
+                static_cast<void>(row->SetOrientation(StackOrientation::Horizontal));
+                s = row->AddChild<Label>(L"Short");
+                row->AddChild<Button>(L"After");
+            }
+            else
+                s = m->AddChild<Label>(L"Short");
+            s->SetMultiline(true);
+            view->Host().SetRoot(std::move(root));
+            view->Settle();
+            if (bigTexts)
+            {
+                first->SetText(big);
+                view->Settle();
+                second->SetText(big);
+                view->Settle();
+            }
+            const Detail::WorkCounterScope scope;
+            Detail::SetLayoutCutoffUncheckedForTest(stale);
+            const auto restore = wil::scope_exit([] { Detail::SetLayoutCutoffUncheckedForTest(false); });
+            s->SetText(inRow ? L"A caption much longer than the first one, long enough to change the row" : L"A caption\nover two lines");
+            view->Settle();
+            outcome.mismatches = scope.Delta().layout.scopeVerifyMismatches;
+            outcome.label      = s->GetBounds();
+        });
+    });
+    return outcome;
+}
+
+void TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt()
+{
+    if (! Detail::SetLayoutScopeVerificationForTest(Detail::LayoutScopeVerificationEnabled()))
+    {
+        SkipDxUiTest("W6.3: the layout verification exists in Debug builds only");
+        return;
+    }
+    bool holds = true;
+    for (const bool inRow : {true, false})
+    {
+        const FailedOwnerScene shortStale = RunFailedOwnerScene(false, inRow, true, true);
+        const FailedOwnerScene bigStale   = RunFailedOwnerScene(true, inRow, true, true);
+        const FailedOwnerScene bigHealthy = RunFailedOwnerScene(true, inRow, false, true);
+        const FailedOwnerScene bigEager   = RunFailedOwnerScene(true, inRow, false, false);
+        PrintLine(std::format("    [W6.3] stale Label {} below an owner whose whole layout fails: {} mismatches (short texts {}); Label {} (healthy {}, "
+                              "eager {})\n",
+                              inRow ? "in a row" : "placed by the owner",
+                              bigStale.mismatches,
+                              shortStale.mismatches,
+                              RectText(bigStale.label),
+                              RectText(bigHealthy.label),
+                              RectText(bigEager.label)));
+        holds = holds && shortStale.mismatches != 0u && bigHealthy.mismatches == 0u && SameRect(bigHealthy.label, bigEager.label) &&
+                ! SameRect(bigStale.label, bigEager.label);
+        // In a row the verification reports it; placed by the failed owner itself it cannot (the limit), and the eager pass differs.
+        holds = holds && (inRow ? bigStale.mismatches != 0u : bigStale.mismatches == 0u);
+    }
+    Require(holds, "W6.3: the verification reports a stale control below an owner below a failed one, and only the eager comparison sees one the failed owner places");
+}
+
 // The cost of the check after an application's own measure of the root at another width (300, sizing a window to its content):
-// the root's 300 slot is live, so the Label's 300 result is a measure-read slot, which the check takes first; a text edit that
-// changes the Label at 300 and at 800 measures 300, which the new layout never asks, then the layout measures 800. The two
-// counts are recorded; the bound is one measurement more than the eager pass per application measure of the root.
-void TestCheckAfterAnApplicationMeasureOfTheRootMeasuresAtMostOneMore()
+// the root's 300 slot is live, so the Label's 300 result is a measure-read slot, which the check takes first at every level; a
+// text edit that changes the Label at 300 and at 800 measures each level at 300, which the new layout never asks, then the
+// layout measures 800. A chain of 1, 2, 4 and 8 FlexPanels (plain and wrapping rows) over a multiline Label and a Button, ten
+// alternating edits, MeasureOverride calls scoped against eager. Measured, not guaranteed: one more per level of the chain (11,
+// 32, 74 and 158 against 10, 30, 70 and 150; wrapping rows 11, 32, 94 and 218 against 10, 30, 90 and 210); the bound held here is
+// that measured one, and the bounds equal the eager pass's.
+void TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel()
 {
     WithVerification(false,
                      [&]
     {
-        std::array<uint64_t, 2> measures{};
-        std::array<D2D1_RECT_F, 2> bounds{};
-        constexpr uint64_t kApplicationMeasures = 1u;
-        for (const int run : {0, 1})
-            WithScopes(run == 0,
-                       [&]
+        uint64_t over = 0u;
+        for (const int depth : {1, 2, 4, 8})
+            for (const bool wrap : {false, true})
             {
-                auto view    = std::make_unique<View>();
-                auto root    = std::make_unique<FlexPanel>();
-                FlexPanel* r = root.get();
-                auto* label  = root->AddChild<Label>(L"Short");
-                label->SetMultiline(true);
-                view->Host().SetRoot(std::move(root));
-                static_cast<void>(MeasureAt(*r, view->Host(), 300.0f));
-                view->Settle();
-                uint64_t total = 0u;
-                for (int edit = 0; edit < 10; ++edit)
-                {
-                    const Detail::WorkCounterScope scope;
-                    label->SetText(edit % 2 ? L"Short" : L"A caption much longer than the first one, long enough to wrap at 300");
-                    view->Settle();
-                    total += scope.Delta().layout.measureOverrideExecutions;
-                }
-                measures[static_cast<size_t>(run)] = total;
-                bounds[static_cast<size_t>(run)]   = label->GetBounds();
-            });
-        PrintLine(
-            std::format("    [W6.3] check after an application measure of the root: {} MeasureOverride calls over ten edits (eager {}); Label {} (eager {})\n",
-                        measures[0],
-                        measures[1],
-                        RectText(bounds[0]),
-                        RectText(bounds[1])));
-        Require(SameRect(bounds[0], bounds[1]), "W6.3: bounds as the eager pass");
-        Require(measures[0] <= measures[1] + kApplicationMeasures,
-                "W6.3: at most one measurement more than the eager pass per application measure of the root");
+                std::array<uint64_t, 2> measures{};
+                std::array<D2D1_RECT_F, 2> bounds{};
+                for (const int run : {0, 1})
+                    WithScopes(run == 0,
+                               [&]
+                    {
+                        auto view         = std::make_unique<View>();
+                        auto root         = std::make_unique<FlexPanel>();
+                        FlexPanel* r      = root.get();
+                        FlexPanel* parent = r;
+                        for (int level = 1; level < depth; ++level)
+                        {
+                            parent = parent->AddChild<FlexPanel>();
+                            if (wrap)
+                            {
+                                static_cast<void>(parent->SetOrientation(StackOrientation::Horizontal));
+                                static_cast<void>(parent->SetWrap(true));
+                            }
+                        }
+                        auto* label = parent->AddChild<Label>(L"Short");
+                        label->SetMultiline(true);
+                        parent->AddChild<Button>(L"Neighbour");
+                        view->Host().SetRoot(std::move(root));
+                        static_cast<void>(MeasureAt(*r, view->Host(), 300.0f));
+                        view->Settle();
+                        const Detail::WorkCounterScope scope;
+                        for (int edit = 0; edit < 10; ++edit)
+                        {
+                            label->SetText(edit % 2 ? L"Short" : L"A caption much longer than the first one, long enough to wrap at 300");
+                            view->Settle();
+                        }
+                        measures[static_cast<size_t>(run)] = scope.Delta().layout.measureOverrideExecutions;
+                        bounds[static_cast<size_t>(run)]   = label->GetBounds();
+                    });
+                PrintLine(std::format("    [W6.3] check after an application measure of the root, chain of {}{}: {} MeasureOverride calls over ten edits "
+                                      "(eager {}); Label {} (eager {})\n",
+                                      depth,
+                                      wrap ? " (wrapping rows)" : "",
+                                      measures[0],
+                                      measures[1],
+                                      RectText(bounds[0]),
+                                      RectText(bounds[1])));
+                Require(SameRect(bounds[0], bounds[1]), "W6.3: bounds as the eager pass");
+                over += measures[0] > measures[1] + static_cast<uint64_t>(depth) ? 1u : 0u;
+            }
+        Require(over == 0u, "W6.3: as measured, at most one measurement more than the eager pass per level of the chain");
     });
 }
 } // namespace
@@ -972,5 +1089,6 @@ void RunLayoutScopeCallbackTests()
     DXUI_RUN_TEST(TestOwnerThatAlwaysFailsGoesIdleAndCostsNoMoreThanTheEagerPass);
     DXUI_RUN_TEST(TestFailedOwnerMovedToAnotherHostIsLaidOutThere);
     DXUI_RUN_TEST(TestFailedOwnerExcludesOnlyWhatItPlacesFromTheVerification);
-    DXUI_RUN_TEST(TestCheckAfterAnApplicationMeasureOfTheRootMeasuresAtMostOneMore);
+    DXUI_RUN_TEST(TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt);
+    DXUI_RUN_TEST(TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel);
 }

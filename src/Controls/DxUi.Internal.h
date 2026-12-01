@@ -693,8 +693,20 @@ struct LayoutScopeAccess final
     {
         control._layoutFlags = static_cast<uint8_t>(control._layoutFlags & ~kMeasureDeferred);
     }
-    // Resolves every queued invalidation of `host` (no-op while resolving or when the queue is empty).
-    static void Resolve(ControlHost& host) noexcept;
+    // Resolves every queued invalidation of `host` (no-op while resolving or when the queue is empty). The cutoff checks run
+    // MeasureOverride, which is application code that may change the tree or destroy any control: a caller holds no pointer or
+    // reference to a control across it and checks a lifetime first afterwards. Returns whether a check measured (ran code).
+    static bool Resolve(ControlHost& host) noexcept;
+    // Resolves the queued invalidations of `control` and the controls below it without any check (no cutoff besides a
+    // declared size, as the eager invalidation): it runs no application code, so a measure revision read (GetMeasureRevision)
+    // stays a plain read. The other entries stay queued.
+    static void ResolveBelowWithoutChecks(ControlHost& host, const Control& control) noexcept;
+    // Whether `host`'s queue holds `control` or a control below it.
+    [[nodiscard]] static bool HasQueuedAtOrBelow(const ControlHost& host, const Control& control) noexcept;
+    // One entry taken out of the queue (DxUi.cpp); `check` runs the cutoff check. Returns whether a check measured.
+    static bool PropagateEntry(ControlHost& host, Control& entry, bool check) noexcept;
+    // The topmost ancestor of `control` whose latest arrangement did not succeed, or nullptr.
+    [[nodiscard]] static const Control* TopmostIncompleteAncestor(const Control& control) noexcept;
     [[nodiscard]] static bool HasQueued(const ControlHost& host) noexcept
     {
         return ! host._deferredMeasures.empty() && ! host._resolvingDeferredMeasures;
@@ -705,7 +717,8 @@ struct LayoutScopeAccess final
     // The cutoff check (DxUi.Layout.cpp). True only when the parent is a tracked consumer, the snapshot is a complete record
     // (no slot displaced, no slot answering a maximum it does not store while the control now depends on the maximum), and
     // every live snapshot slot re-measures to the same result; the ancestors' slots that are not live are then dropped.
-    [[nodiscard]] static bool MeasureUnchanged(Control& control, ControlHost& host) noexcept;
+    // `measured`: a re-measurement ran (application code may have run; the caller checks lifetimes before it reads anything).
+    [[nodiscard]] static bool MeasureUnchanged(Control& control, ControlHost& host, bool& measured) noexcept;
     // A measure-cache slot's consumers byte (Control::MeasureCache::Slot): bits 0-3 name the parent slot whose MeasureOverride
     // read the result; this bit, the parent's latest arrangement.
     static constexpr uint8_t kArrangedConsumer = 0x80u;
