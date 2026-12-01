@@ -213,6 +213,17 @@ What moves with step 3:
   layers. `W0.10`'s prototypes are built and stay unmerged until then.
 - Of the ten items listed above, `W5.1` with `W5.4` is delivered in step 3.
 
+How step 2 closes, decided by the developer on 1 December 2026:
+
+- **Proofs.** The corrections of a round land together and are proven once, on the tip that holds them all, with
+  the suites their changes touch. A correction's own run covers only the tests it touches, in Debug and in the
+  configuration where its defect shows. That the whole matrix still runs once at closeout, on an untouched desktop,
+  is a reading of the delivery bar of step 1 and not part of this decision.
+- **Reviews.** The round of 1 December 2026 is the last. Each item not yet reviewed independently (`W9.4`, `W2.4`,
+  `W9.7`, the corrections of `W3.4` and of `W9.2`) is reviewed once. Of what those reviews prove, a crash, a wrong
+  output, a leak and a false sentence are corrected; everything else is recorded as a stated limit in the item's
+  row. The corrections of this round are not reviewed again: the proof round is their check.
+
 ## W0 — Truth: measure before changing
 
 Purpose: make every later claim provable with deterministic counters, timing that can confirm an improvement on
