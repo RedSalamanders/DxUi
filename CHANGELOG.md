@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Report UI Automation `IsOffscreen` for a control that the viewport of an ancestor `ScrollPanel` shows nothing of, in window and embedded hosts; it already had an empty `BoundingRectangle` and read as onscreen. A control the viewport cuts stays onscreen with the rectangle of its visible part. Two Accessibility tests read both properties through the in-process UI Automation client before and after three wheel notches.
 - Adopt the shared CI engine revision with the common exact-head candidate admission checks.
 - Keep the RedHome convergence links valid across plan archival.
 - Align the vcpkg registry, tool and shared CI engine with the reviewed convergence pins.
