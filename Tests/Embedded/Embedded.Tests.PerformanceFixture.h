@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -255,11 +256,14 @@ struct MemorySample
 };
 
 // W9.5: a heap walk inside a phase, after the sweep of `step` (RunOptions::heapTraceEverySteps). Advisory, as above.
+// Each point keeps what became of the heaps of its walk: a point feeds the peak of gate clause 1, so its validity counts as
+// a sample's does.
 struct HeapTracePoint
 {
     std::string_view phase;
     size_t step = 0u;
     DxUi::TestSupport::HeapWalkFigures figures;
+    DxUi::TestSupport::HeapWalkCounts counts;
 };
 
 struct PhaseRecord
@@ -472,10 +476,13 @@ struct BudgetLine
     bool advisory  = false;
 };
 inline constexpr std::array kG13Lines{
+    // The plan's line said 8 MB above process entry; the developer's decision of 30 November 2026 restated it as below, judged
+    // on the hardware adapter by W9.5's native window gate (Controls.Tests.HeapRetention.cpp). A fixture counts from process
+    // entry, its device stack included, so here the line stays an advisory band, never a verdict.
     BudgetLine{"idle-private",
-               "idle native window <= 8 MB private above process entry at 1080p",
-               "private bytes after the last phase, shown, minus private bytes at process entry",
-               8'000'000u,
+               "idle native window <= 9 MB private above its device stack at 1080p (judged by the W9.5 window gate on hardware)",
+               "private bytes after the last phase, shown, minus private bytes at process entry (device stack included)",
+               9'000'000u,
                true},
     BudgetLine{"minimized-video",
                "<= 8 MiB video memory when minimized",
@@ -678,7 +685,8 @@ struct BudgetResult
 // most 2 MB (2,000,000 B, the plan's MB as in G13). The baseline is the swept heap walk after the last warm-up phase; the
 // growth is the largest free-but-committed figure of every later measured point (each measured phase's end sample and the
 // in-phase trace) minus the baseline. Hidden samples are not in it (clause 2 judges a hide). Advisory like every heap figure:
-// the determinism gate never compares it.
+// the determinism gate never compares it. Judged on the hardware adapter, as a printed verdict that fails no test; what fails
+// is a run that is not a valid measurement (HeapRetention::Valid).
 inline constexpr uint64_t kHeapRetentionGrowthLimitBytes = 2'000'000u;
 struct HeapRetention
 {
@@ -694,6 +702,17 @@ struct HeapRetention
     int64_t endCommittedGrowthBytes = 0;
     int64_t endLiveGrowthBytes      = 0;
     size_t points                   = 0u;
+    // Whether the run is a valid measurement: every walk of the run (each memory sample and each trace point between them)
+    // valid (HeapWalkInvalidReason) and the same set of skipped heaps in all of them. Empty when valid; a gate fails otherwise
+    // and judges no figure. The counts beside the baseline and the peak are those of their walks.
+    std::string invalidReason;
+    size_t walks = 0u;
+    DxUi::TestSupport::HeapWalkCounts baselineCounts;
+    DxUi::TestSupport::HeapWalkCounts peakCounts;
+    [[nodiscard]] bool Valid() const noexcept
+    {
+        return measured && invalidReason.empty();
+    }
 };
 
 [[nodiscard]] inline HeapRetention EvaluateHeapRetention(const RunRecord& run)
@@ -705,12 +724,31 @@ struct HeapRetention
             return run.definition->phases[*index].kind;
         return std::nullopt;
     };
+    // The validity of the run: every walk, in samples and between them, and one set of skipped heaps throughout.
+    std::optional<uint64_t> skippedSet;
+    const auto check = [&](const DxUi::TestSupport::HeapWalkCounts& counts, std::string_view where)
+    {
+        ++result.walks;
+        if (! result.invalidReason.empty())
+            return;
+        if (const char* const reason = DxUi::TestSupport::HeapWalkInvalidReason(counts))
+            result.invalidReason = std::string(reason) + " (" + std::string(where) + ")";
+        else if (skippedSet && *skippedSet != counts.skippedSet)
+            result.invalidReason = "the set of skipped heaps changed during the run (" + std::string(where) + ")";
+        skippedSet = counts.skippedSet;
+    };
+    for (const MemorySample& sample : run.memory)
+        if (sample.heap)
+            check(DxUi::TestSupport::CountsOf(*sample.heap), std::string(sample.at) + " " + std::string(sample.phase));
+    for (const HeapTracePoint& point : run.heapTrace)
+        check(point.counts, std::string(point.phase) + " step " + std::to_string(point.step));
     const MemorySample* baseline = nullptr;
     for (const MemorySample& sample : run.memory)
         if (sample.at == "phase" && sample.heap && kindOf(sample.phase) == PhaseKind::Warmup)
             baseline = &sample;
     if (! baseline)
         return result;
+    result.baselineCounts                          = DxUi::TestSupport::CountsOf(*baseline->heap);
     const auto growth                              = [](uint64_t after, uint64_t before) { return static_cast<int64_t>(after) - static_cast<int64_t>(before); };
     const DxUi::TestSupport::HeapWalkFigures& base = baseline->heap->total;
     result.measured                                = true;
@@ -719,7 +757,10 @@ struct HeapRetention
     result.baselineCommittedBytes                  = base.committedBytes;
     result.baselineLiveBytes                       = base.liveBytes;
     bool first                                     = true;
-    const auto consider                            = [&](const DxUi::TestSupport::HeapWalkFigures& figures, std::string_view phase, std::optional<size_t> step)
+    const auto consider                            = [&](const DxUi::TestSupport::HeapWalkFigures& figures,
+                                                         const DxUi::TestSupport::HeapWalkCounts& counts,
+                                                         std::string_view phase,
+                                                         std::optional<size_t> step)
     {
         const int64_t value = growth(figures.FreeCommittedBytes(), result.baselineFreeCommittedBytes);
         ++result.points;
@@ -728,16 +769,17 @@ struct HeapRetention
             result.peakGrowthBytes = value;
             result.peakPhase       = phase;
             result.peakStep        = step;
+            result.peakCounts      = counts;
         }
         first = false;
     };
     for (const HeapTracePoint& point : run.heapTrace)
         if (kindOf(point.phase) == PhaseKind::Measured)
-            consider(point.figures, point.phase, point.step);
+            consider(point.figures, point.counts, point.phase, point.step);
     for (const MemorySample& sample : run.memory)
         if (sample.at == "phase" && sample.heap && kindOf(sample.phase) == PhaseKind::Measured)
         {
-            consider(sample.heap->total, sample.phase, std::nullopt);
+            consider(sample.heap->total, DxUi::TestSupport::CountsOf(*sample.heap), sample.phase, std::nullopt);
             result.endGrowthBytes          = growth(sample.heap->total.FreeCommittedBytes(), result.baselineFreeCommittedBytes);
             result.endCommittedGrowthBytes = growth(sample.heap->total.committedBytes, result.baselineCommittedBytes);
             result.endLiveGrowthBytes      = growth(sample.heap->total.liveBytes, result.baselineLiveBytes);
@@ -847,14 +889,32 @@ inline void WriteHeapFiguresJson(std::ostream& output, const DxUi::TestSupport::
            << ",\"overheadBytes\":" << figures.liveOverheadBytes + figures.freeOverheadBytes << '}';
 }
 
-// The heap walk of one sample: the totals, the walk's own counts, and the live and listed free bytes by size class.
+// What became of the heaps of one walk, written beside its figures (members of the enclosing object).
+inline void WriteHeapCountsJson(std::ostream& output, const DxUi::TestSupport::HeapWalkCounts& counts)
+{
+    output << "\"heaps\":" << counts.heaps << ",\"walked\":" << counts.walked << ",\"skipped\":" << counts.skipped << ",\"faulted\":" << counts.faulted
+           << ",\"bounded\":" << counts.bounded << ",\"failed\":" << counts.failed << ",\"truncated\":" << (counts.truncated ? "true" : "false")
+           << ",\"debuggerPresent\":" << (counts.debuggerPresent ? "true" : "false") << ",\"skippedSet\":\"" << std::format("{:016x}", counts.skippedSet)
+           << '"';
+}
+
+// The heap walk of one sample: the totals, the walk's own counts, the skipped heaps' handles, and the live and listed free
+// bytes by size class.
 inline void WriteHeapSampleJson(std::ostream& output, const DxUi::TestSupport::HeapWalkSample& heap)
 {
     output << "{\"total\":";
     WriteHeapFiguresJson(output, heap.total);
-    output << ",\"heaps\":" << heap.heaps << ",\"walked\":" << heap.walked << ",\"skipped\":" << heap.skipped << ",\"faulted\":" << heap.faulted
-           << ",\"bounded\":" << heap.bounded << ",\"failed\":" << heap.failed << ",\"truncated\":" << (heap.truncated ? "true" : "false")
-           << ",\"lowFragmentationHeaps\":" << DxUi::TestSupport::LowFragmentationHeaps(heap);
+    output << ',';
+    WriteHeapCountsJson(output, DxUi::TestSupport::CountsOf(heap));
+    output << ",\"skippedHeaps\":[";
+    bool firstSkipped = true;
+    for (const DxUi::TestSupport::HeapWalkHeap& entry : heap.perHeap)
+        if (entry.outcome == DxUi::TestSupport::HeapWalkOutcome::Skipped)
+        {
+            output << (firstSkipped ? "" : ",") << '"' << std::format("{:#x}", entry.handle) << '"';
+            firstSkipped = false;
+        }
+    output << "],\"lowFragmentationHeaps\":" << DxUi::TestSupport::LowFragmentationHeaps(heap);
     for (const auto& [name, classes] :
          {std::pair{"liveBytesBySizeClass", &heap.liveBytesByClass}, std::pair{"freeListedBytesBySizeClass", &heap.freeListedBytesByClass}})
     {
@@ -872,8 +932,10 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
     output << "{\"entryPrivateBytes\":" << run.entryPrivateBytes << ",\"heapWalk\":{\"status\":\"advisory: not compared by the determinism gate\","
            << "\"systemHeap\":" << (DxUi::TestSupport::HeapWalkUsesSystemHeap() ? "true" : "false")
            << ",\"method\":\"the process heap and every heap with its low-fragmentation front end on walked under its own lock, every other heap "
-              "listed and skipped, its bytes in no figure (Tests/Support/Support.Tests.HeapWalk.h); heaps, walked, skipped, faulted and bounded "
-              "count them in each sample; after a sweep of the run's resource tracker; freeCommittedBytes is committed bytes minus live blocks and their "
+              "listed and skipped, nothing read from it and its bytes in no figure (Tests/Support/Support.Tests.HeapWalk.h); heaps, walked, "
+              "skipped, faulted, bounded and failed count them in each sample and each trace point, with skippedSet naming the skipped heaps "
+              "(their handles in each sample); a run whose walks are not all valid or whose skipped set changes is not a valid measurement; after a sweep of "
+              "the run's resource tracker; freeCommittedBytes is committed bytes minus live blocks and their "
               "headers; size class n holds blocks of (8 << n, 16 << n] "
               "bytes\"},\"videoMemory\":{\"applicable\":"
            << (run.adapter.software ? "false" : "true");
@@ -929,6 +991,8 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
             WriteJsonString(output, point.phase);
             output << ",\"step\":" << point.step << ",\"heap\":";
             WriteHeapFiguresJson(output, point.figures);
+            output << ',';
+            WriteHeapCountsJson(output, point.counts);
             output << '}';
         }
         output << ']';
@@ -947,7 +1011,18 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
             output << "\"phase end\"";
         output << ",\"endFreeCommittedGrowthBytes\":" << retention.endGrowthBytes << ",\"endCommittedGrowthBytes\":" << retention.endCommittedGrowthBytes
                << ",\"endLiveGrowthBytes\":" << retention.endLiveGrowthBytes << ",\"points\":" << retention.points
-               << ",\"limitBytes\":" << kHeapRetentionGrowthLimitBytes << '}';
+               << ",\"limitBytes\":" << kHeapRetentionGrowthLimitBytes << ",\"walks\":" << retention.walks
+               << ",\"valid\":" << (retention.Valid() ? "true" : "false");
+        if (! retention.invalidReason.empty())
+        {
+            output << ",\"invalidReason\":";
+            WriteJsonString(output, retention.invalidReason);
+        }
+        output << ",\"baselineHeaps\":{";
+        WriteHeapCountsJson(output, retention.baselineCounts);
+        output << "},\"peakHeaps\":{";
+        WriteHeapCountsJson(output, retention.peakCounts);
+        output << "}}";
     }
     // Hiding is how an embedded view is minimized: the "hidden" sample, and the one before it is the shown state (W9.2's
     // samples of the application's hint and trim follow it).

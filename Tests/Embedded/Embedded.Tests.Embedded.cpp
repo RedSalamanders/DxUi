@@ -2146,6 +2146,7 @@ __declspec(noinline) static int RunFunctionalTests()
     {
         HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
         HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
+        HeapRetentionTests::TestHeapWalkNamesEveryHeapItSkips();
         HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
         return 0;
     }
@@ -2558,6 +2559,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestFx13G13Budgets();
     HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
     HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
+    HeapRetentionTests::TestHeapWalkNamesEveryHeapItSkips();
     HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
     GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
     GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);

@@ -14,8 +14,19 @@
   (fresh processes; process entry is recorded by the first statement of the test runner). The native window clauses are
   restated by the developer's decision to keep the device while a window is hidden: on an RTX 5080, x64 Release, five fresh
   processes, a second hide ends 0.65-0.92 MB above the first (bound 1 MB, met 5 of 5), and idle is 7.10-8.92 MB above the
-  device stack (bound 8,000,000 B, met 2 of 5; against 8 MiB also 2 of 5), whose own cost, 55.9-57.7 MB on that driver, is
-  recorded and not bounded; as first worded (above pre-show, above process entry) they are not met. Releasing a bare device
+  device stack (against the then bound of 8,000,000 B, met 2 of 5), whose own cost, 55.9-57.7 MB on that driver, is
+  recorded and not bounded; as first worded (above pre-show, above process entry) they are not met. By the developer's
+  decision of 30 November 2026 the gate is judged on the hardware adapter, the idle line is at most 9 MB (9,000,000 B) above
+  the device stack, WARP's figures are printed "recorded, not judged" with no verdict, and the three memory figures are
+  printed verdicts that fail no test. What fails a test and the receipt commands is a measurement that is not valid: the
+  probe reads nothing from a heap it skips (no documented call reads a heap without its serialization; a fixed-size
+  serialized heap holding 8 MB is in no figure, `TestHeapWalkNamesEveryHeapItSkips`), so every sample and every walk between
+  samples now carries the counts of heaps walked, skipped, faulted, bounded and failed, a debugger flag and the identity of
+  the skipped heaps, and a run fails when any walk faulted, was bounded or failed, a debugger was attached or the set of
+  skipped heaps changed during the run. A fault raised inside a call of `HeapWalk` itself is stated as not covered.
+  Measured again on 1 December 2026 with the corrections (RTX 5080, x64 Release, five fresh processes, every run a valid
+  measurement): a second hide ends 626,688-753,664 B above the first (met 5 of 5) and idle is 6,991,872-9,207,808 B above
+  the device stack (met 3 of 5 against 9,000,000 B); on WARP, recorded, not judged, 10.4-11.6 MB idle. Releasing a bare device
   returns about 43 MB, 53 % of its cost, and what stays grows from one cycle to the next (receipt, "Releasing the device:
   measured, not built"). The W9.1 statement that hiding a Grid returns about 3 KB was an unswept probe: swept, hiding
   returns what the cells cost.

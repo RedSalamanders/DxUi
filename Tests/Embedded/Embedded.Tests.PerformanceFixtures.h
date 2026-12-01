@@ -562,7 +562,7 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
                 else if (options.heapTraceEverySteps != 0u && (step + 1u) % options.heapTraceEverySteps == 0u)
                 {
                     DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
-                    run.heapTrace.push_back(HeapTracePoint{definition.phases[phase].name, step, heapScratch->total});
+                    run.heapTrace.push_back(HeapTracePoint{definition.phases[phase].name, step, heapScratch->total, DxUi::TestSupport::CountsOf(*heapScratch)});
                 }
             }
             if (definition.phases[phase].steps == 0u)

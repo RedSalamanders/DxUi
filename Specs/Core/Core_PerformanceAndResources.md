@@ -2020,7 +2020,7 @@ and their counters:
 
 | Line | Budget | Counter |
 | --- | --- | --- |
-| `idle-private` | idle native window 8 MB private above process entry at 1080p | private bytes after the last phase minus at process entry; advisory |
+| `idle-private` | idle native window 9 MB private above its device stack at 1080p (the developer's restatement of 30 November 2026 of the plan's 8 MB above process entry; judged by the `W9.5` window gate on hardware) | private bytes after the last phase minus at process entry, the device stack included; advisory |
 | `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only) |
 | `per-control` | 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control) | tracked live bytes after the build per control of the built tree |
 | `per-grid-cell` | 1 KB per visible single-line `Grid` cell | steady-state retained bytes per visible cell after the last phase: the `Grid._cellTextLayouts` registry row plus the layouts the Grids keep times DirectWrite's bytes per layout measured in the same process |
@@ -2075,10 +2075,21 @@ It counts, as HeapWalk reports them:
 Only a heap whose lock is known to exclude other threads is locked and walked: the process heap, and every heap whose
 low-fragmentation front end is on (Windows does not enable it on a heap created with `HEAP_NO_SERIALIZE`, on which `HeapLock`
 succeeds and excludes nobody). Every other heap is listed, never walked, counted as skipped and in no figure; the figures the
-gate judges are those of the walked heaps, and each sample states the heaps listed, walked, skipped, faulted and bounded. A heap
+gate judges are those of the walked heaps. Nothing is read from a skipped heap: no documented call reads a heap without its
+serialization (`HeapWalk`, `HeapCompact` and `HeapValidate` take the lock such a heap lacks, and the documentation of
+`HeapSummary` says nothing about locking or serialization), so a skipped heap can hold growth no heap figure shows; a
+serialized heap of a fixed size, whose front end is never on, is one (`TestHeapWalkNamesEveryHeapItSkips` holds 8 MB in
+one). Every sample, and every walk taken between two samples, therefore states the heaps listed, walked, skipped, faulted,
+bounded and failed, whether a debugger was attached, and the identity of the skipped heaps (each sample lists their
+handles); a heap skipped for a whole run shows only in private bytes, sampled beside. A run is not a valid measurement, and
+its gate check and the command that writes its receipt fail without judging any figure, when any of its walks faulted, was
+bounded or failed, the process had more heaps than the probe lists, a debugger was attached (`IsDebuggerPresent`), or the set
+of skipped heaps changed between two of its walks (for the native window children, from the device stack on: the device
+stack loads drivers that may create heaps of their own). A heap
 whose query, lock or walk faults (one destroyed under the walk) or whose walk does not end within its bound is caught,
 counted (faulted, bounded), its lock released and its figures dropped, and the other heaps are still walked; the probe's
-test raises such a fault in the walk of a locked heap of its own. A heap the system itself reports corrupt ends the process,
+test raises such a fault in the walk of a locked heap of its own, between two calls of `HeapWalk`. A fault raised inside a
+call of `HeapWalk` itself is not covered: the handler then releases the lock, but no test shows that heap is left usable. A heap the system itself reports corrupt ends the process,
 and a heap destroyed while it is walked may be read without a fault; the probe cannot prevent either. The heaps are walked one after another, so a sample is not one instant of the process. Under AddressSanitizer the C++ allocator and `HeapAlloc` are served by ASan's own allocator, not a
 process heap, so the probe sees only what system code allocates there and no ASan figure is judged.
 Heap figures are advisory, like private bytes and working set: the determinism gate never compares them and no counted
@@ -2088,20 +2099,28 @@ The gate of `W9.5` has three clauses; [the W9.5 receipt](../../Measurements/Perf
 records each figure with its verdict. The developer decided on 29 November 2026 that a native host keeps its device while
 its window is hidden, as while it is minimized (`W9.2`): the Direct3D device's own cost is the adapter driver's and stays for
 as long as the device does, so the last two clauses are stated above the device, and the device stack's cost is recorded per
-adapter and not bounded:
+adapter and not bounded. On 30 November 2026 the developer decided that the gate is judged on the hardware adapter, that the
+idle line is at most 9 MB (9,000,000 B) private above the device stack at 1080p, and that WARP's figures are printed and
+recorded with the words "recorded, not judged" and carry no verdict. The three memory figures (the first clause, the second
+hide, the idle line) are printed verdicts, met or NOT MET, and fail no suite test: on a shared machine their margins are 1 % to
+25 % of the bounds (8,916,992 B against 9,000,000 B in one run). A measurement that is not valid (above) fails.
 
 | Clause | Measured as |
 | --- | --- |
-| `FX9` (10 s of scrolling) and `FX3`: free-but-committed growth after warm-up at most 2 MB | the largest free-but-committed figure after the warm-up phase (each measured phase's end and a walk every 20 steps) minus the figure after warm-up, embedded host |
+| hardware `FX9` (10 s of scrolling) and `FX3`: free-but-committed growth after warm-up at most 2 MB | the largest free-but-committed figure after the warm-up phase (each measured phase's end and a walk every 20 steps) minus the figure after warm-up, embedded host |
 | hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | a fresh process: private bytes 2 s after the second `SW_HIDE` minus private bytes 2 s after the first (a show-and-hide cycle is flat; the first show's cost stays) |
-| idle native window at most 8 MB private above its device stack at 1080p (`G13`) | a fresh process: private bytes after an idle wait of the shown 1920x1080 `FX13` window minus private bytes once the host's device stack exists and before any swap chain or frame (the thread's shared Direct3D 11 device and immediate context, Direct2D factory and device and DirectWrite factory, the host's Direct2D device context) |
+| hardware: idle native window at most 9 MB (9,000,000 B) private above its device stack at 1080p (`G13`) | a fresh process: private bytes after an idle wait of the shown 1920x1080 `FX13` window minus private bytes once the host's device stack exists and before any swap chain or frame (the thread's shared Direct3D 11 device and immediate context, Direct2D factory and device and DirectWrite factory, the host's Direct2D device context) |
 | the device stack's own cost, recorded per adapter | private bytes at that sample minus private bytes with the application built and its window sized, not shown |
 
 As first worded, the last two clauses read "after hide, private bytes within 1 MB of pre-show" and "at most 8 MB private
 above process entry" (process entry: the first statement of the test runner's `wmain`); the receipt keeps their figures.
 
-The fixture receipts' `idle-private` line stays the advisory figure above the runner's own entry; the native window clause
-is the fresh-process measurement.
+The fixture receipts' `idle-private` line stays the advisory figure above the runner's own entry (now worded with the 9 MB
+line); the native window clause is the fresh-process measurement.
+
+The figures below were measured before the corrections of 1 December 2026 (two places per entry, no empty place a region
+paint cannot release, a window region frame counted only once presented, the probe's validity) and against the earlier
+8 MB idle bound; the receipts that hold them are measured again once the round's corrections are on the tip.
 
 Measured on 29 November 2026 (RTX 5080, x64 Release, five fresh processes each), and not met except on `FX3`:
 - Before the correction below: `FX3` grew 0.14 to 0.42 MB after warm-up: met. `FX9` grew 12.0 to 17.4 MB: its 10 s

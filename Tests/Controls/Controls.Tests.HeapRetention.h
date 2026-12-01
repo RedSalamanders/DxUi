@@ -1,10 +1,12 @@
 #pragma once
 // W9.5 heap retention, native window clauses (Specs/Core/Core_PerformanceAndResources.md, "Heap retention"), measured in
 // fresh processes of this executable, step by step, on the hardware adapter and on WARP (Tests/README.md, "Performance
-// fixtures"). As restated on 29 November 2026 (the device is kept while a window is hidden): hardware FX13, after the second
-// hide private bytes within 1 MB of after the first hide; an idle native window at most 8 MB private above its device stack
-// at 1080p (G13), the device stack's own cost recorded per adapter and not bounded. The original clauses (after hide within
-// 1 MB of pre-show; idle at most 8 MB above process entry) are reported beside them.
+// fixtures"). As restated on 29 November 2026 (the device is kept while a window is hidden), with the idle bound of the
+// developer's decision of 30 November 2026, judged on the hardware adapter: FX13, after the second hide private bytes within
+// 1 MB of after the first hide; an idle native window at most 9 MB (9,000,000 B) private above its device stack at 1080p (G13),
+// the device stack's own cost recorded per adapter and not bounded. On WARP the same figures are recorded, not judged. The
+// original clauses (after hide within 1 MB of pre-show; idle at most 8 MB above process entry) are reported beside them. A
+// verdict is printed, never a test failure; an invalid measurement fails (Specs/Testing/Testing_Validation.md).
 
 // Records process entry: private bytes, working set and the heap walk, before any DxUi call of the test runner. The first
 // statement of wmain. Allocates nothing.

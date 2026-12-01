@@ -17,10 +17,12 @@
 //   hidden     SW_HIDE, then 2 s of message waits (the first hide);
 //   reshown    shown again without activation until it presents, then 1 s (the second show);
 //   rehidden   SW_HIDE again, then 2 s (the second hide).
-// The clauses as restated on 29 November 2026 (the device is kept while a window is hidden): rehidden minus hidden within
-// 1 MB (hardware FX13), and idle minus stack at most 8 MB (G13); stack minus built is the device stack's own cost, recorded per
-// adapter and not bounded. The original clauses beside them: hidden minus built (within 1 MB of pre-show) and idle minus entry
-// (at most 8 MB above process entry). The parent runs the children one after another; each is a fresh process.
+// The clauses as restated on 29 November 2026 (the device is kept while a window is hidden), with the idle bound of the
+// developer's decision of 30 November 2026: rehidden minus hidden within 1 MB (FX13), and idle minus stack at most 9 MB at 1080p
+// (G13), both judged on the hardware adapter; on WARP the same figures are printed and recorded, not judged. Stack minus built is
+// the device stack's own cost, recorded per adapter and not bounded. The original clauses beside them, on hardware: hidden minus
+// built (within 1 MB of pre-show) and idle minus entry (at most 8 MB above process entry). A verdict is printed, never a test
+// failure (Specs/Testing/Testing_Validation.md). The parent runs the children one after another; each is a fresh process.
 #include "Controls.Tests.HeapRetention.h"
 
 #include "Controls.Tests.DxUiTestHelpers.h"
@@ -57,14 +59,16 @@ namespace
 {
 constexpr SIZE kClient{1920, 1080};
 constexpr uint64_t kSecondHideBound = 1'000'000u; // restated FX13 clause: after the second hide within 1 MB of after the first
-constexpr uint64_t kIdleBound       = 8'000'000u; // restated G13 line: <= 8 MB private above the device stack (and, originally,
-                                                  // above process entry)
-constexpr uint64_t kPreShowBound   = 1'000'000u;  // original FX13 clause: after hide within 1 MB of pre-show
-constexpr int kGateRuns            = 5;
-constexpr int kGateIdleSeconds     = 5;
-constexpr ULONGLONG kPresentWaitMs = 20'000u;
-constexpr size_t kWindowSteps      = 11u;
-constexpr size_t kBareSteps        = 12u;
+// The restated G13 line, the developer's decision of 30 November 2026: an idle native window at most 9 MB private above its
+// device stack at 1080p, judged on the hardware adapter.
+constexpr uint64_t kIdleBound         = 9'000'000u;
+constexpr uint64_t kOriginalIdleBound = 8'000'000u; // the original G13 line: idle at most 8 MB above process entry, beside it
+constexpr uint64_t kPreShowBound      = 1'000'000u; // original FX13 clause: after hide within 1 MB of pre-show
+constexpr int kGateRuns               = 5;
+constexpr int kGateIdleSeconds        = 5;
+constexpr ULONGLONG kPresentWaitMs    = 20'000u;
+constexpr size_t kWindowSteps         = 11u;
+constexpr size_t kBareSteps           = 12u;
 
 struct StepFigures
 {
@@ -78,6 +82,8 @@ struct StepFigures
     uint64_t heapLiveBlocks     = 0u;
     uint64_t heaps              = 0u;
     uint64_t localVideoBytes    = 0u;
+    // What became of the heaps of this step's walk (Support.Tests.HeapWalk.h): its validity and the skipped heaps' identity.
+    DxUi::TestSupport::HeapWalkCounts walk;
 };
 
 // Process entry, recorded by CaptureHeapRetentionProcessEntry in static storage.
@@ -99,6 +105,7 @@ void Measure(StepFigures& figures, const char* name, DxUi::TestSupport::HeapWalk
     figures.heapReservedBytes  = heap.total.reservedBytes;
     figures.heapLiveBlocks     = heap.total.liveBlocks;
     figures.heaps              = heap.walked;
+    figures.walk               = DxUi::TestSupport::CountsOf(heap);
 }
 
 struct PresentCount
@@ -258,6 +265,11 @@ struct Spread
         static_cast<void>(strncpy_s(step.name, kind.c_str(), _TRUNCATE));
         fields >> step.privateBytes >> step.workingSetBytes >> step.heapLiveBytes >> step.heapCommittedBytes >> step.heapFreeCommitted >>
             step.heapReservedBytes >> step.heapLiveBlocks >> step.heaps >> step.localVideoBytes;
+        uint32_t truncated = 0u, debugger = 0u;
+        fields >> step.walk.heaps >> step.walk.walked >> step.walk.skipped >> step.walk.faulted >> step.walk.bounded >> step.walk.failed >> truncated >>
+            debugger >> std::hex >> step.walk.skippedSet >> std::dec;
+        step.walk.truncated       = truncated != 0u;
+        step.walk.debuggerPresent = debugger != 0u;
         if (fields)
             run.steps.push_back(step);
     }
@@ -270,11 +282,11 @@ struct Spread
 void PrintSteps(const ChildRun& run, std::string_view title)
 {
     std::cout << std::format("  [HEAP] {} ({}): step, private B, working set B, heap live B, heap committed B, heap free-but-committed B, "
-                             "private not in heaps B, local video B\n",
+                             "private not in heaps B, local video B; heaps walked/skipped/faulted/bounded/failed, skipped set\n",
                              title,
                              run.software ? "software adapter" : "hardware adapter");
     for (const StepFigures& step : run.steps)
-        std::cout << std::format("    {:<10} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11}\n",
+        std::cout << std::format("    {:<10} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11} {:>11}; {}/{}/{}/{}/{} of {}, {:016x}{}{}\n",
                                  step.name,
                                  step.privateBytes,
                                  step.workingSetBytes,
@@ -282,7 +294,16 @@ void PrintSteps(const ChildRun& run, std::string_view title)
                                  step.heapCommittedBytes,
                                  step.heapFreeCommitted,
                                  Above(step.privateBytes, step.heapCommittedBytes),
-                                 step.localVideoBytes);
+                                 step.localVideoBytes,
+                                 step.walk.walked,
+                                 step.walk.skipped,
+                                 step.walk.faulted,
+                                 step.walk.bounded,
+                                 step.walk.failed,
+                                 step.walk.heaps,
+                                 step.walk.skippedSet,
+                                 step.walk.truncated ? ", truncated" : "",
+                                 step.walk.debuggerPresent ? ", debugger attached" : "");
 }
 
 struct AdapterResult
@@ -292,6 +313,12 @@ struct AdapterResult
     // Restated clauses and the device stack's cost; the original clauses.
     std::vector<int64_t> idleAboveStack, secondHideAboveFirst, stackAboveBuilt;
     std::vector<int64_t> idleAboveEntry, hiddenAbovePreShow, hiddenAboveDevice;
+    // Per run: empty when the run is a valid measurement, otherwise why not (InvalidReason).
+    std::vector<std::string> invalid;
+    [[nodiscard]] bool Valid() const noexcept
+    {
+        return std::ranges::all_of(invalid, [](const std::string& reason) { return reason.empty(); });
+    }
 };
 
 [[nodiscard]] std::filesystem::path ChildOutputDirectory()
@@ -299,6 +326,27 @@ struct AdapterResult
     std::filesystem::path directory = FindRepoRootForDxUiTests() / ".build" / "test-artifacts" / "heap-retention";
     std::filesystem::create_directories(directory);
     return directory;
+}
+
+// Why a window child's run is not a valid measurement, or empty: a step's heap walk is not valid (HeapWalkInvalidReason), or
+// the set of skipped heaps changed between the device stack and the last step, the steps every judged line spans (process
+// entry and pre-show come before the device stack loads its drivers, which may create heaps of their own).
+[[nodiscard]] std::string InvalidReason(const ChildRun& run)
+{
+    std::optional<uint64_t> skippedSet;
+    bool fromStack = false;
+    for (const StepFigures& step : run.steps)
+    {
+        if (const char* const reason = DxUi::TestSupport::HeapWalkInvalidReason(step.walk))
+            return std::format("{} at step {}", reason, step.name);
+        fromStack = fromStack || std::string_view(step.name) == "stack";
+        if (! fromStack)
+            continue;
+        if (skippedSet && *skippedSet != step.walk.skippedSet)
+            return std::format("the set of skipped heaps changed at step {}", step.name);
+        skippedSet = step.walk.skippedSet;
+    }
+    return {};
 }
 
 [[nodiscard]] bool RunAdapter(bool hardware, int runs, int idleSeconds, AdapterResult& result)
@@ -318,6 +366,7 @@ struct AdapterResult
         result.idleAboveEntry.push_back(Above(run.At("idle").privateBytes, run.At("entry").privateBytes));
         result.hiddenAbovePreShow.push_back(Above(run.At("hidden").privateBytes, run.At("built").privateBytes));
         result.hiddenAboveDevice.push_back(Above(run.At("hidden").privateBytes, run.At("device").privateBytes));
+        result.invalid.push_back(InvalidReason(run));
         result.runs.push_back(std::move(run));
     }
     return true;
@@ -355,15 +404,33 @@ void PrintAdapter(const AdapterResult& result, int idleSeconds)
 {
     const char* const adapter = result.hardware ? "hardware" : "WARP";
     for (size_t index = 0u; index < result.runs.size(); ++index)
+    {
         PrintSteps(result.runs[index], std::format("{} run {}", adapter, index + 1u));
+        std::cout << std::format("  [HEAP] {} run {}: {}\n",
+                                 adapter,
+                                 index + 1u,
+                                 result.invalid[index].empty() ? std::string("a valid measurement") : "NOT A VALID MEASUREMENT: " + result.invalid[index]);
+    }
+    // The gate is judged on the hardware adapter; WARP's figures are recorded, not judged (no verdict).
+    const auto judged               = [&](uint64_t bound) { return result.hardware ? std::optional<uint64_t>(bound) : std::nullopt; };
+    const std::string_view recorded = result.hardware ? "" : " (recorded, not judged)";
     PrintLine(adapter,
-              std::format("restated G13, idle native window ({} s) private above its device stack (idle minus stack)", idleSeconds),
+              std::format("restated G13, idle native window ({} s) private above its device stack (idle minus stack){}", idleSeconds, recorded),
               result.idleAboveStack,
-              kIdleBound);
-    PrintLine(adapter, "restated FX13, private after the second hide minus after the first hide", result.secondHideAboveFirst, kSecondHideBound);
+              judged(kIdleBound));
+    PrintLine(adapter,
+              std::format("restated FX13, private after the second hide minus after the first hide{}", recorded),
+              result.secondHideAboveFirst,
+              judged(kSecondHideBound));
     PrintLine(adapter, "the device stack's own cost, recorded and not bounded (stack minus built)", result.stackAboveBuilt, std::nullopt);
-    PrintLine(adapter, std::format("original G13 line, idle ({} s) private above process entry", idleSeconds), result.idleAboveEntry, kIdleBound);
-    PrintLine(adapter, "original FX13 clause, private after the first hide minus pre-show", result.hiddenAbovePreShow, kPreShowBound);
+    PrintLine(adapter,
+              std::format("original G13 line, idle ({} s) private above process entry{}", idleSeconds, recorded),
+              result.idleAboveEntry,
+              judged(kOriginalIdleBound));
+    PrintLine(adapter,
+              std::format("original FX13 clause, private after the first hide minus pre-show{}", recorded),
+              result.hiddenAbovePreShow,
+              judged(kPreShowBound));
     PrintLine(adapter, "beside them, private after the first hide minus the device step (stack and chain created)", result.hiddenAboveDevice, std::nullopt);
 }
 
@@ -377,7 +444,12 @@ void WriteSteps(std::ostream& output, const ChildRun& run)
                << ",\"workingSetBytes\":" << figures.workingSetBytes << ",\"heapLiveBytes\":" << figures.heapLiveBytes
                << ",\"heapLiveBlocks\":" << figures.heapLiveBlocks << ",\"heapCommittedBytes\":" << figures.heapCommittedBytes
                << ",\"heapFreeCommittedBytes\":" << figures.heapFreeCommitted << ",\"heapReservedBytes\":" << figures.heapReservedBytes
-               << ",\"heaps\":" << figures.heaps << ",\"localVideoBytes\":" << figures.localVideoBytes << '}';
+               << ",\"heaps\":" << figures.heaps << ",\"localVideoBytes\":" << figures.localVideoBytes << ",\"walk\":{"
+               << "\"heaps\":" << figures.walk.heaps << ",\"walked\":" << figures.walk.walked << ",\"skipped\":" << figures.walk.skipped
+               << ",\"faulted\":" << figures.walk.faulted << ",\"bounded\":" << figures.walk.bounded << ",\"failed\":" << figures.walk.failed
+               << ",\"truncated\":" << (figures.walk.truncated ? "true" : "false")
+               << ",\"debuggerPresent\":" << (figures.walk.debuggerPresent ? "true" : "false") << ",\"skippedSet\":\""
+               << std::format("{:016x}", figures.walk.skippedSet) << "\"}}";
     }
     output << ']';
 }
@@ -392,10 +464,15 @@ void WriteList(std::ostream& output, const char* name, const std::vector<int64_t
 
 void WriteAdapterJson(std::ostream& output, const AdapterResult& result)
 {
-    output << "{\"adapter\":\"" << (result.hardware ? "hardware" : "WARP") << "\",\"runs\":[";
+    output << "{\"adapter\":\"" << (result.hardware ? "hardware" : "WARP") << "\",\"judged\":" << (result.hardware ? "true" : "false") << ",\"runs\":[";
     for (size_t index = 0u; index < result.runs.size(); ++index)
     {
-        output << (index ? "," : "") << "{\"softwareAdapter\":" << (result.runs[index].software ? "true" : "false") << ',';
+        const std::string& invalid = result.invalid[index];
+        output << (index ? "," : "") << "{\"softwareAdapter\":" << (result.runs[index].software ? "true" : "false")
+               << ",\"valid\":" << (invalid.empty() ? "true" : "false");
+        if (! invalid.empty())
+            output << ",\"invalidReason\":\"" << invalid << '"';
+        output << ',';
         WriteSteps(output, result.runs[index]);
         output << '}';
     }
@@ -437,6 +514,9 @@ void RunGate(bool hardware)
         Require(run.At("presented").localVideoBytes > 0u || ! hardware, "a hardware child presents through video memory");
     }
     PrintAdapter(result, kGateIdleSeconds);
+    // The verdicts are printed; a measurement that is not valid fails.
+    static_cast<void>(CheckDxUiTestResult(
+        result.Valid(), "every heap retention child is a valid measurement (its heap walks valid, one skipped set from the device stack on)"));
 }
 
 // The bare attribution child's objects: no DxUi object at all, no window. A Direct3D 11 device, a Direct2D device context, a
@@ -637,7 +717,9 @@ void ReleaseBareStack(BareStack& stack) noexcept
         const StepFigures& step = steps[index];
         output << step.name << ' ' << step.privateBytes << ' ' << step.workingSetBytes << ' ' << step.heapLiveBytes << ' ' << step.heapCommittedBytes << ' '
                << step.heapFreeCommitted << ' ' << step.heapReservedBytes << ' ' << step.heapLiveBlocks << ' ' << step.heaps << ' ' << step.localVideoBytes
-               << '\n';
+               << ' ' << step.walk.heaps << ' ' << step.walk.walked << ' ' << step.walk.skipped << ' ' << step.walk.faulted << ' ' << step.walk.bounded << ' '
+               << step.walk.failed << ' ' << (step.walk.truncated ? 1 : 0) << ' ' << (step.walk.debuggerPresent ? 1 : 0) << ' ' << std::hex
+               << step.walk.skippedSet << std::dec << '\n';
     }
     for (const auto& [name, microseconds] : times)
         output << "time " << name << ' ' << std::format("{:.1f}", microseconds) << '\n';
@@ -790,7 +872,9 @@ int RunHeapRetentionChild(int argc, wchar_t** argv)
         const StepFigures& step = steps[index];
         output << step.name << ' ' << step.privateBytes << ' ' << step.workingSetBytes << ' ' << step.heapLiveBytes << ' ' << step.heapCommittedBytes << ' '
                << step.heapFreeCommitted << ' ' << step.heapReservedBytes << ' ' << step.heapLiveBlocks << ' ' << step.heaps << ' ' << step.localVideoBytes
-               << '\n';
+               << ' ' << step.walk.heaps << ' ' << step.walk.walked << ' ' << step.walk.skipped << ' ' << step.walk.faulted << ' ' << step.walk.bounded << ' '
+               << step.walk.failed << ' ' << (step.walk.truncated ? 1 : 0) << ' ' << (step.walk.debuggerPresent ? 1 : 0) << ' ' << std::hex
+               << step.walk.skippedSet << std::dec << '\n';
     }
     output << "adapter " << (software ? 1 : 0) << '\n';
     output.close();
@@ -897,12 +981,14 @@ int RunHeapRetentionCommand(int argc, wchar_t** argv)
         return output ? 0 : 1;
     }
     std::ostringstream adapters;
+    bool valid = true;
     for (const bool hardware : {true, false})
     {
         AdapterResult result;
         if (! RunAdapter(hardware, runs, idleSeconds, result))
             return 1;
         PrintAdapter(result, idleSeconds);
+        valid = valid && result.Valid();
         adapters << (hardware ? "" : ",");
         WriteAdapterJson(adapters, result);
     }
@@ -912,10 +998,13 @@ int RunHeapRetentionCommand(int argc, wchar_t** argv)
            << ",\"clientHeightPx\":" << kClient.cy << ",\"idleSeconds\":" << idleSeconds
            << ",\"systemHeap\":" << (DxUi::TestSupport::HeapWalkUsesSystemHeap() ? "true" : "false")
            << ",\"determinismGate\":false,\"boundsBytes\":{\"idleAboveDeviceStack\":" << kIdleBound << ",\"secondHideAboveFirstHide\":" << kSecondHideBound
-           << ",\"originalHiddenAbovePreShow\":" << kPreShowBound << ",\"originalIdleAboveEntry\":" << kIdleBound << "},\"adapters\":[" << adapters.str()
-           << "]}\n";
+           << ",\"originalHiddenAbovePreShow\":" << kPreShowBound << ",\"originalIdleAboveEntry\":" << kOriginalIdleBound
+           << "},\"judgedAdapter\":\"hardware\",\"adapters\":[" << adapters.str() << "],\"valid\":" << (valid ? "true" : "false") << "}\n";
     output.close();
-    return output ? 0 : 1;
+    // The receipt is written either way; a measurement that is not valid fails the command.
+    if (! valid)
+        std::fputs("--heap-retention: not a valid measurement (see each run's invalidReason)\n", stderr);
+    return output && valid ? 0 : 1;
 }
 } // namespace
 
@@ -937,8 +1026,8 @@ int RunHeapRetentionCommandLine(int argc, wchar_t** argv)
 }
 
 // The restated clauses and the original ones on both adapters (WARP folds its swap chain and rendering into private bytes).
-// Every value and the spread are reported with each run's verdict; the bounds are reported met or NOT MET
-// (Measurements/PerformanceAndMotion_2026-11-13/W9.5), not asserted.
+// Every value and the spread are reported; on the hardware adapter with each run's verdict, met or NOT MET, which is printed
+// and never fails the test (Measurements/PerformanceAndMotion_2026-11-13/W9.5); on WARP recorded, not judged.
 void TestHeapRetentionNativeWindowOnHardware()
 {
     RunGate(true);

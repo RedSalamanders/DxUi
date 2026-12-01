@@ -282,10 +282,31 @@ inline PerformanceFixtures::RunRecord RunWithHeapTrace(const PerformanceFixtures
     return PerformanceFixtures::RunEmbedded(definition, variant, options);
 }
 
+[[nodiscard]] inline std::string HeapCounts(const DxUi::TestSupport::HeapWalkCounts& counts)
+{
+    return std::format("heaps {}: walked {}, skipped {} (set {:016x}), faulted {}, bounded {}, failed {}{}{}",
+                       counts.heaps,
+                       counts.walked,
+                       counts.skipped,
+                       counts.skippedSet,
+                       counts.faulted,
+                       counts.bounded,
+                       counts.failed,
+                       counts.truncated ? ", truncated" : "",
+                       counts.debuggerPresent ? ", debugger attached" : "");
+}
+
+// The verdict is judged on the hardware adapter only (the developer's decision of 30 November 2026); WARP's figures are
+// recorded, not judged. An invalid measurement has no verdict.
 inline void PrintRetention(const PerformanceFixtures::RunRecord& run, const PerformanceFixtures::HeapRetention& retention)
 {
+    const std::string verdict = ! retention.Valid() ? "NOT A VALID MEASUREMENT: " + retention.invalidReason
+                                : ! run.hardware    ? std::string("recorded, not judged")
+                                : retention.peakGrowthBytes <= static_cast<int64_t>(PerformanceFixtures::kHeapRetentionGrowthLimitBytes)
+                                    ? std::string("met")
+                                    : std::string("NOT MET");
     std::cout << std::format("{} {} ({}, {}): free-but-committed after warm-up '{}' {} B; growth after warm-up: peak {} B at {} {}, end {} B "
-                             "(committed {} B, live {} B); {} points; bound {} B: {}\n",
+                             "(committed {} B, live {} B); {} points, {} walks; baseline {}; peak {}; bound {} B: {}\n",
                              run.definition->id,
                              run.variant->name,
                              run.hardware ? "hardware" : "WARP",
@@ -299,13 +320,16 @@ inline void PrintRetention(const PerformanceFixtures::RunRecord& run, const Perf
                              retention.endCommittedGrowthBytes,
                              retention.endLiveGrowthBytes,
                              retention.points,
+                             retention.walks,
+                             HeapCounts(retention.baselineCounts),
+                             HeapCounts(retention.peakCounts),
                              PerformanceFixtures::kHeapRetentionGrowthLimitBytes,
-                             retention.peakGrowthBytes <= static_cast<int64_t>(PerformanceFixtures::kHeapRetentionGrowthLimitBytes) ? "met" : "NOT MET");
+                             verdict);
     for (const PerformanceFixtures::MemorySample& sample : run.memory)
         if (sample.heap)
             std::cout << std::format(
                 "  {}{}{}: private {} B; heap live {} B in {} blocks, free-but-committed {} B (listed free {}, unlisted {}), committed {} B, "
-                "reserved {} B{}\n",
+                "reserved {} B; {}{}\n",
                 sample.at,
                 sample.phase.empty() ? "" : " ",
                 sample.phase,
@@ -317,15 +341,17 @@ inline void PrintRetention(const PerformanceFixtures::RunRecord& run, const Perf
                 sample.heap->total.UnlistedCommittedBytes(),
                 sample.heap->total.committedBytes,
                 sample.heap->total.reservedBytes,
+                HeapCounts(DxUi::TestSupport::CountsOf(*sample.heap)),
                 sample.heapUnswept
                     ? std::format("; unswept: live {} B, free-but-committed {} B", sample.heapUnswept->liveBytes, sample.heapUnswept->FreeCommittedBytes())
                     : std::string());
 }
 
-// Gate clause 1 on WARP, in the suite: FX9 and FX3, default variants. Judged as worded and reported met or NOT MET, as W9.2's
-// video memory gates are (the verdict and its attribution are in the W9.5 receipt); a heap walk is not deterministic, so the
-// figure is evidence, not a pass/fail line of the suite. Asserted: the method (a warm-up baseline, later points, every heap
-// walked in every sample). Under AddressSanitizer the figure is not the system heap's and is printed as such.
+// Gate clause 1 on WARP, in the suite: FX9 and FX3, default variants. The gate is judged on the hardware adapter (the W9.5
+// receipt); here WARP's figures are printed, recorded, not judged, and no memory figure fails the suite (its margins on a
+// shared machine are a few percent of the bound). Asserted: the measurement is valid (a warm-up baseline, later points, every
+// walk of every sample and trace point valid, one set of skipped heaps throughout, no debugger). Under AddressSanitizer the
+// figure is not the system heap's and is printed as such.
 __declspec(noinline) inline void TestFx9AndFx3HeapRetentionAfterWarmup()
 {
     for (const auto* definition : {&PerformanceFixtures::Fx9::kDefinition, &PerformanceFixtures::Fx3::kDefinition})
@@ -336,10 +362,73 @@ __declspec(noinline) inline void TestFx9AndFx3HeapRetentionAfterWarmup()
         if constexpr (! DxUi::TestSupport::HeapWalkUsesSystemHeap())
             std::cout << "AddressSanitizer: the C++ allocator is not a process heap; the figures below are not the system heap's and are not judged\n";
         PrintRetention(run, result);
-        for (const PerformanceFixtures::MemorySample& sample : run.memory)
-            Check(sample.heap && sample.heap->failed == 0u && sample.heap->faulted == 0u && sample.heap->bounded == 0u && sample.heap->walked != 0u &&
-                      sample.heap->walked + sample.heap->skipped == sample.heap->heaps,
-                  "every sample walks every heap whose lock excludes other threads, to its end");
+        Check(result.Valid(), "every walk of the run is a valid measurement, with one set of skipped heaps throughout");
+        Check(result.walks ==
+                  run.heapTrace.size() + static_cast<size_t>(std::ranges::count_if(run.memory, [](const auto& sample) { return sample.heap.has_value(); })),
+              "the validity covers every walk, the trace points between samples included");
+    }
+}
+
+// The heaps the probe skips are named in every sample, and a run in which that set changes is not valid. A serialized heap of
+// a fixed size (its low-fragmentation front end can never be on) holding 8 MB is skipped: nothing is read from it, its bytes
+// are in no figure, its handle is in the sample's skipped set. A heap created between two walks of a run changes the set, which
+// HeapRetention::Valid refuses; a fault or a debugger makes a walk invalid.
+__declspec(noinline) inline void TestHeapWalkNamesEveryHeapItSkips()
+{
+    using DxUi::TestSupport::HeapWalkOutcome;
+    const auto before = std::make_unique<HeapWalkSample>();
+    const auto after  = std::make_unique<HeapWalkSample>();
+    DxUi::TestSupport::WalkProcessHeaps(*before);
+    const wil::unique_hheap fixed(HeapCreate(0u, 0u, 32u << 20u)); // serialized, 32 MB fixed size
+    Check(fixed != nullptr, "a fixed-size serialized heap of the test's own");
+    std::vector<void*> blocks;
+    for (int index = 0; index < 4'000; ++index)
+        blocks.push_back(HeapAlloc(fixed.get(), 0u, 2'048u)); // 8 MB
+    Check(std::ranges::none_of(blocks, [](void* block) { return block == nullptr; }), "8 MB in the fixed-size heap");
+    DxUi::TestSupport::WalkProcessHeaps(*after);
+    const DxUi::TestSupport::HeapWalkHeap* heap = nullptr;
+    for (const DxUi::TestSupport::HeapWalkHeap& entry : after->perHeap)
+        if (entry.handle == reinterpret_cast<uintptr_t>(fixed.get()))
+            heap = &entry;
+    const int64_t liveSeen = Delta(after->total.liveBytes, before->total.liveBytes);
+    std::cout << std::format(
+        "Heap walk probe, a fixed-size serialized heap holding 8 MB: outcome {}, its live bytes in the figures {}, walked live bytes moved "
+        "by {} B; before: {}; after: {}\n",
+        heap ? static_cast<int>(heap->outcome) : -1,
+        heap ? heap->figures.liveBytes : 0u,
+        liveSeen,
+        HeapCounts(DxUi::TestSupport::CountsOf(*before)),
+        HeapCounts(DxUi::TestSupport::CountsOf(*after)));
+    Check(heap != nullptr && heap->outcome == HeapWalkOutcome::Skipped && heap->figures.liveBytes == 0u,
+          "a serialized heap whose front end is off is skipped: nothing is read from it");
+    Check(after->skipped == before->skipped + 1u && after->skippedSet != before->skippedSet, "the skipped heap is counted and named in the sample");
+    Check(liveSeen < 4'000'000, "its 8 MB are in no figure (the growth the skipped set exposes)");
+    // The set changed between two walks: a run holding both is not a valid measurement.
+    PerformanceFixtures::RunRecord run;
+    run.definition = &PerformanceFixtures::Fx3::kDefinition;
+    run.heapTrace.push_back(PerformanceFixtures::HeapTracePoint{"a", 0u, before->total, DxUi::TestSupport::CountsOf(*before)});
+    run.heapTrace.push_back(PerformanceFixtures::HeapTracePoint{"a", 1u, after->total, DxUi::TestSupport::CountsOf(*after)});
+    const PerformanceFixtures::HeapRetention changed = PerformanceFixtures::EvaluateHeapRetention(run);
+    std::cout << "Heap walk probe, the skipped set changed between two walks of a run: " << changed.invalidReason << '\n';
+    Check(! changed.invalidReason.empty() && changed.invalidReason.starts_with("the set of skipped heaps changed"),
+          "a run whose set of skipped heaps changes is not a valid measurement");
+    for (void* block : blocks)
+        static_cast<void>(HeapFree(fixed.get(), 0u, block));
+    // Each other reason, on the counts of a valid walk.
+    DxUi::TestSupport::HeapWalkCounts counts = DxUi::TestSupport::CountsOf(*after);
+    Check(DxUi::TestSupport::HeapWalkInvalidReason(counts) == nullptr || counts.debuggerPresent, "the walk itself is valid (no debugger attached)");
+    for (const auto& [mutate, what] : std::initializer_list<std::pair<void (*)(DxUi::TestSupport::HeapWalkCounts&), const char*>>{
+             {[](DxUi::TestSupport::HeapWalkCounts& c) { c.faulted = 1u; }, "a heap faulted"},
+             {[](DxUi::TestSupport::HeapWalkCounts& c) { c.bounded = 1u; }, "a heap's walk did not end"},
+             {[](DxUi::TestSupport::HeapWalkCounts& c) { c.failed = 1u; }, "a heap's walk ended with an error"},
+             {[](DxUi::TestSupport::HeapWalkCounts& c) { c.truncated = true; }, "the process has more heaps than the probe lists"},
+             {[](DxUi::TestSupport::HeapWalkCounts& c) { c.debuggerPresent = true; }, "a debugger is attached"}})
+    {
+        DxUi::TestSupport::HeapWalkCounts bad = counts;
+        bad.debuggerPresent                   = false;
+        mutate(bad);
+        const char* const reason = DxUi::TestSupport::HeapWalkInvalidReason(bad);
+        Check(reason != nullptr && std::string_view(reason) == what, "each invalid walk is refused with its reason");
     }
 }
 
@@ -443,10 +532,17 @@ inline int RunReceiptCommand(int argc, wchar_t** argv)
         }
         std::cout << "Experiment" << experiment << " (test seam, set before the first phase)\n";
     }
-    const PerformanceFixtures::RunRecord run = PerformanceFixtures::RunEmbedded(fixture, fixture.variants.front(), options);
-    PrintRetention(run, PerformanceFixtures::EvaluateHeapRetention(run));
+    const PerformanceFixtures::RunRecord run           = PerformanceFixtures::RunEmbedded(fixture, fixture.variants.front(), options);
+    const PerformanceFixtures::HeapRetention retention = PerformanceFixtures::EvaluateHeapRetention(run);
+    PrintRetention(run, retention);
     PerformanceFixtures::WriteReceiptFile(
         run, std::filesystem::path(argv[3]) / (std::string(fixture.id) + "@default-embedded-" + (hardware ? "hardware" : "warp") + experiment + ".json"));
+    // The receipt is written either way (it says "valid": false and why); a measurement that is not valid fails the command.
+    if (! retention.invalidReason.empty())
+    {
+        std::fprintf(stderr, "--heap-retention-receipt: not a valid measurement: %s\n", retention.invalidReason.c_str());
+        return 1;
+    }
     return 0;
 }
 } // namespace HeapRetentionTests

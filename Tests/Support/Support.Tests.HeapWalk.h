@@ -30,12 +30,25 @@
 //   a heap created with HEAP_NO_SERIALIZE). Every other heap is listed with its handle, never locked nor walked, and counted
 //   in `skipped`; its bytes are in no figure. The figures of a walked heap are those of a heap no other thread allocated in
 //   or freed into during its walk.
+// - Nothing is read from a skipped heap. No documented call reads a heap's size without its serialization: HeapWalk,
+//   HeapCompact and HeapValidate take the lock a HEAP_NO_SERIALIZE heap does not have, and the documentation of HeapSummary
+//   (Windows 10 build 20348) says nothing about locking or serialization, so it gives no guarantee either. A skipped heap can
+//   therefore hold growth no heap figure shows (a serialized heap of a fixed size, whose front end is never on, is one: the test
+//   TestHeapWalkNamesEveryHeapItSkips holds 8 MB in one). What the probe gives instead: every sample carries the count and the
+//   identity of the skipped heaps (skippedSet) beside its figures, and a run is not a valid measurement when that set changes
+//   between two of its walks (a heap created or destroyed in the run, which then held or returned bytes unseen); a heap that
+//   was skipped for the whole run is named in each sample, and its growth shows only in private bytes, sampled beside.
+// - A walk with a debugger attached, more heaps than kHeapWalkMaximumHeaps, a heap faulted or bounded, or a walk that ended
+//   with an error is not a valid measurement (HeapWalkInvalidReason): a gate fails on it and never judges its figures.
 // - A heap another thread destroys between GetProcessHeaps and its walk, or while it is walked, is not kept alive by any
 //   lock. The query, the lock, both walks and the unlock of each heap run under a structured exception handler: an access
 //   fault there is caught, the lock is released if it was taken, the heap's figures are dropped and it is counted in
 //   `faulted`. A walk that lists more than kHeapWalkMaximumEntries entries is stopped, its figures dropped and the heap
-//   counted in `bounded`. Its test raises an access violation in the middle of the walk of a locked heap of its own: that heap
-//   is counted faulted with no figure, its lock is free again, every other heap is still walked and the process goes on.
+//   counted in `bounded`. Its test raises an access violation in the middle of the walk of a locked heap of its own, between
+//   two calls of HeapWalk: that heap is counted faulted with no figure, its lock is free again, every other heap is still
+//   walked and the process goes on. Not covered: a fault raised inside a call of HeapWalk itself (in the system's heap code
+//   while it holds the heap's internal state); the handler then runs and calls HeapUnlock, but no test shows the heap is left
+//   usable, and the probe cannot raise such a fault without corrupting a heap.
 //   Not guaranteed: an access fault is the only failure caught (any other exception is not handled here); when the system's
 //   heap code itself reports a heap corrupt (its fail-fast, which ends the process and which no handler catches), the probe
 //   cannot prevent it, and a heap destroyed under the walk could be read so; and a heap destroyed while it is walked can make
@@ -134,6 +147,21 @@ struct HeapWalkHistograms
     std::array<uint64_t, kHeapWalkSizeClasses> freeListedBytesByClass{};
 };
 
+// What became of the heaps of one walk, kept beside every figure the walk feeds (a memory sample, a trace point between two
+// samples): the counts, whether a debugger was attached, and the identity of the skipped heaps.
+struct HeapWalkCounts
+{
+    uint32_t heaps       = 0u;
+    uint32_t walked      = 0u;
+    uint32_t skipped     = 0u;
+    uint32_t faulted     = 0u;
+    uint32_t bounded     = 0u;
+    uint32_t failed      = 0u;
+    bool truncated       = false;
+    bool debuggerPresent = false;
+    uint64_t skippedSet  = 0u; // HeapWalkSample::skippedSet
+};
+
 struct HeapWalkSample
 {
     bool taken       = false;
@@ -144,7 +172,13 @@ struct HeapWalkSample
     uint32_t bounded = 0u;    // a walk did not end within kHeapWalkMaximumEntries: figures dropped
     uint32_t failed  = 0u;    // the walk ended with an error other than ERROR_NO_MORE_ITEMS (figures kept, as listed)
     bool truncated   = false; // more heaps than kHeapWalkMaximumHeaps: the rest are not walked
-    HeapWalkFigures total;    // the walked heaps only
+    // IsDebuggerPresent when the walk began. Under a debugger the system turns the low-fragmentation front end off on the heaps
+    // it creates, so every heap but the process heap is skipped: the sample is not a valid measurement.
+    bool debuggerPresent = false;
+    // The identity of the skipped heaps: a sum of a mix of each skipped handle, the same whatever the order of the list. Two
+    // samples of one run with different sets have heaps that came or went unseen between them.
+    uint64_t skippedSet = 0u;
+    HeapWalkFigures total; // the walked heaps only
     std::array<uint64_t, kHeapWalkSizeClasses> liveBytesByClass{};
     std::array<uint64_t, kHeapWalkSizeClasses> freeListedBytesByClass{};
     std::array<HeapWalkHeap, kHeapWalkMaximumHeaps> perHeap{};
@@ -298,7 +332,8 @@ inline void WalkOneHeap(HANDLE handle, HeapWalkHeap& heap, HeapWalkHistograms& h
 // Walks the heaps of the process into `sample`. Allocates nothing; the caller owns the storage (about 10 KB).
 inline void WalkProcessHeaps(HeapWalkSample& sample) noexcept
 {
-    sample = HeapWalkSample{};
+    sample                 = HeapWalkSample{};
+    sample.debuggerPresent = IsDebuggerPresent() != FALSE;
     std::array<HANDLE, kHeapWalkMaximumHeaps> heaps{};
     const DWORD count = GetProcessHeaps(static_cast<DWORD>(heaps.size()), heaps.data());
     sample.heaps      = count;
@@ -311,7 +346,16 @@ inline void WalkProcessHeaps(HeapWalkSample& sample) noexcept
         WalkOneHeap(heaps[index], heap, histograms);
         switch (heap.outcome)
         {
-            case HeapWalkOutcome::Skipped: ++sample.skipped; continue;
+            case HeapWalkOutcome::Skipped:
+            {
+                ++sample.skipped;
+                // splitmix64 of the handle: an order-independent sum identifies the set.
+                uint64_t mixed = heap.handle + 0x9E3779B97F4A7C15ull;
+                mixed          = (mixed ^ (mixed >> 30u)) * 0xBF58476D1CE4E5B9ull;
+                mixed          = (mixed ^ (mixed >> 27u)) * 0x94D049BB133111EBull;
+                sample.skippedSet += mixed ^ (mixed >> 31u);
+                continue;
+            }
             case HeapWalkOutcome::Faulted: ++sample.faulted; continue;
             case HeapWalkOutcome::Bounded: ++sample.bounded; continue;
             case HeapWalkOutcome::NotWalked: continue;
@@ -340,6 +384,38 @@ inline void WalkProcessHeaps(HeapWalkSample& sample) noexcept
         }
     }
     sample.taken = true;
+}
+
+[[nodiscard]] constexpr HeapWalkCounts CountsOf(const HeapWalkSample& sample) noexcept
+{
+    return HeapWalkCounts{sample.heaps,
+                          sample.walked,
+                          sample.skipped,
+                          sample.faulted,
+                          sample.bounded,
+                          sample.failed,
+                          sample.truncated,
+                          sample.debuggerPresent,
+                          sample.skippedSet};
+}
+
+// Why a walk is not a valid measurement, or nullptr when it is: a debugger was attached, more heaps than the probe lists, a
+// heap faulted, a walk did not end or ended with an error. A gate fails on an invalid walk; it never judges its figures.
+[[nodiscard]] constexpr const char* HeapWalkInvalidReason(const HeapWalkCounts& counts) noexcept
+{
+    if (counts.debuggerPresent)
+        return "a debugger is attached";
+    if (counts.truncated)
+        return "the process has more heaps than the probe lists";
+    if (counts.faulted != 0u)
+        return "a heap faulted";
+    if (counts.bounded != 0u)
+        return "a heap's walk did not end";
+    if (counts.failed != 0u)
+        return "a heap's walk ended with an error";
+    if (counts.walked + counts.skipped != counts.heaps)
+        return "a listed heap was neither walked nor skipped";
+    return nullptr;
 }
 
 [[nodiscard]] constexpr uint32_t LowFragmentationHeaps(const HeapWalkSample& sample) noexcept

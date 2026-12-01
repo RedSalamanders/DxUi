@@ -1604,6 +1604,16 @@ Like private bytes and working set, the heap figures
 are advisory: the determinism gate never compares them and no counted field depends on them. Warm-up phases settle process
 first-use state; they are recorded but not compared.
 
+The W9.5 heap retention gate is judged on the hardware adapter (the developer's decision of 30 November 2026): clause 1 (the
+growth of free-but-committed heap bytes after warm-up on `FX9` and `FX3`, 2 MB), the second hide (1 MB) and the idle native
+window (at most 9 MB, 9,000,000 B, private above its device stack at 1080p). WARP's figures are printed and recorded with the
+words "recorded, not judged" and carry no verdict. Those three memory figures are printed verdicts, met or NOT MET, and never
+fail a suite test: on a shared machine their margins are 1 % to 25 % of the bounds (8,916,992 B against 9,000,000 B in one
+run). What fails a test, the judged receipt command and the suite's gate check is a measurement that is not valid: a heap that
+faulted, was bounded or whose walk failed in any walk of the run (the walks taken between two samples included), a change of
+the set of skipped heaps during a run, more heaps than the probe lists, or a debugger attached to the process
+(`IsDebuggerPresent`, under which every heap but the process heap loses its low-fragmentation front end and is skipped).
+
 The determinism gate runs every built fixture twice on each of its hosts at every WARP variant (the embedded host in
 the Embedded suite, the window host in the Rendering suite) except a variant declared receipt-only: a full-size scene too
 heavy for the ordinary suites, which receipts and the timing harness run and whose consecutive receipt runs are compared
