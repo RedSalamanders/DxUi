@@ -2275,13 +2275,18 @@ through `Syntax()->Source()` (see
 A publication keeps its records, display text and spans as one immutable block per top-level block, shared with the
 publications before and after it, and a record or a string view it hands out stays valid while you hold the publication
 (or, for a parse, the `MarkdownSyntax`): hold the `std::shared_ptr`, not a pointer into it, and read records through the
-sequences, by value. A keystroke's cost no longer grows with the document. On the `FX8` typing fixture (a 7,936-unit and a
-65,280-unit document) a one-character insert or an Enter press builds only the edited block, copies no element and no
-display unit, copies at most 24 KiB into the publication and at most 24 KiB beyond the blocks it parses again, and parses
-a window of blocks, not the document. The 24 KiB is committed for `FX8`; at the editor's cap the index that every edit
-rewrites grows with the number of blocks (about 68 KB per insert for 65,528 one-line blocks). The cost is the same size for
-a small and for a large document, with two exceptions: an edit that changes a link reference definition, a footnote label
-or the spelling of a footnote reference parses and builds the whole document, and so does the first open.
+sequences, by value. A keystroke's cost grows with the top-level block that encloses it, not with the document: the parse
+reads a window from that block to the first one it can stop at, and the build rebuilds the edited block. On the `FX8`
+typing fixture (a 7,936-unit and a 65,280-unit document) a one-character insert or an Enter press builds only the edited
+block, copies no element and no display unit, copies at most 24 KiB into the publication and at most 24 KiB beyond the
+blocks it parses again, and parses a window of blocks, not the document. The 24 KiB is committed for `FX8`; at the
+editor's cap the index that every edit rewrites grows with the number of blocks (68 to 71 KB per insert for about 65,500
+one-line blocks). A keystroke in one large block costs in proportion to that block: in the last item of one list of 3,001
+items (52,900 units) it parses the whole list, about 12 to 16 ms in Release. An edit that changes a link reference
+definition, a footnote label or the spelling of a footnote reference parses and builds the whole document, and so does
+the first open: a keystroke in a definition of a document of 15,000 one-letter paragraphs takes about 40 ms in Release,
+and about 5 ms on the 65,280-unit `FX8` document with three definitions. These figures hold whether or not a definition
+is followed by text in its paragraph ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W7.1/README.md), section 8).
 `TryBuildHeadingTableOfContents()` returns Markdown links without changing the document and reports capacity
 refusal at the display-unit limit without replacing its output.
 

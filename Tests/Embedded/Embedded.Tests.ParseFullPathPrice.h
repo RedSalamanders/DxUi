@@ -7,6 +7,7 @@
 // allocation counters).
 #include <DxUi/MarkdownSyntax.h>
 #include <DxUi/RichDocument.h>
+#include <algorithm>
 #include <chrono>
 #include <format>
 #include <iostream>
@@ -28,17 +29,20 @@ inline void MeasureTyping(const char* name, const std::wstring& text, std::size_
         return parser.Published();
     };
     static_cast<void>(complete());
-    std::uint64_t blockUnits = 0u, leaves = 0u, fullReparses = 0u, reusedRoots = 0u;
-    double seconds = 0.0;
+    std::uint64_t blockUnits = 0u, leaves = 0u, fullReparses = 0u, reusedRoots = 0u, pairingReads = 0u;
+    double seconds = 0.0, best = 1e30;
     for (std::size_t insert = 0u; insert < inserts; ++insert)
     {
         const auto at = position + insert;
         document.Replace(at, at, std::wstring(1u, static_cast<wchar_t>(L'a' + insert % 26u)), {at + 1u, at + 1u});
         DxUi::Detail::WorkCounterScope scope;
-        const auto start  = std::chrono::steady_clock::now();
-        const auto syntax = complete();
-        seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const auto start   = std::chrono::steady_clock::now();
+        const auto syntax  = complete();
+        const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        seconds += elapsed;
+        best            = (std::min)(best, elapsed);
         const auto work = scope.Delta().rich;
+        pairingReads += work.markdownPairingOldNodesRead;
         blockUnits += work.markdownBlockUnitsScanned;
         leaves += work.markdownInlineLeavesParsed;
         fullReparses += work.markdownInlineFullReparses;
@@ -46,14 +50,16 @@ inline void MeasureTyping(const char* name, const std::wstring& text, std::size_
     }
     const auto n = static_cast<double>(inserts);
     std::cout << std::format("  full-path price {}: {} inserts; per insert avg: block units scanned {:.0f}, leaves parsed {:.1f}, closed roots reused {:.1f}, "
-                             "full inline reparses {:.2f}, parse time {:.3f} ms (not judged, machine busy)\n",
+                             "full inline reparses {:.2f}, pairing old nodes read {:.0f}, parse time {:.3f} ms, best {:.3f} ms (not judged, machine busy)\n",
                              name,
                              inserts,
                              static_cast<double>(blockUnits) / n,
                              static_cast<double>(leaves) / n,
                              static_cast<double>(reusedRoots) / n,
                              static_cast<double>(fullReparses) / n,
-                             1000.0 * seconds / n);
+                             static_cast<double>(pairingReads) / n,
+                             1000.0 * seconds / n,
+                             1000.0 * best);
 }
 // The first parse of a document (a parser with no previous parse): C++ allocations and bytes requested, the most this
 // thread's heap held during it and what the publication alone keeps (live bytes), after one warm-up parse so process-wide
@@ -114,6 +120,16 @@ inline void Measure()
         const auto destination = withReferences.find(L"https://example.com/one") + 19u;
         MeasureTyping("FX8 full + reference links, insert inside a definition", withReferences, destination, 40u);
         MeasureTyping("FX8 full + reference links, prose insert", withReferences, withReferences.find(L"Paragraph 40 ") + 9u, 40u);
+    }
+    // The same with each definition followed by text in its paragraph, which leaves the old nodes out of source order (W7.1).
+    {
+        auto withReferences = text;
+        withReferences.insert(withReferences.find(L"Paragraph 2 "),
+                              L"[r1]: https://example.com/one\nText after it.\n\n[r2]: https://example.com/two\nMore text.\n\n[r3]: /three\nAnd more.\n\n");
+        withReferences.insert(withReferences.find(L"Paragraph 30 "), L"Uses [one][r1], [two][r2] and [r3].\n\n");
+        const auto destination = withReferences.find(L"https://example.com/one") + 19u;
+        MeasureTyping("FX8 full + reference links followed by text, insert inside a definition", withReferences, destination, 40u);
+        MeasureTyping("FX8 full + reference links followed by text, prose insert", withReferences, withReferences.find(L"Paragraph 40 ") + 9u, 40u);
     }
 }
 } // namespace ParseFullPathPrice

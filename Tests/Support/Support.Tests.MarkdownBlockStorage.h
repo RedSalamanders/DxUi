@@ -10,6 +10,8 @@
 #include <DxUi/MarkdownSyntax.h>
 #include <DxUi/RichDocument.h>
 #include <DxUi/RichTextCommands.h>
+#include <algorithm>
+#include <chrono>
 #include <format>
 #include <iostream>
 #include <random>
@@ -19,7 +21,8 @@
 namespace MarkdownBlockStorageTests
 {
 using namespace DxUi::RichText;
-using Access = DxUi::RichText::Detail::MarkdownSyntaxAccess;
+using Access          = DxUi::RichText::Detail::MarkdownSyntaxAccess;
+namespace ParseDetail = DxUi::RichText::Detail;
 
 template <typename Check> std::shared_ptr<const MarkdownSyntax> Parse(MarkdownParser& parser, const Document& document, Check&& check)
 {
@@ -57,6 +60,218 @@ inline Sharing Compare(const MarkdownSyntax& before, const MarkdownSyntax& after
     }
     result.contiguous = runs <= 1u;
     return result;
+}
+
+// ---- 6. The pairing and the window, seen through the parser's test seam (DxUi.MarkdownSyntaxAccess.h) ------------------
+// The search the parser made for each new node's old twin until the pairing index (W7.1): bisection over the old nodes while
+// the gap is in source order, every old node of the gap otherwise. It is the reference the pairing must agree with, exactly.
+inline std::size_t ReferenceTwin(const ParseDetail::MarkdownTwinSearch& search) noexcept
+{
+    const auto& oldNodes = *search.oldNodes;
+    auto index           = search.gapFirst;
+    if (search.ordered)
+    {
+        std::size_t low = search.gapFirst, high = search.gapLast;
+        while (low < high)
+        {
+            const auto middle = low + (high - low) / 2u;
+            if (oldNodes[middle].block.source.first < search.first)
+                low = middle + 1u;
+            else
+                high = middle;
+        }
+        index = low;
+    }
+    for (; index < search.gapLast; ++index)
+    {
+        const auto old = oldNodes[index];
+        if (search.ordered && old.block.source.first != search.first)
+            break;
+        if ((*search.consumed)[index - search.gapFirst] || old.block.source.first != search.first || old.block.source.last != search.last ||
+            old.block.kind != search.kind)
+            continue;
+        if ((old.parent == MarkdownNoNode ? 0u : oldNodes[old.parent].identity) == search.parentIdentity)
+            return index;
+    }
+    return MarkdownNoNode;
+}
+
+// Installed on the calling thread for its lifetime: records each publication's window and compares every twin the parser
+// chooses with ReferenceTwin.
+class PairingProbe final : public ParseDetail::MarkdownParseObserver
+{
+public:
+    PairingProbe() noexcept : outer_(ParseDetail::markdownParseObserverForTest)
+    {
+        ParseDetail::markdownParseObserverForTest = this;
+    }
+    ~PairingProbe() override
+    {
+        ParseDetail::markdownParseObserverForTest = outer_;
+    }
+    PairingProbe(const PairingProbe&)            = delete;
+    PairingProbe& operator=(const PairingProbe&) = delete;
+    void TwinChosen(const ParseDetail::MarkdownTwinSearch& search) noexcept override
+    {
+        ++searches;
+        unorderedSearches += ! search.ordered;
+        if (ReferenceTwin(search) != search.chosen)
+            ++differences;
+    }
+    void Published(const ParseDetail::MarkdownParseWindow& published) noexcept override
+    {
+        window = published;
+        ++publications;
+    }
+    std::size_t searches{}, unorderedSearches{}, differences{}, publications{};
+    ParseDetail::MarkdownParseWindow window{};
+
+private:
+    ParseDetail::MarkdownParseObserver* outer_;
+};
+
+// Nothing of a block outside the window is copied: each block of the previous parse before the window IS (by pointer) the
+// block at the same place of the new parse, each block after it IS the block at the same place counted from the end, and no
+// block of the window is a block of the previous parse. Returns the number of shared blocks, or a failure.
+struct OutsideWindow
+{
+    std::size_t shared{};
+    std::string failure;
+};
+inline OutsideWindow CheckOutsideWindow(const MarkdownSyntax& before, const MarkdownSyntax& after, const ParseDetail::MarkdownParseWindow& window)
+{
+    const auto old = Access::Blocks(before), now = Access::Blocks(after);
+    OutsideWindow result;
+    if (! window.window)
+        return {0u, "the parse read the whole text"};
+    if (window.oldBlockCount != old.size() || window.oldBlockFirst > window.oldBlockEnd || window.oldBlockEnd > old.size())
+        return {0u,
+                std::format("the window [{}, {}) of {} blocks does not fit the previous parse's {}",
+                            window.oldBlockFirst,
+                            window.oldBlockEnd,
+                            window.oldBlockCount,
+                            old.size())};
+    const auto suffix = old.size() - window.oldBlockEnd;
+    if (now.size() < window.oldBlockFirst + suffix)
+        return {0u, "the new parse has fewer blocks than those outside the window"};
+    for (std::size_t at = 0u; at < window.oldBlockFirst; ++at)
+    {
+        if (now[at] != old[at])
+            return {result.shared, std::format("block {} before the window is not the previous parse's own", at)};
+        ++result.shared;
+    }
+    for (std::size_t at = 0u; at < suffix; ++at)
+    {
+        if (now[now.size() - suffix + at] != old[window.oldBlockEnd + at])
+            return {result.shared, std::format("block {} after the window is not the previous parse's own", window.oldBlockEnd + at)};
+        ++result.shared;
+    }
+    for (auto at = window.oldBlockFirst; at < now.size() - suffix; ++at)
+        if (std::find(old.begin(), old.end(), now[at]) != old.end())
+            return {result.shared, std::format("block {} of the window is a block of the previous parse", at)};
+    return result;
+}
+// The negative control of CheckOutsideWindow: the same window against a fresh parse of the same text, whose blocks are
+// equal in content and are not the previous parse's objects (as copies would be), must fail.
+template <typename Check>
+inline void CheckOutsideWindowCanFail(const MarkdownSyntax& before, const MarkdownSyntax& after, ParseDetail::MarkdownParseWindow window, Check&& check)
+{
+    // `window` is a copy: the fresh parse below publishes too, and a probe would record its window.
+    std::wstring text;
+    after.Source().CopyTo(text);
+    const auto fresh  = ParseText(text, check);
+    const auto copied = CheckOutsideWindow(before, *fresh, window);
+    const auto shared = CheckOutsideWindow(before, after, window);
+    check(shared.failure.empty() && shared.shared > 0u, "the control's own parse shares the blocks outside its window");
+    check(! copied.failure.empty(), "negative control: blocks equal in content but not the previous parse's objects fail the check");
+}
+
+// The pairing's cost on one edit (W7.1): old nodes it read in all and in its longest unit of work (the parse stepped one unit
+// at a time), old nodes put into its index, and the time of the same edit made again (best of three, complete parses).
+struct PairingCost
+{
+    std::size_t oldNodes{}, newNodes{}, units{};
+    std::uint64_t reads{}, longestUnit{}, indexed{};
+    bool window{};
+    double bestMilliseconds = 1e30;
+};
+template <typename Check> inline PairingCost MeasurePairing(const std::wstring& text, std::size_t at, std::wstring_view insert, Check&& check)
+{
+    Document document(text);
+    MarkdownParser parser;
+    const auto before = Parse(parser, document, check);
+    PairingCost cost;
+    cost.oldNodes = before->Nodes().size();
+    document.Replace(at, at, insert, {at + insert.size(), at + insert.size()});
+    {
+        PairingProbe probe;
+        DxUi::Detail::WorkCounterScope scope;
+        parser.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
+        while (parser.HasPendingPreparation())
+        {
+            const auto read = DxUi::Detail::Work().rich.markdownPairingOldNodesRead;
+            check(parser.Advance(1u).status != MarkdownPreparationStatus::Failed, "a pairing cost parse completes");
+            cost.longestUnit = (std::max)(cost.longestUnit, DxUi::Detail::Work().rich.markdownPairingOldNodesRead - read);
+            ++cost.units;
+        }
+        const auto work = scope.Delta().rich;
+        cost.reads      = work.markdownPairingOldNodesRead;
+        cost.indexed    = work.identityMapNodes;
+        cost.window     = probe.window.window;
+        check(probe.differences == 0u, "the pairing chooses the reference search's twin for every new node");
+    }
+    cost.newNodes = parser.Published()->Nodes().size();
+    for (std::size_t press = 0u; press < 3u; ++press)
+    {
+        document.Replace(at, at, insert, {at + insert.size(), at + insert.size()});
+        const auto start = std::chrono::steady_clock::now();
+        static_cast<void>(Parse(parser, document, check));
+        cost.bestMilliseconds = (std::min)(cost.bestMilliseconds, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+    return cost;
+}
+inline std::uint64_t CeilLog2(std::uint64_t value) noexcept
+{
+    std::uint64_t bits = 0u;
+    while ((std::uint64_t{1u} << bits) < value)
+        ++bits;
+    return bits;
+}
+// The three shapes of the pairing bound, each with its old nodes in source order and out of it (a link reference definition
+// followed by text in the same paragraph puts the paragraph's node before the definition's in node order and after it in
+// source order): a keystroke in a definition (a whole-text parse) of 65,000 units of prose and of 15,000 one-letter
+// paragraphs, and an ordinary keystroke in the last item of one list of 3,001 items (a window of the whole list).
+struct PairingShape
+{
+    std::string name;
+    std::wstring text;
+    std::size_t at{};
+    std::wstring_view insert;
+};
+inline std::vector<PairingShape> PairingShapes(bool outOfOrder, std::size_t proseUnits, std::size_t paragraphs, std::size_t items)
+{
+    std::vector<PairingShape> shapes;
+    const auto order = outOfOrder ? "out of source order" : "in source order";
+    {
+        std::wstring text = outOfOrder ? L"[key]: /target\nText after it.\n\n" : L"[key]: /target\n\n";
+        for (unsigned i = 0u; text.size() + 64u < proseUnits; ++i)
+            text += std::format(L"Para {} uses [key].\n\n", i);
+        shapes.push_back({std::format("{} units of prose, keystroke in a definition, old nodes {}", text.size(), order), text, 9u, L"x"});
+    }
+    {
+        std::wstring text = outOfOrder ? L"[key]: /target\nText after it.\n\n" : L"[key]: /target\n\n";
+        for (std::size_t i = 0u; i < paragraphs; ++i)
+            text += L"a\n\n";
+        shapes.push_back({std::format("{} one-letter paragraphs, keystroke in a definition, old nodes {}", paragraphs, order), text, 9u, L"x"});
+    }
+    {
+        std::wstring text = outOfOrder ? L"- [key]: /target\n  Text after it.\n" : L"- [key]: /target\n";
+        for (std::size_t item = 0u; item < items; ++item)
+            text += std::format(L"- item {} [key]\n", item);
+        const auto at = text.size() - 1u;
+        shapes.push_back({std::format("one list of {} items, keystroke in the last item, old nodes {}", items + 1u, order), text, at, L"z"});
+    }
+    return shapes;
 }
 
 // ---- 1. Sharing after one-character and structural edits ---------------------------------------------------------------
@@ -99,10 +314,13 @@ template <typename Check> inline void SharingAfterEdits(Check&& check)
         const auto beforeDigest = Revision5Shapes::Hash(*before);
         const auto selection    = item.first + item.insert.size();
         document.Replace(item.first, item.last, item.insert, {selection, selection});
+        PairingProbe probe;
         DxUi::Detail::WorkCounterScope scope;
         const auto after   = Parse(parser, document, check);
         const auto work    = scope.Delta().rich;
         const auto sharing = Compare(*before, *after);
+        const auto window  = probe.window; // the fresh parse below publishes too
+        const auto outside = CheckOutsideWindow(*before, *after, window);
         MarkdownParser fresh;
         fresh.Begin(document.Text(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto expected   = MarkdownParseReuseTests::Complete(fresh, check);
@@ -117,11 +335,17 @@ template <typename Check> inline void SharingAfterEdits(Check&& check)
                                  work.markdownBytesCopied,
                                  difference.empty() ? "" : " DIFFERENCE " + difference);
         check(difference.empty(), "a parse that shares blocks publishes what a fresh parse publishes");
-        check(work.markdownNodesCopied == 0u, "no node is copied from the previous parse");
         check(item.windowParse == (work.markdownInlineFullReparses == 0u), "an edit with document-wide effect takes the full path, any other a window");
         if (item.windowParse)
+        {
             check(sharing.contiguous && sharing.rebuilt <= item.maximumRebuilt && sharing.shared + sharing.rebuilt == sharing.blocks,
                   "only the blocks around the edit are rebuilt; every other block of the new parse IS the previous parse's");
+            if (! outside.failure.empty())
+                std::cout << std::format("  W7.1 sharing {}: {}\n", item.name, outside.failure);
+            check(outside.failure.empty() && outside.shared == sharing.shared,
+                  "nothing outside the window is copied: every block of the previous parse outside it IS the new parse's block at its place");
+            CheckOutsideWindowCanFail(*before, *after, window, check);
+        }
         check(Revision5Shapes::Hash(*before) == beforeDigest, "a held parse reads its old values after the next one exists");
     }
 }
@@ -403,5 +627,278 @@ template <typename Check> inline void RetentionBesideALargeBlock(Check&& check)
     }
     std::cout << std::format("  W7.1 retention beside a large block: worst retained/live text {:.2f}, bound violations {}\n", worst, violations);
     check(violations == 0u, "small blocks made beside a large one never keep its window alive beyond the bound");
+}
+
+// ---- 7. The pairing chooses the reference search's twin (W7.1) --------------------------------------------------------
+// A generator of block-edge edits, a third source of documents beside the parse oracle's two: fragments chosen for effects
+// that cross a block edge (leaves without a closing blank line, containers continued lazily, runs of blank lines, definitions
+// followed by text, footnotes), edits at top-level block edges and line starts, whole-block deletions, undo and redo, LF,
+// CRLF, CR or mixed line ends, on a tracked and a string parser. Every twin either parser chooses is compared with
+// ReferenceTwin by a PairingProbe.
+inline constexpr std::array<std::wstring_view, 64> kEdgeFragments{
+    L"Para one\n",
+    L"Para two line\nsecond line\n",
+    L"\n",
+    L"\n\n",
+    L"\n\n\n",
+    L" \n",
+    L"\t\n",
+    L"  \t \n",
+    L"# Heading\n",
+    L"## Heading [a] *x*\n",
+    L"***\n",
+    L"- - -\n",
+    L"---\n",
+    L"===\n",
+    L"```\n",
+    L"```js\ncode\n```\n",
+    L"~~~\nopen\n",
+    L"````\n```\n````\n",
+    L"    indented\n",
+    L"\tcode\n",
+    L"> quote\n",
+    L"> quote\nlazy\n",
+    L"> [!NOTE]\n> body\n",
+    L">\n",
+    L"- item\n",
+    L"- item\n  more\n",
+    L"* star\n",
+    L"1. one\n",
+    L"2) two\n",
+    L"- [ ] task\n",
+    L"a | b\n",
+    L"--- | ---\n",
+    L"| x | y |\n|---|---|\n| 1 | 2 |\n",
+    L"<div>\n",
+    L"</div>\n",
+    L"<!--\n",
+    L"-->\n",
+    L"<pre>\n",
+    L"</pre>\n",
+    L"<?x\n?>\n",
+    L"<custom-tag>\n",
+    L"$$\n",
+    L"$$\nx\n$$\n",
+    L"[a]: /url\n",
+    L"[A]: /shadow \"T\"\n",
+    L"[b]:\n  /multi\n  'title'\n",
+    L"[a]\n",
+    L"Use [a] and [b] and [c][a].\n",
+    L"[^n]: note\n",
+    L"[^n]:\n    indented note\n",
+    L"[^m]: other [^n]\n",
+    L"Ref[^n] and[^m] and [^zz].\n",
+    L"Term\n: Definition\n",
+    L"*[HTML]: Hyper Text\n",
+    L"HTML text\n",
+    L"\\\n",
+    L"text with \\* and &amp; and &#x1F600;\n",
+    L"<span>inline</span> https://example.com\n",
+    L"[[Wiki|label]]\n",
+    L"+++\n",
+    L"---\n",
+    L"a  \nb\n",
+    L"`code\nspan`\n",
+    L"**strong\nacross** lines\n",
+};
+inline constexpr std::array<std::wstring_view, 52> kEdgeInserts{
+    L"\n",    L"\r",          L"\r\n",      L"\n\n",      L" ",        L"\t",      L"a",        L"-",     L"=",           L"*",         L">",
+    L"> ",    L"- ",          L"1. ",       L"    ",      L"#",        L"# ",      L"`",        L"```",   L"```\n",       L"~~~\n",     L"---\n",
+    L"===\n", L"--- | ---\n", L"|",         L"<div>\n",   L"</div>\n", L"<!--\n",  L"-->\n",    L"$$\n",  L"[a]: /new\n", L"[A]: /x\n", L"[a]",
+    L"[^n]",  L"[^N]",        L"[^n]: z\n", L"[^q]: q\n", L"",         L"\\",      L"&amp;",    L"[",     L"]",           L":",         L"\r\r",
+    L"\n\r",  L"  \n",        L"\t\n",      L"+++\n",     L"Para\n",   L"<pre>\n", L"</pre>\n", L"***\n",
+};
+
+struct TwinComparison
+{
+    std::size_t edits{}, searches{}, unorderedSearches{}, differences{};
+    TwinComparison& operator+=(const TwinComparison& other) noexcept
+    {
+        edits += other.edits;
+        searches += other.searches;
+        unorderedSearches += other.unorderedSearches;
+        differences += other.differences;
+        return *this;
+    }
+};
+inline TwinComparison Compared(const PairingProbe& probe, std::size_t edits) noexcept
+{
+    return {edits, probe.searches, probe.unorderedSearches, probe.differences};
+}
+inline std::wstring WithLineEnds(std::wstring_view text, std::size_t mode, std::mt19937_64& random)
+{
+    std::wstring out;
+    for (const auto c : text)
+        if (c != L'\n')
+            out += c;
+        else
+        {
+            const auto m = mode == 3u ? random() % 3u : mode;
+            out += m == 0u ? L"\n" : m == 1u ? L"\r\n" : L"\r";
+        }
+    return out;
+}
+template <typename Check> inline TwinComparison CompareTwinsOnEdgeEdits(std::uint64_t seed, std::size_t edits, MarkdownProfile profile, Check&& check)
+{
+    std::mt19937_64 random(seed);
+    const auto pick = [&](std::size_t count) { return static_cast<std::size_t>(random() % (std::max<std::size_t>)(count, 1u)); };
+    const auto ends = pick(5u) % 4u;
+    std::wstring text;
+    for (std::size_t piece = 0u, count = seed % 2u ? 10u + pick(40u) : 80u + pick(160u); piece < count; ++piece)
+        text += kEdgeFragments[pick(kEdgeFragments.size())];
+    text = WithLineEnds(text, ends, random);
+    PairingProbe probe;
+    Document document(text);
+    MarkdownParser tracked, strings;
+    tracked.Begin(document.Snapshot(), document.Revision(), profile);
+    auto previous = MarkdownParseReuseTests::Complete(tracked, check);
+    strings.Begin(document.Text(), document.Revision(), profile);
+    static_cast<void>(MarkdownParseReuseTests::Complete(strings, check));
+    std::size_t applied = 0u;
+    for (std::size_t step = 0u; step < edits; ++step)
+    {
+        const auto current = std::wstring(document.Text());
+        const auto length  = current.size();
+        bool changed{};
+        const auto operation = pick(100u);
+        if (operation < 3u && document.CanUndo())
+            changed = document.Undo();
+        else if (operation < 5u && document.CanRedo())
+            changed = document.Redo();
+        else
+        {
+            const auto roots = previous->Blocks();
+            const auto where = pick(12u);
+            std::size_t first{}, last{};
+            if (where < 4u && roots.size())
+            {
+                // At a root entry's edge, or one unit either side.
+                const auto& root = roots[pick(roots.size())];
+                first            = pick(2u) ? root.source.first : root.source.last;
+                const auto nudge = pick(4u);
+                if (nudge == 1u && first > 0u)
+                    --first;
+                else if (nudge == 2u && first < length)
+                    ++first;
+            }
+            else if (where == 4u)
+                first = 0u;
+            else if (where == 5u)
+                first = length;
+            else if (where < 8u)
+            {
+                first = pick(length + 1u);
+                while (first > 0u && current[first - 1u] != L'\n' && current[first - 1u] != L'\r')
+                    --first;
+            }
+            else
+                first = pick(length + 1u);
+            std::wstring insert;
+            const auto kind = pick(24u);
+            if (kind < 12u)
+            {
+                insert = kEdgeInserts[pick(kEdgeInserts.size())];
+                if (pick(3u) == 0u)
+                    insert += kEdgeInserts[pick(kEdgeInserts.size())];
+            }
+            else if (kind < 16u)
+            {
+                insert = kEdgeFragments[pick(kEdgeFragments.size())];
+                if (pick(2u))
+                    insert += kEdgeFragments[pick(kEdgeFragments.size())];
+                if (pick(3u) == 0u && insert.size() > 1u)
+                    insert = insert.substr(0u, 1u + pick(insert.size()));
+                insert = WithLineEnds(insert, ends, random);
+            }
+            last = first;
+            if (kind >= 16u || pick(5u) == 0u)
+            {
+                const auto mode = pick(5u);
+                if (mode == 0u)
+                    last = first + 1u + pick(12u);
+                else if (mode == 1u && roots.size())
+                {
+                    // Whole root entries, one or several.
+                    const auto from = pick(roots.size());
+                    const auto to   = (std::min)(roots.size() - 1u, from + pick(4u));
+                    first           = roots[from].source.first;
+                    last            = roots[to].source.last;
+                }
+                else if (mode == 2u)
+                    last = first + pick(400u);
+                else
+                {
+                    last = first;
+                    while (last < length && current[last] != L'\n' && current[last] != L'\r')
+                        ++last;
+                    if (last < length)
+                        ++last;
+                }
+            }
+            first = (std::min)(first, length);
+            last  = (std::max)((std::min)(last, length), first);
+            while (first > 0u && ! IsEditBoundary(current, first))
+                --first;
+            while (last < length && ! IsEditBoundary(current, last))
+                ++last;
+            if (length - (last - first) + insert.size() > 9000u)
+            {
+                first = 0u;
+                last  = length / 2u;
+                while (last < length && ! IsEditBoundary(current, last))
+                    ++last;
+                insert.clear();
+            }
+            if (document.TryReplace(first, last, insert, {first + insert.size(), first + insert.size()}, changed) != SourceResult::Success)
+                changed = false;
+        }
+        if (! changed)
+            continue;
+        tracked.Begin(document.Snapshot(), document.Revision(), profile);
+        previous = MarkdownParseReuseTests::Complete(tracked, check);
+        strings.Begin(document.Text(), document.Revision(), profile);
+        static_cast<void>(MarkdownParseReuseTests::Complete(strings, check));
+        ++applied;
+    }
+    return Compared(probe, applied);
+}
+
+// The pairing cost shapes, smaller, under random single edits (typed units, line breaks, deletions anywhere, the definition
+// included): the old nodes of the whole-text parses and of the windows are in source order or out of it.
+template <typename Check> inline TwinComparison CompareTwinsOnPairingShapes(std::uint64_t seed, std::size_t edits, Check&& check)
+{
+    TwinComparison total;
+    std::mt19937_64 random(seed);
+    const auto pick = [&](std::size_t count) { return static_cast<std::size_t>(random() % (std::max<std::size_t>)(count, 1u)); };
+    for (const bool outOfOrder : {false, true})
+        for (const auto& shape : PairingShapes(outOfOrder, 4096u, 400u, 200u))
+        {
+            PairingProbe probe;
+            Document document(shape.text);
+            MarkdownParser parser;
+            static_cast<void>(Parse(parser, document, check));
+            std::size_t applied = 0u;
+            for (std::size_t step = 0u; step < edits; ++step)
+            {
+                const auto current = std::wstring(document.Text());
+                const auto length  = current.size();
+                // Half the edits next to the shape's own keystroke, the rest anywhere.
+                auto first = pick(2u) ? (std::min)(length, shape.at + pick(24u)) : pick(length + 1u);
+                auto last  = pick(4u) == 0u ? first + 1u + pick(8u) : first;
+                last       = (std::min)(last, length);
+                while (first > 0u && ! IsEditBoundary(current, first))
+                    --first;
+                while (last < length && ! IsEditBoundary(current, last))
+                    ++last;
+                const auto insert = kEdgeInserts[pick(kEdgeInserts.size())];
+                bool changed{};
+                if (document.TryReplace(first, last, insert, {first + insert.size(), first + insert.size()}, changed) != SourceResult::Success || ! changed)
+                    continue;
+                static_cast<void>(Parse(parser, document, check));
+                ++applied;
+            }
+            total += Compared(probe, applied);
+        }
+    return total;
 }
 } // namespace MarkdownBlockStorageTests

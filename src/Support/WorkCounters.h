@@ -158,28 +158,27 @@
     X(rich, diagramPreparations) /* Native diagram paint objects begun by a semantic geometry preparation (not carried). */                                    \
     X(rich,                                                                                                                                                    \
       displayUnitsWritten) /* Display UTF-16 units a semantic build emitted from syntax; units copied from reused blocks are semanticDisplayUnitsCopied. */    \
-    X(rich, documentBytesCopied)  /* Bytes of a RichTextEditor's own source or display text copied into a string: slices, flattens, text-input copies. */      \
-    X(rich, documentFlattens)     /* Copies of an editor's whole non-empty source or display text (a subset of documentBytesCopied). */                        \
-    X(rich, edgeConnectorDraws)   /* Direct2D draw calls that stroked a flowchart edge's connector (one DrawGeometry per edge; W7.7). */                       \
-    X(rich, edgesDrawn)           /* Flowchart edges whose connector a paint drew: the denominator of edgeConnectorDraws. */                                   \
-    X(rich, elementsBuilt)        /* Semantic elements a semantic document build created. */                                                                   \
-    X(rich, hoveredTitleCalls)    /* RichTextEditor::HoveredTitle resolutions: the hover title under a point, for the host's tooltip. */                       \
-    X(rich, hoverScanElements)    /* Semantic elements a pointer-hover lookup tested one by one; the prepared hover index adds none. */                        \
-    X(rich, identityMapNodes)     /* Nodes or boxes inserted into an identity map to pair an old revision with a new one; block-range pairing adds none. */    \
-    X(rich, imageUploadBytes)     /* Pixel bytes rich-image preparation uploaded into Direct2D bitmaps (creation with pixels or CopyFromMemory). */            \
-    X(rich, luminanceEvaluations) /* Relative-luminance evaluations (up to three std::pow each) that math and diagram contrast decisions ran (W7.7). */        \
+    X(rich, documentBytesCopied)       /* Bytes of a RichTextEditor's own source or display text copied into a string: slices, flattens, text-input copies. */ \
+    X(rich, documentFlattens)          /* Copies of an editor's whole non-empty source or display text (a subset of documentBytesCopied). */                   \
+    X(rich, edgeConnectorDraws)        /* Direct2D draw calls that stroked a flowchart edge's connector (one DrawGeometry per edge; W7.7). */                  \
+    X(rich, edgesDrawn)                /* Flowchart edges whose connector a paint drew: the denominator of edgeConnectorDraws. */                              \
+    X(rich, elementsBuilt)             /* Semantic elements a semantic document build created. */                                                              \
+    X(rich, hoveredTitleCalls)         /* RichTextEditor::HoveredTitle resolutions: the hover title under a point, for the host's tooltip. */                  \
+    X(rich, hoverScanElements)         /* Semantic elements a pointer-hover lookup tested one by one; the prepared hover index adds none. */                   \
+    X(rich, identityMapNodes)          /* Old Markdown nodes put into the pairing index of a gap out of source order (W7.1); a gap in order adds none. */      \
+    X(rich, imageUploadBytes)          /* Pixel bytes rich-image preparation uploaded into Direct2D bitmaps (creation with pixels or CopyFromMemory). */       \
+    X(rich, luminanceEvaluations)      /* Relative-luminance evaluations (up to three std::pow each) that math and diagram contrast decisions ran (W7.7). */   \
     X(rich, markdownBlockUnitsScanned) /* Source units the Markdown block scanner stepped over; blocks shared with the previous parse add none. */             \
     X(rich, markdownBytesCopied)       /* Bytes a Markdown parse wrote into its publication beyond the blocks it rebuilt: index leaves, root, storage object,  \
                                           document-wide tables. */                                                                                             \
     X(rich, markdownFrontMatterValidations)       /* YAML or TOML front-matter validations a Markdown parse ran. */                                            \
     X(rich, markdownFrontMatterValidationsReused) /* Front-matter results a Markdown parse kept from its previous parse (unchanged envelope, shared or parsed  \
                                                      again). */                                                                                                \
-    X(rich, markdownInlineFullReparses) /* Markdown parses with a previous parse that rebuilt every leaf's inlines (reference definitions changed). */         \
-    X(rich, markdownInlineLeavesCopied) /* Leaves whose inline forest a Markdown parse copied from its previous parse (none since W7.1: blocks are shared). */ \
-    X(rich, markdownInlineLeavesParsed) /* Leaves and opaque HTML blocks whose inlines a Markdown parse built from source. */                                  \
-    X(rich, markdownInlineUnitsScanned) /* Source units inline parsing read to build parsed leaves and opaque HTML blocks; copied leaves add none. */          \
+    X(rich, markdownInlineFullReparses)      /* Markdown parses with a previous parse that rebuilt every leaf's inlines (reference definitions changed). */    \
+    X(rich, markdownInlineLeavesParsed)      /* Leaves and opaque HTML blocks whose inlines a Markdown parse built from source. */                             \
+    X(rich, markdownInlineUnitsScanned)      /* Source units inline parsing read to build parsed leaves and opaque HTML blocks; copied leaves add none. */     \
     X(rich, markdownLexicalUnitsScanned)     /* Source units the Markdown lexical scanner stepped over; blocks shared with the previous parse add none. */     \
-    X(rich, markdownNodesCopied)             /* Block and inline nodes a Markdown parse copied, shifted, from its previous parse. */                           \
+    X(rich, markdownPairingOldNodesRead)     /* Old nodes the Markdown identity pairing read: joining, indexing and searching its gap (W7.1). */               \
     X(rich, markdownParses)                  /* Markdown parse preparations staged (MarkdownParser::Begin and its variants that did not coalesce). */          \
     X(rich, markdownReferenceUnitsRead)      /* Source units link reference definition extraction (blocks) and collection (inlines) read. */                   \
     X(rich, markdownRootTriviaUnitsScanned)  /* Source units of trivia lines between top-level blocks the root partition scanned; shared lines add none. */    \

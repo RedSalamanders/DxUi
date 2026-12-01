@@ -7,8 +7,9 @@ the incremental parse rules before it, and the rich-text counters of
 
 The change: a Markdown parse and a semantic publication each keep their source and records as one immutable block per
 top-level block behind a two-level index. After an edit the parser parses a window of blocks and the semantic builder builds
-the edited blocks; every other block, on both sides, is the previous parse's or publication's own, shared by pointer. A
-keystroke no longer builds, copies or visits the document. Measured on `FX8` (a one-character insert, per step):
+the edited blocks; every other block, on both sides, is the previous parse's or publication's own, shared by pointer. On
+`FX8` a keystroke no longer builds, copies or visits the document; in general its cost grows with the top-level block
+that encloses it, and with the whole text for the edits of section 4. Measured on `FX8` (a one-character insert, per step):
 - Elements built: **2** against 1,712 on the 65,280-unit document (224 on the 7,936-unit one); display units written:
   **134** against 53,880 (prose insert).
 - Elements and display units copied from the previous publication: **0**.
@@ -18,7 +19,9 @@ keystroke no longer builds, copies or visits the document. Measured on `FX8` (a 
 
 The 24 KiB figures and every other bound are **committed for `FX8`**. They are not met at the editor's cap on a document of
 the smallest blocks, for an insert in a list item of the derived list document, or for an edit inside a link reference
-definition or a footnote label (section 4).
+definition or a footnote label (section 4). Section 8 records the corrections of 30 November 2026: the identity pairing
+was quadratic when the old nodes were out of source order (now bounded by a logarithm), two counters nothing wrote were
+removed, and three figures or sentences of this receipt were measured again.
 
 Environment:
 - Source: this change on integration tip `865920871` (the parser's block storage); `after` below is the tree of the commit
@@ -55,8 +58,8 @@ Every line is asserted by the `Embedded` suite (`TestFx8RebuildsOnlyTheEditedBlo
 | `semanticBytesCopied` | at most 24 KiB (24,576 B) | 10,664 | 10,680 | 12,360 | 12,376 | met |
 | `markdownBytesCopied` | at most 24 KiB beyond the rebuilt window | 3,496 | 3,536 | 6,472 | 6,520 | met |
 | `markdownSourceUnitsCopied` | at most the enclosing block + the next | 1,501 | 1,501 | 13,001 | 13,001 | met |
-| `markdownNodesCopied` | 0 | 0 | 0 | 0 | 0 | met |
-| identity map nodes | 0 | 0 | 0 | 0 | 0 | met |
+| blocks outside the window | each the previous parse's own object (compared by pointer) | all | all | all | all | met |
+| `identityMapNodes` (pairing index entries) | 0 | 0 | 0 | 0 | 0 | met |
 | semantic full builds | 0 | 0 | 0 | 0 | 0 | met |
 | parser whole-text parses | 0 | 0 | 0 | 0 | 0 | met |
 | map bytes at the cap | at most display text + spans (`TestSemanticProjectionPerInsertWorkAtCapacity`) | 192,666 against 192,666 | 192,666 against 192,666 | (one document at the cap, not per shape) | | met |
@@ -95,17 +98,20 @@ The map line: `TestSemanticProjectionPerInsertWorkAtCapacity` (`EditorControls`,
 (Release and Debug; the former dense map was 1,328,608 B). Its per-insert figures there: elements built 3.0 (edited block
 2.0), display units written 116.5 (edited block 116.5), identity map nodes 0.
 
-Every line of the table is met on `FX8`. Each assertion fails when its bound is violated: for each counter the test was
-run once with its bound lowered below the measured value (a bound of 0 cannot be lowered, so one unit was added to the
-observed value instead), the run failed on that line, and the seam was removed before the commit
-([negative-controls.txt](receipts/negative-controls.txt)).
+Every line of the table is met on `FX8`. The lowered-bound runs of [negative-controls.txt](receipts/negative-controls.txt)
+(each of the 15 asserted lines run once with its bound below the measured value) show only that each line is wired to its
+counter: a line on a counter that nothing writes passes them and can still never fail. Section 8 states, for each of the
+15 lines, the change of the product that makes it fail; the line `markdownNodesCopied` is replaced there by the pointer
+comparison of the blocks outside the window, and two semantic lines remain that no product change can fail.
 
 ## 2. Before and after
 
 Per step, maximum over each phase's steps, `before` to `after`. `before` is `67f4761aa`; `not counted` means the counter
 did not exist there. Its build rebuilt the whole document on every edit, so every element and display unit counted as
 built and none as copied or shared, and the parser, which parsed the whole text, had no counters; the intermediate figures of
-the landed commits are in section 2a. Receipts: [receipts](receipts/README.md).
+the landed commits are in section 2a. Receipts: [receipts](receipts/README.md). The rows `markdownNodesCopied` and
+`markdownInlineLeavesCopied` these tables had are removed: nothing in the library wrote either counter, so their 0 was
+true by construction and not measured, and both counters are gone (section 8).
 
 ### FX8 full (65,280 units), Release
 
@@ -118,8 +124,6 @@ the landed commits are in section 2a. Receipts: [receipts](receipts/README.md).
 | `semanticBytesCopied` | not counted to 12,136 | not counted to 12,360 | not counted to 12,248 | not counted to 12,248 |
 | `markdownBytesCopied` | not counted to 3,624 | not counted to 6,472 | not counted to 3,672 | not counted to 3,880 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 12,931 | not counted to 122 |
-| `markdownNodesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
-| `markdownInlineLeavesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | identity map nodes | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | `semanticIncrementalBuilds` | not counted to 1 | not counted to 1 | not counted to 1 | not counted to 1 |
 | whole-text parses | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
@@ -136,8 +140,6 @@ the landed commits are in section 2a. Receipts: [receipts](receipts/README.md).
 | `semanticBytesCopied` | not counted to 10,440 | not counted to 10,664 | not counted to 10,552 | not counted to 10,552 |
 | `markdownBytesCopied` | not counted to 3,176 | not counted to 3,336 | not counted to 3,352 | not counted to 3,384 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 1,431 | not counted to 122 |
-| `markdownNodesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
-| `markdownInlineLeavesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | identity map nodes | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | `semanticIncrementalBuilds` | not counted to 1 | not counted to 1 | not counted to 1 | not counted to 1 |
 | whole-text parses | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
@@ -154,8 +156,6 @@ the landed commits are in section 2a. Receipts: [receipts](receipts/README.md).
 | `semanticBytesCopied` | not counted to 12,152 | not counted to 12,376 | not counted to 12,264 | not counted to 12,264 |
 | `markdownBytesCopied` | not counted to 3,664 | not counted to 6,520 | not counted to 3,712 | not counted to 3,920 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 12,931 | not counted to 122 |
-| `markdownNodesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
-| `markdownInlineLeavesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | identity map nodes | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | `semanticIncrementalBuilds` | not counted to 1 | not counted to 1 | not counted to 1 | not counted to 1 |
 | whole-text parses | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
@@ -172,8 +172,6 @@ the landed commits are in section 2a. Receipts: [receipts](receipts/README.md).
 | `semanticBytesCopied` | not counted to 10,456 | not counted to 10,680 | not counted to 10,568 | not counted to 10,568 |
 | `markdownBytesCopied` | not counted to 3,216 | not counted to 3,376 | not counted to 3,392 | not counted to 3,424 |
 | `markdownSourceUnitsCopied` | not counted to 136 | not counted to 141 | not counted to 1,431 | not counted to 122 |
-| `markdownNodesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
-| `markdownInlineLeavesCopied` | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | identity map nodes | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
 | `semanticIncrementalBuilds` | not counted to 1 | not counted to 1 | not counted to 1 | not counted to 1 |
 | whole-text parses | not counted to 0 | not counted to 0 | not counted to 0 | not counted to 0 |
@@ -193,8 +191,8 @@ compared with this receipt.
 | C++ allocations per prose insert, `FX8` full, Release: 24,725 to 16,272 (that commit's before is the parent) | `865920871` | 16,277 maximum, 16,272 average, after | yes (after); before differs: this receipt's before is `67f4761aa`, 115,529 |
 | elements built 1,712 (full) and 224 (default), copied 1,712 to 0 and 224 to 0 | `78f6c7c6a` | built 1,712 and 224 before, 2 after; copied 0 after | yes (before there is the build count of the base) |
 | first full parse of `FX8` full, Release: 14,442 allocations, 7,261,087 B requested, peak 2,863,011 B, retained 904,867 B (after) | `865920871` | the same four figures | yes |
-| the adversarial document at the cap: 68,584 B per insert | `865920871` | 68,584 B | yes |
-| list item with a list added: 201 units copied against 160 | `865920871` | 201 against 160 | yes |
+| the adversarial document at the cap: 68,584 B per insert | `865920871` | 68,584 B at the start and the middle of a fresh parse; at most 71,288 B over 15 positions (section 8) | no: 68,584 B is not the maximum |
+| list item with a list added: 201 units copied against 160 | `865920871` | 201 on average of 40 inserts, at most 222, against 121 to 160 | no: 201 is the average |
 | fence insert: lexical units 12,941 against a bound of 13,121 | `865920871` | 12,941 against 13,121 | yes |
 | insert inside a link reference definition, `FX8` full with three definitions: 7.6 ms against 4.4 ms (shared machine, not judged) | `865920871` | 6.337 ms (the test's own run, machine busy, not judged); the 4.4 ms before is not re-measured | order of magnitude; not judged |
 
@@ -222,30 +220,39 @@ build against a baseline build of `67f4761aa`. It changes the power plan and was
 ## 4. What is not met, and where
 
 The 24 KiB figures and every other bound of the gate are committed for `FX8` and met there (section 1). They are not met
-in three other places, which the item states and accepts:
+in three other places, which the item states and accepts. The first two (the parser's index at the cap and the derived list
+document) are limits the developer accepted on 30 November 2026: neither a deeper index nor a change of the retention rule is
+made for them.
 
 1. **A document at the editor's cap made of the smallest blocks, because the index root is rewritten on every edit.**
-   - The parser's index: 65,528 blank lines, one stored block each, 1,024 leaves: **68,584 bytes** of
-     `markdownBytesCopied` per insert, mostly the 64 KiB root, against the 24 KiB committed for `FX8`.
-     (Re-measured by `TestFx8BlockStorage`, Release and Debug: 65,528 blocks, 1,024 leaves, a 65,536-byte root, 68,584 B copied per insert at most.)
+   - The parser's index: 65,528 blank lines, one stored block each, 1,024 leaves: **68,584 to 71,288 bytes** of
+     `markdownBytesCopied` per insert, mostly the 64 KiB root, against the 24 KiB committed for `FX8`. 68,584 B is an
+     insert at the start or in the middle of a leaf; an insert that rebuilds two leaves writes more: 71,240 B on the last
+     block of a leaf, 71,288 B at the document's end (fresh parses of a 65,512-line document), 71,272 B next to the first
+     leaf boundary after earlier inserts (`TestFx8BlockStorage`, 15 positions, each on a fresh parse and then in turn on one
+     session; section 8).
    - The semantic index: a publication of up to 32,768 top-level blocks has 512 to 2,048 leaves (16 to 64 blocks each) and a
      root of one 88-byte entry per leaf, so **45 to 180 KB** of root, rewritten on every edit. This is an estimate from the
      entry size (`sizeof` of the root entry and the leaf bounds), **not measured**: no test builds a document of 32,768
      top-level blocks.
    - The semantic map at the cap is not affected: `TestSemanticProjectionPerInsertWorkAtCapacity` holds the map's bytes to
      at most its display text plus spans on a 64 Ki-unit document (192,666 B against 192,666 B).
-2. **The derived list document: 201 source units copied against a bound of 160.** An insert in a list item of `FX8` with a
-   list added (the parser tests' `WithFrontMatterAndList`) copies 201 source units against 160 for its enclosing block and
-   the next. The half rule is the price: a block keeps its parse's text buffer only if it uses at least half of it, and the
+2. **The derived list document: 201 source units copied on average and 222 at most, against a bound of 121 to 160.** An
+   insert in a list item of `FX8` with a list added (the parser tests' `WithFrontMatterAndList`) copies 201 source units on
+   average of 40 inserts and 222 at the last, against 121 to 160 for its enclosing block and the next (the block grows with
+   each insert). The half rule is the price: a block keeps its parse's text buffer only if it uses at least half of it, and the
    item's own store is a copy. The rule is what bounds the text a publication keeps alive (at most twice its live text plus
-   the text of its last full parse). (Re-measured by `TestFx8ParserInsertKinds`, 40 inserts per shape, both shapes: 201 source units copied per insert against a bound of 121 to 160 for the enclosing block plus the next.)
+   the text of its last full parse). (Re-measured by `TestFx8ParserInsertKinds`, 40 inserts per shape, both shapes: 201 source units copied per insert on average and 222 at most, against a bound of 121 to 160 for the enclosing block plus the next.)
 3. **A changed link reference definition or footnote label, and the first open.** An edit inside a link reference
    definition (or one that changes a footnote label or the spelling of a footnote reference) parses the whole text and
-   builds the whole semantic document; the first open parses and builds all of the document. Neither is a keystroke on
-   `FX8`.
+   builds the whole semantic document; the first open parses and builds all of the document. An edit of a footnote
+   definition's body that keeps its label is a window parse. Neither is a keystroke on `FX8`.
 
-These are the only places where the cost of a keystroke still grows with the document, or exceeds the figure committed
-for `FX8`.
+Elsewhere a keystroke's cost grows with the top-level block that encloses it (with the blocks the window must take with
+it), not with the document: a keystroke in the last item of one list of 3,001 items parses the whole list. These are the
+places where the cost of a keystroke grows with the document, or exceeds the figure committed for `FX8`. Until the
+correction of section 8, the pairing of old and new nodes also grew with the square of the parsed window when its old
+nodes were out of source order.
 
 ## 5. Costs the item accepted
 
@@ -256,7 +263,7 @@ for `FX8`.
 | the same: peak live bytes | 2,692,751 to 2,863,011 (+6.3 %) | as measured by `865920871` |
 | the same: retained bytes after the parse | 2,017,884 to 904,867 (-55 %) | as measured by `865920871` |
 | The first full semantic build: C++ allocations | +4.8 % Debug, +9 % Release | as measured by `78f6c7c6a` |
-| One keystroke inside a link reference definition (a whole-text parse), `FX8` full with three definitions, Release, shared machine, not judged | about 7.6 ms against 4.4 ms before (a prose insert in the same document: 0.03 ms against 1.2 ms) | as measured by `865920871` |
+| One keystroke inside a link reference definition (a whole-text parse), `FX8` full with three definitions, Release, shared machine, not judged | about 7.6 ms against 4.4 ms before (a prose insert in the same document: 0.03 ms against 1.2 ms) | as measured by `865920871`; measured again on 30 November 2026 (section 8): 5.2 ms best and 6.3 ms average with the old nodes in source order, 4.9 ms best and 5.4 ms average with each definition followed by text (28.3 ms best before the correction) |
 | Lexical units scanned by a fence insert, `FX8` | 12,941 against 26 before, bound 13,121 (the window lexes the whole fence block) | as measured by `865920871`; re-measured by the same test: 12,941 lexical units at most per insert on `FX8` full, bound 13,082 to 13,121 |
 
 Re-measured by `ParseFullPathPrice` in this receipt's run (Release), after the change: first full parse of `FX8` default 2,140 allocations, 1,079,832 B requested, peak 419,891 B, retained 118,105 B; of `FX8` full 14,442 allocations, 7,261,087 B, 2,863,011 B and 904,867 B. These are the figures the commit gave for after; its before figures (the landed parser) were not re-measured.
@@ -293,3 +300,201 @@ Inferred (not measured here):
 - That the unjudged Debug suite times (1,103.2 s and 1,097.1 s) show no added cost: they differ by 6 s on a shared machine.
 - That the `before` receipts would equal those of a clean checkout of `67f4761aa` built with its own pins: the scripts' pins
   were adjusted, and no product file differs.
+
+## 8. Corrections of 30 November 2026
+
+An examination of the parser half found no wrong tree and proved one cost defect, three gate lines that could
+not fail and three false figures or sentences. Each is corrected here.
+
+Which source each figure was measured on (stamped by source hashes, since the intermediate commits of the work branch are
+not part of the history):
+- The parser's three sources are byte-identical in the work-branch binaries and in the commit that adds this section:
+  `src/Controls/DxUi.MarkdownSyntax.cpp` blob `68c466905`, `src/Controls/DxUi.MarkdownSyntaxAccess.h` blob `5a8b1efc4`,
+  `src/Support/WorkCounters.h` blob `5d0991ac8`. The work branch's `src` tree was `04f83bc5b`; the `src` tree of the commit
+  that adds this section is `1977c3085` (it also holds other changes of its base, `ca1f7ca72`, outside the parser).
+- `after` in 8.1 to 8.3: the counts (old nodes read, longest unit, index entries, twin comparisons) are equal in the work
+  branch's builds and in the landing run (8.5); the Release times of 8.1's `after` column are of the landing run on the tree
+  of this commit; the Debug column and the `before` column are of work-branch builds, named in the notes of the table.
+- `after` in 8.4: the gate figures were measured again on a build of the tree of this commit (Release, the commands in 8.5).
+  `--test-markdown-parse-reuse` printed the same lines as the work branch's run apart from times, and the two `FX8`
+  receipts hold the same counter sets as the work branch's.
+- `before` is the integration tip `1c39ab089` (tree `0a6b79cf5`), built and measured on the work branch, except the rows
+  measured with the pairing counter, which `1c39ab089` lacks: those are of a build of this change's counter, test seam and
+  tests with the old pairing (`src` tree `64c818cf8`, not committed). x64, MSVC 19.52.37032, Windows build 26300, WARP.
+
+The machine was shared with other builds; times are an indication only and nothing asserts them. Raw logs are not committed.
+They are in `.build/w7-1-parser-fix` (work branch) and `.build/w7-1-parser-land` (landing run) of two local worktrees.
+
+### 8.1 The pairing of old and new nodes
+
+What an application saw: after one link reference definition followed by text in the same paragraph (`[key]: /target`
+then `Text after it.`), every whole-text parse and every parse of a large window took time growing with the square of
+its size. A keystroke in a definition of a document of 15,000 one-letter paragraphs took 6.8 s, an ordinary keystroke in
+the last item of a list of 3,001 items about half a second.
+
+The cause, shown: the pairing searched an old twin for each new node by bisection only while the old nodes of its gap were
+in source order, and read the whole gap otherwise. Such a paragraph's node comes before the definition's in node order and
+after it in source order. The new counter `rich.markdownPairingOldNodesRead` counts every old node the pairing reads; with the old
+pairing, counted, it reads 397 times as many old nodes for the 15,000 paragraphs out of order as in
+order, and the longest single unit of work reads the whole gap (15,005 old nodes against 18).
+
+The rule now: a gap out of source order is first indexed, its old indices sorted by (source start, old index), and searched
+by bisection to the first entry with the new node's start, then forward over the entries with that start, which yields the
+first unconsumed match in old index order: exactly the twin the old search chose. The index is scratch of the parse,
+allocated only for such a gap, and is built over units of work: 16 old nodes read per unit, then a bottom-up merge of 64
+entries per unit. The order of nodes in a publication is unchanged. Asserted for every parse of the three shapes below
+(`TestMarkdownPairingReadsAreBoundedInAnyOrder`, `EditorControls`), in source order and out of it: old nodes read at most
+2 * old + 2 * new * (ceil(log2(old + 1)) + 4), and in any one unit at most 2 * (ceil(log2(old + 1)) + 4) + 16; it fails on
+the old pairing on all three shapes out of order.
+
+| Shape (old nodes) | Order | Old nodes read, before | after | Longest unit, before | after | Index entries after | Release best of 3, before | after | Debug best of 3, after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64,939 units of prose, a keystroke in a definition (whole text; 2,873) | in order | 47,603 | 47,603 | 16 | 16 | 0 | 12.9 ms | 12.3 ms | 240.8 ms |
+| 64,954 units of prose, the same | out of order | 4,139,994 | 17,239 | 2,876 | 16 | 2,873 | 202.5 ms | 9.8 ms | 503.3 ms |
+| 15,000 one-letter paragraphs, a keystroke in a definition (whole text; 15,002) | in order | 283,639 | 283,639 | 18 | 18 | 0 | 45.8 ms | 41.3 ms | 739.8 ms |
+| the same | out of order | 112,597,512 | 90,013 | 15,005 | 16 | 15,002 | 6,840.3 ms | 27.0 ms | 621.1 ms |
+| one list of 3,001 items, a keystroke in the last item (window of the list; 6,004) | in order | 108,872 | 108,872 | 19 | 19 | 0 | 11.8 ms | 10.7 ms | 330.6 ms |
+| the same | out of order | 18,051,027 | 36,025 | 6,007 | 16 | 6,004 | 476.0 ms | 13.7 ms | 310.2 ms |
+
+Sources of the table: the `before` columns are of `a-pairing-release-c9f007c6d.log` (work branch, Release, old pairing with the
+counter); the `after` counts and the Release `after` times are of `shapes-release.log` of the landing run (`TestMarkdownPairingReadsAreBoundedInAnyOrder`);
+the Debug column is of `shapes-debug.log` of the work branch, whose test had the full-size shapes shown. The test now
+runs smaller shapes in Debug and ASan Debug (16,384 units of prose, 4,000 paragraphs, 1,001 items): each out-of-order parse
+reads 4,489, 24,013 and 12,025 old nodes there (landing run, `shapes-debug.log`: best of 3 of 55.3, 175.6 and 90.5 ms; `shapes-asan.log`:
+285.8, 527.2 and 352.9 ms). Before and after read the same text and build the same records; only the pairing differs. In source order nothing changed
+(the same reads). The keystroke inside a definition of `FX8` full with three definitions (`ParseFullPathPrice`, Release, 40
+inserts), work-branch run `final-parse-reuse-release.log`: 22,930 old nodes read and 5.2 ms best (7.0 ms average) with the old nodes in source order,
+before and after alike; with each definition followed by text, 8,833 old nodes and 4.6 ms best (5.4 ms average) after;
+before, `a-parse-reuse-release-85d91e19a.log` (old pairing): 1,090,017 old nodes and 28.3 ms best. The same test in the landing run
+(`gate-parse-reuse-release.log`, machine busier): the same old-node counts, 8.6 ms best in source order and 7.7 ms best
+followed by text; times are not judged. A prose insert in either document reads 7 old nodes (landing run: 0.026 and 0.039 ms best).
+
+The twin is unchanged: `TestMarkdownPairingChoosesTheReferenceTwin` keeps the old search as a reference in the test
+(`ReferenceTwin`, reached through a private test seam that reports each search) and compares the chosen twin for every new
+node: 12,656 edits and 320,077 searches in Release (98,262 of them in gaps out of source order): the parse oracle's corpus 3,135 edits, its second generator 2,293, a block-edge generator 4,420 and the shapes above under random edits 2,808; 0 differences. In Debug (scale 1): 1,589 edits and 72,105 searches (33,757 out of source order), 0 differences. The equality oracles (fresh parse) and the identity tests pass unchanged (section 8.5).
+
+### 8.2 Counters nothing wrote, and what each gate line can fail on
+
+Nothing in the library wrote `identityMapNodes`, `markdownNodesCopied` or `markdownInlineLeavesCopied`; every gate line on
+them was 0 by construction. Per counter:
+- `markdownNodesCopied` and `markdownInlineLeavesCopied` are removed, with every assertion and receipt row on them. What
+  they claimed is now asserted directly: every block of the previous parse outside the parsed window is the block at the
+  same place of the new parse, the same object, compared by pointer through the test seam that reports the window
+  (`CheckOutsideWindow`), and no block of the window is a previous block; its negative control runs the same check against a
+  fresh parse of the same text, whose blocks are equal in content but other objects, as copies would be, and requires it
+  to fail (`TestFx8BlockStorage`, `TestMarkdownBlockStorageSharesUneditedBlocks`, `TestMarkdownParseReuseInlineReferences`).
+  On `FX8` every one of 100 inserts at each site shares every block outside its window (51,500 to 51,600 block comparisons
+  per site on `FX8` full).
+- `identityMapNodes` now counts something that exists: the entries of the pairing index of a gap out of source order. Its
+  gate lines (0 on every `FX8` insert) fail when the parser indexes a gap in order, or when `FX8`'s old nodes come out of
+  order: with the parser changed to index every gap (a negative control, not committed), `TestFx8ParserInsertKinds` failed
+  on its line. The semantic side builds no identity map at all: by construction no such container exists there.
+
+The 15 asserted lines of the gate and the change of the product that makes each fail:
+
+| Line | Fails when |
+| --- | --- |
+| elements built (replay) | the semantic builder builds an unshared block again (any block beyond the edited one and the root) |
+| `semanticElementsCopied` | **nothing: no code writes this counter** |
+| display units written | the builder emits display units beyond the edited block's |
+| `semanticDisplayUnitsCopied` | **nothing: no code writes this counter** |
+| `semanticBytesCopied` | the semantic index copies more than 24 KiB (more leaves re-chunked, a larger root, copied document tables) |
+| `markdownBytesCopied` (replay) | the parser rewrites more index leaves or copies more document-wide tables than 24 KiB |
+| `markdownSourceUnitsCopied` | the window grows beyond the enclosing block and the next, or a block gets its own copy beyond it |
+| `markdownNodesCopied` | removed: replaced by the pointer comparison of the blocks outside the window, which fails when one of them is not the previous parse's object |
+| `identityMapNodes` (replay) | the parser indexes a gap in source order, or `FX8`'s old nodes come out of order (shown by the negative control above) |
+| semantic full builds | the builder falls back to a full build for any cause it counts |
+| whole-text parses (replay) | the parser takes the whole text (`Full(true)`) on an `FX8` insert |
+| `semanticIncrementalBuilds` at least 1 | a step builds without reusing the previous publication |
+| `markdownBytesCopied` (parser alone) | as the replay line |
+| `identityMapNodes` (parser alone) | as the replay line |
+| whole-text parses (parser alone) | as the replay line |
+
+Not kept: the two lines `semanticElementsCopied` and `semanticDisplayUnitsCopied` can fail on no product change either
+(nothing writes either counter); they belong to the semantic half, which another correction owns, and stay as they are.
+
+### 8.3 Figures measured again
+
+- The derived list document (`TestFx8ParserInsertKinds`, both shapes): 201 source units copied per insert on average of
+  40 inserts, **222 at most** (the last insert), against 121 to 160 for the enclosing block and the next.
+- The document at the cap (`TestFx8BlockStorage`): 65,528 blank lines (65,512 for the sweep, so that a session of 15 inserts stays within the cap), one block each, 1,024 leaves, a 65,536-byte root. Per insert: 68,584 B at the start, in the middle and on or next to a leaf's first block; 71,240 B on the last block of a leaf (two leaves rebuilt); **71,288 B at most, at the document's end** (fresh parses). In one session of the 15 positions in turn: 68,584 to 71,272 B (71,272 B next to the first leaf boundary after the insert at the start; 71,240 B in the middle after the inserts before it). The same before and after this change.
+- A footnote definition: an edit of its body that keeps its label is a window parse; only a change of its label (or of
+  a reference's spelling) parses the whole text. The change fragment said otherwise and is corrected.
+- What a keystroke's cost grows with: the top-level block that encloses it (with the blocks the window must take with
+  it), and the whole text for an edit that changes a link reference definition, a footnote label or a reference's
+  spelling, and for the first open. The shapes of section 8.1 give the figures; `docs/rich-text.md` says so.
+- The accepted price of a keystroke in a definition (section 5): measured again in section 8.1.
+
+### 8.4 Gate figures before and after (x64 Release, maximum per step)
+
+`FX8` through the editor (`--fixture-receipt`, maximum over each phase's steps) and the parser alone
+(`--test-markdown-parse-reuse`):
+
+| Figure (maximum per step) | `FX8` default, before | after | `FX8` full, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| elements built (prose insert / Enter) | 2 / 3 | 2 / 3 | 2 / 3 | 2 / 3 |
+| display units written (prose / fence) | 134 / 1,420 | 134 / 1,420 | 134 / 12,920 | 134 / 12,920 |
+| `semanticBytesCopied` (any phase) | 10,664 | 10,664 | 12,360 | 12,360 |
+| `markdownBytesCopied` (any phase) | 3,384 | 3,384 | 6,472 | 6,472 |
+| `markdownSourceUnitsCopied` (prose / fence) | 136 / 1,431 | 136 / 1,431 | 136 / 12,931 | 136 / 12,931 |
+| `markdownLexicalUnitsScanned` (prose / fence) | 135 / 1,431 | 135 / 1,431 | 135 / 12,931 | 135 / 12,931 |
+| C++ allocations per prose insert | 2,656 | 2,656 | 16,277 | 16,277 |
+| `identityMapNodes`, whole-text parses | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| `markdownPairingOldNodesRead` | not counted | 7 | not counted | 7 |
+
+The parser alone (`TestFx8ParserInsertKinds`, 40 inserts per kind, `FX8` full): every scan and copy figure is equal before
+and after (prose: 135 lexical units, 116 source units copied on average, 105 allocations per insert; fence: 12,941 lexical
+units; list item: 201 on average, 222 at most); the bytes the parse requests grow by 104 per parse (28,886 to 28,990 for a
+prose insert, 7,261,087 to 7,261,191 for the first full parse of `FX8` full), the pairing's added state
+in the parse's preparation object (the first parse's peak also: 2,863,011 to 2,863,115 B); allocation counts and retained bytes are unchanged (14,442
+allocations, retained 904,867 B). `TestFx8BlockStorage`: bytes copied at most 3,176 (default) and 3,624 (full), source units
+at most 196, 1,501 and 13,001, equal before and after. No figure got worse except those 104 requested bytes per parse.
+
+### 8.5 Proofs on this change
+
+Run in the landing run on the tree of this commit (x64, shared machine, logs in `.build/w7-1-parser-land`); every test below
+passed:
+- Release: `test.ps1 -Configuration Release -Suites Embedded,EditorControls` (`suite-release-x64.log`): 2 of 2 suites, with the
+  tooling tests the run includes. `DxUi.EmbeddedTests.exe --test-markdown-parse-reuse` (`gate-parse-reuse-release.log`), the two
+  receipts `--fixture-receipt FX8@default Warp` and `FX8@full Warp` (`gate-fx8-default.log`, `gate-fx8-full.log`), and
+  `TestMarkdownPairingReadsAreBoundedInAnyOrder`, `TestMarkdownPairingChoosesTheReferenceTwin` and
+  `TestMarkdownParseAtTheRootEntryCap` (`shapes-release.log`, `cap-probe-release.log`) run alone.
+- Debug: `test.ps1 -Configuration Debug -Suites Embedded,EditorControls,Control,Rendering` (`suite-debug-x64.log`): 4 of 4
+  suites. The same parser tests alone (`alone-debug-*.log`, `shapes-debug.log`) and `--test-markdown-parse-reuse`
+  (`gate-parse-reuse-debug.log`).
+- ASan Debug: `test.ps1 -Configuration "ASan Debug" -Suites EditorControls -Tests <the five oracle tests, the two pairing tests,
+  the root entry cap test, TestMarkdownBlockStorageSharesUneditedBlocks, TestMarkdownParseReuseInlineReferences>`
+  (`named-asan-x64.log`): passed. The same tests alone (`alone-asan-*.log`, `shapes-asan.log`; the longest took 55.4 s,
+  `TestMarkdownPairingChoosesTheReferenceTwin`) and `--test-markdown-parse-reuse` (`gate-parse-reuse-asan.log`, no
+  AddressSanitizer report). The full ASan Debug `Embedded` and `EditorControls` suites were not run in the landing run.
+- The documents of the most root entries the cap admits (`TestMarkdownParseAtTheRootEntryCap`): 32,768 one-character
+  headings (`#` and a line break, 65,536 units) and 65,528 blank lines, a fresh parse and one-unit edits at the start, the
+  middle and the end, the last parse compared with a fresh one. The work branch ran it 20 rounds in each of Release, Debug and
+  ASan Debug (200 parses each, `DXUI_MARKDOWN_CAP_REPEAT=20`, `cap-probe-*.log` of the work branch), no crash; the landing run
+  ran it once per configuration (10 parses each, no crash). The headings document is refused for capacity
+  (`MarkdownResult::CapacityExceeded`) at every parse, as a fresh parse of it is; the blank-line document parses and equals
+  a fresh parse. An access violation seen once elsewhere on the headings document is not reproduced. The pairing
+  index is iterative (a bottom-up merge over units) and uses no stack in proportion to the gap or to the root entries; no
+  recursion was found in the parser's sources by reading them (not proven by a tool).
+- `format.ps1 -Check` and `Tools/Test-Changelog.ps1 -Base origin/main` passed on the content of this commit, run before it was
+  made (`format-check.log`, `changelog.log`). `validate.ps1` was not run: no runner, test list or tooling changed.
+
+### 8.6 The parse oracle in five tests
+
+`TestMarkdownParseReuseOracleFuzz` was one test and ran close to its 300 s per-test deadline in the ASan Debug `EditorControls` suite
+(not measured in the landing run: the single test no longer exists, and the log of the earlier run is not kept). It is now five tests
+with the same seeds and the same edits, comparing the same things; each requires its share
+of compared edits (2,000 of every 2,300 requested, 1,000 of every 1,200 for the second generator) and the coverage the
+single test required, on the parts that hold it (front matter: the `RichMarkdown` parts). Each run alone in the landing run
+(seconds; `alone-debug-*.log`, `alone-asan-*.log`, `alone-release-*.log`):
+
+| Test | Runs | Debug | ASan Debug | Release |
+| --- | --- | ---: | ---: | ---: |
+| `TestMarkdownParseReuseOracleFuzzRichFirst` | first generator, runs 1 to 4 (`RichMarkdown`) | 14.1 | 54.0 | 5.6 |
+| `TestMarkdownParseReuseOracleFuzzRichSecond` | first generator, runs 5 to 8 (`RichMarkdown`) | 8.7 | 50.7 | 4.1 |
+| `TestMarkdownParseReuseOracleFuzzOtherProfiles` | first generator, runs 9 to 11 (GFM, CommonMark) | 2.0 | 13.8 | 1.0 |
+| `TestMarkdownParseReuseOracleFuzzSecondGeneratorFirst` | second generator, seeds 0 to 5 | 2.1 | 15.4 | 0.7 |
+| `TestMarkdownParseReuseOracleFuzzSecondGeneratorSecond` | second generator, seeds 6 to 11 | 2.5 | 18.9 | 0.6 |
+
+Together they compare 22,449 and 11,482 edits in Release (`alone-release-*.log`), the counts of the single test. The longest,
+alone under ASan, took 54.0 s on this shared machine, a fifth of the deadline.

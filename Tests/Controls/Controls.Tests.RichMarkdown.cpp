@@ -9,6 +9,7 @@
 #pragma warning(pop)
 #include "Support.Tests.FlowchartLayout.h"
 #include "Support.Tests.Footnotes.h"
+#include "Support.Tests.MarkdownBlockStorage.h"
 #include "Support.Tests.MarkdownBlocks.h"
 #include "Support.Tests.MarkdownCapacity.h"
 #include "Support.Tests.MarkdownHtml.h"
@@ -2093,10 +2094,12 @@ void TestMarkdownParseReuseFrontMatterValidation()
         Require(at != std::wstring::npos, "front-matter case finds its edit site");
         const auto position = at + item.offset;
         document.Replace(position, position + item.erase, item.insert, {position + item.insert.size(), position + item.insert.size()});
+        MarkdownBlockStorageTests::PairingProbe probe;
         DxUi::Detail::WorkCounterScope scope;
         tracked.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto changed = MarkdownParseReuseTests::Complete(tracked, Require);
         const auto work    = scope.Delta().rich;
+        const auto window  = probe.window;
         MarkdownParser fresh;
         fresh.Begin(document.Text(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto expected   = MarkdownParseReuseTests::Complete(fresh, Require);
@@ -2143,30 +2146,35 @@ void TestMarkdownParseReuseInlineReferences()
         Document document(source);
         MarkdownParser tracked;
         tracked.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
-        static_cast<void>(MarkdownParseReuseTests::Complete(tracked, Require));
+        const auto before   = MarkdownParseReuseTests::Complete(tracked, Require);
         const auto position = source.find(item.find) + item.offset;
         document.Replace(position, position + item.erase, item.insert, {position + item.insert.size(), position + item.insert.size()});
+        MarkdownBlockStorageTests::PairingProbe probe;
         DxUi::Detail::WorkCounterScope scope;
         tracked.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto changed = MarkdownParseReuseTests::Complete(tracked, Require);
         const auto work    = scope.Delta().rich;
+        const auto window  = probe.window;
         MarkdownParser fresh;
         fresh.Begin(document.Text(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto expected   = MarkdownParseReuseTests::Complete(fresh, Require);
         const auto difference = MarkdownParseReuseTests::FirstDifference(*changed, *expected);
-        std::cout << std::format("  inline reuse case '{}': leaves parsed {}, copied {}, full reparses {}{}\n",
+        std::cout << std::format("  inline reuse case '{}': leaves parsed {}, full reparses {}{}\n",
                                  item.what,
                                  work.markdownInlineLeavesParsed,
-                                 work.markdownInlineLeavesCopied,
                                  work.markdownInlineFullReparses,
                                  difference.empty() ? "" : ", difference " + difference);
         Require(difference.empty(), "an inline-reuse edit publishes the tree of a full parse");
         Require((work.markdownInlineFullReparses == 1u) == item.fullReparse, "only a change of reference resolution reparses every leaf");
-        // W7.1: unchanged leaves are neither parsed nor copied; their stored blocks are shared with the previous parse.
+        // W7.1: unchanged leaves are neither parsed nor copied: every block outside the window, with its inline forest, IS the
+        // previous parse's block (by pointer).
         if (! item.fullReparse)
-            Require(work.markdownInlineLeavesCopied == 0u && work.markdownInlineLeavesParsed <= 2u &&
+        {
+            const auto outside = MarkdownBlockStorageTests::CheckOutsideWindow(*before, *changed, window);
+            Require(outside.failure.empty() && outside.shared >= 3u && work.markdownInlineLeavesParsed <= 2u &&
                         DxUi::RichText::Detail::MarkdownSyntaxAccess::Blocks(*changed).size() >= 4u,
                     "unchanged leaves are shared with the previous parse, not parsed or copied");
+        }
     }
 }
 // W7.2 review F1: a top-level block whose first line did not begin with nothing open (a paragraph left over after
@@ -2310,8 +2318,15 @@ void TestMarkdownParseReuseDirectedCases()
         }
 }
 // W7.2 oracle: seeded edits (inserts, deletions, multi-line pastes, front matter pasted and broken, edits at document start
-// and end) against a fresh full parse after every edit. At least 20,000 compared edits in Release.
-void TestMarkdownParseReuseOracleFuzz()
+// and end) against a fresh full parse after every edit. At least 20,000 compared edits in Release. It runs as five tests,
+// each a fixed share of the same seeds and edit counts (eleven seeded runs of the first generator, twelve of the second),
+// so that no one test comes near the per-test deadline under ASan; together they compare exactly what the single test did.
+struct ParseReuseOracleScale
+{
+    std::size_t scale{};
+    std::uint64_t seedOffset{};
+};
+ParseReuseOracleScale ReadParseReuseOracleScale()
 {
 #ifdef _DEBUG
     std::size_t scale = 1u;
@@ -2327,31 +2342,43 @@ void TestMarkdownParseReuseOracleFuzz()
     std::uint64_t seedOffset = 0u;
     if (getenv_s(&multiplierLength, multiplier, "DXUI_MARKDOWN_REUSE_FUZZ_SEED") == 0 && multiplierLength > 1u)
         seedOffset = std::strtoull(multiplier, nullptr, 16);
-    struct Run
-    {
-        MarkdownProfile profile;
-        std::uint64_t seed;
-        std::size_t edits;
-    };
-    const Run runs[] = {
-        {MarkdownProfile::RichMarkdown, 0x7202'0001u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0002u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0003u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0004u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0005u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0006u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0007u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0008u, 250u * scale},
-        {MarkdownProfile::Gfm029, 0x7202'0101u, 100u * scale},
-        {MarkdownProfile::Gfm029, 0x7202'0102u, 100u * scale},
-        {MarkdownProfile::CommonMark0312, 0x7202'0201u, 100u * scale},
-    };
+    return {scale, seedOffset};
+}
+struct ParseReuseOracleRun
+{
+    MarkdownProfile profile;
+    std::uint64_t seed;
+    std::size_t edits; // per unit of scale
+};
+constexpr ParseReuseOracleRun kParseReuseOracleRuns[] = {
+    {MarkdownProfile::RichMarkdown, 0x7202'0001u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0002u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0003u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0004u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0005u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0006u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0007u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0008u, 250u},
+    {MarkdownProfile::Gfm029, 0x7202'0101u, 100u},
+    {MarkdownProfile::Gfm029, 0x7202'0102u, 100u},
+    {MarkdownProfile::CommonMark0312, 0x7202'0201u, 100u},
+};
+// The first generator's runs [first, last). The single test required 2,000 compared edits per 2,300 requested and coverage
+// of every construct over all eleven runs; each part requires the same share of its own requests, and the coverage is
+// required of each part that holds it: every construct in the RichMarkdown parts (front matter exists only there); in the
+// other profiles' part, whose three runs close no fence at the suite's Debug scale, all but front matter and closed fences.
+void RunParseReuseOraclePart(std::size_t first, std::size_t last, bool everyConstruct)
+{
+    const auto [scale, seedOffset] = ReadParseReuseOracleScale();
     MarkdownParseReuseTests::FuzzResult total;
-    for (const auto& run : runs)
+    std::size_t requested = 0u;
+    for (auto at = first; at < last; ++at)
     {
-        const auto result = MarkdownParseReuseTests::RunEditFuzz(run.seed + seedOffset, run.edits, run.profile, Require);
+        const auto& run   = kParseReuseOracleRuns[at];
+        const auto result = MarkdownParseReuseTests::RunEditFuzz(run.seed + seedOffset, run.edits * scale, run.profile, Require);
+        requested += run.edits * scale;
         std::cout << std::format("  parse reuse fuzz seed 0x{:X} profile {}: {} edits compared ({} deletions, {} pastes, {} at start, {} at end); "
-                                 "leaves copied {}, parsed {}; full inline reparses {}; front matter validated {}, reused {}\n",
+                                 "leaves parsed {}; full inline reparses {}; front matter validated {}, reused {}\n",
                                  run.seed,
                                  static_cast<unsigned>(run.profile),
                                  result.compared,
@@ -2359,7 +2386,6 @@ void TestMarkdownParseReuseOracleFuzz()
                                  result.pastes,
                                  result.atStart,
                                  result.atEnd,
-                                 result.leavesCopied,
                                  result.leavesParsed,
                                  result.inlineFullReparses,
                                  result.frontMatterValidated,
@@ -2369,7 +2395,6 @@ void TestMarkdownParseReuseOracleFuzz()
         total.pastes += result.pastes;
         total.atStart += result.atStart;
         total.atEnd += result.atEnd;
-        total.leavesCopied += result.leavesCopied;
         total.inlineFullReparses += result.inlineFullReparses;
         total.frontMatterReused += result.frontMatterReused;
         total.frontMatterCreated += result.frontMatterCreated;
@@ -2392,8 +2417,10 @@ void TestMarkdownParseReuseOracleFuzz()
         total.footnoteEdits,
         total.footnoteWindowParses,
         total.footnoteWholeParses);
-    std::cout << std::format("  parse reuse fuzz total: {} edits equal to a full parse; front matter created {}, removed {}; fences opened {}, "
+    std::cout << std::format("  parse reuse fuzz runs {} to {}: {} edits equal to a full parse; front matter created {}, removed {}; fences opened {}, "
                              "closed {}; reference resolution changes {}; edits on documents with lazy lines {}; setext changes {}\n",
+                             first,
+                             last - 1u,
                              total.compared,
                              total.frontMatterCreated,
                              total.frontMatterRemoved,
@@ -2402,27 +2429,54 @@ void TestMarkdownParseReuseOracleFuzz()
                              total.referenceChanges,
                              total.lazyDocuments,
                              total.setextChanges);
-    // The review's generator, a second and independent source of documents and edits (three profiles in turn).
-    std::size_t reviewCompared = 0u, reviewUndo = 0u, reviewOld = 0u;
-    const MarkdownProfile reviewProfiles[] = {MarkdownProfile::RichMarkdown, MarkdownProfile::Gfm029, MarkdownProfile::CommonMark0312};
-    for (std::uint64_t seed = 0u; seed < 12u; ++seed)
-    {
-        const auto result = MarkdownParseReuseTests::RunReviewFuzz(0x7202'A000u + seedOffset + seed, 100u * scale, reviewProfiles[seed % 3u], Require);
-        reviewCompared += result.compared;
-        reviewUndo += result.undoRedo;
-        reviewOld += result.mixedOld;
-    }
-    std::cout << std::format("  parse reuse review-generator fuzz: {} edits equal to a full parse (tracked, strings and mixed parsers; {} undo or redo, "
-                             "{} old-snapshot parses)\n",
-                             reviewCompared,
-                             reviewUndo,
-                             reviewOld);
-    Require(total.compared >= 2000u * scale, "the oracle compares at least 2,000 edits (20,000 in Release)");
-    Require(reviewCompared >= 1000u * scale, "the review generator compares at least 1,000 edits (10,000 in Release)");
-    Require(total.frontMatterCreated > 0u && total.frontMatterRemoved > 0u && total.fencesOpened > 0u && total.fencesClosed > 0u &&
+    Require(total.compared * 2300u >= requested * 2000u, "the oracle compares at least 2,000 of every 2,300 requested edits (20,000 in Release in all)");
+    Require((! everyConstruct || (total.frontMatterCreated > 0u && total.frontMatterRemoved > 0u && total.fencesClosed > 0u)) && total.fencesOpened > 0u &&
                 total.referenceChanges > 0u && total.lazyDocuments > 0u && total.setextChanges > 0u && total.atStart > 0u && total.atEnd > 0u &&
                 total.deletions > 0u && total.pastes > 0u,
             "the oracle's edits cover front matter created and removed, fences opened and closed, reference changes and lazy lines");
+}
+// The second, independent source of documents and edits, seeds [first, last) of twelve (three profiles in turn).
+void RunParseReuseOracleSecondGeneratorPart(std::uint64_t first, std::uint64_t last)
+{
+    const auto [scale, seedOffset] = ReadParseReuseOracleScale();
+    std::size_t compared = 0u, undo = 0u, old = 0u;
+    const MarkdownProfile profiles[] = {MarkdownProfile::RichMarkdown, MarkdownProfile::Gfm029, MarkdownProfile::CommonMark0312};
+    for (auto seed = first; seed < last; ++seed)
+    {
+        const auto result = MarkdownParseReuseTests::RunSecondGeneratorFuzz(0x7202'A000u + seedOffset + seed, 100u * scale, profiles[seed % 3u], Require);
+        compared += result.compared;
+        undo += result.undoRedo;
+        old += result.mixedOld;
+    }
+    std::cout << std::format("  parse reuse second-generator fuzz, seeds {} to {}: {} edits equal to a full parse (tracked, strings and mixed parsers; "
+                             "{} undo or redo, {} old-snapshot parses)\n",
+                             first,
+                             last - 1u,
+                             compared,
+                             undo,
+                             old);
+    // The single test required 1,000 compared edits per 1,200 requested; each part requires the same share.
+    Require(compared * 1200u >= (last - first) * 100u * scale * 1000u, "the second generator compares at least 1,000 of every 1,200 requested edits");
+}
+void TestMarkdownParseReuseOracleFuzzRichFirst()
+{
+    RunParseReuseOraclePart(0u, 4u, true);
+}
+void TestMarkdownParseReuseOracleFuzzRichSecond()
+{
+    RunParseReuseOraclePart(4u, 8u, true);
+}
+void TestMarkdownParseReuseOracleFuzzOtherProfiles()
+{
+    RunParseReuseOraclePart(8u, 11u, false);
+}
+void TestMarkdownParseReuseOracleFuzzSecondGeneratorFirst()
+{
+    RunParseReuseOracleSecondGeneratorPart(0u, 6u);
+}
+void TestMarkdownParseReuseOracleFuzzSecondGeneratorSecond()
+{
+    RunParseReuseOracleSecondGeneratorPart(6u, 12u);
 }
 void RunRichMarkdownTests()
 {
@@ -2433,7 +2487,11 @@ void RunRichMarkdownTests()
     DXUI_RUN_TEST(TestMarkdownParseReuseFrontMatterValidation);
     DXUI_RUN_TEST(TestMarkdownParseReuseInlineReferences);
     DXUI_RUN_TEST(TestMarkdownParseReuseDirectedCases);
-    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzz);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzRichFirst);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzRichSecond);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzOtherProfiles);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzSecondGeneratorFirst);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzSecondGeneratorSecond);
     RunMarkdownBlockStorageTests();
     DXUI_RUN_TEST(TestRichMarkdownPrototypeContracts);
     DXUI_RUN_TEST(TestRichMarkdownSnapshotAndValidationContracts);

@@ -123,18 +123,25 @@ validates front matter only when its envelope may have changed. Work counters `r
 `rich.markdownLexicalUnitsScanned`, `rich.markdownInlineUnitsScanned`, `rich.markdownFrontMatterValidations`,
 `rich.markdownRootTriviaUnitsScanned` (trivia lines of the root partition; shared ones add none) and
 `rich.markdownReferenceUnitsRead` record the scans; on `FX8` each of these source reads of a one-character insert stays
-within the enclosing block plus the next. Three counters record what a parse copies. `rich.markdownSourceUnitsCopied` is
+within the enclosing block plus the next. Two counters record what a parse copies. `rich.markdownSourceUnitsCopied` is
 the UTF-16 units it writes into its own text: its window, and each small block's own copy (a block keeps its parse's
 buffer only if it uses at least half of it); on `FX8` at most the enclosing top-level block plus the next.
-`rich.markdownNodesCopied` is the block and inline nodes it copied, shifted, from the previous parse: 0, since blocks
-are shared. `rich.markdownBytesCopied` is the bytes it writes into its publication beyond the blocks it rebuilt (index
+`rich.markdownBytesCopied` is the bytes it writes into its publication beyond the blocks it rebuilt (index
 leaves, root, the storage object and the document-wide tables): on `FX8` at most 24 KiB per insert, measured at most
 3,624 bytes. That 24 KiB is committed for `FX8`; the index root grows with the number of blocks, and a document at the
-editor's cap made of the smallest blocks (65,528 blank lines, one block each, 1,024 leaves) writes about 68,584 bytes
-per insert, mostly its 64 KiB root. An edit that changes a link reference definition, a footnote label or the spelling
-of a footnote reference parses the whole text again, counted as `rich.markdownInlineFullReparses`: link reference
-definitions and footnotes are the remaining document-wide effect of an edit, and the first parse of a document is
-always whole. Lexical reference recognition examines at most
+editor's cap made of the smallest blocks (about 65,500 blank lines, one block each, 1,024 leaves) writes 68,584 to
+71,288 bytes per insert, mostly its 64 KiB root (the most where an insert rebuilds two index leaves: at the document's
+end or on the last block of a leaf), a limit the developer accepted on 30 November 2026. No node, inline or lexeme of a block outside the window is copied: by construction
+the parse shares the previous parse's block objects, and the tests compare them by pointer (each block of the previous
+parse outside the window is the block at the same place of the new one); there is no counter of copied nodes or leaves.
+The identity pairing of a window's old and new nodes reads old nodes, counted as `rich.markdownPairingOldNodesRead`,
+and a gap whose old nodes are not in source order (a link reference definition followed by text in the same paragraph
+puts them out of order) is first indexed by source start, counted as `rich.identityMapNodes`: the pairing reads at most
+2 * old + 2 * new * (ceil(log2(old + 1)) + 4) old nodes per parse and at most 2 * (ceil(log2(old + 1)) + 4) + 16 in one
+unit of work, in any order of the old nodes. An edit that changes a link reference definition, a footnote label or the
+spelling of a footnote reference parses the whole text again, counted as `rich.markdownInlineFullReparses`; an edit of a
+footnote definition's body that keeps its label is a window parse. Link reference definitions and footnotes are the
+remaining document-wide effect of an edit, and the first parse of a document is always whole. Lexical reference recognition examines at most
 33 source units per candidate and uses a fixed sorted standard-data table.
 Native tests bound scanner/root/index/reconciliation steps by
 16 * (current source units + previous source units) + 32. M3 adds global-reference,
@@ -396,10 +403,11 @@ snapshot, delta and receipt.
   `FX8`: the index root grows with the number of leaves, and for a document of up to 32,768 top-level blocks (512 to
   2,048 leaves of 88-byte entries) it is estimated at 45 to 180 KB, not measured. A build that reused blocks counts
   `semanticIncrementalBuilds`; every other build counts exactly one cause: `semanticFullBuildNoPrevious`, `Presentation`,
-  `Footnotes`, `References`, `FrontMatter`, `Abbreviations`, `Capacity` or `Structure`. `identityMapNodes` counts nodes or
-  boxes inserted into an identity map to pair one revision with the next. None remains: the parser pairs the old nodes
-  of its window by their index gap and source start, and semantic projection and semantic geometry pair by block range
-  and order; each adds none.
+  `Footnotes`, `References`, `FrontMatter`, `Abbreviations`, `Capacity` or `Structure`. `identityMapNodes` counts the old Markdown
+  nodes the parser puts into the pairing index of a gap whose old nodes are not in source order: a gap in order is
+  searched by bisection in place and adds none, as on every `FX8` insert. Semantic projection and semantic geometry
+  pair by block range and order and build no identity map at all: by construction no such container exists there, and
+  they add nothing.
 - **UI Automation.** Each whole-window snapshot build counts `snapshotBuilds`, its control records (`snapshotNodes`) and
   the heap bytes the snapshot holds (`snapshotBytes`: everything a generation holds, each block once, as UI_InputAndAccessibility's
   record build cost describes; the retained-cache row `Accessibility.snapshot` counts the same). It counts the same builds as

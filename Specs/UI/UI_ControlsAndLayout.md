@@ -1884,17 +1884,20 @@ window defines the same link references and footnote definitions as the old wind
 same labels, destinations and titles, and spells its footnote references as before; any other edit of a definition, a
 label or such a spelling parses the whole text again, counted as a full inline reparse
 (`rich.markdownInlineFullReparses`). Nodes of shared blocks keep their previous identities; the window's nodes are
-paired with the old nodes of the old window, which form one contiguous index gap, by binary search on source start (a
-gap whose starts are not in order, such as nodes appended after their siblings, is read in full), taking the first
-unconsumed match in old index order, so each old identity is used once and no identity map is built. A closed
+paired with the old nodes of the old window, which form one contiguous index gap, by binary search on source start,
+taking the first unconsumed match in old index order, so each old identity is used once. A gap whose starts are not in
+order (a paragraph that keeps text after a link reference definition comes before the definition in node order and
+after it in source order) is first indexed: its old indices sorted by source start and old index, built over units of
+work (16 old nodes read or 64 entries moved per unit) and searched by bisection, which chooses the same twin. The
+pairing so reads at most 2 * old + 2 * new * (ceil(log2(old + 1)) + 4) old nodes per parse, whatever their order. A closed
 front-matter envelope in a shared block carries its previous validation result and is not validated again; creating,
 editing, unclosing or destroying the envelope validates it. The incremental and fresh parses refuse the same documents.
 A block keeps its parse's text buffer only if it uses at least half of it; any other block gets a store of its own (the
 copy is counted), so the text a publication keeps alive is at most twice its live text plus the text of its last full
 parse, however many edits it has had. The parse counts what it copies: `rich.markdownSourceUnitsCopied` (the window, and
-each small block's own copy), `rich.markdownNodesCopied` (none: blocks are shared) and `rich.markdownBytesCopied` (the
-bytes it writes into its publication beyond the blocks it rebuilt: index leaves, root, the storage object and the
-document-wide tables).
+each small block's own copy) and `rich.markdownBytesCopied` (the bytes it writes into its publication beyond the blocks
+it rebuilt: index leaves, root, the storage object and the document-wide tables). It copies no node: every block outside
+the window is the previous parse's own object, which the tests compare by pointer.
 
 Prefer Begin(SourceSnapshot, ...):
 tracked source ancestry distinguishes equal paragraphs and pending sibling edits.
@@ -2248,12 +2251,14 @@ enclosing top-level block plus the next in source units and at most 24 KiB beyon
 (`markdownBytesCopied`); every block it does not rebuild is the previous publication's or parse's own, and neither side
 falls back to a whole-document build or parse on these inserts. The 24 KiB figures are committed for `FX8`, not for every
 document. They are not met in three places. (1) The index root is rewritten on every edit and grows with the number of
-blocks: a document at the editor's cap made of the smallest blocks writes about 68,584 bytes of parser index per insert
-(65,528 blank lines, one block each, 1,024 leaves, mostly the 64 KiB root), and a semantic publication of up to 32,768
+blocks: a document at the editor's cap made of the smallest blocks writes 68,584 to 71,288 bytes of parser index per insert
+(about 65,500 blank lines, one block each, 1,024 leaves, mostly the 64 KiB root; the most at the document's end and on the
+last block of a leaf, where two leaves are rebuilt), and a semantic publication of up to 32,768
 top-level blocks has 512 to 2,048 leaves and an estimated 45 to 180 KB of root. (2) A document whose list items hold the
-inserted text, such as FX8 with a list added, copies 201 source units for an insert in a list item against 160 for its
-enclosing block and the next, the price of the rule that bounds the text a publication keeps alive (a block keeps its
-parse's buffer only if it uses at least half of it). (3) An edit that changes a link reference definition, a footnote
+inserted text, such as FX8 with a list added, copies 201 source units on average and at most 222 for an insert in a
+list item against 121 to 160 for its enclosing block and the next, the price of the rule that bounds the text a publication keeps alive (a block keeps its
+parse's buffer only if it uses at least half of it). The parser's index at the cap and this list document are limits the
+developer accepted on 30 November 2026. (3) An edit that changes a link reference definition, a footnote
 label or the spelling of a footnote reference parses the whole text again and builds the whole semantic document, and the
 first open of a document parses and builds all of it.
 

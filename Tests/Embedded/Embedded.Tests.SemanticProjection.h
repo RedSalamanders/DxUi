@@ -13,7 +13,6 @@
 //                                 document-level math, image and diagram records)
 //   markdownBytesCopied           at most 24 KiB beyond the rebuilt window (index leaves, root, storage object, tables)
 //   markdownSourceUnitsCopied     at most the enclosing top-level block plus the next
-//   markdownNodesCopied           0
 //   identity map nodes            0
 //   semantic full builds, whole-text parses (markdownInlineFullReparses)   0: every insert is incremental on both sides
 //
@@ -206,7 +205,6 @@ inline void HoldAll(std::string_view where, std::span<const StepBounds> bounds, 
     Hold(where, "markdownSourceUnitsCopied", "the enclosing block + the next", steps, [&](auto s) { return rich(s).markdownSourceUnitsCopied; }, [&](auto s) {
         return bounds[s].sourceUnits;
     });
-    Hold(where, "markdownNodesCopied", "0", steps, [&](auto s) { return rich(s).markdownNodesCopied; }, [](auto) { return 0u; });
     Hold(where, "identityMapNodes", "0", steps, [&](auto s) { return rich(s).identityMapNodes; }, [](auto) { return 0u; });
     Hold(where,
          "semantic full builds",

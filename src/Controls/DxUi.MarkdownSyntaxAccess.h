@@ -2,10 +2,40 @@
 #include "DxUi.MarkdownStorage.h"
 #include <DxUi/MarkdownSyntax.h>
 #include <algorithm>
+#include <cstdint>
 #include <vector>
 
 namespace DxUi::RichText::Detail
 {
+// Private test seam of a parse's identity pairing and window (plan item W7.1). Set on a thread, the parser reports to it each
+// search for a new node's old twin, with the gap it searched, and each publication's window; unset (the default), it costs
+// one test of a null pointer per search and per publication.
+struct MarkdownTwinSearch
+{
+    const RecordSequence<MarkdownNode>* oldNodes{};
+    std::size_t gapFirst{}, gapLast{};   // old node indices [gapFirst, gapLast)
+    bool ordered{};                      // the gap's old nodes are in source order (source starts never decrease)
+    const std::vector<bool>* consumed{}; // per old node of the gap, from gapFirst: already paired
+    std::uint64_t parentIdentity{};
+    std::size_t first{}, last{};
+    MarkdownBlockKind kind{};
+    std::size_t chosen = MarkdownNoNode; // the twin the parser chose, or MarkdownNoNode
+};
+struct MarkdownParseWindow
+{
+    bool window{};                              // false: the whole text was parsed (or there was no previous parse)
+    std::size_t oldBlockFirst{}, oldBlockEnd{}; // the previous parse's blocks [oldBlockFirst, oldBlockEnd) parsed again
+    std::size_t oldBlockCount{};                // blocks of the previous parse (0 without one)
+};
+class MarkdownParseObserver
+{
+public:
+    virtual ~MarkdownParseObserver()                                   = default;
+    virtual void TwinChosen(const MarkdownTwinSearch& search) noexcept = 0;
+    virtual void Published(const MarkdownParseWindow& window) noexcept = 0;
+};
+inline thread_local constinit MarkdownParseObserver* markdownParseObserverForTest = nullptr;
+
 // Library and test access to a parse's private identity and storage (plan item W7.1). Not part of the consumer surface.
 struct MarkdownSyntaxAccess
 {

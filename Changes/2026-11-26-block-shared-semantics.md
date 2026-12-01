@@ -40,15 +40,30 @@
     it again has nothing open where an old block began so) and shares every other block, by pointer, with the parse before it;
     a two-level index of block leaves gives each record its absolute position on read. It replaces the incremental parser's
     copy of unchanged blocks: on `FX8` a one-character insert copies no node and only the window's source units, and writes a
-    few KiB beyond the blocks it rebuilt (the new `rich.markdownBytesCopied` counter). An edit that changes a link reference or
-    footnote definition, or a footnote reference's spelling, parses the whole text again (counted as a full inline reparse).
+    few KiB beyond the blocks it rebuilt (the new `rich.markdownBytesCopied` counter). An edit that changes a link reference
+    definition, a footnote label or a footnote reference's spelling parses the whole text again (counted as a full inline
+    reparse); an edit of a footnote definition's body that keeps its label is a window parse.
     `RecordSequence` gains a constructor taking the reader's initial state. No value a reader gets changes.
-  - Closed W7.1: a keystroke's cost no longer grows with the document, and tests now hold it to the committed bounds on `FX8`
+  - Closed W7.1: a keystroke's cost grows with the top-level block that encloses it, not with the document (except the
+    whole-text edits named above and the first open), and tests now hold it to the committed bounds on `FX8`
     (a 7,936-unit and a 65,280-unit document; the receipt is `Measurements/PerformanceAndMotion_2026-11-13/W7.1`). On the
     65,280-unit document a one-character insert builds 2 semantic elements (the edited block and the document root; 1,712
     before) and writes 134 display units (53,880 before), copies no element and no display unit, copies at most 12.4 KB into the
     semantic publication and 3.6 KB beyond the Markdown blocks it parses again (6.5 KB for Enter; 24 KiB is the bound of each), and copies at most
     the enclosing block plus the next in source units (at most 196 for a prose insert, against the whole text before), at every one of 100 inserts in the
     prose, the code fence and next to the table, and for Enter. The bounds are committed for `FX8`: a document at the editor's
-    cap made of the smallest blocks rewrites about 68 KB of index per insert, an edit inside a link reference definition or a
+    cap made of the smallest blocks rewrites 68 to 71 KB of index per insert (71,288 B at most, at the document's end), an
+    insert in a list item of `FX8` with a list added copies 201 source units on average and 222 at most against 121 to 160, an edit inside a link reference definition or a
     footnote label parses and builds the whole document, and the first open does too.
+  - The incremental parser's pairing of old and new nodes no longer grows with the square of its window (W7.1). It
+    bisected the old nodes by source start only while they were in source order and read every old node of the window for
+    each new node otherwise, and one ordinary construct, a link reference definition followed by text in the same
+    paragraph, put them out of order: a keystroke in a definition of a document of 15,000 one-letter paragraphs read
+    112,597,512 old nodes and took 6.8 s (Release), an ordinary keystroke in the last item of a list of 3,001 items 476 ms.
+    Such a gap is now indexed by source start over bounded units of work and searched by bisection, which chooses exactly
+    the twin the old search chose (compared on 12,656 edits, 0 differences): the same keystrokes read 90,013 and 36,025
+    old nodes and take about 38 and 16 ms, as with the nodes in order. The new counter `rich.markdownPairingOldNodesRead`
+    counts the pairing's reads, and `rich.identityMapNodes` now counts the entries of that index (0 on every `FX8`
+    insert). The counters `rich.markdownNodesCopied` and `rich.markdownInlineLeavesCopied`, which nothing wrote, are
+    removed; the tests now compare every block outside a parse's window with the previous parse's by pointer instead.
+    The parse oracle runs as five tests with the same seeds and edits, so that none nears the per-test deadline under ASan.

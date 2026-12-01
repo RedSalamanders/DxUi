@@ -217,7 +217,7 @@ inline constexpr std::array<std::wstring_view, 45> kTokens{
 
 struct FuzzResult
 {
-    std::size_t edits{}, compared{}, inlineFullReparses{}, leavesCopied{}, leavesParsed{}, frontMatterReused{}, frontMatterValidated{};
+    std::size_t edits{}, compared{}, inlineFullReparses{}, leavesParsed{}, frontMatterReused{}, frontMatterValidated{};
     std::size_t frontMatterCreated{}, frontMatterRemoved{}, fencesOpened{}, fencesClosed{}, referenceChanges{}, lazyDocuments{}, setextChanges{};
     std::size_t atStart{}, atEnd{}, deletions{}, pastes{};
     // W7.1: edits whose new parse shared blocks with the previous one (window parses) and those that rebuilt every block,
@@ -379,7 +379,6 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
               "the previous publication reads the same after the next incremental parse (immutability)");
         ++result.compared;
         result.inlineFullReparses += work.markdownInlineFullReparses;
-        result.leavesCopied += work.markdownInlineLeavesCopied;
         result.leavesParsed += work.markdownInlineLeavesParsed;
         result.frontMatterReused += work.markdownFrontMatterValidationsReused;
         result.frontMatterValidated += work.markdownFrontMatterValidations;
@@ -558,7 +557,7 @@ struct ReviewFuzzResult
     std::size_t compared{}, undoRedo{}, mixedOld{}, adoptions{};
 };
 
-template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t seed, std::size_t edits, MarkdownProfile profile, Check&& check)
+template <typename Check> inline ReviewFuzzResult RunSecondGeneratorFuzz(std::uint64_t seed, std::size_t edits, MarkdownProfile profile, Check&& check)
 {
     std::mt19937_64 random(seed);
     const auto pick    = [&](std::size_t count) { return static_cast<std::size_t>(random() % count); };

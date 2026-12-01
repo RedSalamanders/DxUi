@@ -738,6 +738,8 @@ struct MarkdownParser::Preparation
           footnoteReferences(0u),
           cleanStarts(0u),
           oldGap(0u),
+          pairing(0u),
+          pairingScratch(0u),
           newBlocks(0u)
     {
     }
@@ -783,16 +785,25 @@ struct MarkdownParser::Preparation
     std::size_t cursor{}, lineFirst{}, lexicalCursor{}, literalFirst{}, rootCursor{}, rootNode = MarkdownNoNode;
     bool blocksComplete{}, rootsComplete{}, lexemesComplete{}, inlinesComplete{}, identitiesComplete{}, assembled{};
 
-    // Identity pairing against the previous parse's nodes of the window (W7.1 commit 1): one gap of old indices.
+    // Identity pairing against the previous parse's nodes of the window (W7.1 commit 1): one gap of old indices. A gap whose
+    // old nodes are in source order is searched by bisection over the old nodes themselves; any other gap is searched through
+    // its pairing index (PairingIndexUnit), so the pairing reads O((old + new) log old) old nodes in any order.
     RecordSequence<MarkdownNode> oldNodes;
     struct OldGap
     {
         std::size_t first{}, last{};
         bool ordered = true;
     };
+    struct PairingEntry
+    {
+        std::size_t start{}, index{};
+    };
     std::vector<bool> oldGap;
+    std::vector<PairingEntry> pairing, pairingScratch;
     OldGap gap;
-    std::size_t oldIndexCursor{}, identityCursor{};
+    std::size_t oldIndexCursor{}, identityCursor{}, previousOldStart{};
+    std::size_t pairingWidth{}, pairingRun{}, pairingLeft{}, pairingRight{}, pairingOut{};
+    bool pairingIndexed{};
 
     // Assembly.
     struct NewBlock
@@ -961,7 +972,11 @@ struct MarkdownParser::Preparation
         footnoteReferences.clear();
         cleanStarts.clear();
         oldGap.clear();
-        gap            = {};
+        pairing.clear();
+        pairingScratch.clear();
+        pairingWidth = pairingRun = pairingLeft = pairingRight = pairingOut = 0u;
+        pairingIndexed                                                      = false;
+        gap                                                                 = {};
         oldIndexCursor = identityCursor = 0u;
         cursor = lineFirst = lexicalCursor = literalFirst = rootCursor = 0u;
         rootNode                                                       = MarkdownNoNode;
@@ -1352,9 +1367,111 @@ struct MarkdownParser::Preparation
     // -----------------------------------------------------------------------------------------------------------------
     // Identities
     // The first unconsumed old node of the window, in old index order, with this parent identity, source range and kind;
-    // MarkdownNoNode when none. An ordered gap is binary-searched by source start; an unordered one is read in full.
+    // MarkdownNoNode when none. A gap in source order is bisected by source start; any other through its pairing index.
     std::size_t FindOldTwin(std::uint64_t parentIdentity, std::size_t first, std::size_t last, MarkdownBlockKind kind) const noexcept
     {
+        const auto chosen = SearchOldTwin(parentIdentity, first, last, kind);
+        if (const auto observer = Detail::markdownParseObserverForTest)
+            observer->TwinChosen({&oldNodes, gap.first, gap.last, gap.ordered, &oldGap, parentIdentity, first, last, kind, chosen});
+        return chosen;
+    }
+    // The pairing index of a gap out of source order (W7.1): its old indices sorted by (source start, old index), so that a
+    // search bisects it and then reads forward over the old nodes with that start, which yields the first in old index order.
+    // Built over units: each unit reads at most kPairingReadsPerUnit old nodes into it, then a bottom-up merge sort moves at
+    // most kPairingMovesPerUnit entries per unit, so no unit grows with the gap. Its two vectors are scratch of this
+    // preparation, allocated only for such a gap.
+    static constexpr std::size_t kPairingReadsPerUnit = 16u, kPairingMovesPerUnit = 64u;
+    static bool PairingBefore(const PairingEntry& a, const PairingEntry& b) noexcept
+    {
+        return a.start < b.start || (a.start == b.start && a.index < b.index);
+    }
+    void StartPairingRun(std::size_t run) noexcept
+    {
+        pairingRun   = run;
+        pairingLeft  = run;
+        pairingRight = (std::min)(run + pairingWidth, gap.last - gap.first);
+        pairingOut   = run;
+    }
+    void StartPairingPass(std::size_t width) noexcept
+    {
+        pairingWidth   = width;
+        pairingIndexed = width >= gap.last - gap.first;
+        StartPairingRun(0u);
+    }
+    void PairingIndexUnit()
+    {
+        const auto count = gap.last - gap.first;
+        if (pairing.size() < count)
+        {
+            if (pairing.empty())
+            {
+                pairing.reserve(count);
+                pairingScratch.reserve(count);
+            }
+            for (std::size_t step = 0u; step < kPairingReadsPerUnit && pairing.size() < count; ++step)
+            {
+                const auto index = gap.first + pairing.size();
+                const PairingEntry entry{ReadOld(index).block.source.first, index};
+                pairing.push_back(entry);
+                pairingScratch.push_back(entry);
+                ++::DxUi::Detail::Work().rich.identityMapNodes;
+            }
+            if (pairing.size() == count)
+                StartPairingPass(1u);
+            return;
+        }
+        for (std::size_t step = 0u; step < kPairingMovesPerUnit && ! pairingIndexed; ++step)
+        {
+            const auto middle = (std::min)(pairingRun + pairingWidth, count), end = (std::min)(pairingRun + 2u * pairingWidth, count);
+            if (pairingLeft < middle && (pairingRight == end || PairingBefore(pairing[pairingLeft], pairing[pairingRight])))
+                pairingScratch[pairingOut++] = pairing[pairingLeft++];
+            else
+                pairingScratch[pairingOut++] = pairing[pairingRight++];
+            if (pairingLeft == middle && pairingRight == end)
+            {
+                if (end < count)
+                    StartPairingRun(end);
+                else
+                {
+                    pairing.swap(pairingScratch);
+                    StartPairingPass(2u * pairingWidth);
+                }
+            }
+        }
+    }
+    // One old node read by the pairing (counted).
+    MarkdownNode ReadOld(std::size_t index) const noexcept
+    {
+        ++::DxUi::Detail::Work().rich.markdownPairingOldNodesRead;
+        return oldNodes[index];
+    }
+    std::size_t SearchOldTwin(std::uint64_t parentIdentity, std::size_t first, std::size_t last, MarkdownBlockKind kind) const noexcept
+    {
+        if (! gap.ordered)
+        {
+            // The pairing index (PairingIndexUnit): bisection to the first entry with this start, then forward over that run.
+            std::size_t low = 0u, high = pairing.size();
+            while (low < high)
+            {
+                const auto middle = low + (high - low) / 2u;
+                if (pairing[middle].start < first)
+                    low = middle + 1u;
+                else
+                    high = middle;
+            }
+            for (; low < pairing.size() && pairing[low].start == first; ++low)
+            {
+                const auto candidate = pairing[low].index;
+                if (oldGap[candidate - gap.first])
+                    continue;
+                const auto old = ReadOld(candidate);
+                if (old.block.source.last != last || old.block.kind != kind)
+                    continue;
+                if ((old.parent == MarkdownNoNode ? 0u : ReadOld(old.parent).identity) == parentIdentity)
+                    return candidate;
+            }
+            return MarkdownNoNode;
+        }
         auto index = gap.first;
         if (gap.ordered)
         {
@@ -1362,7 +1479,7 @@ struct MarkdownParser::Preparation
             while (low < high)
             {
                 const auto middle = low + (high - low) / 2u;
-                if (oldNodes[middle].block.source.first < first)
+                if (ReadOld(middle).block.source.first < first)
                     low = middle + 1u;
                 else
                     high = middle;
@@ -1371,12 +1488,12 @@ struct MarkdownParser::Preparation
         }
         for (; index < gap.last; ++index)
         {
-            const auto old = oldNodes[index];
+            const auto old = ReadOld(index);
             if (gap.ordered && old.block.source.first != first)
                 break;
             if (oldGap[index - gap.first] || old.block.source.first != first || old.block.source.last != last || old.block.kind != kind)
                 continue;
-            if ((old.parent == MarkdownNoNode ? 0u : oldNodes[old.parent].identity) == parentIdentity)
+            if ((old.parent == MarkdownNoNode ? 0u : ReadOld(old.parent).identity) == parentIdentity)
                 return index;
         }
         return MarkdownNoNode;
@@ -1406,11 +1523,18 @@ struct MarkdownParser::Preparation
     {
         if (previous && ! discardOldIdentities && oldIndexCursor < gap.last)
         {
-            // One old node of the window per unit joins the gap; nothing is indexed.
+            // One old node of the window per unit joins the gap; a gap found out of source order is indexed next.
             const auto index = oldIndexCursor++;
-            if (index > gap.first && oldNodes[index].block.source.first < oldNodes[index - 1u].block.source.first)
+            const auto start = ReadOld(index).block.source.first;
+            if (index > gap.first && start < previousOldStart)
                 gap.ordered = false;
+            previousOldStart = start;
             oldGap.push_back(false);
+            return;
+        }
+        if (previous && ! discardOldIdentities && ! gap.ordered && ! pairingIndexed)
+        {
+            PairingIndexUnit();
             return;
         }
         if (identityCursor == nodes.size())
@@ -1457,7 +1581,7 @@ struct MarkdownParser::Preparation
         }
         if (nodeIndex == 0u && previous)
         {
-            node.identity = oldNodes[0].identity;
+            node.identity = ReadOld(0u).identity;
             return;
         }
         // Absolute positions of the new revision.
@@ -1489,10 +1613,9 @@ struct MarkdownParser::Preparation
                 const auto found = FindOldTwin(parentIdentity, candidateFirst, candidateLast, node.block.kind);
                 if (found == MarkdownNoNode)
                     return std::uint64_t{};
-                const auto old    = oldNodes[found];
-                const bool parent = node.parent == MarkdownNoNode
-                                        ? old.parent == MarkdownNoNode
-                                        : old.parent != MarkdownNoNode && nodes[node.parent].identity == oldNodes[old.parent].identity;
+                const auto old    = ReadOld(found);
+                const bool parent = node.parent == MarkdownNoNode ? old.parent == MarkdownNoNode
+                                                                  : old.parent != MarkdownNoNode && nodes[node.parent].identity == ReadOld(old.parent).identity;
                 if (! parent)
                     return std::uint64_t{};
                 oldGap[found - gap.first] = true;
@@ -2220,6 +2343,8 @@ struct MarkdownParser::Preparation
         }
         Publish();
         assembled = true;
+        if (const auto observer = Detail::markdownParseObserverForTest)
+            observer->Published({window, oldBlockFirst, oldBlockEnd, previous ? previous->Storage().blockCount : 0u});
     }
     bool CapacityExceeded() const noexcept
     {
