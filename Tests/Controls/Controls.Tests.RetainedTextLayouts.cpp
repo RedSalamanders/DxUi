@@ -1990,51 +1990,97 @@ ClippedTotals RunWindowClippedScene(ClippedText text, Neighbour neighbour, Windo
 }
 } // namespace
 
-void TestRetainedTextLayoutsWindowClippedTextStaysWhileANeighbourRepaints()
+namespace
+{
+// The window scenes of ClippedTextStaysWhileANeighbourRepaints, in one presentation mode. Each presented frame waits for its
+// present credit, so the scenes are split over several tests (each well inside the runner's deadline in every configuration).
+void CheckWindowClippedTextStays(WindowHost::PresentationMode mode, std::span<const std::pair<ClippedText, Neighbour>> scenes)
 {
     if (! DxUi::TestSupport::HasInteractiveWindowStation())
     {
         SkipDxUiTest("the clipped window scene needs an interactive desktop compositor");
         return;
     }
-    for (const WindowHost::PresentationMode mode : {WindowHost::PresentationMode::HwndSwapChain, WindowHost::PresentationMode::CompositionSwapChain})
-        for (const auto& [text, neighbour] : {std::pair{ClippedText::TreeLabels, Neighbour::Flipper},
-                                              std::pair{ClippedText::GridCells, Neighbour::Flipper},
-                                              std::pair{ClippedText::ViewportLabels, Neighbour::Flipper},
-                                              std::pair{ClippedText::ViewportLabels, Neighbour::InnerFlipper},
-                                              std::pair{ClippedText::GridColumn, Neighbour::Flipper},
-                                              std::pair{ClippedText::ScrolledField, Neighbour::Flipper},
-                                              std::pair{ClippedText::ComboField, Neighbour::Flipper},
-                                              std::pair{ClippedText::RichViewport, Neighbour::Flipper},
-                                              std::pair{ClippedText::TabHeaders, Neighbour::Flipper},
-                                              std::pair{ClippedText::NestedViewports, Neighbour::Flipper},
-                                              std::pair{ClippedText::Scaled, Neighbour::Flipper},
-                                              std::pair{ClippedText::Translated, Neighbour::Flipper},
-                                              std::pair{ClippedText::AppClipping, Neighbour::Flipper}})
-        {
-            const size_t cycles        = text > ClippedText::ViewportLabels ? 100u : 30u;
-            const ClippedTotals totals = RunWindowClippedScene(text, neighbour, mode, true, cycles);
-            const ClippedTotals kept   = RunWindowClippedScene(text, neighbour, mode, false, cycles);
-            std::cerr << std::format("    [W9.5] window host ({}), {} beside {}, {} cycles: region releases {}, re-misses {}, misses {}, "
-                                     "hits {}, text layouts created {}, region frames {}, whole frames {}\n",
-                                     mode == WindowHost::PresentationMode::HwndSwapChain ? "hwnd" : "composition",
-                                     NameOf(text),
-                                     NameOf(neighbour),
-                                     cycles,
-                                     totals.releases,
-                                     totals.remisses,
-                                     totals.misses,
-                                     totals.hits,
-                                     totals.created,
-                                     totals.regionFrames,
-                                     totals.wholeFrames)
-                      << std::format("      (region release off: created {})\n", kept.created);
-            // The neighbour's flips present regions; the clipping control's change may present whole (the window host repaints
-            // whole a frame whose ink escaped or whose rectangle cut a clip-dependent drawing).
-            Require(totals.regionFrames >= 2u * cycles, "the neighbour's repaints present regions only");
-            static_cast<void>(CheckDxUiTestResult(totals.releases == 0u && totals.remisses == 0u && totals.misses == 0u && totals.created == kept.created,
-                                                  "no string still on screen is released by a region paint beside it"));
-        }
+    for (const auto& [text, neighbour] : scenes)
+    {
+        const size_t cycles        = text > ClippedText::ViewportLabels ? 100u : 30u;
+        const ClippedTotals totals = RunWindowClippedScene(text, neighbour, mode, true, cycles);
+        const ClippedTotals kept   = RunWindowClippedScene(text, neighbour, mode, false, cycles);
+        std::cerr << std::format("    [W9.5] window host ({}), {} beside {}, {} cycles: region releases {}, re-misses {}, misses {}, "
+                                 "hits {}, text layouts created {}, region frames {}, whole frames {}\n",
+                                 mode == WindowHost::PresentationMode::HwndSwapChain ? "hwnd" : "composition",
+                                 NameOf(text),
+                                 NameOf(neighbour),
+                                 cycles,
+                                 totals.releases,
+                                 totals.remisses,
+                                 totals.misses,
+                                 totals.hits,
+                                 totals.created,
+                                 totals.regionFrames,
+                                 totals.wholeFrames)
+                  << std::format("      (region release off: created {})\n", kept.created);
+        // The neighbour's flips present regions; the clipping control's change may present whole (the window host repaints
+        // whole a frame whose ink escaped or whose rectangle cut a clip-dependent drawing).
+        Require(totals.regionFrames >= 2u * cycles, "the neighbour's repaints present regions only");
+        static_cast<void>(CheckDxUiTestResult(totals.releases == 0u && totals.remisses == 0u && totals.misses == 0u && totals.created == kept.created,
+                                              "no string still on screen is released by a region paint beside it"));
+    }
+}
+
+// Text cut by a Tree, by a Grid at its edge and by its column, and by a ScrollPanel's viewport (a neighbour outside it and one
+// inside it repainting, and nested viewports).
+constexpr std::array kClippedByTreeGridAndViewports = {
+    std::pair{ClippedText::TreeLabels, Neighbour::Flipper},
+    std::pair{ClippedText::GridCells, Neighbour::Flipper},
+    std::pair{ClippedText::ViewportLabels, Neighbour::Flipper},
+    std::pair{ClippedText::ViewportLabels, Neighbour::InnerFlipper},
+    std::pair{ClippedText::GridColumn, Neighbour::Flipper},
+    std::pair{ClippedText::NestedViewports, Neighbour::Flipper},
+};
+// Text cut by the controls that edit or switch text: a TextField scrolled sideways, a ComboBox, a RichTextEditor, a TabControl.
+constexpr std::array kClippedByTextControls = {
+    std::pair{ClippedText::ScrolledField, Neighbour::Flipper},
+    std::pair{ClippedText::ComboField, Neighbour::Flipper},
+    std::pair{ClippedText::RichViewport, Neighbour::Flipper},
+    std::pair{ClippedText::TabHeaders, Neighbour::Flipper},
+};
+// Text cut under a scale, under a translation, and by an application control that clips.
+constexpr std::array kClippedUnderTransformsAndAppClipping = {
+    std::pair{ClippedText::Scaled, Neighbour::Flipper},
+    std::pair{ClippedText::Translated, Neighbour::Flipper},
+    std::pair{ClippedText::AppClipping, Neighbour::Flipper},
+};
+} // namespace
+
+void TestRetainedTextLayoutsWindowTextCutByTreeGridAndViewportsStaysOnHwndSwapChain()
+{
+    CheckWindowClippedTextStays(WindowHost::PresentationMode::HwndSwapChain, kClippedByTreeGridAndViewports);
+}
+
+void TestRetainedTextLayoutsWindowTextCutByTreeGridAndViewportsStaysOnCompositionSwapChain()
+{
+    CheckWindowClippedTextStays(WindowHost::PresentationMode::CompositionSwapChain, kClippedByTreeGridAndViewports);
+}
+
+void TestRetainedTextLayoutsWindowTextCutByTextControlsStaysOnHwndSwapChain()
+{
+    CheckWindowClippedTextStays(WindowHost::PresentationMode::HwndSwapChain, kClippedByTextControls);
+}
+
+void TestRetainedTextLayoutsWindowTextCutByTextControlsStaysOnCompositionSwapChain()
+{
+    CheckWindowClippedTextStays(WindowHost::PresentationMode::CompositionSwapChain, kClippedByTextControls);
+}
+
+void TestRetainedTextLayoutsWindowTextCutUnderTransformsAndAppClippingStaysOnHwndSwapChain()
+{
+    CheckWindowClippedTextStays(WindowHost::PresentationMode::HwndSwapChain, kClippedUnderTransformsAndAppClipping);
+}
+
+void TestRetainedTextLayoutsWindowTextCutUnderTransformsAndAppClippingStaysOnCompositionSwapChain()
+{
+    CheckWindowClippedTextStays(WindowHost::PresentationMode::CompositionSwapChain, kClippedUnderTransformsAndAppClipping);
 }
 
 void TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded()
@@ -2260,6 +2306,7 @@ struct SessionScene
     Grid* grid           = nullptr;
     RichTextEditor* rich = nullptr;
     float offset         = 0.0f;
+    size_t labels        = 4000u; // the Labels sessions' count
     void Build(ControlHost& host)
     {
         auto root                = std::make_unique<Panel>();
@@ -2271,12 +2318,12 @@ struct SessionScene
                 scroll = root->AddChild<ScrollPanel>();
                 scroll->SetBounds(bounds);
                 scroll->SetInternalScrollbarEnabled(false);
-                for (size_t index = 0u; index < 4000u; ++index)
+                for (size_t index = 0u; index < labels; ++index)
                 {
                     auto* label = scroll->AddChild<Label>(std::format(L"Scrolled label {}", index));
                     label->SetBounds(D2D1::RectF(0.0f, 20.0f * static_cast<float>(index), 150.0f, 20.0f * static_cast<float>(index) + 20.0f));
                 }
-                scroll->SetContentHeight(80'000.0f);
+                scroll->SetContentHeight(20.0f * static_cast<float>(labels));
                 break;
             case Session::TreeWheel:
             case Session::TreeHoverSelect:
@@ -2512,9 +2559,12 @@ template <typename Body> void OnSessionWindow(WindowHost::PresentationMode mode,
         std::rethrow_exception(failure);
 }
 
-// The window host: each step's change, then its invalidation painted by UpdateWindow (the window's own update region).
-SessionSeries RunWindowSession(Session session, float step, WindowHost::PresentationMode mode, size_t steps)
+// The window host: each step's change, then its invalidation painted by UpdateWindow (the window's own update region). The
+// Labels sessions hold `labels` Labels, as many as the session can scroll to and more.
+SessionSeries RunWindowSession(Session session, float step, WindowHost::PresentationMode mode, size_t steps, size_t labels = 4000u)
 {
+    if (session == Session::Labels || session == Session::LabelsReversing)
+        Require(step * static_cast<float>(steps) + 200.0f <= 20.0f * static_cast<float>(labels), "the session never scrolls past its last label");
     SessionSeries series;
     OnSessionWindow(mode,
                     [&](WindowHost& host, HWND hwnd)
@@ -2522,6 +2572,7 @@ SessionSeries RunWindowSession(Session session, float step, WindowHost::Presenta
         SessionScene scene;
         scene.session = session;
         scene.step    = step;
+        scene.labels  = labels;
         scene.Build(host);
         Require(DxUi::TestSupport::PlacePresentedCaptureWindow(hwnd, SIZE{600, 600}), "the session window shows off-screen without activation");
         PumpFor(200u);
@@ -2537,7 +2588,7 @@ SessionSeries RunWindowSession(Session session, float step, WindowHost::Presenta
         for (size_t k = 1u; k <= steps; ++k)
         {
             // The frame verifier checks the first 200 frames of each session against their whole repaint; the rest run without it
-            // (a whole reference paint and a readback per frame would make the 1,500- and 2,000-step sessions minutes long).
+            // (a whole reference paint and a readback per frame cost about 100 ms in the ASan Debug program).
             if (k == 201u)
                 Detail::SetPaintRegionVerificationForTest(false);
             const Detail::WorkCounterScope scope;
@@ -2578,33 +2629,37 @@ SessionSeries RunWindowSession(Session session, float step, WindowHost::Presenta
 // At most eleven 20-DIP labels meet a 200-DIP viewport, and the label that left it in the last step keeps its layout for one
 // absence: 12, measured at every DPI, step and host (and 11 at times). The bound is one above.
 constexpr size_t kScrolledLabelsBound = 13u;
-// The window sessions: as many steps as the embedded ones in Release; fewer in the Debug programs, whose frame verifier checks
-// every window frame against a whole repaint (1,500 steps of labels take about 20 minutes there).
-#if defined(_DEBUG)
-constexpr size_t kWindowLabelSteps = 300u, kWindowSessionSteps = 400u;
-#else
-constexpr size_t kWindowLabelSteps = 1500u, kWindowSessionSteps = 2000u;
-#endif
-} // namespace
+// The window sessions of Labels: 600 steps over 500 Labels (enough for 600 steps of 13 DIP), in every configuration. Under the
+// earlier rule, which left a label with less than one pixel visible an empty place that no region paint released, a window
+// session held 47 to 50 entries after 600 steps of 2.6 or 7.3 DIP, 42 of 13 DIP and 21 of a third of a DIP (the slowest:
+// one label leaves every 60 steps), against the bound of 13; the reversing session held up to 15. Each step is one presented
+// frame that waits for its present credit, so the steps, not the Labels, set the time in Release; in the Debug and ASan
+// Debug programs the 4,000 Labels of the embedded sessions cost 54 and 170 ms a step more than 400, and about 6 times as
+// much in a verified frame, whatever the session reaches.
+constexpr size_t kWindowLabelSteps = 600u, kWindowLabels = 500u;
+// The other window sessions: 400 steps in every configuration (their bounds hold from step 100 on; none of them is the shape
+// of that leak, which leaves them unchanged over 1,500 steps).
+constexpr size_t kWindowSessionSteps = 400u;
 
-void TestRetainedTextLayoutsScrolledLabelsStayBounded()
+[[nodiscard]] const char* NameOf(WindowHost::PresentationMode mode) noexcept
 {
-    for (const float dpi : {96.0f, 120.0f, 144.0f})
-        for (const float step : {2.6f, 7.3f, 13.0f, 48.0f / dpi})
-        {
-            const SessionSeries series = RunEmbeddedSession(Session::Labels, step, dpi, 1500u);
-            PrintSession(std::format("embedded, labels at {} DPI by {:.4} DIP, 1500 steps", dpi, step), series);
-            Require(series.wholeFrames == 0u && series.regionFrames == 1500u, "every step of the scroll paints a region");
-            static_cast<void>(CheckDxUiTestResult(series.entries[99] <= kScrolledLabelsBound && series.Most(99u) <= kScrolledLabelsBound,
-                                                  "a region-only scroll of labels keeps the table bounded by the labels it shows"));
-        }
-    const SessionSeries reversing = RunEmbeddedSession(Session::LabelsReversing, 7.3f, 120.0f, 1500u);
-    PrintSession("embedded, labels at 120 DPI by 7.3 DIP reversing every 37 steps, 1500 steps", reversing);
-    Require(reversing.wholeFrames == 0u, "every step of the reversing scroll paints a region");
-    static_cast<void>(CheckDxUiTestResult(reversing.Most(99u) <= kScrolledLabelsBound, "a reversing region-only scroll of labels keeps the table bounded"));
+    return mode == WindowHost::PresentationMode::HwndSwapChain ? "hwnd" : "composition";
 }
 
-void TestRetainedTextLayoutsWindowScrolledLabelsStayBounded()
+void CheckEmbeddedScrolledLabels(float dpi)
+{
+    for (const float step : {2.6f, 7.3f, 13.0f, 48.0f / dpi})
+    {
+        const SessionSeries series = RunEmbeddedSession(Session::Labels, step, dpi, 1500u);
+        PrintSession(std::format("embedded, labels at {} DPI by {:.4} DIP, 1500 steps", dpi, step), series);
+        Require(series.wholeFrames == 0u && series.regionFrames == 1500u, "every step of the scroll paints a region");
+        static_cast<void>(CheckDxUiTestResult(series.entries[99] <= kScrolledLabelsBound && series.Most(99u) <= kScrolledLabelsBound,
+                                              "a region-only scroll of labels keeps the table bounded by the labels it shows"));
+    }
+}
+
+// A Labels session on a window host in both presentation modes: every step presents a region, and the table stays bounded.
+void CheckWindowScrolledLabels(Session session, float step)
 {
     if (! DxUi::TestSupport::HasInteractiveWindowStation())
     {
@@ -2612,23 +2667,83 @@ void TestRetainedTextLayoutsWindowScrolledLabelsStayBounded()
         return;
     }
     for (const WindowHost::PresentationMode mode : {WindowHost::PresentationMode::HwndSwapChain, WindowHost::PresentationMode::CompositionSwapChain})
-        for (const auto& [session, step] : {std::pair{Session::Labels, 2.6f},
-                                            std::pair{Session::Labels, 7.3f},
-                                            std::pair{Session::Labels, 13.0f},
-                                            std::pair{Session::Labels, 1.0f / 3.0f},
-                                            std::pair{Session::LabelsReversing, 7.3f}})
-        {
-            const SessionSeries series = RunWindowSession(session, step, mode, kWindowLabelSteps);
-            PrintSession(std::format("window ({}), {} by {:.4} DIP, {} steps",
-                                     mode == WindowHost::PresentationMode::HwndSwapChain ? "hwnd" : "composition",
-                                     NameOf(session),
-                                     step,
-                                     kWindowLabelSteps),
-                         series);
-            Require(series.wholeFrames == 0u, "every step of the scroll presents a region");
-            static_cast<void>(CheckDxUiTestResult(series.entries[99] <= kScrolledLabelsBound && series.Most(99u) <= kScrolledLabelsBound,
-                                                  "a region-only scroll of labels keeps the table bounded by the labels it shows"));
-        }
+    {
+        const SessionSeries series = RunWindowSession(session, step, mode, kWindowLabelSteps, kWindowLabels);
+        PrintSession(std::format("window ({}), {} by {:.4} DIP, {} steps", NameOf(mode), NameOf(session), step, kWindowLabelSteps), series);
+        Require(series.wholeFrames == 0u, "every step of the scroll presents a region");
+        static_cast<void>(CheckDxUiTestResult(series.entries[99] <= kScrolledLabelsBound && series.Most(99u) <= kScrolledLabelsBound,
+                                              "a region-only scroll of labels keeps the table bounded by the labels it shows"));
+    }
+}
+
+// One of the other window sessions in one presentation mode.
+void CheckWindowSession(Session session, float step, size_t bound, WindowHost::PresentationMode mode)
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("the window sessions need an interactive desktop compositor");
+        return;
+    }
+    const SessionSeries series = RunWindowSession(session, step, mode, kWindowSessionSteps);
+    PrintSession(std::format("window ({}), {}, {} steps", NameOf(mode), NameOf(session), kWindowSessionSteps), series);
+    // The window host presents the pointer moves over the Tree whole (its paint region full, counted as such) and the overscan
+    // scroll steps too: those sessions show the table bounded, not region-only painting.
+    const bool scrollsWhole = session == Session::OverscanHover;
+    if (session != Session::TreeHoverSelect)
+        static_cast<void>(
+            CheckDxUiTestResult(scrollsWhole ? series.regionFrames + 2u >= kWindowSessionSteps * 4u / 5u : series.wholeFrames * 10u <= series.regionFrames,
+                                "the session presents regions"));
+    static_cast<void>(CheckDxUiTestResult(series.Most(99u) <= bound && series.entries.back() <= bound,
+                                          "a long session of region paints keeps the table bounded by what it shows"));
+}
+} // namespace
+
+void TestRetainedTextLayoutsScrolledLabelsStayBoundedAt96Dpi()
+{
+    CheckEmbeddedScrolledLabels(96.0f);
+}
+
+void TestRetainedTextLayoutsScrolledLabelsStayBoundedAt120Dpi()
+{
+    CheckEmbeddedScrolledLabels(120.0f);
+}
+
+void TestRetainedTextLayoutsScrolledLabelsStayBoundedAt144Dpi()
+{
+    CheckEmbeddedScrolledLabels(144.0f);
+}
+
+void TestRetainedTextLayoutsReversingScrolledLabelsStayBounded()
+{
+    const SessionSeries reversing = RunEmbeddedSession(Session::LabelsReversing, 7.3f, 120.0f, 1500u);
+    PrintSession("embedded, labels at 120 DPI by 7.3 DIP reversing every 37 steps, 1500 steps", reversing);
+    Require(reversing.wholeFrames == 0u, "every step of the reversing scroll paints a region");
+    static_cast<void>(CheckDxUiTestResult(reversing.Most(99u) <= kScrolledLabelsBound, "a reversing region-only scroll of labels keeps the table bounded"));
+}
+
+void TestRetainedTextLayoutsWindowLabelsScrolledBy2Point6DipStayBounded()
+{
+    CheckWindowScrolledLabels(Session::Labels, 2.6f);
+}
+
+void TestRetainedTextLayoutsWindowLabelsScrolledBy7Point3DipStayBounded()
+{
+    CheckWindowScrolledLabels(Session::Labels, 7.3f);
+}
+
+void TestRetainedTextLayoutsWindowLabelsScrolledBy13DipStayBounded()
+{
+    CheckWindowScrolledLabels(Session::Labels, 13.0f);
+}
+
+void TestRetainedTextLayoutsWindowLabelsScrolledByAThirdOfADipStayBounded()
+{
+    CheckWindowScrolledLabels(Session::Labels, 1.0f / 3.0f);
+}
+
+void TestRetainedTextLayoutsWindowLabelsScrolledBackAndForthStayBounded()
+{
+    CheckWindowScrolledLabels(Session::LabelsReversing, 7.3f);
 }
 
 void TestRetainedTextLayoutsLongRegionSessionsStayBounded()
@@ -2666,37 +2781,56 @@ void TestRetainedTextLayoutsLongRegionSessionsStayBounded()
     }
 }
 
-void TestRetainedTextLayoutsWindowLongRegionSessionsStayBounded()
+// The window sessions, with the bounds of the embedded ones. The window Labels session of 2.6 DIP is
+// WindowLabelsScrolledBy2Point6DipStayBounded.
+void TestRetainedTextLayoutsWindowTreeWheelSessionStaysBoundedOnHwndSwapChain()
 {
-    if (! DxUi::TestSupport::HasInteractiveWindowStation())
-    {
-        SkipDxUiTest("the window sessions need an interactive desktop compositor");
-        return;
-    }
-    for (const WindowHost::PresentationMode mode : {WindowHost::PresentationMode::HwndSwapChain, WindowHost::PresentationMode::CompositionSwapChain})
-        for (const auto& [session, step, bound] : {std::tuple{Session::TreeWheel, 0.0f, size_t{11u}},
-                                                   std::tuple{Session::GridScroll, 7.3f, size_t{3u}},
-                                                   std::tuple{Session::Labels, 2.6f, kScrolledLabelsBound},
-                                                   std::tuple{Session::RichScroll, 3.7f, size_t{1u}},
-                                                   std::tuple{Session::OverscanHover, 1.3f, size_t{13u}},
-                                                   std::tuple{Session::TreeHoverSelect, 0.0f, size_t{15u}}})
-        {
-            const SessionSeries series = RunWindowSession(session, step, mode, kWindowSessionSteps);
-            PrintSession(std::format("window ({}), {}, {} steps",
-                                     mode == WindowHost::PresentationMode::HwndSwapChain ? "hwnd" : "composition",
-                                     NameOf(session),
-                                     kWindowSessionSteps),
-                         series);
-            // The window host presents the pointer moves over the Tree whole (its paint region full, counted as such) and the
-            // overscan scroll steps too: those sessions show the table bounded, not region-only painting.
-            const bool scrollsWhole = session == Session::OverscanHover;
-            if (session != Session::TreeHoverSelect)
-                static_cast<void>(CheckDxUiTestResult(scrollsWhole ? series.regionFrames + 2u >= kWindowSessionSteps * 4u / 5u
-                                                                   : series.wholeFrames * 10u <= series.regionFrames,
-                                                      "the session presents regions"));
-            static_cast<void>(CheckDxUiTestResult(series.Most(99u) <= bound && series.entries.back() <= bound,
-                                                  "a long session of region paints keeps the table bounded by what it shows"));
-        }
+    CheckWindowSession(Session::TreeWheel, 0.0f, 11u, WindowHost::PresentationMode::HwndSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowTreeWheelSessionStaysBoundedOnCompositionSwapChain()
+{
+    CheckWindowSession(Session::TreeWheel, 0.0f, 11u, WindowHost::PresentationMode::CompositionSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowGridWheelSessionStaysBoundedOnHwndSwapChain()
+{
+    CheckWindowSession(Session::GridScroll, 7.3f, 3u, WindowHost::PresentationMode::HwndSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowGridWheelSessionStaysBoundedOnCompositionSwapChain()
+{
+    CheckWindowSession(Session::GridScroll, 7.3f, 3u, WindowHost::PresentationMode::CompositionSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowRichTextScrollSessionStaysBoundedOnHwndSwapChain()
+{
+    CheckWindowSession(Session::RichScroll, 3.7f, 1u, WindowHost::PresentationMode::HwndSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowRichTextScrollSessionStaysBoundedOnCompositionSwapChain()
+{
+    CheckWindowSession(Session::RichScroll, 3.7f, 1u, WindowHost::PresentationMode::CompositionSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowOverscanRowsBesideARepaintingNeighbourStayBoundedOnHwndSwapChain()
+{
+    CheckWindowSession(Session::OverscanHover, 1.3f, 13u, WindowHost::PresentationMode::HwndSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowOverscanRowsBesideARepaintingNeighbourStayBoundedOnCompositionSwapChain()
+{
+    CheckWindowSession(Session::OverscanHover, 1.3f, 13u, WindowHost::PresentationMode::CompositionSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowTreeHoverAndSelectionSessionStaysBoundedOnHwndSwapChain()
+{
+    CheckWindowSession(Session::TreeHoverSelect, 0.0f, 15u, WindowHost::PresentationMode::HwndSwapChain);
+}
+
+void TestRetainedTextLayoutsWindowTreeHoverAndSelectionSessionStaysBoundedOnCompositionSwapChain()
+{
+    CheckWindowSession(Session::TreeHoverSelect, 0.0f, 15u, WindowHost::PresentationMode::CompositionSwapChain);
 }
 
 void TestRetainedTextLayoutsWindowRowsDrawnOutsideAViewportStayBounded()

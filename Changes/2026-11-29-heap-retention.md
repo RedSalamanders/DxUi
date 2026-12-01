@@ -62,6 +62,11 @@
     `TestRetainedTextLayoutsClippedTextStaysWhileANeighbourRepaints` (a scene per text-clipping control: `Tree`, `Grid` cut
     at its edge and by its column, `TextField` scrolled sideways, `ComboBox`, `RichTextEditor`, `TabControl`, nested
     `ScrollPanel`s, a scale, a translation and an application control that clips), `TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded`,
-    `TestRetainedTextLayoutsScrolledLabelsStayBounded`, `TestRetainedTextLayoutsLongRegionSessionsStayBounded`,
+    `TestRetainedTextLayoutsScrolledLabelsStayBoundedAt96Dpi` (and at 120 and 144 DPI, and
+    `TestRetainedTextLayoutsReversingScrolledLabelsStayBounded`: 1,500 steps each), `TestRetainedTextLayoutsLongRegionSessionsStayBounded`,
     `TestRetainedTextLayoutsFailedRegionFrameReleasesNothing`, `TestRetainedTextLayoutsStringAtTwoPlacesLeavesByRegionsOfEach`
-    and the window-host twins (Rendering suite), with the behaviour before through a test seam as the negative control.
+    and the window-host twins, split by presentation mode or session so that each stays well inside the runner's deadline
+    (`TestRetainedTextLayoutsWindowLabelsScrolledBy2Point6DipStayBounded` and the other window `Labels` sessions: 600 steps,
+    both presentation modes; `TestRetainedTextLayoutsWindowTreeWheelSessionStaysBoundedOnHwndSwapChain` and the other window
+    sessions: 400 steps; `TestRetainedTextLayoutsWindowTextCutByTextControlsStaysOnHwndSwapChain` and the other clipped window
+    scenes) (Rendering suite), with the behaviour before through a test seam as the negative control.
