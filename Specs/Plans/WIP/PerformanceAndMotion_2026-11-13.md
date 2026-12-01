@@ -601,6 +601,12 @@ item's gate met on its fixture with a before-and-after receipt (`A15`), and `G3`
     device, the thread's shared native device stack stays alive while an `EmbeddedHost` is attached on that thread ("yes
     put in the spec "Keep the stack alive""). And the backdrop blur of a popup is kept as a bitmap made when it opens,
     with a one-level pixel change accepted in blurred popups ("Yes, keep bitmap"); `Solid` popups stay exact.
+  - **Decided by the developer** (1 December 2026): the kept stack is released after it has been idle. The review of
+    that day measured what the stack costs in DxUi while no popup is shown: 41 to 43 MiB of private memory and 8.7 MiB
+    of dedicated video memory (RTX 5080, x64 Release), against the 15 to 19 MiB of a standalone program that the
+    decision of 25 November 2026 had before it. Asked again with the measured figure, the developer chose "Release it
+    after idle" over keeping it. That the idle time is 30 seconds, and an internal constant and not a public setting,
+    is a reading made while building it and not part of the decision.
   - **Why**: every popup paint re-blurs a static capture (`DxUi.ComboBox.cpp:348`, `DxUi.Menu.cpp:717`, `DxUi.cpp:179`),
     runs two shadow passes, each a `CreateCommandList` plus a shadow effect (`DxUi.Controls.cpp:258`, `:283`, `:804-805`),
     and recreates `CreateLayer`, rounded geometry, two stop collections and gradient brushes (`DxUi.ComboBox.cpp:341`,
