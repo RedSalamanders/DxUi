@@ -364,9 +364,9 @@ void EnsurePopupBlurredBackdrop(ControlHost& host, ID2D1DeviceContext& dc, Popup
     state.blurDip       = blurDip;
 }
 // The blurred backdrop inside its rounded layer (ComboBox list, menu popup, transient surface). `retain` false is the code
-// before W2.4: geometry and effect made for this paint and (createLayer) a created layer. Retained: the clip geometry and
-// the blur effect are kept. The blur itself runs every paint: no retained form of its result draws the per-paint pixels on
-// every host (W2.4 receipt).
+// before W2.4: geometry and effect made for this paint and (createLayer) a created layer. Retained: the clip geometry and the
+// blur's result, a bitmap EnsurePopupBlurredBackdrop made once, which every paint draws: 0 blur passes per steady frame. A
+// paint that finds no current blurred bitmap (its source or radius changed, or it could not be made) blurs for this paint.
 void PaintPopupBackdropLayer(ControlHost& host,
                              ID2D1DeviceContext& dc,
                              PopupBackdropState& state,

@@ -11,7 +11,7 @@ contracts "Popup surfaces" and "Retained native device stack" in
   gallery; the device-stack probe is a standalone x64 `/O2` program.
 - **Adapters**: WARP for every test and gallery capture. The probe's hardware rows ran on the default adapter, an NVIDIA
   GeForce RTX 5080 (15,977 MiB dedicated; the machine also has an AMD Radeon iGPU).
-- **Machine**: Windows 11 Pro 10.0.26300, shared with other workers' builds while every number was taken: times are rough.
+- **Machine**: Windows 11 Pro 10.0.26300, shared with other builds while every number was taken: times are rough.
 - **Developer decisions (25 November 2026)**: keep the thread's native device stack while an `EmbeddedHost` is attached on
   the thread; keep a popup's backdrop blur as a bitmap ("Yes, keep bitmap"), accepting a one-level change in blurred popups.
 
@@ -126,6 +126,12 @@ bytes and the adapter's video memory use after creating a stack and one session 
 | --- | --- | --- | --- | --- | --- |
 | NVIDIA GeForce RTX 5080 | 103.9 to 105.7 ms (min 99.2, max 120.0) | 1.5 to 1.6 ms | +14.7 to +17.6 MiB | +7.5 to +8.5 MiB | +1.0 MiB |
 | WARP | 3.8 to 3.9 ms | 0.5 to 0.7 ms | +1.2 to +1.8 MiB | 0 | 0 |
+
+These are the probe's figures: the creation sequence alone, outside DxUi. What DxUi holds is larger. Measured in DxUi on
+1 December 2026 (x64 Release, the same RTX 5080 as the default adapter, three runs): with an `EmbeddedHost` attached, one
+popup session as a real menu makes it (rendered before the show, shown off screen without activation, hidden, detached)
+leaves the kept stack holding 41 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video
+memory against `ReleaseRetainedNativeDeviceStack()`.
 
 DxUi's Debug build adds `D3D11_CREATE_DEVICE_DEBUG`, so a Debug creation costs more.
 `TestSharedDeviceStackKeptAcrossEmbeddedOnlyMenuSessions` (WindowHost suite, WARP, a hidden popup-like window attached as

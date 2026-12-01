@@ -7,8 +7,9 @@
 #include <iostream>
 
 // W2.4's "one render per menu open" on WARP: a popup-like host (composition swap chain, as MenuPopup attaches) renders its
-// first frame with RenderInitialFrameForShow while hidden, then is shown. Every wait is on the condition the test means; the
-// test watchdog is the only limit.
+// first frame with RenderInitialFrameForShow while hidden, then is shown. Every wait is on the condition the test means; a wait
+// for a paint the behaviour owes is also bounded, so a broken behaviour fails with its message instead of hanging until the
+// test watchdog.
 namespace
 {
 using DxUi::Detail::WorkCounters;
@@ -46,6 +47,29 @@ template <class Condition> void PumpUntilReached(Condition&& reached)
         static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 50u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
     }
 }
+
+// The same, given up after `limitMs`: true once reached, false when the limit passed first.
+template <class Condition> [[nodiscard]] bool PumpUntilReachedWithin(Condition&& reached, uint64_t limitMs)
+{
+    const uint64_t endMs = GetTickCount64() + limitMs;
+    while (! reached())
+    {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE))
+            static_cast<void>(DispatchQueuedMessageForTest(message));
+        if (reached())
+            return true;
+        if (GetTickCount64() >= endMs)
+            return false;
+        NoteDxUiTestProgress();
+        static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 50u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+    }
+    return true;
+}
+
+// The longest a paint owed to a shown popup may take before the test fails: far above a paced frame on WARP in ASan Debug on
+// a loaded machine, far below the test watchdog.
+constexpr uint64_t kOwedPaintLimitMs = 10'000u;
 
 // Every message queued now, then until the pacer holds nothing that would render later (no deferred paint, no armed wait).
 void Settle(DxUi::WindowHost& host)
@@ -177,7 +201,10 @@ void TestPopupShowRendersAgainAfterAChangeBeforeTheShow()
             }
         }
         popup.Show();
-        PumpUntilReached([&] { return popup.probe->paints >= 2u; });
+        const bool repainted = PumpUntilReachedWithin([&] { return popup.probe->paints >= 2u; }, kOwedPaintLimitMs);
+        if (! repainted)
+            std::cerr << std::format("  popup show after {}: no second paint within {} ms ({} paints)\n", name, kOwedPaintLimitMs, popup.probe->paints);
+        Require(repainted, "a change between the pre-show render and the show makes the show paint again");
         Settle(popup.Host());
         const WorkCounters work = scope.Delta();
         std::cout << std::format("  popup show after {}: {} renders, {} paints, {} show paints validated\n",

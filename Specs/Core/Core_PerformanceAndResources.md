@@ -1908,11 +1908,14 @@ thread, kept so that each native menu an embedded-only application opens creates
 calls per menu session after the first). Its lifetime rule is in the
 [Win32 host contract](../Rendering/Rendering_Win32Host.md#shared-device-stack). Registry row `SharedDeviceStack.retained`
 counts it and its drop releases it, so an application can give the memory back; the next popup creates a stack again. The row
-has no byte count: the memory belongs to the devices and is not readable. Measured on one machine (Windows 11; the default
-adapter an NVIDIA GeForce RTX 5080, plus WARP), with a standalone probe of the same creation
-sequence, the idle stack holds about 15 to 19 MiB of private bytes and about 8.5 MiB of dedicated video memory on hardware once a popup has presented (8,921,088 B, the device's floor W9.2 measured; 0 before any present)
-(about 1.7 MiB of private bytes on WARP), and keeping it saves about 100 ms per menu open on hardware (about 105 ms from
-attach to the first presented frame with no stack, about 1.5 ms with one; about 5 ms and 0.7 ms on WARP)
+has no byte count: the memory belongs to the devices and is not readable. Measured in DxUi on 1 December 2026 (Windows 11,
+x64 Release, the default adapter an NVIDIA GeForce RTX 5080, three runs), the kept stack with no popup shown, after a popup
+that was shown and hidden, holds about 41 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local
+video memory (W9.2 measured the device's dedicated floor once a popup has presented at 8,921,088 B; 0 before any present).
+A standalone probe of the creation sequence alone, outside DxUi, measured about 15 to 19 MiB of private bytes and 7.5 to 8.5
+MiB of dedicated video memory (about 1.7 MiB of private bytes on WARP): that is the probe's cost, not what DxUi holds.
+Keeping it saves about 100 ms per menu open on hardware (about 105 ms from attach to the first presented frame with no
+stack, about 1.5 ms with one, in the probe; about 5 ms and 0.7 ms on WARP)
 ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)).
 
 ### Video memory

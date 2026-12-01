@@ -1468,8 +1468,8 @@ struct PopupGradient
 
 // Everything one popup's surface retains. Each object is keyed by every input it was made from (device, DPI, shape,
 // transform, colors, blur, source capture), so a changed input replaces it at the next paint; Release drops all of it
-// (registry: src/Controls/DxUi.RetainedCaches.cpp). Bounded: two passes, at most one popup-sized bitmap, two gradients and
-// one geometry per popup.
+// (registry: src/Controls/DxUi.RetainedCaches.cpp). Bounded per popup: two passes, at most two bitmaps (the shadow bitmap, no
+// larger than its target, and the blurred backdrop, of the capture's size), two gradients and one geometry.
 // The backdrop: the clip of its layer and the blurred capture.
 struct PopupBackdropState
 {

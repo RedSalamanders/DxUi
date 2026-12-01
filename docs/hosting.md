@@ -457,8 +457,8 @@ The [sample host](../Samples/EmbeddedControls/Main.cpp) demonstrates application
 A native popup you open from an embedded application (a `ContextMenu` on your own window) is a native host and renders with
 its thread's own native device stack, never with your device. While an `EmbeddedHost` is attached on that thread, DxUi
 keeps that stack after the menu closes, so each later menu opens without creating a device (about 100 ms saved per menu on
-the hardware measured). After your first menu the thread therefore holds it: on that hardware about 15 to 19 MiB of
-private bytes and about 8.5 MiB of video memory (the device's fixed floor once it has presented), about 1.7 MiB on WARP
+the hardware measured). After your first menu the thread therefore holds it: on that hardware, measured in DxUi, about 41
+to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video memory
 ([measurement](../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)). It is released when your last view on
 the thread detaches, when the thread exits, and on device loss. A thread that never opens a native popup never has one.
 To give the memory back earlier, call `DxUi::ReleaseRetainedNativeDeviceStack()` on that thread while no native window host
