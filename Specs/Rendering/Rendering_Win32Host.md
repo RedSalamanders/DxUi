@@ -162,8 +162,12 @@ its dispatcher and pacer, an embedded view reports `None`. "Loops" and "next set
 that loops and has a transition in flight is still woken once at the transition's settle time, since that `Tick` releases
 what the transition holds (a `Tree`'s removed rows). A `Tick` that asks for more when its control states neither has landed:
 that residue is held, wakes nothing, is ticked when seen, and gives way to the next transition's settle time, so it never
-hides a later transition's deadline. A loop stopped while held (paused, disabled, out of motion) keeps the phase the clock
-gives it when it stops; a loop re-seeded at a clock earlier than its phase offset keeps its phase; and a retargeted scrollbar
+hides a later transition's deadline. A loop stopped while held keeps the phase the clock gives it when it stops: paused or
+disabled, at that moment; put out of motion (reduced motion turned on), at the next wake, when a seen loop stops too: a
+change of reduced motion while any motion is held walks the visible tree once at that wake, which ticks each held loop
+(it stays held), and the walk after motion returns starts it again from the phase it stopped at. A loop below a hidden
+control is not walked: put out of motion and back while hidden, it shows the phase the clock gives it as if it had run all
+along. A loop re-seeded at a clock earlier than its phase offset keeps its phase; and a retargeted scrollbar
 transition starts from where the clock puts it, as `Button` and `Slider` transitions do.
 
 Catch-up: tagged motion is computed from its start on the host's animation clock, not accumulated from the ticks it received,
@@ -176,8 +180,13 @@ frame's time; nothing else runs in it. A catch-up `Tick` that leaves layout pend
 same frame: a native host joins its dispatcher or pacer for the next frame; an embedded view asks its application for the
 next preparation and reports the request, with the baseline rule of the [embedded contract](Rendering_EmbeddedD3D11.md). A
 capture renders through the same frame, so whatever it shows is caught up; an unseen control is culled from it. A native
-host that presents no frame (hidden, minimized, presentation off) holds its whole schedule, so a capture of it catches
-nothing up and shows what it last ticked; its first frame after the show catches up.
+host that presents no frame (minimized, hidden, hidden through an ancestor, presentation off) holds its whole schedule, so a
+capture of it catches nothing up and shows what it last ticked. Its motion is held as a control's outside every viewport
+is, one rule for the four cases: no `Tick` and no wake for it while it cannot be seen (a host hidden only through an
+ancestor keeps its once-a-second look, which ticks nothing), and the first frame it presents after
+the show ticks every due motion request it shows before it paints, so every loop shows the phase the clock gives it and
+every transition that ended meanwhile shows its end (the window's own visibility is in no revision of the seen test, so
+that frame tests every motion request once). A wake that runs before that frame ticks them at its own time instead.
 
 Inside a `Tree`, a chevron whose row the last paint did not draw (collapsed away, or scrolled out of the Tree's viewport)
 keeps no frames; the paint that draws its row again asks for them.

@@ -23,9 +23,12 @@
   embedded root's discovery tick) keeps held motion held, and a tree built and then installed with `SetRoot` holds its unseen
   motion from its first advance; a loop with a transition in flight is still woken once at the transition's settle time, and
   the residue of a landed transition never hides a later transition's deadline. The catch-up of a native host reads its
-  window's visibility at the frame, so a host shown again after an ancestor's hide catches up what it shows. An indeterminate
-  `ProgressBar` paused, disabled or stopped keeps the phase the clock gives it then, keeps its phase when re-seeded at an
-  earlier clock, and a loop started before it had a host starts at its first paint; a retargeted scrollbar transition starts
+  window's visibility at the frame, so a host shown again after an ancestor's hide catches up what it shows. A window host
+  that cannot be seen (minimized, hidden, hidden through an ancestor, presentation off) holds its motion the same way: the
+  first frame it presents after the show shows every loop at the clock's phase and every transition that ended meanwhile
+  at its end, instead of the frame of before the hide. An indeterminate `ProgressBar` paused, disabled or stopped keeps the
+  phase the clock gives it then, and one put out of motion (reduced motion) while held stops where a seen one stops, at
+  the next wake; a bar keeps its phase when re-seeded at an earlier clock, and a loop started before it had a host starts at its first paint; a retargeted scrollbar transition starts
   from where the clock puts it. An embedded view's lone loop shown again shows the phase the application's clock gives,
   unless a baseline is pending. Validation: `Controls.Tests.UnseenMotion.cpp`, `Embedded.Tests.UnseenMotion.h`, the
   `unseen-motion` incremental-versus-fresh script on both hosts with a negative control. Open: application controls cannot

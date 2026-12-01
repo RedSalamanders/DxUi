@@ -7778,7 +7778,9 @@ private:
     void RestoreTickRequest(const TickRequest& request) noexcept;
     // Unseen motion (W3.4): whether the control's pixels can reach the view (MotionScheduleAccess::IsSeen), tested again for
     // every motion request only when something that can change it moved (MotionSeenSignature). Returns whether it tested.
-    bool RefreshMotionSeen(bool collectShown) noexcept;
+    // `hostShown`: the native host is presenting again after it could not be seen, so every due motion request it shows is
+    // collected too, as a request held by its own control would be.
+    bool RefreshMotionSeen(bool collectShown, bool hostShown = false) noexcept;
     // Ticks, before a frame paints, every motion request that RefreshMotionSeen found shown again; false when the host was
     // destroyed or detached meanwhile. `ticked` reports whether any Tick ran.
     [[nodiscard]] bool CatchUpShownMotion(bool* ticked) noexcept;
@@ -7800,6 +7802,10 @@ private:
         bool valid                   = false;
     };
     MotionSeenSignature _motionSeenSignature;
+    // A native host that stopped presenting (minimized, hidden, hidden through an ancestor, its presentation off) holds its
+    // motion as a control outside every viewport does: nothing ticks it, and the first frame after the show catches it up
+    // (W3.4). Set where the host is found unable to present; cleared by that frame's catch-up or by a wake that runs.
+    bool _motionHostUnseen = false;
     // Test seam: a host whose root the oracle's fresh scene installed (SetRoot under IsFreshPreparationForTest) holds no motion for its life,
     // even when another window's pump renders it while the seam is off.
     mutable bool _motionHoldOffForTest = false;

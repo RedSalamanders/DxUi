@@ -1921,6 +1921,7 @@ void ControlHost::Detach(bool processExit) noexcept
     _tickTreeDiscovery             = false;
     _animationSuspendedWhileHidden = false;
     _hiddenThroughAncestor         = false;
+    _motionHostUnseen              = false;
     _nativePresentationVisible     = true;
 #if DXUI_ENABLE_DIAGNOSTICS
     _debugTextStoreLayoutObserver.reset();
@@ -2004,7 +2005,18 @@ void ControlHost::SetTheme(const ThemePalette& palette) noexcept
     }
     // Reduced motion makes a focused caret steady, and lifting it lets the caret blink again.
     if (reducedMotionChanged)
+    {
         RearmCaret();
+        // W3.4: a held loop goes out of motion, or into it again, when a seen one does: at the next wake. Held motion gets no
+        // tick of its own, so that wake walks the visible tree once, and each held loop stops at the phase the clock gives
+        // it then (as a pause or a disable stops it) or starts again from where it stopped; it stays held. Nothing walks
+        // when no motion is held.
+        bool heldMotion = false;
+        for (const TickRequest& request : _tickRequests)
+            heldMotion = heldMotion || (request.motion && request.motionHeld);
+        if (heldMotion)
+            RequestAnimation();
+    }
     Invalidate();
 }
 
@@ -2402,6 +2414,7 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
     ++_nativePresentationRevision;
     if (! visible)
     {
+        _motionHostUnseen = true; // its motion is held with it and caught up by the first frame after the show (W3.4)
         // The schedule is held, not dropped: the host stops waking until it is shown. A tooltip still waiting to show is
         // dropped: its pointer is not known when the host returns. A hidden host paints nothing, so it keeps no retained
         // text layout.
@@ -5079,6 +5092,7 @@ try
             {
                 // W9.2: a real hide (never WM_SETREDRAW's); the show (SWP_SHOWWINDOW) releases the latch and repaints whole. The
                 // latch is taken first, as a minimize takes it, so releasing the chain hands no every-frame request to a timer.
+                _motionHostUnseen = true;
                 if (! _animationSuspendedWhileHidden)
                 {
                     _animationSuspendedWhileHidden = true;
@@ -5132,7 +5146,10 @@ try
                 ReleaseVideoMemoryWhileUnseen(L"minimized");
             OnSize(static_cast<UINT>(LOWORD(lp)), static_cast<UINT>(HIWORD(lp)));
             if (wp == SIZE_MINIMIZED)
+            {
                 TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
+                _motionHostUnseen = true;              // its motion is caught up by the first frame after the restore (W3.4)
+            }
             if (wp == SIZE_MINIMIZED && ! _animationSuspendedWhileHidden)
             {
                 // A minimized host holds its schedule and does not wake until it is restored. A deferred geometry-only
@@ -5174,6 +5191,7 @@ try
             else
             {
                 _frameReadyForShow.valid = false; // a later show paints as before W2.4
+                _motionHostUnseen        = true;  // the first frame after the show catches its motion up (W3.4)
                 // Retire staged/published control content without discarding
                 // the swap chain (including WM_SETREDRAW's asymmetric hide).
                 // The next real visible preparation rebuilds current geometry.
@@ -10298,12 +10316,15 @@ ControlHost::FrameScheduleWake ControlHost::OnScheduledWake(uint64_t nowTickMs, 
         SettleAccessibilityGeometry(*this, nowTickMs, true);
     if (! _nativePresentationVisible)
     {
+        _motionHostUnseen = true;
         DropPendingTooltipShowWhileHidden();
         SyncDispatcherSubscription({});
         return {};
     }
     if (_hwnd && ! IsHostWindowEffectivelyVisible(_hwnd))
     {
+        // Its motion is held with it (W3.4): the first frame after the show catches it up.
+        _motionHostUnseen = true;
         // The host's own window hidden or minimized: its show (WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED, WM_SETREDRAW
         // TRUE, WM_PAINT or the next change to the schedule) releases the latch, and nothing wakes meanwhile.
         if (IsIconic(_hwnd) || (GetWindowLongPtrW(_hwnd, GWL_STYLE) & WS_VISIBLE) == 0)
@@ -10333,6 +10354,8 @@ ControlHost::FrameScheduleWake ControlHost::OnScheduledWake(uint64_t nowTickMs, 
         RearmCaret();
         CountHeldDeadlines();
     }
+    // A wake that runs ticks every due motion request at its time: nothing the host held is left for a frame to catch up.
+    _motionHostUnseen = false;
     if (! RunScheduledTicks(nowTickMs))
     {
         if (hostGone)
@@ -10708,7 +10731,7 @@ ControlHost::DueTicksOutcome ControlHost::TickDueSnapshot(uint64_t nowTickMs, co
     return DueTicksOutcome::Done;
 }
 
-bool ControlHost::RefreshMotionSeen(bool collectShown) noexcept
+bool ControlHost::RefreshMotionSeen(bool collectShown, bool hostShown) noexcept
 {
     bool anyMotion = false;
     for (const TickRequest& request : _tickRequests)
@@ -10717,15 +10740,17 @@ bool ControlHost::RefreshMotionSeen(bool collectShown) noexcept
         return false;
     // Gated (W3.4): whether a control can be seen changes only with its bounds, visibility or parent (the interaction
     // revision), a scroll offset, page transition, size or scale (the hit revision), the tree or a declared reach (the paint
-    // topology), or the view's size. Between such changes the last answers stand, so a frame tests nothing.
+    // topology), or the view's size. Between such changes the last answers stand, so a frame tests nothing. A native host
+    // shown again after it could not be seen tests every request once: the window's own visibility is in no revision.
     const MotionSeenSignature signature{_interactionRevision, _hitRevision, _paintTopologyRevision, _widthPx, _heightPx, true};
     const MotionSeenSignature& last = _motionSeenSignature;
-    if (last.valid && last.interactionRevision == signature.interactionRevision && last.hitRevision == signature.hitRevision &&
+    if (! hostShown && last.valid && last.interactionRevision == signature.interactionRevision && last.hitRevision == signature.hitRevision &&
         last.topologyRevision == signature.topologyRevision && last.widthPx == signature.widthPx && last.heightPx == signature.heightPx)
         return false;
     _motionSeenSignature = signature;
     ++Detail::Work().frame.motionSeenRefreshes;
-    bool collected = false;
+    const uint64_t nowTickMs = hostShown ? GetAnimationTickMs() : 0u;
+    bool collected           = false;
     for (TickRequest& request : _tickRequests)
     {
         if (! request.motion || request.lifetime.expired() || request.control->GetHost() != this)
@@ -10734,7 +10759,10 @@ bool ControlHost::RefreshMotionSeen(bool collectShown) noexcept
         const bool held     = ! (tickable && MotionScheduleAccess::IsSeen(*this, *request.control));
         if (held && ! request.motionHeld && tickable)
             ++Detail::Work().frame.tickHeldUnseen;
-        if (! held && request.motionHeld && collectShown)
+        // Held by the host (its window could not be seen): a due request its control lets be seen is shown again with the
+        // window, as one its own control held is (a deadline not yet due waits for its wake).
+        const bool heldByHost = hostShown && ! (request.kind == TickRequestKind::Deadline && request.dueTickMs > nowTickMs);
+        if (! held && (request.motionHeld || heldByHost) && collectShown)
         {
             // Shown again by something other than its own change: ticked before the frame that shows it paints.
             request.motionHeld = false;
@@ -10763,8 +10791,12 @@ bool ControlHost::CatchUpShownMotion(bool* ticked) noexcept
     // message, and the frame that shows it must still catch up).
     if (! _embedded && (! _hwnd || ! _nativePresentationVisible || ! IsHostWindowEffectivelyVisible(_hwnd) || ! Ui::AnimationDispatcher::TryGetInstance()))
         return true;
+    // The first frame of a native host that could not be seen (minimized, hidden, hidden through an ancestor, presentation off)
+    // shows every loop at the phase the clock gives it and every transition that ended meanwhile at its end: all its motion
+    // was held with the window, so this frame ticks every due motion request it shows, before it paints.
+    const bool hostShown = std::exchange(_motionHostUnseen, false);
     _tickDue.clear();
-    if (! RefreshMotionSeen(true) || _tickDue.empty())
+    if (! RefreshMotionSeen(true, hostShown) || _tickDue.empty())
         return true;
     const Failure::Scope failureScope;
     // The frame's time: the time the frame's own wake ticked at, or the clock a stamp outside a wake reads.

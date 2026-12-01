@@ -18,6 +18,7 @@
 //   tests every motion request once.
 // - TestUnseenCaretCost: what a focused caret scrolled out of view costs per flip today (W3.2's rules stay untouched).
 // - TestStoppedWhileUnseenFreezesAtTheClockPhase: a bar paused or disabled while held freezes at the clock's phase.
+// - TestOutOfMotionWhileUnseenFreezesAtTheClockPhase: so does a bar put out of motion (reduced motion) while held.
 // - TestSecondUnseenTransitionGetsItsDeadline: a landed transition's residue never hides a later transition's deadline.
 // - TestWholeTreeTickKeepsAHeldLoopHeld, TestTreeInstalledBySetRootIsHeld: the compatibility whole-tree walk (an anonymous
 //   RequestAnimation, an embedded root's discovery tick) keeps library motion tagged and held.
@@ -541,6 +542,97 @@ inline void TestStoppedWhileUnseenFreezesAtTheClockPhase()
     std::cout << "PASS a loop stopped while unseen freezes at the clock's phase\n";
 }
 
+// W3.4: a loop put out of motion (reduced motion turned on) while held unseen stops at the phase the clock gives it then, as a
+// paused or disabled one does, and runs again from it when motion returns; compared with a twin whose bar stays seen and is
+// ticked all along, at the phase each stopped at and once running again. Three cases: the view's bar seen throughout (the
+// control: both sides must agree); held, and shown again in the step motion returns; held, and still out of view for 300 ms
+// after motion returns, then shown.
+inline void TestOutOfMotionWhileUnseenFreezesAtTheClockPhase()
+{
+    enum class Case
+    {
+        Seen,
+        ShownWhenMotionReturns,
+        ShownLater
+    };
+    for (const Case which : {Case::Seen, Case::ShownWhenMotionReturns, Case::ShownLater})
+    {
+        ScrolledView view;
+        ScrolledView twin;
+        auto* bar     = view.AddBar(*view.scroll, 8.0f);
+        auto* twinBar = twin.AddBar(*twin.scroll, 8.0f);
+        // Keepers outside the panel keep both timelines advancing alike.
+        static_cast<void>(view.AddBar(*view.scene.root, 150.0f));
+        static_cast<void>(twin.AddBar(*twin.scene.root, 150.0f));
+        view.Frame();
+        twin.Frame();
+        const auto step = [&](uint64_t at)
+        {
+            for (ScrolledView* side : {&view, &twin})
+            {
+                side->scene.clock.nowMs = at;
+                static_cast<void>(side->Advance(at));
+                side->Frame();
+            }
+        };
+        const auto setReduced = [](ScrolledView& side, bool reduced)
+        {
+            auto theme          = side.Host().GetTheme();
+            theme.reducedMotion = reduced;
+            side.Host().SetTheme(theme);
+        };
+        uint64_t at = 2'000u;
+        for (; at <= 2'200u; at += 20u)
+            step(at);
+        if (which != Case::Seen)
+            view.scroll->SetScrollOffset(600.0f);
+        for (; at <= 2'400u; at += 20u)
+            step(at);
+        setReduced(view, true);
+        setReduced(twin, true);
+        for (; at <= 2'900u; at += 20u)
+            step(at);
+        // The phase each bar stopped at, read through a palette with motion (reduced motion paints a resting segment).
+        DxUi::ThemePalette moving     = view.Host().GetTheme();
+        moving.reducedMotion          = false;
+        const D2D1_RECT_F stopped     = bar->DebugGetIndeterminateSegmentRect(moving);
+        const D2D1_RECT_F twinStopped = twinBar->DebugGetIndeterminateSegmentRect(moving);
+        setReduced(view, false);
+        setReduced(twin, false);
+        if (which == Case::ShownLater)
+        {
+            for (const uint64_t end = at + 300u; at <= end; at += 20u)
+                step(at);
+        }
+        view.scroll->SetScrollOffset(0.0f);
+        for (const uint64_t end = at + 100u; at <= end; at += 20u)
+            step(at);
+        const DxUi::ThemePalette theme = view.Host().GetTheme();
+        const D2D1_RECT_F shown        = bar->DebugGetIndeterminateSegmentRect(theme);
+        const D2D1_RECT_F expected     = twinBar->DebugGetIndeterminateSegmentRect(theme);
+        // A seen bar starts again at the preparation that paints it, a held one at the advance after motion returns; on the
+        // embedded host the first advance after a pause takes the baseline, so the two may stand one step apart: the twin one
+        // step on is the other admitted answer.
+        twin.scene.clock.nowMs = at;
+        static_cast<void>(twin.Advance(at));
+        twin.Frame();
+        const D2D1_RECT_F expectedNext = twinBar->DebugGetIndeterminateSegmentRect(theme);
+        const char* const name         = which == Case::Seen                     ? "seen throughout"
+                                         : which == Case::ShownWhenMotionReturns ? "held, shown as motion returns"
+                                                                                 : "held, shown 300 ms after motion returns";
+        std::cout << "  out of motion for 500 ms, " << name << ": stopped at (" << stopped.left << ", " << stopped.right << ") vs twin (" << twinStopped.left
+                  << ", " << twinStopped.right << "); running again (" << shown.left << ", " << shown.right << ") vs twin (" << expected.left << ", "
+                  << expected.right << "), twin one step on (" << expectedNext.left << ", " << expectedNext.right << ")\n";
+        Check(SameSegment(stopped, twinStopped) && twinStopped.right > twinStopped.left,
+              which == Case::Seen ? "control: a loop put out of motion while seen stops where its twin stops"
+                                  : "W3.4: a loop put out of motion while held unseen stops at the phase the clock gives it then");
+        Check((SameSegment(shown, expected) || (which != Case::Seen && SameSegment(shown, expectedNext))) && expected.right > expected.left,
+              which == Case::Seen ? "control: a loop put back in motion while seen agrees with its twin"
+                                  : "W3.4: a loop put back in motion while held runs again from the phase it stopped at");
+    }
+    std::cout << "PASS a loop put out of motion while unseen freezes at the clock's phase\n";
+}
+
 // W3.4 fix 3: a transition whose landing Tick asks for a final frame leaves a residue that is held, never woken for; a
 // second transition of the same control that starts while it is still unseen gets its own deadline and its one Tick there.
 inline void TestSecondUnseenTransitionGetsItsDeadline()
@@ -837,6 +929,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestCatchUpCostWithAThousandHeldRequests();
     TestUnseenCaretCost();
     TestStoppedWhileUnseenFreezesAtTheClockPhase();
+    TestOutOfMotionWhileUnseenFreezesAtTheClockPhase();
     TestSecondUnseenTransitionGetsItsDeadline();
     TestWholeTreeTickKeepsAHeldLoopHeld();
     TestTreeInstalledBySetRootIsHeld();
