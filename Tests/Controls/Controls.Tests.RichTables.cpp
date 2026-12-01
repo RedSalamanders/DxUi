@@ -38,21 +38,21 @@ public:
     ~Chain()                       = default;
     std::shared_ptr<const SemanticDocument> Publish(const std::wstring& text)
     {
-        parser_.Begin(text, revision_++, MarkdownProfile::RichMarkdown);
-        while (parser_.HasPendingPreparation())
-            parser_.Advance(1u << 20u);
-        builder_.Begin(parser_.Published());
-        while (builder_.HasPendingPreparation())
-            static_cast<void>(builder_.Advance(1u << 20u));
-        auto document = builder_.Published();
+        _parser.Begin(text, _revision++, MarkdownProfile::RichMarkdown);
+        while (_parser.HasPendingPreparation())
+            _parser.Advance(1u << 20u);
+        _builder.Begin(_parser.Published());
+        while (_builder.HasPendingPreparation())
+            static_cast<void>(_builder.Advance(1u << 20u));
+        auto document = _builder.Published();
         Require(document != nullptr, "the table document publishes");
         return document;
     }
 
 private:
-    MarkdownParser parser_;
-    SemanticBuilder builder_;
-    std::uint64_t revision_ = 1u;
+    MarkdownParser _parser;
+    SemanticBuilder _builder;
+    std::uint64_t _revision = 1u;
 };
 
 struct TableWork

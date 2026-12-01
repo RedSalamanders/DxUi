@@ -25,61 +25,61 @@ class TextUnits
 {
 public:
     static constexpr std::size_t npos = std::wstring_view::npos;
-    explicit TextUnits(TextSequence text) noexcept : text_(text)
+    explicit TextUnits(TextSequence text) noexcept : _text(text)
     {
     }
     TextUnits(const TextUnits&)            = delete;
     TextUnits& operator=(const TextUnits&) = delete;
     std::size_t size() const noexcept
     {
-        return text_.size();
+        return _text.size();
     }
     bool empty() const noexcept
     {
-        return text_.empty();
+        return _text.empty();
     }
     wchar_t operator[](std::size_t index) const noexcept
     {
-        return text_[index];
+        return _text[index];
     }
     wchar_t front() const noexcept
     {
-        return text_.front();
+        return _text.front();
     }
     wchar_t back() const noexcept
     {
-        return text_.back();
+        return _text.back();
     }
     std::size_t find(wchar_t unit, std::size_t from = 0u) const noexcept
     {
-        return text_.find(unit, from);
+        return _text.find(unit, from);
     }
     std::size_t find_first_of(std::wstring_view units, std::size_t from = 0u) const noexcept
     {
-        return text_.find_first_of(units, from);
+        return _text.find_first_of(units, from);
     }
     std::size_t find_last_of(std::wstring_view units, std::size_t from = npos) const noexcept
     {
-        return text_.find_last_of(units, from);
+        return _text.find_last_of(units, from);
     }
     std::size_t rfind(wchar_t unit, std::size_t from = npos) const noexcept
     {
-        return text_.find_last_of(std::wstring_view(&unit, 1u), from);
+        return _text.find_last_of(std::wstring_view(&unit, 1u), from);
     }
     // Whether the units [first, first + text.size()) equal text (false when they run past the end).
     bool Matches(std::size_t first, std::wstring_view text) const noexcept
     {
-        if (first > text_.size() || text.size() > text_.size() - first)
+        if (first > _text.size() || text.size() > _text.size() - first)
             return false;
         for (std::size_t at = 0u; at < text.size(); ++at)
-            if (text_[first + at] != text[at])
+            if (_text[first + at] != text[at])
                 return false;
         return true;
     }
     // The first offset in [first, last) where text starts and ends inside the range, or npos.
     std::size_t Find(std::wstring_view text, std::size_t first, std::size_t last) const noexcept
     {
-        if (last > text_.size() || first > last || text.size() > last - first)
+        if (last > _text.size() || first > last || text.size() > last - first)
             return npos;
         for (auto at = first; at + text.size() <= last; ++at)
             if (Matches(at, text))
@@ -89,16 +89,16 @@ public:
     // IsValidUtf16 over the units [first, last): no NUL, every surrogate paired inside the range.
     bool IsValidUtf16(std::size_t first, std::size_t last) const noexcept
     {
-        if (first > last || last > text_.size())
+        if (first > last || last > _text.size())
             return false;
         for (auto at = first; at < last; ++at)
         {
-            const auto unit = text_[at];
+            const auto unit = _text[at];
             if (unit == L'\0')
                 return false;
             if (IsUtf16LeadSurrogate(unit))
             {
-                if (++at == last || ! IsUtf16TrailSurrogate(text_[at]))
+                if (++at == last || ! IsUtf16TrailSurrogate(_text[at]))
                     return false;
             }
             else if (IsUtf16TrailSurrogate(unit))
@@ -111,11 +111,11 @@ public:
     bool Piece(std::size_t first, std::size_t last, std::wstring_view& view) const noexcept;
     const TextSequence& Sequence() const noexcept
     {
-        return text_;
+        return _text;
     }
 
 protected:
-    TextSequence text_;
+    TextSequence _text;
 };
 
 class TextWindow : public TextUnits
@@ -130,35 +130,35 @@ public:
     // is not one stored piece is assembled into storage this window owns (it allocates).
     std::wstring_view substr(std::size_t first, std::size_t count = npos) const
     {
-        if (first > text_.size())
+        if (first > _text.size())
             Failure::FailContract(E_BOUNDS);
-        const auto last = count >= text_.size() - first ? text_.size() : first + count;
+        const auto last = count >= _text.size() - first ? _text.size() : first + count;
         std::wstring_view view;
-        if (Piece(text_, first, last, view))
+        if (Piece(_text, first, last, view))
             return view; // One stored piece: nothing is constructed or allocated.
-        if (! pieces_)
-            pieces_ = std::make_unique<std::deque<std::wstring>>();
-        auto& assembled = pieces_->emplace_back(0u, L' ');
-        view            = text_.Slice(first, last, assembled);
+        if (! _pieces)
+            _pieces = std::make_unique<std::deque<std::wstring>>();
+        auto& assembled = _pieces->emplace_back(0u, L' ');
+        view            = _text.Slice(first, last, assembled);
         return assembled.empty() ? view : std::wstring_view(assembled);
     }
     // [first, last) of text as a view when it lies in one stored piece (true), without a buffer; false otherwise.
     static bool Piece(const TextSequence& text, std::size_t first, std::size_t last, std::wstring_view& view) noexcept
     {
-        return text.reader_->piece(text.owner_, first, last, view, text.hint_);
+        return text._reader->piece(text._owner, first, last, view, text._hint);
     }
     using TextUnits::Piece;
 
 private:
     // Created on the first range that is not one stored piece, so a window that never assembles allocates nothing (not
     // even a debug-checked container's proxy).
-    mutable std::unique_ptr<std::deque<std::wstring>> pieces_;
+    mutable std::unique_ptr<std::deque<std::wstring>> _pieces;
 };
 inline bool TextUnits::Piece(std::size_t first, std::size_t last, std::wstring_view& view) const noexcept
 {
-    if (first > last || last > text_.size())
+    if (first > last || last > _text.size())
         return false;
-    return TextWindow::Piece(text_, first, last, view);
+    return TextWindow::Piece(_text, first, last, view);
 }
 // The rule "noexcept readers never assemble" is a property of the type: the non-assembling reader has no substr.
 template <class Text>

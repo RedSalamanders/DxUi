@@ -379,12 +379,12 @@ MarkdownSyntax::MarkdownSyntax(std::shared_ptr<const Detail::MarkdownStorage> st
                                MarkdownExtensions extensions,
                                std::optional<MarkdownSourceRegion> sourceRegion,
                                std::uint64_t documentIdentity)
-    : storage_(std::move(storage)),
-      revision_(revision),
-      profile_(profile),
-      extensions_(extensions),
-      documentIdentity_(documentIdentity),
-      sourceRegionRequest_(sourceRegion)
+    : _storage(std::move(storage)),
+      _revision(revision),
+      _profile(profile),
+      _extensions(extensions),
+      _documentIdentity(documentIdentity),
+      _sourceRegionRequest(sourceRegion)
 {
 }
 MarkdownSyntax::MarkdownSyntax(std::shared_ptr<const MarkdownSyntax> parsedDataOwner,
@@ -392,21 +392,21 @@ MarkdownSyntax::MarkdownSyntax(std::shared_ptr<const MarkdownSyntax> parsedDataO
                                MarkdownProfile profile,
                                MarkdownExtensions extensions,
                                std::uint64_t documentIdentity)
-    : revision_(revision),
-      profile_(profile),
-      extensions_(extensions),
-      documentIdentity_(documentIdentity),
-      sourceRegionRequest_(std::nullopt),
-      parsedDataOwner_(std::move(parsedDataOwner))
+    : _revision(revision),
+      _profile(profile),
+      _extensions(extensions),
+      _documentIdentity(documentIdentity),
+      _sourceRegionRequest(std::nullopt),
+      _parsedDataOwner(std::move(parsedDataOwner))
 {
 }
 const MarkdownSyntax& MarkdownSyntax::ParsedData() const noexcept
 {
-    return parsedDataOwner_ ? *parsedDataOwner_ : *this;
+    return _parsedDataOwner ? *_parsedDataOwner : *this;
 }
 const Detail::MarkdownStorage& MarkdownSyntax::Storage() const noexcept
 {
-    return *ParsedData().storage_;
+    return *ParsedData()._storage;
 }
 TextSequence MarkdownSyntax::Source() const noexcept
 {
@@ -415,29 +415,29 @@ TextSequence MarkdownSyntax::Source() const noexcept
 }
 std::optional<MarkdownSourceRegion> MarkdownSyntax::SourceRegion() const noexcept
 {
-    if (! sourceRegionRequest_)
+    if (! _sourceRegionRequest)
         return std::nullopt;
-    if (sourceRegionRequest_->kind == MarkdownSourceRegionKind::Inline)
-        return sourceRegionRequest_;
+    if (_sourceRegionRequest->kind == MarkdownSourceRegionKind::Inline)
+        return _sourceRegionRequest;
     if (SourceRegionNode() == MarkdownNoNode)
         return std::nullopt;
-    return MarkdownSourceRegion{Nodes()[SourceRegionNode()].block.source, sourceRegionRequest_->session};
+    return MarkdownSourceRegion{Nodes()[SourceRegionNode()].block.source, _sourceRegionRequest->session};
 }
 std::size_t MarkdownSyntax::SourceRegionNode() const noexcept
 {
-    return parsedDataOwner_ ? MarkdownNoNode : Storage().sourceRegionNode;
+    return _parsedDataOwner ? MarkdownNoNode : Storage().sourceRegionNode;
 }
 std::uint64_t MarkdownSyntax::Revision() const noexcept
 {
-    return revision_;
+    return _revision;
 }
 MarkdownProfile MarkdownSyntax::Profile() const noexcept
 {
-    return profile_;
+    return _profile;
 }
 MarkdownExtensions MarkdownSyntax::Extensions() const noexcept
 {
-    return extensions_;
+    return _extensions;
 }
 RecordSequence<MarkdownBlock> MarkdownSyntax::Blocks() const noexcept
 {
@@ -456,7 +456,7 @@ RecordSequence<MarkdownEmptyLine> MarkdownSyntax::EmptyLines() const noexcept
 }
 std::uint64_t MarkdownSyntax::DocumentIdentity() const noexcept
 {
-    return documentIdentity_;
+    return _documentIdentity;
 }
 MarkdownBlockStatistics MarkdownSyntax::BlockStatistics() const noexcept
 {
@@ -861,8 +861,8 @@ struct MarkdownParser::Preparation
                 --reuseNewEnd;
             }
         }
-        const bool shareable = envelope && previous->Storage().shareable && previous->Extensions() == extensions && ! previous->sourceRegionRequest_ &&
-                               ! sourceRegion && ! previous->parsedDataOwner_;
+        const bool shareable = envelope && previous->Storage().shareable && previous->Extensions() == extensions && ! previous->_sourceRegionRequest &&
+                               ! sourceRegion && ! previous->_parsedDataOwner;
         if (shareable)
             ChooseWindow();
         else
@@ -1588,7 +1588,7 @@ struct MarkdownParser::Preparation
         auto first = ws + node.block.source.first, last = ws + node.block.source.last;
         bool mapped = previous && ! discardOldIdentities && nodeIndex != 0u;
         if (node.block.kind == MarkdownBlockKind::SourceEditor &&
-            (! previous || ! previous->sourceRegionRequest_ || ! sourceRegion || previous->sourceRegionRequest_->session != sourceRegion->session))
+            (! previous || ! previous->_sourceRegionRequest || ! sourceRegion || previous->_sourceRegionRequest->session != sourceRegion->session))
             mapped = false;
         // Only unchanged prefix/suffix and a single enclosing edited node map.
         // The ancestry check prevents identities migrating between containers.
@@ -2386,23 +2386,23 @@ struct MarkdownParser::Preparation
         {
             return (! a && ! b) || (a && b && a->kind == b->kind && a->begin == b->begin && a->previousEnd == b->previousEnd && a->currentEnd == b->currentEnd);
         };
-        if (const auto& pending = parser.preparation_;
+        if (const auto& pending = parser._preparation;
             pending && pending->revision == revision && pending->profile == profile && pending->extensions == extensions &&
             pending->sourceRegion == sourceRegion && sameChange(pending->change, change) &&
             ((snapshot && pending->snapshot && pending->snapshot->IsSameRevision(*snapshot)) || pending->Requested().Equals(source)))
             return;
-        if (const auto& published = parser.published_; published && published->Revision() == revision && published->Profile() == profile &&
-                                                       published->Extensions() == extensions && published->sourceRegionRequest_ == sourceRegion &&
+        if (const auto& published = parser._published; published && published->Revision() == revision && published->Profile() == profile &&
+                                                       published->Extensions() == extensions && published->_sourceRegionRequest == sourceRegion &&
                                                        (! change || change->kind == SourceChangeKind::Unchanged) && source.Equals(*published))
         {
             parser.Cancel();
             return;
         }
-        const auto borrowed     = parser.published_ && parser.published_->parsedDataOwner_;
+        const auto borrowed     = parser._published && parser._published->_parsedDataOwner;
         const auto document     = borrowed                   ? nextDocumentIdentity.fetch_add(1u, std::memory_order_relaxed)
-                                  : parser.documentIdentity_ ? parser.documentIdentity_
+                                  : parser._documentIdentity ? parser._documentIdentity
                                                              : nextDocumentIdentity.fetch_add(1u, std::memory_order_relaxed);
-        const auto nextIdentity = borrowed ? 1u : parser.nextNodeIdentity_;
+        const auto nextIdentity = borrowed ? 1u : parser._nextNodeIdentity;
         auto staged             = std::make_unique<Preparation>();
         ++::DxUi::Detail::Work().rich.markdownParses;
         staged->revision         = revision;
@@ -2413,10 +2413,10 @@ struct MarkdownParser::Preparation
         staged->source           = std::move(source);
         staged->documentIdentity = document;
         staged->nextIdentity     = nextIdentity;
-        staged->SetPrevious(borrowed ? std::shared_ptr<const MarkdownSyntax>{} : parser.published_);
-        parser.preparation_      = std::move(staged);
-        parser.documentIdentity_ = document;
-        parser.nextNodeIdentity_ = nextIdentity;
+        staged->SetPrevious(borrowed ? std::shared_ptr<const MarkdownSyntax>{} : parser._published);
+        parser._preparation      = std::move(staged);
+        parser._documentIdentity = document;
+        parser._nextNodeIdentity = nextIdentity;
     }
     // The request's text, for coalescing: what the window was composed from.
     const MarkdownNewSource& Requested() const noexcept
@@ -2464,34 +2464,34 @@ struct MarkdownParser::Preparation
 MarkdownParser::MarkdownParser() noexcept  = default;
 MarkdownParser::~MarkdownParser() noexcept = default;
 MarkdownParser::MarkdownParser(MarkdownParser&& other) noexcept
-    : preparation_(std::move(other.preparation_)),
-      published_(std::move(other.published_)),
-      documentIdentity_(std::exchange(other.documentIdentity_, 0u)),
-      nextNodeIdentity_(std::exchange(other.nextNodeIdentity_, 1u)),
-      publishedSource_(std::move(other.publishedSource_))
+    : _preparation(std::move(other._preparation)),
+      _published(std::move(other._published)),
+      _documentIdentity(std::exchange(other._documentIdentity, 0u)),
+      _nextNodeIdentity(std::exchange(other._nextNodeIdentity, 1u)),
+      _publishedSource(std::move(other._publishedSource))
 {
-    other.publishedSource_.reset();
+    other._publishedSource.reset();
 }
 MarkdownParser& MarkdownParser::operator=(MarkdownParser&& other) noexcept
 {
     if (this != &other)
     {
-        preparation_      = std::move(other.preparation_);
-        published_        = std::move(other.published_);
-        documentIdentity_ = std::exchange(other.documentIdentity_, 0u);
-        nextNodeIdentity_ = std::exchange(other.nextNodeIdentity_, 1u);
-        publishedSource_  = std::move(other.publishedSource_);
-        other.publishedSource_.reset();
+        _preparation      = std::move(other._preparation);
+        _published        = std::move(other._published);
+        _documentIdentity = std::exchange(other._documentIdentity, 0u);
+        _nextNodeIdentity = std::exchange(other._nextNodeIdentity, 1u);
+        _publishedSource  = std::move(other._publishedSource);
+        other._publishedSource.reset();
     }
     return *this;
 }
 bool MarkdownParser::HasPendingPreparation() const noexcept
 {
-    return static_cast<bool>(preparation_);
+    return static_cast<bool>(_preparation);
 }
 std::shared_ptr<const MarkdownSyntax> MarkdownParser::Published() const noexcept
 {
-    return published_;
+    return _published;
 }
 bool MarkdownParser::TryAdoptParsedSnapshot(const SourceSnapshot& source,
                                             std::uint64_t revision,
@@ -2502,15 +2502,15 @@ bool MarkdownParser::TryAdoptParsedSnapshot(const SourceSnapshot& source,
     Failure::Scope failureScope;
     MarkdownExtensions resolved{};
     if (! syntax || ! TryResolveExtensions(profile, extensions, resolved) || syntax->Profile() != profile || syntax->Extensions() != resolved ||
-        syntax->sourceRegionRequest_)
+        syntax->_sourceRegionRequest)
         return false;
 
-    const auto& canonical = syntax->parsedDataOwner_ ? syntax->parsedDataOwner_ : syntax;
-    if (canonical->parsedDataOwner_ || canonical->sourceRegionRequest_ || canonical->Profile() != profile || canonical->Extensions() != resolved)
+    const auto& canonical = syntax->_parsedDataOwner ? syntax->_parsedDataOwner : syntax;
+    if (canonical->_parsedDataOwner || canonical->_sourceRegionRequest || canonical->Profile() != profile || canonical->Extensions() != resolved)
         return false;
 
-    if (published_ && published_->parsedDataOwner_ && published_->Revision() == revision && published_->Profile() == profile &&
-        published_->Extensions() == resolved && publishedSource_ && publishedSource_->IsSameRevision(source) && published_->parsedDataOwner_ == canonical)
+    if (_published && _published->_parsedDataOwner && _published->Revision() == revision && _published->Profile() == profile &&
+        _published->Extensions() == resolved && _publishedSource && _publishedSource->IsSameRevision(source) && _published->_parsedDataOwner == canonical)
     {
         // The exact immutable source revision was already validated against this
         // canonical parse. Retire later staged work without walking its pieces.
@@ -2526,24 +2526,24 @@ bool MarkdownParser::TryAdoptParsedSnapshot(const SourceSnapshot& source,
     // All potentially throwing validation/allocation completed. Commit only
     // no-throw ownership and scalar updates so a refused/failed adoption keeps
     // the old staged and published state intact.
-    preparation_.reset();
-    published_        = std::move(staged);
-    documentIdentity_ = identity;
-    nextNodeIdentity_ = 1u;
-    publishedSource_  = source;
+    _preparation.reset();
+    _published        = std::move(staged);
+    _documentIdentity = identity;
+    _nextNodeIdentity = 1u;
+    _publishedSource  = source;
     return true;
 }
 void MarkdownParser::Cancel() noexcept
 {
-    preparation_.reset();
+    _preparation.reset();
 }
 void MarkdownParser::Clear() noexcept
 {
     Cancel();
-    published_.reset();
-    documentIdentity_ = 0u;
-    nextNodeIdentity_ = 1u;
-    publishedSource_.reset();
+    _published.reset();
+    _documentIdentity = 0u;
+    _nextNodeIdentity = 1u;
+    _publishedSource.reset();
 }
 void MarkdownParser::Begin(std::wstring_view source, std::uint64_t revision, MarkdownProfile profile, std::optional<MarkdownExtensions> extensions)
 {
@@ -2607,19 +2607,19 @@ MarkdownResult MarkdownParser::TryBegin(const SourceSnapshot& source,
     MarkdownExtensions enabled{};
     if (! TryResolveExtensions(profile, extensions, enabled))
         return MarkdownResult::InvalidProfile;
-    const auto change = publishedSource_ ? std::optional(source.ChangedRangeFrom(*publishedSource_)) : std::nullopt;
-    if (change && change->kind == SourceChangeKind::Unchanged && published_ && published_->Revision() == revision && published_->Profile() == profile &&
-        published_->Extensions() == enabled && ! published_->sourceRegionRequest_)
+    const auto change = _publishedSource ? std::optional(source.ChangedRangeFrom(*_publishedSource)) : std::nullopt;
+    if (change && change->kind == SourceChangeKind::Unchanged && _published && _published->Revision() == revision && _published->Profile() == profile &&
+        _published->Extensions() == enabled && ! _published->_sourceRegionRequest)
     {
         Cancel();
-        publishedSource_ = source;
+        _publishedSource = source;
         return MarkdownResult::Success;
     }
-    Preparation::Begin(*this, SnapshotSource(source, published_, change), revision, profile, enabled, change, std::nullopt, source);
-    if (preparation_)
-        preparation_->snapshot = source;
+    Preparation::Begin(*this, SnapshotSource(source, _published, change), revision, profile, enabled, change, std::nullopt, source);
+    if (_preparation)
+        _preparation->snapshot = source;
     else
-        publishedSource_ = source;
+        _publishedSource = source;
     return MarkdownResult::Success;
 }
 void MarkdownParser::BeginSourceRegion(
@@ -2643,12 +2643,12 @@ MarkdownResult MarkdownParser::TryBeginSourceRegion(
     MarkdownExtensions enabled{};
     if (! TryResolveExtensions(profile, extensions, enabled))
         return MarkdownResult::InvalidProfile;
-    const auto change = publishedSource_ ? std::optional(source.ChangedRangeFrom(*publishedSource_)) : std::nullopt;
-    Preparation::Begin(*this, SnapshotSource(source, published_, change), revision, profile, enabled, change, region, source);
-    if (preparation_)
-        preparation_->snapshot = source;
+    const auto change = _publishedSource ? std::optional(source.ChangedRangeFrom(*_publishedSource)) : std::nullopt;
+    Preparation::Begin(*this, SnapshotSource(source, _published, change), revision, profile, enabled, change, region, source);
+    if (_preparation)
+        _preparation->snapshot = source;
     else
-        publishedSource_ = source;
+        _publishedSource = source;
     return MarkdownResult::Success;
 }
 void MarkdownParser::BeginSource(std::wstring_view source,
@@ -2665,25 +2665,25 @@ void MarkdownParser::BeginSource(std::wstring_view source,
 MarkdownAdvance MarkdownParser::Advance(std::size_t maximumWorkUnits)
 {
     Failure::Scope failureScope;
-    if (! preparation_)
-        return {published_ ? MarkdownPreparationStatus::Complete : MarkdownPreparationStatus::Idle};
+    if (! _preparation)
+        return {_published ? MarkdownPreparationStatus::Complete : MarkdownPreparationStatus::Idle};
     MarkdownAdvance result{MarkdownPreparationStatus::Pending};
-    auto& pending = *preparation_;
+    auto& pending = *_preparation;
     while (result.workUnits < maximumWorkUnits)
     {
         ++result.workUnits;
         if (pending.assembled)
         {
-            nextNodeIdentity_ = pending.nextIdentity;
-            publishedSource_  = std::move(pending.snapshot);
-            published_        = std::move(pending.published);
-            preparation_.reset();
+            _nextNodeIdentity = pending.nextIdentity;
+            _publishedSource  = std::move(pending.snapshot);
+            _published        = std::move(pending.published);
+            _preparation.reset();
             result.status = MarkdownPreparationStatus::Complete;
             break;
         }
         if (! pending.Step())
         {
-            preparation_.reset();
+            _preparation.reset();
             result.status = MarkdownPreparationStatus::Failed;
             result.result = MarkdownResult::CapacityExceeded;
             break;

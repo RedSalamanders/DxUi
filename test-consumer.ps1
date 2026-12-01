@@ -69,7 +69,7 @@ Import-Module (Join-Path $PSScriptRoot 'Tools/VisualStudio.psm1') -Force
 $installation=Get-DxUiVisualStudioInstallation
 $msbuild=Join-Path $installation 'MSBuild/Current/Bin/MSBuild.exe'
 Import-Module (Join-Path $checkout 'Tools/ConsumerBuild.psm1') -Force
-Import-Module (Join-Path $checkout 'Build/BuildConsole.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'Build/BuildConsole.psm1') -Force
 $buildIdentity=Get-DxUiConsumerBuildIdentity -DxUiRoot $checkout -MSBuildPath $msbuild -Platform $Platform -DisableStlAnnotations:$DisableStlAnnotations
 $otherIdentity=Get-DxUiConsumerBuildIdentity -DxUiRoot $checkout -MSBuildPath $msbuild -Platform $Platform -DisableStlAnnotations:(-not $DisableStlAnnotations)
 if ($buildIdentity.Fingerprint -eq $otherIdentity.Fingerprint) { throw 'STL annotation policy did not isolate the dependency output fingerprint.' }
@@ -79,9 +79,10 @@ $apiRevision=(Get-Content -LiteralPath (Join-Path $checkout 'capabilities.json')
 $pin=[ordered]@{repository='https://github.com/RedSalamanders/DxUi';commit=$revision;apiRevision=$apiRevision;targets=@('DxUi')}
 function Write-Lock { $pin | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $lock -Encoding utf8 }
 Write-Lock
-# Prevent ancestor repository properties from contaminating this external consumer.
-'<Project />' | Set-Content (Join-Path $consumer 'Directory.Build.props')
-'<Project />' | Set-Content (Join-Path $consumer 'Directory.Build.targets')
+# Use the pinned native-host default in the isolated consumer before Microsoft.Cpp.props resolves tools.
+$earlyPolicy = [Security.SecurityElement]::Escape((Join-Path $checkout 'Build/NativeBuildPolicy.props'))
+"<Project><Import Project=`"$earlyPolicy`" /></Project>" | Set-Content -LiteralPath (Join-Path $consumer 'Directory.Build.props')
+'<Project />' | Set-Content -LiteralPath (Join-Path $consumer 'Directory.Build.targets')
 foreach($name in @('EmbeddedScene.h','EmbeddedTextClient.h','GraphicsFixture.h','RichImageLoader.h','Main.cpp')) {
     $sampleDirectory=Join-Path $consumer 'Samples/EmbeddedControls'
     New-Item -ItemType Directory -Path $sampleDirectory -Force | Out-Null
@@ -135,7 +136,7 @@ $project | Set-Content -LiteralPath $projectPath -Encoding utf8
 $consumerBuildLog=Join-Path $diagnosticRoot ($diagnosticName+'-ExternalConsumer.build.log')
 & $msbuild $projectPath /nologo /m /verbosity:minimal "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/flp:logfile=$consumerBuildLog;verbosity=normal;encoding=UTF-8"
 if ($LASTEXITCODE -ne 0) { throw 'The external public consumer failed to build.' }
-Assert-NativeBuildDiagnostics -LogPath $consumerBuildLog
+Assert-NativeBuildDiagnostics -LogPath $consumerBuildLog -RequireBuildSummary
 & (Join-Path $consumer 'bin/ExternalConsumer.exe') --output (Join-Path $consumer 'public-consumer.png')
 if ($LASTEXITCODE -ne 0) { throw 'The relocated public consumer failed to render.' }
 & (Join-Path $consumer 'bin/ExternalConsumer.exe') --complex-ui --output (Join-Path $consumer 'complex-consumer.png')
@@ -175,7 +176,7 @@ foreach ($moduleName in @('NativeModuleA','NativeModuleB','NativeModuleDriver'))
     $moduleBuildLog=Join-Path $diagnosticRoot ($diagnosticName+"-$moduleName.build.log")
     & $msbuild $modulePath /nologo /m /verbosity:minimal "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/flp:logfile=$moduleBuildLog;verbosity=normal;encoding=UTF-8"
     if ($LASTEXITCODE -ne 0) { throw "The native module consumer $moduleName failed to build." }
-    Assert-NativeBuildDiagnostics -LogPath $moduleBuildLog
+    Assert-NativeBuildDiagnostics -LogPath $moduleBuildLog -RequireBuildSummary
 }
 $savedErrorPreference = $ErrorActionPreference
 try {

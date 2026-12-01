@@ -560,7 +560,7 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
             if (auto* editor = dynamic_cast<RichTextEditor*>(&control))
                 editor->RetireLayout(false);
         }}, // No byte count: the prepared document layout keeps no running total of its storage.
-            // RichTextEditor's semantic geometry's CodeLayoutCache (codeLayouts_, W7.6): the line number and language badge layouts of
+            // RichTextEditor's semantic geometry's CodeLayoutCache (_codeLayouts, W7.6): the line number and language badge layouts of
             // numbered code fences, shared by the published geometry and the one in preparation, at most 4,096 numbers and 256 badges
             // (the layouts themselves are DirectWrite's and are not in the bytes). Rebuilt on the next preparation.
             {"RichTextEditor.codeLayoutCache",

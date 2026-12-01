@@ -127,7 +127,7 @@ public:
 
     void Refresh()
     {
-        modules_.clear();
+        _modules.clear();
         std::vector<HMODULE> handles(1024u);
         DWORD needed = 0u;
         Check(EnumProcessModules(GetCurrentProcess(), handles.data(), static_cast<DWORD>(handles.size() * sizeof(HMODULE)), &needed) != FALSE,
@@ -149,27 +149,27 @@ public:
             module.end         = module.begin + info.SizeOfImage;
             module.name        = FrameTiming::Utf8(name);
             module.moduleClass = ClassifyModule(name, fullPath, handle == executable);
-            modules_.push_back(std::move(module));
+            _modules.push_back(std::move(module));
         }
-        std::sort(modules_.begin(), modules_.end(), [](const Module& left, const Module& right) { return left.begin < right.begin; });
+        std::sort(_modules.begin(), _modules.end(), [](const Module& left, const Module& right) { return left.begin < right.begin; });
     }
     // The index of the module holding `address`, or modules().size() when none does.
     [[nodiscard]] size_t Find(uintptr_t address) const noexcept
     {
         const auto after =
-            std::upper_bound(modules_.begin(), modules_.end(), address, [](uintptr_t value, const Module& module) { return value < module.begin; });
-        if (after == modules_.begin())
-            return modules_.size();
+            std::upper_bound(_modules.begin(), _modules.end(), address, [](uintptr_t value, const Module& module) { return value < module.begin; });
+        if (after == _modules.begin())
+            return _modules.size();
         const auto candidate = std::prev(after);
-        return address < candidate->end ? static_cast<size_t>(candidate - modules_.begin()) : modules_.size();
+        return address < candidate->end ? static_cast<size_t>(candidate - _modules.begin()) : _modules.size();
     }
     [[nodiscard]] const std::vector<Module>& Modules() const noexcept
     {
-        return modules_;
+        return _modules;
     }
 
 private:
-    std::vector<Module> modules_;
+    std::vector<Module> _modules;
 };
 
 // Samples the measuring thread's instruction pointer about every kSampleIntervalMicroseconds while it is inside preparation or
@@ -185,7 +185,7 @@ public:
         std::array<uint64_t, 3> waiting{};
     };
 
-    explicit Sampler(std::atomic<uint32_t>& phase) : phase_(phase)
+    explicit Sampler(std::atomic<uint32_t>& phase) : _phase(phase)
     {
     }
     ~Sampler()
@@ -195,8 +195,8 @@ public:
 
     void Start()
     {
-        map_.Refresh();
-        tallies_.assign(map_.Modules().size() + 1u, Tally{}); // the last entry: no module (unknown)
+        _map.Refresh();
+        _tallies.assign(_map.Modules().size() + 1u, Tally{}); // the last entry: no module (unknown)
         HANDLE duplicate = nullptr;
         Check(DuplicateHandle(GetCurrentProcess(),
                               GetCurrentThread(),
@@ -206,27 +206,27 @@ public:
                               FALSE,
                               0u) != FALSE,
               "frame attribution measuring thread handle");
-        target_.reset(duplicate);
-        stop_.create(wil::EventOptions::ManualReset);
-        timer_.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS));
-        Check(timer_.is_valid(), "frame attribution high-resolution sampling timer");
-        thread_ = std::thread([this] { Run(); });
+        _target.reset(duplicate);
+        _stop.create(wil::EventOptions::ManualReset);
+        _timer.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS));
+        Check(_timer.is_valid(), "frame attribution high-resolution sampling timer");
+        _thread = std::thread([this] { Run(); });
     }
     void Stop()
     {
-        if (! thread_.joinable())
+        if (! _thread.joinable())
             return;
-        stop_.SetEvent();
-        thread_.join();
+        _stop.SetEvent();
+        _thread.join();
     }
 
     [[nodiscard]] const ModuleMap& Map() const noexcept
     {
-        return map_;
+        return _map;
     }
     [[nodiscard]] const std::vector<Tally>& Tallies() const noexcept
     {
-        return tallies_;
+        return _tallies;
     }
     uint64_t outsideTicks   = 0u; // timer wakes while the thread was outside a frame's measured work
     uint64_t failedSamples  = 0u; // suspend or context read refused
@@ -242,9 +242,9 @@ private:
     void KeepOffMeasuringCore()
     {
         const int32_t processor = measuringProcessor ? measuringProcessor->load(std::memory_order_acquire) : -1;
-        if (processor < 0 || processor == movedOff_)
+        if (processor < 0 || processor == _movedOff)
             return;
-        movedOff_             = processor;
+        _movedOff             = processor;
         DWORD_PTR processMask = 0u, systemMask = 0u;
         if (! GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask))
             return;
@@ -274,35 +274,35 @@ private:
     void Run()
     {
         ULONG64 lastCycles = 0u;
-        static_cast<void>(QueryThreadCycleTime(target_.get(), &lastCycles));
-        const std::array<HANDLE, 2> handles{stop_.get(), timer_.get()};
+        static_cast<void>(QueryThreadCycleTime(_target.get(), &lastCycles));
+        const std::array<HANDLE, 2> handles{_stop.get(), _timer.get()};
         for (;;)
         {
             LARGE_INTEGER due{};
             due.QuadPart = -static_cast<LONGLONG>(kSampleIntervalMicroseconds) * 10;
-            Check(SetWaitableTimer(timer_.get(), &due, 0, nullptr, nullptr, FALSE) != FALSE, "frame attribution sampling timer armed");
+            Check(SetWaitableTimer(_timer.get(), &due, 0, nullptr, nullptr, FALSE) != FALSE, "frame attribution sampling timer armed");
             if (WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE) != WAIT_OBJECT_0 + 1u)
                 return;
             ++wakes;
             KeepOffMeasuringCore();
-            if (phase_.load(std::memory_order_acquire) == kOutside)
+            if (_phase.load(std::memory_order_acquire) == kOutside)
             {
                 ++outsideTicks;
-                static_cast<void>(QueryThreadCycleTime(target_.get(), &lastCycles));
+                static_cast<void>(QueryThreadCycleTime(_target.get(), &lastCycles));
                 continue;
             }
-            if (SuspendThread(target_.get()) == static_cast<DWORD>(-1))
+            if (SuspendThread(_target.get()) == static_cast<DWORD>(-1))
             {
                 ++failedSamples;
                 continue;
             }
             CONTEXT context{};
             context.ContextFlags = CONTEXT_CONTROL;
-            const BOOL read      = GetThreadContext(target_.get(), &context);
+            const BOOL read      = GetThreadContext(_target.get(), &context);
             ULONG64 cycles       = lastCycles;
-            static_cast<void>(QueryThreadCycleTime(target_.get(), &cycles));
-            const uint32_t phase = phase_.load(std::memory_order_acquire); // exact: the thread cannot change it while suspended
-            static_cast<void>(ResumeThread(target_.get()));
+            static_cast<void>(QueryThreadCycleTime(_target.get(), &cycles));
+            const uint32_t phase = _phase.load(std::memory_order_acquire); // exact: the thread cannot change it while suspended
+            static_cast<void>(ResumeThread(_target.get()));
             const bool running = cycles > lastCycles;
             lastCycles         = cycles;
             if (! read)
@@ -320,37 +320,37 @@ private:
 #else
             const auto address = static_cast<uintptr_t>(context.Pc);
 #endif
-            size_t module = map_.Find(address);
-            if (module == map_.Modules().size())
+            size_t module = _map.Find(address);
+            if (module == _map.Modules().size())
             {
                 // A module loaded since the last refresh: refresh (the thread runs again, so allocation is safe), re-key the
                 // tallies by module name (indices shift) and look again.
-                const ModuleMap previous = map_;
-                map_.Refresh();
-                std::vector<Tally> rekeyed(map_.Modules().size() + 1u);
-                for (size_t index = 0u; index < map_.Modules().size(); ++index)
+                const ModuleMap previous = _map;
+                _map.Refresh();
+                std::vector<Tally> rekeyed(_map.Modules().size() + 1u);
+                for (size_t index = 0u; index < _map.Modules().size(); ++index)
                     for (size_t old = 0u; old < previous.Modules().size(); ++old)
-                        if (previous.Modules()[old].begin == map_.Modules()[index].begin && previous.Modules()[old].name == map_.Modules()[index].name)
-                            rekeyed[index] = tallies_[old];
-                rekeyed.back() = tallies_.back();
-                tallies_       = std::move(rekeyed);
-                module         = map_.Find(address);
-                if (module == map_.Modules().size())
+                        if (previous.Modules()[old].begin == _map.Modules()[index].begin && previous.Modules()[old].name == _map.Modules()[index].name)
+                            rekeyed[index] = _tallies[old];
+                rekeyed.back() = _tallies.back();
+                _tallies       = std::move(rekeyed);
+                module         = _map.Find(address);
+                if (module == _map.Modules().size())
                     ++unknownSamples;
             }
-            auto& tally = tallies_[module];
+            auto& tally = _tallies[module];
             (running ? tally.running : tally.waiting)[phase] += 1u;
         }
     }
 
-    std::atomic<uint32_t>& phase_;
-    int32_t movedOff_ = -1;
-    ModuleMap map_;
-    std::vector<Tally> tallies_;
-    wil::unique_handle target_;
-    wil::unique_event stop_;
-    wil::unique_handle timer_;
-    std::thread thread_;
+    std::atomic<uint32_t>& _phase;
+    int32_t _movedOff = -1;
+    ModuleMap _map;
+    std::vector<Tally> _tallies;
+    wil::unique_handle _target;
+    wil::unique_event _stop;
+    wil::unique_handle _timer;
+    std::thread _thread;
 };
 
 // GPU engine running time of this process (Support.Tests.GpuEngineTime.h, shared with the frame timing method).
@@ -382,31 +382,31 @@ class InstrumentedFixture final : public FrameTiming::Fixture
 {
 public:
     InstrumentedFixture(std::unique_ptr<FrameTiming::Fixture> inner, Pass pass, size_t warmupFrames, std::atomic<uint32_t>& phase)
-        : inner_(std::move(inner)),
-          pass_(pass),
-          warmupFrames_(warmupFrames),
-          phase_(phase)
+        : _inner(std::move(inner)),
+          _pass(pass),
+          _warmupFrames(warmupFrames),
+          _phase(phase)
     {
     }
     std::string_view Name() const noexcept override
     {
-        return inner_->Name();
+        return _inner->Name();
     }
     std::string_view Description() const noexcept override
     {
-        return inner_->Description();
+        return _inner->Description();
     }
     UINT Width() const noexcept override
     {
-        return inner_->Width();
+        return _inner->Width();
     }
     UINT Height() const noexcept override
     {
-        return inner_->Height();
+        return _inner->Height();
     }
     float Dpi() const noexcept override
     {
-        return inner_->Dpi();
+        return _inner->Dpi();
     }
     HRESULT Initialize(ID3D11Device* device) override
     {
@@ -414,59 +414,59 @@ public:
         if (device)
         {
             const std::string text = FrameTiming::LuidText(FrameTiming::DescribeAdapter(device).luid); // ASCII hex digits
-            luid_.assign(text.begin(), text.end());
+            _luid.assign(text.begin(), text.end());
         }
-        return inner_->Initialize(device);
+        return _inner->Initialize(device);
     }
     // Untimed: a fixture whose timed phase is finite rebuilds its scene before the phase starts again. Each measured frame
     // records how many frames it follows the last rebuild, so the first frames after one can be told apart.
     void BeforeFrame(size_t frame, FrameTiming::Phase phase) override
     {
-        const size_t before = inner_->Rebuilds();
-        inner_->BeforeFrame(frame, phase);
-        if (inner_->Rebuilds() != before)
-            framesSinceRebuild_ = 0u;
+        const size_t before = _inner->Rebuilds();
+        _inner->BeforeFrame(frame, phase);
+        if (_inner->Rebuilds() != before)
+            _framesSinceRebuild = 0u;
     }
     size_t TimedSteps() const noexcept override
     {
-        return inner_->TimedSteps();
+        return _inner->TimedSteps();
     }
     size_t Rebuilds() const noexcept override
     {
-        return inner_->Rebuilds();
+        return _inner->Rebuilds();
     }
     void Update(size_t frame, FrameTiming::Phase phase) override
     {
         // The first measured frame: the device exists and the warm-up's GPU work has drained (FrameTiming::Measure). Outside
         // the frame's cycle brackets.
-        if (frame == warmupFrames_ && gpuOpened_ == false)
+        if (frame == _warmupFrames && _gpuOpened == false)
         {
-            gpuOpened_ = true;
+            _gpuOpened = true;
             // FrameTiming::Measure has pinned this thread: the sampler keeps off its core from now on.
-            measuringProcessor_.store(static_cast<int32_t>(GetCurrentProcessorNumber()), std::memory_order_release);
-            if (gpu_.Open())
-                gpuStart_ = gpu_.Read();
-            if (allGpu_.Open(true))
+            _measuringProcessor.store(static_cast<int32_t>(GetCurrentProcessorNumber()), std::memory_order_release);
+            if (_gpu.Open())
+                _gpuStart = _gpu.Read();
+            if (_allGpu.Open(true))
             {
-                allGpuStart_ = allGpu_.Read();
-                static_cast<void>(QueryPerformanceCounter(&allGpuStartQpc_));
+                _allGpuStart = _allGpu.Read();
+                static_cast<void>(QueryPerformanceCounter(&_allGpuStartQpc));
             }
         }
-        inner_->Update(frame, phase);
+        _inner->Update(frame, phase);
     }
     // Other processes' share of the measured adapter's busiest engine over the measured frames (0..1), or a negative value
     // when the counters cannot say: the admission rule's otherGpuBusy. Instances present in one snapshot only are left out.
     [[nodiscard]] double MeasuredOtherGpuBusy()
     {
-        const GpuRunningTime::Reading end = allGpu_.Read();
+        const GpuRunningTime::Reading end = _allGpu.Read();
         LARGE_INTEGER now{}, frequency{};
         static_cast<void>(QueryPerformanceCounter(&now));
         static_cast<void>(QueryPerformanceFrequency(&frequency));
-        const double seconds = static_cast<double>(now.QuadPart - allGpuStartQpc_.QuadPart) / static_cast<double>(frequency.QuadPart);
-        if (! allGpuStart_.valid || ! end.valid || luid_.empty() || seconds <= 0.0)
+        const double seconds = static_cast<double>(now.QuadPart - _allGpuStartQpc.QuadPart) / static_cast<double>(frequency.QuadPart);
+        if (! _allGpuStart.valid || ! end.valid || _luid.empty() || seconds <= 0.0)
             return -1.0;
         double busiest = 0.0;
-        for (const auto& engine : GpuRunningTime::DeltaByEngine(allGpuStart_, end, luid_, GetCurrentProcessId(), {}))
+        for (const auto& engine : GpuRunningTime::DeltaByEngine(_allGpuStart, end, _luid, GetCurrentProcessId(), {}))
             busiest = (std::max)(busiest, static_cast<double>(engine.others100ns) / 1.0e7 / seconds);
         return busiest;
     }
@@ -474,33 +474,33 @@ public:
     [[nodiscard]] GpuRunningTime::Reading MeasuredGpuRunningTime()
     {
         // This process's own engines only: an instance that appeared after the first reading started inside the window.
-        return GpuRunningTime::Delta(gpuStart_, gpu_.Read(), GpuRunningTime::NewInstances::CountWhole);
+        return GpuRunningTime::Delta(_gpuStart, _gpu.Read(), GpuRunningTime::NewInstances::CountWhole);
     }
     HRESULT Prepare() override
     {
-        const bool measured = calls_ >= warmupFrames_;
+        const bool measured = _calls >= _warmupFrames;
         if (measured)
-            records_.emplace_back(); // reserved for kMaximumFrames: never reallocates inside a measured frame
-        if (pass_ == Pass::Phases)
-            workBefore_ = DxUi::Detail::Work();
-        const NativeWorkTests::CallTicks calls = ticks_;
+            _records.emplace_back(); // reserved for kMaximumFrames: never reallocates inside a measured frame
+        if (_pass == Pass::Phases)
+            _workBefore = DxUi::Detail::Work();
+        const NativeWorkTests::CallTicks calls = _ticks;
         // Whether the frame did work: one thread-local read before and after, in every pass.
         const uint64_t preparedBefore = DxUi::Detail::Work().frame.preparations;
-        phase_.store(kPrepare, std::memory_order_release);
+        _phase.store(kPrepare, std::memory_order_release);
         const uint64_t start = NativeWorkTests::ReadCallTicks();
-        const HRESULT result = inner_->Prepare();
+        const HRESULT result = _inner->Prepare();
         const uint64_t end   = NativeWorkTests::ReadCallTicks();
-        phase_.store(kOutside, std::memory_order_release);
+        _phase.store(kOutside, std::memory_order_release);
         if (measured)
         {
-            FrameRecord& record       = records_.back();
+            FrameRecord& record       = _records.back();
             record.prepareTicks       = end - start;
             record.preparations       = DxUi::Detail::Work().frame.preparations - preparedBefore;
-            record.framesSinceRebuild = framesSinceRebuild_;
-            if (pass_ == Pass::Phases)
+            record.framesSinceRebuild = _framesSinceRebuild;
+            if (_pass == Pass::Phases)
             {
-                record.prepareCalls                = Subtract(ticks_, calls);
-                const DxUi::Detail::WorkCounters d = DxUi::Detail::Subtract(DxUi::Detail::Work(), workBefore_);
+                record.prepareCalls                = Subtract(_ticks, calls);
+                const DxUi::Detail::WorkCounters d = DxUi::Detail::Subtract(DxUi::Detail::Work(), _workBefore);
                 record.drawCalls += d.frame.drawCalls;
                 record.paintExecutions += d.frame.paintExecutions;
                 record.pixelsPainted += d.frame.pixelsPainted;
@@ -514,45 +514,45 @@ public:
     }
     HRESULT Composite(ID3D11DeviceContext* context, const D3D11_VIEWPORT& viewport) override
     {
-        const bool measured                    = calls_++ >= warmupFrames_;
-        const NativeWorkTests::CallTicks calls = ticks_;
-        phase_.store(kComposite, std::memory_order_release);
+        const bool measured                    = _calls++ >= _warmupFrames;
+        const NativeWorkTests::CallTicks calls = _ticks;
+        _phase.store(kComposite, std::memory_order_release);
         const uint64_t start = NativeWorkTests::ReadCallTicks();
-        const HRESULT result = inner_->Composite(context, viewport);
+        const HRESULT result = _inner->Composite(context, viewport);
         const uint64_t end   = NativeWorkTests::ReadCallTicks();
-        phase_.store(kOutside, std::memory_order_release);
+        _phase.store(kOutside, std::memory_order_release);
         if (measured)
         {
-            records_.back().compositeTicks = end - start;
-            if (pass_ == Pass::Phases)
-                records_.back().compositeCalls = Subtract(ticks_, calls);
+            _records.back().compositeTicks = end - start;
+            if (_pass == Pass::Phases)
+                _records.back().compositeCalls = Subtract(_ticks, calls);
         }
-        ++framesSinceRebuild_;
+        ++_framesSinceRebuild;
         return result;
     }
 
     // The measuring thread's processor once it is pinned (the sampler's Sampler::measuringProcessor), -1 before.
-    std::atomic<int32_t> measuringProcessor_{-1};
+    std::atomic<int32_t> _measuringProcessor{-1};
     // The CallTicks record the phases pass installs on the measuring thread.
-    NativeWorkTests::CallTicks ticks_;
-    std::vector<FrameRecord> records_;
+    NativeWorkTests::CallTicks _ticks;
+    std::vector<FrameRecord> _records;
 
 private:
-    std::unique_ptr<FrameTiming::Fixture> inner_;
-    Pass pass_;
-    DxUi::Detail::WorkCounters workBefore_{};
-    GpuRunningTime gpu_;
-    GpuRunningTime::Reading gpuStart_;
-    GpuRunningTime allGpu_;
-    GpuRunningTime::Reading allGpuStart_;
-    LARGE_INTEGER allGpuStartQpc_{};
-    std::wstring luid_;
-    bool gpuOpened_      = false;
-    size_t warmupFrames_ = 0u;
+    std::unique_ptr<FrameTiming::Fixture> _inner;
+    Pass _pass;
+    DxUi::Detail::WorkCounters _workBefore{};
+    GpuRunningTime _gpu;
+    GpuRunningTime::Reading _gpuStart;
+    GpuRunningTime _allGpu;
+    GpuRunningTime::Reading _allGpuStart;
+    LARGE_INTEGER _allGpuStartQpc{};
+    std::wstring _luid;
+    bool _gpuOpened      = false;
+    size_t _warmupFrames = 0u;
     // Frames since the inner fixture last rebuilt its scene; a large value until the first rebuild.
-    size_t framesSinceRebuild_ = static_cast<size_t>(-1) / 2u;
-    size_t calls_              = 0u;
-    std::atomic<uint32_t>& phase_;
+    size_t _framesSinceRebuild = static_cast<size_t>(-1) / 2u;
+    size_t _calls              = 0u;
+    std::atomic<uint32_t>& _phase;
 };
 
 struct Clock
@@ -603,11 +603,11 @@ inline void WriteReport(std::ostream& output,
     const auto series = [&](const char* name, auto&& value)
     {
         output << ",\"" << name << "\":[";
-        for (size_t index = 0u; index < fixture.records_.size(); ++index)
-            output << (index ? "," : "") << value(fixture.records_[index]);
+        for (size_t index = 0u; index < fixture._records.size(); ++index)
+            output << (index ? "," : "") << value(fixture._records[index]);
         output << ']';
     };
-    output << ",\"frames\":{\"count\":" << fixture.records_.size();
+    output << ",\"frames\":{\"count\":" << fixture._records.size();
     series("prepareTicks", [](const FrameRecord& r) { return r.prepareTicks; });
     series("compositeTicks", [](const FrameRecord& r) { return r.compositeTicks; });
     series("preparations", [](const FrameRecord& r) { return r.preparations; });
@@ -691,13 +691,13 @@ inline void RunPass(Pass pass, std::unique_ptr<FrameTiming::Fixture> inner, std:
     std::optional<NativeWorkTests::CountingWrappers> wrappers;
     std::atomic<uint32_t> phase{kOutside};
     InstrumentedFixture fixture(std::move(inner), pass, options.warmupFrames, phase);
-    fixture.records_.reserve(FrameTiming::kMaximumFrames);
+    fixture._records.reserve(FrameTiming::kMaximumFrames);
     NativeWorkTests::CallTicks* const previousTicks = NativeWorkTests::g_callTicks;
     const auto restore                              = wil::scope_exit([&] { NativeWorkTests::g_callTicks = previousTicks; });
     if (pass == Pass::Phases)
     {
         wrappers.emplace();
-        NativeWorkTests::g_callTicks = &fixture.ticks_;
+        NativeWorkTests::g_callTicks = &fixture._ticks;
     }
     std::optional<Sampler> sampler;
     if (pass == Pass::Sampling)
@@ -707,7 +707,7 @@ inline void RunPass(Pass pass, std::unique_ptr<FrameTiming::Fixture> inner, std:
         // The sampler starts on the measuring thread before Measure pins it; it samples only inside preparation and composition.
         if (sampler)
         {
-            sampler->measuringProcessor = &fixture.measuringProcessor_;
+            sampler->measuringProcessor = &fixture._measuringProcessor;
             sampler->Start();
         }
         result.begin        = ReadClock();
@@ -864,11 +864,11 @@ inline void SelfTest()
         NativeWorkTests::CountingWrappers wrappers; // outlives the fixture's host, which releases the wrapped objects
         std::atomic<uint32_t> phase{kOutside};
         InstrumentedFixture fixture(std::move(inner), Pass::Phases, options.warmupFrames, phase);
-        NativeWorkTests::g_callTicks = &fixture.ticks_;
+        NativeWorkTests::g_callTicks = &fixture._ticks;
         const auto restore           = wil::scope_exit([] { NativeWorkTests::g_callTicks = nullptr; });
         const auto run               = FrameTiming::Measure(fixture, options);
-        Check(fixture.records_.size() == run.frames, "frame attribution records every measured frame");
-        for (const FrameRecord& record : fixture.records_)
+        Check(fixture._records.size() == run.frames, "frame attribution records every measured frame");
+        for (const FrameRecord& record : fixture._records)
         {
             const auto& calls      = record.prepareCalls;
             const uint64_t wrapped = calls.beginDraw + calls.endDraw + calls.flush + calls.drawCalls + calls.textLayouts + calls.textFormats;

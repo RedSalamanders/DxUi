@@ -266,16 +266,16 @@ public:
         text.clear();
         spans.clear();
         runs.clear();
-        displayBase_  = displayBase;
-        spanBase_     = spanBase;
-        previousSpan_ = previousSpan;
-        previousRun_  = previousRun;
-        lastUnit_     = lastUnit;
+        _displayBase  = displayBase;
+        _spanBase     = spanBase;
+        _previousSpan = previousSpan;
+        _previousRun  = previousRun;
+        _lastUnit     = lastUnit;
         spanJoins = runJoins = false;
     }
     std::size_t Size() const noexcept
     {
-        return displayBase_ + text.size();
+        return _displayBase + text.size();
     }
     bool Empty() const noexcept
     {
@@ -284,16 +284,16 @@ public:
     // The last display unit so far, in this block or before it.
     wchar_t Back() const noexcept
     {
-        return text.empty() ? lastUnit_ : text.back();
+        return text.empty() ? _lastUnit : text.back();
     }
     std::size_t DisplayBase() const noexcept
     {
-        return displayBase_;
+        return _displayBase;
     }
     // The document's merged spans so far (what a fresh build's span count is).
     std::size_t SpanCount() const noexcept
     {
-        return spanBase_ + spans.size() - (spanJoins ? 1u : 0u);
+        return _spanBase + spans.size() - (spanJoins ? 1u : 0u);
     }
     void Emit(std::wstring_view value, MarkdownRange source, DisplaySpanKind kind, unsigned flags, unsigned heading)
     {
@@ -322,7 +322,7 @@ public:
             if (kind == DisplaySpanKind::Source)
                 spans.back().source.last = source.last;
         }
-        else if (spans.empty() && previousSpan_ && merges(*previousSpan_))
+        else if (spans.empty() && _previousSpan && merges(*_previousSpan))
         {
             // A fresh build extends the previous block's last span here: this block keeps the continuation as its first piece.
             spans.push_back({source, {first, last}, kind, ! generated});
@@ -343,7 +343,7 @@ public:
             runs.back().length += value.size();
         else
         {
-            if (runs.empty() && previousRun_ && previousRun_->flags == flags && previousRun_->heading == heading)
+            if (runs.empty() && _previousRun && _previousRun->flags == flags && _previousRun->heading == heading)
                 runJoins = true;
             runs.push_back({first, value.size(), flags, heading});
         }
@@ -379,7 +379,7 @@ public:
         auto run = text.size();
         while (run && text[run - 1u] == L'\r')
             --run;
-        const auto runFirst = displayBase_ + run;
+        const auto runFirst = _displayBase + run;
         auto index          = spans.size();
         while (index && spans[index - 1u].display.last > runFirst)
             --index;
@@ -411,10 +411,10 @@ public:
     }
 
 private:
-    std::size_t displayBase_{}, spanBase_{};
-    std::optional<DisplaySpan> previousSpan_;
-    std::optional<StyleRun> previousRun_;
-    wchar_t lastUnit_{};
+    std::size_t _displayBase{}, _spanBase{};
+    std::optional<DisplaySpan> _previousSpan;
+    std::optional<StyleRun> _previousRun;
+    wchar_t _lastUnit{};
 };
 #pragma warning(pop)
 } // namespace DxUi::RichText::Detail

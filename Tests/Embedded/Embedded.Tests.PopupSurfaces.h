@@ -120,9 +120,9 @@ private:
         wil::com_ptr<ID2D1Device> device;
         dc.GetDevice(device.put());
         const float dpi = host.GetDpi();
-        if (capture_ && captureDevice_.get() == device.get() && capturedSeed_ == captureSeed && capturedDpi_ == dpi)
-            return capture_.get();
-        capture_.reset();
+        if (_capture && _captureDevice.get() == device.get() && _capturedSeed == captureSeed && _capturedDpi == dpi)
+            return _capture.get();
+        _capture.reset();
         const UINT widthPx  = static_cast<UINT>(std::lround(host.DipsToPixels(rect.right - rect.left)));
         const UINT heightPx = static_cast<UINT>(std::lround(host.DipsToPixels(rect.bottom - rect.top)));
         std::vector<uint8_t> pixels(static_cast<size_t>(widthPx) * heightPx * 4u);
@@ -138,18 +138,18 @@ private:
             }
         const D2D1_BITMAP_PROPERTIES1 properties =
             D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
-        if (FAILED(dc.CreateBitmap(D2D1::SizeU(widthPx, heightPx), pixels.data(), widthPx * 4u, &properties, capture_.put())))
+        if (FAILED(dc.CreateBitmap(D2D1::SizeU(widthPx, heightPx), pixels.data(), widthPx * 4u, &properties, _capture.put())))
             return nullptr;
-        captureDevice_ = std::move(device);
-        capturedSeed_  = captureSeed;
-        capturedDpi_   = dpi;
-        return capture_.get();
+        _captureDevice = std::move(device);
+        _capturedSeed  = captureSeed;
+        _capturedDpi   = dpi;
+        return _capture.get();
     }
 
-    mutable wil::com_ptr<ID2D1Bitmap1> capture_;
-    mutable wil::com_ptr<ID2D1Device> captureDevice_;
-    mutable uint32_t capturedSeed_ = 0u;
-    mutable float capturedDpi_     = 0.0f;
+    mutable wil::com_ptr<ID2D1Bitmap1> _capture;
+    mutable wil::com_ptr<ID2D1Device> _captureDevice;
+    mutable uint32_t _capturedSeed = 0u;
+    mutable float _capturedDpi     = 0.0f;
 };
 #pragma warning(pop)
 
@@ -445,7 +445,7 @@ __declspec(noinline) inline void TestPopupSurfaceReleases(GraphicsFixture& gpu)
 // A view with a label under an editable ComboBox of 20 items.
 struct ComboView final
 {
-    ComboView(ID3D11Device* device, DxUi::OverlayMaterial material, UINT dpi_) : dpi(dpi_)
+    ComboView(ID3D11Device* device, DxUi::OverlayMaterial material, UINT _dpi) : dpi(_dpi)
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(device, graphics), "ComboBox popup surface graphics");

@@ -58,7 +58,11 @@ function Get-ScopedSourceIdentity {
     param([string] $Root, [switch] $CompiledOnly, [string] $ToolingEngineRoot = '')
     $source = Get-ScopedMapIdentity (Get-ScopedSourceMap -Root $Root -CompiledOnly:$CompiledOnly)
     if ($ToolingEngineRoot -and -not (Test-Path -LiteralPath (Join-Path $Root '.ci/project.json') -PathType Leaf)) {
-        throw 'An explicit tooling engine reader requires the side own .ci/project.json.'
+        # Pre-CI sides keep the standalone lease and bind the reader used for diagnostics.
+        $reader = [IO.Path]::GetFullPath($ToolingEngineRoot).TrimEnd('\','/')
+        Import-Module (Join-Path $reader 'Tools/Modules/Ci.SourceInputs.psm1') -ErrorAction Stop
+        $readerInputs = Get-CiPinnedEngineInputsIdentity -Root (Split-Path $reader -Parent) -EngineRoot $reader
+        return Get-ScopedDigest "$source`0`0$readerInputs"
     }
     # Generated engine code is outside Git's product inventory, but executes the governed tools.
     # Keep it separate from iteration maps so it cannot masquerade as a changed product file.
@@ -188,15 +192,38 @@ function Get-ScopedBuildInputIdentity {
         (Get-ScopedDependencyIdentity -Root $Root -Platform $Platform)) -join "`n")
 }
 
-function Get-ScopedBuildProjectCatalog {
+function Get-ScopedSuiteProjectAliases {
     return [ordered]@{
+        'Tests/FoundationTests/FoundationTests.vcxproj' = 'Tests/Foundation/DxUi.FoundationTests.vcxproj'
+        'Tests/ControlTests/ControlTests.vcxproj' = 'Tests/Controls/DxUi.ControlTests.vcxproj'
+        'Tests/EmbeddedTests/EmbeddedTests.vcxproj' = 'Tests/Embedded/DxUi.EmbeddedTests.vcxproj'
+    }
+}
+
+function Get-ScopedBuildProjectCatalog {
+    param([string] $Root)
+    $catalog = [ordered]@{
         'DxUi'='src/DxUi.vcxproj'
-        'DxUi.FoundationTests'='Tests/Foundation/DxUi.FoundationTests.vcxproj'
-        'DxUi.ControlTests'='Tests/Controls/DxUi.ControlTests.vcxproj'
+        'DxUi.FoundationTests'='Tests/FoundationTests/FoundationTests.vcxproj'
+        'DxUi.ControlTests'='Tests/ControlTests/ControlTests.vcxproj'
         'DxUi.EmbeddedControls'='Samples/EmbeddedControls/DxUi.EmbeddedControls.vcxproj'
-        'DxUi.EmbeddedTests'='Tests/Embedded/DxUi.EmbeddedTests.vcxproj'
+        'DxUi.EmbeddedTests'='Tests/EmbeddedTests/EmbeddedTests.vcxproj'
         'DxUi.InteractiveLease'='Tests/InteractiveLease/DxUi.InteractiveLease.vcxproj'
     }
+    if ($Root) {
+        $solutionPath = Join-Path $Root 'DxUi.sln'
+        if (Test-Path -LiteralPath $solutionPath -PathType Leaf) {
+            $solution = [IO.File]::ReadAllText($solutionPath)
+            $aliases = Get-ScopedSuiteProjectAliases
+            foreach ($name in @($catalog.Keys)) {
+                $legacy = $aliases[$catalog[$name]]
+                if ($legacy -and $solution.Contains('"' + $legacy.Replace('/','\') + '"', [StringComparison]::OrdinalIgnoreCase)) {
+                    $catalog[$name] = $legacy
+                }
+            }
+        }
+    }
+    return $catalog
 }
 
 function Resolve-ScopedBuildProjects {
@@ -230,7 +257,7 @@ function Get-ScopedRequiredBuildProjects {
 
 function Assert-ScopedSelectedBuildGraph {
     param([string] $Root, [string] $MSBuildPath, [string] $Platform, [string] $Configuration, [string] $OutputRoot, [string[]] $Projects)
-    $catalog=Get-ScopedBuildProjectCatalog
+    $catalog=Get-ScopedBuildProjectCatalog -Root $Root
     $selected=@(Resolve-ScopedBuildProjects $Projects)
     # Evaluate actual references, including imported and conditional items. Opaque/new
     # dependencies refuse partial admission until their build/runtime contract is reviewed.
@@ -461,6 +488,7 @@ Export-ModuleMember -Function Get-ScopedSourceIdentity,
     Get-ScopedBuildProjectCatalog,
     Resolve-ScopedBuildProjects,
     Get-ScopedMSBuildTargetArgument,
+    Get-ScopedSuiteProjectAliases,
     Get-ScopedRequiredBuildProjects,
     Assert-ScopedSelectedBuildGraph,
     Assert-ScopedBuildOutputs,

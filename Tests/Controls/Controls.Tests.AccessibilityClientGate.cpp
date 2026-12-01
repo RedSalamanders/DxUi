@@ -1354,14 +1354,14 @@ namespace
 class VerifiedPublications final
 {
 public:
-    VerifiedPublications() noexcept : previous_(DxUi::DebugGetAccessibilityIncrementalVerificationForTest())
+    VerifiedPublications() noexcept : _previous(DxUi::DebugGetAccessibilityIncrementalVerificationForTest())
     {
         DxUi::DebugResetAccessibilityIncrementalVerificationForTest();
         DxUi::DebugSetAccessibilityIncrementalVerificationForTest(true);
     }
     ~VerifiedPublications()
     {
-        DxUi::DebugSetAccessibilityIncrementalVerificationForTest(previous_);
+        DxUi::DebugSetAccessibilityIncrementalVerificationForTest(_previous);
     }
     VerifiedPublications(const VerifiedPublications&)            = delete;
     VerifiedPublications& operator=(const VerifiedPublications&) = delete;
@@ -1376,7 +1376,7 @@ public:
     }
 
 private:
-    bool previous_;
+    bool _previous;
 };
 } // namespace
 

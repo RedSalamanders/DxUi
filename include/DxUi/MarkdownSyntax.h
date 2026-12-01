@@ -332,16 +332,16 @@ private:
                             MarkdownExtensions extensions,
                             std::uint64_t documentIdentity);
     // Immutable block-shared storage (W7.1); an adopted wrapper reads its owner's.
-    std::shared_ptr<const Detail::MarkdownStorage> storage_;
-    std::uint64_t revision_{};
-    MarkdownProfile profile_{};
-    MarkdownExtensions extensions_{};
-    std::uint64_t documentIdentity_{};
-    std::optional<MarkdownSourceRegion> sourceRegionRequest_;
+    std::shared_ptr<const Detail::MarkdownStorage> _storage;
+    std::uint64_t _revision{};
+    MarkdownProfile _profile{};
+    MarkdownExtensions _extensions{};
+    std::uint64_t _documentIdentity{};
+    std::optional<MarkdownSourceRegion> _sourceRegionRequest;
     // A borrowed parse wrapper owns no AST/string data. Its sole owner is an
     // original parsed result, never another wrapper; revision and document
     // identity remain local to the adopting parser.
-    std::shared_ptr<const MarkdownSyntax> parsedDataOwner_;
+    std::shared_ptr<const MarkdownSyntax> _parsedDataOwner;
     [[nodiscard]] const MarkdownSyntax& ParsedData() const noexcept;
     [[nodiscard]] const Detail::MarkdownStorage& Storage() const noexcept;
     friend class MarkdownParser;
@@ -442,10 +442,10 @@ public:
 
 private:
     struct Preparation;
-    std::unique_ptr<Preparation> preparation_;
-    std::shared_ptr<const MarkdownSyntax> published_;
-    std::uint64_t documentIdentity_{}, nextNodeIdentity_ = 1u;
-    std::optional<SourceSnapshot> publishedSource_;
+    std::unique_ptr<Preparation> _preparation;
+    std::shared_ptr<const MarkdownSyntax> _published;
+    std::uint64_t _documentIdentity{}, _nextNodeIdentity = 1u;
+    std::optional<SourceSnapshot> _publishedSource;
     void BeginSource(std::wstring_view source,
                      std::uint64_t revision,
                      MarkdownProfile profile,

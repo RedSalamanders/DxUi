@@ -101,13 +101,13 @@ inline std::size_t ReferenceTwin(const ParseDetail::MarkdownTwinSearch& search) 
 class PairingProbe final : public ParseDetail::MarkdownParseObserver
 {
 public:
-    PairingProbe() noexcept : outer_(ParseDetail::markdownParseObserverForTest)
+    PairingProbe() noexcept : _outer(ParseDetail::markdownParseObserverForTest)
     {
         ParseDetail::markdownParseObserverForTest = this;
     }
     ~PairingProbe() override
     {
-        ParseDetail::markdownParseObserverForTest = outer_;
+        ParseDetail::markdownParseObserverForTest = _outer;
     }
     PairingProbe(const PairingProbe&)            = delete;
     PairingProbe& operator=(const PairingProbe&) = delete;
@@ -127,7 +127,7 @@ public:
     ParseDetail::MarkdownParseWindow window{};
 
 private:
-    ParseDetail::MarkdownParseObserver* outer_;
+    ParseDetail::MarkdownParseObserver* _outer;
 };
 
 // Nothing of a block outside the window is copied: each block of the previous parse before the window IS (by pointer) the

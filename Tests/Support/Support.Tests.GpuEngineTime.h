@@ -25,7 +25,7 @@
 namespace NativeWorkTests
 {
 // How long the GPU's engines ran processes' work: the "GPU Engine" performance counters' "Running Time" (100 ns units), one
-// value per engine instance ("pid_<pid>_luid_0x<high>_0x<low>_phys_<n>_eng_<n>_engtype_<type>"), read without elevation.
+// value per engine instance ("_pid<pid>_luid_0x<high>_0x<low>_phys_<n>_eng_<n>_engtype_<type>"), read without elevation.
 // Timestamps around a CPU-bound frame give the GPU's elapsed timeline, which includes the GPU waiting for the CPU's next
 // submission; the running time does not. A software adapter has no instance.
 //
@@ -65,7 +65,7 @@ public:
     {
         DWORD pid = 0u;
         std::wstring_view luid;   // "0x<high>_0x<low>"
-        std::wstring_view engine; // everything after the process: "luid_..._engtype_<type>"
+        std::wstring_view engine; // everything after the process: "_luid..._engtype_<type>"
         std::wstring_view type;   // "3D", "Copy", "VideoDecode"...
         bool valid = false;
     };
@@ -99,23 +99,23 @@ public:
         PDH_HQUERY query = nullptr;
         if (PdhOpenQueryW(nullptr, 0u, &query) != ERROR_SUCCESS)
             return false;
-        query_.reset(query);
+        _query.reset(query);
         const std::wstring path = allProcesses ? std::wstring(L"\\GPU Engine(*)\\Running Time")
                                                : L"\\GPU Engine(pid_" + std::to_wstring(GetCurrentProcessId()) + L"_*)\\Running Time";
-        return PdhAddEnglishCounterW(query_.get(), path.c_str(), 0u, &counter_) == ERROR_SUCCESS;
+        return PdhAddEnglishCounterW(_query.get(), path.c_str(), 0u, &_counter) == ERROR_SUCCESS;
     }
     [[nodiscard]] Reading Read()
     {
         Reading reading;
-        if (! query_ || PdhCollectQueryData(query_.get()) != ERROR_SUCCESS)
+        if (! _query || PdhCollectQueryData(_query.get()) != ERROR_SUCCESS)
             return reading;
         DWORD size  = 0u;
         DWORD count = 0u;
-        if (PdhGetRawCounterArrayW(counter_, &size, &count, nullptr) != static_cast<PDH_STATUS>(PDH_MORE_DATA) || size == 0u)
+        if (PdhGetRawCounterArrayW(_counter, &size, &count, nullptr) != static_cast<PDH_STATUS>(PDH_MORE_DATA) || size == 0u)
             return reading;
         std::vector<std::byte> buffer(size);
         auto* const items = reinterpret_cast<PDH_RAW_COUNTER_ITEM_W*>(buffer.data());
-        if (PdhGetRawCounterArrayW(counter_, &size, &count, items) != ERROR_SUCCESS)
+        if (PdhGetRawCounterArrayW(_counter, &size, &count, items) != ERROR_SUCCESS)
             return reading;
         for (DWORD index = 0u; index < count; ++index)
         {
@@ -178,7 +178,7 @@ public:
     // are left out and counted in the reading's newInstances and goneInstances.
     struct EngineBusy
     {
-        std::wstring engine; // "luid_..._phys_<n>_eng_<n>_engtype_<type>"
+        std::wstring engine; // "_luid..._phys_<n>_eng_<n>_engtype_<type>"
         std::wstring type;
         uint64_t own100ns    = 0u;
         uint64_t others100ns = 0u;
@@ -209,8 +209,8 @@ public:
 
 private:
     using unique_pdh_query = wil::unique_any<PDH_HQUERY, decltype(&::PdhCloseQuery), ::PdhCloseQuery>;
-    unique_pdh_query query_;
-    PDH_HCOUNTER counter_ = nullptr;
+    unique_pdh_query _query;
+    PDH_HCOUNTER _counter = nullptr;
 };
 } // namespace NativeWorkTests
 #pragma warning(pop)

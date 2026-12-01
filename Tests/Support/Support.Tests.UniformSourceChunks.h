@@ -48,8 +48,8 @@ template <typename Check> inline void EditReuse(IDWriteFactory* factory, Check&&
         {
             starts.push_back(start);
             drift.push_back(static_cast<double>(running) - sum);
-            volatile float next = running + line.height;
-            running             = next;
+            // Each step rounds to float, as a float accumulator does (x64 and ARM64 evaluate float sums in float).
+            running = static_cast<float>(running + line.height);
             sum += line.height;
             start += line.length;
         }

@@ -9,7 +9,11 @@ if(-not $IsWindows){Write-Host 'SKIP Release build-policy evaluation: Windows MS
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $installation=(& $vswhere -latest -prerelease -products '*' -requires Microsoft.Component.MSBuild -property installationPath).Trim()
 $msbuild=Join-Path $installation 'MSBuild/Current/Bin/amd64/MSBuild.exe'
-if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()-eq 'Arm64'){$msbuild=Join-Path $installation 'MSBuild/Current/Bin/arm64/MSBuild.exe'}
+$nativeToolArchitecture='Native64Bit'
+if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()-eq 'Arm64'){
+    $msbuild=Join-Path $installation 'MSBuild/Current/Bin/arm64/MSBuild.exe'
+    $nativeToolArchitecture='NativeARM64'
+}
 if(-not(Test-Path -LiteralPath $msbuild)){throw 'Install Visual Studio 2026 with MSVC 14.52 C++ tools.'}
 $scratch=Join-Path $Root ('.build/ReleaseBuildPolicy/'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
@@ -38,7 +42,7 @@ function Read-Profile([string]$Project,[string]$Configuration,[string]$Platform,
         $ProbePath=$chainPath
         $Extra=@($Extra|Where-Object{$_ -notlike '/p:ForceImportAfterCppTargets=*'})
     }
-    $arguments=@($Project,'/nologo',"/p:Configuration=$Configuration","/p:Platform=$Platform","/p:ForceImportAfterCppTargets=$ProbePath",'-getItem:ClCompile,Link,ProjectReference','-getProperty:ConfigurationType,VCToolsVersion,WholeProgramOptimization,LinkIncremental,Platform')+$Extra
+    $arguments=@($Project,'/nologo',"/p:Configuration=$Configuration","/p:Platform=$Platform","/p:ForceImportAfterCppTargets=$ProbePath",'-getItem:ClCompile,Link,ProjectReference','-getProperty:ConfigurationType,VCToolsVersion,WholeProgramOptimization,LinkIncremental,Platform,VCToolArchitecture,NativeBuildPolicyImported')+$Extra
     if($dependencySource){$arguments+="/p:DxUiRoot=$dependencySource"}
     $output=@(& $msbuild @arguments 2>&1)
     if($LASTEXITCODE-ne 0){throw "Evaluation failed: $Project $Configuration $Platform`n$($output -join "`n")"}
@@ -86,6 +90,17 @@ foreach($relative in $projects){
     foreach($configuration in 'Debug','Release','ASan Debug'){foreach($platform in 'x64','ARM64'){
         $value=Read-Profile $path $configuration $platform
         Assert-Profile $value $configuration "$relative $platform $configuration"
+        if (-not $env:CL_MP) {
+            $serialItems = $value.Items.ClCompile | Where-Object {
+                $_['ExcludedFromBuild'] -ne 'true' -and $_['MultiProcessorCompilation'] -ne 'true'
+            }
+            if ($serialItems) {
+                throw "$relative $platform $configuration did not select parallel compilation."
+            }
+        }
+        if(-not $env:PreferredToolArchitecture -and $value.Properties.VCToolArchitecture -cne $nativeToolArchitecture){
+            throw "$relative $platform $configuration resolved $($value.Properties.VCToolArchitecture) instead of $nativeToolArchitecture."
+        }
         if($configuration-eq 'Release' -and $platform-eq 'x64' -and -not $first){$first=$path}
         foreach($reference in $value.Items.ProjectReference){
             if($reference.Identity-notmatch '[\\/]src[\\/]DxUi[.]vcxproj$'){continue}
@@ -110,6 +125,26 @@ foreach($relative in $projects){
     }}
 }
 if(-not $first){throw 'No native Release profile was evaluated.'}
+$explicitHost=Read-Profile $first 'Release' 'x64' -Extra @('/p:PreferredToolArchitecture=x86')
+if($explicitHost.Properties.VCToolArchitecture -cne 'Native32Bit'){
+    throw "The explicit x86 compiler host resolved as $($explicitHost.Properties.VCToolArchitecture)."
+}
+Write-Host 'PASS native compiler host defaults and explicit x86 override.'
+foreach ($platform in 'x64', 'ARM64') {
+    $bounded = Read-Profile $first 'Release' $platform -Extra @('/p:CL_MP=true', '/p:CL_MPCount=2')
+    $unbounded = $bounded.Items.ClCompile | Where-Object {
+        $_['ExcludedFromBuild'] -ne 'true' -and
+            ($_['MultiProcessorCompilation'] -ne 'true' -or $_['ProcessorNumber'] -ne '2')
+    }
+    if ($unbounded) {
+        throw "$platform did not apply the requested compiler process limit."
+    }
+    $serial = Read-Profile $first 'Release' $platform -Extra @('/p:CL_MP=false')
+    if ($serial.Items.ClCompile | Where-Object { $_['MultiProcessorCompilation'] -eq 'true' }) {
+        throw "$platform did not honor the explicit serial compiler selection."
+    }
+}
+Write-Host 'PASS compiler worker limits and explicit serial selection for x64 and ARM64.'
 # An external consumer must obtain ASan's non-incremental link from the public
 # import. Disable repository inheritance so this cannot accidentally pass through
 # the first-party project policy. Start with the conflicting user/default value.
@@ -147,6 +182,28 @@ foreach($platform in 'x64','ARM64'){
     }
 }
 Write-Host 'PASS public consumer ASan non-incremental linking on both architectures and independent missing-import controls.'
+# Observe the explicit public import without supplying the policy through the test hook.
+$consumerObserver=Join-Path $scratch 'ObserveConsumerLink.targets'
+[IO.File]::WriteAllText($consumerObserver,'<Project><ItemGroup><Link Include="ReleasePolicyLinkProbe"/></ItemGroup></Project>')
+$releaseConsumer=Join-Path $scratch 'ReleasePolicyConsumer.vcxproj'
+$policyImport='<Import Project="{0}" />' -f [Security.SecurityElement]::Escape($nativePolicyFile)
+[IO.File]::WriteAllText($releaseConsumer,$consumerXml.Replace('</Project>',"$policyImport</Project>"))
+foreach($platform in 'x64','ARM64'){
+    $arguments=@('/p:NativeBuildReleaseOptimization=true')
+    $withoutImport=Read-Profile $consumerProject 'Release' $platform $consumerObserver -Extra $arguments
+    if($withoutImport.Properties.NativeBuildPolicyImported -eq 'true' -or
+        $withoutImport.Items.ClCompile[0]['WholeProgramOptimization'] -eq 'true'){
+        throw "$platform source consumer acquired Release optimization without the public policy import."
+    }
+    $withoutOptIn=Read-Profile $releaseConsumer 'Release' $platform $consumerObserver
+    if($withoutOptIn.Properties.NativeBuildPolicyImported -ne 'true' -or
+        $withoutOptIn.Items.ClCompile[0]['WholeProgramOptimization'] -eq 'true'){
+        throw "$platform source consumer did not preserve its Release optimization defaults."
+    }
+    $optedIn=Read-Profile $releaseConsumer 'Release' $platform $consumerObserver -Extra $arguments
+    Assert-Profile $optedIn 'Release' "Opted-in public consumer $platform"
+}
+Write-Host 'PASS explicit source consumer Release optimization import and opt-in on both targets.'
 $negative=Join-Path $scratch 'Broken.targets'
 $negativeXml='<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><Import Project="{0}" Condition="&apos;$(NativeBuildPolicyImported)&apos;!=&apos;true&apos;"/><ItemGroup><ClCompile Update="@(ClCompile)"><WholeProgramOptimization>false</WholeProgramOptimization></ClCompile><Link Include="ReleasePolicyLinkProbe"><OptimizeReferences>false</OptimizeReferences></Link></ItemGroup></Project>'
 [IO.File]::WriteAllText($negative,($negativeXml -f [Security.SecurityElement]::Escape($nativePolicyFile)))
@@ -170,17 +227,14 @@ $ciSetup=Join-Path $Root '.github/actions/setup-msvc/Setup.ps1'
 & pwsh -NoProfile -File $ciSetup -VerifyOnly -Platform x64
 if($LASTEXITCODE-ne 0){throw 'Read-only CI toolchain verification failed.'}
 $fixture=Join-Path $scratch 'ci-provisioning-refusal'
-$fixtureScript=Join-Path $fixture '.github/actions/setup-msvc/Setup.ps1'
-[void][IO.Directory]::CreateDirectory((Split-Path $fixtureScript))
-Copy-Item -LiteralPath $ciSetup -Destination $fixtureScript
-[void][IO.Directory]::CreateDirectory((Join-Path $fixture 'Tools'))
-Copy-Item -LiteralPath (Join-Path $Root 'Tools/VisualStudio.psm1') -Destination (Join-Path $fixture 'Tools/VisualStudio.psm1')
+$engineSetup=Join-Path $Root '.ci-engine/.github/actions/setup-msvc/Setup.ps1'
+[void][IO.Directory]::CreateDirectory($fixture)
 [IO.File]::WriteAllText((Join-Path $fixture 'Directory.Build.props'),'<Project><PropertyGroup><RequiredMsvcToolsVersion>14.99</RequiredMsvcToolsVersion></PropertyGroup></Project>')
 foreach($readOnly in @($true,$false)){
     $start=[Diagnostics.ProcessStartInfo]::new('pwsh')
     $start.UseShellExecute=$false;$start.CreateNoWindow=$true
     $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
-    foreach($argument in @('-NoProfile','-File',$fixtureScript,'-Platform','x64')){$start.ArgumentList.Add($argument)}
+    foreach($argument in @('-NoProfile','-File',$engineSetup,'-ProjectRoot',$fixture,'-Platform','x64')){$start.ArgumentList.Add($argument)}
     if($readOnly){$start.ArgumentList.Add('-VerifyOnly')}
     $start.Environment['GITHUB_ACTIONS']='false'
     $process=[Diagnostics.Process]::new();$process.StartInfo=$start
@@ -193,6 +247,30 @@ foreach($readOnly in @($true,$false)){
     }finally{$process.Dispose()}
 }
 Write-Host 'PASS CI toolchain verification and missing-family/local-install refusal controls.'
+
+$guardProject = Join-Path $scratch 'MsvcPolicyProbe.vcxproj'
+$guardXml = @'
+<Project>
+    <Import Project="{0}" />
+    <Target Name="PrepareForBuild" />
+</Project>
+'@
+[IO.File]::WriteAllText($guardProject, ($guardXml -f [Security.SecurityElement]::Escape($nativePolicyFile)))
+foreach ($control in @(
+    @{name='matching-family';required='14.52';selected='14.52.37025';accept=$true},
+    @{name='wrong-family';required='14.52';selected='14.51.36900';accept=$false},
+    @{name='wrong-prefix';required='14.52';selected='14.520.1';accept=$false},
+    @{name='no-declared-family';required='';selected='14.51.36900';accept=$true}
+)) {
+    $log = Join-Path $scratch ("msvc-policy-" + $control.name + '.log')
+    & $msbuild $guardProject /nologo /nr:false /t:PrepareForBuild "/p:RequiredMsvcToolsVersion=$($control.required)" "/p:VCToolsVersion=$($control.selected)" *> $log
+    $succeeded = $LASTEXITCODE -eq 0
+    if ($succeeded -ne $control.accept -or
+        (! $control.accept -and ! (Select-String -LiteralPath $log -SimpleMatch "requires MSVC build tools $($control.required).x" -Quiet))) {
+        throw "Unexpected shared MSVC policy result for $($control.name). See $log"
+    }
+}
+Write-Host 'PASS shared MSVC toolset guard and explicit-family controls.'
 
 # Independently broken real metadata must not pass because LTO settings are valid.
 foreach($control in @(

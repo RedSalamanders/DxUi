@@ -151,7 +151,7 @@ public:
 private:
     SemanticDisplayMap() noexcept = default;
     // The publication's block storage (library-private): one display piece and its spans per top-level block.
-    const Detail::SemanticProjectionIndex* index_{};
+    const Detail::SemanticProjectionIndex* _index{};
     friend class SemanticDocument;
     friend class SemanticBuilder;
     friend struct Detail::SemanticDisplayMapAccess;
@@ -169,29 +169,29 @@ public:
     SemanticDocument& operator=(const SemanticDocument&) = delete;
     const std::shared_ptr<const MarkdownSyntax>& Syntax() const noexcept
     {
-        return syntax_;
+        return _syntax;
     }
     const std::shared_ptr<const AccessibilityLabels>& AccessibilityLabelSet() const noexcept
     {
-        return labels_;
+        return _labels;
     }
     // Process-local publication identity, distinct even when the same syntax
     // is rendered again after disabling/re-enabling semantic presentation.
     std::uint64_t Identity() const noexcept
     {
-        return identity_;
+        return _identity;
     }
     const SemanticDisplayMap& Map() const noexcept
     {
-        return map_;
+        return _map;
     }
     bool HasCallouts() const noexcept
     {
-        return hasCallouts_;
+        return _hasCallouts;
     }
     bool HasPropertiesBody() const noexcept
     {
-        return hasPropertiesBody_;
+        return _hasPropertiesBody;
     }
     // Records are read by value (RichRecords.h): see the lifetime note there.
     RecordSequence<SemanticElement> Elements() const noexcept;
@@ -214,7 +214,7 @@ public:
     // MarkdownNoNode denotes the ordinary semantic presentation.
     std::size_t SourceBlock() const noexcept
     {
-        return sourceBlock_;
+        return _sourceBlock;
     }
     RecordSequence<StyleRun> Runs() const noexcept;
     // Complete source partition for accessibility Format units. Hidden syntax
@@ -224,18 +224,18 @@ public:
 
 private:
     explicit SemanticDocument(std::shared_ptr<const MarkdownSyntax> syntax);
-    std::shared_ptr<const MarkdownSyntax> syntax_;
-    std::shared_ptr<const AccessibilityLabels> labels_;
-    std::uint64_t identity_{};
-    bool hasCallouts_{}, hasPropertiesBody_{};
-    SemanticDisplayMap map_;
+    std::shared_ptr<const MarkdownSyntax> _syntax;
+    std::shared_ptr<const AccessibilityLabels> _labels;
+    std::uint64_t _identity{};
+    bool _hasCallouts{}, _hasPropertiesBody{};
+    SemanticDisplayMap _map;
     // Optional document-level state keeps native graphs out of ordinary inline
     // values and unrelated controls. No SDK/host resource belongs to semantics.
-    std::shared_ptr<Detail::SemanticExtensions> extensions_;
+    std::shared_ptr<Detail::SemanticExtensions> _extensions;
     // The records, display text and spans: one immutable body per top-level block, shared with the publications before
     // and after this one, behind a two-level index (library-private; DxUi.SemanticExtensions.h).
-    std::shared_ptr<const Detail::SemanticProjectionIndex> projection_;
-    std::size_t sourceBlock_ = MarkdownNoNode;
+    std::shared_ptr<const Detail::SemanticProjectionIndex> _projection;
+    std::size_t _sourceBlock = MarkdownNoNode;
     friend class SemanticBuilder;
     friend struct Detail::SemanticExtensionAccess;
 };
@@ -279,7 +279,7 @@ public:
     [[nodiscard]] SourceResult TrySetSoftBreakPolicy(SoftBreakPolicy policy);
     const std::shared_ptr<const AccessibilityLabels>& AccessibilityLabelSet() const noexcept
     {
-        return labels_;
+        return _labels;
     }
     void Begin(std::shared_ptr<const MarkdownSyntax> syntax);
     [[nodiscard]] SourceResult TryBegin(std::shared_ptr<const MarkdownSyntax> syntax);
@@ -306,10 +306,10 @@ private:
                                                            std::span<const Detail::NativeSourceFallback> sourceObjects,
                                                            std::span<const Detail::DisclosureOverride> disclosures = {});
     struct Preparation;
-    std::unique_ptr<Preparation> next_;
-    std::shared_ptr<const SemanticDocument> published_;
-    std::shared_ptr<const AccessibilityLabels> labels_;
-    SoftBreakPolicy softBreakPolicy_ = SoftBreakPolicy::Space;
+    std::unique_ptr<Preparation> _next;
+    std::shared_ptr<const SemanticDocument> _published;
+    std::shared_ptr<const AccessibilityLabels> _labels;
+    SoftBreakPolicy _softBreakPolicy = SoftBreakPolicy::Space;
     friend struct Detail::SemanticExtensionAccess;
 };
 } // namespace DxUi::RichText

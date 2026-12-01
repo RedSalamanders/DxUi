@@ -48,7 +48,7 @@ private:
     void Paint(DxUi::ControlHost&) const override
     {
     }
-    std::byte payload[64]{};
+    std::byte _payload[64]{};
 };
 // A distinct size, so one request cannot be mistaken for another.
 class alignas(16) LargerControl final : public DxUi::Control
@@ -64,7 +64,7 @@ private:
     void Paint(DxUi::ControlHost&) const override
     {
     }
-    std::byte payload[256]{};
+    std::byte _payload[256]{};
 };
 class alignas(64) OverAlignedControl final : public DxUi::Control
 {
@@ -79,7 +79,7 @@ private:
     void Paint(DxUi::ControlHost&) const override
     {
     }
-    std::byte payload[40]{};
+    std::byte _payload[40]{};
 };
 
 class SinkScope final

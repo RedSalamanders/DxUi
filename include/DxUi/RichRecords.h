@@ -64,22 +64,22 @@ class TextSequence
 {
 public:
     TextSequence() noexcept = default;
-    TextSequence(const void* owner, std::size_t size, const Detail::TextReader* reader) noexcept : owner_(owner), size_(size), reader_(reader)
+    TextSequence(const void* owner, std::size_t size, const Detail::TextReader* reader) noexcept : _owner(owner), _size(size), _reader(reader)
     {
     }
     std::size_t size() const noexcept
     {
-        return size_;
+        return _size;
     }
     bool empty() const noexcept
     {
-        return size_ == 0u;
+        return _size == 0u;
     }
     wchar_t operator[](std::size_t index) const noexcept
     {
-        if (index >= size_)
+        if (index >= _size)
             Failure::FailContract(E_BOUNDS);
-        return reader_->unit(owner_, index, hint_);
+        return _reader->unit(_owner, index, _hint);
     }
     wchar_t front() const noexcept
     {
@@ -87,33 +87,33 @@ public:
     }
     wchar_t back() const noexcept
     {
-        return (*this)[size_ - 1u];
+        return (*this)[_size - 1u];
     }
     // [first, last): a view of the publication when it lies in one stored piece, otherwise assembled in buffer; valid
     // while the publication and buffer are. A range outside [0, size()] or reversed is a contract failure (E_BOUNDS).
     std::wstring_view Slice(std::size_t first, std::size_t last, std::wstring& buffer) const
     {
-        if (first > last || last > size_)
+        if (first > last || last > _size)
             Failure::FailContract(E_BOUNDS);
-        return reader_->slice(owner_, first, last, buffer, hint_);
+        return _reader->slice(_owner, first, last, buffer, _hint);
     }
     // Searches with std::wstring_view's meaning (npos when nothing is found), reading units in place.
     static constexpr std::size_t npos = std::wstring_view::npos;
     std::size_t find(wchar_t unit, std::size_t from = 0u) const noexcept
     {
-        for (auto at = from; at < size_; ++at)
-            if (reader_->unit(owner_, at, hint_) == unit)
+        for (auto at = from; at < _size; ++at)
+            if (_reader->unit(_owner, at, _hint) == unit)
                 return at;
         return npos;
     }
     std::size_t find(std::wstring_view text, std::size_t from = 0u) const noexcept
     {
-        if (text.size() > size_)
+        if (text.size() > _size)
             return npos;
-        for (auto at = from; at <= size_ - text.size(); ++at)
+        for (auto at = from; at <= _size - text.size(); ++at)
         {
             std::size_t matched{};
-            while (matched < text.size() && reader_->unit(owner_, at + matched, hint_) == text[matched])
+            while (matched < text.size() && _reader->unit(_owner, at + matched, _hint) == text[matched])
                 ++matched;
             if (matched == text.size())
                 return at;
@@ -122,17 +122,17 @@ public:
     }
     std::size_t find_first_of(std::wstring_view units, std::size_t from = 0u) const noexcept
     {
-        for (auto at = from; at < size_; ++at)
-            if (units.find(reader_->unit(owner_, at, hint_)) != std::wstring_view::npos)
+        for (auto at = from; at < _size; ++at)
+            if (units.find(_reader->unit(_owner, at, _hint)) != std::wstring_view::npos)
                 return at;
         return npos;
     }
     std::size_t find_last_of(std::wstring_view units, std::size_t from = npos) const noexcept
     {
-        if (size_ == 0u)
+        if (_size == 0u)
             return npos;
-        for (auto at = from < size_ ? from + 1u : size_; at > 0u; --at)
-            if (units.find(reader_->unit(owner_, at - 1u, hint_)) != std::wstring_view::npos)
+        for (auto at = from < _size ? from + 1u : _size; at > 0u; --at)
+            if (units.find(_reader->unit(_owner, at - 1u, _hint)) != std::wstring_view::npos)
                 return at - 1u;
         return npos;
     }
@@ -145,10 +145,10 @@ public:
     }
     friend bool operator==(const TextSequence& left, const TextSequence& right) noexcept
     {
-        if (left.size_ != right.size_)
+        if (left._size != right._size)
             return false;
-        for (std::size_t index = 0u; index < left.size_; ++index)
-            if (left.reader_->unit(left.owner_, index, left.hint_) != right.reader_->unit(right.owner_, index, right.hint_))
+        for (std::size_t index = 0u; index < left._size; ++index)
+            if (left._reader->unit(left._owner, index, left._hint) != right._reader->unit(right._owner, index, right._hint))
                 return false;
         return true;
     }
@@ -158,10 +158,10 @@ public:
 private:
     // The library's own reader (src/Controls/DxUi.TextWindow.h) asks for one stored piece without a buffer.
     friend class Detail::TextWindow;
-    const void* owner_{};
-    std::size_t size_{};
-    const Detail::TextReader* reader_{};
-    mutable std::size_t hint_{};
+    const void* _owner{};
+    std::size_t _size{};
+    const Detail::TextReader* _reader{};
+    mutable std::size_t _hint{};
 };
 // IsEditBoundary over a text sequence: the same answer as over the same units in one string.
 bool IsEditBoundary(const TextSequence& text, std::size_t offset) noexcept;
@@ -208,37 +208,37 @@ public:
         }
         reference operator*() const noexcept
         {
-            return Read(owner_, size_, reader_, index_, hint_);
+            return Read(_owner, _size, _reader, _index, _hint);
         }
         reference operator[](difference_type offset) const noexcept
         {
-            return Read(owner_, size_, reader_, static_cast<std::size_t>(static_cast<difference_type>(index_) + offset), hint_);
+            return Read(_owner, _size, _reader, static_cast<std::size_t>(static_cast<difference_type>(_index) + offset), _hint);
         }
         iterator& operator++() noexcept
         {
-            ++index_;
+            ++_index;
             return *this;
         }
         iterator operator++(int) noexcept
         {
             auto copy = *this;
-            ++index_;
+            ++_index;
             return copy;
         }
         iterator& operator--() noexcept
         {
-            --index_;
+            --_index;
             return *this;
         }
         iterator operator--(int) noexcept
         {
             auto copy = *this;
-            --index_;
+            --_index;
             return copy;
         }
         iterator& operator+=(difference_type offset) noexcept
         {
-            index_ = static_cast<std::size_t>(static_cast<difference_type>(index_) + offset);
+            _index = static_cast<std::size_t>(static_cast<difference_type>(_index) + offset);
             return *this;
         }
         iterator& operator-=(difference_type offset) noexcept
@@ -259,72 +259,72 @@ public:
         }
         friend difference_type operator-(const iterator& a, const iterator& b) noexcept
         {
-            return static_cast<difference_type>(a.index_) - static_cast<difference_type>(b.index_);
+            return static_cast<difference_type>(a._index) - static_cast<difference_type>(b._index);
         }
         friend bool operator==(const iterator& a, const iterator& b) noexcept
         {
-            return a.index_ == b.index_;
+            return a._index == b._index;
         }
         friend auto operator<=>(const iterator& a, const iterator& b) noexcept
         {
-            return a.index_ <=> b.index_;
+            return a._index <=> b._index;
         }
         std::size_t Index() const noexcept
         {
-            return index_;
+            return _index;
         }
 
     private:
         friend class RecordSequence;
         iterator(const RecordSequence& sequence, std::size_t index) noexcept
-            : owner_(sequence.owner_),
-              size_(sequence.size_),
-              reader_(sequence.reader_),
-              index_(index),
-              hint_(sequence.hint_)
+            : _owner(sequence._owner),
+              _size(sequence._size),
+              _reader(sequence._reader),
+              _index(index),
+              _hint(sequence._hint)
         {
         }
         // A copy of the sequence: an iterator stays valid after the sequence object it came from is gone.
-        const void* owner_{};
-        std::size_t size_{};
-        const Detail::RecordReader<T>* reader_{};
-        std::size_t index_{};
-        mutable std::size_t hint_{};
+        const void* _owner{};
+        std::size_t _size{};
+        const Detail::RecordReader<T>* _reader{};
+        std::size_t _index{};
+        mutable std::size_t _hint{};
     };
     using const_iterator = iterator;
 
     RecordSequence() noexcept = default;
-    RecordSequence(const void* owner, std::size_t size, const Detail::RecordReader<T>* reader) noexcept : owner_(owner), size_(size), reader_(reader)
+    RecordSequence(const void* owner, std::size_t size, const Detail::RecordReader<T>* reader) noexcept : _owner(owner), _size(size), _reader(reader)
     {
     }
     // The same, with the reader's initial state: a sequence nested in a record of shared storage starts with the context
     // its reader needs (for a parse's content lines, the absolute start of their block in the publication that read them).
     RecordSequence(const void* owner, std::size_t size, const Detail::RecordReader<T>* reader, std::size_t hint) noexcept
-        : owner_(owner),
-          size_(size),
-          reader_(reader),
-          hint_(hint)
+        : _owner(owner),
+          _size(size),
+          _reader(reader),
+          _hint(hint)
     {
     }
     std::size_t size() const noexcept
     {
-        return size_;
+        return _size;
     }
     bool empty() const noexcept
     {
-        return size_ == 0u;
+        return _size == 0u;
     }
     reference operator[](std::size_t index) const noexcept
     {
-        return Read(owner_, size_, reader_, index, hint_);
+        return Read(_owner, _size, _reader, index, _hint);
     }
     reference front() const noexcept
     {
-        return Read(owner_, size_, reader_, 0u, hint_);
+        return Read(_owner, _size, _reader, 0u, _hint);
     }
     reference back() const noexcept
     {
-        return Read(owner_, size_, reader_, size_ - 1u, hint_);
+        return Read(_owner, _size, _reader, _size - 1u, _hint);
     }
     iterator begin() const noexcept
     {
@@ -332,7 +332,7 @@ public:
     }
     iterator end() const noexcept
     {
-        return iterator(*this, size_);
+        return iterator(*this, _size);
     }
 
 private:
@@ -342,10 +342,10 @@ private:
             Failure::FailContract(E_BOUNDS);
         return reader->read(owner, index, hint);
     }
-    const void* owner_{};
-    std::size_t size_{};
-    const Detail::RecordReader<T>* reader_{};
-    mutable std::size_t hint_{};
+    const void* _owner{};
+    std::size_t _size{};
+    const Detail::RecordReader<T>* _reader{};
+    mutable std::size_t _hint{};
 };
 } // namespace DxUi::RichText
 // A sequence's iterators hold no pointer to the sequence object, only to the publication: std::ranges algorithms may

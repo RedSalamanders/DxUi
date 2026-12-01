@@ -55,10 +55,10 @@ public:
     // The cache holds `factory` and serves layouts made by it only: bound to another factory it drops everything first.
     void Bind(IDWriteFactory* factory)
     {
-        if (factory_.get() == factory)
+        if (_factory.get() == factory)
             return;
         Clear();
-        factory_ = factory;
+        _factory = factory;
     }
     // The cached layout of `text` with `options`, or null. A hit marks the entry as used by the generation in preparation.
     [[nodiscard]] std::shared_ptr<const PreparedLayout> Find(Kind kind, std::wstring_view text, const LayoutOptions& options)
@@ -68,7 +68,7 @@ public:
         for (auto entry = first; entry != last; ++entry)
             if (entry->second.text == text && SameLayoutOptions(entry->second.options, options, LayoutOptionsUse::Text))
             {
-                entry->second.epoch = epoch_;
+                entry->second.epoch = _epoch;
                 return entry->second.layout;
             }
         return {};
@@ -84,30 +84,30 @@ public:
             if (table.size() >= Limit(kind))
                 return;
         }
-        table.emplace(Hash(text, options), Entry{std::wstring(text), options, std::move(layout), epoch_});
+        table.emplace(Hash(text, options), Entry{std::wstring(text), options, std::move(layout), _epoch});
     }
     // The generation in preparation was published: the entries it did not use are dropped, and the next preparation
     // counts its own use.
     void Publish() noexcept
     {
-        Trim(numbers_);
-        Trim(badges_);
-        ++epoch_;
+        Trim(_numbers);
+        Trim(_badges);
+        ++_epoch;
     }
     void Clear() noexcept
     {
-        numbers_.clear();
-        badges_.clear();
+        _numbers.clear();
+        _badges.clear();
     }
     [[nodiscard]] std::size_t Entries() const noexcept
     {
-        return numbers_.size() + badges_.size();
+        return _numbers.size() + _badges.size();
     }
     // Resident bytes as RetainedCacheCount defines them: the tables, the keys' strings and options; the layouts' storage
     // is DirectWrite's and is not included.
     [[nodiscard]] std::uint64_t ResidentBytes() const noexcept
     {
-        return TableBytes(numbers_) + TableBytes(badges_);
+        return TableBytes(_numbers) + TableBytes(_badges);
     }
 
 private:
@@ -121,7 +121,7 @@ private:
     using Map = std::unordered_multimap<std::size_t, Entry>;
     [[nodiscard]] Map& Table(Kind kind) noexcept
     {
-        return kind == Kind::Number ? numbers_ : badges_;
+        return kind == Kind::Number ? _numbers : _badges;
     }
     [[nodiscard]] static std::size_t Limit(Kind kind) noexcept
     {
@@ -130,7 +130,7 @@ private:
     void Trim(Map& table) const noexcept
     {
         for (auto entry = table.begin(); entry != table.end();)
-            entry = entry->second.epoch == epoch_ ? std::next(entry) : table.erase(entry);
+            entry = entry->second.epoch == _epoch ? std::next(entry) : table.erase(entry);
     }
     [[nodiscard]] static std::size_t Hash(std::wstring_view text, const LayoutOptions& options) noexcept
     {
@@ -156,8 +156,8 @@ private:
                      StringBytes(entry.second.options.locale) + StringBytes(entry.second.options.mathFontFamily);
         return bytes;
     }
-    wil::com_ptr<IDWriteFactory> factory_;
-    Map numbers_, badges_;
-    std::uint64_t epoch_{1u};
+    wil::com_ptr<IDWriteFactory> _factory;
+    Map _numbers, _badges;
+    std::uint64_t _epoch{1u};
 };
 } // namespace DxUi::RichText::Detail

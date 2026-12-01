@@ -57,7 +57,8 @@ namespace DxUi
 {
 [[nodiscard]] bool IsDeviceLossHResult(HRESULT hr) noexcept
 {
-    return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG;
+    return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG ||
+           hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
 }
 
 [[nodiscard]] HRESULT CreateD3D11DeviceWithWarpFallback(UINT creationFlags,
@@ -99,8 +100,8 @@ namespace DxUi
         return E_INVALIDARG;
     }
 
-    wil::com_ptr<ID3D11Device> createdDevice;
-    wil::com_ptr<ID3D11DeviceContext> createdContext;
+    wil::com_ptr_nothrow<ID3D11Device> createdDevice;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> createdContext;
     D3D_FEATURE_LEVEL createdFeatureLevel = D3D_FEATURE_LEVEL{};
 
     const auto tryCreateDevice = [&](D3D_DRIVER_TYPE requestedDriverType) noexcept
@@ -221,13 +222,13 @@ void ErasePresentedRecord(const ControlHost* host) noexcept
 
 struct SharedWindowHostGraphicsResources
 {
-    wil::com_ptr<ID3D11Device> d3dDevice;
-    wil::com_ptr<ID3D11DeviceContext> d3dContext;
-    wil::com_ptr<IDXGIFactory2> dxgiFactory;
-    wil::com_ptr<IDCompositionDesktopDevice> dcompDevice;
-    wil::com_ptr<ID2D1Factory1> d2dFactory;
-    wil::com_ptr<ID2D1Device> d2dDevice;
-    wil::com_ptr<IDWriteFactory> dwriteFactory;
+    wil::com_ptr_nothrow<ID3D11Device> d3dDevice;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> d3dContext;
+    wil::com_ptr_nothrow<IDXGIFactory2> dxgiFactory;
+    wil::com_ptr_nothrow<IDCompositionDesktopDevice> dcompDevice;
+    wil::com_ptr_nothrow<ID2D1Factory1> d2dFactory;
+    wil::com_ptr_nothrow<ID2D1Device> d2dDevice;
+    wil::com_ptr_nothrow<IDWriteFactory> dwriteFactory;
     DWORD ownerThreadId            = 0u;
     D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
     uint64_t generation            = 1u;
@@ -963,8 +964,8 @@ void NoteSharedDeviceStackThread() noexcept
         Debug::Warning(L"DxUi::ControlHost: shared D3D11CreateDevice fell back to WARP.");
     }
 
-    wil::com_ptr<IDXGIDevice> dxgiDevice;
-    wil::com_ptr<IDXGIAdapter> adapter;
+    wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
+    wil::com_ptr_nothrow<IDXGIAdapter> adapter;
     const HRESULT hrDxgi        = resources.d3dDevice->QueryInterface(IID_PPV_ARGS(dxgiDevice.addressof()));
     const HRESULT hrAdapter     = SUCCEEDED(hrDxgi) && dxgiDevice ? dxgiDevice->GetAdapter(adapter.addressof()) : E_FAIL;
     const HRESULT hrDxgiFactory = SUCCEEDED(hrAdapter) && adapter ? adapter->GetParent(IID_PPV_ARGS(resources.dxgiFactory.addressof())) : E_FAIL;
@@ -1025,7 +1026,7 @@ void NoteSharedDeviceStackThread() noexcept
         return false;
     }
 
-    wil::com_ptr<IDXGIDevice> dxgiDevice;
+    wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
     const HRESULT hrDxgiDevice = resources.d3dDevice->QueryInterface(IID_PPV_ARGS(dxgiDevice.addressof()));
     if (FAILED(hrDxgiDevice) || ! dxgiDevice)
     {
@@ -1138,12 +1139,6 @@ void NoteSharedDeviceStackThread() noexcept
         case VK_DELETE: return true;
         default: return false;
     }
-}
-
-[[nodiscard]] UINT ComputeModifierMask() noexcept
-{
-    const auto isDown = [](int virtualKey) noexcept { return (GetKeyState(virtualKey) & 0x8000) != 0; };
-    return ComposeModifierMask(isDown(VK_SHIFT), isDown(VK_CONTROL), isDown(VK_MENU), isDown(VK_LBUTTON), isDown(VK_RBUTTON));
 }
 
 [[nodiscard]] bool IsWindowOrDescendant(HWND root, HWND candidate) noexcept
@@ -5508,7 +5503,16 @@ try
             }
             if (target)
             {
-                handled = target->OnMouseWheel(*this, point, static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)), ComputeModifierMask());
+                constexpr UINT kWheelKeys = MK_SHIFT | MK_CONTROL | MK_LBUTTON | MK_RBUTTON;
+                const UINT wheelKeys      = GET_KEYSTATE_WPARAM(wp) & kWheelKeys;
+                bool alt                  = ModifiersContainAlt(GetModifierState());
+                if (IsWindowOrDescendant(hwnd, GetFocus()))
+                {
+                    // The wheel message has no Alt bit. The focused host can use the native input queue's Alt state.
+                    alt = GetKeyState(VK_MENU) < 0;
+                }
+                const UINT modifiers = wheelKeys | (alt ? kModifierAlt : 0u);
+                handled              = target->OnMouseWheel(*this, point, static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)), modifiers);
                 // A scroll moves what the window shows: bounds, offscreen state and point hits are published again.
                 if (handled)
                     RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
@@ -6107,10 +6111,10 @@ bool ControlHost::ApplyTextRendering() noexcept
     {
         if (! _embedded)
             _textRenderingMonitor = _hwnd ? MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
-        wil::com_ptr<IDWriteRenderingParams> params;
+        wil::com_ptr_nothrow<IDWriteRenderingParams> params;
         if (_textRenderingMonitor && _dwriteFactory)
         {
-            wil::com_ptr<IDWriteRenderingParams> monitorParams;
+            wil::com_ptr_nothrow<IDWriteRenderingParams> monitorParams;
             HRESULT hr = CountedCreateMonitorRenderingParams(_dwriteFactory, _textRenderingMonitor, monitorParams.put());
             if (SUCCEEDED(hr))
                 hr = MakeTextRenderingParamsFor(_dwriteFactory.get(), monitorParams.get(), antialias, params.put());
@@ -6384,6 +6388,17 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             recoverDeviceLoss(hrSwapChain);
             return false;
         }
+        if (_presentationMode == PresentationMode::HwndSwapChain)
+        {
+            const HRESULT association = shared.dxgiFactory->MakeWindowAssociation(_hwnd, DXGI_MWA_NO_ALT_ENTER);
+            if (FAILED(association))
+            {
+                Debug::Error(L"DxUi::ControlHost: MakeWindowAssociation failed: 0x{:08X}", association);
+                _swapChain.reset();
+                recoverDeviceLoss(association);
+                return false;
+            }
+        }
         ++Detail::Work().frame.swapChains;
 
         _swapChainFlags    = desc.Flags;
@@ -6406,7 +6421,7 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
 
     const auto createTargetBitmap = [&]() noexcept
     {
-        wil::com_ptr<IDXGISurface> surface;
+        wil::com_ptr_nothrow<IDXGISurface> surface;
         const HRESULT hrBuffer = injected(2u, _swapChain->GetBuffer(0u, IID_PPV_ARGS(surface.addressof())));
         if (FAILED(hrBuffer) || ! surface)
         {
@@ -6653,9 +6668,9 @@ namespace
 void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noexcept
 {
     const DWORD thread = GetCurrentThreadId();
-    wil::com_ptr<ID3D11Device> device;
-    wil::com_ptr<ID3D11DeviceContext> context;
-    wil::com_ptr<ID2D1Device> d2d;
+    wil::com_ptr_nothrow<ID3D11Device> device;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> context;
+    wil::com_ptr_nothrow<ID2D1Device> d2d;
     {
         const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
         auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
@@ -6678,7 +6693,7 @@ void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noex
         context->Flush();
         ++Detail::Work().memory.immediateContextFlushes;
     }
-    if (wil::com_ptr<IDXGIDevice3> dxgi; trim && device && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi.addressof()))) && dxgi)
+    if (wil::com_ptr_nothrow<IDXGIDevice3> dxgi; trim && device && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi.addressof()))) && dxgi)
     {
         dxgi->Trim();
         ++Detail::Work().memory.deviceTrims;
@@ -8211,7 +8226,7 @@ bool ControlHost::CaptureCurrentBackBuffer(WindowHostBitmapCapture& out) noexcep
         return false;
     }
 
-    wil::com_ptr<ID3D11Texture2D> backBuffer;
+    wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer;
     if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.addressof()))) || ! backBuffer)
     {
         return false;
@@ -8224,7 +8239,7 @@ bool ControlHost::CaptureCurrentBackBuffer(WindowHostBitmapCapture& out) noexcep
     desc.Usage          = D3D11_USAGE_STAGING;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 
-    wil::com_ptr<ID3D11Texture2D> staging;
+    wil::com_ptr_nothrow<ID3D11Texture2D> staging;
     if (FAILED(_d3dDevice->CreateTexture2D(&desc, nullptr, staging.addressof())) || ! staging)
     {
         return false;
@@ -10482,16 +10497,16 @@ void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept
 
 bool QueryNativeVideoMemory(NativeVideoMemory& memory) noexcept
 {
-    wil::com_ptr<ID3D11Device> device;
+    wil::com_ptr_nothrow<ID3D11Device> device;
     {
         const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
         const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
         if (const auto it = resourcesByThread.find(GetCurrentThreadId()); it != resourcesByThread.end())
             device = it->second.d3dDevice;
     }
-    wil::com_ptr<IDXGIDevice> dxgi;
-    wil::com_ptr<IDXGIAdapter> adapter;
-    wil::com_ptr<IDXGIAdapter3> adapter3;
+    wil::com_ptr_nothrow<IDXGIDevice> dxgi;
+    wil::com_ptr_nothrow<IDXGIAdapter> adapter;
+    wil::com_ptr_nothrow<IDXGIAdapter3> adapter3;
     if (! device || FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi.addressof()))) || FAILED(dxgi->GetAdapter(adapter.addressof())) ||
         FAILED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.addressof()))))
         return false;

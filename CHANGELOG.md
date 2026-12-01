@@ -4,6 +4,47 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Report UI Automation `IsOffscreen` for a control that the viewport of an ancestor `ScrollPanel` shows nothing of, in window and embedded hosts; it already had an empty `BoundingRectangle` and read as onscreen. A control the viewport cuts stays onscreen with the rectangle of its visible part. Two Accessibility tests read both properties through the in-process UI Automation client before and after three wheel notches.
+- Adopt the shared CI engine revision with the common exact-head candidate admission checks.
+- Keep the RedHome convergence links valid across plan archival.
+- Align the vcpkg registry, tool and shared CI engine with the reviewed convergence pins.
+- Adopt the shared native build profile reference in the root development guidance.
+- Added `HOLD` WIP plan `Specs/Plans/WIP/RichTextProofingSupport_2026-11-24.md` (indexed in `Specs/Plans/WIP/README.md`) specifying eight future RichText proofing improvements (`DX-SPELL-1`–`DX-SPELL-8`, including smooth continuous wave rendering for `RichTextDecorationKind::Squiggle`) so consumers such as RedTilde can retire local Markdown prose-masking, viewport decoration-slicing, coordinate hit-test, and multi-fragment replacement adapters and adopt crisp Word-style squiggles after a future API bump; verified with `validate.ps1` and `Tools/Test-Changelog.ps1 -Base origin/main` (plan only, no code implementation started).
+- Build: Check private and protected field names and reserved identifiers with the root `.clang-tidy` configuration.
+- Match real pointer fixture moves to their cursor queries by client point and hit revision.
+- Verify that the slider advances on the dispatcher timeline within the measured logical interval after a stall.
+- Enable the common MSVC parallel compilation setting and apply the requested worker count to MSBuild and the compiler.
+- Declare the pinned Release optimization targets in the consumer interface and verify the explicit source-project import.
+- Share DxUi's Release compiler and linker settings through an explicit native build policy opt-in.
+- Select the pinned compiler host in the relocated consumer before MSVC resolves the toolset.
+- Use the native MSVC compiler host for DxUi source builds on x64 and ARM64 Windows while preserving explicit overrides.
+- Share the existing MSVC family guard through the pinned native build policy.
+- Preserve modifiers from the delivered wheel message and its owning window host.
+- Use the shared engine's strict build summary check for DxUi builds, SDK smoke tests and paired diagnostic runs.
+- Recreate native host graphics resources when a Direct3D driver reports an internal device error.
+- Keep Alt+Enter under application control in native HWND swap-chain hosts.
+- Build the Windows image path in one reserved string and keep every decode allocation observation in the failure log.
+- Use nonthrowing WIL owners for native window graphics and presentation interfaces while retaining their checked HRESULT paths.
+- Size the native parity fixture independently of the runner desktop and retry a real pointer delivery inside the same button in the hosted Menu regression.
+- Moved the core native suite projects to their canonical paths and preserved executable and paired-build identities.
+- Added guarded profile cleanup and a configurable MSBuild worker limit to the root DxUi build.
+- Exercise the reviewed CI engine's MSVC setup in the existing tooling fixtures, including direct and nested execution, refusal controls and the pinned benchmark setup path.
+- Verify native volume image paths in fatal-child dump checks, including Windows hotpatch modules.
+- Advance the reviewed shared CI engine pin and regenerate its eight workflow callers.
+- Route Static checks through the compiler-free mode of the root validation command.
+- Add a native MSVC code-analysis mode with isolated build outputs.
+- Add a root restore command for the pinned DxUi build dependencies.
+- Reuse the reviewed shared MSVC setup in paired benchmarks and retain the existing local verification command.
+- Adopt the shared hosted MSVC action and pinned formatting and repository policy checks.
+- Moved the toolset (`v145`), the Windows SDK (`10.0.26100.0`) and the debug-library choice that selects
+  optimization (`UseDebugLibraries`) from the seven project files into `Directory.Build.props`; each project file
+  now holds only its own facts (`RedHome` convergence CV-6-04 part 1, register C-11). `Build/NativeBuildPolicy.targets`
+  no longer names a consumer: the three triplet properties `RedXeVcpkgTriplet`, `RedPrismVcpkgTriplet` and
+  `RSVcpkgTriplet` become one `NativeBuildVcpkgTriplet` that a consumer sets (C-19). DxUi sets none of them, and a
+  consumer reads the new text only when it pins this commit or a later one.
+  No compiler or linker input changes: an MSBuild evaluation of all seven projects in the six profiles before and
+  after shows the same properties read by the build targets and the same metadata on every compile, link, library,
+  resource and build-event item.
 - Use the shared changelog header while preserving all published release notes.
 - Use the pinned shared vcpkg helpers for the native product restore and retain the source consumer interface.
 - Validate DxUi skill packages and guidance through the pinned shared CI engine and index every completed plan once.

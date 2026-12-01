@@ -1685,7 +1685,10 @@ notifications. Embedded publication remains the application's prepared-frame res
 
 Tree item and Grid header/row/cell `IsOffscreen` queries agree with the published bounds after ancestor clipping:
 a nonempty partially visible rectangle is onscreen, and a fully clipped fragment is offscreen. Navigable retained
-selection providers need not have visible geometry.
+selection providers need not have visible geometry. A control's own element follows the same rule in a window host and
+in an embedded host: a control that the viewport of an ancestor `ScrollPanel` shows nothing of stays in the tree and
+reports `IsOffscreen` with an empty `BoundingRectangle`, and one that the viewport cuts is onscreen with the rectangle
+of its visible part.
 
 Native WindowHost structure invalidation uses one lazily created thread-pool work object per accessibility target.
 The owner retains its canonical root and published snapshot in a single replaceable pending slot; one delivery and

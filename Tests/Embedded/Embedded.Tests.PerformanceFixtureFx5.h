@@ -39,8 +39,8 @@ class Scene final : public Scenario
 public:
     DxUi::EmbeddedHost* AttachOwnEmbeddedHost(ID3D11Device* device, HRESULT& result) override
     {
-        result = scene_.Initialize(device);
-        return SUCCEEDED(result) ? &scene_.view : nullptr;
+        result = _scene.Initialize(device);
+        return SUCCEEDED(result) ? &_scene.view : nullptr;
     }
     HRESULT Build(Context& context) override
     {
@@ -48,8 +48,8 @@ public:
         // has the fixture theme (dark, reduced motion, as the scene sets) and the scene supplies the same tree.
         if (context.host == Host::Window)
         {
-            context.controls.SetRoot(scene_.BuildRoot());
-            scene_.Apply(0u);
+            context.controls.SetRoot(_scene.BuildRoot());
+            _scene.Apply(0u);
         }
         return S_OK;
     }
@@ -60,9 +60,9 @@ public:
         {
             const size_t frame = phase == 0u ? step : kWarmSteps + step;
             if (context.host == Host::Embedded)
-                scene_.Update(frame);
+                _scene.Update(frame);
             else
-                scene_.Apply(frame);
+                _scene.Apply(frame);
         }
         else if (phase == kHover)
         {
@@ -80,7 +80,7 @@ public:
     }
 
 private:
-    ComplexUiScene scene_;
+    ComplexUiScene _scene;
 };
 
 inline constexpr Definition kDefinition{

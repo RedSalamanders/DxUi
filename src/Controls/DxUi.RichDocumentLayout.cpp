@@ -315,56 +315,56 @@ const PreparedDocumentLayout::State& PreparedDocumentLayout::Prepared() const
 {
     if (! Ready())
         Failure::FailContract(E_INVALIDARG);
-    return *state_;
+    return *_state;
 }
 bool PreparedDocumentLayout::Ready() const noexcept
 {
     // A partial (viewport-first) publication is never Ready: no query answers from stale or estimated geometry.
-    return ready_ && static_cast<bool>(state_) && ! state_->partial;
+    return _ready && static_cast<bool>(_state) && ! _state->partial;
 }
 float PreparedDocumentLayout::Height() const noexcept
 {
-    return Ready() ? state_->height : 0.0f;
+    return Ready() ? _state->height : 0.0f;
 }
 float PreparedDocumentLayout::Width() const noexcept
 {
-    return Ready() ? state_->width : 0.0f;
+    return Ready() ? _state->width : 0.0f;
 }
 std::uint64_t PreparedDocumentLayout::Generation() const noexcept
 {
-    return generation_;
+    return _generation;
 }
 std::uint64_t PreparedDocumentLayout::Revision() const noexcept
 {
-    return Ready() ? state_->projection.Revision() : 0u;
+    return Ready() ? _state->projection.Revision() : 0u;
 }
 LayoutPreparation PreparedDocumentLayout::LastPreparation() const noexcept
 {
-    return Ready() ? state_->last : LayoutPreparation{};
+    return Ready() ? _state->last : LayoutPreparation{};
 }
 std::size_t PreparedDocumentLayout::ChunkCount() const noexcept
 {
-    return state_ ? state_->chunks.size() + (state_->reference ? 1u : 0u) : 0u;
+    return _state ? _state->chunks.size() + (_state->reference ? 1u : 0u) : 0u;
 }
 bool PreparedDocumentLayout::UsesWholeGeometry() const noexcept
 {
-    return state_ && state_->referenceForGeometry;
+    return _state && _state->referenceForGeometry;
 }
 bool PreparedDocumentLayout::UsesWholeRaster() const noexcept
 {
-    return state_ && static_cast<bool>(state_->reference);
+    return _state && static_cast<bool>(_state->reference);
 }
 void PreparedDocumentLayout::Invalidate() noexcept
 {
     CancelPreparation();
-    ready_ = false;
+    _ready = false;
 }
 void PreparedDocumentLayout::Clear() noexcept
 {
     CancelPreparation();
-    ready_ = false;
-    state_.reset();
-    ++generation_;
+    _ready = false;
+    _state.reset();
+    ++_generation;
 }
 void PreparedDocumentLayout::Prepare(IDWriteFactory* factory, SourceSnapshot source, std::uint64_t revision, ViewMode mode, const LayoutOptions& options)
 {
@@ -378,7 +378,7 @@ HRESULT PreparedDocumentLayout::TryPrepare(IDWriteFactory* factory, SourceSnapsh
     if (admitted == LayoutPreparationStatus::Complete)
         return S_OK;
     if (admitted == LayoutPreparationStatus::Failed)
-        return result_;
+        return _result;
     const LayoutWorkBudget unlimited{(std::numeric_limits<std::size_t>::max)(), (std::numeric_limits<std::size_t>::max)()};
     for (;;)
     {
@@ -391,85 +391,85 @@ HRESULT PreparedDocumentLayout::TryPrepare(IDWriteFactory* factory, SourceSnapsh
 }
 bool PreparedDocumentLayout::HasPendingPreparation() const noexcept
 {
-    return static_cast<bool>(pending_);
+    return static_cast<bool>(_pending);
 }
 LayoutPreparation PreparedDocumentLayout::PendingPreparation() const noexcept
 {
-    return pending_ ? pending_->next->last : LayoutPreparation{};
+    return _pending ? _pending->next->last : LayoutPreparation{};
 }
 void PreparedDocumentLayout::CancelPreparation() noexcept
 {
     // No retirement container is constructed in this noexcept path.
-    pending_.reset();
+    _pending.reset();
 }
 LayoutPreparationStatus PreparedDocumentLayout::BeginPreparation(
     IDWriteFactory* factory, SourceSnapshot source, std::uint64_t revision, ViewMode mode, const LayoutOptions& options)
 {
     const Failure::Scope failureScope;
-    result_ = S_OK;
+    _result = S_OK;
     if (! factory || (mode != ViewMode::Source && mode != ViewMode::Rich))
     {
-        result_ = E_INVALIDARG;
+        _result = E_INVALIDARG;
         return LayoutPreparationStatus::Failed;
     }
     // Retain compatible pending work so the host can resume preparation in
     // bounded steps on the thread that owns the layout factory.
-    if (pending_ && pending_->next->factory.get() == factory && pending_->next->projection.Mode() == mode &&
-        pending_->next->projection.Revision() == revision && SameOptions(pending_->next->options, options) &&
-        source.ChangedRangeFrom(pending_->next->source).kind == SourceChangeKind::Unchanged)
+    if (_pending && _pending->next->factory.get() == factory && _pending->next->projection.Mode() == mode &&
+        _pending->next->projection.Revision() == revision && SameOptions(_pending->next->options, options) &&
+        source.ChangedRangeFrom(_pending->next->source).kind == SourceChangeKind::Unchanged)
         return LayoutPreparationStatus::Pending;
     // The incremental-versus-fresh oracle's fresh scene prepares without any previous publication.
     const bool fresh = IsFreshPreparationForTest();
     // Back to the inputs of the last complete publication while a partial one is shown (a width step and back during a
     // live resize): restore that publication; nothing is laid.
-    if (! fresh && state_ && state_->partial && state_->lastComplete)
+    if (! fresh && _state && _state->partial && _state->lastComplete)
     {
-        auto& complete = *state_->lastComplete;
+        auto& complete = *_state->lastComplete;
         if (complete.factory.get() == factory && complete.projection.Mode() == mode && SameOptions(complete.options, options) &&
             source.ChangedRangeFrom(complete.source).kind == SourceChangeKind::Unchanged)
         {
             if (const auto status = complete.projection.TryPrepare(source, revision, mode); status != SourceResult::Success)
             {
-                result_ = status == SourceResult::CapacityExceeded ? E_BOUNDS : E_INVALIDARG;
+                _result = status == SourceResult::CapacityExceeded ? E_BOUNDS : E_INVALIDARG;
                 return LayoutPreparationStatus::Failed;
             }
-            auto restored = std::move(state_->lastComplete);
+            auto restored = std::move(_state->lastComplete);
             // The pending preparation borrows the partial publication's chunks: retire it before that publication.
             CancelPreparation();
-            state_         = std::move(restored);
-            state_->source = std::move(source);
-            state_->last   = {0u, state_->chunks.size(), 0u, 0u, state_->reference ? 1u : 0u, 0u};
-            ready_         = true;
-            ++generation_;
+            _state         = std::move(restored);
+            _state->source = std::move(source);
+            _state->last   = {0u, _state->chunks.size(), 0u, 0u, _state->reference ? 1u : 0u, 0u};
+            _ready         = true;
+            ++_generation;
             return LayoutPreparationStatus::Complete;
         }
     }
-    const bool sameEngine = ! fresh && state_ && state_->factory.get() == factory && state_->projection.Mode() == mode;
-    bool compatible       = sameEngine && SameOptions(state_->options, options);
-    const auto change     = state_ ? source.ChangedRangeFrom(state_->source) : SourceChangeRange{};
-    if (compatible && change.kind == SourceChangeKind::Unchanged && ! state_->partial)
+    const bool sameEngine = ! fresh && _state && _state->factory.get() == factory && _state->projection.Mode() == mode;
+    bool compatible       = sameEngine && SameOptions(_state->options, options);
+    const auto change     = _state ? source.ChangedRangeFrom(_state->source) : SourceChangeRange{};
+    if (compatible && change.kind == SourceChangeKind::Unchanged && ! _state->partial)
     {
-        if (const auto status = state_->projection.TryPrepare(source, revision, mode); status != SourceResult::Success)
+        if (const auto status = _state->projection.TryPrepare(source, revision, mode); status != SourceResult::Success)
         {
-            result_ = status == SourceResult::CapacityExceeded ? E_BOUNDS : E_INVALIDARG;
+            _result = status == SourceResult::CapacityExceeded ? E_BOUNDS : E_INVALIDARG;
             return LayoutPreparationStatus::Failed;
         }
-        state_->source = std::move(source);
-        state_->last   = {0u, state_->chunks.size(), 0u, 0u, state_->reference ? 1u : 0u, 0u};
+        _state->source = std::move(source);
+        _state->last   = {0u, _state->chunks.size(), 0u, 0u, _state->reference ? 1u : 0u, 0u};
         CancelPreparation();
-        ready_ = true;
-        ++generation_;
+        _ready = true;
+        ++_generation;
         return LayoutPreparationStatus::Complete;
     }
     auto request = std::make_unique<Preparation>();
     auto& next   = *request->next;
-    if (state_)
-        next.projection = state_->projection.Clone();
+    if (_state)
+        next.projection = _state->projection.Clone();
     // This bounded v0 parser/index pass is still indivisible. Do not describe a
     // work-unit budget around DirectWrite as a resumable Markdown parser.
     if (const auto status = next.projection.TryPrepare(source, revision, mode); status != SourceResult::Success)
     {
-        result_ = status == SourceResult::CapacityExceeded ? E_BOUNDS : E_INVALIDARG;
+        _result = status == SourceResult::CapacityExceeded ? E_BOUNDS : E_INVALIDARG;
         return LayoutPreparationStatus::Failed;
     }
     next.source  = std::move(source);
@@ -482,13 +482,13 @@ LayoutPreparationStatus PreparedDocumentLayout::BeginPreparation(
         Detail::PreparedLayoutAccess::AccumulateLineSpacing(next.spacing, block.content->runs, options);
     if (options.lineHeightMultiplier <= 0.0f && ! next.spacing.scripts)
         next.spacing.size = options.fontSizeDip; // natural spacing: the largest run does not space other lines
-    compatible          = compatible && state_->spacing == next.spacing;
+    compatible          = compatible && _state->spacing == next.spacing;
     request->compatible = compatible;
     request->change     = change;
     request->fresh      = fresh;
-    if (state_ && state_->height > 0.0f && state_->projection.SourceLength())
-        request->fallbackPerUnit = static_cast<double>(state_->height) / static_cast<double>(state_->projection.SourceLength());
-    if (sameEngine && change.kind != SourceChangeKind::FullReplacement && ! state_->chunks.empty())
+    if (_state && _state->height > 0.0f && _state->projection.SourceLength())
+        request->fallbackPerUnit = static_cast<double>(_state->height) / static_cast<double>(_state->projection.SourceLength());
+    if (sameEngine && change.kind != SourceChangeKind::FullReplacement && ! _state->chunks.empty())
     {
         // Pair unchanged blocks with the previous chunks: reused when compatible, viewport-first stand-ins otherwise.
         request->matched.resize(next.projection.Blocks().size(), nullptr);
@@ -500,13 +500,13 @@ LayoutPreparationStatus PreparedDocumentLayout::BeginPreparation(
         request->forcedStarts = Detail::testRichPublishedChunkStarts;
 #endif
     // Replacing a pending request is atomic even if cloning/indexing/options fail.
-    pending_.swap(request);
+    _pending.swap(request);
     return LayoutPreparationStatus::Pending;
 }
 LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget& budget)
 {
     const Failure::Scope failureScope;
-    if (! pending_)
+    if (! _pending)
         return {};
     LayoutAdvance result;
     // At most one viewport publication per advance: a later one in the same advance would be seen by no frame.
@@ -519,19 +519,19 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
     }
     const auto fail = [&](HRESULT error)
     {
-        result_       = error;
+        _result       = error;
         result.status = LayoutPreparationStatus::Failed;
         result.result = error;
         return result;
     };
-    auto discardOnFailure = wil::scope_exit([&] { pending_.reset(); });
+    auto discardOnFailure = wil::scope_exit([&] { _pending.reset(); });
     const auto leave      = [&](LayoutPreparationStatus status)
     {
         result.status = status;
         discardOnFailure.release();
         return result;
     };
-    auto& request      = *pending_;
+    auto& request      = *_pending;
     auto& next         = *request.next;
     const auto& blocks = next.projection.Blocks();
     auto& work         = DxUi::Detail::Work().rich;
@@ -650,7 +650,7 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
                 if (result.blockSteps == budget.maximumBlockSteps)
                     return leave(LayoutPreparationStatus::Pending);
                 ++result.blockSteps;
-                const auto& previous = request.Previous(*state_);
+                const auto& previous = request.Previous(*_state);
                 if (! request.scanning)
                     request.scanning = request.Candidate(previous, request.scanBlock);
                 if (! request.scanning)
@@ -819,7 +819,7 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
                         // The plan borrows the chunks of the publication this preparation began from: a partial one stays
                         // owned here, a complete one lives on as lastComplete. An earlier interim of this preparation
                         // only hands its lastComplete on.
-                        auto shown = std::move(state_);
+                        auto shown = std::move(_state);
                         if (! request.replaced)
                         {
                             request.replaced = true;
@@ -834,9 +834,9 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
                         }
                         else if (shown)
                             interim->lastComplete = std::move(shown->lastComplete);
-                        state_ = std::move(interim);
-                        ready_ = true;
-                        ++generation_;
+                        _state = std::move(interim);
+                        _ready = true;
+                        ++_generation;
                         request.windowLaid   = false;
                         publishedThisAdvance = true;
                         ++work.viewportPublications;
@@ -913,7 +913,7 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
             }
             case Preparation::Phase::Reference:
             {
-                const State* previous = request.PreviousOrNull(state_.get());
+                const State* previous = request.PreviousOrNull(_state.get());
                 if (! request.exactPlacement)
                 {
                     if (result.layoutsPrepared == budget.maximumLayouts || result.blockSteps == budget.maximumBlockSteps)
@@ -963,10 +963,10 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
                 }
 #endif
                 // Only this nonthrowing commit changes the published pair.
-                state_.swap(request.next);
-                ready_ = true;
-                ++generation_;
-                pending_.reset();
+                _state.swap(request.next);
+                _ready = true;
+                ++_generation;
+                _pending.reset();
                 return leave(LayoutPreparationStatus::Complete);
             }
         }
@@ -1012,7 +1012,7 @@ HRESULT PreparedDocumentLayout::TrySourceBoundary(std::size_t position, std::siz
 {
     if (! Ready())
         return E_UNEXPECTED;
-    const auto& projection = state_->projection;
+    const auto& projection = _state->projection;
     if (position > projection.DisplayLength())
         return E_INVALIDARG;
     std::size_t first = 0u, end = projection.SourceLength();
@@ -1038,9 +1038,9 @@ HRESULT PreparedDocumentLayout::TryToDisplay(std::size_t position, std::size_t& 
 {
     if (! Ready())
         return E_UNEXPECTED;
-    if (position > state_->projection.SourceLength())
+    if (position > _state->projection.SourceLength())
         return E_INVALIDARG;
-    output = state_->projection.ToDisplay(position);
+    output = _state->projection.ToDisplay(position);
     return S_OK;
 }
 std::size_t PreparedDocumentLayout::ToSource(std::size_t position, bool trailing) const
@@ -1054,9 +1054,9 @@ HRESULT PreparedDocumentLayout::TryToSource(std::size_t position, bool trailing,
 {
     if (! Ready())
         return E_UNEXPECTED;
-    if (position > state_->projection.DisplayLength())
+    if (position > _state->projection.DisplayLength())
         return E_INVALIDARG;
-    output = state_->projection.ToSource(position, trailing);
+    output = _state->projection.ToSource(position, trailing);
     return S_OK;
 }
 std::wstring PreparedDocumentLayout::DisplayText() const
@@ -1081,7 +1081,7 @@ HRESULT PreparedDocumentLayout::TryCaret(std::size_t position, CaretAffinity aff
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    const auto& state = *state_;
+    const auto& state = *_state;
     if (position > state.projection.DisplayLength())
         return E_INVALIDARG;
     if (state.referenceForGeometry)
@@ -1122,7 +1122,7 @@ HRESULT PreparedDocumentLayout::TryHitTest(float x, float y, Hit& output) const
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    const auto& state = *state_;
+    const auto& state = *_state;
     if (! std::isfinite(x) || ! std::isfinite(y))
         return E_INVALIDARG;
     if (state.referenceForGeometry)
@@ -1149,7 +1149,7 @@ HRESULT PreparedDocumentLayout::TryRange(std::size_t first, std::size_t last, st
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    const auto& state = *state_;
+    const auto& state = *_state;
     if (first > last || last > state.projection.DisplayLength())
         return E_INVALIDARG;
     if (state.referenceForGeometry)
@@ -1186,12 +1186,12 @@ HRESULT PreparedDocumentLayout::TryPreviousCluster(std::size_t position, std::si
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    if (position > state_->projection.DisplayLength())
+    if (position > _state->projection.DisplayLength())
         return E_INVALIDARG;
-    if (state_->referenceForGeometry)
-        return state_->reference->TryPreviousCluster(position, output);
+    if (_state->referenceForGeometry)
+        return _state->reference->TryPreviousCluster(position, output);
     auto index         = ChunkAt(position);
-    const auto& chunks = state_->chunks;
+    const auto& chunks = _state->chunks;
     if (index && position == chunks[index].displayStart)
         --index;
     const auto& chunk = chunks[index];
@@ -1213,11 +1213,11 @@ HRESULT PreparedDocumentLayout::TryNextCluster(std::size_t position, std::size_t
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    if (position > state_->projection.DisplayLength())
+    if (position > _state->projection.DisplayLength())
         return E_INVALIDARG;
-    if (state_->referenceForGeometry)
-        return state_->reference->TryNextCluster(position, output);
-    const auto& chunk = state_->chunks[ChunkAt(position)];
+    if (_state->referenceForGeometry)
+        return _state->reference->TryNextCluster(position, output);
+    const auto& chunk = _state->chunks[ChunkAt(position)];
     std::size_t local{};
     if (const auto status = chunk.geometry->layout.TryNextCluster(position - chunk.displayStart, local); FAILED(status))
         return status;
@@ -1236,12 +1236,12 @@ HRESULT PreparedDocumentLayout::TryDeletionRange(std::size_t position, bool back
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    if (position > state_->projection.DisplayLength())
+    if (position > _state->projection.DisplayLength())
         return E_INVALIDARG;
-    if (state_->referenceForGeometry)
-        return state_->reference->TryDeletionRange(position, backwards, output);
+    if (_state->referenceForGeometry)
+        return _state->reference->TryDeletionRange(position, backwards, output);
     auto index         = ChunkAt(position);
-    const auto& chunks = state_->chunks;
+    const auto& chunks = _state->chunks;
     if (backwards && index && position == chunks[index].displayStart)
         --index;
     const auto& chunk = chunks[index];
@@ -1263,11 +1263,11 @@ HRESULT PreparedDocumentLayout::TryLineBoundary(std::size_t position, bool end, 
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    if (position > state_->projection.DisplayLength())
+    if (position > _state->projection.DisplayLength())
         return E_INVALIDARG;
-    if (state_->referenceForGeometry)
-        return state_->reference->TryLineBoundary(position, end, output);
-    const auto& chunk = state_->chunks[ChunkAt(position)];
+    if (_state->referenceForGeometry)
+        return _state->reference->TryLineBoundary(position, end, output);
+    const auto& chunk = _state->chunks[ChunkAt(position)];
     std::size_t local{};
     if (const auto status = chunk.geometry->layout.TryLineBoundary(position - chunk.displayStart, end, local); FAILED(status))
         return status;
@@ -1291,7 +1291,7 @@ HRESULT Detail::PreparedDocumentLayoutAccess::VisibleRange(
     const Failure::Scope failureScope;
     if (! owner.Ready())
         return E_UNEXPECTED;
-    const auto& state = *owner.state_;
+    const auto& state = *owner._state;
     if (! std::isfinite(top) || ! std::isfinite(bottom) || bottom < top)
         return E_INVALIDARG;
     if (state.referenceForGeometry)
@@ -1400,7 +1400,7 @@ HRESULT PreparedDocumentLayout::TryDraw(
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    const auto& state = *state_;
+    const auto& state = *_state;
     if (! target || ! brush || ! std::isfinite(top) || ! std::isfinite(bottom) || bottom < top)
         return E_INVALIDARG;
     D2D1_MATRIX_3X2_F transform{};
@@ -1438,13 +1438,13 @@ HRESULT PreparedDocumentLayout::TryDraw(
 LayoutAdvance Detail::PreparedDocumentLayoutAccess::Advance(PreparedDocumentLayout& layout, const LayoutWorkBudget& budget, const DocumentViewport& viewport)
 {
     // The viewport is the owner's current one: read again on every advance.
-    if (layout.pending_)
-        layout.pending_->viewport = viewport;
+    if (layout._pending)
+        layout._pending->viewport = viewport;
     return layout.AdvancePreparation(budget);
 }
 bool Detail::PreparedDocumentLayoutAccess::Partial(const PreparedDocumentLayout& layout) noexcept
 {
-    return layout.ready_ && layout.state_ && layout.state_->partial;
+    return layout._ready && layout._state && layout._state->partial;
 }
 HRESULT Detail::PreparedDocumentLayoutAccess::DrawPartial(
     const PreparedDocumentLayout& layout, ID2D1RenderTarget* target, ID2D1Brush* brush, D2D1_POINT_2F origin, float top, float bottom)
@@ -1456,7 +1456,7 @@ HRESULT Detail::PreparedDocumentLayoutAccess::DrawPartial(
         return E_INVALIDARG;
     // Only chunks laid for this publication draw; stale stand-ins and placeholders are outside the viewport by
     // construction and draw nothing even if a later scroll brings them in before completion.
-    for (const auto& chunk : layout.state_->chunks)
+    for (const auto& chunk : layout._state->chunks)
     {
         if (! chunk.geometry || chunk.stale)
             continue;
@@ -1472,7 +1472,7 @@ HRESULT Detail::PreparedDocumentLayoutAccess::PartialSourceTop(const PreparedDoc
     const Failure::Scope failureScope;
     if (! Partial(layout))
         return E_UNEXPECTED;
-    const auto& state = *layout.state_;
+    const auto& state = *layout._state;
     if (source > state.projection.SourceLength())
         return E_INVALIDARG;
     const auto display = state.projection.ToDisplay(source);
@@ -1506,18 +1506,18 @@ Detail::PreparedDocumentLayoutAccess::Retention Detail::PreparedDocumentLayoutAc
         if (state->reference)
             wholes.push_back(state->reference.get());
     };
-    add(layout.state_.get());
-    if (layout.state_)
-        add(layout.state_->lastComplete.get());
-    if (layout.pending_)
+    add(layout._state.get());
+    if (layout._state)
+        add(layout._state->lastComplete.get());
+    if (layout._pending)
     {
-        add(layout.pending_->previousOwned.get());
-        graph(layout.pending_->plan.size());
-        for (const auto& entry : layout.pending_->plan)
+        add(layout._pending->previousOwned.get());
+        graph(layout._pending->plan.size());
+        for (const auto& entry : layout._pending->plan)
             if (entry.geometry)
                 chunks.push_back(entry.geometry.get());
-        if (layout.pending_->next->reference)
-            wholes.push_back(layout.pending_->next->reference.get());
+        if (layout._pending->next->reference)
+            wholes.push_back(layout._pending->next->reference.get());
     }
     for (auto* list : {&chunks, &wholes})
     {
@@ -1531,8 +1531,8 @@ Detail::PreparedDocumentLayoutAccess::Retention Detail::PreparedDocumentLayoutAc
 std::vector<std::size_t> Detail::PreparedDocumentLayoutAccess::ChunkDisplayStarts(const PreparedDocumentLayout& layout)
 {
     std::vector<std::size_t> starts;
-    if (layout.state_ && ! layout.state_->referenceForGeometry)
-        for (const auto& chunk : layout.state_->chunks)
+    if (layout._state && ! layout._state->referenceForGeometry)
+        for (const auto& chunk : layout._state->chunks)
             starts.push_back(chunk.displayStart);
     return starts;
 }

@@ -311,12 +311,12 @@ struct MenuFlyoutItem
         std::wstring text = std::wstring(0u, L' ');
         int commandId     = 0;
     };
-    std::vector<SliderStop> sliderStops  = std::vector<SliderStop>(0u);
-    uint32_t sliderValue                 = 0u;
-    bool enabled                         = true;
-    bool checked                         = false;
-    int commandId                        = 0;
-    std::vector<MenuFlyoutItem> children = std::vector<MenuFlyoutItem>(0u); // Non-empty → has submenu
+    std::vector<SliderStop> sliderStops = std::vector<SliderStop>(0u);
+    uint32_t sliderValue                = 0u;
+    bool enabled                        = true;
+    bool checked                        = false;
+    int commandId                       = 0;
+    std::vector<MenuFlyoutItem> children{}; // Non-empty → has submenu
     // Optional literal description below the primary label. Standard/Toggle/Radio/Info
     // rows wrap both fields at the available menu width and grow to fit their text.
     std::wstring secondaryText = std::wstring(0u, L' ');
@@ -1644,16 +1644,16 @@ class RichTextSourceMove final
 public:
     [[nodiscard]] bool IsOwnerAlive() const noexcept
     {
-        return owner_ && ! lifetime_.expired();
+        return _owner && ! _lifetime.expired();
     }
 
 private:
     friend class RichTextEditor;
-    const RichTextEditor* owner_ = nullptr;
-    std::weak_ptr<int> lifetime_;
-    RichText::SourceSnapshot source_;
-    RichText::Selection selection_;
-    uint64_t revision_ = 0, selectionEpoch_ = 0, binding_ = 0, gestureEpoch_ = 0;
+    const RichTextEditor* _owner = nullptr;
+    std::weak_ptr<int> _lifetime;
+    RichText::SourceSnapshot _source;
+    RichText::Selection _selection;
+    uint64_t _revision = 0, _selectionEpoch = 0, _binding = 0, _gestureEpoch = 0;
 };
 
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
@@ -7942,7 +7942,7 @@ private:
     UINT _dpi             = USER_DEFAULT_SCREEN_DPI;
     ThemePalette _palette = MakeDefaultThemePalette(false);
 
-    mutable wil::com_ptr<IDWriteFactory> _dwriteFactory;
+    mutable wil::com_ptr_nothrow<IDWriteFactory> _dwriteFactory;
     mutable wil::com_ptr<IDWriteTextFormat> _bodyTextFormat;
     mutable wil::com_ptr<IDWriteTextFormat> _bodyStrongTextFormat;
     mutable wil::com_ptr<IDWriteTextFormat> _bodyLargeTextFormat;
@@ -8008,21 +8008,21 @@ private:
     mutable bool _fluentIconFontAvailabilityChecked = false;
     mutable bool _fluentIconFontAvailable           = false;
 
-    wil::com_ptr<ID3D11Device> _d3dDevice;
-    wil::com_ptr<ID3D11DeviceContext> _d3dContext;
-    wil::com_ptr<ID2D1Factory1> _d2dFactory;
-    wil::com_ptr<ID2D1Device> _d2dDevice;
-    wil::com_ptr<ID2D1DeviceContext> _d2dContext;
+    wil::com_ptr_nothrow<ID3D11Device> _d3dDevice;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> _d3dContext;
+    wil::com_ptr_nothrow<ID2D1Factory1> _d2dFactory;
+    wil::com_ptr_nothrow<ID2D1Device> _d2dDevice;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> _d2dContext;
     // The rendering parameters for _textRenderingMonitor (window host: its window's monitor; embedded: the application's,
     // or none), what is bound to _d2dContext, and the font smoothing and antialias mode last applied to it.
-    wil::com_ptr<IDWriteRenderingParams> _textRenderingParams;
+    wil::com_ptr_nothrow<IDWriteRenderingParams> _textRenderingParams;
     IDWriteRenderingParams* _textRenderingParamsBound  = nullptr;
     HMONITOR _textRenderingMonitor                     = nullptr;
     D2D1_TEXT_ANTIALIAS_MODE _textAntialiasModeApplied = D2D1_TEXT_ANTIALIAS_MODE_DEFAULT;
     uint8_t _textRenderingSmoothingApplied             = 0u;
     bool _textRenderingApplied                         = false;
     bool _textRenderingParamsStale                     = true;
-    wil::com_ptr<IDXGISwapChain1> _swapChain;
+    wil::com_ptr_nothrow<IDXGISwapChain1> _swapChain;
     // The flags the swap chain was created with; ResizeBuffers passes the same (DXGI rejects a changed waitable flag).
     UINT _swapChainFlags = 0u;
     // Native frame pacing (W3.6): declared after the chain, so it is destroyed first (its wait drained, its handle closed)
@@ -8043,10 +8043,10 @@ private:
     HRESULT _debugCompositorStatsResult = S_OK;
     uint64_t _debugCompositorTargetQpc  = 0u;
     uint64_t _debugCompositorPeriodQpc  = 0u;
-    wil::com_ptr<IDCompositionDesktopDevice> _dcompDevice;
-    wil::com_ptr<IDCompositionTarget> _dcompTarget;
-    wil::com_ptr<IDCompositionVisual2> _dcompVisual;
-    wil::com_ptr<ID2D1Bitmap1> _targetBitmap;
+    wil::com_ptr_nothrow<IDCompositionDesktopDevice> _dcompDevice;
+    wil::com_ptr_nothrow<IDCompositionTarget> _dcompTarget;
+    wil::com_ptr_nothrow<IDCompositionVisual2> _dcompVisual;
+    wil::com_ptr_nothrow<ID2D1Bitmap1> _targetBitmap;
     D3D_FEATURE_LEVEL _featureLevel        = D3D_FEATURE_LEVEL_11_0;
     UINT _widthPx                          = 0;
     UINT _heightPx                         = 0;

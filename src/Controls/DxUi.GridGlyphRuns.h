@@ -105,7 +105,7 @@ struct CellGlyphRuns
 class CellGlyphRunCapture final : public IDWriteTextRenderer
 {
 public:
-    explicit CellGlyphRunCapture(CellGlyphRuns& out) noexcept : out_(out)
+    explicit CellGlyphRunCapture(CellGlyphRuns& out) noexcept : _out(out)
     {
     }
     CellGlyphRunCapture(const CellGlyphRunCapture&)            = delete;
@@ -189,12 +189,12 @@ public:
         // Appends `bytes` at the next four-byte boundary of the glyph data (zero-filled when `data` is null).
         const auto put = [this](const void* data, size_t bytes) -> uint32_t
         {
-            const size_t at = (out_.glyphs.size() + 3u) & ~size_t{3u};
+            const size_t at = (_out.glyphs.size() + 3u) & ~size_t{3u};
             if (at + bytes > UINT32_MAX)
                 Failure::FailAllocation(at + bytes);
-            out_.glyphs.resize(at + bytes);
+            _out.glyphs.resize(at + bytes);
             if (data)
-                std::memcpy(out_.glyphs.data() + at, data, bytes);
+                std::memcpy(_out.glyphs.data() + at, data, bytes);
             return static_cast<uint32_t>(at);
         };
         CellGlyphRun captured;
@@ -213,11 +213,11 @@ public:
             if (std::ranges::any_of(offsets, [](const DWRITE_GLYPH_OFFSET& offset) { return offset.advanceOffset != 0.0f || offset.ascenderOffset != 0.0f; }))
                 captured.offsetsAt = put(run->glyphOffsets, count * sizeof(DWRITE_GLYPH_OFFSET));
         }
-        if (out_.runCount == 0u)
-            out_.first = std::move(captured);
+        if (_out.runCount == 0u)
+            _out.first = std::move(captured);
         else
-            out_.more.push_back(std::move(captured));
-        ++out_.runCount;
+            _out.more.push_back(std::move(captured));
+        ++_out.runCount;
     }
     HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) noexcept override
     {
@@ -233,17 +233,17 @@ public:
     }
     [[nodiscard]] bool Refused() const noexcept
     {
-        return refused_;
+        return _refused;
     }
 
 private:
     HRESULT Refuse() noexcept
     {
-        refused_ = true;
+        _refused = true;
         return E_ABORT; // Stops the layout's draw: nothing after a refusal is needed.
     }
-    CellGlyphRuns& out_;
-    bool refused_ = false;
+    CellGlyphRuns& _out;
+    bool _refused = false;
 };
 
 // Captures the runs of a single-line layout into `out` (cleared first). false: the layout is not plain glyph runs, and

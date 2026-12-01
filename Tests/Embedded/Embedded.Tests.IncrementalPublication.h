@@ -265,7 +265,7 @@ inline void MeasureLayoutPublication(size_t rows)
     struct Sample
     {
         double ms           = 0.0;
-        size_t allocations_ = 0u;
+        size_t _allocations = 0u;
     };
     const auto publish = [&]() -> Sample
     {
@@ -330,17 +330,17 @@ inline void MeasureLayoutPublication(size_t rows)
                              "whole builds {}, marks collapsed {}, records re-read {}), deferred frame {:.3f} ms and {} allocations ({} deferred)",
                              moved.size(),
                              build.ms,
-                             build.allocations_,
+                             build._allocations,
                              wholeFrame.ms,
-                             wholeFrame.allocations_,
+                             wholeFrame._allocations,
                              incrementalFrame.ms,
-                             incrementalFrame.allocations_,
+                             incrementalFrame._allocations,
                              incrementalPublications,
                              builds,
                              collapsed,
                              records,
                              deferredFrame.ms,
-                             deferredFrame.allocations_,
+                             deferredFrame._allocations,
                              deferred)
               << std::endl;
     site->root = nullptr;

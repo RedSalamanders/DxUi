@@ -217,7 +217,7 @@ inline const CaseSpec* g_spec = nullptr;
 class CaretScene final : public PerformanceFixtures::Scenario
 {
 public:
-    explicit CaretScene(const CaseSpec& spec) : spec_(spec)
+    explicit CaretScene(const CaseSpec& spec) : _spec(spec)
     {
     }
     CaretScene(const CaretScene&)            = delete;
@@ -229,67 +229,67 @@ public:
     {
         context.controls.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
         auto root = std::make_unique<DxUi::Panel>();
-        switch (spec_.kind)
+        switch (_spec.kind)
         {
             case Kind::SingleLine:
             case Kind::Password:
             case Kind::Multiline:
             {
                 auto* field = root->AddChild<DxUi::TextField>();
-                if (spec_.kind == Kind::Multiline)
+                if (_spec.kind == Kind::Multiline)
                     field->SetMultiline(true);
-                if (spec_.kind == Kind::Password)
+                if (_spec.kind == Kind::Password)
                     field->SetMasked(true);
-                field->SetText(spec_.text);
-                if (spec_.placeholder)
-                    field->SetPlaceholder(spec_.placeholder);
-                field->SetBounds(spec_.kind == Kind::Multiline ? D2D1::RectF(16.0f, 16.0f, 216.0f, 96.0f) : D2D1::RectF(16.0f, 16.0f, 216.0f, 48.0f));
-                editor_ = field;
+                field->SetText(_spec.text);
+                if (_spec.placeholder)
+                    field->SetPlaceholder(_spec.placeholder);
+                field->SetBounds(_spec.kind == Kind::Multiline ? D2D1::RectF(16.0f, 16.0f, 216.0f, 96.0f) : D2D1::RectF(16.0f, 16.0f, 216.0f, 48.0f));
+                _editor = field;
                 break;
             }
             case Kind::Combo:
             {
                 auto* combo = root->AddChild<DxUi::ComboBox>();
                 combo->SetEditable(true);
-                combo->SetText(spec_.text);
-                if (spec_.placeholder)
-                    combo->SetPlaceholder(spec_.placeholder);
+                combo->SetText(_spec.text);
+                if (_spec.placeholder)
+                    combo->SetPlaceholder(_spec.placeholder);
                 combo->SetBounds(D2D1::RectF(16.0f, 16.0f, 236.0f, 48.0f));
-                editor_ = combo;
+                _editor = combo;
                 break;
             }
             case Kind::Rich:
             {
                 auto* rich = root->AddChild<DxUi::RichTextEditor>();
-                if (spec_.markdown)
+                if (_spec.markdown)
                 {
                     rich->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::RichMarkdown);
                     rich->SetMarkdownRenderingEnabled(true);
                 }
-                rich->SetText(spec_.text);
+                rich->SetText(_spec.text);
                 rich->SetBounds(D2D1::RectF(16.0f, 16.0f, 296.0f, 136.0f));
-                editor_ = rich;
+                _editor = rich;
                 break;
             }
         }
-        if (spec_.rtlFlow)
-            editor_->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+        if (_spec.rtlFlow)
+            _editor->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
         context.controls.SetRoot(std::move(root));
         return S_OK;
     }
     // Step 0 focuses the editor: after a first frame, so the host has the area its caret blinks in.
     void Step(PerformanceFixtures::Context& context, size_t, size_t) override
     {
-        context.controls.SetFocusControl(editor_, false);
+        context.controls.SetFocusControl(_editor, false);
     }
     [[nodiscard]] DxUi::Control& Editor() const noexcept
     {
-        return *editor_;
+        return *_editor;
     }
 
 private:
-    const CaseSpec& spec_;
-    DxUi::Control* editor_ = nullptr;
+    const CaseSpec& _spec;
+    DxUi::Control* _editor = nullptr;
 };
 
 // The fixture framework builds a scene through a plain function pointer: the case it builds is the one last made here.

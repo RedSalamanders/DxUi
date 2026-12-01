@@ -38,7 +38,7 @@ Invoke-TestCase 'every library, build, benchmark and measurement path is measure
         'Directory.Build.props' = 'library input'; 'Directory.Build.targets' = 'library input'; 'vcpkg.json' = 'library input'; 'vcpkg-tool.json' = 'library input'
         'performance.ps1' = 'benchmark harness'; 'performance-paired.ps1' = 'benchmark harness'; 'Tools/Compare-Performance.ps1' = 'benchmark harness'; 'Tools/PerformanceComparison.psm1' = 'benchmark harness'
         'Tests/Embedded/Embedded.Tests.ComplexUiBenchmark.h' = 'benchmark harness'; 'Samples/ComplexUi/ComplexUiScene.h' = 'benchmark harness'
-        'Tests/Embedded/Embedded.Tests.Embedded.cpp' = 'benchmark executable'; 'Tests/Embedded/DxUi.EmbeddedTests.vcxproj' = 'benchmark executable'; 'Tests/Support/Support.Tests.TestWatchdog.h' = 'benchmark executable'
+        'Tests/Embedded/Embedded.Tests.Embedded.cpp' = 'benchmark executable'; 'Tests/Embedded/DxUi.EmbeddedTests.vcxproj' = 'benchmark executable'; 'Tests/EmbeddedTests/EmbeddedTests.vcxproj' = 'benchmark executable'; 'Tests/Support/Support.Tests.TestWatchdog.h' = 'benchmark executable'
         'Samples/EmbeddedControls/EmbeddedScene.h' = 'fixture or sample compiled into it'
         'DxUi.sln' = 'build or restore'; 'build.ps1' = 'build or restore'; 'vcpkg-install.ps1' = 'build or restore'; 'vcpkg-configuration.json' = 'build or restore'
         'Tools/VisualStudio.psm1' = 'build or restore'; 'Tools/VcpkgTriplet.psm1' = 'build or restore'; 'Tools/VcpkgRestore.psm1' = 'build or restore'; 'Tools/ScopedTesting.psm1' = 'build or restore'; 'Tools/DxUiBuildEvidence.psm1' = 'build or restore'; 'Tools/SdkLibraryInputs.psm1' = 'build or restore'; 'Tools/SdkSourceProfiles.psm1' = 'build or restore'; 'Tools/ProcessInspection.psm1' = 'build or restore'
@@ -1700,9 +1700,12 @@ Invoke-TestCase 'a native study budget cannot cut off reporting after its declar
     Assert-Throws {Assert-ManualStudyWindow ($workflow.Replace('timeout-minutes: 210','timeout-minutes: 240'))} 'a measurement consuming the enclosing budget fails'
 }
 Invoke-TestCase 'manual studies use pinned remote actions and strict canonical verdict scripts' {
+    $reviewedSetup = @('./.github/actions/setup-msvc', './.ci-engine/.github/actions/setup-msvc')
     foreach($use in [regex]::Matches($workflow,'(?m)^\s*-?\s*uses:\s*(\S+)')){
-        Assert-True ($use.Groups[1].Value -ceq './.github/actions/setup-msvc' -or $use.Groups[1].Value -cmatch '^[\w.-]+/[\w.-]+@[0-9a-f]{40}$') 'immutable action or reviewed local setup'
+        Assert-True ($use.Groups[1].Value -cin $reviewedSetup -or $use.Groups[1].Value -cmatch '^[\w.-]+/[\w.-]+@[0-9a-f]{40}$') 'immutable action or reviewed local setup'
     }
+    Assert-True ($workflow -cmatch '(?m)^\s+ref: \$\{\{ steps\.engine\.outputs\.ref \}\}\s*$' -and
+        $workflow -cmatch '(?m)^\s+path: \.ci-engine\s*$' -and $workflow.Contains("'^[a-f0-9]{40}$'")) 'shared setup is restored from the manifest commit'
     foreach($name in @('Tools/Get-BenchmarkScope.ps1','Tools/Publish-BenchmarkVerdict.ps1','Tools/BenchmarkGate.psm1')){
         $tokens=$null;$errors=$null
         [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $repository $name),[ref]$tokens,[ref]$errors)

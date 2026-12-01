@@ -18,13 +18,19 @@ this diagnostic reader option before discovery or mutation.
 Pair preparation restores only an absent side engine from the local clean harness
 checkout, then checks out the side's original exact pin with Git long paths enabled.
 Existing engines are verified and preserved; no dirty or wrong-pin checkout is reset.
-Pre-CI historical sides acquire no engine. Freeze both engine identities across side
-preparation, build, SkipBuild/preflight and every measurement. Record them per side;
+Pre-CI historical sides retain their standalone profile lease and bind the common pinned
+reader that supplies the strict build console. They have no side engine identity.
+Freeze every applicable engine identity across side preparation, build, SkipBuild/preflight and every measurement. Record them per side;
 changed inputs refuse the study. Never copy current reader code into an older engine
 or advance a historical pin to make the comparison work. This supplies diagnostic
 input provenance, not native/SDK/Full acceptance.
 
 ## Selected native target builds
+
+The solution registers its three ordinary suite projects beneath `Tests/FoundationTests`,
+`Tests/ControlTests` and `Tests/EmbeddedTests`. Their solution targets, project GUIDs, executable names and
+compiled source inventories stay stable. Older paired checkouts keep their solution paths and receive the
+same benchmark project at their registered location.
 
 `build.ps1 -Projects DxUi.FoundationTests,DxUi.EmbeddedTests` selects one owned project union instead of
 the full solution. Project names use their catalog spelling; unknown names refuse. The union always includes
@@ -221,11 +227,26 @@ silently select a different family. Restore rejects a different default before v
 selected `VCToolsVersion` before compilation. Receipts bind the exact patch, compiler and linker hashes; `/GL` archives
 and their final links must use the same build tools, including minor updates.
 
+The pinned `Build/NativeBuildPolicy.targets` checks the declared `RequiredMsvcToolsVersion` before
+`PrepareForBuild` in VC++ projects. Source and SDK consumers can use the same guard by setting the
+property with a compatible policy pin.
+
+The source checkout imports `Build/NativeBuildPolicy.props` through `Directory.Build.props` before
+MSVC resolves the tool executables. It defaults to the native x64 or ARM64 compiler host for either target
+architecture and preserves an explicit `PreferredToolArchitecture`. Consumers can adopt the early
+import from a pin that contains it. The SDK archive leaves the consumer's own compiler-host selection in place.
+
 Release translation units explicitly enable `/Gy` and `/GL`. Final executable/DLL links explicitly enable `/OPT:REF`
 and full `/LTCG`, with ordinary incremental linking disabled. Debug and ASan Debug retain their existing diagnostic
 optimization policy. Full LTCG is selected after project-local defaults; do not assume that the WPO checkbox alone
 selects full rather than incremental LTCG. `Tools/tests/Test-ReleaseBuildPolicy.ps1` evaluates every actual native
 project in all six profiles and rejects broken compiler/linker controls.
+
+The source build enables `NativeBuildReleaseOptimization` in the pinned `Build/NativeBuildPolicy.targets`.
+A source consumer can set the property to `true` before explicitly importing that file after
+`Microsoft.Cpp.targets`. The SDK consumer sets the property before importing `DxUi.Sdk.props`,
+which imports the bundled policy. Both routes opt in to the same Release compiler and linker metadata.
+Consumers retain their selected speed or size optimization and CRT policy.
 
 The static archive remains complete. Function elimination and cross-file optimization happen at each final EXE/DLL
 link and cannot optimize across DLL boundaries. LTO is not a guarantee of smaller or faster output; keep matched
@@ -312,7 +333,9 @@ and notification targets keep a module lifetime pin, so detach/uninstall must ha
 `BUSY` until those objects and active entries finish. The checked lifecycle result
 does not authorize unloading a module with retained provider state.
 
-Run `vcpkg-install.ps1 -Platform x64` (or ARM64/All) before build. WIL and the vcpkg tool revision are pinned.
+Run `restore.ps1 [-Platform x64|ARM64]` for the product's standard pinned dependencies before building. The default
+target is x64. WIL and the vcpkg tool revision are pinned. The consumer-facing `vcpkg-install.ps1` retains its
+`-Platform x64|ARM64|All` and managed output options.
 A normal product restore in PowerShell 7 with output under DxUi's `.build` uses the pinned CI engine for
 compiler selection, complete checkout, overlay generation and manifest arguments. Source-only consumers,
 Windows PowerShell 5.1 and a consumer-supplied external output use the compatible source helpers below.
@@ -360,6 +383,10 @@ takes any triplet file as its source, such as a sanitizer overlay (one that name
 
 External consumers import `Build/DxUi.Consumer.props` after Microsoft.Cpp.props and `.targets` after
 Microsoft.Cpp.targets. Set DxUiRoot, DxUiConsumerLockFile and DxUiConsumerOutputRoot before those imports.
+The restored compiler-host identity and the consumer project must agree. To use the pinned native-host
+default, import `Build/NativeBuildPolicy.props` from the consumer's `Directory.Build.props` before
+Microsoft.Cpp.props selects the tools. The relocated fixture uses this public import for its application
+and module projects.
 Compile with Unicode, stdcpplatest, v145 and the matching /MDd or /MD runtime. The public example's source includes
 only public DxUi headers and ordinary Windows/WIL headers; it never reaches src. Diagnostic hook availability is
 fixed in Configuration.h and must not be overridden by consumers.
@@ -375,6 +402,20 @@ END/FAIL records with UTC and monotonic elapsed milliseconds. Consumer-owned out
 separate attestation contract, so the two default-output attestation phases apply only to default builds. Timing
 records add no input paths or environment values and cannot replace operation output or its original failure;
 these diagnostics are not native workload measurements or performance acceptance.
+
+`build.ps1 -Clean` removes the selected local profile's first-party artifacts without restoring
+dependencies. It revokes scoped test, performance and applicable SDK build receipts and checks the
+evaluated output and tracking paths before MSBuild cleans them. `-ProductionOnly` selects the Release
+library. `-Projects` selects owned targets and their library dependency. Use `-Rebuild` to clean and
+compile the selected profile. Native projects use MSVC's parallel compilation by default.
+`-MaxCpuCount` sets the MSBuild worker limit and the compiler process limit for each project.
+With zero, both tools select their defaults. A direct MSBuild invocation can set `CL_MP=false` for
+serial compilation within each project.
+
+`build.ps1 -Analyze` rebuilds the solution with MSVC code analysis on the selected architecture and profile.
+It restores missing analysis dependencies and retains binaries, intermediates and logs below `.build/analysis/`.
+The normal warning policy applies. Diagnostic outputs carry their own logs and do not publish default-build
+test, performance or SDK attestations.
 
 The canonical performance-build attestation admits a library C parser with explicit `CompileAsC` only when its
 remaining evaluated compiler options match the C++ profile. It still binds each source's exact language and flags;
@@ -539,7 +580,8 @@ The consumer interface is what a consumer may call or import from its pinned che
   `Tools/validate_consumer.ps1`.
 - **Module functions**, with their parameters: `Get-DxUiConsumerBuildIdentity`, `Show-DxUiUpdateNotice`,
   `Get-DxUiVisualStudioInstallation`, `Get-DxUiDefaultToolset` and `Update-DxUiVcpkgOverlayTriplet`.
-- **MSBuild files**: `Build/DxUi.Consumer.props` and `.targets`, `Build/DxUi.AddressSanitizer.targets` and `src/DxUi.vcxproj`.
+- **MSBuild files**: `Build/DxUi.Consumer.props` and `.targets`, `Build/DxUi.AddressSanitizer.targets`,
+  `Build/NativeBuildPolicy.props` and `.targets`, and `src/DxUi.vcxproj`.
 - **Public headers**: the `include/DxUi` root.
 
 `validate-dependencies.ps1` fails if any of the following holds:
@@ -606,7 +648,7 @@ The consumer still validates/restores its exact source pin independently and fai
 
 ### CI toolchain preparation and audit evidence
 
-Active Windows compilation/tooling workflows use the local setup-msvc composite action. It reads RequiredMsvcToolsVersion, uses the canonical `Tools/VisualStudio.psm1` discovery to verify the selected default compiler, linker, ASan target libraries, SDK and x64 LLVM scanner tools, and provisions Visual Studio 2026 Insiders only on GitHub-hosted runners when necessary. The Microsoft-signed bootstrapper runs under RUNNER_TEMP; existing installations are retained. A channel that no longer supplies 14.52 fails rather than accepting another compiler. Local -VerifyOnly is read-only; automatic local installation is refused.
+Active Windows compilation and tooling workflows use the `setup-msvc` action from the engine commit in `.ci/project.json`. It verifies the selected default compiler, linker, ASan libraries, SDK and x64 LLVM scanner tools against `RequiredMsvcToolsVersion`. When needed, GitHub-hosted runners provision Visual Studio 2026 Insiders with the Microsoft-signed installer under `RUNNER_TEMP` and retain existing installations. The channel must supply the required 14.52 tools. Local callers can still use `.github/actions/setup-msvc/Setup.ps1 -VerifyOnly -Platform x64` or `ARM64` with the clean engine checkout at the reviewed pin.
 
 The bootstrapper download has a 180-second request timeout. Launch the Windows GUI bootstrapper with `Start-Process -WindowStyle Hidden -PassThru` and its own `--wait`, then wait at most 30 minutes on that process handle. On timeout, request termination of that owned process and its descendants and wait at most 15 seconds for the owned parent; report termination failure explicitly. Read its actual `ExitCode`, never ambient `$LASTEXITCODE`. Preserve an install path containing spaces as one argument. Only exit codes 0 and 3010 permit rediscovery and full verification of the default toolchain that downstream builds will select. Retain bootstrapper stdout/stderr under the generated RUNNER_TEMP directory, print their tails and copy this invocation's detailed `dd_*.log` files from TEMP/RUNNER_TEMP even when the installer times out. The composite action uploads only these logs in a uniquely named artifact on success or failure; the downloaded executable is excluded. [Microsoft's waiting guidance](https://learn.microsoft.com/en-us/visualstudio/install/command-line-parameter-examples#using---wait) explains the bootstrapper wait. `Tools/tests/Test-MsvcSetup.ps1` exercises delayed and timed-out fake GUI installers and provider fixtures without downloading or installing software. A fixture pass does not establish actual channel/component availability; hosted installation and the subsequent native jobs need successful CI receipts.
 

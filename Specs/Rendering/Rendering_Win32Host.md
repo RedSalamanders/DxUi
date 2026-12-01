@@ -50,6 +50,9 @@ deterministic harness capture without showing, activating or reading the desktop
 reflect current control state on their first frame, including caption hover at simulated DPI.
 Changing non-text logical focus on a hidden or zero-size host never activates its HWND; visible, positively sized
 hosts retain the requested native-transfer policy. See the [input contract](../UI/UI_InputAndAccessibility.md).
+The wheel message supplies its Shift, Control and primary-button state. The host takes Alt from its focused
+native input queue or from its own modifier state when it has no native focus. Hidden fixtures can deliver
+both wheel and key messages to their owned host without changing desktop keyboard state.
 
 The window host chooses its text antialias mode from the user's font-smoothing setting and binds its monitor's DirectWrite
 rendering parameters. `WM_SETTINGCHANGE` re-reads the setting (one existing case also refreshes wheel lines) and repaints
@@ -581,6 +584,8 @@ device per adapter and move a window's device-dependent resources each time it c
 presents only invalidated frames, so the cross-adapter copy Windows makes for a window on another adapter's monitor
 costs one copy per presented frame, not per display refresh. A real-time host that owns its device and presents from
 the idle side of its loop chooses the monitor's adapter instead.
+The pool and each host retain device, presentation and rendering-parameter COM interfaces with
+`wil::com_ptr_nothrow`. Native setup and recovery check each operation's HRESULT at its call boundary.
 `CreateD3D11DeviceWithWarpFallback` places each `D3D11CreateDevice` attempt inside the
 audited synchronous native-call boundary. A C++ exception handled within the native
 implementation may return its original HRESULT; an escaping exception remains fatal.
@@ -784,10 +789,14 @@ Successful Flush and EndDraw consume this initial-draw policy even when Present 
 frames never repeat the intermediate submissions while full presentation remains pending. Partial frames do not
 submit. The option does not apply to embedded hosts. A failed Flush stops further submissions, still pairs BeginDraw
 with EndDraw, suppresses capture and presentation, and leaves the initial draw and full-frame state pending; a
-device-loss result follows the existing resource reset and recovery path. An EndDraw failure also keeps the initial
-draw pending.
+device-loss result follows the existing resource reset and recovery path. The device-loss classifier accepts
+`D2DERR_RECREATE_TARGET`, `DXGI_ERROR_DEVICE_REMOVED`, `DXGI_ERROR_DEVICE_RESET`, `DXGI_ERROR_DEVICE_HUNG` and
+`DXGI_ERROR_DRIVER_INTERNAL_ERROR`. An EndDraw failure also keeps the initial draw pending.
 Root replacement, supported retained-tree/interaction mutation, and reentrant rendering end the current batch sequence.
 The default-off behavior remains the ordinary single EndDraw path.
+
+After creating an HWND swap chain, `ControlHost` uses its factory to disable DXGI's Alt+Enter mode switch.
+A failed association discards the new swap chain. A composition swap chain needs no window association.
 
 The native menu modal loop processes pointer/keyboard input and pending paints for its own popup windows before
 ordinary posted owner-window traffic. Input feedback cannot depend on the entire owner queue becoming empty.

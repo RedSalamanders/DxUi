@@ -647,7 +647,9 @@ void TestNativeTransitionStartsOnTheDispatcherTimelineAfterAStall()
     const uint64_t clampMs = dispatcher.DebugGetHitchClampUsForTest() / 1'000u;
     Sleep(static_cast<DWORD>(4u * clampMs));
     Require(ticks.WaitForTick(), "the dispatcher ticks after the stall");
-    Require(GetTickCount64() > window.Host().GetAnimationTickMs() + clampMs, "the stall left the dispatcher's clock behind uptime");
+    const uint64_t startTick     = window.Host().GetAnimationTickMs();
+    const uint64_t uptimeAtStart = GetTickCount64();
+    Require(uptimeAtStart > startTick + clampMs, "the stall left the dispatcher's clock behind uptime");
 
     const double beforeValue = slider->DebugGetDisplayedValue();
     Require(slider->OnKeyDown(window.Host(), VK_RIGHT, 0) && slider->DebugGetDisplayedValue() == beforeValue, "a keyboard step starts a value animation");
@@ -658,6 +660,7 @@ void TestNativeTransitionStartsOnTheDispatcherTimelineAfterAStall()
     // thumb. Each message is dispatched alone, so the host's clock read right after the slider's tick is the time it ticked at.
     const uint64_t startMs = window.Host().GetAnimationTickMs();
     uint64_t tickCalls     = DxUi::Detail::Work().frame.tickCalls;
+    uint64_t tickedAtMs    = 0u;
     bool tickedLater       = false;
     Require(DispatchMessagesUntil(
                 [&]
@@ -665,12 +668,15 @@ void TestNativeTransitionStartsOnTheDispatcherTimelineAfterAStall()
         if (const uint64_t calls = DxUi::Detail::Work().frame.tickCalls; calls != tickCalls)
         {
             tickCalls   = calls;
-            tickedLater = window.Host().GetAnimationTickMs() > startMs;
+            tickedAtMs  = window.Host().GetAnimationTickMs();
+            tickedLater = tickedAtMs > startMs;
         }
         return tickedLater;
     }),
             "the slider ticks at a time after the step started");
     Require(slider->DebugGetDisplayedValue() > beforeValue, "the next tick moves the thumb: the start and the ticks share one clock");
+    // That tick falls on the dispatcher's logical timeline, before the uptime recorded at the key press.
+    Require(tickedAtMs < uptimeAtStart, "the thumb moves before the dispatcher reaches uptime at the key press");
 }
 
 // The test tick ends a settled host's dispatcher subscription exactly as a dispatcher tick does: a dispatcher callback that
