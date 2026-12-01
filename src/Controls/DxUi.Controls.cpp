@@ -2575,8 +2575,6 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     _pendingIntrinsicLayout    = false;
     _pendingContentPreparation = false;
     _pendingVisualPreparation  = false;
-    // W6.3: assignments deferred from here on are made during this pass (see the end of the pass).
-    const uint64_t deferredBefore = _deferredMeasureRequests;
     ++g_hostPreparationDepth;
     const auto endPreparationDepth = wil::scope_exit([]() noexcept { --g_hostPreparationDepth; });
     if (prepareAllVisual)
@@ -2771,6 +2769,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     };
     if (root)
         prepare(prepare, *root, true);
+    // W6.3: assignments still queued when the walk ends (made after its last resolution) are resolved now, before the walk's
+    // record replaces the request: an owner they leave pending is found below, a hidden one asks for nothing. The checks run
+    // application code; nothing is held across them.
+    if (root && rootCurrent() && LayoutScopeAccess::HasQueued(*this))
+        LayoutScopeAccess::Resolve(*this);
     if (! root || rootCurrent())
     {
         _pendingIntrinsicLayout = intrinsicPending;
@@ -2835,13 +2838,36 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         CancelCapturedControlInteraction();
         ClearPendingPointerDoubleClick();
     }
-    // W6.3: an assignment deferred during this pass (from a content preparation, a size or layout callback, a measurement, or
-    // a callback of the capture checks above) leaves the pass not prepared, whether the queue still holds it or a measurement of this pass
-    // resolved it into an owner already visited: the walk's own record above does not see it. The eager invalidation marks
-    // every owner above the control, which the walk then finds pending on the way back up; this is that request. The next pass
-    // resolves what is queued first.
-    if (_deferredMeasureRequests != deferredBefore || ! _deferredMeasures.empty())
-        _pendingIntrinsicLayout = true;
+    // A measure invalidation raised during this pass is never lost, with layout scopes on or off. The walk's own record above
+    // (intrinsicPending) sees only owners still pending when it leaves them; a callback of the pass (a content preparation, a
+    // size or layout callback, a measurement, a capture check above) may invalidate an owner in a branch the walk had already
+    // left, below a root that is no intrinsic owner (a plain Panel). The marked branches are searched for a visible intrinsic
+    // owner still pending: if one is left, the pass ends not prepared and the host takes another turn, which lays it out. An
+    // owner the walk reached after the invalidation was laid out by it, and one in a hidden branch needs no layout: neither adds
+    // a turn. Nothing here runs application code.
+    if (root && rootCurrent())
+    {
+        if (LayoutScopeAccess::IsPending(*root))
+        {
+            const auto leftPending = [](auto&& self, const Control& control) noexcept -> bool
+            {
+                if (! control.IsVisible())
+                    return false;
+                if (control._intrinsicLayoutEnabled && control._intrinsicLayoutPending)
+                    return true;
+                for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
+                    if (const Control* const child = control.GetLogicalChild(index); child && LayoutScopeAccess::IsPending(*child) && self(self, *child))
+                        return true;
+                if (PaintExtentAccess::Kind(control) == PaintKind::PageHost)
+                    if (const auto& page = static_cast<const PageHost&>(control);
+                        page._outgoingPage && page._outgoingPage != page._currentPage && LayoutScopeAccess::IsPending(*page._outgoingPage))
+                        return self(self, *page._outgoingPage);
+                return false;
+            };
+            if (leftPending(leftPending, *root))
+                _pendingIntrinsicLayout = true;
+        }
+    }
     const bool layoutComplete    = complete && (! root || rootCurrent()) && ! _pendingPageLayout && ! _pendingIntrinsicLayout;
     _contentPreparationContinues = _pendingIntrinsicLayout || (layoutComplete && _pendingContentPreparation);
     if (layoutComplete)

@@ -490,7 +490,15 @@ accessibility geometry. It preserves the draft, selection, undo/redo history and
 
 Intrinsic owners request work through the shared pending-layout traversal used by native painting and embedded
 `Prepare`. Layout, shaping and allocation remain outside embedded `Composite`. A superseded layout (a callback
-that changed the tree mid-pass) prevents the host from publishing that preparation and requests another one. A
+that changed the tree mid-pass) prevents the host from publishing that preparation and requests another one. A measure
+invalidation raised during a pass is never lost: when the walk ends, a visible intrinsic owner still pending (a callback of
+the pass, such as a content preparation, invalidated it in a branch the walk had already left) leaves the pass not prepared,
+and the host takes another turn (an embedded view asks for another preparation, a window host for another frame), which lays
+it out. An owner the walk reached after the invalidation was laid out by it, and one in a hidden branch needs no layout:
+neither adds a turn. The rule holds with layout scopes on and off, so a plain `Panel` root (no intrinsic owner above both
+branches) behaves as a root that is an intrinsic owner already did; before it, the pass ended prepared and the `Label` kept its
+old width (30.8 DIP against 232.8) until something else laid its branch out. A callback that invalidates again on every turn
+keeps the host asking for turns, under any root. A
 layout that fails (text beyond the shaping budget, an unsupported child without an explicit size, arithmetic
 overflow) keeps the owner's previous geometry, which the frame paints, and is reported once through the diagnostics
 sink; the owner is laid out again when its content, constraints or bounds change. An `E_OUTOFMEMORY` result receives one cooperative retry per layout request; a second failure remains latched until a new request. A failure never blanks the

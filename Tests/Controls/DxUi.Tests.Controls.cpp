@@ -5,6 +5,7 @@
 #include "Controls.Tests.LayoutScopeCallbacks.h"
 #include "Controls.Tests.LayoutScopeFailures.h"
 #include "Controls.Tests.LayoutScopes.h"
+#include "Controls.Tests.PreparationPassInvalidations.h"
 #include "Controls.Tests.LocalizedLayoutFixture.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
 #include "Support.Tests.FatalChildren.h"
@@ -3906,6 +3907,7 @@ void RunControlTests()
     RunLayoutScopeTests();
     RunLayoutScopeFailureTests();
     RunLayoutScopeCallbackTests();
+    RunPreparationPassInvalidationTests();
     RunFormLayoutTests();
     DXUI_RUN_TEST(TestLocalizedActionLayout);
     DXUI_RUN_TEST(TestPanelTakeChildPreservesInheritanceAndReparentsSafely);
