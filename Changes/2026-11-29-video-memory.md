@@ -43,8 +43,9 @@
   what that frame uses: a release, a discard of the chain, target or device context (a zero size, a detach, a device loss)
   and the target a DPI change lets go are carried out when the frame has ended, a frame that has any of them owed presents
   nothing, a detach keeps the tree being painted until then, and a render asked for during the frame waits for a frame
-  of its own (`TestVideoMemoryHideFromPaintReleasesAfterTheFrame`, `TestVideoMemoryTeardownFromPaintWaitsForTheFrame`: a
-  hide, a minimize, a DPI change, a device loss, a nested paint, a destroy and a presentation-mode change from `Paint`,
+  of its own; as before, it also abandons a frame drawing an initial root-child batch, which then submits no further
+  batch, publishes no capture and presents nothing (`TestAttachedHostNestedCaptureAbortsTheActiveInitialBatch`,
+  `TestVideoMemoryHideFromPaintReleasesAfterTheFrame`, `TestVideoMemoryTeardownFromPaintWaitsForTheFrame`: a hide, a minimize, a DPI change, a device loss, a nested paint, a destroy and a presentation-mode change from `Paint`,
   which crashed in ASan Debug or presented a partly drawn frame before). A window hidden beside a shown window that then
   closed kept 573,440 B (HWND) and 704,512 B (composition) above its device's floor, with no trim, against the restated
   256 KiB: the trim its hide skipped is now given once when the last window holding a chain closes (0 and 131,072 B above;

@@ -8935,21 +8935,20 @@ try
     if (_frameInFlight)
     {
         _frameEndWork |= FrameEndWork::kRepaint;
+        // A frame drawing an initial root-child batch (set only while a frame is in flight) is abandoned as well: it submits no
+        // further batch, publishes no capture and presents nothing, and the next whole frame starts a new batch sequence.
+        if (InitialRootChildBatchFrame* const frame = _initialRootChildBatchFrame)
+        {
+            if (SUCCEEDED(frame->firstFlushFailure))
+                frame->firstFlushFailure = E_ABORT;
+            frame->flushesRemaining = 0u;
+        }
         return;
     }
     _frameReadyForShow.valid = false; // W2.4: whatever this renders replaces the frame presented for the show
     if (! _nativePresentationVisible)
         return;
     const auto presentationRevision = _nativePresentationRevision;
-    if (_initialRootChildBatchFrame)
-    {
-        // A nested render cannot safely begin another D2D frame while the opted-in root batch is active.
-        InitialRootChildBatchFrame* const frame = _initialRootChildBatchFrame;
-        if (SUCCEEDED(frame->firstFlushFailure))
-            frame->firstFlushFailure = E_ABORT;
-        frame->flushesRemaining = 0u;
-        return;
-    }
     // W4.9: a region frame paints and presents the paint region (W4.10). WM_PAINT has folded the update region into it; a test's
     // rectangle joins it here. nullptr is a whole frame.
     const bool regionFrame = dirtyRectPx != nullptr;

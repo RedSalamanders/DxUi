@@ -916,8 +916,10 @@ the device resources (a detach, a device loss) and the target a DPI change lets 
 ends without presenting, as a frame whose tree changed under its paint does, so it never presents through a chain that no
 longer exists and the next frame is whole. A detach during the frame also keeps the tree that frame paints until it ends. A
 render asked for during the frame (a nested `WM_PAINT`, a capture) begins no second frame on the same target: its region is
-invalidated again when the frame ends and painted by a frame of its own, and while the frame is in flight
-`EnsureSizeDependentResources` neither creates, resizes nor discards anything. After a hide or minimize made inside a frame
+invalidated again when the frame ends and painted by a frame of its own. Only a frame drawing an initial root-child batch is
+abandoned by such a render: as stated for that batching, it submits no further batch, publishes no capture and presents
+nothing, and the next whole frame starts a new batch sequence; any other frame goes on and presents. While the frame is in
+flight `EnsureSizeDependentResources` neither creates, resizes nor discards anything. After a hide or minimize made inside a frame
 the window holds what any hide or minimize holds, and the show presents a whole frame.
 
 Before W9.2 a minimized window's chain was already released (its client area is 0x0, so the zero-size rule applied), but
