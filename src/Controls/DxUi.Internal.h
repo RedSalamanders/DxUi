@@ -1391,6 +1391,24 @@ void SetNextCompositionContentResultForTest(HRESULT failure) noexcept;
 [[nodiscard]] bool HasSharedDeviceBucketForTest(DWORD threadId) noexcept;
 // The next native attachment finds the retained stack's device removed (as a real device loss while idle would).
 void MarkRetainedSharedDeviceStackLostForTest(DWORD threadId) noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Tests only: the idle release of the kept stack (DxUi.WindowHost.cpp, kSharedDeviceStackIdleReleaseMs), on the calling
+// thread. Arms: deadlines armed; cancels: armed deadlines cancelled; fires: deadline callbacks run; releases: stacks they
+// released.
+struct SharedDeviceStackIdleReleaseCounts
+{
+    uint64_t arms     = 0u;
+    uint64_t cancels  = 0u;
+    uint64_t fires    = 0u;
+    uint64_t releases = 0u;
+};
+[[nodiscard]] SharedDeviceStackIdleReleaseCounts GetSharedDeviceStackIdleReleaseCountsForTest() noexcept;
+[[nodiscard]] bool IsSharedDeviceStackIdleReleaseArmedForTest() noexcept;
+// The idle time of deadlines armed after the call on the calling thread; 0 restores the product's 30 seconds.
+void SetSharedDeviceStackIdleTimeForTest(uint64_t idleMs) noexcept;
+// Called by the deadline on the calling thread when it fires, before it decides whether to release (null: none).
+void SetSharedDeviceStackIdleReleaseHookForTest(void (*hook)(void*), void* context) noexcept;
+#endif
 
 // W2.4: a window invalidated with InvalidateRect directly (a menu popup's rows), not through its host, no longer shows the
 // frame its host presented for the show.

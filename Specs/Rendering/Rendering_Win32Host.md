@@ -830,9 +830,26 @@ on the thread (W2.4, budget `G10`). Then the stack is kept, so the next native p
 creates no device. A kept stack is released when the last such `EmbeddedHost` detaches and no native host is attached, at
 thread exit (not during process shutdown, which leaves graphics objects to `ExitProcess`), and by its retained-resource
 drop (registry row `SharedDeviceStack.retained`, which counts it only while no native host uses it and releases it only
-then), and by `ReleaseRetainedNativeDeviceStack()`, which an application calls on the thread to give the memory back (it does nothing while a native host is attached). The next native attachment finds a kept stack whose device was removed while idle and replaces it, so the session
-after a device loss creates exactly one stack; one made under the other device policy (`forceWarp`) is replaced too, as if
-there were none, since the final attachment released that policy. Nothing is created early: a thread that never attaches a
+then), and by `ReleaseRetainedNativeDeviceStack()`, which an application calls on the thread to give the memory back (it does nothing while a native host is attached).
+
+It is also released after it has been idle (developer's decision of 1 December 2026): 30 seconds after the last native
+attachment on the thread went while the stack stayed kept, if no native attachment registered since, DxUi releases exactly
+what `ReleaseRetainedNativeDeviceStack()` releases. The idle time is an internal constant, not a setting. The deadline is one
+one-shot timer of the thread's native wake source (the dispatcher's message-only window, the one that wakes native hosts
+for their deadlines), armed when the last native attachment goes and the stack stays kept, and cancelled when a native
+attachment registers, by `ReleaseRetainedNativeDeviceStack()` and the retained-resource drop, when the last `EmbeddedHost`
+of the thread detaches or is destroyed, and at thread exit. It is never periodic: with no kept stack, and once the deadline
+has fired or been cancelled, nothing is armed and the thread has no wake from it. It runs on the stack's thread through that
+thread's message dispatch, so a native attachment made on the thread before it runs (even one the firing itself causes)
+holds the stack and it releases nothing; it runs no callback after its owner is gone. A thread that dispatches no messages
+never runs it and keeps the stack as without the idle release, until one of the other releases above. Consequences: native
+popups closer together than the idle time still create no device (`G10` keeps its meaning for them); the first popup after
+an idle release creates one stack again, and its first frame takes about 105 ms on the hardware measured against about
+1.5 ms on a kept stack (W2.4's probe; about 101 ms against 5 to 6 ms in DxUi, from the attach with window creation to the
+first frame rendered for the show). Nothing listens for a device loss while the stack is idle: a kept stack whose
+device was removed is released at the idle deadline at the latest, and the next native attachment that finds it before then
+replaces it, so the session after a device loss creates exactly one stack; one made under the other device policy
+(`forceWarp`) is replaced too, as if there were none, since the final attachment released that policy. Nothing is created early: a thread that never attaches a
 native host never has a stack. At most one stack exists per thread. The stack stays native-host state: an `EmbeddedHost`
 never draws its surface with it, and its own `ReplaceDevice` does not affect it
 ([embedded D3D11](Rendering_EmbeddedD3D11.md#graphics-and-lifetime)). What a kept stack costs and saves is in the

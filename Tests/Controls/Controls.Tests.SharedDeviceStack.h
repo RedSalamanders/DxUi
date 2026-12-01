@@ -8,3 +8,14 @@ void TestSharedDeviceStackReleasedWithTheLastEmbeddedHost();
 void TestSharedDeviceStackDeviceLossWhileIdle();
 void TestSharedDeviceStackRegistryRowCountsAndDrops();
 void TestSharedDeviceStackNativeHostUnaffected();
+// The idle release of the kept stack (developer's decision of 1 December 2026), with the idle time shortened by its
+// diagnostics seam. The last one runs on the default adapter (hardware where there is one): a shown popup, off screen and
+// non-activating, and the memory and first-frame figures it prints.
+void TestSharedDeviceStackReleasedAfterIdle();
+void TestSharedDeviceStackReopenBeforeIdleCreatesNoDevice();
+void TestSharedDeviceStackReopenAfterIdleCreatesOneDevice();
+void TestSharedDeviceStackIdleKeptWhileNativeHostAttached();
+void TestSharedDeviceStackIdleDeadlineCancelled();
+void TestSharedDeviceStackIdleArmsOncePerIdlePeriod();
+void TestSharedDeviceStackIdleDeadlineAtNativeAttach();
+void TestSharedDeviceStackIdleReleaseMemoryOnHardware();

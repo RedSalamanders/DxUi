@@ -457,12 +457,17 @@ The [sample host](../Samples/EmbeddedControls/Main.cpp) demonstrates application
 A native popup you open from an embedded application (a `ContextMenu` on your own window) is a native host and renders with
 its thread's own native device stack, never with your device. While an `EmbeddedHost` is attached on that thread, DxUi
 keeps that stack after the menu closes, so each later menu opens without creating a device (about 100 ms saved per menu on
-the hardware measured). After your first menu the thread therefore holds it: on that hardware, measured in DxUi, about 41
-to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video memory
-([measurement](../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)). It is released when your last view on
-the thread detaches, when the thread exits, and on device loss. A thread that never opens a native popup never has one.
-To give the memory back earlier, call `DxUi::ReleaseRetainedNativeDeviceStack()` on that thread while no native window host
-or popup is open there (it returns false and does nothing otherwise); the next menu creates the stack again. The views' `ReplaceDevice` does not affect it, and nothing of it touches your device or immediate context
+the hardware measured). After a menu the thread therefore holds it: on that hardware, measured in DxUi, about 40 to 43 MiB
+of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video memory
+([measurement](../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)). DxUi releases it 30 seconds after the last
+native menu, popup or window host of the thread closed (the thread's message loop runs that deadline; a thread that
+dispatches no messages keeps the stack), so menus opened closer together than that create no device and the first menu
+after a release creates the stack again (its first frame then takes about 105 ms on that hardware instead of about
+1.5 ms). It is also released when your last view on the thread detaches and when the thread exits. A kept stack whose
+device was removed is released at that idle deadline at the latest, and the next menu replaces it. A thread that never
+opens a native popup never has one. To give the memory back earlier, call `DxUi::ReleaseRetainedNativeDeviceStack()` on
+that thread while no native window host or popup is open there (it returns false and does nothing otherwise); the next menu
+creates the stack again. The views' `ReplaceDevice` does not affect it, and nothing of it touches your device or immediate context
 ([contract](../Specs/Rendering/Rendering_Win32Host.md#shared-device-stack)).
 
 ### Video memory

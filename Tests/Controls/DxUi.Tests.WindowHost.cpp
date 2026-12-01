@@ -7925,6 +7925,14 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestSharedDeviceStackDeviceLossWhileIdle);
     DXUI_RUN_TEST(TestSharedDeviceStackRegistryRowCountsAndDrops);
     DXUI_RUN_TEST(TestSharedDeviceStackNativeHostUnaffected);
+    DXUI_RUN_TEST(TestSharedDeviceStackReleasedAfterIdle);
+    DXUI_RUN_TEST(TestSharedDeviceStackReopenBeforeIdleCreatesNoDevice);
+    DXUI_RUN_TEST(TestSharedDeviceStackReopenAfterIdleCreatesOneDevice);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleKeptWhileNativeHostAttached);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleDeadlineCancelled);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleArmsOncePerIdlePeriod);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleDeadlineAtNativeAttach);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleReleaseMemoryOnHardware);
     DXUI_RUN_TEST(TestVideoMemoryMinimizedWindowWithinBudgetOnHardware);
     DXUI_RUN_TEST(TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware);
     DXUI_RUN_TEST(TestVideoMemoryRestorePresentsAWholeFrame);

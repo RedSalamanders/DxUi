@@ -64,10 +64,15 @@ A native popup the application opens on the view's thread (a `ContextMenu` on it
 with that thread's shared native device stack, never with the view's device, as the
 [Win32 host contract](Rendering_Win32Host.md#shared-device-stack) states. While at least one `EmbeddedHost` is attached on
 the thread, that stack is kept after the popup closes, so later menus create no device; it is released when the last such
-view detaches and no native host is attached, at thread exit, on device loss and by the retained-resource drop. Nothing is
-created early: a thread that never opens a native popup never has one. The stack stays native-host state: the view creates
-no device, swap chain, window, timer or thread for it, never draws its own surface with it, and the stack never touches the
-application's device or immediate context; the view's `ReplaceDevice` does not affect it.
+view detaches and no native host is attached, at thread exit, by the retained-resource drop and
+`ReleaseRetainedNativeDeviceStack()`, and 30 seconds after the last native popup or host of the thread closed, on a thread
+that dispatches messages. Nothing listens for a device loss while it is kept: a stack whose device was removed is released
+at that idle deadline at the latest, and the next native popup that finds it earlier replaces it. Nothing is created early:
+a thread that never opens a native popup never has one. The idle deadline is a one-shot timer of the native hosts' own wake
+source on the thread (armed when the last native popup closes, never periodic), not the view's. The stack stays
+native-host state: the view creates no device, swap chain, window, timer or thread for it, never draws its own surface with
+it, and the stack never touches the application's device or immediate context; the view's `ReplaceDevice` does not affect
+it.
 
 Device replacement and detach release the view's owned targets, surfaces and graphics references without calling
 ClearState or Flush on the application's supplied immediate context. Native swap-chain retirement owns that

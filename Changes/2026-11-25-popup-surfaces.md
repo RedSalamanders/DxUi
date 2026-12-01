@@ -18,8 +18,8 @@
   - Native device stack (budget G10): while an `EmbeddedHost` is attached on a thread, the thread's native device stack
     (D3D11, DXGI, Direct2D and DirectComposition devices) is kept after its last native host or popup detaches, so each
     later native menu of an embedded-only application opens without creating a device (about 100 ms per menu on the
-    hardware measured, for about 41 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video
+    hardware measured, for about 40 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video
     memory held, measured in DxUi in x64 Release on an RTX 5080). It is released when the
-    last such view detaches with no native host attached, at thread exit, on device loss, by the retained-resource drop
+    last such view detaches with no native host attached, at thread exit, by the retained-resource drop
     (registry row `SharedDeviceStack.retained`) and by the new `DxUi::ReleaseRetainedNativeDeviceStack()` (additive).
     Nothing is created early, and the embedded host still creates and uses no device of its own.

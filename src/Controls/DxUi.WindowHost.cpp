@@ -794,6 +794,90 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
     resourcesByThread.clear();
 }
 
+// W2.4 (developer's decision of 1 December 2026): a kept stack that no native host has used for the idle time is released, as
+// ReleaseRetainedNativeDeviceStack releases it. One one-shot deadline on the owning thread's AnimationDispatcher (the thread's
+// native wake source: a message-only window and one coalescable one-shot timer), armed when the last native attachment goes
+// and the stack stays kept; cancelled when a native attachment registers, at ReleaseRetainedNativeDeviceStack and the
+// registry's drop, when the last EmbeddedHost of the thread detaches and at thread exit. Never periodic: with no kept stack,
+// and once the deadline has fired or been cancelled, nothing is armed. The callback has no context: it finds the stack by its
+// thread, under the registry's lock, and releases only a stack that no native host uses at that moment. A thread that
+// dispatches no messages never runs it, and keeps the stack as before. Rendering_Win32Host.md, "Shared device stack".
+constexpr uint64_t kSharedDeviceStackIdleReleaseMs        = 30'000u;
+thread_local uint64_t t_sharedDeviceStackIdleSubscription = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+thread_local uint64_t t_sharedDeviceStackIdleMsForTest = 0u; // 0: kSharedDeviceStackIdleReleaseMs
+thread_local SharedDeviceStackIdleReleaseCounts t_sharedDeviceStackIdleCounts{};
+thread_local void (*t_sharedDeviceStackIdleHookForTest)(void*) = nullptr;
+thread_local void* t_sharedDeviceStackIdleHookContextForTest   = nullptr;
+#endif
+
+void CancelSharedDeviceStackIdleRelease() noexcept
+{
+    const uint64_t subscription = std::exchange(t_sharedDeviceStackIdleSubscription, 0u);
+    if (subscription == 0u)
+        return;
+    // At thread exit the dispatcher may already be gone: it dropped the subscription without calling it.
+    if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+        dispatcher->Unsubscribe(subscription);
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++t_sharedDeviceStackIdleCounts.cancels;
+#endif
+}
+
+Ui::AnimationDispatcher::Wake SharedDeviceStackIdleDeadline(void*, uint64_t) noexcept
+{
+    const uint64_t subscription = std::exchange(t_sharedDeviceStackIdleSubscription, 0u);
+    if (subscription != 0u)
+        if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+            dispatcher->Unsubscribe(subscription);
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++t_sharedDeviceStackIdleCounts.fires;
+    if (t_sharedDeviceStackIdleHookForTest)
+        t_sharedDeviceStackIdleHookForTest(t_sharedDeviceStackIdleHookContextForTest);
+#endif
+    // A native attachment registered before this point (on this thread, so in order) holds the stack: it is not released.
+    bool released = false;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        if (const auto it = resourcesByThread.find(GetCurrentThreadId());
+            it != resourcesByThread.end() && it->second.attachedHostCount == 0u && it->second.d3dDevice)
+        {
+            ResetSharedWindowHostGraphicsResourcesLocked(it->second);
+            released = true;
+        }
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (released)
+        ++t_sharedDeviceStackIdleCounts.releases;
+#else
+    static_cast<void>(released);
+#endif
+    return {};
+}
+
+// After the last native detach on `threadId`: arms the deadline when the stack stays kept and the calling thread owns it.
+void ArmSharedDeviceStackIdleRelease(DWORD threadId) noexcept
+{
+    if (threadId != GetCurrentThreadId() || t_sharedDeviceStackIdleSubscription != 0u || RetainedSharedDeviceStacks(threadId) == 0u)
+        return;
+    auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+    if (! dispatcher)
+        return;
+    uint64_t idleMs = kSharedDeviceStackIdleReleaseMs;
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_sharedDeviceStackIdleMsForTest != 0u)
+        idleMs = t_sharedDeviceStackIdleMsForTest;
+#endif
+    const Ui::AnimationDispatcher::Wake wake{Ui::AnimationDispatcher::WakeKind::Deadline, dispatcher->GetCurrentTickMs() + idleMs};
+    // No window or no subscription (out of resources): nothing is armed and the stack stays kept, as before the idle release.
+    t_sharedDeviceStackIdleSubscription = dispatcher->SubscribeSchedule(&SharedDeviceStackIdleDeadline, nullptr, wake);
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_sharedDeviceStackIdleSubscription != 0u)
+        ++t_sharedDeviceStackIdleCounts.arms;
+#endif
+}
+
 // W2.4: a thread that may keep a shared stack past its last native host releases it when the thread exits (not during process
 // shutdown, when graphics objects are left to ExitProcess as everywhere else).
 struct SharedDeviceStackThreadExit final
@@ -812,6 +896,7 @@ struct SharedDeviceStackThreadExit final
         const Failure::Scope failureScope(std::nothrow);
         if (! failureScope.IsActive())
             return;
+        CancelSharedDeviceStackIdleRelease();
         const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
         auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
         if (const auto it = resourcesByThread.find(GetCurrentThreadId()); it != resourcesByThread.end() && it->second.attachedHostCount == 0u)
@@ -1684,6 +1769,8 @@ bool ControlHost::Attach(HWND hwnd, const AttachOptions& options) noexcept
         Debug::Error(L"DxUi::ControlHost: attachment ownership/registry reservation failed ({})", GetLastError());
         return false;
     }
+    // W2.4: this attachment uses the kept stack, if any: its idle deadline is cancelled (this is the stack's own thread).
+    CancelSharedDeviceStackIdleRelease();
     Ui::AnimationDispatcher::GetInstance().RetainIdleWindow();
     _attachmentOwnerThreadId = windowThreadId;
 
@@ -1864,6 +1951,10 @@ void ControlHost::Detach(bool processExit) noexcept
         // while its own controls/resources are still destructing.
         if (ReleaseSharedWindowHostAttachment(this, attachmentOwnerThreadId))
         {
+            // W2.4: the last native attachment went; a stack kept for an EmbeddedHost is released after the idle time
+            // (subscribed before the window is retired, so the dispatcher keeps its window for the deadline).
+            if (! processExit)
+                ArmSharedDeviceStackIdleRelease(attachmentOwnerThreadId);
             // DestroyWindow can reenter native dispatch; the registry locks have
             // already been released and all controls have relinquished subscriptions.
             if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
@@ -10436,14 +10527,21 @@ void NoteEmbeddedHostAttachedToThread(DWORD threadId) noexcept
 
 void NoteEmbeddedHostDetachedFromThread(DWORD threadId) noexcept
 {
-    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
-    auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
-    const auto it           = resourcesByThread.find(threadId);
-    if (it == resourcesByThread.end() || it->second.embeddedHostCount == 0u)
-        return;
-    // The last EmbeddedHost of a thread with no native host: the retained stack (if any) goes with it.
-    if (--it->second.embeddedHostCount == 0u && it->second.attachedHostCount == 0u)
-        resourcesByThread.erase(it);
+    bool lastEmbeddedHost = false;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        const auto it           = resourcesByThread.find(threadId);
+        if (it == resourcesByThread.end() || it->second.embeddedHostCount == 0u)
+            return;
+        lastEmbeddedHost = --it->second.embeddedHostCount == 0u;
+        // The last EmbeddedHost of a thread with no native host: the retained stack (if any) goes with it.
+        if (lastEmbeddedHost && it->second.attachedHostCount == 0u)
+            resourcesByThread.erase(it);
+    }
+    // Nothing is kept any more: the idle deadline (armed only on the stack's own thread) has nothing to release.
+    if (lastEmbeddedHost && threadId == GetCurrentThreadId())
+        CancelSharedDeviceStackIdleRelease();
 }
 
 size_t RetainedSharedDeviceStacks(DWORD threadId) noexcept
@@ -10456,6 +10554,9 @@ size_t RetainedSharedDeviceStacks(DWORD threadId) noexcept
 
 void DropRetainedSharedDeviceStack(DWORD threadId) noexcept
 {
+    // The registry's drop and ReleaseRetainedNativeDeviceStack release now what the idle deadline would release later.
+    if (threadId == GetCurrentThreadId())
+        CancelSharedDeviceStackIdleRelease();
     const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
     auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
     if (const auto it = resourcesByThread.find(threadId); it != resourcesByThread.end() && it->second.attachedHostCount == 0u)
@@ -10468,10 +10569,37 @@ bool ReleaseRetainedNativeDeviceStack() noexcept
 {
     const DWORD thread = GetCurrentThreadId();
     if (RetainedSharedDeviceStacks(thread) == 0u)
+    {
+        // Nothing kept now (a native host uses the stack, or there is none): no idle deadline can be pending either.
+        CancelSharedDeviceStackIdleRelease();
         return false;
+    }
     DropRetainedSharedDeviceStack(thread);
     return true;
 }
+
+#if DXUI_ENABLE_DIAGNOSTICS
+SharedDeviceStackIdleReleaseCounts GetSharedDeviceStackIdleReleaseCountsForTest() noexcept
+{
+    return t_sharedDeviceStackIdleCounts;
+}
+
+bool IsSharedDeviceStackIdleReleaseArmedForTest() noexcept
+{
+    return t_sharedDeviceStackIdleSubscription != 0u;
+}
+
+void SetSharedDeviceStackIdleTimeForTest(uint64_t idleMs) noexcept
+{
+    t_sharedDeviceStackIdleMsForTest = idleMs;
+}
+
+void SetSharedDeviceStackIdleReleaseHookForTest(void (*hook)(void*), void* context) noexcept
+{
+    t_sharedDeviceStackIdleHookForTest        = hook;
+    t_sharedDeviceStackIdleHookContextForTest = context;
+}
+#endif
 
 #if DXUI_ENABLE_DIAGNOSTICS
 void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept

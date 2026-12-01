@@ -8346,7 +8346,9 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
 
 // Releases the calling thread's native device stack that DxUi keeps between native popups while an EmbeddedHost is attached
 // on the thread (Specs/Rendering/Rendering_Win32Host.md, "Shared device stack"). Does nothing, and returns false, while a
-// native host or popup is attached on the thread or when none is kept. The next native popup creates a stack again.
+// native host or popup is attached on the thread or when none is kept. The next native popup creates a stack again. DxUi also
+// releases a kept stack by itself 30 seconds after the thread's last native host or popup detached, on a thread that
+// dispatches messages; this call releases it earlier.
 bool ReleaseRetainedNativeDeviceStack() noexcept;
 
 // The video memory the process uses on the adapter of the calling thread's native device stack, as

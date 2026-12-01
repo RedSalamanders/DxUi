@@ -112,7 +112,7 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
             // The shared native device stack of the host's thread, kept past its last native host or popup while an EmbeddedHost
             // is attached on the thread (W2.4; DxUi.WindowHost.cpp, SharedWindowHostGraphicsResources): at most one per thread,
             // counted only while no native host uses it. Its memory belongs to the D3D11, Direct2D and DirectComposition
-            // devices and is not readable (about 41 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of
+            // devices and is not readable (about 40 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of
             // non-local video memory on hardware, W2.4 receipt), so the row has no byte count. Its drop releases it when no
             // native host is attached.
             {"SharedDeviceStack.retained",
