@@ -9418,11 +9418,15 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
         case UIA_HasKeyboardFocusPropertyId: *outValue = VariantFromBool(record->controlVisible && record->controlHasFocus); return S_OK;
         case UIA_IsOffscreenPropertyId:
         {
-            // A menu keeps a row its viewport scrolled away as a semantic element, so that UIA focus can reveal it, and
-            // publishes no visible rectangle for it: that row is offscreen.
-            const bool scrolledAway = record->controlVisible && _target && _target->menuPopup &&
-                                      ! FindSnapshotFragmentBounds(*snapshot, AccessibilityFragmentKind::Control, record->path, 0u, 0u, 0u).has_value();
-            *outValue               = VariantFromBool(! record->controlVisible || scrolledAway);
+            // A control stays a semantic element while the viewport of an ancestor ScrollPanel shows none of it, as a menu
+            // keeps a row its viewport scrolled away so that UIA focus can reveal it. The snapshot publishes no visible
+            // rectangle for it (BoundingRectangle is empty): it is offscreen. A root element that stands for its single
+            // control keeps the window's rectangle when that control has none, so it follows the control only in a menu
+            // popup, as before.
+            const bool followsBounds = _kind == AccessibilityFragmentKind::Control || (_target && _target->menuPopup);
+            const bool scrolledAway  = record->controlVisible && followsBounds &&
+                                       ! FindSnapshotFragmentBounds(*snapshot, AccessibilityFragmentKind::Control, record->path, 0u, 0u, 0u).has_value();
+            *outValue                = VariantFromBool(! record->controlVisible || scrolledAway);
             return S_OK;
         }
         case UIA_IsPasswordPropertyId: *outValue = VariantFromBool(record->controlVisible && record->controlIsPassword); return S_OK;
