@@ -3339,8 +3339,8 @@ void LayoutScopeAccess::ResolveBelowWithoutChecks(ControlHost& host, const Contr
         if (index >= host._deferredMeasures.size())
             continue;
         ControlHost::DeferredMeasure& entry = host._deferredMeasures[index];
-        Control* const queued                = entry.lifetime.expired() ? nullptr : entry.control;
-        bool below                           = false;
+        Control* const queued               = entry.lifetime.expired() ? nullptr : entry.control;
+        bool below                          = false;
         for (const Control* at = queued; at && ! below; at = at->_parent)
             below = at == &control;
         if (! below)

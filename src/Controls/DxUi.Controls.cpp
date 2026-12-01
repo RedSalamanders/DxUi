@@ -2598,8 +2598,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         // bounds, the resolution of deferred assignments, a child's visit) may destroy this control, its children or the root,
         // or move them: after each one the lifetime is checked first, then the root and the host, and only then is anything
         // of the control read again. No child pointer is kept across such a call.
-        const auto current  = [&]() noexcept { return ! lifetime.expired() && rootCurrent() && control.GetHost() == this; };
-        const bool visible  = ancestorsVisible && control.IsVisible();
+        const auto current = [&]() noexcept { return ! lifetime.expired() && rootCurrent() && control.GetHost() == this; };
+        const bool visible = ancestorsVisible && control.IsVisible();
         if (visible && control._intrinsicLayoutEnabled && control._intrinsicLayoutPending)
         {
             ++Detail::Work().layout.intrinsicArrangements;

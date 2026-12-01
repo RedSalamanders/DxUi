@@ -50,7 +50,6 @@ void Print(const std::string& text)
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
 
-
 [[nodiscard]] uint64_t EnvNumber(const wchar_t* name, uint64_t fallback)
 {
     wchar_t value[32]{};
@@ -66,9 +65,9 @@ struct View
     GraphicsFixture graphics;
     std::shared_ptr<GraphicsDevice> device;
     EmbeddedHost view;
-    UINT width  = 800u;
-    UINT height = 600u;
-    float dpi   = 96.0f;
+    UINT width              = 800u;
+    UINT height             = 600u;
+    float dpi               = 96.0f;
     uint64_t failedPrepares = 0u;
     HRESULT lastFailure     = S_OK;
     View()
@@ -93,7 +92,9 @@ struct View
             ++failedPrepares;
             lastFailure = hr;
             if (failedPrepares <= 5u)
-                std::cerr << std::format("      [W6.3 twins] Prepare failed {:#x} ({} prepare)\n", static_cast<uint32_t>(hr), Detail::LayoutScopePruningEnabled() ? "scoped" : "eager");
+                std::cerr << std::format("      [W6.3 twins] Prepare failed {:#x} ({} prepare)\n",
+                                         static_cast<uint32_t>(hr),
+                                         Detail::LayoutScopePruningEnabled() ? "scoped" : "eager");
         }
     }
     // Turns until the view asks for nothing more, at most `limit`.
@@ -161,13 +162,13 @@ void AssignTarget(World& world, size_t target, uint32_t value);
 class Assigning final : public Control
 {
 public:
-    World* world       = nullptr;
-    Hook hook          = Hook::Content;
-    size_t target      = 0u;
-    uint32_t value     = 0u;
-    mutable bool armed = false;
+    World* world           = nullptr;
+    Hook hook              = Hook::Content;
+    size_t target          = 0u;
+    uint32_t value         = 0u;
+    mutable bool armed     = false;
     mutable uint64_t fired = 0u;
-    int self           = 1;
+    int self               = 1;
     explicit Assigning(Hook kind) noexcept : hook(kind)
     {
         if (hook == Hook::Content)
@@ -226,11 +227,11 @@ private:
 class AssigningOwner final : public Panel
 {
 public:
-    World* world      = nullptr;
-    size_t target     = 0u;
-    uint32_t value    = 0u;
-    bool armed        = false;
-    uint64_t fired    = 0u;
+    World* world   = nullptr;
+    size_t target  = 0u;
+    uint32_t value = 0u;
+    bool armed     = false;
+    uint64_t fired = 0u;
     AssigningOwner()
     {
         EnableIntrinsicLayout();
@@ -299,16 +300,16 @@ struct World
     std::vector<bool> dead;        // destroyed (a PageHost replaced its page)
     std::vector<Panel*> parentOf;  // the parent panel as built (nullptr: none, or moved)
     std::vector<size_t> targets;   // indices into `all` an assignment may reach
-    std::vector<size_t> assigners;    // Assigning or AssigningOwner indices
+    std::vector<size_t> assigners; // Assigning or AssigningOwner indices
     std::vector<size_t> panels;    // FlexPanel indices (probe measures, gap edits, leaf hosts)
     std::vector<size_t> movable;   // leaves that may be taken out
     std::vector<size_t> flakies;
-    PageHost* pages             = nullptr;
-    size_t pageOccupant         = SIZE_MAX;
+    PageHost* pages     = nullptr;
+    size_t pageOccupant = SIZE_MAX;
     std::unique_ptr<Control> limbo;
-    size_t limboIndex           = SIZE_MAX;
-    bool scoped                 = true;
-    uint64_t assignments        = 0u;
+    size_t limboIndex    = SIZE_MAX;
+    bool scoped          = true;
+    uint64_t assignments = 0u;
     size_t Add(Control* control, Panel* parent = nullptr)
     {
         all.push_back(control);
@@ -434,8 +435,8 @@ void BuildFlexBranch(World& world, FlexPanel& panel, Rng& rng, int depth, Panel*
             BuildFlexBranch(world, *panel.AddChild<FlexPanel>(), rng, depth + 1, &panel);
         else if (depth < 3 && kind == 3u)
         {
-            auto* owner  = panel.AddChild<AssigningOwner>();
-            owner->world = &world;
+            auto* owner     = panel.AddChild<AssigningOwner>();
+            owner->world    = &world;
             const size_t at = world.Add(owner);
             world.assigners.push_back(at);
             RequireSucceeded(panel.SetChildOptions(owner, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(160.0f, 90.0f)}), "W6.3 twins owner size");
@@ -502,7 +503,6 @@ void BuildWorld(World& world, uint64_t seed)
     }
 }
 
-
 // One operation, identical in both worlds (indices into the same-shaped lists).
 std::string ApplyOp(World& world, uint32_t kind, uint32_t a, uint32_t b, uint32_t c)
 {
@@ -542,9 +542,7 @@ std::string ApplyOp(World& world, uint32_t kind, uint32_t a, uint32_t b, uint32_
             }
             return "arm" + names;
         }
-        case 2u:
-            AssignTarget(world, world.targets[a % world.targets.size()], b);
-            return std::format("edit {}", world.targets[a % world.targets.size()]);
+        case 2u: AssignTarget(world, world.targets[a % world.targets.size()], b); return std::format("edit {}", world.targets[a % world.targets.size()]);
         case 3u:
         {
             const size_t at = 1u + a % (world.all.size() - 1u);
@@ -606,8 +604,8 @@ std::string ApplyOp(World& world, uint32_t kind, uint32_t a, uint32_t b, uint32_
             for (size_t index = 0u; index < children.size(); ++index)
                 if (children[index].get() == leaf)
                 {
-                    world.limbo      = parent->TakeChild(index);
-                    world.limboIndex = at;
+                    world.limbo        = parent->TakeChild(index);
+                    world.limboIndex   = at;
                     world.parentOf[at] = nullptr;
                     static_cast<void>(parent->CompactChildren());
                     break;
@@ -801,7 +799,14 @@ void TestRandomizedCallbackTwinsAgreeWithAFullRelayout()
                 });
             ++total;
             if (EnvNumber(L"DXUI_LAYOUT_TWINS_TRACE", 0u) != 0u)
-                Print(std::format("    [W6.3 twins] trace seed {:#x} step {}: turns {} (eager {}), fired {} (eager {}): {}\n", seed, step, turns[0], turns[1], fired[0], fired[1], names[0]));
+                Print(std::format("    [W6.3 twins] trace seed {:#x} step {}: turns {} (eager {}), fired {} (eager {}): {}\n",
+                                  seed,
+                                  step,
+                                  turns[0],
+                                  turns[1],
+                                  fired[0],
+                                  fired[1],
+                                  names[0]));
             ++turnDelta[turns[0] - turns[1]];
             moreTurns += turns[0] > turns[1] ? 1u : 0u;
             fewerTurns += turns[0] < turns[1] ? 1u : 0u;
@@ -860,7 +865,7 @@ void TestRandomizedCallbackTwinsAgreeWithAFullRelayout()
                 for (size_t index = 0u; index < (std::min)(bounds[0].size(), freshBounds[0].size()); ++index)
                 {
                     const bool sStale = ! SameRect(bounds[0][index], freshBounds[0][index]);
-                    const bool e = index < freshBounds[1].size() && ! SameRect(bounds[1][index], freshBounds[1][index]);
+                    const bool e      = index < freshBounds[1].size() && ! SameRect(bounds[1][index], freshBounds[1][index]);
                     scopedStale += sStale ? 1u : 0u;
                     eagerStale += e ? 1u : 0u;
                     if ((sStale || e) && reference.size() < 2000u)
@@ -880,7 +885,8 @@ void TestRandomizedCallbackTwinsAgreeWithAFullRelayout()
                 if ((scopedWrong && seedFailures < 6u) || (! scopedWrong && printed < 12u))
                 {
                     ++printed;
-                    Print(std::format("    [W6.3 twins] seed {:#x} step {}: {} differ, answers {}, turns {} (eager {}), fired {}/{} unfired {}/{}, verify mismatches {}{} after {}\n{}{}",
+                    Print(std::format("    [W6.3 twins] seed {:#x} step {}: {} differ, answers {}, turns {} (eager {}), fired {}/{} unfired {}/{}, verify "
+                                      "mismatches {}{} after {}\n{}{}",
                                       seed,
                                       step,
                                       differ,

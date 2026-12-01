@@ -97,15 +97,15 @@ struct View
 // Where the application code runs.
 enum class Path : uint8_t
 {
-    ContentPreparation, // the control's PrepareContent, in the walk
-    VisualPreparation,  // the control's PrepareVisualContent, in the walk
-    OwnerLayout,        // the control's PrepareIntrinsicLayout (an application owner), in the walk
-    SizeCallback,       // the control's OnBoundsChanged, in its parent FlexPanel's arrangement
-    OpeningResolution,  // its MeasureOverride, run by the check of the resolution that opens the pass
-    WalkResolution,     // its MeasureOverride, run by the check of the resolution the walk makes before entering a child
-    ArrangementResolution, // its MeasureOverride, run by a resolution inside an earlier branch's arrangement
+    ContentPreparation,      // the control's PrepareContent, in the walk
+    VisualPreparation,       // the control's PrepareVisualContent, in the walk
+    OwnerLayout,             // the control's PrepareIntrinsicLayout (an application owner), in the walk
+    SizeCallback,            // the control's OnBoundsChanged, in its parent FlexPanel's arrangement
+    OpeningResolution,       // its MeasureOverride, run by the check of the resolution that opens the pass
+    WalkResolution,          // its MeasureOverride, run by the check of the resolution the walk makes before entering a child
+    ArrangementResolution,   // its MeasureOverride, run by a resolution inside an earlier branch's arrangement
     ResolutionOfAResolution, // its MeasureOverride, queued by another control's MeasureOverride that a check runs
-    ApplicationMeasure, // its MeasureOverride, run by the resolution of an application's Measure of the root
+    ApplicationMeasure,      // its MeasureOverride, run by the resolution of an application's Measure of the root
     Count
 };
 constexpr std::array<const char*, static_cast<size_t>(Path::Count)> kPathNames{"content preparation",
@@ -146,8 +146,8 @@ constexpr std::array<const char*, static_cast<size_t>(Change::Count)> kChangeNam
 
 [[nodiscard]] bool IsMeasurePath(Path path) noexcept
 {
-    return path == Path::OpeningResolution || path == Path::WalkResolution || path == Path::ArrangementResolution ||
-           path == Path::ResolutionOfAResolution || path == Path::ApplicationMeasure;
+    return path == Path::OpeningResolution || path == Path::WalkResolution || path == Path::ArrangementResolution || path == Path::ResolutionOfAResolution ||
+           path == Path::ApplicationMeasure;
 }
 
 // The control whose callback changes the tree: a fixed size (the check measures and finds it unchanged, so it runs the
@@ -157,8 +157,8 @@ class Actor final : public Panel
 public:
     Path path = Path::ContentPreparation;
     std::function<void()> change;
-    mutable bool armed       = false;
-    uint64_t* fired          = nullptr;
+    mutable bool armed = false;
+    uint64_t* fired    = nullptr;
     explicit Actor(Path kind) noexcept : path(kind)
     {
         if (path == Path::ContentPreparation)
@@ -358,11 +358,11 @@ struct HostPair
         root = std::make_unique<Panel>();
     else
         root = std::make_unique<FlexPanel>();
-    Panel* r            = root.get();
-    auto* b0            = r->AddChild<FlexPanel>();
-    auto* b1            = r->AddChild<FlexPanel>();
-    auto* b2            = r->AddChild<FlexPanel>();
-    PageHost* pagesA    = r->AddChild<PageHost>();
+    Panel* r                = root.get();
+    auto* b0                = r->AddChild<FlexPanel>();
+    auto* b1                = r->AddChild<FlexPanel>();
+    auto* b2                = r->AddChild<FlexPanel>();
+    PageHost* pagesA        = r->AddChild<PageHost>();
     const bool needsTrigger = path == Path::WalkResolution || path == Path::ArrangementResolution || path == Path::ResolutionOfAResolution;
     for (FlexPanel* branch : {b0, b1, b2})
         static_cast<void>(branch->SetOrientation(StackOrientation::Horizontal));
@@ -374,8 +374,7 @@ struct HostPair
         pagesA->SetBounds(D2D1::RectF(0.0f, 300.0f, 300.0f, 400.0f));
     }
     else
-        RequireSucceeded(static_cast<FlexPanel*>(r)->SetChildOptions(pagesA, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(300.0f, 100.0f)}),
-                         "W6.3 pages A");
+        RequireSucceeded(static_cast<FlexPanel*>(r)->SetChildOptions(pagesA, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(300.0f, 100.0f)}), "W6.3 pages A");
     auto* beforeLabel = b0->AddChild<Label>(L"Before");
     Trigger* trigger  = nullptr;
     if (needsTrigger)
@@ -386,8 +385,12 @@ struct HostPair
     auto* next       = b1->AddChild<Label>(L"Next");
     auto* afterLabel = b2->AddChild<Label>(L"After");
     actor->fired     = &outcome.fired;
-    const std::array<std::weak_ptr<int>, 6> lifetimes{
-        GetControlLifetimeToken(*r), GetControlLifetimeToken(*b0), GetControlLifetimeToken(*b1), GetControlLifetimeToken(*b2), GetControlLifetimeToken(*actor), GetControlLifetimeToken(*next)};
+    const std::array<std::weak_ptr<int>, 6> lifetimes{GetControlLifetimeToken(*r),
+                                                      GetControlLifetimeToken(*b0),
+                                                      GetControlLifetimeToken(*b1),
+                                                      GetControlLifetimeToken(*b2),
+                                                      GetControlLifetimeToken(*actor),
+                                                      GetControlLifetimeToken(*next)};
     ControlHost& hostA = viewA.Host();
     actor->change      = [&, change, r, b0, b1, b2, previous, actor, next, pagesA, pagesB]
     {
@@ -499,8 +502,8 @@ void TestTreeChangeFromAnyCallbackOfAPassAgreesWithTheEagerPass()
                     WithScopes(scoped, [&] { outcomes[scoped ? 0u : 1u] = RunScene(pairs[scoped ? 0u : 1u], path, change, plainRoot); });
                 const SceneOutcome& s = outcomes[0];
                 const SceneOutcome& e = outcomes[1];
-                bool same             = s.fired == 1u && e.fired == 1u && s.alive == e.alive && s.treeA.size() == e.treeA.size() &&
-                            s.treeB.size() == e.treeB.size() && s.idleA && s.idleB;
+                bool same = s.fired == 1u && e.fired == 1u && s.alive == e.alive && s.treeA.size() == e.treeA.size() && s.treeB.size() == e.treeB.size() &&
+                            s.idleA && s.idleB;
                 std::string detail;
                 for (size_t index = 0u; same && index < s.treeA.size(); ++index)
                     if (! SameRect(s.treeA[index], e.treeA[index]))
@@ -663,8 +666,8 @@ constexpr std::array<const char*, static_cast<size_t>(Place::Count)> kPlaceNames
         root = std::make_unique<Panel>();
     else
         root = std::make_unique<FlexPanel>();
-    const bool last         = place == Place::PlainEarlierLast;
-    const auto addRow       = [&](float top)
+    const bool last   = place == Place::PlainEarlierLast;
+    const auto addRow = [&](float top)
     {
         auto* row = root->AddChild<FlexPanel>();
         static_cast<void>(row->SetOrientation(StackOrientation::Horizontal));
@@ -672,9 +675,9 @@ constexpr std::array<const char*, static_cast<size_t>(Place::Count)> kPlaceNames
             row->SetBounds(D2D1::RectF(0.0f, top, 800.0f, top + 60.0f));
         return row;
     };
-    FlexPanel* first  = addRow(0.0f);
-    FlexPanel* second = addRow(70.0f);
-    FlexPanel* third  = last ? nullptr : addRow(140.0f);
+    FlexPanel* first   = addRow(0.0f);
+    FlexPanel* second  = addRow(70.0f);
+    FlexPanel* third   = last ? nullptr : addRow(140.0f);
     const bool earlier = place == Place::PlainEarlier || place == Place::PlainEarlierLast || place == Place::FlexEarlier || place == Place::FlexEarlierDeclared;
     FlexPanel* assigning = earlier ? second : first;
     FlexPanel* holding   = place == Place::FlexSameBranchBefore ? first : (earlier ? first : second);
@@ -721,9 +724,9 @@ void TestAssignmentDuringAPassTakesNoMoreTurnsThanTheEagerPass()
     uint64_t failing = 0u;
     for (size_t index = 0u; index < static_cast<size_t>(Place::Count); ++index)
     {
-        const auto place   = static_cast<Place>(index);
-        const TurnRow row  = RunTurnRow(kPlaceNames[index], [place](View& a, View& b, bool fresh) { return BuildPlacement(a, b, fresh, place); });
-        failing           += row.Holds() ? 0u : 1u;
+        const auto place  = static_cast<Place>(index);
+        const TurnRow row = RunTurnRow(kPlaceNames[index], [place](View& a, View& b, bool fresh) { return BuildPlacement(a, b, fresh, place); });
+        failing += row.Holds() ? 0u : 1u;
     }
     Require(failing == 0u, "W6.3: an assignment during a pass is laid out, in no more turns than the eager pass");
 }
@@ -744,9 +747,9 @@ void TestNestedPreparationFromACallbackAgreesWithTheEagerPass()
             static_cast<void>(rowA->SetOrientation(StackOrientation::Horizontal));
             Label* target = rowA->AddChild<Label>(fresh ? kLonger : L"Short");
             rowA->AddChild<Button>(L"Beside");
-            auto* triggerA = rootA->AddChild<Trigger>(TriggerKind::Content);
-            auto rootB     = std::make_unique<FlexPanel>();
-            auto* triggerB = rootB->AddChild<Trigger>(TriggerKind::Content);
+            auto* triggerA   = rootA->AddChild<Trigger>(TriggerKind::Content);
+            auto rootB       = std::make_unique<FlexPanel>();
+            auto* triggerB   = rootB->AddChild<Trigger>(TriggerKind::Content);
             triggerB->onFire = [target] { target->SetText(kLonger); };
             triggerA->onFire = [&a, &b, triggerB, reenterA]
             {
@@ -775,15 +778,16 @@ void TestNestedPreparationFromACallbackAgreesWithTheEagerPass()
 // A's next preparation lays it out as the eager pass does, in no more turns.
 void TestAssignmentDeferredOnAnotherHostDuringAPassIsLaidOut()
 {
-    const TurnRow row = RunTurnRow("assignment on view A from view B's pass", [](View& a, View& b, bool fresh) -> std::function<void()>
+    const TurnRow row = RunTurnRow("assignment on view A from view B's pass",
+                                   [](View& a, View& b, bool fresh) -> std::function<void()>
     {
         auto rootA = std::make_unique<FlexPanel>();
         auto* rowA = rootA->AddChild<FlexPanel>();
         static_cast<void>(rowA->SetOrientation(StackOrientation::Horizontal));
         Label* target = rowA->AddChild<Label>(fresh ? kLonger : L"Short");
         rowA->AddChild<Button>(L"Beside");
-        auto rootB      = std::make_unique<FlexPanel>();
-        auto* triggerB  = rootB->AddChild<Trigger>(TriggerKind::Content);
+        auto rootB       = std::make_unique<FlexPanel>();
+        auto* triggerB   = rootB->AddChild<Trigger>(TriggerKind::Content);
         triggerB->onFire = [target] { target->SetText(kLonger); };
         a.Host().SetRoot(std::move(rootA));
         b.Host().SetRoot(std::move(rootB));

@@ -1011,7 +1011,8 @@ void TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt()
         // In a row the verification reports it; placed by the failed owner itself it cannot (the limit), and the eager pass differs.
         holds = holds && (inRow ? bigStale.mismatches != 0u : bigStale.mismatches == 0u);
     }
-    Require(holds, "W6.3: the verification reports a stale control below an owner below a failed one, and only the eager comparison sees one the failed owner places");
+    Require(holds,
+            "W6.3: the verification reports a stale control below an owner below a failed one, and only the eager comparison sees one the failed owner places");
 }
 
 // The cost of the check after an application's own measure of the root at another width (300, sizing a window to its content):
