@@ -4,6 +4,10 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Document who trims the graphics device of an embedded view: a view makes one surface per pixel size, a driver may
+  keep internal buffers for the surfaces it released, and an application that renders views without presenting calls
+  `IDXGIDevice3::Trim` on its own device when it goes idle; DxUi never trims a borrowed device. Text of the hosting
+  guide and of the embedded rendering contract only: no code, test or gallery change.
 - Report UI Automation `IsOffscreen` for a control that the viewport of an ancestor `ScrollPanel` shows nothing of, in window and embedded hosts; it already had an empty `BoundingRectangle` and read as onscreen. A control the viewport cuts stays onscreen with the rectangle of its visible part. Two Accessibility tests read both properties through the in-process UI Automation client before and after three wheel notches.
 - Adopt the shared CI engine revision with the common exact-head candidate admission checks.
 - Keep the RedHome convergence links valid across plan archival.
