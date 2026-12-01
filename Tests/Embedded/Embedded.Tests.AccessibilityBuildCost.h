@@ -13,8 +13,8 @@
 //   finds each control it re-reads down its record's path, so it reads at most each such control's depth of children
 //   (accessibility.pathChildReads), never more than the controls a whole build reads. The reads before W8.3 searched each
 //   parent's children upward for the index: about 10^7 child reads per publication at 10,000 controls, more than a whole build.
-// Round 2 of the review (each test fails on the code before its fix unless it says it is coverage):
-// - Coverage of the review's probes: nested scroll scopes with a held old generation; a ScrollPanel as the root (right to
+// Round 2 (each test fails on the code before its fix unless it says it is coverage):
+// - Coverage of the probes: nested scroll scopes with a held old generation; a ScrollPanel as the root (right to
 //   left, a zero-height viewport, consumer classes derived from library classes); the label index across successors; a scroll
 //   while a geometry-only publication is held.
 // - A whole build reads below a hidden control only for a name that looks a label up (accessibility.hiddenLabelReads), and

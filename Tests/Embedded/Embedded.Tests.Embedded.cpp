@@ -2265,7 +2265,7 @@ __declspec(noinline) static int RunFunctionalTests()
         UnseenMotionTests::RunAll(gpu);
         return 0;
     }
-    // W3.4 review: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
+    // W3.4: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-unseen-motion-cost")
     {
         GraphicsFixture gpu;
@@ -2354,7 +2354,7 @@ __declspec(noinline) static int RunFunctionalTests()
     }
     if (__argc >= 3 && std::wstring_view(__wargv[1]) == L"--paint-region-cull-bench")
         return PaintRegionTests::RunCullBench(__argc, __wargv);
-    // Plan W4.10 alone: paint regions and culling (gates, the reach verifier, the regions oracle and the reviews' findings).
+    // Plan W4.10 alone: paint regions and culling (gates, the reach verifier, the regions oracle and the later findings).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-paint-regions")
     {
         PaintRegionTests::RunAll(gpu);

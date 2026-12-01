@@ -479,12 +479,12 @@ inline void TestUnseenMotionParity(GraphicsFixture& gpu)
     std::cout << "  embedded unseen-motion negative control: " << difference << '\n';
     Check(difference.find("pixels differ") != std::string::npos, "W3.4: motion shown one frame late differs from a scene that ticked it all along");
     // The first hold (scrolled out at step 3, held through step 4) is shown again at step 5: there the late frame must differ
-    // (W3.4 review: before the discovery walk kept motion tagged, nothing was held at steps 3-4 and the first difference was
+    // (W3.4: before the discovery walk kept motion tagged, nothing was held at steps 3-4 and the first difference was
     // step 25).
     Check(difference.starts_with("step 5 "), "W3.4: the negative control differs at the step that first shows held motion again");
 }
 
-// W3.4 review fix 4: a bar paused or disabled while held unseen freezes at the phase the clock gives it then, as a twin ticked
+// W3.4 fix 4: a bar paused or disabled while held unseen freezes at the phase the clock gives it then, as a twin ticked
 // all along does; shown again it paints that phase, not the one it had when it went out of view.
 inline void TestStoppedWhileUnseenFreezesAtTheClockPhase()
 {
@@ -535,13 +535,13 @@ inline void TestStoppedWhileUnseenFreezesAtTheClockPhase()
         std::cout << "  " << (disable ? "disabled" : "paused") << " while unseen: shown segment (" << shown.left << ", " << shown.right
                   << "), ticked-all-along twin (" << expected.left << ", " << expected.right << ")\n";
         Check(SameSegment(shown, expected) && expected.right > expected.left,
-              disable ? "W3.4 review: a bar disabled while held unseen shows the phase the clock gave it at the disable"
-                      : "W3.4 review: a bar paused while held unseen shows the phase the clock gave it at the pause");
+              disable ? "W3.4: a bar disabled while held unseen shows the phase the clock gave it at the disable"
+                      : "W3.4: a bar paused while held unseen shows the phase the clock gave it at the pause");
     }
     std::cout << "PASS a loop stopped while unseen freezes at the clock's phase\n";
 }
 
-// W3.4 review fix 3: a transition whose landing Tick asks for a final frame leaves a residue that is held, never woken for; a
+// W3.4 fix 3: a transition whose landing Tick asks for a final frame leaves a residue that is held, never woken for; a
 // second transition of the same control that starts while it is still unseen gets its own deadline and its one Tick there.
 inline void TestSecondUnseenTransitionGetsItsDeadline()
 {
@@ -560,7 +560,7 @@ inline void TestSecondUnseenTransitionGetsItsDeadline()
     Check(slider->RequestValue(view.Host(), 20.0), "a second unseen value animation starts");
     request = view.View().GetAnimationRequest();
     std::cout << "  second unseen transition: request kind " << static_cast<int>(request.kind) << " (0 None, 1 Continuous, 2 Deadline)\n";
-    Check(request.kind == Kind::Deadline, "W3.4 review: the second unseen transition asks for one deadline, its settle time");
+    Check(request.kind == Kind::Deadline, "W3.4: the second unseen transition asks for one deadline, its settle time");
     // After the idle pause the first advance only takes the baseline; the deadline is then the second settle time.
     request = view.Advance(due + 16u);
     Check(request.kind == Kind::Deadline && request.dueTickMs > due + 16u, "the second deadline is its settle time on the application's clock");
@@ -580,11 +580,11 @@ inline void TestSecondUnseenTransitionGetsItsDeadline()
     std::cout << "  second unseen transition: " << early << " tick(s) before its settle time, " << landing << " at it; displayed "
               << slider->DebugGetDisplayedValue() << '\n';
     Check(early == 0u && landing == 1u && slider->DebugGetDisplayedValue() == 20.0 && request.kind == Kind::None,
-          "W3.4 review: the second unseen transition is ticked once, at its settle time, and lands");
+          "W3.4: the second unseen transition is ticked once, at its settle time, and lands");
     std::cout << "PASS a later unseen transition keeps its own deadline\n";
 }
 
-// W3.4 review fix 1: the compatibility whole-tree tick (ControlHost::RequestAnimation() with no control) ticks a held loop; the
+// W3.4 fix 1: the compatibility whole-tree tick (ControlHost::RequestAnimation() with no control) ticks a held loop; the
 // loop states its motion and stays held.
 inline void TestWholeTreeTickKeepsAHeldLoopHeld()
 {
@@ -608,11 +608,11 @@ inline void TestWholeTreeTickKeepsAHeldLoopHeld()
     }
     std::cout << "  after one whole-tree tick, 11 advances while still unseen: " << ticks << " tick(s), request kind " << static_cast<int>(request.kind)
               << '\n';
-    Check(ticks == 0u && request.kind == Kind::None && bar->IsIndeterminate(), "W3.4 review: a loop still unseen after a whole-tree tick stays held");
+    Check(ticks == 0u && request.kind == Kind::None && bar->IsIndeterminate(), "W3.4: a loop still unseen after a whole-tree tick stays held");
     std::cout << "PASS a whole-tree tick keeps held motion held\n";
 }
 
-// W3.4 review fix 1: the ordinary application pattern, the tree built and then installed with SetRoot. The embedded root's
+// W3.4 fix 1: the ordinary application pattern, the tree built and then installed with SetRoot. The embedded root's
 // discovery tick walks it at the first advance; a loop scrolled out is held from then on, and a transition that starts unseen
 // before that advance gets its one Tick at its settle time.
 inline void TestTreeInstalledBySetRootIsHeld()
@@ -638,7 +638,7 @@ inline void TestTreeInstalledBySetRootIsHeld()
     // The first advance after the pause takes the baseline and walks the whole tree once (the discovery tick).
     DxUi::EmbeddedAnimationRequest request = scene.view.AdvanceAnimation(2'000u);
     std::cout << "  installed tree after its first advance: request kind " << static_cast<int>(request.kind) << ", due " << request.dueTickMs << '\n';
-    Check(request.kind == Kind::Deadline, "W3.4 review: after the discovery tick the installed tree asks only for the transition's deadline");
+    Check(request.kind == Kind::Deadline, "W3.4: after the discovery tick the installed tree asks only for the transition's deadline");
     const uint64_t due = request.dueTickMs;
     uint64_t early = 0u, landing = 0u, after = 0u;
     {
@@ -665,12 +665,12 @@ inline void TestTreeInstalledBySetRootIsHeld()
     std::cout << "  installed tree, scrolled out: " << early << " tick(s) before the settle time, " << landing << " at it, " << after << " after; request kind "
               << static_cast<int>(request.kind) << ", bar seen " << DxUi::MotionScheduleAccess::IsSeen(scene.view.Controls(), *bar) << '\n';
     Check(early == 0u && landing == 1u && slider->DebugGetDisplayedValue() == 80.0,
-          "W3.4 review: the unseen transition of an installed tree gets one Tick, at its settle time, where it lands");
-    Check(after == 0u && request.kind == Kind::None, "W3.4 review: the unseen loop of an installed tree is held from its first advance");
+          "W3.4: the unseen transition of an installed tree gets one Tick, at its settle time, where it lands");
+    Check(after == 0u && request.kind == Kind::None, "W3.4: the unseen loop of an installed tree is held from its first advance");
     std::cout << "PASS a tree installed with SetRoot holds its unseen motion\n";
 }
 
-// W3.4 review fix 6: a scrollbar transition retargeted between ticks starts from where the clock puts it, as Button and Slider
+// W3.4 fix 6: a scrollbar transition retargeted between ticks starts from where the clock puts it, as Button and Slider
 // transitions do: the Tree's track retargeted 24 ms after its last tick equals a twin that was ticked just before the retarget.
 inline void TestScrollbarRetargetStartsFromTheClock()
 {
@@ -711,11 +711,11 @@ inline void TestScrollbarRetargetStartsFromTheClock()
     }
     std::cout << "  scrollbar retarget at 6,040: ticked just before " << progress[0] << ", last ticked at 6,016 " << progress[1] << '\n';
     Check(progress[0] > 0.0f && std::fabs(progress[0] - progress[1]) < 0.0005f,
-          "W3.4 review: a scrollbar transition retargeted between ticks starts from where the clock puts it");
+          "W3.4: a scrollbar transition retargeted between ticks starts from where the clock puts it");
     std::cout << "PASS a scrollbar retarget starts from the clock\n";
 }
 
-// W3.4 review finding 7 (conductor's decision): the application's clock is the motion clock. A loop that was the view's only
+// W3.4 finding 7: the application's clock is the motion clock. A loop that was the view's only
 // motion, scrolled out while the application slept on None, is shown again by a preparation at the application's current time:
 // that frame's catch-up shows the phase the application's clock gives (no rebase was pending), as a twin ticked all along.
 inline void TestLoneLoopShownAgainFollowsARunningApplicationClock()
@@ -768,7 +768,7 @@ inline void TestLoneLoopShownAgainFollowsARunningApplicationClock()
     std::cout << "PASS a lone loop shown again follows the application's clock\n";
 }
 
-// W3.4 review: what a wake and a smooth-scroll frame cost with 1,000 held requests below a ScrollPanel, each bar at depth 8
+// W3.4: what a wake and a smooth-scroll frame cost with 1,000 held requests below a ScrollPanel, each bar at depth 8
 // (measured, not judged; Release; `DxUi.EmbeddedTests.exe --measure-unseen-motion-cost`).
 inline int MeasureUnseenMotionCost()
 {

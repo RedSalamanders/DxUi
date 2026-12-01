@@ -208,7 +208,7 @@ inline void TestCompositionPreviewPublishesThePreviewText(bool whole)
     DebugSetAccessibilitySystemListenersForTest(outer);
 }
 
-// The cost a layout pays for publication (W8.2 review F3a), on FX12's form shape: one ScrollPanel of rows of a Label, a
+// The cost a layout pays for publication (W8.2 finding F3a), on FX12's form shape: one ScrollPanel of rows of a Label, a
 // TextField, a Checkbox, a Toggle and a Button, `rows` rows (400 rows: 2,000 controls; 2,000 rows: 10,000), in an embedded
 // view with one client (the build gate's override). Measured: the publication of one whole build (after a label's text
 // change, every publication whole), and per frame of a 20-frame layout that moves every control, incrementally and whole.
@@ -442,7 +442,7 @@ inline void TestGeometryPublicationsCoalesce()
     DebugSetAccessibilitySystemListenersForTest(outer);
 }
 
-// What ends an embedded view's pending geometry deferral (W8.2 review B1).
+// What ends an embedded view's pending geometry deferral (W8.2 finding B1).
 enum class DeferralEnd : uint8_t
 {
     ListenerLeaves,
@@ -467,7 +467,7 @@ enum class DeferralEnd : uint8_t
     return "?";
 }
 
-// No state leaves an embedded view's animation request due with nothing to publish (W8.2 review B1): a geometry-only
+// No state leaves an embedded view's animation request due with nothing to publish (W8.2 finding B1): a geometry-only
 // publication is deferred (the request becomes due at once), then `end` happens before the application's next update. The
 // application keeps going as documented, advancing when the view asks and preparing and updating every frame: after one
 // frame, 200 idle frames see a None request and make no publication.

@@ -5684,7 +5684,7 @@ void ProgressBar::SetIndeterminate(bool indeterminate) noexcept
 void ProgressBar::SeedPhase(uint64_t nowTickMs) const noexcept
 {
     // The loop runs from now, starting at the phase it shows: a start and an offset, so a clock earlier than the offset keeps
-    // the phase (W3.4 review).
+    // the phase (W3.4).
     _phaseOffsetMs =
         static_cast<uint64_t>(std::lround(std::clamp(_animationPhase, 0.0f, 1.0f) * static_cast<float>(kIndeterminateLoopMs))) % kIndeterminateLoopMs;
     _phaseStartMs = nowTickMs;
@@ -5701,7 +5701,7 @@ float ProgressBar::PhaseAt(uint64_t nowTickMs) const noexcept
 void ProgressBar::FreezePhase(uint64_t nowTickMs) noexcept
 {
     // A loop that stops (paused, disabled, hidden or out of motion) keeps the phase the clock gives it now, not the one its last
-    // tick left: a loop held while unseen was not ticked (W3.4 review).
+    // tick left: a loop held while unseen was not ticked (W3.4).
     if (_phaseSeeded && nowTickMs >= _phaseStartMs)
         _animationPhase = PhaseAt(nowTickMs);
     _phaseSeeded = false;
@@ -5809,7 +5809,7 @@ void ProgressBar::Paint(ControlHost& host) const
     if (_indeterminate && ! _animationPaused && IsEnabled() && IsVisible() && ! theme.reducedMotion && bounds.right > bounds.left && bounds.bottom > bounds.top)
     {
         MotionScheduleAccess::Request(host, *this, kMotionLoop);
-        // A loop started before the bar had a host starts when it is first painted, on the host's clock (W3.4 review): its phase
+        // A loop started before the bar had a host starts when it is first painted, on the host's clock (W3.4): its phase
         // never depends on when its first tick happens to come.
         if (! _phaseSeeded)
             SeedPhase(host.GetAnimationTickMs());

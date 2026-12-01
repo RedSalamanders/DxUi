@@ -407,7 +407,7 @@ template <typename Body> void WithScopes(bool scoped, Body&& body)
 
 constexpr const wchar_t* kWrappingText = L"A caption long enough to wrap at a narrow width, twice over at the very least";
 
-// Finding 1 of the W6.3 review (class: a slot answering queries it does not store). A control whose result does not depend on
+// Finding 1 of W6.3 (class: a slot answering queries it does not store). A control whose result does not depend on
 // the maximum (single-line text) fills a slot that answers every maximum but stores the first one. Laid out at 1000, then at
 // 150 (answered by that slot), an assignment that makes it depend on the maximum was checked at 1000 only, held there, and
 // stopped: the control kept its single-line bounds at 150. For each control type that declares MeasureDependsOnMaximum()
@@ -673,7 +673,7 @@ void TestCutoffCheckMeasuresNoMoreThanTheEagerPass()
     }
 }
 
-// Finding 2 of the W6.3 review (class: a per-host queue entry against a per-control flag). A Label's text is assigned in host A
+// Finding 2 of W6.3 (class: a per-host queue entry against a per-control flag). A Label's text is assigned in host A
 // (queued there); its section moves into a PageHost of host B, and its text is assigned again (queued in B). A's stale entry
 // consumed the deferral that belonged to B's entry, so B never laid the section out again. Cases: moved and assigned again,
 // moved only, moved back to A, destroyed while queued, and host A destroyed with its stale entry; the same-host reattachment
@@ -813,7 +813,7 @@ void TestQueuedControlReattachedToItsHostKeepsItsDeferral()
     Require(bounds.right - bounds.left >= desired.sizeDip.width, "W6.3: the Label is arranged at its new width");
 }
 
-// Finding 3 of the W6.3 review (class: a container that reads a child other than through Control::Measure). FormPanel reads
+// Finding 3 of W6.3 (class: a container that reads a child other than through Control::Measure). FormPanel reads
 // its fields through FormField::MeasureForLayout and StageLayout, so a field's own cache holds only what the application
 // asked. After the application measured a field, an assignment to its label climbed to the field, found the application's
 // query unchanged and stopped: the FormPanel's shared label column kept its old width. The trace counts the field's own
@@ -891,7 +891,7 @@ void TestFormFieldMeasuredByApplicationLaysItsFormOutAgain()
             "W6.3: a label assignment after the application measured its FormField lays the form out like a fresh tree");
 }
 
-// The content-failure point of the W6.3 review, on a hidden, non-activating native window host (WARP). A native host keeps
+// The content-failure point of W6.3, on a hidden, non-activating native window host (WARP). A native host keeps
 // healthy siblings when one control's content preparation fails (Failed), and every later pass that visits that control sees
 // it is not ready and cancels a gesture captured under it (PreparePendingPageLayout, pendingOnPath). The pruned walk dropped
 // the failed control's mark, so a later pass for a sibling's text did not visit it and the capture stayed. The scoped run

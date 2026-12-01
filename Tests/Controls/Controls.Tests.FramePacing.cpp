@@ -243,7 +243,7 @@ public:
 }
 } // namespace
 
-// The spike behind the design, kept as a regression (G of the item's review): a WARP flip-model chain with the frame-latency
+// The spike behind the design, kept as a regression (finding G of the item): a WARP flip-model chain with the frame-latency
 // waitable object at latency 1, in both presentation modes, shown and hidden.
 void TestFramePacingWaitableSemanticsOnWarp()
 {
@@ -906,7 +906,7 @@ void TestFramePacingDetachFuzz()
 }
 
 // Hardware only: FX11's transitions animate through paced frames on the default hardware adapter, and every paced frame's
-// sample is compared with its compositor target (the W0.8 trace's FramePaced events). Gate (read by the conductor): the sample
+// sample is compared with its compositor target (the W0.8 trace's FramePaced events). Gate (read by hand): the sample
 // equals the target within the clock's 1 ms in >= 99% of paced frames at 60 and at 144 Hz; a fallback or clamped frame is a
 // miss. The share of frames whose target was the vertical blank DXGI reports the present displayed at is recorded beside it as
 // evidence. Writes .build/w36/fx11-<refresh>hz.json; on WARP or without a hardware adapter it reports a capability skip.
@@ -1058,7 +1058,7 @@ void TestFramePacingSampleTimeIsTargetTimeOnHardware()
     Require(matched * 100u >= total * 99u, "W3.6 gate: the animation sample equals the frame's targetTime in >= 99% of paced frames");
 }
 
-// A credit is spent by a frame that was queued, never by an attempt (review A1). A Present that fails with an error that is
+// A credit is spent by a frame that was queued, never by an attempt (finding A1). A Present that fails with an error that is
 // not a device loss (here DXGI_ERROR_INVALID_CALL from a dirty rectangle beyond the buffer; the host clamps its rectangles since
 // W4.9, so a seam extends the one it passes) queues no frame, so no unit will
 // come back for it: the host keeps its credit and presents the next requested frame, without waiting for a resize. The
@@ -1189,7 +1189,7 @@ void TestFramePacingSuccessStatusKeepsTheCredit()
 }
 
 // The hitch clamp keeps its meaning for a real hitch, and a target the compositor could not have meant is not accepted
-// (review E1). A sampled target is valid only after now and at most kFramePacerMaxTargetPeriods refresh periods ahead; one
+// (finding E1). A sampled target is valid only after now and at most kFramePacerMaxTargetPeriods refresh periods ahead; one
 // beyond that (here 3 s ahead, a bad statistics read) samples the current time and is counted, so the timeline keeps
 // advancing at real time afterwards and its anchor never lies further ahead of real time than that bound.
 void TestFramePacingOutOfRangeTargetDoesNotFreezeTime()
@@ -1233,7 +1233,7 @@ void TestFramePacingOutOfRangeTargetDoesNotFreezeTime()
     Require(advancedMs * 4u >= realMs, "the timeline keeps advancing after an out-of-range target");
 }
 
-// The test seam DebugWaitForFrameCreditForTest cancels the armed wait and takes the credit (review G1): a paint deferred before
+// The test seam DebugWaitForFrameCreditForTest cancels the armed wait and takes the credit (finding G1): a paint deferred before
 // it still renders. The pacer's invariant, checked after each of its transitions in Debug (frame.pacerInvariantViolations): a
 // deferred paint always has a wake (an armed wait whose message may already be posted, or the paced frame rendering it now).
 void TestFramePacingCreditSeamKeepsDeferredPaint()
@@ -1260,7 +1260,7 @@ void TestFramePacingCreditSeamKeepsDeferredPaint()
 }
 
 // Cancelling a wait whose object was signaled a moment before keeps the unit, as the credit or still in the object (the
-// drain in DrainWait; review K3: without WaitForThreadpoolWaitCallbacks most rounds lose it). Random spins place the cancel
+// drain in DrainWait; finding K3: without WaitForThreadpoolWaitCallbacks most rounds lose it). Random spins place the cancel
 // before, during and after the callback.
 void TestFramePacingCancelRaceKeepsTheUnit()
 {
@@ -1352,7 +1352,7 @@ void TestFramePacingForeignMessagePumpKeepsPainting()
     Require(deferred && rendered, "a deferred paint is rendered through a foreign pump");
 }
 
-// Text services and UI Automation learn of content after its pixels were presented (review H2): a render that presented
+// Text services and UI Automation learn of content after its pixels were presented (finding H2): a render that presented
 // nothing because no credit was available publishes nothing; the frame that presents it publishes. While the compositor is
 // stalled, a wait that times out with the frame still deferred publishes it, so a client waits at most one timeout (250 ms)
 // for geometry it would otherwise wait for until the display composes again.

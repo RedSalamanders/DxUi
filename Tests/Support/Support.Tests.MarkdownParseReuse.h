@@ -412,12 +412,12 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
     return result;
 }
 
-// ---- Second, independent document source: the W7.2 review's generator --------------------------------------------------
-// Ported from the independent review's differential fuzz: container, setext, table, HTML-type, reference-folding and
+// ---- Second, independent document source: the W7.2 second generator --------------------------------------------------
+// Ported from an independent differential fuzz: container, setext, table, HTML-type, reference-folding and
 // footnote pieces; LF, CRLF, CR or mixed line endings; edits biased to line starts (and one unit either side), long
 // deletions to the next line start, undo and redo; tracked, string and mixed parsers (the mixed one is started on old
 // snapshots, advanced partly, cancelled or given an adopted parse before each comparison).
-inline const std::array<std::wstring_view, 59> kReviewPieces{
+inline const std::array<std::wstring_view, 59> kSecondGeneratorPieces{
     L"- a\n\t- b\n  \t- c\n    d\n",
     L"1) x\n   - y\n\n     z\n",
     L"* a\n\n\n  b\n",
@@ -478,7 +478,7 @@ inline const std::array<std::wstring_view, 59> kReviewPieces{
     L"text\n",
     L"text",
 };
-inline const std::array<std::wstring_view, 8> kReviewFrontMatter{
+inline const std::array<std::wstring_view, 8> kSecondGeneratorFrontMatter{
     L"---\na: 1\n---\n",
     L"---  \na: 1\n---\n",
     L"\uFEFF---\na: 1\n---\n",
@@ -488,7 +488,7 @@ inline const std::array<std::wstring_view, 8> kReviewFrontMatter{
     L"---\na: 1\n...\n",
     L"---\na: 1\na: 2\n---\n",
 };
-inline const std::array<std::wstring_view, 61> kReviewTokens{
+inline const std::array<std::wstring_view, 61> kSecondGeneratorTokens{
     L"\n",
     L"\r",
     L"\r\n",
@@ -552,12 +552,12 @@ inline const std::array<std::wstring_view, 61> kReviewTokens{
     L"\n\r",
 };
 
-struct ReviewFuzzResult
+struct SecondGeneratorFuzzResult
 {
     std::size_t compared{}, undoRedo{}, mixedOld{}, adoptions{};
 };
 
-template <typename Check> inline ReviewFuzzResult RunSecondGeneratorFuzz(std::uint64_t seed, std::size_t edits, MarkdownProfile profile, Check&& check)
+template <typename Check> inline SecondGeneratorFuzzResult RunSecondGeneratorFuzz(std::uint64_t seed, std::size_t edits, MarkdownProfile profile, Check&& check)
 {
     std::mt19937_64 random(seed);
     const auto pick    = [&](std::size_t count) { return static_cast<std::size_t>(random() % count); };
@@ -579,16 +579,16 @@ template <typename Check> inline ReviewFuzzResult RunSecondGeneratorFuzz(std::ui
     const auto ending = pick(5u) % 4u;
     std::wstring text;
     if (profile == MarkdownProfile::RichMarkdown && pick(2u) == 0u)
-        text += kReviewFrontMatter[pick(kReviewFrontMatter.size())];
+        text += kSecondGeneratorFrontMatter[pick(kSecondGeneratorFrontMatter.size())];
     for (std::size_t piece = 0u, count = 6u + pick(14u); piece < count; ++piece)
     {
-        text += kReviewPieces[pick(kReviewPieces.size())];
+        text += kSecondGeneratorPieces[pick(kSecondGeneratorPieces.size())];
         if (pick(2u))
             text += L"\n";
     }
     text = endings(text, ending);
     std::vector<std::wstring> pieces;
-    for (const auto piece : kReviewPieces)
+    for (const auto piece : kSecondGeneratorPieces)
         pieces.push_back(endings(piece, ending));
     const auto fresh = [&](std::wstring_view source, std::uint64_t revision)
     {
@@ -606,8 +606,12 @@ template <typename Check> inline ReviewFuzzResult RunSecondGeneratorFuzz(std::ui
     {
         const auto difference = FirstDifference(actual, expected);
         if (! difference.empty())
-            std::cout << std::format(
-                "  review fuzz seed 0x{:X} step {} ({}): {}\n  source: {}\n", seed, step, path, difference, Escape(Revision5Shapes::Flatten(expected).source));
+            std::cout << std::format("  second-generator fuzz seed 0x{:X} step {} ({}): {}\n  source: {}\n",
+                                     seed,
+                                     step,
+                                     path,
+                                     difference,
+                                     Escape(Revision5Shapes::Flatten(expected).source));
         check(difference.empty(), "an incremental parse (review generator) publishes the tree a full parse publishes");
     };
     Document document(text);
@@ -619,7 +623,7 @@ template <typename Check> inline ReviewFuzzResult RunSecondGeneratorFuzz(std::ui
     static_cast<void>(run(strings, 1u << 16u));
     static_cast<void>(run(mixed, 1u << 16u));
     std::vector<std::pair<SourceSnapshot, std::uint64_t>> history;
-    ReviewFuzzResult result;
+    SecondGeneratorFuzzResult result;
     for (std::size_t step = 0u; step < edits; ++step)
     {
         const auto current = document.Text();
@@ -661,9 +665,9 @@ template <typename Check> inline ReviewFuzzResult RunSecondGeneratorFuzz(std::ui
             const auto kind = pick(20u);
             if (kind < 11u)
             {
-                insert = kReviewTokens[pick(kReviewTokens.size())];
+                insert = kSecondGeneratorTokens[pick(kSecondGeneratorTokens.size())];
                 if (pick(4u) == 0u)
-                    insert += kReviewTokens[pick(kReviewTokens.size())];
+                    insert += kSecondGeneratorTokens[pick(kSecondGeneratorTokens.size())];
             }
             else if (kind < 14u)
             {
@@ -674,7 +678,7 @@ template <typename Check> inline ReviewFuzzResult RunSecondGeneratorFuzz(std::ui
                     insert = insert.substr(pick(insert.size()));
             }
             else if (kind == 14u)
-                insert = kReviewFrontMatter[pick(kReviewFrontMatter.size())];
+                insert = kSecondGeneratorFrontMatter[pick(kSecondGeneratorFrontMatter.size())];
             last = first;
             if (kind >= 15u || pick(5u) == 0u)
             {

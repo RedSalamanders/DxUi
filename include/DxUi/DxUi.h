@@ -7774,7 +7774,7 @@ private:
                             uint64_t motionSettleTickMs,
                             const bool* knownHeld = nullptr) noexcept;
     // Puts back the request of a control whose Tick asked for more: a library control states its motion
-    // (MotionScheduleAccess::State) and stays tagged; anything else is a plain request (W3.4 review).
+    // (MotionScheduleAccess::State) and stays tagged; anything else is a plain request (W3.4).
     void RequestAfterTick(const Control& control, uint64_t nowTickMs, const bool* knownHeld) noexcept;
     // Puts back a request a wake took but did not tick, keeping its motion tag.
     void RestoreTickRequest(const TickRequest& request) noexcept;
@@ -8270,7 +8270,7 @@ private:
     // The embedded animation clock: AdvanceAnimation adds the difference between consecutive supplied ticks, except that the
     // first tick after a pause in ticking (idle, hidden, zero-sized, a new attachment) only sets the baseline. Between
     // advances a stamp reads the application's clock (_embeddedNowTickMs) and moves the timeline forward the same way, never
-    // back and never across a pending baseline (W3.5 review F1); mutable because GetAnimationTickMs is const.
+    // back and never across a pending baseline (W3.5 finding F1); mutable because GetAnimationTickMs is const.
     mutable uint64_t _animationTimelineMs          = 0;
     mutable uint64_t _lastSuppliedAnimationTickMs  = 0;
     bool _animationTimelineRebase                  = true;

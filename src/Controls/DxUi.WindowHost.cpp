@@ -2446,7 +2446,7 @@ void ControlHost::AddTickRequest(const Control& control, TickRequestKind kind, u
 void ControlHost::AddScheduleRequest(
     const Control& control, TickRequestKind kind, uint64_t dueTickMs, bool motion, bool motionLoop, uint64_t motionSettleTickMs, const bool* knownHeld) noexcept
 {
-    // The earlier of two transition settle times; 0 is none (W3.4 review: a loop or a landed residue never hides a deadline).
+    // The earlier of two transition settle times; 0 is none (W3.4: a loop or a landed residue never hides a deadline).
     const auto earlierSettle = [](uint64_t a, uint64_t b) noexcept { return a == 0u ? b : b == 0u ? a : (std::min)(a, b); };
 #if DXUI_ENABLE_DIAGNOSTICS
     // W4.9: a verifier's reference paint (or repaint) asks the schedule for nothing (the frame it verifies made its own requests).
@@ -10396,7 +10396,7 @@ bool ControlHost::TickTreeForSchedule(Control& control, uint64_t nowTickMs, cons
         return false;
     if (lifetime.expired() || control.GetHost() != this)
         return true;
-    // A library control states its own motion (W3.4 review): the walk keeps it tagged, so a held request stays held and a tree
+    // A library control states its own motion (W3.4): the walk keeps it tagged, so a held request stays held and a tree
     // installed by SetRoot is held from its first advance. Anything else keeps a plain request.
     if (again)
         RequestAfterTick(control, nowTickMs, nullptr);
@@ -10557,7 +10557,7 @@ ControlHost::DueTicksOutcome ControlHost::TickDueSnapshot(uint64_t nowTickMs, co
             return DueTicksOutcome::Abandoned;
         // Whatever the request was, true asks for the next frame, unless the control was cancelled, forgotten or moved
         // during its own Tick (its snapshot entry is blanked then). A motion request is put back with what the control now
-        // states (W3.4 review): its next transition settle time, whether it loops; a Tick that asks for more with neither (a
+        // states (W3.4): its next transition settle time, whether it loops; a Tick that asks for more with neither (a
         // final repaint) has landed, and that residue is held while unseen, never woken for, caught up when seen, and replaced
         // by the next transition's settle time.
         if (again && _tickDue[index].control == control && ! lifetime.expired() && control->GetHost() == this)
@@ -10631,7 +10631,7 @@ bool ControlHost::CatchUpShownMotion(bool* ticked) noexcept
         return true;
     // A native host that presents no frame (hidden, minimized, its presentation off) holds its whole schedule, motion included:
     // a capture of it shows what it last ticked, and its first frame after the show catches up. Whether it is visible is read
-    // now, never from a latch only a wake clears (W3.4 review: a host hidden through an ancestor is shown again without a
+    // now, never from a latch only a wake clears (W3.4: a host hidden through an ancestor is shown again without a
     // message, and the frame that shows it must still catch up).
     if (! _embedded && (! _hwnd || ! _nativePresentationVisible || ! IsHostWindowEffectivelyVisible(_hwnd) || ! Ui::AnimationDispatcher::TryGetInstance()))
         return true;

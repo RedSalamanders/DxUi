@@ -224,7 +224,7 @@ void TestUnseenMotionNativeCostOfUnseenWork()
     }
 }
 
-// W3.4 review fix 2: a host hidden only through an ancestor latches that at a wake, and only a later wake releases the latch;
+// W3.4 fix 2: a host hidden only through an ancestor latches that at a wake, and only a later wake releases the latch;
 // with only held loops nothing wakes it again (no probe). The catch-up reads the window's visibility now, never that latch:
 // after the ancestor shows, the frame that scrolls a held loop back catches it up and asks for the next frame. The wake that
 // sets the latch is driven here by DebugAnimationTickForTest.
@@ -302,10 +302,10 @@ void TestUnseenMotionNativeCatchUpAfterAnAncestorShowsAgain()
 {
     Require(RunHiddenAncestorLatchCase(false), "control: without the ancestor's hide, the frame that scrolls the loop back catches it up");
     Require(RunHiddenAncestorLatchCase(true),
-            "W3.4 review: after an ancestor's hide and show, the frame that scrolls a held loop back catches it up and asks for frames");
+            "W3.4: after an ancestor's hide and show, the frame that scrolls a held loop back catches it up and asks for frames");
 }
 
-// W3.4 review (the native oracle's intermittent step-1 difference): a loop started before its bar had a host is seeded by its
+// W3.4 (the native oracle's intermittent step-1 difference): a loop started before its bar had a host is seeded by its
 // first paint on the host's clock, so its phase never depends on when its first tick happens to come. Two hosts paint at the
 // same clock; one is ticked at that clock and 16 ms later, the other only 16 ms later (its first wake came late): the same
 // segment.
@@ -358,5 +358,5 @@ void TestUnseenMotionNativeLoopPhaseDoesNotDependOnTheFirstTick()
     std::cout << "  loop at 90,500 ms, first ticked at 90,000: (" << early.left << ", " << early.right << "); first ticked at 90,016: (" << late.left << ", "
               << late.right << ")\n";
     Require(early.left == late.left && early.right == late.right && early.right > early.left,
-            "W3.4 review: a loop's phase depends on the clock since its first paint, not on when its first tick came");
+            "W3.4: a loop's phase depends on the clock since its first paint, not on when its first tick came");
 }

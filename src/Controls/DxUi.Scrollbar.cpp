@@ -67,7 +67,7 @@ void UpdateScrollbarAnimation(
     const bool targetTrackChanged           = std::fabs(animation.targetTrack - targets.track) > epsilon;
     const bool targetThumbChanged           = std::fabs(animation.targetThumb - targets.thumb) > epsilon;
     // A transition retargeted while it runs is first brought to where the clock puts it, as Button and Slider do: one held
-    // while unseen was not ticked (W3.4 review).
+    // while unseen was not ticked (W3.4).
     if ((targetTrackChanged || targetThumbChanged) && animation.active && animation.anchored && ! host.GetTheme().reducedMotion)
         static_cast<void>(AdvanceScrollbarAnimation(host, animation, host.GetAnimationTickMs()));
     animation.targetTrack = targets.track;

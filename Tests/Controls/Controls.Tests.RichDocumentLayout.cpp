@@ -1082,7 +1082,7 @@ void TestRichDocumentLayoutWarpRasterOracleDetectsAWrongOffset()
     const auto caret = std::max<std::size_t>(1u, incremental.DisplayLength() / 2u);
     Require(incremental.Caret(caret).y != fresh.Caret(caret).y, "the wrong offset reaches caret geometry");
 }
-// Review finding H1: an oracle that a chunk drawn away from its placement cannot pass. For short documents, where one
+// Finding H1: an oracle that a chunk drawn away from its placement cannot pass. For short documents, where one
 // whole layout's single-precision line tops agree with the exact sums far below a device pixel, chunk pixels equal the
 // whole layout's pixels exactly.
 void TestRichDocumentLayoutChunkPixelsMatchShortWholeLayout()
@@ -1094,7 +1094,7 @@ void TestRichDocumentLayoutChunkPixelsMatchShortWholeLayout()
     for (std::size_t line = 0u; line < 70u; ++line)
         source += L"Line " + std::to_wstring(line) + L" carries **ordinary** words that wrap at narrow widths, " + hebrew + L" and `code`.\n";
     std::size_t pairs = 0u;
-    // Review finding E2 (round 2): absolute placement under a non-identity transform and a DPI other than 96 too (a scale
+    // Finding E2 (round 2): absolute placement under a non-identity transform and a DPI other than 96 too (a scale
     // at 144 DPI, a skew), where the incremental-versus-fresh comparison cannot see a placement both share.
     for (unsigned variant = 0u; variant < 3u; ++variant)
         for (const auto mode : {ViewMode::Source, ViewMode::Rich})
@@ -1140,7 +1140,7 @@ void TestRichDocumentLayoutChunkPixelsMatchShortWholeLayout()
     std::cout << "short whole-layout pixel pairs=" << pairs << '\n';
     Require(pairs == 72u, "every transform, mode, direction, spacing and viewport pair executes");
 }
-// Review finding H1, every profile: each chunk's ink, drawn by the document at its placement, equals that chunk's own text
+// Finding H1, every profile: each chunk's ink, drawn by the document at its placement, equals that chunk's own text
 // laid out alone and drawn at the chunk's line top (its first line's selection rectangle, from the exact sums). Source
 // mode profiles, so the chunk alone projects exactly as inside the document.
 void TestRichDocumentLayoutChunkInkAtPlacement()
@@ -1291,7 +1291,7 @@ void TestRichDocumentLayoutViewportFirstPublication()
     Require(counters.Delta().rich.chunksLaid == layout.ChunkCount() && layout.ChunkCount() == chunks,
             "every chunk was laid once for the new width, and the chunking did not coarsen");
 }
-// Review finding D1: consecutive width steps, each arriving while the previous one's off-screen chunks are still pending
+// Finding D1: consecutive width steps, each arriving while the previous one's off-screen chunks are still pending
 // (a live resize), each publish their viewport before any off-screen chunk; stale stand-ins stand in again.
 void TestRichDocumentLayoutViewportFirstAcrossWidthSteps()
 {
@@ -1323,7 +1323,7 @@ void TestRichDocumentLayoutViewportFirstAcrossWidthSteps()
     flat.Prepare(factory.get(), Project(document.Snapshot(), document.Revision(), ViewMode::Source), ViewportFixtureOptions(width));
     CompareDocumentGeometry(layout, flat, 211u);
 }
-// Review finding D2: an insert, an Enter and a paste during a viewport-first window each lay exactly one chunk before
+// Finding D2: an insert, an Enter and a paste during a viewport-first window each lay exactly one chunk before
 // their publication, and the result is the same geometry as a complete preparation.
 void TestRichDocumentLayoutEditsDuringViewportFirst()
 {
@@ -1411,7 +1411,7 @@ void TestRichDocumentLayoutFirstLoadViewportFirst()
                 "a first load that fits one advance completes in it, although chunks lie outside the window");
     }
     {
-        // Review finding C1 (round 2): a first load scrolled away from the top, so no height is known and every estimate
+        // Finding C1 (round 2): a first load scrolled away from the top, so no height is known and every estimate
         // used to be 0 (every chunk at 0, none meeting the window: an empty publication, then the document's first chunk
         // laid first). A sample layout measures line height and wrapping: the first publication holds the viewport, and
         // no chunk outside the window is laid before it.
@@ -1444,7 +1444,7 @@ void TestRichDocumentLayoutFirstLoadViewportFirst()
         CompareDocumentGeometry(scrolled, scrolledFlat, 211u);
     }
 }
-// Review finding C3 (round 2): an edit outside the viewport window, with every window chunk reused, makes no partial
+// Finding C3 (round 2): an edit outside the viewport window, with every window chunk reused, makes no partial
 // publication (it would show nothing new); the edited chunk is laid and the preparation completes.
 void TestRichDocumentLayoutEditOutsideWindowPublishesNothingNew()
 {
@@ -1466,7 +1466,7 @@ void TestRichDocumentLayoutEditOutsideWindowPublishesNothingNew()
     flat.Prepare(factory.get(), Project(document.Snapshot(), document.Revision(), ViewMode::Source), ViewportFixtureOptions(420.0f));
     CompareDocumentGeometry(layout, flat, 211u);
 }
-// Review finding C2 (round 2): a width step, its partial publication, and a step back to the published width (a live
+// Finding C2 (round 2): a width step, its partial publication, and a step back to the published width (a live
 // resize that returns) restores the last complete publication: no chunk is laid again.
 void TestRichDocumentLayoutWidthReturnDuringPartial()
 {
@@ -1495,7 +1495,7 @@ void TestRichDocumentLayoutWidthReturnDuringPartial()
     const auto restored = layout.Caret(probe);
     Require(restored.y == caret.y && restored.x == caret.x, "the restored publication answers as before");
 }
-// Review finding F1 (round 2): the bound the layout keeps while it prepares. Each graph holds at most 127 chunks plus one
+// Finding F1 (round 2): the bound the layout keeps while it prepares. Each graph holds at most 127 chunks plus one
 // whole layout; at most four graphs are alive (the publication; the last complete publication a partial one keeps; the
 // partial publication a preparation began from; the staged graph, whose laid chunks an interim publication shares), so
 // at most 3 x 127 distinct chunk layouts and 2 whole layouts. Reached with a document edited up to many chunks, then
@@ -1557,7 +1557,7 @@ void TestRichDocumentLayoutRetentionBound()
     Require(many > 64u && largest.graphs == 4u && largest.chunkLayouts > 127u, "the bound is reached beyond one graph's chunks");
     Require(layout.Ready(), "the last width step completes");
 }
-// Review finding A1 (round 2): at each chunk seam of the large-coordinate profiles, the visible range follows the placed
+// Finding A1 (round 2): at each chunk seam of the large-coordinate profiles, the visible range follows the placed
 // caret boxes exactly: for the 24 viewport tops just above the seam's next line, the previous chunk's last line is visible
 // exactly when its placed caret box reaches below that top.
 void TestRichDocumentLayoutSeamVisibleRange()

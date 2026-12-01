@@ -1228,7 +1228,7 @@ void TestRichTextEditorNativeChunkReuseAndRetirement()
     RenderEditor(window);
     Require(raw->DebugGetState().reusedGeometryChunks == 0u && raw->GetText() == seed, "source mode retires rich geometry without rewriting source");
 }
-// Review finding D3 (W7.3): while a viewport-first (partial) publication is shown, nothing positions or answers from its
+// Finding D3 (W7.3): while a viewport-first (partial) publication is shown, nothing positions or answers from its
 // stale or estimated geometry. The layout is not current: caret, range and visible-line queries for text services and UI
 // Automation answer pending, scroll-into-view (find, reveal) fabricates no geometry, keyboard navigation that needs
 // geometry and pointer selection wait, and the preparation completes within bounded owner turns. A non-activated native

@@ -908,7 +908,7 @@ __declspec(noinline) inline void TestUndeclaredComposingPanelsCullNothing(Graphi
     std::cout << "PASS W4.10 an undeclared panel that paints its children elsewhere loses none of them\n";
 }
 
-// A ColorPicker in a box smaller than its parts (200 x 160 DIP, the review's probe): its field, strip and swatches are drawn
+// A ColorPicker in a box smaller than its parts (200 x 160 DIP, the probe): its field, strip and swatches are drawn
 // past the box, which its reach covers; its R, G, B and hex rows are laid out in less room than they need and their text
 // overflows their boxes, which ink escape detects, so every change repaints the whole view (a known cost, recorded in the
 // receipt). The oracle requires the pixels to stay right at 96 and 168 DPI.
@@ -1059,11 +1059,11 @@ inline void Run(GraphicsFixture& gpu)
 } // namespace PaintRegionTests
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The second review's findings (W4.10 round 3), each a test that failed before its fix, and the reach verifier's coverage of
+// The second round's findings (W4.10 round 3), each a test that failed before its fix, and the reach verifier's coverage of
 // the states the first one left out (every Button variant and appearance, every TabControl selection with focus, motion
 // mid-flight, right-to-left flow and high contrast). The frame verifier (Support.Tests.FrameVerifier.h) checks every region
 // and culled frame these tests make as well.
-namespace PaintRegionReview
+namespace PaintRegionRoundTwo
 {
 using EmbeddedParity::EmbeddedParityScene;
 using IncrementalParity::CenterOf;
@@ -1248,7 +1248,7 @@ inline void StepScrolledPopup(EmbeddedParityScene& scene, Rng&, size_t step)
     }
 }
 
-__declspec(noinline) inline void TestReviewScripts(GraphicsFixture& gpu)
+__declspec(noinline) inline void TestRoundTwoScripts(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
     using Script    = IncrementalParity::ParityScript<EmbeddedParityScene>;
@@ -1259,8 +1259,8 @@ __declspec(noinline) inline void TestReviewScripts(GraphicsFixture& gpu)
     RunParityScript(Script{"tagpicker-hover", kSeed, 6u, &BuildTagPicker, &StepTagPicker}, make, "embedded", kReplay);
     RunParityScript(Script{"scrolled-tagpicker-hover", kSeed, 6u, &BuildScrolledTagPicker, &StepTagPicker}, make, "embedded", kReplay);
     RunParityScript(Script{"scrolled-popup-layer", kSeed, 8u, &BuildScrolledPopup, &StepScrolledPopup}, make, "embedded", kReplay);
-    Check(scope.Delta().frame.paintRegionRects > 0u, "W4.10: the review scripts compare region frames");
-    std::cout << "PASS W4.10 review round 3 scripts: Selector focus ring (E1, H1), TabControl ring outside the control (E2), TagPicker inner "
+    Check(scope.Delta().frame.paintRegionRects > 0u, "W4.10: the round-two scripts compare region frames");
+    std::cout << "PASS W4.10 round 3 scripts: Selector focus ring (E1, H1), TabControl ring outside the control (E2), TagPicker inner "
                  "hover (B1), a PopupLayer in a scrolled ScrollPanel (B3), 0 differences\n";
 }
 
@@ -1642,7 +1642,7 @@ __declspec(noinline) inline void TestReachMidAnimation(GraphicsFixture& gpu)
               << unbounded << " unbounded samples skipped)\n";
 }
 
-// --- The states the first review did not reach, as region frames the frame verifier checks: a FlexPanel that wraps and one
+// --- The states the first round did not reach, as region frames the frame verifier checks: a FlexPanel that wraps and one
 // in right-to-left flow, a FormPanel, an italic and an emoji label, a hyperlink's underline, high contrast and motion.
 template <bool HighContrast> void BuildUncoveredStates(EmbeddedParityScene& scene)
 {
@@ -1750,7 +1750,7 @@ __declspec(noinline) inline void TestPageHostCulling(GraphicsFixture& gpu)
 
 inline void Run(GraphicsFixture& gpu)
 {
-    TestReviewScripts(gpu);
+    TestRoundTwoScripts(gpu);
     TestPageHostCulling(gpu);
     TestFractionalDpiRegions(gpu);
     TestWholeFramesEqualRegionsOff(gpu);
@@ -1759,14 +1759,14 @@ inline void Run(GraphicsFixture& gpu)
     TestReachMidAnimation(gpu);
     TestUncoveredStates(gpu);
 }
-} // namespace PaintRegionReview
+} // namespace PaintRegionRoundTwo
 
 namespace PaintRegionTests
 {
-// Every paint-regions test: the gates and the first review's (Run), then the second review's.
+// Every paint-regions test: the gates and the first round's (Run), then the second round's.
 inline void RunAll(GraphicsFixture& gpu)
 {
     Run(gpu);
-    PaintRegionReview::Run(gpu);
+    PaintRegionRoundTwo::Run(gpu);
 }
 } // namespace PaintRegionTests

@@ -1726,7 +1726,7 @@ void TestAccessibilityIncrementalEventsEqualWholeBuilds()
 
 // A control whose elements are laid out inside it (a tab header, a grid cell, a tree row, a reveal button) moves them when
 // its name or value changes: retitling a tab moves the headers after it, which a successor rebuilds the rectangles of instead
-// of keeping the ones before (W8.2 review R1).
+// of keeping the ones before (W8.2 finding R1).
 void TestAccessibilityIncrementalTabTitleMovesHeaderRectangles()
 {
     const SystemListeners nobody(false);
@@ -1756,7 +1756,7 @@ void TestAccessibilityIncrementalTabTitleMovesHeaderRectangles()
 }
 
 // A slider's change callback that moves the keyboard focus publishes inside the callback (a focus transition publishes at
-// once): that publication, and the one after it, equal whole builds (W8.2 review R3).
+// once): that publication, and the one after it, equal whole builds (W8.2 finding R3).
 void TestAccessibilityIncrementalPublicationInsideSliderCallback()
 {
     const SystemListeners nobody(false);
@@ -1791,7 +1791,7 @@ void TestAccessibilityIncrementalPublicationInsideSliderCallback()
 }
 
 // A window host detached with a flush still owed and attached again publishes a listened change: the marks of the
-// attachment before are not the new one's (W8.2 review R4).
+// attachment before are not the new one's (W8.2 finding R4).
 void TestAccessibilityIncrementalFlushRequestAcrossReattach()
 {
     AttachedHostWindow window;
@@ -1824,7 +1824,7 @@ static_assert(sizeof(std::unique_ptr<DxUi::Detail::AccessibilityRecordMarks, DxU
               "a host's record marks are one pointer wide");
 
 // No client: a layout of 1000 SetBounds and a value change after one listened publication refresh the window once at most,
-// then a client that arrives reads the current value and bounds, not those of the last publication (W8.2 review R6, and
+// then a client that arrives reads the current value and bounds, not those of the last publication (W8.2 finding R6, and
 // the W8.1 record: a client arriving after unheard changes reads them).
 void TestAccessibilityIncrementalMarksWithoutClientStayCurrent()
 {
@@ -1908,7 +1908,7 @@ private:
 } // namespace
 
 // A Splitter laid out narrower clamps its position in OnBoundsChanged, and its range maximum follows its extent: a
-// SetBounds marks only its geometry, so its record must be read again (W8.2 review A1: the successor kept position 400
+// SetBounds marks only its geometry, so its record must be read again (W8.2 finding A1: the successor kept position 400
 // where a whole build has 146).
 void TestAccessibilityIncrementalSplitterResizeRange()
 {
@@ -1933,7 +1933,7 @@ void TestAccessibilityIncrementalSplitterResizeRange()
 }
 
 // Every library control that overrides OnBoundsChanged, resized through SetBounds (narrower, then wider) with a client
-// interested: each publication equals a whole build of the same tree (W8.2 review A1 sweep). What a resize changes either
+// interested: each publication equals a whole build of the same tree (W8.2 finding A1 sweep). What a resize changes either
 // reaches a re-read record (text, rich text, grid, tree, tab control, range value) or a child's own SetBounds.
 void TestAccessibilityIncrementalResizeOfEveryBoundsOverride()
 {
@@ -2311,7 +2311,7 @@ void TestAccessibilityRecordSweepEveryControl()
     Require(scrollsThatReread == 0u, "a scroll moves its scroll scope: no record re-read and no rectangle rebuilt");
 }
 
-// A PageIndicator that gains pages becomes an element (review probe): the publication equals a whole build.
+// A PageIndicator that gains pages becomes an element (probe): the publication equals a whole build.
 void TestAccessibilityIncrementalPageIndicatorBecomesPaged()
 {
     const SystemListeners nobody(false);
@@ -2328,7 +2328,7 @@ void TestAccessibilityIncrementalPageIndicatorBecomesPaged()
     verified.RequireNoDifference("a page indicator that gains pages publishes what a whole build has");
 }
 
-// Native coalescing of geometry-only publications (W8.2 reviews F3c, B2), on a window shown without activation: a second
+// Native coalescing of geometry-only publications (W8.2 findings F3c, B2), on a window shown without activation: a second
 // move within 100 ms is deferred and published once the layout settles, with nothing left waking; a client's query
 // publishes a deferred move at once; a host hidden with a deferral pending publishes it at its next wake and holds no
 // wake; a hidden window never defers. The host's animation clock is held still, 10 minutes ahead of the dispatcher's, so
@@ -2582,7 +2582,7 @@ public:
 };
 } // namespace
 
-// W8.2's coalescing rule on a host animating through paced frames (W3.6 review E2): while a field moves every 8 ms, geometry-only
+// W8.2's coalescing rule on a host animating through paced frames (W3.6 finding E2): while a field moves every 8 ms, geometry-only
 // publications come at most once per 100 ms, plus once each time the layout settles (no move for 32 ms), on a host that does not
 // animate (deadline wakes), on one whose animation ticks every frame without repainting through the dispatcher's periodic timer
 // (unpaced) and on one ticking through paced frames. The judged runs are on the test's clock (DebugSetAnimationClockForTest, held
@@ -3041,7 +3041,7 @@ void TestAccessibilityIncrementalClientRequestAnchorsTheInterval()
 }
 
 // An AttestedInvalidation alive while its host is destroyed (application code run by the invalidation destroyed it) does
-// not write to the host's freed marks when it ends (W8.2 review; ASan reports the write without the guard).
+// not write to the host's freed marks when it ends (W8.2; ASan reports the write without the guard).
 void TestAccessibilityAttestationOutlivesItsHost()
 {
     const SystemListeners nobody(false);
@@ -3087,7 +3087,7 @@ template <typename Done> bool PumpUntil(AttachedHostWindow& window, Done done, U
 }
 } // namespace
 
-// A window host that presents no frame never holds a geometry deferral (W8.2 review B2a), for each way it can stop
+// A window host that presents no frame never holds a geometry deferral (W8.2 finding B2a), for each way it can stop
 // presenting: presentation turned off (SetNativePresentationVisible, before the moves or with a deferral pending), the window
 // minimized without activation, and the window hidden through an ancestor (a parent hidden without taking focus). Each
 // deferred or later move is published, no wake is left subscribed, and each publication equals a whole build.
@@ -3169,7 +3169,7 @@ void TestAccessibilityIncrementalNoFrameHoldsNoDeferral()
     }
 }
 
-// A real UI Automation client of a native window queries off the owner thread and reads the published snapshot (W8.2 review
+// A real UI Automation client of a native window queries off the owner thread and reads the published snapshot (W8.2
 // I1b). While a geometry-only publication is deferred (the host's clock set far ahead, so the settle wake is far away) the
 // client's first read is the last published bounds, and that read asks the owner thread to publish: the next read, after the
 // owner's next message turn, is current.
@@ -3207,7 +3207,7 @@ void TestAccessibilityIncrementalClientQueryDuringDeferral()
 }
 
 // A pane of 8, 40 and 200 sliders moved five times (a splitter drag laying it out), beside 20 labels: incremental on every
-// move, equal to whole builds (W8.2 review A5: a slider's record does not follow its bounds, so a moved slider re-reads
+// move, equal to whole builds (W8.2 finding A5: a slider's record does not follow its bounds, so a moved slider re-reads
 // nothing; before, every range-value record of a moved subtree was re-read and 40 sliders made every move a whole build).
 void TestAccessibilityIncrementalPaneOfSliders()
 {
@@ -3252,7 +3252,7 @@ void TestAccessibilityIncrementalPaneOfSliders()
 }
 
 // Range-value controls moved by a resized ancestor's layout (a StackPanel laid out narrower: a splitter and a page indicator),
-// and a scroll panel scrolled over a splitter and a field then resized so its offset clamps (W8.2 review probes): each
+// and a scroll panel scrolled over a splitter and a field then resized so its offset clamps (W8.2 probes): each
 // publication equals a whole build.
 void TestAccessibilityIncrementalNestedResizes()
 {

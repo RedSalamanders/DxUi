@@ -1963,7 +1963,7 @@ PaintOverhang Control::GetPaintOverhang(const ControlHost& /*host*/) const noexc
         case PaintKind::Library:
         {
             // A Selector button's ring is drawn at its 6 DIP corner radius, and DrawRawFocusRing scales the ring's offset and
-            // stroke by radius / 4: the outer stroke's outside edge lies 3 x 1.5 = 4.5 DIP out (the review's E1).
+            // stroke by radius / 4: the outer stroke's outside edge lies 3 x 1.5 = 4.5 DIP out (finding E1).
             const auto* button = dynamic_cast<const Button*>(this);
             if (button && button->GetVariant() == ButtonVariant::Selector)
             {
@@ -2072,7 +2072,7 @@ void PaintExtentAccess::Resolve(Control& control) noexcept
     // Only the library classes themselves: a subclass may draw text of its own outside the clip.
     const bool clipsText = type == typeid(Tree) || type == typeid(Grid) || type == typeid(TextField) || type == typeid(ComboBox) ||
                            type == typeid(RichTextEditor) || type == typeid(TabControl);
-    // TagPicker draws its field's frame in the hover colours of its inner ComboBox (the review's B1; the sweep found no other
+    // TagPicker draws its field's frame in the hover colours of its inner ComboBox (finding B1; the sweep found no other
     // library Paint that reads another control's hover).
     const bool paintsInnerHover = dynamic_cast<const TagPicker*>(&control) != nullptr;
     control._paintFlags         = static_cast<uint8_t>((control._paintFlags & ~(kDeclared | kClipsText | kPaintsInnerHover)) | (declared ? kDeclared : 0u) |
@@ -2683,7 +2683,7 @@ bool PaintExtentAccess::ClipEnclosedBy(const ControlHost& host, const D2D1_MATRI
         return false;
     // The clip's pixels must each lie wholly inside the rectangle, where an antialiased clip to it covers them fully. That holds
     // only while the paint clip is whole pixels (a region rectangle, the surface): after an outer viewport narrowed it to a
-    // fractional edge, its edge pixels are partly covered, and an inner antialiased clip covers them less again (the review's
+    // fractional edge, its edge pixels are partly covered, and an inner antialiased clip covers them less again (the finding
     // D1), so the inner clip is pushed.
     const float scale      = PixelScale(host);
     const D2D1_RECT_F box  = TransformBox(transform, rect);

@@ -434,7 +434,7 @@ template <UINT Dpi, typename Scene> [[nodiscard]] ParityScript<Scene> EdgeScript
     return {"region-edges", kEdgeSeed, 8u, &BuildEdgeScene<Scene>, &StepEdges<Dpi, Scene>};
 }
 
-// Scripts of the review probes, deterministic: a PageIndicator with more pages than its box holds (its row passes both
+// Scripts of the probes, deterministic: a PageIndicator with more pages than its box holds (its row passes both
 // ends), and a 12 DIP Slider whose hovered thumb (20 DIP) passes its top and bottom.
 template <typename Scene> void BuildOverfullPageIndicator(Scene& scene)
 {

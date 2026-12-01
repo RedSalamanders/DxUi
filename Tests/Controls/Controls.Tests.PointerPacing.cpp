@@ -694,7 +694,7 @@ void TestPointerPacingKeyboardIsNotCoalesced()
 // thread posting a pointer move every millisecond along the grid's rows for 5 s while the UI thread pumps. For each dispatch that
 // left a frame owed, input to present is measured from the FIRST move it absorbed (so the wait for a frame in flight is
 // counted) and, as evidence, from the latest; the present is the first one whose input number reaches the dispatch's latest
-// move. Gate (read by the conductor in a hardware slot at 60 and at 144 Hz, DXUI_W37_HARDWARE_GATE=1): p99 from the first move
+// move. Gate (read by hand in a hardware slot at 60 and at 144 Hz, DXUI_W37_HARDWARE_GATE=1): p99 from the first move
 // <= one refresh interval, and at most one frame-owing dispatch per present. Writes .build/w37/input-to-present-<hz>hz.json.
 void TestPointerPacingInputToPresentOnHardware()
 {
