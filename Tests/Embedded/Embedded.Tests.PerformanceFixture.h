@@ -476,13 +476,13 @@ struct BudgetLine
     bool advisory  = false;
 };
 inline constexpr std::array kG13Lines{
-    // The plan's line said 8 MB above process entry; the developer's decision of 30 November 2026 restated it as below, judged
-    // on the hardware adapter by W9.5's native window gate (Controls.Tests.HeapRetention.cpp). A fixture counts from process
-    // entry, its device stack included, so here the line stays an advisory band, never a verdict.
+    // The plan's line said 8 MB above process entry; the developer's decision of 2 December 2026 (9 MB from 30 November until
+    // then) restated it as below, judged on the hardware adapter by W9.5's native window gate (Controls.Tests.HeapRetention.cpp).
+    // A fixture counts from process entry, its device stack included, so here the line stays an advisory band, never a verdict.
     BudgetLine{"idle-private",
-               "idle native window <= 9 MB private above its device stack at 1080p (judged by the W9.5 window gate on hardware)",
+               "idle native window <= 10 MB private above its device stack at 1080p (judged by the W9.5 window gate on hardware)",
                "private bytes after the last phase, shown, minus private bytes at process entry (device stack included)",
-               9'000'000u,
+               10'000'000u,
                true},
     BudgetLine{"minimized-video",
                "<= 8 MiB video memory when minimized",

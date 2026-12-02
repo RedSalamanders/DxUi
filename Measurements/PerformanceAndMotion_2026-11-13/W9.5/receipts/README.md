@@ -21,7 +21,8 @@ receipts.
   seam at 64 entries (`TableLimit=64`), the experiment of section 1.
 - `fx13-window-heap-retention-x64-release.json`: clauses 2 and 3, restated and original, five fresh processes on each
   adapter, every sample point, written by `DxUi.ControlTests.exe --heap-retention <out> 5 5 --no-activate`; `boundsBytes`
-  states each bound in bytes (the idle line: 9,000,000 B, judged on the hardware adapter).
+  states each bound in bytes (the idle line: 10,000,000 B, judged on the hardware adapter, by the developer's decision of 2 December 2026; 9,000,000 B
+  from 30 November until then).
 - `bare-device-x64-release.json`: the attribution experiment without DxUi, five fresh processes on each adapter, with two
   release-and-create-again cycles, their wall times and the modules the first creation loaded,
   `DxUi.ControlTests.exe --heap-retention-bare <out> 5 5 --no-activate`.

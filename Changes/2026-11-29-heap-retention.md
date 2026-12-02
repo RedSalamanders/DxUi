@@ -16,20 +16,21 @@
   processes, a second hide ends 0.65-0.92 MB above the first (bound 1 MB, met 5 of 5), and idle is 7.10-8.92 MB above the
   device stack (against the then bound of 8,000,000 B, met 2 of 5), whose own cost, 55.9-57.7 MB on that driver, is
   recorded and not bounded; as first worded (above pre-show, above process entry) they are not met. By the developer's
-  decision of 30 November 2026 the gate is judged on the hardware adapter, the idle line is at most 9 MB (9,000,000 B) above
-  the device stack, WARP's figures are printed "recorded, not judged" with no verdict, and the three memory figures are
-  printed verdicts that fail no test. What fails a test and the receipt commands is a measurement that is not valid: the
-  probe reads nothing from a heap it skips (no documented call reads a heap without its serialization; a fixed-size
-  serialized heap holding 8 MB is in no figure, `TestHeapWalkNamesEveryHeapItSkips`), so every sample and every walk between
-  samples now carries the counts of heaps walked, skipped, faulted, bounded and failed, a debugger flag and the identity of
-  the skipped heaps, and a run fails when any walk faulted, was bounded or failed, a debugger was attached or the set of
-  skipped heaps changed during the run. A fault raised inside a call of `HeapWalk` itself is stated as not covered.
-  Measured again on 1 December 2026 with the corrections (RTX 5080, x64 Release, five fresh processes, every run a valid
-  measurement): a second hide ends 626,688-753,664 B above the first (met 5 of 5) and idle is 6,991,872-9,207,808 B above
-  the device stack (met 3 of 5 against 9,000,000 B); on WARP, recorded, not judged, 10.4-11.6 MB idle. Releasing a bare device
-  returns about 43 MB, 53 % of its cost, and what stays grows from one cycle to the next (receipt, "Releasing the device:
-  measured, not built"). The W9.1 statement that hiding a Grid returns about 3 KB was an unswept probe: swept, hiding
-  returns what the cells cost.
+  decision of 30 November 2026 the gate is judged on the hardware adapter, and by the developer's decision of 2 December
+  2026 the idle line is at most 10 MB (10,000,000 B) above the device stack (9 MB from 30 November until then), WARP's
+  figures are printed "recorded, not judged" with no verdict, and the three memory figures are printed verdicts that
+  fail no test. What fails a test and the receipt commands is a measurement that is not valid: the probe reads nothing
+  from a heap it skips (no documented call reads a heap without its serialization; a fixed-size serialized heap holding
+  8 MB is in no figure, `TestHeapWalkNamesEveryHeapItSkips`), so every sample and every walk between samples now carries
+  the counts of heaps walked, skipped, faulted, bounded and failed, a debugger flag and the identity of the skipped
+  heaps, and a run fails when any walk faulted, was bounded or failed, a debugger was attached or the set of skipped
+  heaps changed during the run. A fault raised inside a call of `HeapWalk` itself is stated as not covered. Measured
+  again on 1 December 2026 with the corrections (RTX 5080, x64 Release, five fresh processes, every run a valid
+  measurement): a second hide ends 626,688-753,664 B above the first (met 5 of 5) and idle is 6,991,872-9,207,808 B
+  above the device stack (met 3 of 5 against the then bound of 9,000,000 B, 5 of 5 against 10,000,000 B); on WARP,
+  recorded, not judged, 10.4-11.6 MB idle. Releasing a bare device returns about 43 MB, 53 % of its cost, and what stays
+  grows from one cycle to the next (receipt, "Releasing the device: measured, not built"). The W9.1 statement that
+  hiding a Grid returns about 3 KB was an unswept probe: swept, hiding returns what the cells cost.
   - A long scrolling session no longer grows the host text-layout table to its ceiling (W9.5). A paint of a region only still
     starts no generation of the table, and now ends one for the strings inside its region: each entry records where its
     string is on screen, and an entry that two region paints in a row painted over without drawing it releases its

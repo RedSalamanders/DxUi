@@ -2033,7 +2033,7 @@ and their counters:
 
 | Line | Budget | Counter |
 | --- | --- | --- |
-| `idle-private` | idle native window 9 MB private above its device stack at 1080p (the developer's restatement of 30 November 2026 of the plan's 8 MB above process entry; judged by the `W9.5` window gate on hardware) | private bytes after the last phase minus at process entry, the device stack included; advisory |
+| `idle-private` | idle native window 10 MB private above its device stack at 1080p (the developer's restatement of 2 December 2026, 9 MB from 30 November until then, of the plan's 8 MB above process entry; judged by the `W9.5` window gate on hardware) | private bytes after the last phase minus at process entry, the device stack included; advisory |
 | `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only) |
 | `per-control` | 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control) | tracked live bytes after the build per control of the built tree |
 | `per-grid-cell` | 1 KB per visible single-line `Grid` cell | steady-state retained bytes per visible cell after the last phase: the `Grid._cellTextLayouts` registry row plus the layouts the Grids keep times DirectWrite's bytes per layout measured in the same process |
@@ -2114,21 +2114,24 @@ its window is hidden, as while it is minimized (`W9.2`): the Direct3D device's o
 as long as the device does, so the last two clauses are stated above the device, and the device stack's cost is recorded per
 adapter and not bounded. On 30 November 2026 the developer decided that the gate is judged on the hardware adapter, that the
 idle line is at most 9 MB (9,000,000 B) private above the device stack at 1080p, and that WARP's figures are printed and
-recorded with the words "recorded, not judged" and carry no verdict. The three memory figures (the first clause, the second
-hide, the idle line) are printed verdicts, met or NOT MET, and fail no suite test: on a shared machine their margins are 1 % to
-25 % of the bounds (8,916,992 B against 9,000,000 B in one run). A measurement that is not valid (above) fails.
+recorded with the words "recorded, not judged" and carry no verdict. On 2 December 2026 the developer restated the idle line to
+at most 10 MB (10,000,000 B) private above the device stack at 1080p, still judged on the hardware adapter, on three sets of
+five fresh processes on the RTX 5080: 7.10 to 8.92 MB (30 November), 6.99 to 9.21 MB (1 December, a busy machine) and 7.99 to
+9.38 MB (2 December), 12 of 15 under 9,000,000 B, the highest 9,379,840 B. The three memory figures (the first clause, the
+second hide, the idle line) are printed verdicts, met or NOT MET, and fail no suite test: on a shared machine their margins
+are 1 % to 25 % of the bounds. A measurement that is not valid (above) fails.
 
 | Clause | Measured as |
 | --- | --- |
 | hardware `FX9` (10 s of scrolling) and `FX3`: free-but-committed growth after warm-up at most 2 MB | the largest free-but-committed figure after the warm-up phase (each measured phase's end and a walk every 20 steps) minus the figure after warm-up, embedded host |
 | hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | a fresh process: private bytes 2 s after the second `SW_HIDE` minus private bytes 2 s after the first (a show-and-hide cycle is flat; the first show's cost stays) |
-| hardware: idle native window at most 9 MB (9,000,000 B) private above its device stack at 1080p (`G13`) | a fresh process: private bytes after an idle wait of the shown 1920x1080 `FX13` window minus private bytes once the host's device stack exists and before any swap chain or frame (the thread's shared Direct3D 11 device and immediate context, Direct2D factory and device and DirectWrite factory, the host's Direct2D device context) |
+| hardware: idle native window at most 10 MB (10,000,000 B) private above its device stack at 1080p (`G13`) | a fresh process: private bytes after an idle wait of the shown 1920x1080 `FX13` window minus private bytes once the host's device stack exists and before any swap chain or frame (the thread's shared Direct3D 11 device and immediate context, Direct2D factory and device and DirectWrite factory, the host's Direct2D device context) |
 | the device stack's own cost, recorded per adapter | private bytes at that sample minus private bytes with the application built and its window sized, not shown |
 
 As first worded, the last two clauses read "after hide, private bytes within 1 MB of pre-show" and "at most 8 MB private
 above process entry" (process entry: the first statement of the test runner's `wmain`); the receipt keeps their figures.
 
-The fixture receipts' `idle-private` line stays the advisory figure above the runner's own entry (now worded with the 9 MB
+The fixture receipts' `idle-private` line stays the advisory figure above the runner's own entry (now worded with the 10 MB
 line); the native window clause is the fresh-process measurement.
 
 The figures below were measured before the corrections of 1 December 2026 (two places per entry, no empty place a region

@@ -1609,10 +1609,10 @@ first-use state; they are recorded but not compared.
 
 The W9.5 heap retention gate is judged on the hardware adapter (the developer's decision of 30 November 2026): clause 1 (the
 growth of free-but-committed heap bytes after warm-up on `FX9` and `FX3`, 2 MB), the second hide (1 MB) and the idle native
-window (at most 9 MB, 9,000,000 B, private above its device stack at 1080p). WARP's figures are printed and recorded with the
-words "recorded, not judged" and carry no verdict. Those three memory figures are printed verdicts, met or NOT MET, and never
-fail a suite test: on a shared machine their margins are 1 % to 25 % of the bounds (8,916,992 B against 9,000,000 B in one
-run). What fails a test, the judged receipt command and the suite's gate check is a measurement that is not valid: a heap that
+window (at most 10 MB, 10,000,000 B, private above its device stack at 1080p, by the developer's decision of 2 December 2026;
+9 MB from 30 November until then). WARP's figures are printed and recorded with the words "recorded, not judged" and carry no
+verdict. Those three memory figures are printed verdicts, met or NOT MET, and never fail a suite test: on a shared machine
+their margins are 1 % to 25 % of the bounds. What fails a test, the judged receipt command and the suite's gate check is a measurement that is not valid: a heap that
 faulted, was bounded or whose walk failed in any walk of the run (the walks taken between two samples included), a change of
 the set of skipped heaps during a run, more heaps than the probe lists, or a debugger attached to the process
 (`IsDebuggerPresent`, under which every heap but the process heap loses its low-fragmentation front end and is skipped).

@@ -18,11 +18,12 @@
 //   reshown    shown again without activation until it presents, then 1 s (the second show);
 //   rehidden   SW_HIDE again, then 2 s (the second hide).
 // The clauses as restated on 29 November 2026 (the device is kept while a window is hidden), with the idle bound of the
-// developer's decision of 30 November 2026: rehidden minus hidden within 1 MB (FX13), and idle minus stack at most 9 MB at 1080p
-// (G13), both judged on the hardware adapter; on WARP the same figures are printed and recorded, not judged. Stack minus built is
-// the device stack's own cost, recorded per adapter and not bounded. The original clauses beside them, on hardware: hidden minus
-// built (within 1 MB of pre-show) and idle minus entry (at most 8 MB above process entry). A verdict is printed, never a test
-// failure (Specs/Testing/Testing_Validation.md). The parent runs the children one after another; each is a fresh process.
+// developer's decision of 2 December 2026 (9 MB from 30 November until then): rehidden minus hidden within 1 MB (FX13),
+// and idle minus stack at most 10 MB at 1080p (G13), both judged on the hardware adapter; on WARP the same figures are
+// printed and recorded, not judged. Stack minus built is the device stack's own cost, recorded per adapter and not bounded.
+// The original clauses beside them, on hardware: hidden minus built (within 1 MB of pre-show) and idle minus entry (at most
+// 8 MB above process entry). A verdict is printed, never a test failure (Specs/Testing/Testing_Validation.md). The parent
+// runs the children one after another; each is a fresh process.
 #include "Controls.Tests.HeapRetention.h"
 
 #include "Controls.Tests.DxUiTestHelpers.h"
@@ -59,9 +60,10 @@ namespace
 {
 constexpr SIZE kClient{1920, 1080};
 constexpr uint64_t kSecondHideBound = 1'000'000u; // restated FX13 clause: after the second hide within 1 MB of after the first
-// The restated G13 line, the developer's decision of 30 November 2026: an idle native window at most 9 MB private above its
-// device stack at 1080p, judged on the hardware adapter.
-constexpr uint64_t kIdleBound         = 9'000'000u;
+// The restated G13 line, the developer's decision of 2 December 2026: an idle native window at most 10 MB private above its
+// device stack at 1080p, judged on the hardware adapter. Its history: the plan's 8 MB above process entry (kOriginalIdleBound,
+// printed beside it), then 9 MB (9,000,000 B) above the device stack from the decision of 30 November 2026 until 2 December.
+constexpr uint64_t kIdleBound         = 10'000'000u;
 constexpr uint64_t kOriginalIdleBound = 8'000'000u; // the original G13 line: idle at most 8 MB above process entry, beside it
 constexpr uint64_t kPreShowBound      = 1'000'000u; // original FX13 clause: after hide within 1 MB of pre-show
 constexpr int kGateRuns               = 5;

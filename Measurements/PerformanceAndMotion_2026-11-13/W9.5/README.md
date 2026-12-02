@@ -29,7 +29,7 @@ unchanged.
 | 1. `FX9`, before the correction (first W9.5 tree, five runs) | hardware 11,972,304 to 17,405,216 B | 2,000,000 B | **NOT MET** |
 | 1. `FX3`, before the correction (first W9.5 tree) | hardware 138,448 to 423,568 B | 2,000,000 B | met |
 | 2, restated. hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | 368,640 to 774,144 B | 1,000,000 B | met in 5 of 5 |
-| 3, restated. idle native window, private above its device stack at 1080p (`G13`) | hardware 9,379,840, 8,904,704, 7,991,296, 8,126,464 and 8,118,272 B | 9,000,000 B | **met in 4 of 5** (the first process over) |
+| 3, restated. idle native window, private above its device stack at 1080p (`G13`) | hardware 9,379,840, 8,904,704, 7,991,296, 8,126,464 and 8,118,272 B | 10,000,000 B (9,000,000 B until 2 December 2026) | met in 5 of 5 (4 of 5 against 9,000,000 B) |
 | the device stack's own cost (recorded, not bounded) | hardware 56,639,488 to 58,376,192 B; WARP 2,084,864 to 2,572,288 B | none | recorded |
 | 2, original. hardware `FX13`: after hide, private bytes within 1 MB of pre-show | 65,339,392 to 65,839,104 B above pre-show | 1,000,000 B | **NOT MET** |
 | 3, original. idle native window, private above process entry at 1080p (`G13`) | hardware 66,293,760 to 66,777,088 B | 8,000,000 B | **NOT MET** |
@@ -38,7 +38,7 @@ WARP, recorded and not judged, beside the hardware figures: clause 1 after the c
 and `FX3` 4,996,528 to 5,694,896 B (above 2,000,000 B: WARP's own heap use in the walked heaps, section 1a); the same binary
 with the correction off `FX9` 40,140,416 B (one run); before it, on the first tree, `FX9` 37,666,384 to 45,578,416 B and
 `FX3` 4,572,768 to 5,773,792 B; restated clause 2 -241,664 to 1,462,272 B (4 of 5 within 1,000,000 B), restated clause 3
-10,080,256 to 11,366,400 B (0 of 5 within 9,000,000 B); original clauses: after hide 6,356,992 to 7,213,056 B above
+10,080,256 to 11,366,400 B (0 of 5 within 10,000,000 B); original clauses: after hide 6,356,992 to 7,213,056 B above
 pre-show, idle 12,800,000 to 13,905,920 B above entry. Every value follows; the restated clauses in
 [section 3a](#3a-the-restated-clauses-2-and-3).
 
@@ -321,18 +321,19 @@ one more sample point (`DxUi.ControlTests.exe --heap-retention <out> 5 5 --no-ac
 
 | Figure | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Verdict |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| hardware, restated clause 3: idle minus `stack` (bound 9,000,000 B, as the test and the receipt's `boundsBytes` state it) | 9,379,840 | 8,904,704 | 7,991,296 | 8,126,464 | 8,118,272 | NOT MET, met, met, met, met: **met in 4 of 5** |
+| hardware, restated clause 3: idle minus `stack` (bound 10,000,000 B, as the test and the receipt's `boundsBytes` state it) | 9,379,840 | 8,904,704 | 7,991,296 | 8,126,464 | 8,118,272 | met in 5 of 5 (against the 9,000,000 B then in force: NOT MET, met, met, met, met, 4 of 5) |
 | the same against 8,388,608 B (8 MiB), for information | | | | | | NOT MET, NOT MET, met, met, met: met in 3 of 5 |
 | hardware, restated clause 2: `rehidden` minus `hidden` (bound 1,000,000 B) | 368,640 | 643,072 | 774,144 | 643,072 | 643,072 | met in 5 of 5 |
 | hardware, the device stack's own cost: `stack` minus `built` | 56,639,488 | 57,360,384 | 58,376,192 | 58,363,904 | 57,896,960 | recorded |
-| WARP, restated clause 3 (recorded, not judged) | 11,366,400 | 10,080,256 | 10,289,152 | 10,891,264 | 10,760,192 | 0 of 5 within 9,000,000 B |
+| WARP, restated clause 3 (recorded, not judged) | 11,366,400 | 10,080,256 | 10,289,152 | 10,891,264 | 10,760,192 | 0 of 5 within 10,000,000 B |
 | WARP, restated clause 2 (recorded, not judged) | 888,832 | -73,728 | 909,312 | -241,664 | 1,462,272 | 4 of 5 within 1,000,000 B |
 | WARP, the device stack's own cost | 2,265,088 | 2,433,024 | 2,318,336 | 2,572,288 | 2,084,864 | recorded |
 | hardware, original clause 3: idle minus `entry` | 66,293,760 | 66,539,520 | 66,682,880 | 66,777,088 | 66,301,952 | NOT MET (0 of 5) |
 | hardware, original clause 2: `hidden` minus `built` | 65,339,392 | 65,585,152 | 65,687,552 | 65,839,104 | 65,339,392 | NOT MET (0 of 5) |
 
-The bound of the idle line is the developer's (30 November 2026): 9,000,000 B, judged on the hardware adapter, the bound the
-test and the receipt use; beside it, for information, 8,388,608 B. The line is private bytes and does not depend on the heap
+The bound of the idle line is the developer's: 10,000,000 B by the decision of 2 December 2026 (9,000,000 B from 30 November
+until then; the reason in [the contract](../../../Specs/Core/Core_PerformanceAndResources.md#heap-retention)), judged on the
+hardware adapter, the bound the test and the receipt use; beside it, for information, 8,388,608 B. The line is private bytes and does not depend on the heap
 walk.
 
 ### The idle line by step
