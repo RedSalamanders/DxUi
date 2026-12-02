@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Check the repository's member naming configuration and vcpkg baseline in compiler-free PR CI. Use the reviewed restore workflow for vcpkg registry updates.
 - Document who trims the graphics device of an embedded view: a view makes one surface per pixel size, a driver may
   keep internal buffers for the surfaces it released, and an application that renders views without presenting calls
   `IDXGIDevice3::Trim` on its own device when it goes idle; DxUi never trims a borrowed device. Text of the hosting
