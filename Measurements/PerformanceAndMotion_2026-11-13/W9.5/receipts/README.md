@@ -7,8 +7,10 @@ the SHA-256 of 22 files (the fixture framework, the heap probe, the two receipt 
 library files the text layout table and the work counters live in; the list is the JSON's `benchmarkInputs` keys) as
 `git cat-file --filters 1397478c7:<path>` gives them, computed after the run by a script that is not in the tree;
 `benchmarkInputsSource` says so. `validate.ps1` checks only their form (a JSON object of 64-digit hexadecimal hashes); no
-committed tool compares them with a commit. Every hashed file is the same in `1397478c7` and in the commit that adds these
-receipts.
+committed tool compares them with a commit. Every hashed file is the same in `1397478c7` and in the commit that added these
+receipts. The one exception: `fx13-window-heap-retention-x64-release.json`, the only receipt here that prints the idle bound,
+was measured again the same day from binaries built from `533c4142d` (the restatement of that bound to 10 MB), and its hashes
+are those of `533c4142d`, named in its `benchmarkInputsSource`; the other receipts are of `1397478c7`.
 
 - `fx9-default-embedded-hardware-x64-release-run1.json`, `fx3-default-embedded-hardware-x64-release-run1.json`: the first
   of five clause 1 runs of each fixture, a fresh process each, written by
