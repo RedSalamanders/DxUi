@@ -1,0 +1,1 @@
+- Check the repository's member naming configuration and vcpkg baseline in compiler-free PR CI. Use the reviewed restore workflow for vcpkg registry updates.
