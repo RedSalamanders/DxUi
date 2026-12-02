@@ -12736,12 +12736,19 @@ void TestPointerHitRealInputReusesTheCursorQuery()
             Require(ClientToScreen(window.Hwnd(), &screen) != FALSE, "client to screen");
             messages.counts = {};
             const Detail::WorkCounterScope counters;
-            Require(pointer.AlignCursor(screen, window.Hwnd()), "the real pointer reaches the point");
+            if (! pointer.AlignCursor(screen, window.Hwnd()))
+            {
+                POINT actual{};
+                const bool readable = GetPhysicalCursorPos(&actual) != FALSE;
+                pointer.PrintAlignmentDiagnostics("W2.9 real move", screen, readable, actual);
+                Require(false, "the real pointer reaches the point");
+            }
             window.PumpMessages(100u);
             const auto work      = counters.Delta().frame;
             const auto& observed = messages.counts;
             std::printf("W2.9 real move %d attempt %d: mouseMoves=%zu setCursors=%zu nonClientHitTests=%zu clientCursorQueries=%zu pairedMoves=%zu "
-                        "differentPoint=%zu differentRevision=%zu hitTests=%llu hitTestReuses=%llu\n",
+                        "differentPoint=%zu differentRevision=%zu hitTests=%llu hitTestReuses=%llu moveDispatches=%llu movesHeld=%llu "
+                        "owedRenders=%llu\n",
                         step,
                         attempt + 1,
                         observed.mouseMoves,
@@ -12752,7 +12759,10 @@ void TestPointerHitRealInputReusesTheCursorQuery()
                         observed.differentPoint,
                         observed.differentRevision,
                         static_cast<unsigned long long>(work.hitTests),
-                        static_cast<unsigned long long>(work.hitTestReuses));
+                        static_cast<unsigned long long>(work.hitTestReuses),
+                        static_cast<unsigned long long>(work.pointerMoveDispatches),
+                        static_cast<unsigned long long>(work.pointerMovesCoalesced),
+                        static_cast<unsigned long long>(work.pointerMoveOwedRenders));
             Require(! observed.pointConversionFailed, "the cursor query maps its screen point to the host client");
             Require(work.hitTests == observed.clientCursorQueries + observed.mouseMoves - observed.pairedMoves && work.hitTestReuses == observed.pairedMoves,
                     "the same-point stable pairs reuse the cursor walk and the remaining mouse moves each walk once");

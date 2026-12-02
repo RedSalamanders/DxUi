@@ -2682,13 +2682,16 @@ bool ControlHost::ForgetControl(const Control& control) noexcept
     held = held || _tickRequests.size() != before;
     if (_tickRequests.size() != before)
         OnFrameScheduleChanged();
-    // The pointer event's hit result never names a forgotten control (W2.9). The one caller, Control::PropagateHost, moves
-    // the interaction revision right after (the result's key compares it), so the hit revision is not moved again here.
-    if (_pointerHitCache.target == &control)
+    // The pointer event's hit result, and the one a held move carries (W3.7), never name a forgotten control (W2.9). The one caller, Control::PropagateHost,
+    // moves the interaction revision right after (the result's key compares it), so the hit revision is not moved again here.
+    for (PointerHitCache* const hit : {&_pointerHitCache, &_pendingPointerMove.hit})
     {
-        _pointerHitCache.valid  = false;
-        _pointerHitCache.target = nullptr;
-        _pointerHitCache.targetLifetime.reset();
+        if (hit->target == &control)
+        {
+            hit->valid  = false;
+            hit->target = nullptr;
+            hit->targetLifetime.reset();
+        }
     }
     return held;
 }
@@ -4899,7 +4902,8 @@ try
     // when it returns, drops the hit result. Work that reaches the host without a message of its own (a TIMERPROC such as
     // the recovery retry, a message to another window of the thread, a non-client WM_SETCURSOR) does not end the event;
     // that is safe because every change a hit test reads moves the interaction or hit revision, which the key compares.
-    // A mouse message without a cursor query (captured, or synthesized) is an event of its own.
+    // A mouse message without a cursor query (captured, or synthesized) is an event of its own. A move held for the next
+    // paced frame (W3.7) takes its event's result with it (DeferPointerMove) and is dispatched in that event again.
     const bool pointerHitMessage = msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_LBUTTONDBLCLK ||
                                    msg == WM_RBUTTONDBLCLK || msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP;
     if (msg != WM_SETCURSOR)
@@ -7993,6 +7997,12 @@ bool ControlHost::DeferPointerMove(WPARAM wParam, LPARAM lParam) noexcept
         return false;
     }
     const bool merging = _framePacer->pointerMovePending;
+    // W2.9: the hit result of this move's pointer event (the walk of its cursor query) goes with the move. The owed frame
+    // rendered below (its nested WM_PAINT ends the event) and a hold until the next paced frame keep it, and the dispatch
+    // reuses it while its key (point, root, interaction and hit revisions, a live target) holds; any change a hit test reads
+    // in between moves a revision, and the dispatch then walks once more.
+    const bool eventOpen     = _pointerHitEventOpen;
+    PointerHitCache eventHit = eventOpen ? _pointerHitCache : PointerHitCache{};
     // A move delivered while this host renders (a control's paint that pumps or sends) is never dispatched into that render.
     const bool rendering = _textLayoutPaintDepth != 0u || _initialRootChildBatchFrame;
     if (! merging && ! rendering)
@@ -8010,6 +8020,12 @@ bool ControlHost::DeferPointerMove(WPARAM wParam, LPARAM lParam) noexcept
                 if (! IsAttachedWindowHostRegistered(this) || _hwnd != hwnd || ! _framePacer)
                     return true; // the host went away with the frame; the move with it
                 credit = _framePacer->TryAcquire();
+                if (credit && eventOpen)
+                {
+                    // Dispatched at once after all: the event the render's WM_PAINT ended is this move's again.
+                    _pointerHitEventOpen = true;
+                    _pointerHitCache     = std::move(eventHit);
+                }
             }
             else
                 credit = false;
@@ -8023,6 +8039,8 @@ bool ControlHost::DeferPointerMove(WPARAM wParam, LPARAM lParam) noexcept
     pending.lParam = lParam;
     pending.device = _pointerDevice;
     pending.moves  = merging ? pending.moves + 1u : 1u;
+    // The latest move's event replaces a merged one's: the dispatch is at the latest point.
+    pending.hit = std::move(eventHit);
     if (Detail::Trace::Listening()) [[unlikely]]
     {
         LARGE_INTEGER now{};
@@ -8069,16 +8087,26 @@ void ControlHost::FlushPendingPointerMove() noexcept
 {
     if (! _framePacer || ! _framePacer->pointerMovePending)
         return;
-    const PendingPointerMove move   = _pendingPointerMove;
+    PendingPointerMove move         = std::move(_pendingPointerMove);
     _pendingPointerMove             = {};
     _framePacer->pointerMovePending = false;
     _framePacer->pointerFlushPosted = false;
     // The move's own device while it is dispatched; then the device of the message being handled, if any, again.
     const PointerDevice current = _pointerDevice;
     SetPointerDevice(move.device);
+    // W2.9: the move is dispatched in its own pointer event, with the hit result its cursor query left (none when it had no
+    // cursor query: an event of its own); then the event of the message being handled, if any, again.
+    const bool outerEventOpen     = _pointerHitEventOpen;
+    PointerHitCache outerEventHit = std::move(_pointerHitCache);
+    _pointerHitEventOpen          = true;
+    _pointerHitCache              = std::move(move.hit);
     DispatchPointerMove(move.wParam, move.lParam, move.firstInput, move.lastInput, move.firstArrival, move.lastArrival, move.moves);
     if (IsAttachedWindowHostRegistered(this))
+    {
         SetPointerDevice(current);
+        _pointerHitEventOpen = outerEventOpen;
+        _pointerHitCache     = outerEventOpen ? std::move(outerEventHit) : PointerHitCache{};
+    }
 }
 
 void ControlHost::DropPendingPointerMove() noexcept

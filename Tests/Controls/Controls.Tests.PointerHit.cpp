@@ -580,6 +580,106 @@ void TestPointerHitWindowCursorQueryUsesTheDeliveredPoint()
     }
 }
 
+// W2.9 with W3.7: a move a paced host holds while a frame is in flight (here: a test-owned frame-latency object without a free
+// unit) is dispatched at the next paced frame with the hit result its cursor query left, so one walk still serves the cursor
+// query, the hover and the dispatch. Merged moves keep the latest move's result, and a change between the cursor query and the
+// dispatch (a bounds change moves the interaction revision) costs exactly one more walk.
+void TestPointerHitHeldMoveReusesItsCursorQuery()
+{
+    NativeHitScene scene(true);
+    auto& host = scene.Host();
+    auto root  = std::make_unique<DxUi::Panel>();
+    std::array<DxUi::Button*, 4u> buttons{};
+    for (size_t index = 0u; index < buttons.size(); ++index)
+    {
+        const float left = 10.0f + 60.0f * static_cast<float>(index);
+        buttons[index]   = root->AddChild<DxUi::Button>(std::format(L"B{}", index));
+        buttons[index]->SetBounds(D2D1::RectF(left, 10.0f, left + 53.0f, 50.0f));
+    }
+    scene.SetRoot(std::move(root));
+    scene.Frame();
+    wil::unique_handle units;
+    const auto restorePacer = wil::scope_exit([&]() noexcept { host.DebugSetFramePacerWaitableForTest(nullptr); });
+    // Each case starts idle (the previous case's frame rendered unpaced) with no free unit: a move that arrives now is held for
+    // the next paced frame.
+    const auto holdMoves = [&]()
+    {
+        host.DebugSetFramePacerWaitableForTest(nullptr);
+        scene.Frame();
+        units.reset(CreateSemaphoreW(nullptr, 0, 64, nullptr));
+        Require(units.is_valid(), "the test's frame-latency object");
+        host.DebugSetFramePacerWaitableForTest(units.get());
+        const auto state = host.DebugGetFramePacerStateForTest();
+        Require(state.paced && ! state.credit && ! state.pointerMovePending, "the paced host holds no credit");
+    };
+    // As Windows delivers a move: WM_NCHITTEST with the screen point, the client cursor query, then the move.
+    const auto deliver = [&](D2D1_POINT_2F dip)
+    {
+        const POINT client = scene.Pixel(dip);
+        POINT screen       = client;
+        Require(ClientToScreen(scene.Hwnd(), &screen) != FALSE, "client to screen");
+        SendCursorQuery(scene.Hwnd(), scene.Hwnd(), HTCLIENT, screen);
+        SendMessageW(scene.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(static_cast<short>(client.x), static_cast<short>(client.y)));
+        Require(host.DebugGetFramePacerStateForTest().pointerMovePending, "the move is held while the frame is in flight");
+    };
+    // The frame in flight retires; the paced frame dispatches the held move. Bounded by the test watchdog.
+    const auto retire = [&]()
+    {
+        Require(ReleaseSemaphore(units.get(), 1, nullptr) != FALSE, "a frame retires");
+        MSG message{};
+        while (host.DebugGetFramePacerStateForTest().pointerMovePending)
+        {
+            while (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE) != FALSE)
+            {
+                if (message.message == WM_MOUSELEAVE && message.hwnd == scene.Hwnd())
+                    continue;
+                static_cast<void>(DispatchQueuedMessageForTest(message));
+            }
+            if (host.DebugGetFramePacerStateForTest().pointerMovePending)
+                static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 20u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+        }
+    };
+    const auto report = [](const char* name, const DxUi::Detail::WorkCounters& delta)
+    {
+        std::cout << "    [W2.9] held " << name << ": hitTests=" << delta.frame.hitTests << " hitTestReuses=" << delta.frame.hitTestReuses
+                  << " movesHeld=" << delta.frame.pointerMovesCoalesced << " moveDispatches=" << delta.frame.pointerMoveDispatches << "\n";
+    };
+
+    holdMoves();
+    {
+        const WorkCounterScope counters;
+        deliver(D2D1::Point2F(30.0f, 30.0f));
+        retire();
+        const auto delta = counters.Delta();
+        report("move", delta);
+        Require(delta.frame.pointerMovesCoalesced == 1u && delta.frame.pointerMoveDispatches == 1u, "one move was held and dispatched");
+        Require(delta.frame.hitTests == 1u && delta.frame.hitTestReuses == 1u, "the held move's dispatch reuses the walk of its cursor query");
+    }
+    holdMoves();
+    {
+        const WorkCounterScope counters;
+        deliver(D2D1::Point2F(80.0f, 30.0f));
+        deliver(D2D1::Point2F(95.0f, 30.0f));
+        retire();
+        const auto delta = counters.Delta();
+        report("merged moves", delta);
+        Require(delta.frame.pointerMovesCoalesced == 2u && delta.frame.pointerMoveDispatches == 1u, "two moves merged into one dispatch");
+        Require(delta.frame.hitTests == 2u && delta.frame.hitTestReuses == 1u, "the dispatch reuses the latest move's cursor query walk");
+    }
+    holdMoves();
+    {
+        const WorkCounterScope counters;
+        deliver(D2D1::Point2F(140.0f, 30.0f));
+        // Between the cursor query and the dispatch the tree changes (another button's bounds: the interaction revision).
+        buttons[3]->SetBounds(D2D1::RectF(190.0f, 12.0f, 243.0f, 50.0f));
+        retire();
+        const auto delta = counters.Delta();
+        report("move after a bounds change", delta);
+        Require(delta.frame.pointerMoveDispatches == 1u && delta.frame.hitTests == 2u && delta.frame.hitTestReuses == 0u,
+                "a revision moved after the cursor query: the dispatch walks once more");
+    }
+}
+
 // F6/F7: why a host reuses nothing, the declaration covering exactly its class, and the count of a control destroyed while
 // still attached through the legacy GetChildren() span.
 void TestPointerHitWindowReportsWhyReuseIsOff()

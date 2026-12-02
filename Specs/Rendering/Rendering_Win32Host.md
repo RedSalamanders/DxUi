@@ -416,6 +416,12 @@ same reason, reads of hover state (`Control::IsHovered`, `DebugGetHoveredControl
 (`CaptureMouse`, `ReleaseMouseCapture`) dispatch nothing: a read runs no control callback, and a move dispatched after a
 capture reaches the captured control as a move arriving after it would.
 
+A held move keeps the hit result of its cursor query (W2.9, [pointer hit result](../UI/UI_InputAndAccessibility.md#pointer-hit-result)):
+it is dispatched in its own pointer event with that result, so one walk still serves its cursor query, hover and dispatch
+unless its point or a revision changed in between; merged moves keep the latest move's result. The owed frame a move renders
+first does not drop the result either. `TestPointerHitHeldMoveReusesItsCursorQuery` (Rendering suite) checks a held, a merged
+and a revised move, and `TestPointerHitRealInputReusesTheCursorQuery` (Menu suite) the real pointer.
+
 Trace: an `InputDispatched` event ([trace provider](../Core/Core_PerformanceAndResources.md#trace-provider)) names each
 pointer-move dispatch, the first and the latest move it absorbed with their arrival times, the number of moves and whether it
 left a frame owed. Input to present for a coalesced dispatch is judged from the first move it absorbed, so the wait this

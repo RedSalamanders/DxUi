@@ -1215,7 +1215,11 @@ child) stays inside that control and is not cached.
   such as the recovery retry, a message to another window of the thread, a non-client `WM_SETCURSOR`, which returns
   before touching the event) does not end it; that is safe only because every change a hit test reads moves the
   interaction or hit revision, which the key compares. A mouse message without a cursor query before it (a captured
-  pointer, a synthesized move) is an event of its own. `WM_MOUSEWHEEL` and the file-drop and diagnostic hit tests always
+  pointer, a synthesized move) is an event of its own. A move that a paced window host holds for the next presented frame
+  ([pointer-move pacing](../Rendering/Rendering_Win32Host.md#pointer-move-pacing), W3.7) keeps its event's result until it
+  is dispatched: the owed frame the move renders first, and the paced frame or flush message that dispatches it, do not
+  drop it; merged moves keep the latest move's result. The key decides as for any reuse, so a change in between costs one
+  more walk. `WM_MOUSEWHEEL` and the file-drop and diagnostic hit tests always
   walk the tree. An `EmbeddedHost::DispatchPointer` call is one event: the hover update and the dispatch share its result.
   No result survives its event.
 - **One key.** The result is reused only for the same client point (in DIPs, exactly), the same root, the same interaction

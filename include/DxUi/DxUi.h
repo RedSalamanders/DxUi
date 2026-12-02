@@ -8205,7 +8205,8 @@ private:
     // The hit result of the current pointer event (UI_InputAndAccessibility.md, "Pointer hit result"): the control a hit
     // test found at one client point, kept for the cursor query, hover and dispatch of that event while the root, the
     // interaction revision and the hit revision hold. A native WM_SETCURSOR opens the event and the mouse message it
-    // announces ends it; an embedded DispatchPointer is one event. Never kept while an unreported control is attached.
+    // announces ends it; a move a paced host holds (W3.7) carries its event's result to its dispatch; an embedded
+    // DispatchPointer is one event. Never kept while an unreported control is attached.
     struct PointerHitCache
     {
         Control* root   = nullptr;
@@ -8266,6 +8267,9 @@ private:
         uint64_t lastArrival  = 0u;
         uint32_t moves        = 0u;
         uint64_t flushRequest = 0u; // identity of the posted WindowHost.PointerMoveFlush message; 0 when none is posted
+        // W2.9: the hit result of the latest move's pointer event (its cursor query's walk), which the dispatch reuses while
+        // its key holds; not valid when that move had no cursor query.
+        PointerHitCache hit;
     };
     PendingPointerMove _pendingPointerMove;
     // A dispatched move left a frame owed since the last present: a second move before that frame renders it first.
