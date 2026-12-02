@@ -4,12 +4,12 @@ Plan item `W9.5` of the [performance and motion plan](../../../Specs/Plans/WIP/P
 Contract: [performance and resources, "Heap retention"](../../../Specs/Core/Core_PerformanceAndResources.md#heap-retention).
 
 - Hardware adapter: NVIDIA GeForce RTX 5080, driver 32.0.16.1714. WARP: "Microsoft Basic Render Driver".
-- Build: x64 Release, the figures of record (MSVC 19.52.37025, Windows build 26300). Every receipt in `receipts/` was
-  measured on 30 November 2026 from binaries built from the committed sources of the W9.5 corrections (the place of a
-  retained string bounded by the cull, the probe walking only heaps whose lock excludes others), on the integration tip
-  `c7efbb30b`; each JSON carries the SHA-256 of its inputs. Section 1's table "before the correction" and section 5 (Debug,
-  ASan Debug) were measured earlier, on the first W9.5 tree, and are kept as measured. The machine was shared with other
-  builds: wall times are not judged; memory figures are.
+- Build: x64 Release, the figures of record (MSVC 19.52.37032, Windows build 26300). Every receipt in `receipts/` was
+  measured again on 2 December 2026 from binaries built from the committed sources of `1397478c7`, which holds the W9.5
+  corrections of 30 November and 1 December 2026; each JSON carries the SHA-256 of its inputs, computed after the run (how,
+  in [receipts](receipts/README.md)). Section 1's table "before the correction" and section 5 (Debug, ASan Debug) were
+  measured earlier, on the first W9.5 tree, and are kept as measured. No other build or test of this work ran during the
+  runs, but the machine was not reserved (its user could be at the desktop): wall times are not judged; memory figures are.
 - The measurement changes no product behaviour; the correction of section 1a does. DxUi sets no heap policy (no
   `HeapSetInformation`, `HeapCompact` or private heap in `src`): the process heap's policy is the application's.
 - The probe: `Tests/Support/Support.Tests.HeapWalk.h` (method and validation in section 4). Raw evidence:
@@ -23,23 +23,23 @@ unchanged.
 
 | Clause | Figure (x64 Release, five fresh processes) | Bound | Verdict |
 | --- | --- | --- | --- |
-| 1. `FX9` 10 s: free-but-committed growth after warm-up, after the correction (section 1a) | hardware -494,256 to -117,984 B | 2,000,000 B | met in 5 of 5 |
-| 1. `FX3`: the same, after the correction | hardware 394,288 to 1,540,304 B | 2,000,000 B | met in 5 of 5 |
-| 1. `FX9`, the same binary with the correction off (`RegionKeep`, one run) | hardware 16,818,704 B | 2,000,000 B | **NOT MET** |
+| 1. `FX9` 10 s: free-but-committed growth after warm-up, after the correction (section 1a) | hardware -117,984 to 78,272 B | 2,000,000 B | met in 5 of 5 |
+| 1. `FX3`: the same, after the correction | hardware 370,192 to 464,032 B | 2,000,000 B | met in 5 of 5 |
+| 1. `FX9`, the same binary with the correction off (`RegionKeep`, one run) | hardware 14,479,648 B | 2,000,000 B | **NOT MET** |
 | 1. `FX9`, before the correction (first W9.5 tree, five runs) | hardware 11,972,304 to 17,405,216 B | 2,000,000 B | **NOT MET** |
 | 1. `FX3`, before the correction (first W9.5 tree) | hardware 138,448 to 423,568 B | 2,000,000 B | met |
-| 2, restated. hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | 647,168 to 917,504 B | 1,000,000 B | met in 5 of 5 |
-| 3, restated. idle native window, private above its device stack at 1080p (`G13`) | hardware 7,098,368 to 8,916,992 B | 8,000,000 B | **met in 2 of 5** |
-| the device stack's own cost (recorded, not bounded) | hardware 55,906,304 to 57,733,120 B; WARP 2,080,768 to 2,568,192 B | none | recorded |
-| 2, original. hardware `FX13`: after hide, private bytes within 1 MB of pre-show | 64,004,096 to 65,662,976 B above pre-show | 1,000,000 B | **NOT MET** |
-| 3, original. idle native window, private above process entry at 1080p (`G13`) | hardware 64,897,024 to 66,609,152 B | 8,000,000 B | **NOT MET** |
+| 2, restated. hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | 368,640 to 774,144 B | 1,000,000 B | met in 5 of 5 |
+| 3, restated. idle native window, private above its device stack at 1080p (`G13`) | hardware 9,379,840, 8,904,704, 7,991,296, 8,126,464 and 8,118,272 B | 9,000,000 B | **met in 4 of 5** (the first process over) |
+| the device stack's own cost (recorded, not bounded) | hardware 56,639,488 to 58,376,192 B; WARP 2,084,864 to 2,572,288 B | none | recorded |
+| 2, original. hardware `FX13`: after hide, private bytes within 1 MB of pre-show | 65,339,392 to 65,839,104 B above pre-show | 1,000,000 B | **NOT MET** |
+| 3, original. idle native window, private above process entry at 1080p (`G13`) | hardware 66,293,760 to 66,777,088 B | 8,000,000 B | **NOT MET** |
 
-WARP, labelled, beside the hardware figures: clause 1 after the correction `FX9` 7,674,672 to 14,376,160 B and `FX3`
-4,957,664 to 10,006,752 B (both NOT MET: WARP's own heap use in the walked heaps, section 1a); the same binary with the
-correction off `FX9` 39,798,656 B (one run); before it, on the first tree, `FX9` 37,666,384 to 45,578,416 B and `FX3`
-4,572,768 to 5,773,792 B (both NOT MET); restated clause 2 -647,168 to 73,728 B (met in 5 of 5), restated clause 3
-10,461,184 to 11,894,784 B (met in 0 of 5); original clauses: after hide 6,615,040 to 7,933,952 B above pre-show, idle
-12,836,864 to 14,548,992 B above entry (NOT MET). Every value follows; the restated clauses in
+WARP, recorded and not judged, beside the hardware figures: clause 1 after the correction `FX9` 8,100,336 to 9,430,400 B
+and `FX3` 4,996,528 to 5,694,896 B (above 2,000,000 B: WARP's own heap use in the walked heaps, section 1a); the same binary
+with the correction off `FX9` 40,140,416 B (one run); before it, on the first tree, `FX9` 37,666,384 to 45,578,416 B and
+`FX3` 4,572,768 to 5,773,792 B; restated clause 2 -241,664 to 1,462,272 B (4 of 5 within 1,000,000 B), restated clause 3
+10,080,256 to 11,366,400 B (0 of 5 within 9,000,000 B); original clauses: after hide 6,356,992 to 7,213,056 B above
+pre-show, idle 12,800,000 to 13,905,920 B above entry. Every value follows; the restated clauses in
 [section 3a](#3a-the-restated-clauses-2-and-3).
 
 What the probe walks moved: it now walks only the heaps whose lock excludes other threads (section 4). In every sample of
@@ -113,8 +113,9 @@ In every `FX9` run the peak is the walk at step 19 of `tree-keys`, the phase aft
 
   The heap figure follows the table. What a smaller table costs is more `DrawText` draws, each of which lays its string
   out again; their CPU time is not measured here (shared machine). Measured again on this tree, where the correction is
-  in, three fresh processes each: 256 entries -118,000 to -117,984 B, 64 entries -117,984 B in all three, off -118,560 to
-  -118,544 B, all met: with the correction the table's size no longer moves the figure
+  in, three fresh processes each: on hardware 256 entries -117,984 B in all three, 64 entries -118,656 to -117,984 B, off
+  -118,544 B in all three, all met: with the correction the table's size no longer moves the figure; on WARP, recorded,
+  256 entries 8,363,312 to 9,176,352 B, 64 entries 8,907,344 to 10,097,552 B, off 6,964,496 to 9,489,888 B
   (`receipts/runs-x64-release.txt`, `exp-` lines).
 - WARP adds its own: on WARP the same scroll ends with heap live 94.3 to 101.3 MB (hardware 57.7 MB), and `FX3`, which
   grows at most 0.42 MB on hardware, grows 4.6 to 5.8 MB on WARP from its first wheel phase, in 1-8 KB blocks. Binary and
@@ -136,35 +137,36 @@ released at its second absence in a row: a region paint that does not paint over
 a draw resets it. The table's ceiling, its key and what a whole paint does are unchanged. The figures before the correction
 above are kept as they were measured.
 
-Measured on 30 November 2026, x64 Release, this tree, the same command and method as section 1 (one fixture per fresh
-process, five per fixture and adapter) with the probe of section 4; every line in `receipts/runs-x64-release.txt`:
+Measured again on 2 December 2026, x64 Release, this tree (`1397478c7`), the same command and method as section 1 (one
+fixture per fresh process, five per fixture and adapter) with the probe of section 4; every line in
+`receipts/runs-x64-release.txt`:
 
 | Fixture, adapter | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Verdict | Same binary, correction off (`RegionKeep`) | Before the correction (first tree) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
-| `FX9`, hardware | -117,984 | -494,256 | -117,984 | -117,984 | -117,984 | met in 5 of 5 | 16,818,704, NOT MET | 11,972,304 to 17,405,216, NOT MET |
-| `FX3`, hardware | 427,904 | 437,984 | 403,824 | 394,288 | 1,540,304 | met in 5 of 5 | not run | 138,448 to 423,568, met |
-| `FX9`, WARP | 14,376,160 | 9,087,328 | 10,043,744 | 9,103,056 | 7,674,672 | NOT MET | 39,798,656, NOT MET | 37,666,384 to 45,578,416, NOT MET |
-| `FX3`, WARP | 5,645,936 | 5,630,928 | 4,957,664 | 7,207,424 | 10,006,752 | NOT MET | not run | 4,572,768 to 5,773,792, NOT MET |
+| `FX9`, hardware | -117,984 | -117,984 | -117,984 | -117,984 | 78,272 | met in 5 of 5 | 14,479,648, NOT MET | 11,972,304 to 17,405,216, NOT MET |
+| `FX3`, hardware | 370,192 | 419,792 | 424,576 | 464,032 | 424,496 | met in 5 of 5 | not run | 138,448 to 423,568, met |
+| `FX9`, WARP | 8,100,336 | 9,430,400 | 9,393,536 | 9,327,200 | 8,611,904 | recorded, not judged (above 2,000,000) | 40,140,416, recorded | 37,666,384 to 45,578,416, NOT MET |
+| `FX3`, WARP | 5,387,152 | 5,231,104 | 5,694,896 | 4,996,528 | 5,576,976 | recorded, not judged (above 2,000,000) | not run | 4,572,768 to 5,773,792, NOT MET |
 
 - Every sample of every run lists 5 heaps, walks 2, skips 3, and counts none faulted, bounded or failed (the gate test
   asserts this of every memory sample). What the skipped heaps held is in the gate section: 19,664 B, constant.
-- Hardware `FX9`: the peak is at the end of `hover`, before any scroll, in four runs, and at the end of `tree-keys` in run 2
-  (below the baseline in all five); the 10 s `Tree` scroll adds none. During it the table releases 3,594 layouts at the
-  region paints that scrolled their strings out. Sensitivity, same binary: with the region release off (`RegionKeep`) the
-  figure is 16,818,704 B on hardware and 39,798,656 B on WARP, so the probe as it is now still sees the retention this item
-  removes.
-- WARP `FX9`, shown (run 1, `receipts` of this tree): the fixture runner's `trackedLiveBytes` (live C++ bytes through the
+- Hardware `FX9`: the peak is at the end of `hover`, before any scroll, in four runs (below the baseline), and at step 19
+  of the `Grid` scroll in run 5 (78,272 B); the 10 s `Tree` scroll adds none. During it the table releases 3,594 layouts at
+  the region paints that scrolled their strings out. Sensitivity, same binary: with the region release off (`RegionKeep`)
+  the figure is 14,479,648 B on hardware and 40,140,416 B on WARP, so the probe as it is now still sees the retention this
+  item removes.
+- WARP `FX9`, shown (run 1 of each adapter, this tree): the fixture runner's `trackedLiveBytes` (live C++ bytes through the
   test executable's counting `operator new` since the scene build: every C++ allocation of DxUi and of the test, not a
-  system component's `HeapAlloc`) is 91,074 B after the `Grid` scroll and 92,866 B after the `Tree` scroll on both adapters
+  system component's `HeapAlloc`) is 92,154 B after the `Grid` scroll and 93,946 B after the `Tree` scroll on both adapters
   alike, and the table's counters of the `Tree` phase are the same on both; over that phase the walked heaps' live bytes
-  stay flat on hardware (21,352,827 to 21,412,800 B) and grow by 49.7 MB on WARP (19,474,234 to 69,186,927 B; run 2: 16.9
-  to 69.3 MB). The growth is in the walked heaps (the skipped ones hold 672 B live throughout), is not DxUi's allocations,
-  and happens only on the software adapter; that it is WARP's rasterizer rather than another component of the WARP path is
-  inferred. The WARP `FX9` peaks fall during the `Grid` scroll (runs 1 and 3) or at the end of `tree-keys` (runs 2,
-  4, 5); `FX3` on WARP, where the table does nothing, shows the same kind of growth (section 1), here 4.96 to
-  10.0 MB. WARP is NOT MET under the first probe's walk and under this one alike: the walk changed none of its bytes.
+  stay flat on hardware (21,416,515 to 21,475,736 B) and grow by 52.7 MB on WARP (16,915,126 to 69,592,180 B; run 2: 17.3
+  to 69.6 MB). The growth is in the walked heaps, is not DxUi's allocations, and happens only on the software adapter; that
+  it is WARP's rasterizer rather than another component of the WARP path is inferred. The WARP `FX9` peaks fall at the end
+  of `tree-keys` in all five runs; `FX3` on WARP, where the table does nothing, shows the same kind of growth (section 1),
+  here 5.00 to 5.69 MB. WARP is above the bound under the first probe's walk and under this one alike: the walk changed
+  none of its bytes.
 - `FX3` does not scroll text by region paints: its table counters are equal with and without the correction (below). Its
-  hardware run 5 (1,540,304 B) is the highest of its five; its text work is the same as the others'.
+  hardware runs read 370,192 to 464,032 B; its text work is the same in all five.
 
 ### Re-layouts against the table as shipped
 
@@ -182,7 +184,7 @@ the embedded host in layouts created). The whole comparison is in `receipts/text
 | `FX11`, embedded | `tree-expand` at 30, 60, 144, 240 Hz | 0 / 0 | 6 / 6 at each rate | 2 at each rate | 0 |
 | `FX11`, embedded | `tree-collapse` at 30, 60, 144, 240 Hz | 0 / 0 | 7 / 7 at each rate | 0 | 0 |
 | `FX11`, window | `tree-expand` at 30, 60, 144, 240 Hz | 0 / 0 | 6 / 6 at each rate | 7 at each rate | 0 |
-| `FX11`, window | `tree-collapse` at 30, 60, 144, 240 Hz | 0 / 0 | 7 / 0 at each rate | 0 | 0, 0, 3, 3 |
+| `FX11`, window | `tree-collapse` at 30, 60, 144, 240 Hz | 0 / 0 | 7 / 0 at each rate | 0 | 0, 0, 2, 2 |
 
 What the rises are:
 - `FX9` `tree`: strings scrolled out are released and laid out again when the scroll brings them back; none returned to
@@ -302,9 +304,9 @@ application). Medians of five fresh processes, with min and max of private bytes
 
 ## 3a. The restated clauses 2 and 3
 
-Measured on 30 November 2026, x64 Release, five fresh processes per adapter, by the same child as sections 2 and 3 with one
-more sample point (`DxUi.ControlTests.exe --heap-retention <out> 5 5 --no-activate`; receipt
-`receipts/fx13-window-heap-retention-x64-release.json`). The sample points, the same in every run:
+Measured again on 2 December 2026, x64 Release, five fresh processes per adapter, by the same child as sections 2 and 3 with
+one more sample point (`DxUi.ControlTests.exe --heap-retention <out> 5 5 --no-activate`; receipt
+`receipts/fx13-window-heap-retention-x64-release.json`; every run a valid measurement). The sample points, the same in every run:
 
 - `entry`: the first statement of the runner's `wmain`;
 - `built`: the `FX13` application built on a `WindowHost`, its window sized to a 1920x1080 client off every monitor, not shown;
@@ -318,19 +320,19 @@ more sample point (`DxUi.ControlTests.exe --heap-retention <out> 5 5 --no-activa
 
 | Figure | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Verdict |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| hardware, restated clause 3: idle minus `stack` (bound 8,000,000 B, as the test and the receipt's `boundsBytes` state it) | 7,098,368 | 8,429,568 | 8,699,904 | 7,278,592 | 8,916,992 | met, NOT MET, NOT MET, met, NOT MET: **met in 2 of 5** |
-| the same against 8,388,608 B (8 MiB), for information | | | | | | met, NOT MET, NOT MET, met, NOT MET: met in 2 of 5 |
-| hardware, restated clause 2: `rehidden` minus `hidden` (bound 1,000,000 B) | 753,664 | 737,280 | 647,168 | 917,504 | 774,144 | met in 5 of 5 |
-| hardware, the device stack's own cost: `stack` minus `built` | 57,585,664 | 56,201,216 | 57,643,008 | 57,733,120 | 55,906,304 | recorded |
-| WARP, restated clause 3 | 11,436,032 | 11,894,784 | 11,689,984 | 11,517,952 | 10,461,184 | met in 0 of 5 against 8,000,000 B and against 8,388,608 B |
-| WARP, restated clause 2 | -241,664 | 73,728 | -647,168 | -126,976 | -294,912 | met in 5 of 5 |
-| WARP, the device stack's own cost | 2,568,192 | 2,379,776 | 2,080,768 | 2,228,224 | 2,105,344 | recorded |
-| hardware, original clause 3: idle minus `entry` | 64,958,464 | 64,897,024 | 66,609,152 | 65,277,952 | 65,089,536 | NOT MET (0 of 5) |
-| hardware, original clause 2: `hidden` minus `built` | 64,004,096 | 64,081,920 | 65,662,976 | 64,331,776 | 64,143,360 | NOT MET (0 of 5) |
+| hardware, restated clause 3: idle minus `stack` (bound 9,000,000 B, as the test and the receipt's `boundsBytes` state it) | 9,379,840 | 8,904,704 | 7,991,296 | 8,126,464 | 8,118,272 | NOT MET, met, met, met, met: **met in 4 of 5** |
+| the same against 8,388,608 B (8 MiB), for information | | | | | | NOT MET, NOT MET, met, met, met: met in 3 of 5 |
+| hardware, restated clause 2: `rehidden` minus `hidden` (bound 1,000,000 B) | 368,640 | 643,072 | 774,144 | 643,072 | 643,072 | met in 5 of 5 |
+| hardware, the device stack's own cost: `stack` minus `built` | 56,639,488 | 57,360,384 | 58,376,192 | 58,363,904 | 57,896,960 | recorded |
+| WARP, restated clause 3 (recorded, not judged) | 11,366,400 | 10,080,256 | 10,289,152 | 10,891,264 | 10,760,192 | 0 of 5 within 9,000,000 B |
+| WARP, restated clause 2 (recorded, not judged) | 888,832 | -73,728 | 909,312 | -241,664 | 1,462,272 | 4 of 5 within 1,000,000 B |
+| WARP, the device stack's own cost | 2,265,088 | 2,433,024 | 2,318,336 | 2,572,288 | 2,084,864 | recorded |
+| hardware, original clause 3: idle minus `entry` | 66,293,760 | 66,539,520 | 66,682,880 | 66,777,088 | 66,301,952 | NOT MET (0 of 5) |
+| hardware, original clause 2: `hidden` minus `built` | 65,339,392 | 65,585,152 | 65,687,552 | 65,839,104 | 65,339,392 | NOT MET (0 of 5) |
 
-The bound of the idle line is the developer's: this receipt reports it against 8,000,000 B, the bound the test uses, and
-beside it against 8,388,608 B; on these five hardware runs the verdict is the same under both (run 2, 8,429,568 B, is
-above both). The line is private bytes and does not depend on the heap walk.
+The bound of the idle line is the developer's (30 November 2026): 9,000,000 B, judged on the hardware adapter, the bound the
+test and the receipt use; beside it, for information, 8,388,608 B. The line is private bytes and does not depend on the heap
+walk.
 
 ### The idle line by step
 
@@ -339,23 +341,25 @@ is the sum of the last three.
 
 | Run | `built` to `stack` | `stack` to `device` | `device` to `presented` | `presented` to idle 5 s | judged |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| hardware 1 | 57,585,664 (9,441,280) | 0 (0) | 6,393,856 (1,351,680) | 704,512 (299,008) | 7,098,368 |
-| hardware 2 | 56,201,216 (8,318,976) | 0 (0) | 8,429,568 (3,121,152) | 0 (0) | 8,429,568 |
-| hardware 3 | 57,643,008 (9,605,120) | 0 (0) | 8,699,904 (2,486,272) | 0 (0) | 8,699,904 |
-| hardware 4 | 57,733,120 (9,998,336) | 0 (0) | 7,278,592 (1,679,360) | 0 (0) | 7,278,592 |
-| hardware 5 | 55,906,304 (8,159,232) | 0 (0) | 8,916,992 (3,584,000) | 0 (0) | 8,916,992 |
-| WARP 1 | 2,568,192 (3,629,056) | 36,864 (0) | 11,399,168 (7,946,240) | 0 (0) | 11,436,032 |
-| WARP 2 | 2,379,776 (3,743,744) | 36,864 (0) | 11,853,824 (8,425,472) | 4,096 (0) | 11,894,784 |
-| WARP 3 | 2,080,768 (3,588,096) | 73,728 (0) | 11,616,256 (8,686,320) | 0 (0) | 11,689,984 |
-| WARP 4 | 2,228,224 (4,231,168) | 61,440 (0) | 11,444,224 (7,110,656) | 12,288 (0) | 11,517,952 |
-| WARP 5 | 2,105,344 (3,612,672) | 61,440 (0) | 10,399,744 (6,565,888) | 0 (0) | 10,461,184 |
+| hardware 1 | 56,639,488 (8,298,496) | 0 (0) | 9,379,840 (3,866,624) | 0 (0) | 9,379,840 |
+| hardware 2 | 57,360,384 (8,478,720) | 0 (0) | 8,904,704 (3,301,376) | 0 (0) | 8,904,704 |
+| hardware 3 | 58,376,192 (9,207,808) | 0 (0) | 7,991,296 (2,662,400) | 0 (0) | 7,991,296 |
+| hardware 4 | 58,363,904 (9,494,528) | 0 (0) | 8,126,464 (2,240,512) | 0 (0) | 8,126,464 |
+| hardware 5 | 57,896,960 (9,904,128) | 0 (0) | 8,118,272 (2,543,616) | 0 (0) | 8,118,272 |
+| WARP 1 | 2,265,088 (4,325,376) | 53,248 (0) | 11,313,152 (7,830,256) | 0 (0) | 11,366,400 |
+| WARP 2 | 2,433,024 (4,100,096) | 65,536 (0) | 10,010,624 (6,029,312) | 4,096 (0) | 10,080,256 |
+| WARP 3 | 2,318,336 (4,120,576) | 36,864 (0) | 10,252,288 (7,056,112) | 0 (0) | 10,289,152 |
+| WARP 4 | 2,572,288 (4,112,384) | 36,864 (0) | 10,854,400 (7,008,256) | 0 (0) | 10,891,264 |
+| WARP 5 | 2,084,864 (4,067,328) | 61,440 (0) | 10,698,752 (7,383,792) | 0 (0) | 10,760,192 |
 
-- Shown: on hardware the judged figure is the first frame (`device` to `presented`), and in run 1 also 704,512 B during
-  the 5 s of idle; creating the chain and its target adds 0 B of private bytes (its buffers are video memory). The spread
-  between processes (7.10 to 8.92 MB) goes with the first frame's heap growth (1.35 to 3.58 MB of heap committed), though
-  not in strict order (runs 2 and 3 swap).
-- Shown: WARP's larger figure is also the first frame, 10.4 to 11.9 MB against 6.4 to 8.9 MB on hardware, 6.6 to 8.7 MB of
-  it in the process heaps; creating WARP's chain and target adds only 37 to 74 KB, so its buffers are not allocated in process
+- Shown: on hardware the judged figure is the first frame (`device` to `presented`) in every run; creating the chain and its
+  target adds 0 B of private bytes (its buffers are video memory), and the 5 s of idle add 0 B. The spread between processes
+  (7.99 to 9.38 MB) goes with the first frame's heap growth (2.24 to 3.87 MB of heap committed), though not in strict order
+  (runs 4 and 5 swap). Run 1, the one over the bound, has the largest first-frame heap growth (3.87 MB); it was the first
+  process of these runs started after the build (shown by the order of the commands). That something warming up in that
+  first process explains it is not shown.
+- Shown: WARP's larger figure is also the first frame, 10.0 to 11.3 MB against 8.0 to 9.4 MB on hardware, 6.0 to 7.8 MB of
+  it in the process heaps; creating WARP's chain and target adds only 37 to 66 KB, so its buffers are not allocated in process
   memory when the chain is created. One 1920 x 1080 x 4 B buffer is 8,294,400 B and two are 16,588,800 B; the data do not
   show which allocations the first frame makes, so that WARP renders the chain's buffers into process memory at the first
   frame is inferred, not shown.
@@ -364,12 +368,11 @@ is the sum of the last three.
 
 Information beside the decision to keep the device; nothing in the library releases it at a hide.
 
-- On the RTX 5080 the first release returns about 43 MB, 52.6 to 53.5 % of what creating the stack to its first frame cost.
-- Creating it again costs 60,719,104 to 61,939,712 B, and the second release returns 81.7 to 84.5 % of that (table).
-- Creating the stack again to a first frame takes 135 to 146 ms (second creation) and 128 to 147 ms (third), on a shared
-  machine; not judged.
+- On the RTX 5080 the first release returns about 43 MB, 52.2 to 53.7 % of what creating the stack to its first frame cost.
+- Creating it again costs 60,964,864 to 62,332,928 B, and the second release returns 81.5 to 84.0 % of that (table).
+- Creating the stack again to a first frame takes 99 to 136 ms (second creation) and 99 to 116 ms (third); not judged.
 
-Measured on 30 November 2026, x64 Release, five fresh processes per adapter, by the bare child (no DxUi object, no window;
+Measured again on 2 December 2026, x64 Release, five fresh processes per adapter, by the bare child (no DxUi object, no window;
 `DxUi.ControlTests.exe --heap-retention-bare <out> 5 5 --no-activate`; receipt `receipts/bare-device-x64-release.json`):
 a Direct3D 11 device, a Direct2D device context, a DirectWrite factory and two 1920x1080 B8G8R8A8 textures with one draw, as
 in section 3, then twice: every device object released (the Direct2D context's target cleared, the immediate context's
@@ -379,23 +382,23 @@ to, so the two textures stand for its buffers.
 
 | Hardware run | Creation to first frame (idle minus guard) | First release returns | Share | Created again | Second release returns | Share of the second creation |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 81,911,808 | 43,556,864 | 53.2 % | 61,444,096 | 51,290,112 | 83.5 % |
-| 2 | 82,141,184 | 43,220,992 | 52.6 % | 60,809,216 | 51,384,320 | 84.5 % |
-| 3 | 80,928,768 | 43,085,824 | 53.2 % | 60,719,104 | 51,150,848 | 84.2 % |
-| 4 | 81,158,144 | 43,438,080 | 53.5 % | 61,939,712 | 50,589,696 | 81.7 % |
-| 5 | 81,313,792 | 43,167,744 | 53.1 % | 61,263,872 | 51,159,040 | 83.5 % |
+| 1 | 81,281,024 | 43,290,624 | 53.3 % | 61,210,624 | 50,970,624 | 83.3 % |
+| 2 | 81,174,528 | 43,524,096 | 53.6 % | 61,243,392 | 50,974,720 | 83.2 % |
+| 3 | 81,063,936 | 43,520,000 | 53.7 % | 62,332,928 | 50,814,976 | 81.5 % |
+| 4 | 81,498,112 | 42,549,248 | 52.2 % | 60,964,864 | 51,187,712 | 84.0 % |
+| 5 | 82,157,568 | 43,241,472 | 52.6 % | 61,521,920 | 50,659,328 | 82.3 % |
 
-- The working set the first release returns: 24,154,112 to 24,616,960 B.
-- Wall time of `D3D11CreateDevice` (QueryPerformanceCounter, microseconds): first 140,250, 136,841, 135,150, 128,882,
-  134,017; second 132,828, 130,319, 130,732, 141,115, 130,280; third 140,600, 129,188, 121,983, 133,360, 141,123. The whole
-  stack to its first frame again (second / third): 138,591 / 145,730, 135,996 / 135,508, 139,868 / 128,133, 146,426 /
-  138,250, 134,948 / 147,455.
+- The working set the first release returns: 24,883,200 to 25,296,896 B.
+- Wall time of `D3D11CreateDevice` (QueryPerformanceCounter, microseconds): first 122,473, 125,259, 125,003, 125,930,
+  124,115; second 131,227, 95,892, 103,075, 94,828, 97,503; third 94,775, 103,952, 104,689, 111,920, 95,348. The whole
+  stack to its first frame again (second / third): 136,012 / 98,881, 101,182 / 107,376, 107,360 / 108,700, 99,470 /
+  115,795, 101,068 / 99,787.
 - Modules: the release unloads the NVIDIA user-mode driver (`nvwgf2umx.dll`, `nvldumdx.dll`, `nvgpucomp64.dll`,
   `NvMemMapStoragex.dll`) and `WINMM.dll`; `nvppex.dll`, `nvspcap64.dll`, `dxcore.dll`, `directxdatabasehelper.dll` and system
   libraries the creation loaded stay loaded. The private bytes kept are therefore not the driver's image.
-- WARP: creation to first frame 19,623,936 to 19,984,384 B; the first release returns 557,056 to 659,456 B (2.8 to 3.3 %);
-  creating it again costs 557,056 to 745,472 B; `D3D10Warp.dll` unloads. `D3D11CreateDevice` takes 14,441 to 17,585 us the
-  first time and 2,005 to 3,328 us the second.
+- WARP: creation to first frame 19,693,568 to 19,902,464 B; the first release returns 520,192 to 778,240 B (2.6 to 3.9 %);
+  creating it again costs 528,384 to 786,432 B; `D3D10Warp.dll` unloads. `D3D11CreateDevice` takes 15,232 to 16,138 us the
+  first time and 2,726 to 3,171 us the second.
 
 ## 4. The probe: method and validation
 

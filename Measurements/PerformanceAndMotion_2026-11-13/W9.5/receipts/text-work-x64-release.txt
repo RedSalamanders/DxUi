@@ -1,148 +1,148 @@
-== embedded FX9 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=128/128 misses=34/34 hits=69/69 overflows=0/0 regionRel=0/0 remisses=0/0
-  hover            drawText=0/0 created=0/0 misses=0/0 hits=660/660 overflows=0/0 regionRel=0/0 remisses=0/0
-  grid             drawText=0/0 created=10800/10800 misses=0/0 hits=39600/39600 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree             drawText=0/13068 created=4800/3220 misses=3600/2020 hits=31205/19717 overflows=0/13068 regionRel=3594/0 remisses=0/0  RISE
-  tree-keys        drawText=0/0 created=80/105 misses=80/105 hits=642/617 overflows=0/0 regionRel=80/0 remisses=0/0
-== embedded FX3 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=100/100 misses=4/4 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  wheel            drawText=0/0 created=1200/1200 misses=0/0 hits=400/400 overflows=0/0 regionRel=0/0 remisses=0/0
-  touchpad         drawText=0/0 created=240/240 misses=0/0 hits=240/240 overflows=0/0 regionRel=0/0 remisses=0/0
-  resize           drawText=0/0 created=675/675 misses=27/27 hits=89/89 overflows=0/0 regionRel=0/0 remisses=0/0
-  arrows           drawText=0/0 created=804/804 misses=0/0 hits=800/800 overflows=0/0 regionRel=0/0 remisses=0/0
-  grouped-wheel    drawText=0/0 created=314/314 misses=6/6 hits=120/120 overflows=0/0 regionRel=0/0 remisses=0/0
-  select-all       drawText=0/0 created=0/0 misses=0/0 hits=6/6 overflows=0/0 regionRel=0/0 remisses=0/0
-  selected-arrow   drawText=0/0 created=89/89 misses=1/1 hits=59/59 overflows=0/0 regionRel=0/0 remisses=0/0
-== embedded FX5 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=168/168 misses=34/34 hits=946/946 overflows=0/0 regionRel=0/0 remisses=0/0
-  clean            drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  dirty            drawText=0/0 created=280/280 misses=0/0 hits=1960/1960 overflows=0/0 regionRel=0/0 remisses=0/0
-  hover            drawText=0/0 created=0/0 misses=0/0 hits=39/39 overflows=0/0 regionRel=0/0 remisses=0/0
-== embedded FX1 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=4/4 misses=1/1 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  editable         drawText=0/0 created=0/0 misses=0/0 hits=10/10 overflows=0/0 regionRel=0/0 remisses=0/0
-  readonly         drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  multiline        drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  multiline-wheel  drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  multiline-page   drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-== embedded FX11 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=23/23 misses=23/23 hits=1/1 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-30hz  drawText=0/0 created=1/1 misses=1/1 hits=266/266 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-30hz drawText=0/0 created=6/6 misses=6/6 hits=187/187 overflows=0/0 regionRel=2/0 remisses=0/0
-  tree-collapse-30hz drawText=0/0 created=7/7 misses=7/7 hits=226/226 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-on-30hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-30hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-30hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-30hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-30hz   drawText=0/0 created=0/0 misses=0/0 hits=39/39 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-30hz drawText=0/0 created=0/0 misses=0/0 hits=39/39 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-30hz  drawText=0/0 created=12/12 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-30hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-60hz  drawText=0/0 created=1/1 misses=1/1 hits=455/455 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-60hz drawText=0/0 created=6/6 misses=6/6 hits=341/341 overflows=0/0 regionRel=2/0 remisses=0/0
-  tree-collapse-60hz drawText=0/0 created=7/7 misses=7/7 hits=425/425 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-on-60hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-60hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-60hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-60hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-60hz   drawText=0/0 created=0/0 misses=0/0 hits=57/57 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-60hz drawText=0/0 created=0/0 misses=0/0 hits=57/57 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-60hz  drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-60hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-144hz drawText=0/0 created=1/1 misses=1/1 hits=1022/1022 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-144hz drawText=0/0 created=6/6 misses=6/6 hits=758/758 overflows=0/0 regionRel=2/0 remisses=0/0
-  tree-collapse-144hz drawText=0/0 created=7/7 misses=7/7 hits=960/960 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-on-144hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-144hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-144hz  drawText=0/0 created=0/0 misses=0/0 hits=96/96 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-144hz drawText=0/0 created=0/0 misses=0/0 hits=96/96 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-144hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-144hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-240hz drawText=0/0 created=1/1 misses=1/1 hits=1670/1670 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-240hz drawText=0/0 created=6/6 misses=6/6 hits=1220/1220 overflows=0/0 regionRel=2/0 remisses=0/0
-  tree-collapse-240hz drawText=0/0 created=7/7 misses=7/7 hits=1555/1555 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-on-240hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-240hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-240hz  drawText=0/0 created=0/0 misses=0/0 hits=144/144 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-240hz drawText=0/0 created=0/0 misses=0/0 hits=144/144 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-240hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-240hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  progress-slide-60hz drawText=0/0 created=2/2 misses=2/2 hits=883/883 overflows=0/0 regionRel=0/0 remisses=0/0
-  unseen-60hz      drawText=0/0 created=0/0 misses=0/0 hits=59/59 overflows=0/0 regionRel=0/0 remisses=0/0
-== embedded FX12 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=1014/1014 misses=1014/1014 hits=338/338 overflows=0/0 regionRel=0/0 remisses=0/0
-  full             drawText=0/0 created=0/0 misses=0/0 hits=5332/5332 overflows=0/0 regionRel=0/0 remisses=0/0
-  hover            drawText=0/0 created=0/0 misses=0/0 hits=78/78 overflows=0/0 regionRel=0/0 remisses=0/0
-  value            drawText=0/0 created=2/2 misses=2/2 hits=14/14 overflows=0/0 regionRel=1/0 remisses=0/0
-  scroll           drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  size             drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  width            drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  move             drawText=0/0 created=0/0 misses=0/0 hits=2000/2000 overflows=0/0 regionRel=1/0 remisses=0/0
-== window FX1 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=4/4 misses=1/1 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  editable         drawText=0/0 created=0/0 misses=0/0 hits=10/10 overflows=0/0 regionRel=0/0 remisses=0/0
-  readonly         drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  multiline        drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  multiline-wheel  drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  multiline-page   drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-== window FX11 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=23/23 misses=23/23 hits=1/1 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-30hz  drawText=0/0 created=1/1 misses=1/1 hits=239/239 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-30hz drawText=0/0 created=6/6 misses=6/6 hits=163/163 overflows=0/0 regionRel=7/0 remisses=0/0
-  tree-collapse-30hz drawText=0/0 created=7/0 misses=7/0 hits=203/210 overflows=0/0 regionRel=0/0 remisses=0/0  RISE
-  toggle-on-30hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-30hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-30hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-30hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-30hz   drawText=0/0 created=0/0 misses=0/0 hits=18/18 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-30hz drawText=0/0 created=0/0 misses=0/0 hits=18/18 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-30hz  drawText=0/0 created=12/12 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-30hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-60hz  drawText=0/0 created=1/1 misses=1/1 hits=428/428 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-60hz drawText=0/0 created=6/6 misses=6/6 hits=317/317 overflows=0/0 regionRel=7/0 remisses=0/0
-  tree-collapse-60hz drawText=0/0 created=7/0 misses=7/0 hits=402/409 overflows=0/0 regionRel=0/0 remisses=0/0  RISE
-  toggle-on-60hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-60hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-60hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-60hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-60hz   drawText=0/0 created=0/0 misses=0/0 hits=33/33 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-60hz drawText=0/0 created=0/0 misses=0/0 hits=33/33 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-60hz  drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-60hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-144hz drawText=0/0 created=1/1 misses=1/1 hits=995/995 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-144hz drawText=0/0 created=6/6 misses=6/6 hits=734/734 overflows=0/0 regionRel=7/0 remisses=0/0
-  tree-collapse-144hz drawText=0/0 created=7/0 misses=7/0 hits=937/944 overflows=0/0 regionRel=0/0 remisses=3/0  RISE
-  toggle-on-144hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-144hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-144hz  drawText=0/0 created=0/0 misses=0/0 hits=75/75 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-144hz drawText=0/0 created=0/0 misses=0/0 hits=75/75 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-144hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-144hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  page-slide-240hz drawText=0/0 created=1/1 misses=1/1 hits=1643/1643 overflows=0/0 regionRel=0/0 remisses=0/0
-  tree-expand-240hz drawText=0/0 created=6/6 misses=6/6 hits=1196/1196 overflows=0/0 regionRel=7/0 remisses=0/0
-  tree-collapse-240hz drawText=0/0 created=7/0 misses=7/0 hits=1532/1539 overflows=0/0 regionRel=0/0 remisses=3/0  RISE
-  toggle-on-240hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  toggle-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-on-240hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  checkbox-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-up-240hz  drawText=0/0 created=0/0 misses=0/0 hits=123/123 overflows=0/0 regionRel=0/0 remisses=0/0
-  slider-down-240hz drawText=0/0 created=0/0 misses=0/0 hits=123/123 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-open-240hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  popup-close-240hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0
-  progress-slide-60hz drawText=0/0 created=2/2 misses=2/2 hits=856/856 overflows=0/0 regionRel=0/0 remisses=0/0
-  unseen-60hz      drawText=0/0 created=0/0 misses=0/0 hits=64/64 overflows=0/0 regionRel=0/0 remisses=0/0
-== window FX12 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses)
-  warm             drawText=0/0 created=1014/1014 misses=1014/1014 hits=338/338 overflows=0/0 regionRel=0/0 remisses=0/0
-  full             drawText=0/0 created=0/0 misses=0/0 hits=5332/5332 overflows=0/0 regionRel=0/0 remisses=0/0
-  hover            drawText=0/0 created=0/0 misses=0/0 hits=78/78 overflows=0/0 regionRel=0/0 remisses=0/0
-  value            drawText=0/0 created=2/2 misses=2/2 hits=14/14 overflows=0/0 regionRel=1/0 remisses=0/0
-  scroll           drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  size             drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  width            drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0
-  move             drawText=0/0 created=0/0 misses=0/0 hits=2000/2000 overflows=0/0 regionRel=1/0 remisses=0/0
+== embedded FX9 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=128/128 misses=34/34 hits=69/69 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  hover            drawText=0/0 created=0/0 misses=0/0 hits=660/660 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  grid             drawText=0/0 created=10800/10800 misses=0/0 hits=39600/39600 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  tree             drawText=0/13068 created=4800/3220 misses=3600/2020 hits=31205/19717 overflows=0/13068 regionRel=3594/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0  RISE
+  tree-keys        drawText=0/0 created=80/105 misses=80/105 hits=642/617 overflows=0/0 regionRel=80/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+== embedded FX3 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=100/100 misses=4/4 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  wheel            drawText=0/0 created=1200/1200 misses=0/0 hits=400/400 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  touchpad         drawText=0/0 created=240/240 misses=0/0 hits=240/240 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  resize           drawText=0/0 created=675/675 misses=27/27 hits=89/89 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  arrows           drawText=0/0 created=804/804 misses=0/0 hits=800/800 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  grouped-wheel    drawText=0/0 created=314/314 misses=6/6 hits=120/120 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  select-all       drawText=0/0 created=0/0 misses=0/0 hits=6/6 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  selected-arrow   drawText=0/0 created=89/89 misses=1/1 hits=59/59 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+== embedded FX5 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=168/168 misses=34/34 hits=946/946 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  clean            drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  dirty            drawText=0/0 created=280/280 misses=0/0 hits=1960/1960 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  hover            drawText=0/0 created=0/0 misses=0/0 hits=39/39 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+== embedded FX1 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=4/4 misses=1/1 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  editable         drawText=0/0 created=0/0 misses=0/0 hits=10/10 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  readonly         drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  multiline        drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  multiline-wheel  drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  multiline-page   drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+== embedded FX11 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=23/23 misses=23/23 hits=1/1 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=1/1 nowhere=0/0
+  page-slide-30hz  drawText=0/0 created=1/1 misses=1/1 hits=266/266 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=10/10 byControl=0/0 nowhere=0/0
+  tree-expand-30hz drawText=0/0 created=6/6 misses=6/6 hits=187/187 overflows=0/0 regionRel=2/0 remisses=0/0 placeKept=3/3 byControl=0/0 nowhere=0/0
+  tree-collapse-30hz drawText=0/0 created=7/7 misses=7/7 hits=226/226 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=5/5 byControl=1/1 nowhere=0/0
+  toggle-on-30hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-30hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-30hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-30hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-30hz   drawText=0/0 created=0/0 misses=0/0 hits=39/39 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  slider-down-30hz drawText=0/0 created=0/0 misses=0/0 hits=39/39 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-open-30hz  drawText=0/0 created=12/12 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-30hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  page-slide-60hz  drawText=0/0 created=1/1 misses=1/1 hits=455/455 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=17/17 byControl=0/0 nowhere=0/0
+  tree-expand-60hz drawText=0/0 created=6/6 misses=6/6 hits=341/341 overflows=0/0 regionRel=2/0 remisses=0/0 placeKept=5/5 byControl=0/0 nowhere=0/0
+  tree-collapse-60hz drawText=0/0 created=7/7 misses=7/7 hits=425/425 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=9/9 byControl=1/1 nowhere=0/0
+  toggle-on-60hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-60hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-60hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-60hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-60hz   drawText=0/0 created=0/0 misses=0/0 hits=57/57 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  slider-down-60hz drawText=0/0 created=0/0 misses=0/0 hits=57/57 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-open-60hz  drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-60hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  page-slide-144hz drawText=0/0 created=1/1 misses=1/1 hits=1022/1022 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=38/38 byControl=0/0 nowhere=0/0
+  tree-expand-144hz drawText=0/0 created=6/6 misses=6/6 hits=758/758 overflows=0/0 regionRel=2/0 remisses=0/0 placeKept=12/12 byControl=0/0 nowhere=0/0
+  tree-collapse-144hz drawText=0/0 created=7/7 misses=7/7 hits=960/960 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=17/17 byControl=4/4 nowhere=0/0
+  toggle-on-144hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-144hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-144hz  drawText=0/0 created=0/0 misses=0/0 hits=96/96 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  slider-down-144hz drawText=0/0 created=0/0 misses=0/0 hits=96/96 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-open-144hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-144hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  page-slide-240hz drawText=0/0 created=1/1 misses=1/1 hits=1670/1670 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=62/62 byControl=0/0 nowhere=0/0
+  tree-expand-240hz drawText=0/0 created=6/6 misses=6/6 hits=1220/1220 overflows=0/0 regionRel=2/0 remisses=0/0 placeKept=18/18 byControl=0/0 nowhere=0/0
+  tree-collapse-240hz drawText=0/0 created=7/7 misses=7/7 hits=1555/1555 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=28/28 byControl=5/5 nowhere=0/0
+  toggle-on-240hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-240hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-240hz  drawText=0/0 created=0/0 misses=0/0 hits=144/144 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  slider-down-240hz drawText=0/0 created=0/0 misses=0/0 hits=144/144 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-open-240hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-240hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  progress-slide-60hz drawText=0/0 created=2/2 misses=2/2 hits=883/883 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=33/33 byControl=0/0 nowhere=0/0
+  unseen-60hz      drawText=0/0 created=0/0 misses=0/0 hits=59/59 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+== embedded FX12 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=1014/1014 misses=1014/1014 hits=338/338 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  full             drawText=0/0 created=0/0 misses=0/0 hits=5332/5332 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  hover            drawText=0/0 created=0/0 misses=0/0 hits=78/78 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  value            drawText=0/0 created=2/2 misses=2/2 hits=14/14 overflows=0/0 regionRel=1/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  scroll           drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  size             drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  width            drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  move             drawText=0/0 created=0/0 misses=0/0 hits=2000/2000 overflows=0/0 regionRel=1/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+== window FX1 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=4/4 misses=1/1 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  editable         drawText=0/0 created=0/0 misses=0/0 hits=10/10 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  readonly         drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  multiline        drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  multiline-wheel  drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  multiline-page   drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+== window FX11 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=23/23 misses=23/23 hits=1/1 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=1/1 nowhere=0/0
+  page-slide-30hz  drawText=0/0 created=1/1 misses=1/1 hits=239/239 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=9/9 byControl=0/0 nowhere=0/0
+  tree-expand-30hz drawText=0/0 created=6/6 misses=6/6 hits=163/163 overflows=0/0 regionRel=7/0 remisses=0/0 placeKept=3/3 byControl=0/0 nowhere=0/0
+  tree-collapse-30hz drawText=0/0 created=7/0 misses=7/0 hits=203/210 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=4/5 byControl=1/0 nowhere=0/0  RISE
+  toggle-on-30hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-30hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-30hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-30hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-30hz   drawText=0/0 created=0/0 misses=0/0 hits=18/18 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-down-30hz drawText=0/0 created=0/0 misses=0/0 hits=18/18 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  popup-open-30hz  drawText=0/0 created=12/12 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-30hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  page-slide-60hz  drawText=0/0 created=1/1 misses=1/1 hits=428/428 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=16/16 byControl=0/0 nowhere=0/0
+  tree-expand-60hz drawText=0/0 created=6/6 misses=6/6 hits=317/317 overflows=0/0 regionRel=7/0 remisses=0/0 placeKept=5/5 byControl=0/0 nowhere=0/0
+  tree-collapse-60hz drawText=0/0 created=7/0 misses=7/0 hits=402/409 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=8/9 byControl=1/0 nowhere=0/0  RISE
+  toggle-on-60hz   drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-60hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-60hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-60hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-60hz   drawText=0/0 created=0/0 misses=0/0 hits=33/33 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-down-60hz drawText=0/0 created=0/0 misses=0/0 hits=33/33 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  popup-open-60hz  drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-60hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  page-slide-144hz drawText=0/0 created=1/1 misses=1/1 hits=995/995 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=37/37 byControl=0/0 nowhere=0/0
+  tree-expand-144hz drawText=0/0 created=6/6 misses=6/6 hits=734/734 overflows=0/0 regionRel=7/0 remisses=0/0 placeKept=12/12 byControl=0/0 nowhere=0/0
+  tree-collapse-144hz drawText=0/0 created=7/0 misses=7/0 hits=937/944 overflows=0/0 regionRel=0/0 remisses=2/0 placeKept=16/20 byControl=4/0 nowhere=0/0  RISE
+  toggle-on-144hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-144hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-144hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-144hz  drawText=0/0 created=0/0 misses=0/0 hits=75/75 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-down-144hz drawText=0/0 created=0/0 misses=0/0 hits=75/75 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  popup-open-144hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-144hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  page-slide-240hz drawText=0/0 created=1/1 misses=1/1 hits=1643/1643 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=61/61 byControl=0/0 nowhere=0/0
+  tree-expand-240hz drawText=0/0 created=6/6 misses=6/6 hits=1196/1196 overflows=0/0 regionRel=7/0 remisses=0/0 placeKept=17/17 byControl=0/0 nowhere=0/0
+  tree-collapse-240hz drawText=0/0 created=7/0 misses=7/0 hits=1532/1539 overflows=0/0 regionRel=0/0 remisses=2/0 placeKept=27/32 byControl=5/0 nowhere=0/0  RISE
+  toggle-on-240hz  drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  toggle-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-on-240hz drawText=0/0 created=1/1 misses=1/1 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  checkbox-off-240hz drawText=0/0 created=0/0 misses=0/0 hits=2/2 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-up-240hz  drawText=0/0 created=0/0 misses=0/0 hits=123/123 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  slider-down-240hz drawText=0/0 created=0/0 misses=0/0 hits=123/123 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  popup-open-240hz drawText=0/0 created=6/6 misses=6/6 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  popup-close-240hz drawText=0/0 created=0/0 misses=0/0 hits=24/24 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+  progress-slide-60hz drawText=0/0 created=2/2 misses=2/2 hits=856/856 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=32/32 byControl=0/0 nowhere=0/0
+  unseen-60hz      drawText=0/0 created=0/0 misses=0/0 hits=64/64 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=1/1 byControl=0/0 nowhere=0/0
+== window FX12 (corrected / before, per phase: drawText, created, misses, hits, overflows, regionRel, remisses, placeKept, byControl, nowhere)
+  warm             drawText=0/0 created=1014/1014 misses=1014/1014 hits=338/338 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  full             drawText=0/0 created=0/0 misses=0/0 hits=5332/5332 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  hover            drawText=0/0 created=0/0 misses=0/0 hits=78/78 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  value            drawText=0/0 created=2/2 misses=2/2 hits=14/14 overflows=0/0 regionRel=1/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  scroll           drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  size             drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  width            drawText=0/0 created=0/0 misses=0/0 hits=0/0 overflows=0/0 regionRel=0/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
+  move             drawText=0/0 created=0/0 misses=0/0 hits=2000/2000 overflows=0/0 regionRel=1/0 remisses=0/0 placeKept=0/0 byControl=0/0 nowhere=0/0
