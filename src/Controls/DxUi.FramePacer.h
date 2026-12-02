@@ -37,6 +37,8 @@
 
 #pragma warning(push)
 // WIL: C4625 (copy ctor deleted), C4626 (copy assign deleted), C5026 (move ctor deleted), C5027 (move assign deleted)
+// and C28182 (code analysis, reported inside WIL's headers). Scope: the two WIL includes below.
+// Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(disable : 4625 4626 5026 5027 28182)
 #include <wil/com.h>
 #include <wil/resource.h>
