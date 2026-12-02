@@ -229,6 +229,11 @@ How step 2 closes, decided by the developer on 1 December 2026:
   `2a16f5084`, `a4294ac8b`): 137 commits of `main` since 23 November 2026, 30 files in conflict. Mechanics follow
   `main` (the names of private members, the layout of the test projects, the toolchain and its pinned engine);
   behaviour of both sides is kept; no test of either side is dropped. The proof round runs on the merged tree.
+- **Gallery.** The five theme sheets under `docs/gallery` were republished on 2 December 2026 by the developer's
+  decision, from the tree of `ab5fbfc4a`. They differ from the sheets of 23 November 2026 in three ways: `W7.7` added
+  three tiles (each sheet is 380 pixels taller), ten tiles placed after them land at other fractional positions on the
+  sheet with no change of their controls, and three rich-text tiles change by 4 to 12 pixels as their fragments say.
+  The embedded example is unchanged. Two captures of the same tree are byte-identical.
 
 ## W0 — Truth: measure before changing
 
