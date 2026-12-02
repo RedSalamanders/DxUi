@@ -30,9 +30,9 @@ concurrency:
 jobs:
   inputs:
     if: github.ref == 'refs/heads/main'
-    uses: RedSalamanders/.github/.github/workflows/sdk-inputs.yml@2ea3ed4304912b6ca5775ddcf9476ddacc9686e6
+    uses: RedSalamanders/.github/.github/workflows/sdk-inputs.yml@deca88d3d3d23e564ae468fabcc10af5fca98ae7
     with:
-      engine_ref: 2ea3ed4304912b6ca5775ddcf9476ddacc9686e6
+      engine_ref: deca88d3d3d23e564ae468fabcc10af5fca98ae7
       source_commit: ${{ inputs.source_commit }}
       platform: ${{ inputs.platform }}
       sdk_contract: ${{ inputs.sdk_contract }}
