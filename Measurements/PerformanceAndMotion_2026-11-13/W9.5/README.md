@@ -219,7 +219,8 @@ hosts) is at 0 releases under all three rules, with the same pixels with the reg
 
 Cost, not judged in time (shared machine): each entry holds 23 B of fields for the correction (its place, 16 B; the paint
 that last drew it, 4 B; its absences and two flags, 1 B each), which grow the entry from 88 to 112 B in Release
-(`sizeof`, read from the x64 Release build: 112 B; 24 B more, one of them padding); each draw through the table reads the
+(`sizeof`, read from the x64 Release build: 112 B; 24 B more, one of them padding; 128 B since the corrections of
+1 December 2026, which gave an entry a second place); each draw through the table reads the
 target's transform once and cuts its place to the bound; a draw with no visible ink also maps its control's extent up
 through its ancestors; a completed region frame walks the table once.
 
