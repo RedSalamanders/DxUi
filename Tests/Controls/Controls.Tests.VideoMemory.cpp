@@ -39,9 +39,11 @@ using DxUi::TestSupport::PresentedCaptureStatus;
 using DxUi::TestSupport::PresentedWindowImage;
 
 constexpr SIZE kClient{1920, 1080};
+// Black preserves the exact premultiplied components for the restore pixel comparison.
+constexpr COLORREF kBackdrop = RGB(0, 0, 0);
+
 constexpr uint64_t kMiB             = 1024u * 1024u;
 constexpr uint64_t kMinimizedBudget = 8u * kMiB; // G13: <= 8 MiB video memory when minimized
-constexpr COLORREF kBackdrop        = RGB(0x30, 0x30, 0x30);
 constexpr uint32_t kMaxReads        = 30u;
 
 [[nodiscard]] const char* ModeName(Mode mode) noexcept
