@@ -126,6 +126,12 @@ struct SemanticTextRef
 // Builder staging of one element and one heading while a block is built (absolute values, owned strings).
 struct SemanticElementData
 {
+    enum class NameSource : std::uint8_t
+    {
+        Explicit,
+        Display,
+        DisplayWithoutDisclosureGlyph
+    };
     SemanticElementData() : name(0u, L' '), destination(0u, L' '), title(0u, L' ')
     {
     }
@@ -140,6 +146,7 @@ struct SemanticElementData
     MarkdownTask task{};
     MarkdownAlignment alignment{};
     bool tableHeader{}, nativeHtml{}, wiki{}, disclosureExpanded{};
+    NameSource nameSource{};
     std::size_t rows{}, columns{};
     unsigned imageWidth{}, imageHeight{};
     std::wstring name, destination, title;

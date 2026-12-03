@@ -1928,29 +1928,7 @@ struct SemanticBuilder::Preparation
         }
         return false;
     }
-    void AssignDisplayName(Detail::SemanticElementData& element)
-    {
-        if (NameUsesDisplay(element.role))
-            element.name.assign(output.text, element.display.first - output.DisplayBase(), element.display.last - element.display.first);
-    }
-    void NormalizeDisplayNamesAtTrailingCr(Stage& stage)
-    {
-        if (output.text.empty() || output.text.back() != L'\r')
-            return;
-        auto localRun = output.text.size();
-        while (localRun && output.text[localRun - 1u] == L'\r')
-            --localRun;
-        const auto run = output.DisplayBase() + localRun;
-        for (auto& element : stage.elements)
-        {
-            const auto length = element.display.last - element.display.first;
-            if (! NameUsesDisplay(element.role) || element.name.size() != length || element.display.last <= run ||
-                element.name != std::wstring_view(output.text).substr(element.display.first - output.DisplayBase(), length))
-                continue;
-            for (auto at = std::max(run, element.display.first); at < element.display.last; ++at)
-                element.name[at - element.display.first] = L'\n';
-        }
-    }
+    using NameSource = Detail::SemanticElementData::NameSource;
     // Close the open block: its output moves into its stage and the totals move past it.
     void CloseStage()
     {
@@ -1958,10 +1936,23 @@ struct SemanticBuilder::Preparation
             return;
         auto& stage = stages.back();
         // A block's display never ends with a CR: whatever display the next block starts with, no CR LF straddles them.
-        NormalizeDisplayNamesAtTrailingCr(stage);
         output.EndLineAtCr();
+        // A later span may normalize a CR already emitted for a closed element. Read names from the finished display.
+        for (auto& element : stage.elements)
+        {
+            if (element.nameSource == NameSource::Explicit)
+                continue;
+            const auto length = element.display.last - element.display.first;
+            const auto skip   = element.nameSource == NameSource::DisplayWithoutDisclosureGlyph ? std::min(length, std::size_t{2u}) : 0u;
+            element.name.assign(output.text, element.display.first - output.DisplayBase() + skip, length - skip);
+        }
         for (auto& heading : stage.headings)
+        {
             heading.name.assign(stage.elements[heading.element - stage.element].name);
+            // An incremental build assigns slugs once the reused headings around the rebuilt ones are known.
+            if (! incremental)
+                heading.slug.assign(HeadingSlug(HeadingBase(heading.name)));
+        }
         stage.text.swap(output.text);
         stage.spans.swap(output.spans);
         stage.runs.swap(output.runs);
@@ -3004,17 +2995,13 @@ struct SemanticBuilder::Preparation
         heading.level       = element.heading;
         heading.source      = element.source;
         heading.target = element.syntaxNode < document->_syntax->Nodes().size() ? document->_syntax->Nodes()[element.syntaxNode].block.content : element.source;
-        heading.name.assign(element.name);
-        // An incremental build assigns slugs once the reused headings around
-        // the rebuilt ones are known (FinishHeadings).
-        if (! incremental)
-            heading.slug.assign(HeadingSlug(HeadingBase(heading.name)));
     }
-    void CloseElement(std::size_t index)
+    void CloseElement(std::size_t index, NameSource nameSource = NameSource::Display)
     {
         auto& element        = ElementAt(index);
         element.display.last = output.Size();
-        AssignDisplayName(element);
+        if (NameUsesDisplay(element.role))
+            element.nameSource = nameSource;
         if (element.role == SemanticRole::Heading)
             RecordHeading(index);
     }
@@ -3155,8 +3142,7 @@ struct SemanticBuilder::Preparation
             }
             if (at < closing->first)
                 Detail::NativeHtmlText(normalized, at, closing->first, output, visit.flags | html.flags, html.heading ? html.heading : visit.heading);
-            CloseElement(summary);
-            ElementAt(summary).name.erase(0u, 2u); // Generated disclosure glyph is not the authored accessible name.
+            CloseElement(summary, NameSource::DisplayWithoutDisclosureGlyph);
             if (expanded)
             {
                 auto first = closing->last;
@@ -4233,7 +4219,7 @@ struct SemanticBuilder::Preparation
             output.Generated(expanded ? L"\u25be " : L"\u25b8 ", node.block.content.first, headerVisit.flags, 0u);
             output.Generated(Label(AccessibilityTextId::Properties), node.block.content.first, headerVisit.flags | Bold, 0u);
             ParagraphAt(paragraph).display.last = output.Size();
-            CloseElement(header);
+            CloseElement(header, NameSource::Explicit);
             ElementAt(header).name.assign(Label(AccessibilityTextId::Properties));
             output.Generated(L"\n", node.block.content.first, headerVisit.flags, 0u);
             if (expanded)
@@ -4580,7 +4566,7 @@ struct SemanticBuilder::Preparation
             output.Generated(L"! ", callout->marker.first, Bold, 0u);
             output.Emit(syntax.SliceInBlock(callout->label), callout->label, DisplaySpanKind::Source, Bold, 0u);
             ParagraphAt(paragraph).display.last = output.Size();
-            CloseElement(header);
+            CloseElement(header, NameSource::Explicit);
             ElementAt(header).name.assign(syntax.SliceInBlock(callout->label));
             ElementAt(visit.element).name.assign(syntax.SliceInBlock(callout->label));
             output.Generated(L"\n", callout->marker.last, visit.flags, 0u);

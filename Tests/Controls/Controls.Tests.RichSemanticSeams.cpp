@@ -1086,6 +1086,24 @@ void TestSemanticSeamTableThenBlankLineEdit()
 // transformed LF), so a block's display never ends with a CR.
 void TestSemanticSeamPublishedMapPassesPublicAdmission()
 {
+    constexpr std::wstring_view hardBreak = L"Before\n\n[label&#13;](https://example.invalid/line)  \ntext [keep&#13;tail](https://example.invalid/keep)";
+    const auto context                    = std::format("link name at an intra-block span edge: \"{}\"", Escape(hardBreak));
+    const auto named                      = BuildAndCheck(hardBreak, kSeamProfiles[0], context);
+    const auto findLink                   = [&](std::wstring_view destination)
+    {
+        return std::ranges::find_if(named.flat.elements,
+                                    [&](const auto& element) { return element.role == SemanticRole::Link && element.destination == destination; });
+    };
+    const auto link = findLink(L"https://example.invalid/line");
+    Expect(link != named.flat.elements.end(), context, "the link before a hard break is published");
+    const auto display = std::wstring_view(named.flat.display);
+    Expect(display.substr(link->display.first, link->display.last - link->display.first) == L"label\n" &&
+               display.substr(link->display.last).starts_with(L"\ntext") && link->name == L"label\n",
+           context,
+           "both the name and the link's display range use LF before the following hard break");
+    const auto keep = findLink(L"https://example.invalid/keep");
+    Expect(keep != named.flat.elements.end() && keep->name == L"keep\rtail", context, "a carriage return without an adjacent LF stays in the name");
+
     constexpr std::wstring_view firsts[]  = {L"$$\r$$\r",
                                              L"$$\rx = \\frac{1\r",
                                              L"$$\r\\unsupportedcommand{x}\r$$\r",
