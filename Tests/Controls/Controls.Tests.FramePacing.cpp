@@ -1011,22 +1011,25 @@ void TestFramePacingDetachFuzz()
     {
         PacedWindow paced;
         paced.Settle();
-        const HWND hwnd         = paced.window.Hwnd();
-        constexpr UINT preserve = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        bool showedDuringPaint  = false;
-        paced.probe->onPaint    = [&]
+        const HWND hwnd            = paced.window.Hwnd();
+        constexpr UINT preserve    = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        uint64_t interruptedRender = 0u;
+        paced.probe->onPaint       = [&]
         {
+            interruptedRender = paced.Host().DebugGetRenderCount();
             Require(SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, preserve | SWP_HIDEWINDOW) != FALSE, "the in-flight frame is hidden");
             Require(SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, preserve | SWP_SHOWWINDOW) != FALSE, "the window is shown again before the frame ends");
             // Isolate the follow-up frame owed by DxUi from any update region Windows added during the nested show.
             static_cast<void>(ValidateRect(hwnd, nullptr));
-            showedDuringPaint = true;
         };
         const WorkCounterScope work;
         paced.probe->Repaint(paced.Host());
-        Require(PumpUntil(2'000u, [&] { return showedDuringPaint && work.Delta().frame.presents != 0u; }),
+        Require(PumpUntil(2'000u, [&] { return interruptedRender != 0u && work.Delta().frame.presents != 0u; }),
                 "showing the retained chain schedules a fresh frame after the aborted one");
-        Require(work.Delta().frame.wholeFramesShown != 0u, "the frame that follows the nested show is whole");
+        const auto frame = work.Delta().frame;
+        Require(paced.Host().DebugGetRenderCount() > interruptedRender && frame.presents == 1u && frame.presentsPartial == 0u &&
+                    paced.Host().DebugGetLastPresentResult() == S_OK,
+                "only a separate whole frame presents successfully after the nested show");
     }
     {
         PacedWindow paced;
