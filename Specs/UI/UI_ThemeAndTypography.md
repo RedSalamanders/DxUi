@@ -131,3 +131,62 @@ that the queried frames are fully visible.
 The extracted MotionPolicy resolves immediately to the target when reduced motion is enabled and otherwise keeps
 the caller's animated progress. Shared controls paint with consumer-supplied theme tokens; text shaping and control
 rendering are implemented in DxUi.lib. Pending work is consumer integration, not another library extraction.
+
+### Motion core
+
+Status: implemented (performance and motion plan item W5.1, 4 December 2026) as a private facility; no control uses it
+until W5.4 converts them, and the hand-rolled transitions keep their contracts until then.
+
+`Detail::MotionValue` (`src/Support/Motion.h`, at most 24 bytes) is one animated scalar named by a design-system token
+([tokens](../DesignSystem/tokens.json), `motion`). A spring token (`spring.micro`, `spring.control`, `spring.spatial`)
+follows the closed form of its damping regime: `omega = 2 pi / response`, under-damped, critical or over-damped by its
+damping ratio. A timed token (`curve.page`, `curve.fade`, `curve.loop`, `curve.blink`) plays a CSS `cubic-bezier` or
+`steps(n, jump-start | jump-end | jump-none | jump-both)` over its duration, repeated a finite number of times or forever,
+optionally alternating. The cubic-bezier solver (Newton's method with a bisection fallback, within `1e-9` of the input
+progress) also serves `EvaluateEasing`.
+
+- Time is microseconds on the host's animation clock (`ControlHost::GetAnimationTickMs` times 1,000 at the public `Tick`
+  boundary). A value is a pure function of that time and its last start or retarget, so samples at any frame rate agree
+  at shared instants; tests inject the clock through `DebugSetAnimationClockForTest` natively and `AdvanceAnimation`
+  embedded.
+- Every time comes from one monotonic host clock and every call is made on the owning thread. A retarget or token change
+  at an instant earlier than the motion's start (inside a delay) acts at the start instant, so the rest of the delay is
+  kept and a motion never moves back in time.
+- A retarget keeps value and velocity continuous (C1): a spring continues from them; a moving timed value takes a cubic
+  Hermite segment from (value, velocity) to (target, 0) over the token's duration, and one at rest plays its curve. The
+  velocity carried into the Hermite segment is limited to `|v0 T| <= 3 |target - x0|` (the Fritsch-Carlson bound with an
+  end tangent of 0): toward the target the segment is monotone and never passes it; away from it the segment goes back past
+  its start by at most `7/25 |target - x0|` and never passes the target. Where the limit does not bite the velocity is
+  exactly continuous. A timed retarget to the value the motion has at that instant lands at once. A spring's own velocity
+  is never limited; its overshoot is the token's damping. A target equal to where the motion
+  ends (its start, for an even alternating count) keeps the motion, and two retargets at the same instant give the motion
+  the last one alone gives. A start may be delayed (it holds its start value), and members of a staggered group are
+  delayed by `index * stagger`.
+- A value's spec is fixed between two starts. Changing it in flight (`SetToken(token, now)`, a retarget with a new token
+  or a second spec) samples the motion with the old spec and continues with the new one from that value and velocity,
+  under the same limit when the new spec is timed. A velocity read from a timed motion and handed to a spring is limited
+  to `omega |target - x0|`, the largest a critically damped spring absorbs without passing its target (a curve's slope has
+  no bound where its time axis stands still, as `cubic-bezier(0, 0, ...)` at its start): toward the target an under-damped
+  token passes it by a few percent of the remaining distance, and pointing away the value goes beyond its start by at
+  most about a quarter of the distance. A token change during a delay keeps the delay.
+- A non-finite target, start or velocity snaps the value to its last finite target (0 when it never had one); it asks for
+  no frame.
+- A spring lands on its target at its settle bound `t_s` for the tolerance `settleEpsilon`: the last instant at which
+  `|x| = eps`, found on the descending side of the last hump of `|x|` whose peak exceeds `eps` by a bracketed Newton
+  iteration that keeps the upper end of the bracket, so `|x| <= eps` for every `t >= t_s` and `t_s` exceeds the crossing
+  by less than a hundredth of a microsecond before rounding up to the microsecond. The closed forms `ln((|A|+|B|)/eps)/(zeta
+  omega)` under-damped, `2 ln((|A| + 2|B|/(e omega))/eps)/omega` critical and `ln((|C1|+|C2|)/eps)/|r1|` over-damped only
+  bracket the search; the bound is continuous across `zeta = 1`. A finite curve lands at the end of its last iteration
+  (where it began, for an even alternating count); a loop never lands. A landed value is at rest and its frame-schedule
+  need is none.
+- The frame schedule ([frame schedule](../Rendering/Rendering_Win32Host.md#frame-schedule)): a moving value needs every
+  frame, a delay or a `steps` curve needs one deadline (the delay's end, the next instant its step can change), and a
+  value at its settle instant needs that frame to land. `SettleUs` names the instant a transition settles, as tagged
+  unseen motion does.
+- Every start, retarget and advance consults `MotionPolicy`: under reduced motion a value lands on its target at once,
+  a loop rests, and nothing asks for a frame. Sampling and `NextWake` take no policy: a value moving when reduced motion
+  turns on asks for one more frame, and the `Advance` of that frame lands it.
+- `Detail::MotionSequence` chains at most four segments inline; each starts at the instant the previous one landed, so the
+  chain is the same at every frame rate. Played on a moving value, a first segment without a delay is a retarget with its
+  token (value and velocity kept); one with a delay starts at rest from the current value and holds it through the delay.
+  Neither type allocates.

@@ -1057,7 +1057,7 @@ Purpose: one motion system behind every interactive state change, with motion th
 busy in native composition mode and degrades to cooperative ticks everywhere else. Exit: `G14` met on `FX11` for every
 row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
 
-- [ ] **W5.1 Animation core.**
+- [x] **W5.1 Animation core.**
   - **Why**: at least six hand-rolled patterns (eased snapshot restarted on retarget, `Slider`
     [DxUi.Controls.cpp](../../../src/Controls/DxUi.Controls.cpp) `:6605-6651`; constant-rate linear `:4445-4454`,
     [DxUi.Scrollbar.cpp](../../../src/Controls/DxUi.Scrollbar.cpp) `:117-142`; clamped accumulation `DxUi.Controls.cpp:4468-4508`; `Tree`

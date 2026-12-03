@@ -15,6 +15,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/MeasureCache.Tests.Hooks.h"
+#include "Support/Motion.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
 namespace DxUi
@@ -390,37 +391,10 @@ constexpr float kSliderTouchHaloRingWidthDip = 2.0f;
         Lerp(from.left, to.left, clamped), Lerp(from.top, to.top, clamped), Lerp(from.right, to.right, clamped), Lerp(from.bottom, to.bottom, clamped));
 }
 
-[[nodiscard]] float EvaluateCubicBezier1D(float p1, float p2, float t) noexcept
-{
-    const float invT = 1.0f - t;
-    return (3.0f * invT * invT * t * p1) + (3.0f * invT * t * t * p2) + (t * t * t);
-}
-
+// The motion core's solver (W5.1): Newton with a bisection fallback, to within 1e-9 of the input progress.
 [[nodiscard]] float EvaluateCubicBezier(float x1, float y1, float x2, float y2, float t) noexcept
 {
-    const float clamped = ClampUnit(t);
-    if (clamped <= 0.0f || clamped >= 1.0f)
-    {
-        return clamped;
-    }
-
-    float low  = 0.0f;
-    float high = 1.0f;
-    float u    = clamped;
-    for (int iteration = 0; iteration < 14; ++iteration)
-    {
-        u = (low + high) * 0.5f;
-        if (EvaluateCubicBezier1D(x1, x2, u) < clamped)
-        {
-            low = u;
-        }
-        else
-        {
-            high = u;
-        }
-    }
-
-    return EvaluateCubicBezier1D(y1, y2, u);
+    return Detail::SolveCubicBezier(x1, y1, x2, y2, t);
 }
 
 [[nodiscard]] const Control* FindConnectedAnimationControl(const Control* root, std::wstring_view key) noexcept

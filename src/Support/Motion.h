@@ -1,0 +1,273 @@
+#pragma once
+// The motion core (performance and motion plan W5.1; Specs/UI/UI_ThemeAndTypography.md, "Motion"). Private: nothing here is
+// public API. A MotionValue is one animated scalar: a spring in any of its three damping regimes, or a timed curve
+// (cubic-bezier or steps, repeated and alternating), started after a delay, retargeted with continuous value and velocity, and
+// sampled as a pure function of time. Time is microseconds on the host's animation clock; a test injects it through that
+// clock (DebugSetAnimationClockForTest natively, AdvanceAnimation embedded). Every operation that moves a value consults the
+// MotionPolicy: under reduced motion a value lands on its target at once and asks for no tick. The design-system tokens
+// (Specs/DesignSystem/tokens.json, "motion") are mirrored by GetMotionSpec.
+//
+// Rules every caller relies on:
+// - Time: every nowUs comes from one monotonic host clock, and every call is made on the owning thread. A retarget or a
+//   token change at a nowUs earlier than the motion's start (a delay that has not ended) acts at the start instant, so the
+//   rest of the delay is kept and a motion never moves back in time.
+// - Spec: a value's spec is fixed between two starts. The token forms read it from the token; a form that takes a spec must
+//   be given the same spec the value was started or retargeted with. The only ways to change it, SetToken(token, nowUs) and
+//   the Retarget forms that take a new token or a second spec, sample the motion with the old spec first and continue with
+//   the new one from that value and velocity.
+// - Timed retarget: the velocity carried into the Hermite segment is limited to what the segment can absorb, |v0 * T| <=
+//   3 |target - x0| for the token's duration T (the Fritsch-Carlson bound with an end tangent of 0). A velocity toward the
+//   new target then gives a monotone segment that never passes the target; one pointing away goes beyond the start by at
+//   most 7/25 |target - x0| and never passes the target. Velocity stays exactly continuous where the limit does not bite.
+//   A timed retarget to the value the motion has at that instant lands at once (the limit leaves it no velocity).
+// - Timed to spring: a velocity read from a timed motion and handed to a spring (a token or spec change, a retarget with a
+//   spring token) is limited to omega |target - x0|, the largest a critically damped spring absorbs without passing its
+//   target: a curve's slope has no bound where its time axis stands still (cubic-bezier(0, 0, ...) at its start). Toward
+//   the target an under-damped token then passes it by a few percent of the remaining distance (its own overshoot and the
+//   carried velocity); pointing away the value goes beyond its start by about a quarter of the distance at most.
+// - A spring's own velocity is never limited: spring to spring keeps it exactly, and its overshoot is the token's damping.
+// - Non-finite input: a non-finite target, start or velocity snaps the value to its last finite target (0 when it never had
+//   one), and it asks for no tick.
+// - Policy: SampleAt and NextWake take no MotionPolicy. A value moving when reduced motion turns on keeps asking for a frame
+//   until the next Advance with the new policy, which lands it (one tick) and leaves NextWake at None.
+#include <DxUi/FrameRuntime.h>
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+namespace DxUi::Detail
+{
+enum class MotionToken : uint16_t
+{
+    SpringMicro,
+    SpringControl,
+    SpringSpatial,
+    CurvePage,
+    CurveFade,
+    CurveLoop,
+    CurveBlink,
+    Count,
+};
+
+enum class MotionEasing : uint8_t
+{
+    Linear,
+    CubicBezier,
+    Steps,
+};
+
+// CSS steps(): where the jumps fall within an iteration.
+enum class MotionStepJump : uint8_t
+{
+    Start,
+    End,
+    None,
+    Both,
+};
+
+inline constexpr uint16_t kMotionRepeatForever = 0u;
+
+// What a token resolves to. A spring has durationUs 0; a timed curve has a nonzero duration.
+struct MotionSpec
+{
+    float responseSeconds = 0.0f; // spring: the period of the undamped spring, 2*pi / omega
+    float dampingRatio    = 1.0f; // spring: zeta; < 1 under-damped, 1 critical, > 1 over-damped
+    uint32_t durationUs   = 0u;   // timed: one iteration
+    MotionEasing easing   = MotionEasing::Linear;
+    MotionStepJump jump   = MotionStepJump::End;
+    uint16_t steps        = 1u;                       // timed steps(): the number of intervals
+    float x1 = 0.0f, y1 = 0.0f, x2 = 1.0f, y2 = 1.0f; // timed cubic-bezier control points; x1 and x2 within [0, 1]
+    uint16_t repeatCount = 1u;                        // timed: iterations; kMotionRepeatForever loops and never settles
+    bool alternate       = false;                     // timed: every other iteration runs backwards
+    uint32_t staggerUs   = 0u;                        // the delay between consecutive members of a staggered group
+    float settleEpsilon  = 0.001f;                    // spring: the distance from the target at which it lands
+
+    [[nodiscard]] constexpr bool IsSpring() const noexcept
+    {
+        return durationUs == 0u;
+    }
+    [[nodiscard]] friend constexpr bool operator==(const MotionSpec&, const MotionSpec&) noexcept = default;
+};
+
+// The design-system token's specification (tokens.json "motion").
+[[nodiscard]] const MotionSpec& GetMotionSpec(MotionToken token) noexcept;
+// index * token.staggerUs: the delay of the member at `index` of a staggered group.
+[[nodiscard]] uint64_t MotionStaggerDelayUs(size_t index, MotionToken token) noexcept;
+
+// ---- The curves, exposed for tests ------------------------------------------------------------------------------------
+
+// The CSS cubic-bezier(x1, y1, x2, y2) at input progress t in [0, 1]: Newton's method on x(u) = t with a bisection
+// fallback, to within 1e-9 of t. Replaces the 14-step bisection the library's easing used before W5.1.
+[[nodiscard]] float SolveCubicBezier(float x1, float y1, float x2, float y2, float t) noexcept;
+// dy/dx of the same curve at input progress t (the eased progress per unit of input progress).
+[[nodiscard]] float CubicBezierSlope(float x1, float y1, float x2, float y2, float t) noexcept;
+// CSS steps(steps, jump) of the input progress `elapsed / duration`, evaluated in integers so a jump falls on an exact
+// microsecond.
+[[nodiscard]] float EvaluateSteps(uint16_t steps, MotionStepJump jump, uint64_t elapsedUs, uint64_t durationUs) noexcept;
+
+struct MotionSample
+{
+    float value    = 0.0f;
+    float velocity = 0.0f; // value units per second
+};
+
+// A damped spring's displacement and velocity tauSeconds after it held displacement x0 and velocity v0.
+[[nodiscard]] MotionSample EvaluateSpring(double omega, double zeta, double x0, double v0, double tauSeconds) noexcept;
+// The time after which the displacement stays within epsilon of zero: the last instant at which |x| = epsilon, found on
+// the one interval where |x| falls through epsilon for the last time (the descending side of the last hump whose peak
+// exceeds epsilon) by a bracketed Newton iteration that returns the bracket's upper end, so the result is a true bound
+// within a hundredth of a microsecond of the crossing. The closed-form bounds ln((|A|+|B|)/eps)/(zeta*omega) under-damped,
+// 2 ln((|A| + 2|B|/(e*omega))/eps)/omega critical and ln((|C1|+|C2|)/eps)/|r1| over-damped only bracket the search.
+// 0 when already within epsilon or for a non-finite input; infinity for a damping ratio <= 0.
+[[nodiscard]] double SpringSettleSeconds(double omega, double zeta, double x0, double v0, double epsilon) noexcept;
+
+// ---- MotionValue ----------------------------------------------------------------------------------------------------
+
+// What a value needs from the frame schedule next: nothing (at rest), the next frame, or one wake at a time (a delay, the
+// next jump of a steps curve, the instant it lands). The host's request is in milliseconds; round dueUs up to reach it.
+struct MotionWake
+{
+    enum class Kind : uint8_t
+    {
+        None,
+        Frame,
+        Deadline,
+    };
+    Kind kind      = Kind::None;
+    uint64_t dueUs = 0u;
+};
+
+class MotionValue final
+{
+public:
+    MotionValue() noexcept = default;
+    MotionValue(float value, MotionToken token) noexcept : _target(std::isfinite(value) ? value : 0.0f), _token(static_cast<uint16_t>(token))
+    {
+    }
+
+    // At rest at `value` (at the last finite target when `value` is not finite).
+    void Snap(float value) noexcept;
+    // Changes the token at nowUs. A moving value is sampled with the old token and continues toward where it was going with
+    // the new one, from that value and velocity (a timed token limits the velocity as a retarget does, and a spring token
+    // limits a velocity that comes from a timed one); one in a delay keeps its delay. At rest only the token changes.
+    void SetToken(MotionToken token, uint64_t nowUs) noexcept;
+
+    // Moves toward `target` from the value and velocity it has at nowUs, keeping both continuous (C1): a spring continues
+    // from them; a timed token that is moving takes a cubic Hermite segment from (value, velocity) to (target, 0) over its
+    // duration, with the velocity limited as the rules above say, and one at rest plays its curve. A target equal to where
+    // the motion ends (for an even alternating count, where it began) keeps the motion as it is. Two retargets at the same
+    // instant give the motion the last one alone gives. Under reduced motion it lands.
+    void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    // The same, changing the token at nowUs: the motion is sampled with the old token and continues with `token`.
+    void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy, MotionToken token) noexcept;
+    // The same under an explicit spec that the value keeps (it was started or retargeted with `spec`).
+    void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
+    // The same, changing the spec from `current` (the one the value moves under) to `next`.
+    void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& current, const MotionSpec& next) noexcept;
+    // Starts from rest at `from` delayUs after nowUs, holding `from` until then. Under reduced motion it lands.
+    void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy) noexcept;
+    void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
+
+    // The value and velocity at nowUs. Pure: the same instant gives the same sample whatever was sampled before.
+    [[nodiscard]] MotionSample SampleAt(uint64_t nowUs) const noexcept;
+    [[nodiscard]] MotionSample SampleAt(uint64_t nowUs, const MotionSpec& spec) const noexcept;
+    // Lands the value once nowUs reaches the instant it settles (or at once under reduced motion) and returns whether it still
+    // moves. Landing changes no sample: a settled value samples at its target, which is where it lands.
+    bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    bool Advance(uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
+    [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept;
+    [[nodiscard]] MotionWake NextWake(uint64_t nowUs, const MotionSpec& spec) const noexcept;
+    // The instant the value lands (its frame schedule's "settles at"); UINT64_MAX for a loop, the start time at rest.
+    [[nodiscard]] uint64_t SettleUs() const noexcept;
+    [[nodiscard]] uint64_t SettleUs(const MotionSpec& spec) const noexcept;
+
+    [[nodiscard]] bool IsAtRest() const noexcept
+    {
+        return _mode == Mode::Rest;
+    }
+    // The target; at rest, the value.
+    [[nodiscard]] float Target() const noexcept
+    {
+        return _target;
+    }
+    [[nodiscard]] MotionToken Token() const noexcept
+    {
+        return static_cast<MotionToken>(_token);
+    }
+
+private:
+    enum class Mode : uint8_t
+    {
+        Rest,
+        Spring,  // from the value _x0 and the velocity _v0 at _t0Us toward _target
+        Timed,   // the token's curve from _x0 to _target, starting at _t0Us
+        Hermite, // a timed retarget: from (_x0, _v0) to (_target, 0) over the token's duration; _v0 is the velocity before
+                 // the limit, which SampleAt applies, so a second retarget at _t0Us starts from the same state as the first
+    };
+    [[nodiscard]] float FinalValue(const MotionSpec& spec) const noexcept;
+    // The value, velocity and instant a change at nowUs continues from: the stored start at or before _t0Us, else a sample.
+    [[nodiscard]] MotionSample StateAt(uint64_t& nowUs, const MotionSpec& spec) const noexcept;
+    // Continues from `state` at atUs toward `target` under `spec`.
+    void Continue(float target, uint64_t atUs, MotionSample state, const MotionSpec& spec) noexcept;
+
+    uint64_t _t0Us  = 0u;
+    float _target   = 0.0f;
+    float _x0       = 0.0f;
+    float _v0       = 0.0f;
+    uint16_t _token = 0u;
+    Mode _mode      = Mode::Rest;
+};
+static_assert(sizeof(MotionValue) <= 24u, "a MotionValue is a per-field cost: keep it within 24 bytes");
+
+// A fixed-capacity chain of motions: each segment starts from where the previous one landed, at the exact instant it landed,
+// so the chain is the same at every frame rate. Holds at most kCapacity segments inline and never allocates.
+class MotionSequence final
+{
+public:
+    static constexpr size_t kCapacity = 4u;
+
+    MotionSequence() noexcept = default;
+    explicit MotionSequence(float value) noexcept : _value(value, MotionToken::SpringControl)
+    {
+    }
+
+    void Clear(float value) noexcept;
+    // False when the sequence already holds kCapacity segments.
+    [[nodiscard]] bool Append(float target, MotionToken token, uint32_t delayUs = 0u) noexcept;
+    // Starts the first segment at nowUs. On a value that is moving, a first segment without a delay is a retarget with its
+    // token (value and velocity kept, under the retarget rules); a first segment with a delay starts from the value at nowUs
+    // at rest, holding it through the delay.
+    void Play(uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    // Chains every segment that has come due by nowUs and returns whether any motion remains.
+    bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    [[nodiscard]] MotionSample SampleAt(uint64_t nowUs) const noexcept
+    {
+        return _value.SampleAt(nowUs);
+    }
+    [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept;
+    [[nodiscard]] bool IsAtRest() const noexcept
+    {
+        return _value.IsAtRest() && _next >= _count;
+    }
+    [[nodiscard]] const MotionValue& Value() const noexcept
+    {
+        return _value;
+    }
+
+private:
+    struct Segment
+    {
+        float target      = 0.0f;
+        uint32_t delayUs  = 0u;
+        MotionToken token = MotionToken::SpringControl;
+    };
+    void StartSegment(uint64_t atUs, const MotionPolicy& policy) noexcept;
+
+    MotionValue _value{};
+    std::array<Segment, kCapacity> _segments{};
+    uint8_t _count = 0u;
+    uint8_t _next  = 0u;
+};
+} // namespace DxUi::Detail

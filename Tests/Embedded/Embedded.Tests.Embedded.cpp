@@ -112,6 +112,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.CaretFlipRegions.h"
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
 #include "Embedded.Tests.IncrementalPublication.h"
+#include "Embedded.Tests.MotionValueFx11.h"
 #include "Embedded.Tests.PaintRegions.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
@@ -2566,6 +2567,12 @@ __declspec(noinline) static int RunFunctionalTests()
         UnseenMotionTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.1 alone: the motion core's allocation clause over FX11 (no device, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-motion-allocations")
+    {
+        MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
+        return 0;
+    }
     // W3.4: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-unseen-motion-cost")
     {
@@ -2896,6 +2903,7 @@ __declspec(noinline) static int RunFunctionalTests()
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
+    MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);
