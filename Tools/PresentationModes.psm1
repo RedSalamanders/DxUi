@@ -109,7 +109,11 @@ function Test-PresentationModeCase {
         if ($null -eq $pixels['presentedAlpha'] -or [int64]$pixels['presentedAlpha']['pixels'] -le 0) { & $fail "$mode has no presented alpha" }
         elseif ([int64]$pixels['presentedAlpha']['channelsDisagree'] -ne 0) { & $fail "$mode's two backdrop reads disagree on the alpha of some pixels" }
         if ($null -eq $pixels['textAntialiasing']) { & $fail "$mode has no text antialiasing record" }
-        if ($null -eq $pixels['captureCalibration'] -or [int64]$pixels['captureCalibration']['presentedOverWindowBackgroundVsBackBufferComposed'] -ne 0) { & $fail "$mode's capture does not calibrate against its back buffer" }
+        $calibration = $pixels['captureCalibration']
+        if ($null -eq $calibration -or $null -eq $calibration['presentedOverWindowBackgroundVsBackBufferComposed'] -or
+            $calibration['sameSize'] -eq $false -or [int64]$calibration['presentedOverWindowBackgroundVsBackBufferComposed'] -ne 0) {
+            & $fail "$mode's capture does not calibrate against its back buffer"
+        }
         $cost = $entry['cost']
         if ($null -eq $cost['fullFrameCounters'] -or [int64]$cost['fullFrameCounters']['framesThatPresented'] -le 0) { & $fail "$mode has no full-frame counters" }
         if ($null -eq $cost['frameTime'] -or $cost['frameTime']['judged'] -isnot [bool] -or [string]::IsNullOrEmpty([string]$cost['frameTime']['status'])) { & $fail "$mode has no frame-time record or verdict" }

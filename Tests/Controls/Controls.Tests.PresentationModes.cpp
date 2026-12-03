@@ -574,6 +574,48 @@ struct ImageComparison
     return result;
 }
 
+struct CaptureComparison
+{
+    bool sameSize       = false;
+    size_t differing    = 0u;
+    size_t roundingOnly = 0u;
+};
+
+// The premultiplied source was already quantized, so the compositor may choose either adjacent integer when the backdrop
+// contributes a fraction. Integral results are exact, including every pixel over black and white.
+[[nodiscard]] CaptureComparison CompareCapture(const PresentedWindowImage& shown,
+                                               const DxUi::WindowHostBitmapCapture& back,
+                                               bool composition,
+                                               COLORREF backdrop)
+{
+    CaptureComparison result{};
+    result.sameSize = shown.widthPx == back.widthPx && shown.heightPx == back.heightPx && shown.bgraPixels.size() == back.bgraPixels.size() &&
+                      shown.bgraPixels.size() % 4u == 0u;
+    if (! result.sameSize)
+        return result;
+    const uint32_t background[3]{GetBValue(backdrop), GetGValue(backdrop), GetRValue(backdrop)};
+    for (size_t pixel = 0u; pixel < shown.bgraPixels.size(); pixel += 4u)
+    {
+        const uint32_t inverseAlpha = composition ? 255u - back.bgraPixels[pixel + 3u] : 0u;
+        bool outside                = shown.bgraPixels[pixel + 3u] != 255u;
+        bool rounded                = false;
+        for (size_t channel = 0u; channel < 3u; ++channel)
+        {
+            const uint32_t source  = back.bgraPixels[pixel + channel];
+            const uint32_t actual  = shown.bgraPixels[pixel + channel];
+            const uint32_t product = inverseAlpha * background[channel];
+            const uint32_t lower   = (std::min)(255u, source + product / 255u);
+            const uint32_t upper   = (std::min)(255u, source + (product + 254u) / 255u);
+            const uint32_t nearest = (std::min)(255u, source + (product + 127u) / 255u);
+            outside                = outside || actual < lower || actual > upper;
+            rounded                = rounded || actual != nearest;
+        }
+        result.differing += outside ? 1u : 0u;
+        result.roundingOnly += ! outside && rounded ? 1u : 0u;
+    }
+    return result;
+}
+
 void WriteComparison(Json& json, const ImageComparison& c)
 {
     json.Begin()
@@ -834,16 +876,14 @@ struct ModeContext
     return status;
 }
 
-// A full render of the window's current state: its back buffer composed over `backdrop` as the compositor composes it.
-[[nodiscard]] bool RenderFull(ModeContext& m, PresentedWindowImage& expected)
+// Presents a full render of the current state and captures its premultiplied buffer.
+[[nodiscard]] bool RenderFull(ModeContext& m, DxUi::WindowHostBitmapCapture& back)
 {
     m.host.Invalidate();
     m.session.Frame();
-    DxUi::WindowHostBitmapCapture back;
     if (! m.host.DebugCaptureBitmap(back))
         return false;
     m.session.Frame();
-    expected = DxUi::TestSupport::ComposeOverBackdrop(back.widthPx, back.heightPx, back.bgraPixels, m.composition, m.windowBackground);
     return true;
 }
 
@@ -866,8 +906,8 @@ struct TruthCheck
 [[nodiscard]] TruthCheck CheckPresentedTruth(ModeContext& m)
 {
     TruthCheck check;
-    PresentedWindowImage expected;
-    if (! RenderFull(m, expected))
+    DxUi::WindowHostBitmapCapture back;
+    if (! RenderFull(m, back))
         return check;
     PresentedWindowImage presented;
     for (uint32_t read = 1u; read <= kMaxReads; ++read)
@@ -875,12 +915,12 @@ struct TruthCheck
         check.status = CapturePresented(m, m.windowBackground, presented);
         if (check.status != PresentedCaptureStatus::Captured)
             return check;
-        const ImageComparison comparison = CompareImages(presented, expected, nullptr);
-        check.ok                         = comparison.sameSize;
-        check.differing                  = comparison.differing;
-        check.reads                      = read;
-        check.width                      = presented.widthPx;
-        check.height                     = presented.heightPx;
+        const CaptureComparison comparison = CompareCapture(presented, back, m.composition, m.windowBackground);
+        check.ok                           = comparison.sameSize;
+        check.differing                    = comparison.differing;
+        check.reads                        = read;
+        check.width                        = presented.widthPx;
+        check.height                       = presented.heightPx;
         if (read == 1u)
             check.firstReadDiffering = comparison.differing;
         if (! comparison.sameSize || comparison.differing == 0u)
@@ -897,20 +937,21 @@ struct VerifiedRead
     uint32_t reads            = 0u;
     size_t firstReadDiffering = 0u;
     size_t differing          = 0u; // after the last read; SIZE_MAX when the sizes differ
+    size_t roundingOnly       = 0u;
 };
 
 [[nodiscard]] PresentedCaptureStatus CapturePresentedVerified(
     ModeContext& m, COLORREF backdrop, const DxUi::WindowHostBitmapCapture& back, PresentedWindowImage& image, VerifiedRead& read)
 {
-    const PresentedWindowImage expected = DxUi::TestSupport::ComposeOverBackdrop(back.widthPx, back.heightPx, back.bgraPixels, m.composition, backdrop);
     for (uint32_t attempt = 1u; attempt <= kMaxReads; ++attempt)
     {
         const PresentedCaptureStatus status = CapturePresented(m, backdrop, image);
         if (status != PresentedCaptureStatus::Captured)
             return status;
-        const ImageComparison comparison = CompareImages(image, expected, nullptr);
-        read.reads                       = attempt;
-        read.differing                   = comparison.sameSize ? comparison.differing : SIZE_MAX;
+        const CaptureComparison comparison = CompareCapture(image, back, m.composition, backdrop);
+        read.reads                         = attempt;
+        read.differing                     = comparison.sameSize ? comparison.differing : SIZE_MAX;
+        read.roundingOnly                  = comparison.roundingOnly;
         if (attempt == 1u)
             read.firstReadDiffering = read.differing;
         if (read.differing == 0u)
@@ -926,6 +967,7 @@ void WriteVerifiedRead(Json& json, const char* key, const VerifiedRead& read)
         .Field("readsUntilThePresentedImageEqualedTheBackBuffer", read.reads)
         .Field("pixelsDifferingOnTheFirstRead", read.firstReadDiffering)
         .Field("pixelsDifferingAfterTheLastRead", read.differing)
+        .Field("pixelsWithBlendRoundingOnly", read.roundingOnly)
         .End();
 }
 
@@ -1050,20 +1092,20 @@ void MeasurePixels(ModeContext& m)
     json.Key("backBufferAlphaByte").Begin().Field("255", backOpaque).Field("0", backZero).Field("other", backPartial);
     json.Field("readByPresentation", m.composition).End();
 
-    // Calibration: the presented image over the window background equals the back buffer composed the way the mode composes it.
-    const PresentedWindowImage expected =
-        DxUi::TestSupport::ComposeOverBackdrop(backBuffer.widthPx, backBuffer.heightPx, backBuffer.bgraPixels, m.composition, m.windowBackground);
-    const ImageComparison calibration = CompareImages(overBackground, expected, nullptr);
-    // The worst remaining difference of the three reads (each already repeated until it matched or the reads ran out).
-    result.calibrationDifferences = std::max({calibration.sameSize ? calibration.differing : SIZE_MAX, readBlack.differing, readWhite.differing});
+    // The black and white captures check the buffer exactly. The themed backdrop allows only the two enclosing integers
+    // of the calculated blend, and the receipt counts those rounding variants separately.
+    const bool sameBackgroundSize = readBackground.differing != SIZE_MAX;
+    result.calibrationDifferences = std::max({readBlack.differing, readWhite.differing, readBackground.differing});
     result.captureReads           = {readBlack.reads, readWhite.reads, readBackground.reads};
     WriteVerifiedRead(json, "presentedOverBlackRead", readBlack);
     WriteVerifiedRead(json, "presentedOverWhiteRead", readWhite);
     WriteVerifiedRead(json, "presentedOverWindowBackgroundRead", readBackground);
     json.Key("captureCalibration")
         .Begin()
-        .Field("presentedOverWindowBackgroundVsBackBufferComposed", calibration.sameSize ? calibration.differing : static_cast<size_t>(0u));
-    json.Field("sameSize", calibration.sameSize).End();
+        .Field("presentedOverWindowBackgroundVsBackBufferComposed", sameBackgroundSize ? readBackground.differing : static_cast<size_t>(0u))
+        .Field("pixelsWithBlendRoundingOnly", readBackground.roundingOnly)
+        .Field("sameSize", sameBackgroundSize)
+        .End();
     json.Field("windowBackgroundRgb",
                std::format("0x{:02X}{:02X}{:02X}", GetRValue(m.windowBackground), GetGValue(m.windowBackground), GetBValue(m.windowBackground)));
     result.presentedOverBackground = std::move(overBackground);
@@ -1444,7 +1486,7 @@ void MeasureLiveResize(ModeContext& m, BehaviorLog& log, Json& json)
 void MeasureMinimize(ModeContext& m, BehaviorLog& log, Json& json)
 {
     log.Begin("minimizeAndRestore", "run", "ShowWindow(SW_SHOWMINNOACTIVE), five invalidate-and-pump rounds, ShowWindow(SW_SHOWNOACTIVATE), three rounds");
-    PresentedWindowImage before;
+    DxUi::WindowHostBitmapCapture before;
     const bool read = RenderFull(m, before);
     ShowWindow(m.hwnd, SW_SHOWMINNOACTIVE);
     m.session.Frame();
@@ -1479,7 +1521,7 @@ void MeasureMinimize(ModeContext& m, BehaviorLog& log, Json& json)
     PresentedWindowImage after;
     if (CapturePresented(m, m.windowBackground, after) == PresentedCaptureStatus::Captured && read)
     {
-        const ImageComparison same = CompareImages(after, before, nullptr);
+        const CaptureComparison same = CompareCapture(after, before, m.composition, m.windowBackground);
         json.Field("pixelsDifferingFromBeforeTheMinimize", same.sameSize ? same.differing : static_cast<size_t>(0u));
     }
     log.End();
@@ -2299,7 +2341,7 @@ void RequireCaseStructure(const CaseResult& result, bool hardware)
         Require(mode.adapter.software == ! hardware, "the adapter is the requested kind");
         Require(mode.compositionReported == (mode.mode == Mode::CompositionSwapChain), "the host reports the mode it was attached with");
         // The capture is calibrated against the back buffer each run: an unexplained difference is the test's failure.
-        Require(mode.calibrationDifferences == 0u, "the presented image over the window background equals the composed back buffer");
+        Require(mode.calibrationDifferences == 0u, "the presented image agrees with the back buffer over black, white and the window background");
         Require(! mode.pixelsJson.empty() && ! mode.costJson.empty() && ! mode.behaviorJson.empty() && ! mode.memoryJson.empty(), "all four parts are written");
         if (mode.activationsBlocked != 0u || mode.focusBlocked != 0u)
             std::cerr << std::format("    [ACTIVATION] {}: {} activations and {} focus moves were refused; the first ones:\n{}",
@@ -2403,6 +2445,18 @@ void TestPresentationModeImageComparisonClassifiesPixels()
             "the difference box and the first difference are reported");
     const PresentedWindowImage other = MakeImage(4u, 4u, 0u, 0u, 0u);
     Require(! CompareImages(a, other, &alpha).sameSize, "images of different sizes are reported as such");
+
+    DxUi::WindowHostBitmapCapture back;
+    back.widthPx = back.heightPx = 1u;
+    back.bgraPixels              = {135u, 90u, 48u, 250u};
+    const auto backdrop          = RGB(26, 26, 28);
+    auto presented               = MakeImage(1u, 1u, 136u, 90u, 49u);
+    const auto rounded           = CompareCapture(presented, back, true, backdrop);
+    Require(rounded.sameSize && rounded.differing == 0u && rounded.roundingOnly == 1u, "the adjacent blend levels are accepted and recorded");
+    presented.bgraPixels[1] = 89u;
+    Require(CompareCapture(presented, back, true, backdrop).differing == 1u, "a channel outside the two blend levels is a failed calibration");
+    presented = MakeImage(1u, 1u, 135u, 90u, 47u);
+    Require(CompareCapture(presented, back, true, RGB(0, 0, 0)).differing == 1u, "the black endpoint remains byte-exact");
 }
 
 void TestPresentationModeScopeAnchorsResolve()

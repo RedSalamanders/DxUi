@@ -72,6 +72,8 @@ Invoke-TestCase 'every missing or mislabelled part of a case is a named problem'
         'a simulation reported as run' = { param($c) @($c['modes']['HwndSwapChain']['behavior']['cases'] | Where-Object { $_['name'] -eq 'dpiChangeSimulated' })[0]['status'] = 'run' }
         'a case that cannot run reported as run' = { param($c) @($c['modes']['HwndSwapChain']['behavior']['cases'] | Where-Object { $_['name'] -eq 'remoteSession' })[0]['status'] = 'run' }
         'an uncalibrated capture' = { param($c) $c['modes']['HwndSwapChain']['pixels']['captureCalibration']['presentedOverWindowBackgroundVsBackBufferComposed'] = 3 }
+        'a capture with different dimensions' = { param($c) $c['modes']['HwndSwapChain']['pixels']['captureCalibration']['sameSize'] = $false }
+        'a missing capture difference count' = { param($c) $c['modes']['HwndSwapChain']['pixels']['captureCalibration']['presentedOverWindowBackgroundVsBackBufferComposed'] = $null }
         'backdrop reads that disagree' = { param($c) $c['modes']['HwndSwapChain']['pixels']['presentedAlpha']['channelsDisagree'] = 2 }
         'a frame-time record without a verdict' = { param($c) $c['modes']['HwndSwapChain']['cost']['frameTime'] = [ordered]@{ judged = 'maybe' } }
         'no input to present' = { param($c) $c['modes']['HwndSwapChain']['cost']['inputToPresent']['inputReceivedEvents'] = 0 }
