@@ -2604,11 +2604,11 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
     Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
     if (! marks || marks->count == 0u)
         return false;
-    // A provider query or synchronous focus publication can move the immutable snapshot ahead of the event
-    // baseline. Likewise, caret/conversion and focus ownership can already be queued. Drain those notifications
-    // before coalescing later geometry; geometry deferral owns no event ordering.
+    // A provider query or synchronous focus publication can move the snapshot ahead of the event baseline. A focus
+    // reporter only chooses how that delta is reported. Drain the snapshot delta and explicit caret/conversion events
+    // before coalescing later geometry.
     const auto published = target.snapshot.load(std::memory_order_acquire);
-    if ((target.eventBaseline && target.eventBaseline != published) || target.pendingFocusReporter || target.pendingTextEventCount != 0u)
+    if ((target.eventBaseline && target.eventBaseline != published) || target.pendingTextEventCount != 0u)
         return false;
     // A scroll (W8.3) is not coalesced: its publication re-reads nothing, and a client reads where content scrolled at once.
     constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);

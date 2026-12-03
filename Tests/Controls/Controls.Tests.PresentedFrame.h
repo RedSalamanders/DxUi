@@ -371,7 +371,11 @@ inline Outcome RunPresentedFrameCase(bool forceWarp, DxUi::WindowHost::Presentat
     {
         PresentedWindowImage image;
         const uint64_t rendersBeforeCapture = host.DebugGetRenderCount();
-        const PresentedCaptureStatus status = WaitForPresentedFrame(window->Hwnd(), shown, image, RGB(kBackdrop.r, kBackdrop.g, kBackdrop.b));
+        // The frame marker can arrive before PrintWindow includes the GDI backdrop. Wait for both witnesses, then
+        // compare the entire image below, including pixels outside the dirty rectangle.
+        const auto ready = [&](const PresentedWindowImage& captured)
+        { return shown(captured) && (! composition || PixelIs(captured, kPaintedRight, 0, kBackdrop)); };
+        const PresentedCaptureStatus status = WaitForPresentedFrame(window->Hwnd(), ready, image, RGB(kBackdrop.r, kBackdrop.g, kBackdrop.b));
         // PrintWindow's WM_PAINT never reaches the host, so reading never renders or presents a frame of its own.
         Require(host.DebugGetRenderCount() == rendersBeforeCapture, "capturing the presented image never renders the window");
         if (status != PresentedCaptureStatus::Captured)

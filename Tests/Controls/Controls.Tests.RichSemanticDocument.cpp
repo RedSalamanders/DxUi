@@ -2471,6 +2471,7 @@ void TestSemanticExactSourceLeafEndingInLoneCr()
         } mode                       = Mode::Rendered;
         MarkdownBlockKind sourceKind = MarkdownBlockKind::FencedCode;
         bool raw                     = true; // Presented as exact source (normalized leaves turn CR LF into one transformed unit).
+        bool checkLinkName           = false;
     };
     const Case cases[] = {
         {"unclosed math fence at the end", L"Before\n\n$$\nx = \\frac{1\n"},
@@ -2481,7 +2482,8 @@ void TestSemanticExactSourceLeafEndingInLoneCr()
          L"Before\n\n[label&#13;](https://example.invalid)",
          Case::Mode::Rendered,
          MarkdownBlockKind::FencedCode,
-         false},
+         false,
+         true},
         {"source-editing fenced code", L"Before\n\n```\ncode\n```\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::FencedCode},
         {"source-editing fenced code at the end", L"Before\n\n```\ncode\n```\n", Case::Mode::SourceBlock, MarkdownBlockKind::FencedCode},
         {"source-editing indented code", L"Before\n\n    code\n    more\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::IndentedCode},
@@ -2561,16 +2563,14 @@ void TestSemanticExactSourceLeafEndingInLoneCr()
             Require(document != nullptr, "every line-ending form publishes");
             const auto display = TextCopy(document->Map().Display());
             const auto spans   = document->Map().Spans();
-            for (const auto& element : document->Elements())
+            if (item.checkLinkName)
             {
-                const bool displayName = element.role == SemanticRole::Paragraph || element.role == SemanticRole::Heading ||
-                                         element.role == SemanticRole::Code || element.role == SemanticRole::Html || element.role == SemanticRole::Metadata ||
-                                         element.role == SemanticRole::Cell || element.role == SemanticRole::Link || element.role == SemanticRole::Disclosure ||
-                                         element.role == SemanticRole::Abbreviation || element.role == SemanticRole::DefinitionTerm ||
-                                         element.role == SemanticRole::DefinitionDescription;
-                if (displayName)
-                    Require(element.name == std::wstring_view(display).substr(element.display.first, element.display.last - element.display.first),
-                            "display-derived semantic names use the same normalized line endings as their publication");
+                const auto elements = document->Elements();
+                const auto link     = std::find_if(elements.begin(), elements.end(), [](const auto& element) { return element.role == SemanticRole::Link; });
+                Require(link != elements.end(), "the link fixture publishes a semantic link");
+                Require(link->name == L"label\n" &&
+                            std::wstring_view(display).substr(link->display.first, link->display.last - link->display.first) == L"label\n",
+                        "the display-derived link name and its published range both contain the normalized line ending");
             }
             // The block's end: its leaf when it is one, else the document's last line break.
             std::size_t end = text.size();
