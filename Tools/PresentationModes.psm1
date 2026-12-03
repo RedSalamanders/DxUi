@@ -75,7 +75,7 @@ function Get-PresentationModeSimulated {
 
 function Test-PresentationModeCase {
     <# The problems of one case document (empty when it carries every part for both modes). #>
-    param([Parameter(Mandatory)][Collections.IDictionary] $Case, [Parameter(Mandatory)][string] $Name)
+    param([Parameter(Mandatory)][Collections.IDictionary] $Case, [Parameter(Mandatory)][string] $Name, [switch] $Judged)
     $problems = [Collections.Generic.List[string]]::new()
     $fail = { param($text) $problems.Add("${Name}: $text") }
     if ($Case['kind'] -cne 'presentation-mode-case') { & $fail 'not a presentation-mode case document'; return $problems }
@@ -90,7 +90,10 @@ function Test-PresentationModeCase {
         $cost = $entry['cost']
         if ($null -eq $cost['fullFrameCounters'] -or [int64]$cost['fullFrameCounters']['framesThatPresented'] -le 0) { & $fail "$mode has no full-frame counters" }
         if ($null -eq $cost['frameTime'] -or $cost['frameTime']['judged'] -isnot [bool] -or [string]::IsNullOrEmpty([string]$cost['frameTime']['status'])) { & $fail "$mode has no frame-time record or verdict" }
+        elseif ($Judged -and ($cost['frameTime']['judged'] -ne $true -or [int64]$cost['frameTime']['frames'] -lt 1000)) { & $fail "$mode needs at least 1,000 measured frames for judged timing" }
         if ($null -eq $cost['inputToPresent'] -or [int64]$cost['inputToPresent']['inputReceivedEvents'] -le 0) { & $fail "$mode has no input-to-present record" }
+        elseif ($Judged -and ($cost['inputToPresent']['judged'] -ne $true -or $cost['inputToPresent']['traceOverflow'] -ne $false -or
+                $null -eq $cost['inputToPresent']['microseconds'] -or [int64]$cost['inputToPresent']['microseconds']['samples'] -le 0)) { & $fail "$mode needs valid matched input-to-present samples for judged timing" }
         if (@($entry['memory']['snapshots']).Count -lt 4) { & $fail "$mode has no memory timeline" }
         foreach ($caseName in $script:BehaviorCases.Keys) {
             $found = @($entry['behavior']['cases'] | Where-Object { $_['name'] -ceq $caseName })
@@ -118,12 +121,18 @@ function Test-PresentationModeReceipt {
     $inputs = $Receipt['benchmarkInputs']
     if ($null -eq $inputs -or -not $inputs.Count -or @($inputs.Values | Where-Object { $_ -notmatch '^[0-9A-Fa-f]{64}$' }).Count) { $problems.Add('missing input hashes') }
     $parts = [ordered]@{}
+    $judged = $null -ne $Receipt['timing'] -and $Receipt['timing']['judged'] -eq $true
     foreach ($adapter in $script:Adapters) {
         $complete = $true
         foreach ($fixture in $script:Fixtures) {
             $found = @($Receipt['cases'] | Where-Object { $_['fixture'] -ceq $fixture -and $_['adapter'] -ceq $adapter })
             if (-not $found.Count) { $problems.Add("no case for $fixture on $adapter"); $complete = $false; continue }
-            $caseProblems = @(Test-PresentationModeCase -Case $found[0]['primary'] -Name "$fixture/$adapter")
+            $caseProblems = @(Test-PresentationModeCase -Case $found[0]['primary'] -Name "$fixture/$adapter primary" -Judged:$judged)
+            $reversed = $found[0]['reversedOrder']
+            if ($null -eq $reversed -or $reversed['order'] -cne 'composition-first' -or $found[0]['primary']['order'] -cne 'hwnd-first') {
+                $caseProblems += "$fixture/$adapter did not record both run orders"
+            } elseif ($reversed.Contains('problems')) { $caseProblems += @($reversed['problems']) }
+            if ($judged -and $adapter -cne 'Hardware') { $caseProblems += "$fixture/$adapter cannot carry judged timing" }
             if ($caseProblems.Count) { foreach ($text in $caseProblems) { $problems.Add($text) }; $complete = $false }
         }
         $parts[$adapter] = [ordered]@{ pixels = $complete; cost = $complete; behavior = $complete; scope = $complete }
@@ -141,11 +150,11 @@ function Get-PresentationModeDeterminism {
     <# Whether the same case run in the opposite order gives the same counters, alpha and pixel differences. #>
     param([Parameter(Mandatory)][Collections.IDictionary] $First, [Parameter(Mandatory)][Collections.IDictionary] $Second)
     $a = $First['comparison']; $b = $Second['comparison']
-    $namesA = @($a['cost']['counterDifferencesPerFullFrame'] | ForEach-Object { $_['counter'] })
-    $namesB = @($b['cost']['counterDifferencesPerFullFrame'] | ForEach-Object { $_['counter'] })
+    $countersA = @($a['cost']['counterDifferencesPerFullFrame'] | Sort-Object { $_['counter'] } -CaseSensitive)
+    $countersB = @($b['cost']['counterDifferencesPerFullFrame'] | Sort-Object { $_['counter'] } -CaseSensitive)
     $pixelsA = $a['pixels']['presentedImageDifference']; $pixelsB = $b['pixels']['presentedImageDifference']
     return [ordered]@{
-        counterDifferencesEqual = (($namesA -join ',') -ceq ($namesB -join ','))
+        counterDifferencesEqual = ((ConvertTo-Json -Compress -Depth 6 -InputObject $countersA) -ceq (ConvertTo-Json -Compress -Depth 6 -InputObject $countersB))
         presentedDifferingPixelsEqual = ([int64]$pixelsA['differing'] -eq [int64]$pixelsB['differing'])
         presentedMaxChannelDifferenceEqual = ([int64]$pixelsA['maxChannelDifference'] -eq [int64]$pixelsB['maxChannelDifference'])
         compositionTransparentPixelsEqual = ([int64]$a['pixels']['compositionAlpha']['fullyTransparent'] -eq [int64]$b['pixels']['compositionAlpha']['fullyTransparent'])
@@ -160,6 +169,7 @@ function New-PresentationModeReceipt {
     $cases = foreach ($run in $Runs) {
         $reversed = [ordered]@{ order = $run.Reversed['order'] }
         foreach ($mode in $script:Modes) { $reversed[$mode] = [ordered]@{ memory = $run.Reversed['modes'][$mode]['memory'] } }
+        $reversed['problems'] = @(Test-PresentationModeCase -Case $run.Reversed -Name "$($run.Fixture)/$($run.Adapter) reversed" -Judged:$Timing['judged'])
         $reversed['sameResultsAsThePrimaryOrder'] = Get-PresentationModeDeterminism -First $run.Primary -Second $run.Reversed
         [ordered]@{ fixture = $run.Fixture; adapter = $run.Adapter; primary = $run.Primary; reversedOrder = $reversed }
     }

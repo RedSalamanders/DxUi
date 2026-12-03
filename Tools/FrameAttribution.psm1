@@ -339,6 +339,17 @@ function Get-FrameAttributionConditions {
     return [ordered]@{ minimumWorkSharePercent = $MinimumWorkSharePercent; busyThresholdPercent = $BusyThresholdPercent; met = ($problems.Count -eq 0); problems = $problems.ToArray() }
 }
 
+function Get-FrameAttributionMissingPasses {
+    param([object[]] $Matrix, [object[]] $Cases)
+    foreach ($case in $Matrix) {
+        $record = $Cases | Where-Object { $_['id'] -ceq $case['id'] } | Select-Object -First 1
+        $passes = if ($case['host'] -ceq 'window') { 'present' } else { 'timing', 'phases', 'sampling' }
+        foreach ($pass in $passes) {
+            if ($null -eq $record -or $null -eq $record[$pass]) { "$($case['id']): $pass" }
+        }
+    }
+}
+
 function Get-FrameAttributionDecision {
     <# Reads W0.7's decision rule on the full frame of one FX12 case at 4K. CPU is the timing pass's median UI-thread frame
        (preparation plus composition); GPU below CPU is the timing summary's comparison (engine running time when the
@@ -406,4 +417,4 @@ function Format-FrameAttributionReceipt {
 }
 Export-ModuleMember -Function Format-FrameAttributionReceipt, Get-FrameAttributionInputPaths, Get-FrameAttributionInputs, Get-FrameAttributionInputsAtCommit, Add-FrameAttributionLibraryIdentity, Get-FrameAttributionMethod, Get-FrameAttributionCases, ConvertTo-FrameAttributionMs, Assert-FrameAttributionReport,
     Get-FrameAttributionTimingSummary, Get-FrameAttributionPhasesSummary, Get-FrameAttributionSamplingSummary, Get-FrameAttributionPresentSummary,
-    Get-FrameAttributionDecision, Get-FrameAttributionConditions
+    Get-FrameAttributionDecision, Get-FrameAttributionConditions, Get-FrameAttributionMissingPasses

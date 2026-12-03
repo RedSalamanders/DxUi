@@ -188,6 +188,8 @@ Invoke-TestCase 'the decision rule is read in each of its regions and never assi
 function New-AttributionRunnerFixture([string] $Root) {
     Copy-Item -LiteralPath (Join-Path $repository 'performance-attribution.ps1') -Destination (Join-Path $Root 'performance-attribution.ps1')
     New-Item -ItemType Directory -Force -Path (Join-Path $Root 'Tools') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root '.ci-engine/Tools/Modules') | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repository '.ci-engine/Tools/Modules/Ci.Policy.psm1') -Destination (Join-Path $Root '.ci-engine/Tools/Modules/Ci.Policy.psm1')
     foreach ($module in @('FrameTiming.psm1','FrameAttribution.psm1','PerformanceComparison.psm1','PerformanceFixtures.psm1','InteractiveRun.psm1')) {
         Copy-Item -LiteralPath (Join-Path $repository "Tools/$module") -Destination (Join-Path $Root "Tools/$module")
     }
@@ -496,7 +498,7 @@ Invoke-FixtureCase 'runner: a published receipt is a library measurement with it
     New-AttributionRunnerFixture $root
     Set-FixtureFile $root 'power.txt' $script:HighPerformance
     $receiptPath = Join-Path $root 'Measurements/Study/attribution.json'
-    $run = Invoke-AttributionRunner $root @{ Purpose = 'Receipt'; SkipWindow = $true; ReceiptPath = $receiptPath; IdleWaitSeconds = 1 }
+    $run = Invoke-AttributionRunner $root @{ Purpose = 'Receipt'; ReceiptPath = $receiptPath; IdleWaitSeconds = 1 }
     Assert-Equal 0 $run.Exit "receipt run failed: $($run.Text)"
     $receipt = Get-FixtureJson $root 'Measurements/Study/attribution.json'
     Assert-Equal 'DxUi' $receipt.workloadOwner 'library workload'
@@ -506,6 +508,28 @@ Invoke-FixtureCase 'runner: a published receipt is a library measurement with it
     Import-Module (Join-Path $repository 'Tools/Validation.psm1') -Force
     $result = Test-DxUiMeasurements -Root $root
     Assert-Equal 0 @($result.Failures).Count "the measurement check accepts the published receipt: $(@($result.Failures) -join '; ')"
+}
+
+Invoke-FixtureCase 'runner: filtering cases or passes cannot produce a complete receipt' {
+    param($root)
+    New-AttributionRunnerFixture $root
+    Set-FixtureFile $root 'power.txt' $script:HighPerformance
+    $receiptPath = Join-Path $root 'Measurements/Study/attribution.json'
+    $run = Invoke-AttributionRunner $root @{ Purpose = 'Receipt'; ReceiptPath = $receiptPath; SkipWindow = $true; Passes = @('timing') }
+    Assert-Equal 0 $run.Exit "partial run failed: $($run.Text)"
+    Assert-True (-not (Test-Path -LiteralPath $receiptPath)) 'the published receipt does not exist'
+    $partial = Get-FixtureJson $root 'out/attribution.partial.json'
+    Assert-Contains @($partial.missingPasses) 'FX12 present: present' 'an excluded window case remains required'
+    Assert-Contains @($partial.missingPasses) 'FX12 full: sampling' 'an excluded embedded pass remains required'
+}
+
+Invoke-FixtureCase 'runner: attribution rejects output paths outside the checkout' {
+    param($root)
+    New-AttributionRunnerFixture $root
+    $outside = Join-Path $root '../unchecked-output'
+    $run = Invoke-AttributionRunner $root @{ Purpose = 'Smoke'; OutputDirectory = $outside }
+    Assert-True ($run.Exit -ne 0 -and $run.Text.Contains('contained repository')) "out-of-tree path was admitted: $($run.Text)"
+    Assert-True (-not (Test-Path -LiteralPath $outside)) 'the outside output was not created'
 }
 
 Invoke-FixtureCase 'runner: -StampReceipt adds the input hashes of a published receipt''s recorded commit and changes nothing else' {

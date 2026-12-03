@@ -78,6 +78,18 @@ if ($Purpose -eq 'Comparison') {
     $BaselineExecutable = [IO.Path]::GetFullPath($BaselineExecutable)
     if (-not (Test-Path -LiteralPath $BaselineExecutable -PathType Leaf)) { throw "Missing baseline executable: $BaselineExecutable" }
 } elseif ($BaselineExecutable) { throw '-BaselineExecutable applies to -Purpose Comparison only.' }
+$candidateOverride = $null
+if ($CandidateEnvironment) {
+    if ($Purpose -ne 'Comparison') { throw '-CandidateEnvironment applies to -Purpose Comparison only.' }
+    $name, $value = $CandidateEnvironment.Split('=', 2)
+    $inherited = [Environment]::GetEnvironmentVariable($name)
+    if ($inherited -ceq $value) { throw "-CandidateEnvironment must change the inherited value of $name." }
+    $candidateOverride = [ordered]@{
+        name = $name.ToUpperInvariant()
+        baselineValueHash = $(if ($null -ne $inherited) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($inherited))) } else { $null })
+        value = $value
+    }
+}
 $calibration = $null
 if ($CalibrationPath) {
     $calibrationReceipt = Get-Content -Raw -LiteralPath $CalibrationPath | ConvertFrom-Json -AsHashtable -Depth 30
@@ -149,7 +161,8 @@ $studyKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Tex
     admission = $rule['id']; isolation = $CoreIsolation; pinCore = $PinCore; minimumFrames = $MinimumFrames; minimumMilliseconds = $MinimumMilliseconds
     configuration = $Configuration; platform = $Platform; outputDirectory = $OutputDirectory; calibrationPath = $CalibrationPath
     executables = @((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash, $(if ($BaselineExecutable) { (Get-FileHash -LiteralPath $BaselineExecutable -Algorithm SHA256).Hash } else { '' }))
-    timingInputs = $timingInputs })))))
+    timingInputs = $timingInputs
+    candidateOverride = $candidateOverride })))))
 $resume = $null
 if ($Restart -and (Test-Path -LiteralPath $checkpointPath)) { Remove-Item -LiteralPath $checkpointPath }
 if (Test-Path -LiteralPath $checkpointPath) {
@@ -377,6 +390,7 @@ $receipt = [ordered]@{
     runLength = [ordered]@{ minimumFrames = $MinimumFrames; minimumMilliseconds = $MinimumMilliseconds }
     pinCore = $PinCore; powerPlan = $powerRecord; schedule = @($sessionRecords | ForEach-Object { $_['order'] })
     executables = [ordered]@{ A = [ordered]@{ path = $roles.A; sha256 = $hashes.A }; B = [ordered]@{ path = $roles.B; sha256 = $hashes.B; environment = $CandidateEnvironment } }
+    candidateOverride = $candidateOverride
     metrics = (Get-FrameTimingMetrics)
     sessions = $sessionRecords.ToArray()
     # Identity of this tree's build (B, and A in calibration and smoke runs), checked before and after the study.

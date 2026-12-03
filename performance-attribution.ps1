@@ -61,9 +61,10 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Tools/FrameTiming.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'Tools/FrameAttribution.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'Tools/PerformanceFixtures.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '.ci-engine/Tools/Modules/Ci.Policy.psm1') -Function Assert-CiContainedPath
 $culture = [Globalization.CultureInfo]::InvariantCulture
 if ($StampReceipt) {
-    $path = [IO.Path]::GetFullPath($StampReceipt)
+    $path = Assert-CiContainedPath -Root $PSScriptRoot -Path ([IO.Path]::GetFullPath($StampReceipt, $PWD.ProviderPath))
     $original = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -AsHashtable -Depth 80 -DateKind String
     if ($original['method'] -cne (Get-FrameAttributionMethod) -or $original['purpose'] -cne 'Receipt') { throw "Not a published attribution receipt: $path" }
     if ($original.Contains('benchmarkInputs')) { throw "The receipt already carries its input hashes: $path" }
@@ -99,21 +100,21 @@ if ($Purpose -eq 'Receipt') {
     if ($refusals.Count) { throw "A receipt requires $($refusals -join ', '). Use -Purpose Smoke to exercise the method without a receipt." }
 } elseif ($ResumeFrom.Count) { throw '-ResumeFrom applies to -Purpose Receipt only.' }
 $matrix = @(Get-FrameAttributionCases)
-if ($SkipWindow) { $matrix = @($matrix | Where-Object { $_.host -ne 'window' }) }
+$availableCases = @($matrix | Where-Object { -not $SkipWindow -or $_.host -ne 'window' })
 $decisionCases = @('FX12@uhd-192dpi full','FX12@form-layout-10k-uhd full')
 $selected = if ($Cases.Count) {
-    @($Cases | ForEach-Object { $id = $_; $match = @($matrix | Where-Object { $_.id -ceq $id }); if (-not $match.Count) { throw "Unknown attribution case '$id'. Cases: $(($matrix | ForEach-Object id) -join '; ')" }; $match[0] })
+    @($Cases | ForEach-Object { $id = $_; $match = @($availableCases | Where-Object { $_.id -ceq $id }); if (-not $match.Count) { throw "Unknown attribution case '$id'. Cases: $(($availableCases | ForEach-Object id) -join '; ')" }; $match[0] })
 } else {
-    switch ($CaseSet) { 'All' { $matrix } 'Decision' { @($matrix | Where-Object { $_.id -in $decisionCases }) } 'Rest' { @($matrix | Where-Object { $_.id -notin $decisionCases }) } }
+    switch ($CaseSet) { 'All' { $availableCases } 'Decision' { @($availableCases | Where-Object { $_.id -in $decisionCases }) } 'Rest' { @($availableCases | Where-Object { $_.id -notin $decisionCases }) } }
 }
 $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ', $culture)
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot ".build/reports/frame-attribution/$Purpose-$Adapter-$stamp" }
-$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+$OutputDirectory = Assert-CiContainedPath -Root $PSScriptRoot -Path ([IO.Path]::GetFullPath($OutputDirectory, $PWD.ProviderPath))
 $runId = Split-Path -Leaf $OutputDirectory
 if (-not $ReceiptPath) {
     $ReceiptPath = if ($Purpose -eq 'Receipt') { Join-Path $PSScriptRoot 'Measurements/PerformanceAndMotion_2026-11-13/W0.7/attribution.json' } else { Join-Path $OutputDirectory 'attribution.json' }
 }
-$ReceiptPath = [IO.Path]::GetFullPath($ReceiptPath)
+$ReceiptPath = Assert-CiContainedPath -Root $PSScriptRoot -Path ([IO.Path]::GetFullPath($ReceiptPath, $PWD.ProviderPath))
 if (Test-Path -LiteralPath $ReceiptPath) { throw "Preserve the existing attribution receipt: $ReceiptPath" }
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $commandLine = 'performance-attribution.ps1 ' + (@($PSBoundParameters.GetEnumerator() | Sort-Object Key | ForEach-Object {
@@ -176,7 +177,8 @@ function Update-HostObservations([string] $Path) {
     } finally { $stream.Dispose() }
     $lines = $text.Split("`n")
     $script:ObserverRemainder = $lines[-1]
-    foreach ($line in $lines[0..($lines.Count - 2)]) {
+    for ($index = 0; $index -lt ($lines.Length - 1); $index++) {
+        $line = $lines[$index]
         if (-not $line.Trim()) { continue }
         $sample = $line | ConvertFrom-Json -AsHashtable -Depth 6 -DateKind String
         $own = @(@($sample['processes']) | Where-Object { $null -ne $_ -and $_.Contains('name') -and (
@@ -330,12 +332,13 @@ $commit = @(& git -C $PSScriptRoot rev-parse HEAD)[0].Trim()
 $dirty = [bool]@(& git -C $PSScriptRoot status --porcelain).Count
 $identity = [ordered]@{ commit = $commit; dirty = $dirty; attestation = $(if ($state) { $state['buildAttestationIdentity'] } else { $null }); executablesSha256 = $hashes
     powerScheme = $powerScheme.guid; platform = $Platform; configuration = $Configuration; secondsPerPass = $Seconds; minimumFrames = $MinimumFrames; pinCore = $PinCore
-    admissionRule = $rule['id']; minimumWorkSharePercent = $MinimumWorkSharePercent }
+    admissionRule = $rule['id']; minimumWorkSharePercent = $MinimumWorkSharePercent; benchmarkInputs = $inputHashes }
 foreach ($source in $ResumeFrom) {
-    $path = [IO.Path]::GetFullPath($source)
+    $path = [IO.Path]::GetFullPath($source, $PWD.ProviderPath)
     if (Test-Path -LiteralPath $path -PathType Container) { $path = Join-Path $path 'attribution.checkpoint.json' }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "No attribution checkpoint to resume from: $path" }
     $previous = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -AsHashtable -Depth 40 -DateKind String
+    if ($previous['schema'] -ne 1 -or $previous['method'] -cne (Get-FrameAttributionMethod)) { throw "Unrecognized attribution checkpoint: $path" }
     $age = ([DateTime]::UtcNow - [datetime]::Parse([string]$previous['startedUtc'], $culture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()).TotalHours
     if ($age -gt $ResumeMaxAgeHours) { throw ([string]::Format($culture, 'The run at {0} is {1:0.0} h old; -ResumeMaxAgeHours is {2}.', $path, $age, $ResumeMaxAgeHours)) }
     foreach ($key in $identity.Keys) {
@@ -346,8 +349,9 @@ foreach ($source in $ResumeFrom) {
     $resumed += , [ordered]@{ path = $path; runId = $previous['runId']; adapter = $previous['adapter']; cases = @($previous['cases']) }
 }
 
-$observerPath = Join-Path $OutputDirectory 'host.jsonl'
-$checkpointPath = Join-Path $OutputDirectory 'attribution.checkpoint.json'
+$observerPath = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory 'host.jsonl')
+foreach ($suffix in @('.ready', '.stop', '.completion.json')) { $null = Assert-CiContainedPath $PSScriptRoot ($observerPath + $suffix) }
+$checkpointPath = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory 'attribution.checkpoint.json')
 $observer = $null
 $records = [Collections.Generic.List[object]]::new()
 $adapterIdentity = $null
@@ -400,8 +404,8 @@ try {
             $attempts = [Collections.Generic.List[object]]::new()
             for ($attempt = 1; ; $attempt++) {
                 $suffix = if ($attempt -gt 1) { "-attempt$attempt" } else { '' }
-                $report = Join-Path $OutputDirectory "$slug-$pass$suffix.json"
-                $log = Join-Path $OutputDirectory "$slug-$pass$suffix.log"
+                $report = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory "$slug-$pass$suffix.json")
+                $log = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory "$slug-$pass$suffix.log")
                 $arguments = if ($pass -eq 'present') { @('--present-attribution', $report, $case.selection, $Adapter, "$MinimumFrames", "$milliseconds") }
                     else { @('--frame-attribution', $report, $case.selection, $case.frame, $Adapter, $PinCore, $pass, "$MinimumFrames", "$milliseconds") }
                 Write-Host "[$Purpose] $($case.id): $pass pass$(if ($attempt -gt 1) { ", attempt $attempt" })"
@@ -412,7 +416,11 @@ try {
                 $summary = Get-PassSummary $pass $parsed
                 if ($pass -ne 'present') {
                     if ($Adapter -eq 'Hardware' -and $parsed['timing']['adapter']['software']) { throw "The $pass pass of $($case.id) ran on a software adapter." }
-                    if ($null -eq $adapterIdentity) { $adapterIdentity = $parsed['timing']['adapter'] }
+                    $measuredAdapter = $parsed['timing']['adapter']
+                    if ($null -eq $adapterIdentity) { $adapterIdentity = $measuredAdapter }
+                    elseif ((ConvertTo-Json -Compress -InputObject $measuredAdapter) -cne (ConvertTo-Json -Compress -InputObject $adapterIdentity)) {
+                        throw "The $pass pass of $($case.id) used a different adapter or driver."
+                    }
                 }
                 Update-HostObservations $observerPath
                 $load = Get-HostLoad $child.startedUtc $child.completedUtc
@@ -473,10 +481,11 @@ $noiseFloors = @($NoiseFloorReceipt | ForEach-Object {
     [ordered]@{ receipt = [IO.Path]::GetRelativePath($PSScriptRoot, [IO.Path]::GetFullPath($_)).Replace('\','/'); fixture = $calibration['fixtureName']; phase = $calibration['phase']
         metrics = @($calibration['calibration']['metrics'] | ForEach-Object { [ordered]@{ metric = $_['metric']; noiseFloorPercent = $_['noiseFloorPercent']; status = $_['status'] } }) }
 })
-$complete = @($matrix | Where-Object { $id = $_.id; -not @($records | Where-Object { $_.id -ceq $id }).Count }).Count -eq 0
+$missingPasses = @(Get-FrameAttributionMissingPasses -Matrix $matrix -Cases $records.ToArray())
+$complete = $missingPasses.Count -eq 0
 $receipt = [ordered]@{
     schema = 1; method = (Get-FrameAttributionMethod); item = 'W0.7'; purpose = $Purpose; runId = $runId
-    classification = $(if ($Purpose -eq 'Smoke') { 'smoke run: exercises the method only; no receipt, reading or verdict' } elseif ($complete) { 'hardware attribution receipt' } else { 'partial hardware attribution run: not every case of the matrix' })
+    classification = $(if ($Purpose -eq 'Smoke') { 'smoke run: exercises the method only; no receipt, reading or verdict' } elseif ($complete) { 'hardware attribution receipt' } else { 'partial hardware attribution run: missing required passes' })
     command = $commandLine; startedUtc = $startedUtc; completedUtc = [DateTime]::UtcNow.ToString('o')
     source = [ordered]@{ commit = $commit; dirty = $dirty }
     build = [ordered]@{ platform = $Platform; configuration = $Configuration; executablesSha256 = $hashes; attestation = $identity['attestation'] }
@@ -498,6 +507,7 @@ $receipt = [ordered]@{
         d3d11AndDriver = 'd3d11.dll, dxgi.dll, dxcore.dll, d3d10warp.dll and every module under the driver store (the user-mode driver)'; crt = 'ucrtbase.dll, vcruntime140, msvcp140'
         system = 'ntdll.dll, kernelbase.dll, kernel32.dll, win32u.dll (system calls and waits)'; other = 'every other module' }
     cases = $records.ToArray()
+    missingPasses = $missingPasses
     decision = $decisions
     noiseFloors = $noiseFloors
     conditions = $conditions
@@ -513,17 +523,23 @@ foreach ($decision in $decisions) { Write-Host ([string]::Format($culture, 'Deci
 if ($Purpose -eq 'Receipt' -and -not $conditions.met) {
     # Never published where a good receipt would be: kept beside the raw reports, and the run fails. Its clean passes stay
     # in the checkpoint for -ResumeFrom.
-    $rejected = Join-Path $OutputDirectory 'attribution.rejected.json'
+    $rejected = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory 'attribution.rejected.json')
     $receipt['classification'] = 'rejected: measured under conditions a receipt does not admit (see conditions.problems)'
     [IO.File]::WriteAllText($rejected, (ConvertTo-Json -InputObject $receipt -Depth 30).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
     throw "The attribution receipt was not published: $($conditions.problems -join '; '). Rejected record: $rejected. Resume with -ResumeFrom $OutputDirectory"
 }
 if ($Purpose -eq 'Receipt' -and -not $complete) {
-    $partial = Join-Path $OutputDirectory 'attribution.partial.json'
+    $partial = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory 'attribution.partial.json')
     [IO.File]::WriteAllText($partial, (ConvertTo-Json -InputObject $receipt -Depth 30).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
     Write-Host "Partial attribution run (not a receipt): $partial. Complete it with -ResumeFrom $OutputDirectory"
     return
 }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ReceiptPath) | Out-Null
-[IO.File]::WriteAllText($ReceiptPath, (ConvertTo-Json -InputObject $receipt -Depth 30).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+$temporary = "$ReceiptPath.$([guid]::NewGuid().ToString('N')).tmp"
+try {
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $receipt -Depth 30).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($temporary, $ReceiptPath)
+} finally {
+    if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+}
 Write-Host "Frame attribution receipt ($Purpose): $ReceiptPath"

@@ -114,6 +114,38 @@ Invoke-TestCase 'the run in the opposite order is compared for determinism' {
     foreach ($key in $same.Keys) { Assert-True $same[$key] "$key holds for equal runs" }
     $other = Get-PresentationModeDeterminism -First (New-CaseDocument) -Second (New-CaseDocument 'composition-first' 5001)
     Assert-True (-not $other['presentedDifferingPixelsEqual'] -and $other['counterDifferencesEqual']) 'a changed pixel count is the only difference found'
+    $changedCounter = New-CaseDocument 'composition-first'
+    $changedCounter['comparison']['cost']['counterDifferencesPerFullFrame'][0]['HwndSwapChain'] = [ordered]@{ min = 5; max = 5; total = 100 }
+    $other = Get-PresentationModeDeterminism -First (New-CaseDocument) -Second $changedCounter
+    Assert-True (-not $other['counterDifferencesEqual']) 'same counter name with different values is a difference'
+}
+
+Invoke-TestCase 'measured judged timing needs enough frame samples and matching input and present' {
+    $case = New-CaseDocument
+    foreach ($mode in $case['modes'].Values) {
+        $mode['cost']['frameTime'] = [ordered]@{ judged = $true; status = 'judged'; frames = 1000 }
+        $mode['cost']['inputToPresent'] = [ordered]@{ judged = $true; inputReceivedEvents = 40; traceOverflow = $false; microseconds = [ordered]@{ samples = 40 } }
+    }
+    Assert-Equal 0 @(Test-PresentationModeCase -Case $case -Name 'hardware' -Judged).Count 'complete timing evidence is accepted'
+    $case['modes']['HwndSwapChain']['cost']['frameTime']['frames'] = 999
+    $case['modes']['CompositionSwapChain']['cost']['inputToPresent']['microseconds']['samples'] = 0
+    Assert-Equal 2 @(Test-PresentationModeCase -Case $case -Name 'hardware' -Judged).Count 'short frame timing and missing matches are both refused'
+}
+
+Invoke-TestCase 'invalid reversed run evidence makes that adapter incomplete' {
+    $runs = @(New-Runs)
+    $runs[0].Reversed['modes']['HwndSwapChain']['pixels']['captureCalibration']['presentedOverWindowBackgroundVsBackBufferComposed'] = 3
+    $receipt = New-Receipt $runs
+    Assert-True (-not $receipt['parts'][$runs[0].Adapter]['pixels']) 'reversed pixels are required'
+    Assert-True (@($receipt['problems'] | Where-Object { $_ -like '*reversed*does not calibrate*' }).Count -eq 1) 'the problem names the reversed run'
+}
+
+Invoke-TestCase 'the runner refuses judged WARP and output outside the checkout before measuring' {
+    $runner = Join-Path $root 'performance-presentation.ps1'
+    $refusal = try { & $runner -Adapter Warp -Judged -TimingFrames 1000 -SkipBuild; '' } catch { $_.Exception.Message }
+    Assert-Equal '-Judged requires -Adapter Hardware.' $refusal 'WARP cannot carry a timing verdict'
+    $refusal = try { & $runner -OutputRoot '../unchecked-output' -SkipBuild; '' } catch { $_.Exception.Message }
+    Assert-True ($refusal -like '*contained repository*') 'output must stay inside the checkout'
 }
 
 Invoke-TestCase 'a receipt round-trips through JSON and the check still passes' {

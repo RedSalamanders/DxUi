@@ -686,6 +686,20 @@ Invoke-FixtureCase 'runner: completed sessions are checkpointed and the same com
     Assert-Equal 0 $other.Exit "an unrelated study failed: $($other.Text)"
 }
 
+Invoke-FixtureCase 'runner: a candidate environment change cannot reuse another comparison checkpoint' {
+    param($root)
+    New-TimingRunnerFixture $root
+    Set-FixtureFile $root 'mode.txt' 'fail-ninth'
+    $args = @{ Purpose = 'Comparison'; Sessions = 6; BaselineExecutable = 'baseline/DxUi.EmbeddedTests.exe'; SkipBuild = $true }
+    $first = Invoke-TimingRunner $root ($args + @{ CandidateEnvironment = 'DXUI_TEST_CANDIDATE_SETTING=0' })
+    Assert-True ($first.Exit -ne 0 -and $first.Text.Contains('exit code 9')) "expected the run to stop after checkpointing: $($first.Text)"
+    $second = Invoke-TimingRunner $root ($args + @{ CandidateEnvironment = 'DXUI_TEST_CANDIDATE_SETTING=1' })
+    Assert-True ($second.Exit -ne 0 -and $second.Text.Contains('checkpoint of a different study')) "different candidate setting resumed: $($second.Text)"
+    Assert-Equal 9 @(Get-Calls $root | Where-Object { $_ -like 'native:*' }).Count 'no timing runs reuse the old setting'
+    $calibration = Invoke-TimingRunner $root @{ Purpose = 'Calibration'; CandidateEnvironment = 'DXUI_TEST_CANDIDATE_SETTING=1'; SkipBuild = $true }
+    Assert-True ($calibration.Exit -ne 0 -and $calibration.Text.Contains('applies to -Purpose Comparison only')) "calibration accepted unequal roles: $($calibration.Text)"
+}
+
 Invoke-FixtureCase 'runner: a failed run still restores the scheme and stops the observer' {
     param($root)
     New-TimingRunnerFixture $root
