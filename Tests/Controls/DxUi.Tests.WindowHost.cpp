@@ -19,6 +19,7 @@
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.PerformanceCapture.h"
 #include "Support/AnimationDispatcher.h"
+#include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/PostedPayload.h"
 #include "Support/WindowMessages.h"
 #include <DxUi/NativeMenuInterop.h>
@@ -7585,6 +7586,25 @@ void TestWindowHostRecoveryRetryBacksOffOnTheDeclaredSchedule()
     Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 16u, "after a present the next loss retries one frame later again");
     window.Host().DebugAdvanceRecoveryRetryClockForTest(16u);
     Require(UpdateWindow(window.Hwnd()) != FALSE && SUCCEEDED(window.Host().DebugGetLastPresentResult()), "and recovers");
+
+    // A succeeding present status such as DXGI_STATUS_OCCLUDED on an HwndSwapChain still proves recovery and resets backoff.
+    const auto clearPresentSeam = wil::scope_exit([]() noexcept { DxUi::Detail::SetNextPresentResultForTest(S_OK); });
+    window.Host().DebugSimulateDeviceLoss();
+    paintIntoPersistentLoss();
+    Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 16u, "first loss before occluded recovery arms one frame");
+    window.Host().DebugAdvanceRecoveryRetryClockForTest(16u);
+    paintIntoPersistentLoss();
+    Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 32u, "second loss before occluded recovery doubles the delay");
+    window.Host().DebugAdvanceRecoveryRetryClockForTest(32u);
+    DxUi::Detail::SetNextPresentResultForTest(DXGI_STATUS_OCCLUDED);
+    Require(UpdateWindow(window.Hwnd()) != FALSE, "the retry paints under an occluded present");
+    Require(window.Host().DebugGetLastPresentResult() == DXGI_STATUS_OCCLUDED && window.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u,
+            "the occluded present completes without keeping a retry armed");
+    window.Host().DebugSimulateDeviceLoss();
+    paintIntoPersistentLoss();
+    Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 16u, "after an occluded present the next loss retries one frame later again");
+    window.Host().DebugAdvanceRecoveryRetryClockForTest(16u);
+    Require(UpdateWindow(window.Hwnd()) != FALSE && SUCCEEDED(window.Host().DebugGetLastPresentResult()), "and recovers after the occluded cycle");
 }
 
 // Brushes belong to the device context, so resizing the swap chain keeps them; only a device change clears them.

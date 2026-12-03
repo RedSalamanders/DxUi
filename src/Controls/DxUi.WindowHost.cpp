@@ -9772,7 +9772,8 @@ try
         return;
     }
     // A composition content commit that failed keeps its retry armed (and its backoff): a good present is not a recovery yet.
-    if (presentedOk && _compositionContent == CompositionContent::None)
+    // A succeeding present status such as DXGI_STATUS_OCCLUDED still proves recovery once no composition commit is pending.
+    if (presented && SUCCEEDED(hrPresent) && _compositionContent == CompositionContent::None)
     {
         // The window presents again: the next failure retries after one frame.
         _recoveryRetryNextDelayMs = 0u;
