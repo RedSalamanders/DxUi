@@ -436,7 +436,7 @@ void TestPointerPacingEveryFlushingMessageSeesTheLatestPosition()
         bool screenPoint; // lParam is a screen point (else the client point, or as given)
         LPARAM lParam;
     };
-    const std::array<Message, 30u> messages{{
+    const std::array<Message, 31u> messages{{
         {"WM_LBUTTONDOWN", WM_LBUTTONDOWN, MK_LBUTTON, false, 0},
         {"WM_LBUTTONUP", WM_LBUTTONUP, 0u, false, 0},
         {"WM_LBUTTONDBLCLK", WM_LBUTTONDBLCLK, MK_LBUTTON, false, 0},
@@ -465,6 +465,7 @@ void TestPointerPacingEveryFlushingMessageSeesTheLatestPosition()
         {"WM_ACTIVATEAPP", WM_ACTIVATEAPP, FALSE, false, -1},
         {"WM_ENTERMENULOOP", WM_ENTERMENULOOP, FALSE, false, -1},
         {"WM_ENTERSIZEMOVE", WM_ENTERSIZEMOVE, 0u, false, -1},
+        {"WM_DPICHANGED_AFTERPARENT", WM_DPICHANGED_AFTERPARENT, 0u, false, -1},
         {"WM_SHOWWINDOW", WM_SHOWWINDOW, FALSE, false, -1},
         {"WM_SIZE", WM_SIZE, SIZE_MINIMIZED, false, -2},
     }};
@@ -600,6 +601,9 @@ void TestPointerPacingNestedDeliveryNeverRendersReentrantly()
         paced.Move(30, 30);
         Require(paced.probe->moves == 2u && paced.Host().DebugGetHoveredControl() == paced.probe, "the nested move sees the hover already published");
         Require(paced.Host().DebugGetInvalidateCount() > before, "the outer hover transition still requests a frame");
+        paced.probe->onMove = [&paced](DxUi::ControlHost&) { paced.probe->SetEnabled(false); };
+        paced.Move(32, 30);
+        Require(paced.Host().DebugGetHoveredControl() == nullptr, "the pointer callback disabled its target and cleared the hover before returning");
     }
     {
         PacedProbeWindow paced;

@@ -178,18 +178,20 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
         return nullptr;
     }
 
-    const float dpi = host.GetDpi();
+    float dpiX = 0.0f;
+    float dpiY = 0.0f;
+    d2dContext->GetDpi(&dpiX, &dpiY);
     if (cachedBitmap && cachedDevice.get() == device.get())
     {
         float bitmapDpiX = 0.0f;
         float bitmapDpiY = 0.0f;
         cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
-        if (bitmapDpiX == dpi && bitmapDpiY == dpi)
+        if (bitmapDpiX == dpiX && bitmapDpiY == dpiY)
             return cachedBitmap.get();
     }
 
     const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
 
     wil::com_ptr<ID2D1Bitmap1> bitmap;
     const UINT32 pitch = static_cast<UINT32>(capture.widthPx * 4u);

@@ -154,8 +154,8 @@ $timing = if ($Judged) {
         reason = 'recorded while other work ran on the machine; timing advises only (A6: a timing verdict needs a quiet hardware GPU). Counters and read-back decide.' }
 }
 $judgedCommand = './performance-presentation.ps1 -Adapter Hardware -Judged -TimingFrames 2000 -OutputRoot Measurements/PerformanceAndMotion_2026-11-13/W0.9/judged -Replace'
-$receipt = New-PresentationModeReceipt -Runs @($runs) -Provenance $provenance -Inputs $inputs -Timing $timing -JudgedCommand $judgedCommand
-if (@($adapters | Where-Object { -not $receipt['parts'][$_]['cost'] }).Count) {
+$receipt = New-PresentationModeReceipt -Runs @($runs) -Provenance $provenance -Inputs $inputs -Timing $timing -JudgedCommand $judgedCommand -Adapters $adapters
+if (@($receipt['problems']).Count) {
     throw "Presentation-mode evidence failed validation: $($receipt['problems'] -join '; '). Raw reports: $raw"
 }
 $target = Assert-CiContainedPath $PSScriptRoot $target

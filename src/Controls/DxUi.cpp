@@ -151,18 +151,20 @@ namespace
         return nullptr;
     }
 
-    const float dpi = host.GetDpi();
+    float dpiX = 0.0f;
+    float dpiY = 0.0f;
+    dc->GetDpi(&dpiX, &dpiY);
     if (backdrop.cachedBitmap && backdrop.cachedDevice.get() == device.get())
     {
         float bitmapDpiX = 0.0f;
         float bitmapDpiY = 0.0f;
         backdrop.cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
-        if (bitmapDpiX == dpi && bitmapDpiY == dpi)
+        if (bitmapDpiX == dpiX && bitmapDpiY == dpiY)
             return backdrop.cachedBitmap.get();
     }
 
     const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
     wil::com_ptr<ID2D1Bitmap1> bitmap;
     const UINT32 pitch = backdrop.capture.widthPx * 4u;
     const HRESULT hr   = CountedCreateBitmap(
@@ -195,10 +197,21 @@ void PaintTransientSurfaceBackdrop(ControlHost& host, const D2D1_RECT_F& surface
         return;
     }
 
-    if (Detail::ArePopupSurfacesUncachedForTest() || Detail::g_paintVerificationActive)
+    const auto shape    = D2D1::RoundedRect(surfaceRect, cornerRadiusDip, cornerRadiusDip);
+    const bool uncached = Detail::ArePopupSurfacesUncachedForTest();
+    if (uncached || Detail::g_paintVerificationActive)
     {
-        PopupBackdropState fresh{};
-        PaintPopupBackdropLayer(host, *dc, fresh, bitmap, surfaceRect, cornerRadiusDip, opacity, blurDip, 0.0f, false, false);
+        // The verifier compares the retained image with the same retained image in a whole frame.
+        const bool retained = ! uncached && backdrop->cachedBlurredBitmap && backdrop->cachedBlurSource.get() == bitmap && backdrop->cachedBlurDip == blurDip &&
+                              backdrop->cachedClipGeometry && SameRoundedRect(backdrop->cachedClipShape, shape);
+        PopupBackdropState reference{};
+        if (retained)
+            reference = {.clipGeometry  = backdrop->cachedClipGeometry,
+                         .clipShape     = backdrop->cachedClipShape,
+                         .blurredBitmap = backdrop->cachedBlurredBitmap,
+                         .blurSource    = backdrop->cachedBlurSource,
+                         .blurDip       = backdrop->cachedBlurDip};
+        PaintPopupBackdropLayer(host, *dc, reference, bitmap, surfaceRect, cornerRadiusDip, opacity, blurDip, 0.0f, retained, false);
         return;
     }
     // A capture bitmap made again (a new capture, a new device) takes what was made from the old one with it: the clip
@@ -213,12 +226,8 @@ void PaintTransientSurfaceBackdrop(ControlHost& host, const D2D1_RECT_F& surface
     state.blurDip       = backdrop->cachedBlurDip;
     // As a popup's backdrop: the clip and the blurred capture are kept, made before the layer is drawn (a verifier's reference
     // paint makes nothing), and every paint draws from them, its first included, so whole and region frames draw the same.
-    if (! Detail::g_paintVerificationActive)
-    {
-        static_cast<void>(EnsurePopupClipGeometry(*dc, state, D2D1::RoundedRect(surfaceRect, cornerRadiusDip, cornerRadiusDip)));
-        EnsurePopupBlurredBackdrop(host, *dc, state, bitmap, blurDip);
-    }
-    const D2D1_ROUNDED_RECT shape = D2D1::RoundedRect(surfaceRect, cornerRadiusDip, cornerRadiusDip);
+    static_cast<void>(EnsurePopupClipGeometry(*dc, state, shape));
+    EnsurePopupBlurredBackdrop(*dc, state, bitmap, blurDip);
     if (state.clipGeometry && SameRoundedRect(state.clipShape, shape))
         PaintPopupBackdropLayer(host, *dc, state, bitmap, surfaceRect, cornerRadiusDip, opacity, blurDip, 0.0f, true, false);
     else
@@ -331,7 +340,7 @@ bool EnsurePopupClipGeometry(ID2D1DeviceContext& dc, PopupBackdropState& state, 
 // popup's position in every paint. Direct2D's blur result depends on the paint clip, so a blur drawn for each paint differs
 // between a whole frame and a frame that repaints a region; the kept result is the same in both (developer's decision of 25
 // November 2026, W2.4). Never made in a verifier's reference paint.
-void EnsurePopupBlurredBackdrop(ControlHost& host, ID2D1DeviceContext& dc, PopupBackdropState& state, ID2D1Bitmap1* source, float blurDip) noexcept
+void EnsurePopupBlurredBackdrop(ID2D1DeviceContext& dc, PopupBackdropState& state, ID2D1Bitmap1* source, float blurDip) noexcept
 {
     if (Detail::g_paintVerificationActive)
         return;
@@ -351,8 +360,8 @@ void EnsurePopupBlurredBackdrop(ControlHost& host, ID2D1DeviceContext& dc, Popup
     wil::com_ptr<ID2D1Bitmap1> bitmap = blur ? CreatePopupTargetBitmap(dc, sourcePx.width, sourcePx.height) : nullptr;
     if (! bitmap)
         return;
-    const D2D1_RECT_F sourceRect =
-        D2D1::RectF(0.0f, 0.0f, host.PixelsToDip(static_cast<float>(sourcePx.width)), host.PixelsToDip(static_cast<float>(sourcePx.height)));
+    const D2D1_SIZE_F sourceSize = source->GetSize();
+    const D2D1_RECT_F sourceRect = D2D1::RectF(0.0f, 0.0f, sourceSize.width, sourceSize.height);
     wil::com_ptr<ID2D1Image> previousTarget;
     dc.GetTarget(previousTarget.put());
     D2D1_MATRIX_3X2_F transform{};
@@ -398,9 +407,8 @@ void PaintPopupBackdropLayer(ControlHost& host,
     wil::com_ptr<ID2D1Layer> layer;
     if (createLayer && (FAILED(CountedCreateLayer(&dc, layer.put())) || ! layer))
         return;
-    const D2D1_SIZE_U sourcePx = source->GetPixelSize();
-    const D2D1_RECT_F sourceRect =
-        D2D1::RectF(0.0f, 0.0f, host.PixelsToDip(static_cast<float>(sourcePx.width)), host.PixelsToDip(static_cast<float>(sourcePx.height)));
+    const D2D1_SIZE_F sourceSize                 = source->GetSize();
+    const D2D1_RECT_F sourceRect                 = D2D1::RectF(0.0f, 0.0f, sourceSize.width, sourceSize.height);
     const D2D1_POINT_2F targetOffset             = D2D1::Point2F(rect.left, rect.top);
     const D2D1_LAYER_PARAMETERS1 layerParameters = D2D1::LayerParameters1(rect,
                                                                           state.clipGeometry.get(),
@@ -767,10 +775,21 @@ void PaintPopupMaterialSurface(ControlHost& host,
     // The oracle, and a reference paint before anything was kept, draw the per-paint way and touch nothing retained.
     // The paint-region verifier's reference paint (W4.10) draws from what the frame kept, read-only (its reference means regions
     // and culling off, not retention off): only when everything is there, so it makes, replaces or ages nothing.
-    const bool referenceFromRetained =
-        Detail::g_paintVerificationActive && cache.device && cache.passes[0].effect && cache.passes[1].effect && cache.glaze.brush && cache.shade.brush &&
+    const bool uncached = Detail::ArePopupSurfacesUncachedForTest();
+    bool referenceFromRetained =
+        ! uncached && Detail::g_paintVerificationActive && cache.context == dc && cache.device && cache.passes[0].effect && cache.passes[1].effect &&
+        cache.glaze.brush && cache.shade.brush &&
         (! hasBackdrop || (cache.backdrop.blurredBitmap && cache.backdrop.blurSource.get() == backdrop && cache.backdrop.clipGeometry &&
-                           SameRoundedRect(cache.backdrop.clipShape, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip))));
+                           cache.backdrop.blurDip == material.backdropBlurDip && SameRoundedRect(cache.backdrop.clipShape, rounded)));
+    if (referenceFromRetained)
+    {
+        float dpiX = 0.0f;
+        float dpiY = 0.0f;
+        dc->GetDpi(&dpiX, &dpiY);
+        wil::com_ptr<ID2D1Device> device;
+        dc->GetDevice(device.put());
+        referenceFromRetained = device.get() == cache.device.get() && dpiX == cache.dpiX && dpiY == cache.dpiY;
+    }
     if (referenceFromRetained)
     {
         DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
@@ -793,7 +812,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
         shade = cache.shade.brush.get();
         dc->FillRoundedRectangle(rounded, glaze);
     }
-    else if (Detail::ArePopupSurfacesUncachedForTest() || Detail::g_paintVerificationActive)
+    else if (uncached || Detail::g_paintVerificationActive)
     {
         paintPerPaint();
     }
@@ -835,7 +854,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
         if (hasBackdrop)
         {
             static_cast<void>(EnsurePopupClipGeometry(*dc, cache.backdrop, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip)));
-            EnsurePopupBlurredBackdrop(host, *dc, cache.backdrop, backdrop, material.backdropBlurDip);
+            EnsurePopupBlurredBackdrop(*dc, cache.backdrop, backdrop, material.backdropBlurDip);
         }
         glaze = EnsurePopupGradient(*dc, cache.glaze, rect, glazeColors);
         shade = EnsurePopupGradient(*dc, cache.shade, rect, shadeColors);

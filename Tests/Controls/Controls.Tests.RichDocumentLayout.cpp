@@ -1776,13 +1776,28 @@ void TestRichDocumentLayoutCoalescingCancellationAndFailure()
         Require(Detail::PreparedDocumentLayoutAccess::Partial(viewportLayout) && viewportLayout.Generation() == partialBefore + 1u,
                 "the changed viewport publishes before the remaining chunks complete");
         viewportLayout.CancelPreparation();
-        Require(viewportLayout.Ready() && ! viewportLayout.HasPendingPreparation() && ! Detail::PreparedDocumentLayoutAccess::Partial(viewportLayout),
+        Require(viewportLayout.Ready() && ! viewportLayout.HasPendingPreparation() && ! Detail::PreparedDocumentLayoutAccess::Partial(viewportLayout) &&
+                    viewportLayout.Generation() == partialBefore + 2u,
                 "cancelling after a partial publication restores a complete queryable snapshot");
         const auto restoredCaret = viewportLayout.Caret(position);
         Require(restoredCaret.x == completeCaret.x && restoredCaret.y == completeCaret.y && restoredCaret.height == completeCaret.height &&
                     viewportLayout.VisibleRange(completeCaret.y, completeCaret.y + completeCaret.height) == completeRange &&
                     viewportLayout.Height() == completeHeight && viewportLayout.ChunkCount() == completeChunks,
                 "cancellation preserves the last complete caret boxes, visible range, height and chunk graph");
+
+        viewportLayout.Invalidate();
+        const auto invalidated = viewportLayout.Generation();
+        Require(viewportLayout.BeginPreparation(
+                    factory.get(), viewportDocument.Snapshot(), viewportDocument.Revision(), ViewMode::Source, ViewportFixtureOptions(383.0f)) ==
+                    LayoutPreparationStatus::Pending,
+                "an invalidated publication can still lend its retained chunks to a width change");
+        AdvanceUntilPublication(viewportLayout, top, top + 500.0f);
+        RequirePartialRefusesQueries(viewportLayout);
+        viewportLayout.CancelPreparation();
+        CaretGeometry stale{};
+        Require(! viewportLayout.Ready() && ! viewportLayout.HasPendingPreparation() && viewportLayout.ChunkCount() == completeChunks &&
+                    viewportLayout.TryCaret(position, stale) == E_UNEXPECTED && viewportLayout.Generation() == invalidated + 2u,
+                "rolling back partial geometry retains the old graph without making its invalidated queries available");
     }
     layout.BeginPreparation(factory.get(), candidate.Snapshot(), candidate.Revision(), ViewMode::Rich, options);
     Document replacement(L"different identity, equal caller revision");

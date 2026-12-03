@@ -772,12 +772,16 @@ void TestFramePacingStalledCompositorDefersWithoutPresenting()
     Require(PumpUntil(1'000u, [&lostTimeout] { return lostTimeout.Delta().frame.presents == 1u; }), "the rearmed wait presents the deferred paint");
 
     host.DebugSetFramePacerWaitableForTest(lostPostUnits.get(), 5'000u);
+    Require(GetUpdateRect(paced.window.Hwnd(), nullptr, FALSE) == FALSE, "the continuous fallback starts with a clean client area");
     DxUi::Detail::FailNextPacedFramePostForTest(paced.window.Hwnd());
+    const WorkCounterScope cleanSignal;
     const size_t ticksBefore = paced.probe->ticks;
     host.RequestAnimation(*paced.probe);
     Require(host.DebugGetFramePacerStateForTest().waitArmed, "continuous animation waits without an existing paint");
     Require(ReleaseSemaphore(lostPostUnits.get(), 1, nullptr) != FALSE, "a retirement signals the continuous wait");
     Require(PumpUntil(1'000u, [&] { return paced.probe->ticks > ticksBefore; }), "an undelivered signaling wake still ticks continuous animation");
+    Require(cleanSignal.Delta().frame.presents == 0u && ! host.DebugGetFramePacerStateForTest().deferred,
+            "the fallback paints no pixels and defers no frame when the window was clean");
     host.CancelAnimation(*paced.probe);
     host.DebugSetFramePacerWaitableForTest(nullptr);
     Require(lostTimeout.Delta().frame.presentsWithoutCredit == 0u, "both recovered wake paths preserve credit accounting");
@@ -1007,6 +1011,26 @@ void TestFramePacingDetachFuzz()
     {
         PacedWindow paced;
         paced.Settle();
+        const HWND hwnd         = paced.window.Hwnd();
+        constexpr UINT preserve = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        bool showedDuringPaint  = false;
+        paced.probe->onPaint    = [&]
+        {
+            Require(SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, preserve | SWP_HIDEWINDOW) != FALSE, "the in-flight frame is hidden");
+            Require(SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, preserve | SWP_SHOWWINDOW) != FALSE, "the window is shown again before the frame ends");
+            // Isolate the follow-up frame owed by DxUi from any update region Windows added during the nested show.
+            static_cast<void>(ValidateRect(hwnd, nullptr));
+            showedDuringPaint = true;
+        };
+        const WorkCounterScope work;
+        paced.probe->Repaint(paced.Host());
+        Require(PumpUntil(2'000u, [&] { return showedDuringPaint && work.Delta().frame.presents != 0u; }),
+                "showing the retained chain schedules a fresh frame after the aborted one");
+        Require(work.Delta().frame.wholeFramesShown != 0u, "the frame that follows the nested show is whole");
+    }
+    {
+        PacedWindow paced;
+        paced.Settle();
         auto& host          = paced.Host();
         auto& dispatcher    = DxUi::Ui::AnimationDispatcher::GetInstance();
         const HWND hwnd     = paced.window.Hwnd();
@@ -1023,6 +1047,7 @@ void TestFramePacingDetachFuzz()
             Require(dispatcher.DebugGetPacedTimelineCountForTest() == 0u, "detach retires the paced timeline even while EndDraw is pending");
             const DxUi::WindowHost::AttachOptions replacement{.presentationMode = DxUi::WindowHost::PresentationMode::CompositionSwapChain, .forceWarp = true};
             Require(host.Attach(hwnd, replacement), "reattach the same HWND in composition mode from the old paint callback");
+            Require(! host.PrimeForShow(), "the replacement cannot prime against the retiring frame's swap chain");
             host.SetRoot(std::make_unique<DxUi::Panel>());
             retiredInPaint = true;
         };

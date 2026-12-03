@@ -639,6 +639,15 @@ struct RichTextEditor::State
         uint64_t binding{};
     };
     std::optional<ViewportAnchor> viewportAnchor;
+    void CaptureV0ViewportAnchor(uint64_t revision)
+    {
+        if (layout.Semantic() || ! layout.Ready() || layout.Revision() != revision || revealCaret || viewportAnchor || scrollDip <= 0.0f)
+            return;
+        RichText::Detail::SourceCaretHit hit{};
+        RichText::CaretGeometry caret{};
+        if (layout.TryHitTestSource(0.f, scrollDip, hit) == S_OK && layout.TrySourceCaret(hit.position, hit.site, caret) == S_OK)
+            viewportAnchor.emplace(ViewportAnchor{document.Snapshot(), hit.position, caret.y - scrollDip, bindingRevision});
+    }
     // A partial (viewport-first, W7.3) v0 publication being shown: only Paint reads it, at this scroll offset, while the
     // layout is not current for anything else.
     struct PartialView
@@ -4583,15 +4592,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 ++state.cancelledPreparations;
             // A v0 reflow of the same source (width, typography): keep the first visible source line where it is, in the
             // partial publication and at completion (W7.3).
-            if (! state.layout.Semantic() && state.layout.Ready() && state.layout.Revision() == revision && ! state.revealCaret && ! state.viewportAnchor &&
-                state.scrollDip > 0.0f)
-            {
-                RichText::Detail::SourceCaretHit hit{};
-                RichText::CaretGeometry caret{};
-                if (state.layout.TryHitTestSource(0.f, state.scrollDip, hit) == S_OK &&
-                    state.layout.TrySourceCaret(hit.position, RichText::MarkdownNoNode, caret) == S_OK)
-                    state.viewportAnchor.emplace(State::ViewportAnchor{Snapshot(), hit.position, caret.y - state.scrollDip, state.bindingRevision});
-            }
+            state.CaptureV0ViewportAnchor(revision);
             state.partialView.reset();
             state.layout.Invalidate();
             state.requestActive = false;
@@ -4692,8 +4693,15 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
 #endif
             const auto shown           = TextViewport();
             const float viewportHeight = std::max(0.0f, shown.bottom - shown.top);
-            // Prepare around the caret when a reveal will change the visible viewport (W7.3).
-            const auto focus = state.revealCaret ? state.document.GetSelection().caret : RichText::Detail::DocumentViewport::NoFocus;
+            // The next view follows a pending reveal or reflow anchor, so prepare that source location first (W7.3).
+            const auto anchor          = ! state.revealCaret && state.viewportAnchor && state.viewportAnchor->binding == binding &&
+                                                 state.viewportAnchor->source.IsSameRevision(state.document.Snapshot())
+                                             ? &state.viewportAnchor.value()
+                                             : nullptr;
+            const auto anchorViewportY = anchor ? std::optional(anchor->viewportY) : std::nullopt;
+            const auto focus           = state.revealCaret ? state.document.GetSelection().caret
+                                         : anchor          ? anchor->position
+                                                           : RichText::Detail::DocumentViewport::NoFocus;
             const auto advance =
                 state.layout.AdvancePreparation({}, RichText::Detail::DocumentViewport::Of(state.scrollDip, state.scrollDip + viewportHeight, focus));
             if (const auto rejected = state.layout.RejectedNativeObjects(); ! rejected.empty())
@@ -4733,17 +4741,15 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                             state.partialView.reset();
                             return S_FALSE;
                         }
-                        if (caretTop < scroll)
-                            scroll = caretTop;
-                        if (caretTop + caretHeight > scroll + viewportHeight)
-                            scroll = caretTop + caretHeight - viewportHeight;
-                    }
-                    else if (state.viewportAnchor && state.viewportAnchor->binding == binding &&
-                             state.viewportAnchor->source.IsSameRevision(state.document.Snapshot()))
-                    {
-                        float anchorTop{};
-                        if (state.layout.PartialSourceTop(state.viewportAnchor->position, anchorTop) == S_OK)
-                            scroll = anchorTop - state.viewportAnchor->viewportY;
+                        if (anchorViewportY)
+                            scroll = caretTop - *anchorViewportY;
+                        else
+                        {
+                            if (caretTop < scroll)
+                                scroll = caretTop;
+                            if (caretTop + caretHeight > scroll + viewportHeight)
+                                scroll = caretTop + caretHeight - viewportHeight;
+                        }
                     }
                     state.partialView = State::PartialView{revision, binding, typography, resources, width, std::max(0.0f, scroll)};
                     Invalidate(host);
@@ -8186,7 +8192,10 @@ void RichTextEditor::OnBoundsChanged() noexcept
     _state->overlaySelectionDirty = true;
     const auto viewport           = TextViewport();
     if (_state->layoutWidth != std::max(1.0f, viewport.right - viewport.left))
+    {
+        _state->CaptureV0ViewportAnchor(Revision());
         RetireLayout(true);
+    }
     else
     {
         _state->revealCaret = true;

@@ -665,15 +665,20 @@ public:
             context->FillRectangle(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f), brush);
         if (clipSurface)
             context->PushAxisAlignedClip(D2D1::RectF(80.0f, 55.0f, 225.0f, 125.0f), D2D1_ANTIALIAS_MODE_ALIASED);
-        const auto pop = wil::scope_exit([&]() noexcept
+        const auto pop                  = wil::scope_exit([&]() noexcept
         {
             if (clipSurface)
                 context->PopAxisAlignedClip();
         });
+        const bool previousVerification = DxUi::Detail::g_paintVerificationActive;
+        if (verifySurface)
+            DxUi::Detail::g_paintVerificationActive = true;
+        const auto restoreVerification = wil::scope_exit([previousVerification]() noexcept { DxUi::Detail::g_paintVerificationActive = previousVerification; });
         DxUi::PaintTransientSurface(host, D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f), DxUi::TransientSurfaceOptions{.backdrop = &backdrop});
     }
     mutable DxUi::TransientSurfaceBackdrop backdrop;
-    bool clipSurface = false;
+    bool clipSurface   = false;
+    bool verifySurface = false;
 };
 #pragma warning(pop)
 
@@ -711,16 +716,15 @@ __declspec(noinline) inline void TestTransientSurfaceBackdropRetained(GraphicsFi
             probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
             view.Controls().SetRoot(std::move(root));
             const UINT widthPx = static_cast<UINT>(MulDiv(320, static_cast<int>(dpi), 96));
-            UINT frameDpi      = dpi;
+            float frameDpi     = static_cast<float>(dpi);
             const auto frame   = [&](bool uncached, WorkCounters* work = nullptr)
             {
                 view.Controls().Invalidate();
                 WorkCounterScope scope;
                 {
                     const UncachedScope seam(uncached);
-                    Hr(view.Prepare(static_cast<UINT>(MulDiv(320, static_cast<int>(frameDpi), 96)),
-                                    static_cast<UINT>(MulDiv(200, static_cast<int>(frameDpi), 96)),
-                                    static_cast<float>(frameDpi)),
+                    Hr(view.Prepare(
+                           static_cast<UINT>(std::lround(320.0f * frameDpi / 96.0f)), static_cast<UINT>(std::lround(200.0f * frameDpi / 96.0f)), frameDpi),
                        "transient surface frame");
                 }
                 if (work)
@@ -746,16 +750,23 @@ __declspec(noinline) inline void TestTransientSurfaceBackdropRetained(GraphicsFi
                       "a steady transient-surface frame makes nothing and runs no blur");
                 Check(probe->backdrop.cachedBlurredBitmap != nullptr && probe->backdrop.cachedClipGeometry != nullptr,
                       "the transient surface keeps its blurred capture and clip");
+                const auto retainedBlur = probe->backdrop.cachedBlurredBitmap;
+                probe->verifySurface    = true;
+                WorkCounters verification{};
+                RequireSame(steady, frame(false, &verification), context + ", verifier uses the retained image");
+                Check(verification.popups.backdropBlurPasses == 0u && probe->backdrop.cachedBlurredBitmap.get() == retainedBlur.get(),
+                      "the reference paint keeps the same blur without a live effect");
+                probe->verifySurface = false;
                 probe->backdrop.ReleaseRetainedBlur();
                 RequireSame(steady, frame(false), context + ", after ReleaseRetainedBlur");
                 compared += 2u;
             }
-            frameDpi            = dpi == 96u ? 144u : 96u;
+            frameDpi            = dpi == 96u ? 144.75f : 96.75f;
             const auto rendered = frame(false);
             Check(probe->backdrop.cachedBitmap != nullptr, "a DPI change keeps a usable transient capture");
             float bitmapDpiX{}, bitmapDpiY{};
             probe->backdrop.cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
-            Check(bitmapDpiX == static_cast<float>(frameDpi) && bitmapDpiY == bitmapDpiX, "a transient capture on the same device carries the replacement DPI");
+            Check(bitmapDpiX == frameDpi && bitmapDpiY == bitmapDpiX, "a transient capture on the same device carries the fractional replacement DPI");
             probe->backdrop.ReleaseRetainedBlur();
             probe->clipSurface = true;
             static_cast<void>(frame(false));

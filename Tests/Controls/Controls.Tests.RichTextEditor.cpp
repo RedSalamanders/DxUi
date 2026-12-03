@@ -1239,9 +1239,11 @@ void TestRichTextEditorNativeViewportFirstWindowRefusesStaleGeometry()
     for (size_t line = 0u; line < 640u; ++line) // below the 65,536-unit document cap
         seed += L"Line " + std::to_wstring(line) + L" carries enough ordinary words to wrap at narrow widths in source mode.\r\n";
     AttachedHostWindow window;
-    auto owned   = std::make_unique<RichTextEditor>(seed);
-    auto* editor = owned.get();
-    window.Host().SetRoot(std::move(owned));
+    auto root    = std::make_unique<Panel>();
+    auto* editor = root->AddChild<RichTextEditor>(seed);
+    auto bounds  = window.Host().GetClientBoundsDip();
+    editor->SetBounds(bounds);
+    window.Host().SetRoot(std::move(root));
     editor->SetViewMode(ViewMode::Source);
     RenderEditor(window);
     Require(editor->DebugGetState().layoutReady && editor->DebugGetState().retainedGeometryChunks > 20u, "the editor lays a many-chunk document");
@@ -1288,6 +1290,21 @@ void TestRichTextEditorNativeViewportFirstWindowRefusesStaleGeometry()
             "the reflow completes and geometry answers again");
     std::cout << "viewport-first native window: scrolled=" << scrolled << " partialScroll=" << partial.scrollOffsetDip
               << " completeScroll=" << complete.scrollOffsetDip << " caret=" << editor->GetSelection().caret << " of " << editor->GetText().size() << '\n';
+
+    const auto viewport = editor->TryGetTextInputViewportRect();
+    const auto caret    = editor->TryGetTextInputCaretRect(window.Host(), middle);
+    Require(viewport && caret && editor->SetScrollOffsetDip(complete.scrollOffsetDip + caret->top - viewport->top + 2.0f),
+            "scroll the middle source line just partly outside the viewport");
+    const auto before      = editor->GetVisibleSourceRange(window.Host());
+    const auto beforeCaret = editor->TryGetTextInputCaretRect(window.Host(), middle);
+    Require(before && before->first == middle && beforeCaret, "the viewport is anchored to the middle source line before the width change");
+    bounds.right = bounds.left + (bounds.right - bounds.left) * 0.45f;
+    editor->SetBounds(bounds);
+    RenderEditor(window);
+    const auto after      = editor->GetVisibleSourceRange(window.Host());
+    const auto afterCaret = editor->TryGetTextInputCaretRect(window.Host(), middle);
+    Require(after && after->first == middle && afterCaret && std::abs(afterCaret->top - beforeCaret->top) <= 0.125f,
+            "an anchored width reflow keeps the first visible source line in the same part of the viewport");
 }
 void TestRichTextEditorNativeCooperativePreparation()
 {

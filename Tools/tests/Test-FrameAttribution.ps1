@@ -559,6 +559,14 @@ Invoke-TestCase 'the published receipt reads back into the README tables' {
     $readme = [IO.File]::ReadAllText((Join-Path $repository 'Measurements/PerformanceAndMotion_2026-11-13/W0.7/README.md')).Replace("`r`n", "`n")
     Assert-True ($readme.Contains($tables)) 'the README carries the tables exactly as generated from the receipt'
 }
+Invoke-TestCase 'absent decision measurements are displayed as absent' {
+    $receipt = [ordered]@{ cases = @(); decision = @([ordered]@{
+        case = 'A partial decision'; cpuFrameMsMedian = 3.25; gpuMs = $null; gpuBelowCpu = $null; insideDirect2DSharePercent = $null
+        outcome = 'not evaluated'; marginToBudgetMs = $null; marginToW10EntryMs = $null
+    }) }
+    $tables = Format-FrameAttributionReceipt -Receipt $receipt
+    Assert-True ($tables.Contains('| `A partial decision` | 3.250 | - | - | - | not evaluated | - / - ms |')) 'missing values do not become zero or a failed comparison'
+}
 Invoke-FixtureCase 'runner: a published receipt is a library measurement with its input hashes, as validate-specs requires' {
     param($root)
     New-AttributionRunnerFixture $root

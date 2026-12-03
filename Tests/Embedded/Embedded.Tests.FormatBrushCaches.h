@@ -12,6 +12,7 @@
 //   entries in use, counted as over bound), create nothing after the first frame and never thrash; once 200 of them stop
 //   being drawn they are evicted on the third frame, not earlier; showing them again creates them again.
 // - TestBrushEvictionByLastUse: keyed brushes beyond the bound are released only when the last two frames did not use them.
+// - TestRegionalCachePressure: local redraws with fresh colors and formats age and trim the maps once they exceed their limits.
 // - TestHiddenAndDetachedCaches: a hidden view trims, evicts and creates nothing and keeps both maps as before it hid (a
 //   frame is a preparation, and a hidden view prepares none); the first frames after showing create nothing for what it
 //   drew before; a detached host keeps no format and no brush.
@@ -315,6 +316,87 @@ __declspec(noinline) inline void TestBrushEvictionByLastUse(GraphicsFixture& gpu
     Check(evicted[2] == over - painted && sizes[2] == painted, "W2.8: the third trim releases exactly the brushes the last two frames did not use");
 }
 
+__declspec(noinline) inline void TestRegionalCachePressure(GraphicsFixture& gpu)
+{
+    constexpr size_t keysPerFrame = 8u;
+    class Probe final : public DxUi::Control
+    {
+    public:
+        Probe() noexcept
+        {
+            DeclarePaintOverhang();
+        }
+        Probe(const Probe&)            = delete;
+        Probe& operator=(const Probe&) = delete;
+        Probe(Probe&&)                 = delete;
+        Probe& operator=(Probe&&)      = delete;
+        ~Probe() override              = default;
+
+        void SetFirstKey(size_t key) noexcept
+        {
+            _firstKey = key;
+            RequestInvalidate();
+        }
+        void Paint(DxUi::ControlHost& host) const override
+        {
+            auto* const dc = host.GetDeviceContext();
+            for (size_t key = _firstKey; key < _firstKey + keysPerFrame; ++key)
+            {
+                auto* const format = host.GetTextFormat(DxUi::FontRole::Body,
+                                                        6.0f + static_cast<float>(key) / 64.0f,
+                                                        DWRITE_FONT_WEIGHT_NORMAL,
+                                                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                                                        DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                                        false);
+                auto* const brush  = host.GetSolidBrush(D2D1::ColorF(static_cast<float>(key % 256u) / 255.0f, static_cast<float>(key / 256u) / 255.0f, 0.5f));
+                if (dc && format && brush && key == _firstKey)
+                    dc->DrawTextW(L"Cache", 5u, format, GetBounds(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+    private:
+        size_t _firstKey = 0u;
+    };
+
+    std::shared_ptr<DxUi::GraphicsDevice> pool;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), pool), "create regional cache pressure graphics");
+    DxUi::EmbeddedHost view;
+    Hr(view.Attach(pool, StoppedTestClock()), "attach regional cache pressure view");
+    auto root          = std::make_unique<DxUi::Panel>();
+    auto* const moving = root->AddChild<Probe>();
+    auto* const still  = root->AddChild<Probe>();
+    moving->SetBounds(D2D1::RectF(8, 8, 140, 80));
+    still->SetBounds(D2D1::RectF(160, 8, 312, 80));
+    still->SetFirstKey(2'000u);
+    view.Controls().SetRoot(std::move(root));
+    Hr(view.Prepare(320, 160), "paint the regional cache pressure view");
+    constexpr size_t frames = 2u * DxUi::ControlHost::kSolidBrushCacheLimit / keysPerFrame + 8u;
+    size_t regionalFrames   = 0u;
+    uint64_t brushEvictions = 0u, formatEvictions = 0u;
+    for (size_t frame = 1u; frame <= frames; ++frame)
+    {
+        moving->SetFirstKey(frame * keysPerFrame);
+        const DxUi::Detail::WorkCounterScope scope;
+        Hr(view.Prepare(320, 160), "paint new keys in a small region");
+        const auto work = scope.Delta();
+        regionalFrames += work.frame.paintRegionRects > 0u ? 1u : 0u;
+        brushEvictions += work.frame.brushEvictions;
+        formatEvictions += work.text.formatEvictions;
+        const auto stats       = view.GetStatistics();
+        constexpr size_t slack = 4u * keysPerFrame; // A few live frames and the unchanged probe can temporarily exceed the limits.
+        Check(stats.cachedBrushes <= DxUi::ControlHost::kSolidBrushCacheLimit + slack &&
+                  stats.cachedTextFormats <= DxUi::ControlHost::kConfiguredTextFormatCacheLimit + slack,
+              "sustained regional draws keep cache pressure bounded by recent usage");
+    }
+    Check(regionalFrames > frames / 2u && brushEvictions != 0u && formatEvictions != 0u, "regional frames actually run and both caches trim");
+    DxUi::WindowHostBitmapCapture incremental, whole;
+    Hr(view.DebugReadSurfaceForTest(incremental), "read the surface after the regional pressure sequence");
+    view.MarkDirty();
+    Hr(view.Prepare(320, 160), "repaint the regional pressure view whole");
+    Hr(view.DebugReadSurfaceForTest(whole), "read the whole pressure view");
+    Check(incremental.bgraPixels == whole.bgraPixels, "a whole paint reproduces the pressure sequence's final surface");
+}
+
 __declspec(noinline) inline void TestHiddenAndDetachedCaches(GraphicsFixture& gpu)
 {
     const Variant& variant = *Fx12::kDefinition.FindVariant("typography-120");
@@ -396,6 +478,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestFormatBrushCacheGates(gpu);
     TestFormatWorkingSetAboveBound(gpu);
     TestBrushEvictionByLastUse(gpu);
+    TestRegionalCachePressure(gpu);
     TestHiddenAndDetachedCaches(gpu);
     TestDpiChangeKeepsFormats(gpu);
 }

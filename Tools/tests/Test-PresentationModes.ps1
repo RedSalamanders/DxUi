@@ -36,10 +36,10 @@ function New-Runs([string[]] $Adapters = @('Warp', 'Hardware')) {
         [pscustomobject]@{ Fixture = $fixture; Adapter = $adapter; Primary = (New-CaseDocument); Reversed = (New-CaseDocument 'composition-first') } } }
     return @($runs)
 }
-function New-Receipt([object[]] $Runs = (New-Runs)) {
+function New-Receipt([object[]] $Runs = (New-Runs), [string[]] $Adapters = @('Warp', 'Hardware'), [switch] $Judged) {
     $hashes = [ordered]@{}; foreach ($path in (Get-PresentationModeInputs)) { $hashes[$path] = ('A' * 64) }
     return New-PresentationModeReceipt -Runs $Runs -Provenance ([ordered]@{ sourceCommit = ('a' * 40) }) -Inputs $hashes `
-        -Timing ([ordered]@{ judged = $false; status = 'not judged, machine busy' }) -JudgedCommand './performance-presentation.ps1 -Adapter Hardware -Judged'
+        -Timing ([ordered]@{ judged = [bool]$Judged; status = 'fixture' }) -JudgedCommand './performance-presentation.ps1 -Adapter Hardware -Judged' -Adapters $Adapters
 }
 
 Invoke-TestCase 'input hashes cover the runner, the capture helper and both fixtures' {
@@ -130,6 +130,23 @@ Invoke-TestCase 'measured judged timing needs enough frame samples and matching 
     $case['modes']['HwndSwapChain']['cost']['frameTime']['frames'] = 999
     $case['modes']['CompositionSwapChain']['cost']['inputToPresent']['microseconds']['samples'] = 0
     Assert-Equal 2 @(Test-PresentationModeCase -Case $case -Name 'hardware' -Judged).Count 'short frame timing and missing matches are both refused'
+}
+
+Invoke-TestCase 'judged hardware receipt accounts for the requested adapter only' {
+    $runs = @(New-Runs -Adapters Hardware)
+    foreach ($run in $runs) {
+        foreach ($document in @($run.Primary, $run.Reversed)) {
+            foreach ($mode in $document['modes'].Values) {
+                $mode['cost']['frameTime'] = [ordered]@{ judged = $true; status = 'judged'; frames = 1000 }
+                $mode['cost']['inputToPresent'] = [ordered]@{ judged = $true; inputReceivedEvents = 40; traceOverflow = $false; microseconds = [ordered]@{ samples = 40 } }
+            }
+        }
+    }
+    $receipt = New-Receipt -Runs $runs -Adapters Hardware -Judged
+    Assert-Equal 0 @($receipt['problems']).Count 'a hardware-only request has no WARP obligation'
+    Assert-True ($receipt['parts']['Hardware']['cost'] -and -not $receipt['parts']['Warp']['cost']) 'only the requested adapter carries evidence'
+    $receipt['cases'] = @($receipt['cases'] | Select-Object -Skip 1)
+    Assert-True (-not (Test-PresentationModeReceipt -Receipt $receipt).Parts['Hardware']['cost']) 'losing a requested fixture makes its adapter incomplete'
 }
 
 Invoke-TestCase 'invalid reversed run evidence makes that adapter incomplete' {

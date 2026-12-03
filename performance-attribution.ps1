@@ -355,8 +355,11 @@ if ($Configuration -eq 'Release' -and $Purpose -eq 'Receipt') {
     Import-Module (Join-Path $PSScriptRoot 'Tools/PerformancePolicy.psm1') -Force
     $state = Get-PerformanceMeasurementState -Root $PSScriptRoot -Platform $Platform -Configuration $Configuration
 }
-$commit = @(& git -C $PSScriptRoot rev-parse HEAD)[0].Trim()
-$dirty = [bool]@(& git -C $PSScriptRoot status --porcelain).Count
+$commit = & git -C $PSScriptRoot rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot identify the attribution source commit.' }
+$changes = @(& git -C $PSScriptRoot status --porcelain)
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the attribution source status.' }
+$dirty = [bool]$changes.Count
 Add-Type -AssemblyName System.Windows.Forms
 function Get-AttributionDisplayState {
     $scaleKey = 'HKCU:\Control Panel\Desktop'

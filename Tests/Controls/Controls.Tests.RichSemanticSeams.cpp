@@ -1086,6 +1086,41 @@ void TestSemanticSeamTableThenBlankLineEdit()
 // transformed LF), so a block's display never ends with a CR.
 void TestSemanticSeamPublishedMapPassesPublicAdmission()
 {
+    {
+        // The changed paragraph still ends in LF, but its final run stops being bold. The untouched definitions between
+        // it and the next paragraph span multiple index leaves and contribute no display pieces of their own.
+        constexpr std::wstring_view first = L"**edge&#10;**";
+        constexpr std::wstring_view plain = L"edge&#10;";
+        std::wstring text(first);
+        text += L"\n\n";
+        for (std::size_t definition = 0u; definition < 130u; ++definition)
+            text += std::format(L"[ref{}]: https://example.invalid\n", definition);
+        text += L"\n";
+        for (std::size_t paragraph = 0u; paragraph < 60u; ++paragraph)
+            text += L"Tail text.\n\n";
+        MarkdownParser parser;
+        const auto parse = [&](std::uint64_t revision)
+        {
+            parser.Begin(text, revision, MarkdownProfile::RichMarkdown);
+            while (parser.HasPendingPreparation())
+                parser.Advance(4096u);
+        };
+        SemanticBuilder incremental;
+        parse(1u);
+        const auto original = SP::CompleteBuild(incremental, parser.Published(), 4096u);
+        Require(original && original->Runs().front().flags == Bold, "the original paragraph ends its display with a bold line feed");
+        text.replace(0u, first.size(), plain);
+        parse(2u);
+        const auto updated = SP::CompleteBuild(incremental, parser.Published(), 4096u);
+        SemanticBuilder fresh;
+        const auto whole = SP::CompleteBuild(fresh, parser.Published(), 4096u);
+        Require(updated && whole, "the edit before the empty display leaves publishes in both builders");
+        const auto* index = Detail::SemanticExtensionAccess::ProjectionIndex(*updated);
+        Require(index->reusedSuffix >= 130u, "the incremental edit shares the empty-display bodies and following paragraphs");
+        Require(updated->Runs().size() == 1u && updated->Runs().front().length == updated->Map().DisplayLength(),
+                "a regular run joins across the empty shared leaf to the following paragraph");
+        SP::CompareDocuments(*updated, *whole, "updated style run across shared leaves of reference definitions");
+    }
     constexpr std::wstring_view hardBreak = L"Before\n\n[label&#13;](https://example.invalid/line)  \ntext [keep&#13;tail](https://example.invalid/keep)";
     const auto breakContext               = std::format("link name at an intra-block span edge: \"{}\"", Escape(hardBreak));
     const auto named                      = BuildAndCheck(hardBreak, kSeamProfiles[0], breakContext);

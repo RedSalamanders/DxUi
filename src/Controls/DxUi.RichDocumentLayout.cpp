@@ -161,6 +161,7 @@ struct PreparedDocumentLayout::State
     // A partial publication keeps the last complete publication alive until a newer complete one replaces it: a
     // preparation back to that publication's inputs restores it and lays nothing (W7.3).
     std::unique_ptr<State> lastComplete;
+    bool lastCompleteReady{};
 };
 #pragma warning(pop)
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
@@ -372,7 +373,7 @@ void PreparedDocumentLayout::Invalidate() noexcept
 }
 void PreparedDocumentLayout::Clear() noexcept
 {
-    CancelPreparation();
+    _pending.reset(); // Release the borrower before the publication and its retained chunks.
     _ready = false;
     _state.reset();
     ++_generation;
@@ -415,7 +416,9 @@ void PreparedDocumentLayout::CancelPreparation() noexcept
     if (_state && _state->partial)
     {
         auto complete = std::move(_state->lastComplete);
+        _ready        = _state->lastCompleteReady;
         _state        = std::move(complete);
+        ++_generation;
     }
 }
 LayoutPreparationStatus PreparedDocumentLayout::BeginPreparation(
@@ -451,7 +454,7 @@ LayoutPreparationStatus PreparedDocumentLayout::BeginPreparation(
             }
             auto restored = std::move(_state->lastComplete);
             // The pending preparation borrows the partial publication's chunks: retire it before that publication.
-            CancelPreparation();
+            _pending.reset();
             _state         = std::move(restored);
             _state->source = std::move(source);
             _state->last   = {0u, _state->chunks.size(), 0u, 0u, _state->reference ? 1u : 0u, 0u};
@@ -842,14 +845,21 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
                             request.begun    = shown.get();
                             if (shown && shown->partial)
                             {
-                                interim->lastComplete = std::move(shown->lastComplete);
-                                request.previousOwned = std::move(shown);
+                                interim->lastCompleteReady = shown->lastCompleteReady;
+                                interim->lastComplete      = std::move(shown->lastComplete);
+                                request.previousOwned      = std::move(shown);
                             }
                             else
-                                interim->lastComplete = std::move(shown);
+                            {
+                                interim->lastCompleteReady = _ready;
+                                interim->lastComplete      = std::move(shown);
+                            }
                         }
                         else if (shown)
-                            interim->lastComplete = std::move(shown->lastComplete);
+                        {
+                            interim->lastCompleteReady = shown->lastCompleteReady;
+                            interim->lastComplete      = std::move(shown->lastComplete);
+                        }
                         _state = std::move(interim);
                         _ready = true;
                         ++_generation;

@@ -145,11 +145,24 @@ function Test-PresentationModeReceipt {
     if ($null -eq $inputs -or -not $inputs.Count -or @($inputs.Values | Where-Object { $_ -notmatch '^[0-9A-Fa-f]{64}$' }).Count) { $problems.Add('missing input hashes') }
     $parts = [ordered]@{}
     $judged = $null -ne $Receipt['timing'] -and $Receipt['timing']['judged'] -eq $true
+    $requested = $script:Adapters
+    if ($Receipt['schema'] -ge 2) {
+        $requested = @($Receipt['requestedAdapters'] | Where-Object { $_ })
+        if ($requested.Count -notin @(1, 2) -or @($requested | Where-Object { $_ -cnotin $script:Adapters }).Count -or
+            @($requested | Select-Object -Unique).Count -ne $requested.Count) { $problems.Add('invalid requested presentation adapters') }
+        if ($judged -and ($requested.Count -ne 1 -or $requested[0] -cne 'Hardware')) { $problems.Add('judged timing requires a hardware-only request') }
+        if (@($Receipt['cases'] | Where-Object { $_['adapter'] -cnotin $requested }).Count) { $problems.Add('a case used an adapter outside the request') }
+    }
     foreach ($adapter in $script:Adapters) {
+        if ($adapter -cnotin $requested) {
+            $parts[$adapter] = [ordered]@{ pixels = $false; cost = $false; behavior = $false; scope = $false }
+            continue
+        }
         $complete = $true
         foreach ($fixture in $script:Fixtures) {
             $found = @($Receipt['cases'] | Where-Object { $_['fixture'] -ceq $fixture -and $_['adapter'] -ceq $adapter })
             if (-not $found.Count) { $problems.Add("no case for $fixture on $adapter"); $complete = $false; continue }
+            if ($found.Count -ne 1) { $problems.Add("more than one case for $fixture on $adapter"); $complete = $false; continue }
             $caseProblems = @(Test-PresentationModeCase -Case $found[0]['primary'] -Name "$fixture/$adapter primary" -Judged:$judged)
             $reversed = $found[0]['reversedOrder']
             if ($null -eq $reversed -or $reversed['order'] -cne 'composition-first' -or $found[0]['primary']['order'] -cne 'hwnd-first') {
@@ -195,7 +208,8 @@ function New-PresentationModeReceipt {
     <# Merges the case documents (an entry per fixture and adapter: the primary run and the run in the opposite order) with
        provenance, the timing verdict and the cases that were not run. #>
     param([Parameter(Mandatory)][object[]] $Runs, [Parameter(Mandatory)][Collections.IDictionary] $Provenance, [Parameter(Mandatory)][Collections.IDictionary] $Inputs,
-        [Parameter(Mandatory)][Collections.IDictionary] $Timing, [Parameter(Mandatory)][string] $JudgedCommand)
+        [Parameter(Mandatory)][Collections.IDictionary] $Timing, [Parameter(Mandatory)][string] $JudgedCommand,
+        [ValidateSet('Warp', 'Hardware')][string[]] $Adapters = $script:Adapters)
     $cases = foreach ($run in $Runs) {
         $reversed = [ordered]@{ order = $run.Reversed['order']; case = $run.Reversed }
         foreach ($mode in $script:Modes) { $reversed[$mode] = [ordered]@{ memory = $run.Reversed['modes'][$mode]['memory'] } }
@@ -205,7 +219,7 @@ function New-PresentationModeReceipt {
     $receipt = [ordered]@{
         schema = 2; workloadOwner = 'DxUi'; fixture = 'dxui-presentation-mode-v1'; item = 'W0.9'
         title = 'Presentation-mode comparison: HwndSwapChain against CompositionSwapChain'
-        benchmarkInputs = $Inputs; provenance = $Provenance; timing = $Timing; judgedTimingCommand = $JudgedCommand
+        benchmarkInputs = $Inputs; provenance = $Provenance; timing = $Timing; judgedTimingCommand = $JudgedCommand; requestedAdapters = @($Adapters)
         cases = @($cases); notRun = @(Get-PresentationModeNotRun); simulated = @(Get-PresentationModeSimulated)
     }
     $check = Test-PresentationModeReceipt -Receipt $receipt

@@ -1522,11 +1522,11 @@ recorded extent stays a region frame whatever their number. A whole frame record
 it (and merges as any rectangle does), so the clip never cuts such a drawing; a region frame in which a rectangle still cuts one
 (it draws there for the first time) repaints whole at once. Both hosts apply it.
 
-Caches that keep what the last paint drew keep, after a region frame, what the last whole paint drew: a frame that paints
-a region (on either host) starts no new generation of the host's text layout table and no
-new cache frame of its brush and format caches, and trims nothing, so the entries of controls outside it stay; it releases
-only the text layouts whose strings it painted over without drawing them ([retained text layouts](#retained-text-layouts),
-`W9.5`). A whole frame releases what it did not draw, a control culled by a viewport included. The cached painted extent of a panel
+A region frame on either host starts no new generation of the text layout table. It releases only text layouts whose
+strings it painted over without drawing them ([retained text layouts](#retained-text-layouts), `W9.5`). It also keeps the
+brush and format cache frame while both maps are within their soft limits. Under pressure it ages those maps before
+borrowing from them. An eviction from the brush map repaints the whole frame so all users of a recreated color key draw
+together. A whole frame releases the text layouts it did not draw, a control culled by a viewport included. The cached painted extent of a panel
 (`Panel._paintExtent`) is a registered retained cache; a tree change invalidates every one of a host's at once, and a change
 of a control's bounds, visibility or reach those of the panels above it. A `Paint` that asks for its next animation frame
 or resumes a transition (`Button`'s disclosure, `ProgressBar`'s indeterminate sweep, `Grid`'s animated cells, `PageHost`)
@@ -1815,10 +1815,10 @@ records the implemented opt-in diagnostics and their unresolved conclusions.
 ### Format and brush caches
 
 Each host keeps a map of configured text formats (role, size, weight, alignment, wrapping and reading direction) and a
-map of solid brushes keyed by exact color. Every entry carries the host frame that last asked for it. A frame is one
-`TrimCaches` call: one native render pass (`Render`, which also serves `DebugCaptureBitmap`) or one embedded preparation
-that paints; a host that paints twice in one message has two frames, and a hidden host, which neither renders nor
-prepares, has none, so its stamps stand still and nothing is trimmed until it paints again. A request between frames
+map of solid brushes keyed by 8-bit color. Every entry carries the cache frame that last asked for it. `TrimCaches`
+advances the cache frame before a native render or embedded preparation that paints the whole surface or starts above
+either map's soft limit. A hidden host neither renders nor prepares, so its stamps stand still and nothing is trimmed
+until it paints again. A request between frames
 (measurement, hit testing) counts as a use by the latest frame. At the start of a frame a map above its bound (256
 formats, 256 brushes) releases only the entries neither of the last two frames used, as `FindTextLayoutEntry` treats
 text layouts. The bound is soft for entries in use: they stay, so a working set above the bound creates nothing after

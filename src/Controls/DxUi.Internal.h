@@ -1533,7 +1533,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
 // The backdrop layer's rounded clip, kept while its shape stays the same.
 [[nodiscard]] bool EnsurePopupClipGeometry(ID2D1DeviceContext& dc, PopupBackdropState& state, const D2D1_ROUNDED_RECT& shape) noexcept;
 // The capture blurred once into a bitmap (made before the surface draws; never in a verifier's reference paint).
-void EnsurePopupBlurredBackdrop(ControlHost& host, ID2D1DeviceContext& dc, PopupBackdropState& state, ID2D1Bitmap1* source, float blurDip) noexcept;
+void EnsurePopupBlurredBackdrop(ID2D1DeviceContext& dc, PopupBackdropState& state, ID2D1Bitmap1* source, float blurDip) noexcept;
 // The blurred backdrop in its rounded layer, alone (PaintTransientSurface; PaintPopupMaterialSurface uses it too).
 void PaintPopupBackdropLayer(ControlHost& host,
                              ID2D1DeviceContext& dc,

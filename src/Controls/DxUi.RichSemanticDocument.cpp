@@ -343,6 +343,7 @@ SemanticDocument::SemanticDocument(std::shared_ptr<const MarkdownSyntax> syntax)
 }
 std::optional<MarkdownRange> SemanticDocument::ResolveHeadingFragment(std::wstring_view fragment) const
 {
+    const Failure::Scope failureScope;
     if (! fragment.starts_with(L'#'))
         return std::nullopt;
     if (fragment.size() == 1u)
@@ -1133,6 +1134,7 @@ wchar_t SemanticDisplayMap::DisplayUnitAt(std::size_t displayOffset) const noexc
 }
 std::wstring_view SemanticDisplayMap::DisplayText(MarkdownRange range, std::wstring& buffer) const
 {
+    const Failure::Scope failureScope;
     std::wstring_view output;
     if (TryDisplayText(range, buffer, output) != SourceResult::Success)
         Failure::FailContract(E_BOUNDS);
@@ -1140,6 +1142,7 @@ std::wstring_view SemanticDisplayMap::DisplayText(MarkdownRange range, std::wstr
 }
 SourceResult SemanticDisplayMap::TryDisplayText(MarkdownRange range, std::wstring& buffer, std::wstring_view& output) const
 {
+    const Failure::Scope failureScope;
     if (range.first > range.last || range.last > _index->displayLength)
         return SourceResult::InvalidRange;
     std::size_t hint{};
@@ -1718,7 +1721,8 @@ struct SemanticBuilder::Preparation
           footerOrder(0u),
           abbreviations(0u),
           softBreakPolicy(softBreakPolicyValue),
-          topNodes(0u)
+          topNodes(0u),
+          slugOverrides(0u)
     {
         document->_sourceBlock = sourceBlock;
         if (! sourceObjects.empty())
@@ -2325,8 +2329,9 @@ struct SemanticBuilder::Preparation
         const auto cut = previous->_projection->Blocks()[oldBlock];
         if (cut.htmlPending || (html.valid && htmlDisplayFirst == output.Size()))
             return false;
-        const auto display = previous->Map().Display(); // Read by unit.
-        return output.Empty() ? cut.display == 0u : cut.display != 0u && display[cut.display - 1u] == output.Back();
+        const auto display  = previous->Map().Display();                      // Read by unit.
+        const auto lastUnit = output.Back() == L'\r' ? L'\n' : output.Back(); // CloseStage normalizes a trailing CR.
+        return output.Empty() ? cut.display == 0u : cut.display != 0u && display[cut.display - 1u] == lastUnit;
     }
     static constexpr std::size_t DefinitionListMargin = 64u; // Reserve plus the 17-line maximum, with room.
 #ifdef _DEBUG
@@ -5529,8 +5534,35 @@ struct SemanticBuilder::Preparation
                 root.push_back(old->root[leaf]);
             chunk(windowFirst, windowLast);
             auto position = windowLast;
+            // The rechunked window can end with only empty-display blocks. Until we reach display ink again, the
+            // preceding span and run can still come from the rebuilt block, and must be compared before sharing its leaf.
+            bool needsDisplayJoinCheck = true;
             for (auto leaf = lastLeaf + 1u; leaf < old->root.size(); ++leaf)
+            {
+                if (needsDisplayJoinCheck)
+                {
+                    const auto& entries     = old->root[leaf].leaf->entries;
+                    const auto firstDisplay = std::ranges::find_if(entries, [](const auto& entry) { return ! entry.body->display.empty(); });
+                    if (firstDisplay != entries.end())
+                    {
+                        needsDisplayJoinCheck = false;
+                        auto candidate        = *firstDisplay;
+                        auto before           = predecessor;
+                        auto at               = base;
+                        at[Detail::BaseDisplay] += firstDisplay->base[Detail::BaseDisplay];
+                        at[Detail::BaseSource] = nodeStart(position + static_cast<std::size_t>(firstDisplay - entries.begin()));
+                        Judge(candidate, at, before);
+                        if (candidate.spanJoins != firstDisplay->spanJoins || candidate.runJoins != firstDisplay->runJoins)
+                        {
+                            const auto end = position + entries.size();
+                            chunk(position, end);
+                            position = end;
+                            continue;
+                        }
+                    }
+                }
                 position = share(leaf, position);
+            }
             if (position != blockCount)
                 Failure::FailContract(E_UNEXPECTED);
         }

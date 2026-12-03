@@ -439,6 +439,7 @@ function Format-FrameAttributionReceipt {
     param([Parameter(Mandatory)][Collections.IDictionary] $Receipt)
     $c = [Globalization.CultureInfo]::InvariantCulture
     $f = { param($format, $value) if ($null -eq $value) { '-' } else { [string]::Format($c, $format, [double]$value) } }
+    $yesNo = { param($value) if ($null -eq $value) { '-' } elseif ($value) { 'yes' } else { 'no' } }
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add('| Case | UI-thread CPU median (ms) | GPU busy (ms) | GPU below CPU | Inside Direct2D | EndDraw | DxUi own | Draw calls | Leaf d2d1 / dwrite / driver / system / DxUi | Attempts |')
     $lines.Add('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
@@ -448,7 +449,7 @@ function Format-FrameAttributionReceipt {
         $leaf = if ($sampling) { $s = $sampling['sharePercentByClass']; [string]::Format($c, '{0:0} / {1:0} / {2:0} / {3:0} / {4:0}%', [double]$s['d2d1'], [double]$s['dwrite'], [double]$s['d3d11AndDriver'], [double]$s['system'], [double]$s['dxui']) } else { '-' }
         $attempts = (@($case['attempts'].Keys | ForEach-Object { @($case['attempts'][$_]).Count }) | Measure-Object -Sum).Sum
         $lines.Add([string]::Format($c, '| `{0}` | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8} | {9} |', $case['id'], (& $f '{0:0.000}' $timing['cpuFrameMsMedian']),
-            (& $f '{0:0.000}' $timing['gpuBusyMsMean']), $(if ($timing['gpuBelowCpu']) { 'yes' } else { 'no' }), (& $f '{0:0.0}%' $inside),
+            (& $f '{0:0.000}' $timing['gpuBusyMsMean']), (& $yesNo $timing['gpuBelowCpu']), (& $f '{0:0.0}%' $inside),
             (& $f '{0:0.0}%' $(if ($phases) { $phases['sharePercent']['endDraw'] } else { $null })), (& $f '{0:0.0}%' $(if ($phases) { $phases['sharePercent']['dxuiOwn'] } else { $null })),
             (& $f '{0:0}' $(if ($phases) { $phases['counters']['drawCalls']['median'] } else { $null })), $leaf, $attempts))
     }
@@ -459,9 +460,9 @@ function Format-FrameAttributionReceipt {
     $lines.Add('| Case | UI-thread CPU (ms) | GPU busy (ms) | GPU below CPU | Inside Direct2D | Reading | 4 ms minus CPU / 8.33 ms minus CPU |')
     $lines.Add('| --- | --- | --- | --- | --- | --- | --- |')
     foreach ($decision in @($Receipt['decision'])) {
-        $lines.Add([string]::Format($c, '| `{0}` | {1:0.000} | {2:0.000} | {3} | {4:0.0}% | {5} | {6:+0.000;-0.000} / {7:+0.000;-0.000} ms |', $decision['case'], [double]$decision['cpuFrameMsMedian'],
-            [double]$decision['gpuMs'], $(if ($decision['gpuBelowCpu']) { 'yes' } else { 'no' }), [double]$decision['insideDirect2DSharePercent'], $decision['outcome'],
-            [double]$decision['marginToBudgetMs'], [double]$decision['marginToW10EntryMs']))
+        $lines.Add([string]::Format($c, '| `{0}` | {1} | {2} | {3} | {4} | {5} | {6} / {7} ms |', $decision['case'], (& $f '{0:0.000}' $decision['cpuFrameMsMedian']),
+            (& $f '{0:0.000}' $decision['gpuMs']), (& $yesNo $decision['gpuBelowCpu']), (& $f '{0:0.0}%' $decision['insideDirect2DSharePercent']), $decision['outcome'],
+            (& $f '{0:+0.000;-0.000}' $decision['marginToBudgetMs']), (& $f '{0:+0.000;-0.000}' $decision['marginToW10EntryMs'])))
     }
     return ($lines -join "`n")
 }

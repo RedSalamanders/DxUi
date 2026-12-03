@@ -12,7 +12,7 @@
 // wait (the process default pool; DxUi starts no thread) on the object. The wait's callback runs on a pool thread, reads
 // the request it was armed for, records whether the request was signaled, and posts one paced-frame
 // message carrying that request's identity in wParam through the posted-payload helper. If the post fails, the callback
-// records the undelivered request and invalidates one pixel to wake the window without consuming a posted message slot.
+// records the undelivered request and asks for an internal paint, which wakes the window without adding damage.
 // It touches no host and allocates no payload, so a queued paced-frame message owns nothing and teardown has nothing
 // to drain from the payload registry: a message that outlives its request is recognized by its identity and ignored.
 //
@@ -103,8 +103,7 @@ inline void CALLBACK FramePacerWaitCallback(PTP_CALLBACK_INSTANCE, void* context
         PostMessagePayload<PacedFramePost>(hwnd, signal->message, static_cast<WPARAM>(request), {}))
         return;
     signal->failedPost.store(request, std::memory_order_release);
-    constexpr RECT wakePixel{0, 0, 1, 1};
-    static_cast<void>(InvalidateRect(hwnd, &wakePixel, FALSE));
+    static_cast<void>(RedrawWindow(hwnd, nullptr, nullptr, RDW_INTERNALPAINT | RDW_NOCHILDREN));
 }
 
 class FramePacer final
@@ -369,7 +368,7 @@ private:
         }
         SetThreadpoolWait(_wait.get(), nullptr, nullptr);
         // FALSE: a callback whose wait was satisfied still runs, so the unit it took is recorded, never lost. Even
-        // when the owner consumed a request, its callback may still be invalidating the old HWND after a failed post.
+        // when the owner consumed a request, its callback may still be asking the old HWND for an internal paint.
         WaitForThreadpoolWaitCallbacks(_wait.get(), FALSE);
         _signal.failedPost.store(0u, std::memory_order_relaxed);
         _cancelledRequest = _armedRequest;

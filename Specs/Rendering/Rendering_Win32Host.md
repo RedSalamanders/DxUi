@@ -254,7 +254,8 @@ no credit is held, the host arms one thread-pool wait on the object (`SetThreadp
 default pool; DxUi starts no thread and polls nothing. The wait's callback reads the request identity it was armed for,
 records that the request was signaled and posts one paced-frame message to the host window through the posted-payload
 helper, with the identity in `wParam`. If the window's queue refuses the post, the callback records the missed request and
-invalidates one pixel. The next `WM_PAINT` processes that request through the same signaled or timed-out path before painting.
+requests an internal paint with a separate wake flag. The next `WM_PAINT` processes that request through the same signaled
+or timed-out path. It paints only if the window also has an update region.
 The callback touches no host and owns no heap payload. A message that outlives its request owns
 nothing and is recognized by its identity. Identities come from one process-wide counter and are never reused; a message
 whose identity is not the armed request (cancelled, an earlier chain, an earlier attachment of the same HWND) is ignored and
