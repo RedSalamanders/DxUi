@@ -158,14 +158,14 @@ inline void PlaceAt96Dpi(AttachedHostWindow& window, SIZE clientPx)
 }
 
 // The presented image against a whole draw of the current state: "" when they agree within the capture's frame budget.
-[[nodiscard]] inline std::string PresentedAgainstWholeDraw(AttachedHostWindow& window, bool composition)
+[[nodiscard]] inline std::string PresentedAgainstWholeDraw(AttachedHostWindow& window, bool composition, COLORREF backdrop = kBackdrop)
 {
     DxUi::WindowHostBitmapCapture whole;
     Require(window.Host().DebugCaptureBitmap(whole), "the whole draw of the current state renders");
-    const PresentedWindowImage expected = DxUi::TestSupport::ComposeOverBackdrop(whole.widthPx, whole.heightPx, whole.bgraPixels, composition, kBackdrop);
+    const PresentedWindowImage expected = DxUi::TestSupport::ComposeOverBackdrop(whole.widthPx, whole.heightPx, whole.bgraPixels, composition, backdrop);
     PresentedWindowImage shown;
     const PresentedCaptureStatus status = DxUi::TestSupport::WaitForPresentedFrame(
-        window.Hwnd(), [&](const PresentedWindowImage& image) { return Differences(image, expected) == 0u; }, shown, kBackdrop);
+        window.Hwnd(), [&](const PresentedWindowImage& image) { return Differences(image, expected) == 0u; }, shown, backdrop);
     if (status == PresentedCaptureStatus::Captured)
         return {};
     std::string described = DescribeDifferences(shown, expected);

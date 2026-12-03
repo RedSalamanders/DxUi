@@ -172,6 +172,8 @@ void RunScatteredClipDependentDrawings(DxUi::WindowHost::PresentationMode mode)
         const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
         Require(awareness.Applied(), "per-monitor DPI aware");
         const bool composition = mode == DxUi::WindowHost::PresentationMode::CompositionSwapChain;
+        // Black preserves the premultiplied shadow colors. The frame verifier also compares raw alpha.
+        constexpr COLORREF kShadowBackdrop{RGB(0, 0, 0)};
         for (const size_t surfaces : {17u, 24u, 48u, 100u, 200u})
         {
             std::mt19937 random(0x57A1u + static_cast<uint32_t>(surfaces));
@@ -236,7 +238,7 @@ void RunScatteredClipDependentDrawings(DxUi::WindowHost::PresentationMode mode)
                 merges += work.frame.clipDependentMerges;
                 if (step % 8 == 7)
                 {
-                    const std::string presented = PresentedAgainstWholeDraw(window, composition);
+                    const std::string presented = PresentedAgainstWholeDraw(window, composition, kShadowBackdrop);
                     if (! presented.empty())
                         failures.push_back(std::format("{} {} drawings step {}: presented image: {}", ModeName(mode), surfaces, step, presented));
                     PumpFrames(window); // what the whole draw may have asked for
