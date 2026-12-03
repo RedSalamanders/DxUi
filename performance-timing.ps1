@@ -55,6 +55,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Tools/FrameTiming.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'Tools/FrameAttribution.psm1') -Function Invoke-FrameEvidenceChild
 
 $native = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 if (($Platform -eq 'ARM64' -and $native -ne 'Arm64') -or ($Platform -eq 'x64' -and $native -ne 'X64')) {
@@ -84,6 +85,9 @@ if ($CandidateEnvironment) {
     $name, $value = $CandidateEnvironment.Split('=', 2)
     $inherited = [Environment]::GetEnvironmentVariable($name)
     if ($inherited -ceq $value) { throw "-CandidateEnvironment must change the inherited value of $name." }
+    if ($name -ieq 'DXUI_PAINT_REGIONS' -and ($inherited -ceq '0') -eq ($value -ceq '0')) {
+        throw '-CandidateEnvironment must change the effective DXUI_PAINT_REGIONS setting.'
+    }
     $candidateOverride = [ordered]@{
         name = $name.ToUpperInvariant()
         baselineValueHash = $(if ($null -ne $inherited) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($inherited))) } else { $null })
@@ -111,7 +115,7 @@ $rawDirectory = Join-Path $PSScriptRoot ('.build/reports/frame-timing/raw/' + (S
     [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ', [Globalization.CultureInfo]::InvariantCulture))
 New-Item -ItemType Directory -Force -Path $rawDirectory | Out-Null
 $timingInputPaths = @('Tests/Embedded/Embedded.Tests.FrameTiming.h','Tests/Embedded/Embedded.Tests.Embedded.cpp','Samples/ComplexUi/ComplexUiScene.h',
-    'Samples/EmbeddedControls/GraphicsFixture.h','performance-timing.ps1','Tools/FrameTiming.psm1')
+    'Samples/EmbeddedControls/GraphicsFixture.h','performance-timing.ps1','Tools/FrameTiming.psm1','Tools/FrameAttribution.psm1')
 # Every performance fixture header (plan W0.4): the timed fixture is one of them, defined once for every consumer.
 $timingInputPaths += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Tests/Embedded') -Filter 'Embedded.Tests.PerformanceFixture*.h' -ErrorAction SilentlyContinue |
     Sort-Object Name | ForEach-Object { 'Tests/Embedded/' + $_.Name })
@@ -158,7 +162,7 @@ $checkpointDirectory = Join-Path $PSScriptRoot '.build/reports/frame-timing/chec
 $checkpointPath = Join-Path $checkpointDirectory ((Split-Path -Leaf $OutputDirectory) + '.checkpoint.json')
 $studyKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -Depth 8 -InputObject ([ordered]@{
     purpose = $Purpose; fixture = $Fixture; phase = $Phase; adapter = $Adapter; sessions = $Sessions; loadLevels = @($LoadLevels); sibling = (-not $NoSiblingArm)
-    admission = $rule['id']; isolation = $CoreIsolation; pinCore = $PinCore; minimumFrames = $MinimumFrames; minimumMilliseconds = $MinimumMilliseconds
+    admission = $rule; isolation = $CoreIsolation; pinCore = $PinCore; minimumFrames = $MinimumFrames; minimumMilliseconds = $MinimumMilliseconds
     configuration = $Configuration; platform = $Platform; outputDirectory = $OutputDirectory; calibrationPath = $CalibrationPath
     executables = @((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash, $(if ($BaselineExecutable) { (Get-FileHash -LiteralPath $BaselineExecutable -Algorithm SHA256).Hash } else { '' }))
     timingInputs = $timingInputs
@@ -229,17 +233,28 @@ function Read-HostObservations([string] $Path) {
     return @(Get-Content -LiteralPath $Path | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable -Depth 6 })
 }
 function Invoke-TimingRun([string] $Executable, [string] $Output, [string] $Environment = '') {
-    $global:LASTEXITCODE = 0
+    if (Test-Path -LiteralPath $Output) { throw "Frame timing output already exists. Report file $Output" }
     $name = if ($Environment) { $Environment.Split('=', 2)[0] } else { '' }
     $priorValue = if ($name) { [Environment]::GetEnvironmentVariable($name) }
     if ($name) { [Environment]::SetEnvironmentVariable($name, $Environment.Split('=', 2)[1]) }
-    try { & $Executable '--timing-method' $Output $Fixture $Phase $Adapter $PinCore $MinimumFrames $MinimumMilliseconds $(if ($CoreIsolation -eq 'On') { 'isolate' } else { 'share' }) | Out-Host }
+    try {
+        $child = Invoke-FrameEvidenceChild -Executable $Executable -Arguments @('--timing-method', $Output, $Fixture, $Phase, $Adapter, $PinCore,
+            $MinimumFrames, $MinimumMilliseconds, $(if ($CoreIsolation -eq 'On') { 'isolate' } else { 'share' })) -TimeoutSeconds (300 + [int][Math]::Ceiling($MinimumMilliseconds / 1000.0))
+    }
     finally { if ($name) { [Environment]::SetEnvironmentVariable($name, $priorValue) } }
-    if ($LASTEXITCODE -ne 0) { throw "Frame timing run failed with exit code $LASTEXITCODE. Executable: $Executable" }
+    foreach ($stream in @($child['stdout'], $child['stderr'])) { if ($stream) { Write-Host $stream -NoNewline } }
+    if ($child['timedOut']) { throw "Frame timing run exceeded its measurement and setup budget. Executable $Executable" }
+    if ($child['exitCode'] -ne 0) { throw "Frame timing run failed with exit code $($child['exitCode']). Executable $Executable" }
     if (-not (Test-Path -LiteralPath $Output -PathType Leaf)) { throw "The frame timing run wrote no report: $Output" }
     $bytes = [IO.File]::ReadAllBytes($Output)
     $run = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) | ConvertFrom-Json -AsHashtable -Depth 10
-    try { Assert-FrameTimingRun -Run $run -Judged:($Purpose -ne 'Smoke') }
+    try {
+        Assert-FrameTimingRun -Run $run -Judged:($Purpose -ne 'Smoke')
+        if ($run['fixture'] -cne $Fixture -or $run['phase'] -ne $Phase -or $run['renderer'] -ne $Adapter -or
+            [int]$run['minimumFrames'] -ne $MinimumFrames -or [double]$run['minimumSeconds'] -ne ($MinimumMilliseconds / 1000.0)) {
+            throw 'Frame timing report does not match the requested fixture, phase, renderer or run length.'
+        }
+    }
     catch { Move-Item -LiteralPath $Output -Destination ($Output + '.invalid.json'); throw }
     return [ordered]@{ run = $run; sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)); size = $bytes.Length }
 }

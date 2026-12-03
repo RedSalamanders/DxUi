@@ -78,6 +78,37 @@ function Add-FrameAttributionLibraryIdentity {
 }
 function Get-FrameAttributionMethod { return $script:Method }
 
+function Invoke-FrameEvidenceChild {
+    param([string] $Executable, [string[]] $Arguments, [int] $TimeoutSeconds)
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = Split-Path -Parent $PSScriptRoot
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    $started = [DateTime]::UtcNow
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $exited = $process.WaitForExit($TimeoutSeconds * 1000)
+        $completed = [DateTime]::UtcNow
+        if (-not $exited) {
+            try { $process.Kill() } catch [InvalidOperationException] { if (-not $process.HasExited) { throw } }
+            [void]$process.WaitForExit(5000)
+        }
+        $drainBudget = [TimeSpan]::FromSeconds(5)
+        return [ordered]@{ processId = $process.Id; startedUtc = $started; completedUtc = $completed
+            exitCode = $(if ($exited) { $process.ExitCode } else { $null }); timedOut = -not $exited
+            cpuTicks = $(if ($exited) { $process.TotalProcessorTime.Ticks } else { $null })
+            stdout = $stdout.WaitAsync($drainBudget).GetAwaiter().GetResult(); stderr = $stderr.WaitAsync($drainBudget).GetAwaiter().GetResult() }
+    } catch {
+        if (-not $process.HasExited) { $process.Kill(); [void]$process.WaitForExit(5000) }
+        throw
+    } finally { $process.Dispose() }
+}
+
 function Get-FrameAttributionCases {
     <# The receipt's matrix: every fixture at 1920x1080 and 3840x2160, a full frame (ControlHost::Invalidate) and a typical dirty
        frame each, on the embedded host; and the window host's present pass on FX12's dense screen at both sizes. #>
@@ -123,6 +154,8 @@ function Assert-FrameAttributionReport {
     if ($Report['schema'] -ne 1 -or $Report['method'] -cne $script:Method -or $Report['pass'] -cne $Pass) { throw "Invalid frame attribution report: expected a $Pass pass of $script:Method." }
     if (-not $Report.Contains('ticksPerSecond') -or [double]$Report['ticksPerSecond'] -le 0) { throw 'Invalid frame attribution report: no tick rate.' }
     if ($Pass -eq 'present') {
+        if (-not $Report.Contains('framesWithoutMetrics') -or [int]$Report['framesWithoutMetrics'] -lt 0 -or
+            [int]$Report['framesWithoutMetrics'] -gt [int]$Report['frames']) { throw 'Invalid present attribution report: invalid metric loss count.' }
         foreach ($name in @('frameCycles','renderUs','presentUs','totalUs','presents','renders')) {
             if (@($Report['samples'][$name]).Count -ne [int]$Report['frames']) { throw "Invalid present attribution report: samples.$name must hold one value per frame." }
         }
@@ -135,6 +168,23 @@ function Assert-FrameAttributionReport {
     if ($Pass -eq 'sampling' -and -not $Report.Contains('sampling')) { throw 'Invalid frame attribution report: a sampling pass without samples.' }
 }
 
+function Assert-FrameAttributionRequest {
+    param([Collections.IDictionary] $Report, [Collections.IDictionary] $Case, [string] $Pass, [string] $Adapter,
+        [int] $MinimumFrames, [double] $MinimumSeconds)
+    Assert-FrameAttributionReport -Report $Report -Pass $Pass
+    $measured = $Report
+    if ($Pass -ne 'present') {
+        $measured = $Report['timing']
+        if ($Report['frame'] -cne $Case['frame']) { throw "Attribution report does not match the requested frame kind for $($Case['id'])." }
+    }
+    if ($measured['fixture'] -cne $Case['selection'] -or $measured['renderer'] -ne $Adapter -or
+        [int]$measured['minimumFrames'] -ne $MinimumFrames -or [double]$measured['minimumSeconds'] -ne $MinimumSeconds) {
+        throw "Attribution report does not match the requested fixture, renderer or run length for $($Case['id'])."
+    }
+    if ([int]$measured['frames'] -lt $MinimumFrames -or -not [double]::IsFinite([double]$measured['elapsedSeconds']) -or
+        [double]$measured['elapsedSeconds'] -lt $MinimumSeconds) { throw "Attribution report ended before the requested frame count or duration for $($Case['id'])." }
+    if ($Adapter -eq 'Hardware' -and $measured['adapter']['software']) { throw "Attribution report used software for hardware case $($Case['id'])." }
+}
 function Get-FrameAttributionCommon([Collections.IDictionary] $Report) {
     $frames = $Report['frames']; $tps = [double]$Report['ticksPerSecond']
     $prepare = Get-FrameAttributionSeries $frames 'prepareTicks'
@@ -417,4 +467,4 @@ function Format-FrameAttributionReceipt {
 }
 Export-ModuleMember -Function Format-FrameAttributionReceipt, Get-FrameAttributionInputPaths, Get-FrameAttributionInputs, Get-FrameAttributionInputsAtCommit, Add-FrameAttributionLibraryIdentity, Get-FrameAttributionMethod, Get-FrameAttributionCases, ConvertTo-FrameAttributionMs, Assert-FrameAttributionReport,
     Get-FrameAttributionTimingSummary, Get-FrameAttributionPhasesSummary, Get-FrameAttributionSamplingSummary, Get-FrameAttributionPresentSummary,
-    Get-FrameAttributionDecision, Get-FrameAttributionConditions, Get-FrameAttributionMissingPasses
+    Get-FrameAttributionDecision, Get-FrameAttributionConditions, Get-FrameAttributionMissingPasses, Assert-FrameAttributionRequest, Invoke-FrameEvidenceChild

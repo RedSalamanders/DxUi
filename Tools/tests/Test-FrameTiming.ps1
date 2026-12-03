@@ -391,7 +391,15 @@ Invoke-TestCase 'power plan: an absent or refused High Performance scheme is nev
 function New-TimingRunnerFixture([string] $Root) {
     Copy-Item -LiteralPath (Join-Path $repository 'performance-timing.ps1') -Destination (Join-Path $Root 'performance-timing.ps1')
     New-Item -ItemType Directory -Force -Path (Join-Path $Root 'Tools') | Out-Null
-    foreach ($module in @('FrameTiming.psm1','PerformanceComparison.psm1')) { Copy-Item -LiteralPath (Join-Path $repository "Tools/$module") -Destination (Join-Path $Root "Tools/$module") }
+    foreach ($module in @('FrameTiming.psm1','FrameAttribution.psm1','PerformanceComparison.psm1')) { Copy-Item -LiteralPath (Join-Path $repository "Tools/$module") -Destination (Join-Path $Root "Tools/$module") }
+    Add-Content -LiteralPath (Join-Path $Root 'Tools/FrameAttribution.psm1') -Value @'
+function Invoke-FrameEvidenceChild {
+    param($Executable, $Arguments, $TimeoutSeconds)
+    & $Executable @Arguments | Out-Null
+    return [ordered]@{ exitCode = $LASTEXITCODE; timedOut = $false; stdout = ''; stderr = '' }
+}
+Export-ModuleMember -Function Invoke-FrameEvidenceChild
+'@
     Set-FixtureFile $Root ".build/$fixturePlatform/Release/DxUi.EmbeddedTests.exe" 'synthetic candidate bytes; a function shim runs instead'
     Set-FixtureFile $Root 'baseline/DxUi.EmbeddedTests.exe' 'synthetic baseline bytes; a function shim runs instead'
     foreach ($path in @('Tests/Embedded/Embedded.Tests.FrameTiming.h','Tests/Embedded/Embedded.Tests.Embedded.cpp','Samples/ComplexUi/ComplexUiScene.h','Samples/EmbeddedControls/GraphicsFixture.h')) {
@@ -491,6 +499,7 @@ $native = {
     if ([IO.File]::ReadAllText((Join-Path $root 'mode.txt')) -eq 'fail-third' -and $count -eq 3) { $global:LASTEXITCODE = 7; return }
     if ([IO.File]::ReadAllText((Join-Path $root 'mode.txt')) -eq 'fail-ninth' -and $count -eq 9) { $global:LASTEXITCODE = 9; return }
     $run = [IO.File]::ReadAllText((Join-Path $root 'run-template.json')) | ConvertFrom-Json -AsHashtable
+    $run['fixture'] = $Fixture; $run['phase'] = $Phase.ToLowerInvariant()
     $run['minimumFrames'] = [int]$Frames; $run['minimumSeconds'] = [double]$Milliseconds / 1000.0
     $mode = [IO.File]::ReadAllText((Join-Path $root 'mode.txt'))
     if ($mode -eq 'sibling-loaded' -or ($mode -eq 'reject-first-session' -and $count -le 4)) { $run['interference']['siblingBusy'] = 0.6 }
@@ -576,7 +585,7 @@ Invoke-FixtureCase 'runner: calibration activates High Performance, measures it 
     Assert-Equal 'README.md|receipt.json' ((@(Get-ChildItem -LiteralPath (Join-Path $root 'out') | ForEach-Object Name | Sort-Object)) -join '|') 'the receipt directory holds only the receipt and its explanation'
     Assert-Equal 'DxUi' $receipt.workloadOwner 'library-owned workload'
     Assert-True $receipt.fixture.StartsWith('dxui-') 'library fixture identity'
-    Assert-Equal 6 @($receipt.benchmarkInputs.Keys).Count 'timing input hashes'
+    Assert-Equal 7 @($receipt.benchmarkInputs.Keys).Count 'timing input hashes'
     Assert-True (-not $receipt.sessions[0].runs[0].Contains('raw')) 'the retained receipt embeds no raw report'
     Assert-Equal 'dxui-frame-timing-retained-v1' $receipt.retainedForm 'retained form'
     $raw = $receipt.sessions[0].runs[0].report

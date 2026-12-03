@@ -135,10 +135,11 @@ $inputHashes = Get-FrameAttributionInputs -Root $PSScriptRoot
 $hashes = [ordered]@{}; foreach ($key in $executables.Keys) { $hashes[$key] = (Get-FileHash -LiteralPath $executables[$key] -Algorithm SHA256).Hash }
 
 function Invoke-AttributionChild([string] $Executable, [string[]] $Arguments, [string] $Log) {
-    $startedUtc = [DateTime]::UtcNow
-    $global:LASTEXITCODE = 0
-    & $Executable @Arguments *> $Log
-    return [ordered]@{ exitCode = $LASTEXITCODE; startedUtc = $startedUtc; completedUtc = [DateTime]::UtcNow }
+    # Allow the measurement time plus the existing native suite watchdog budget for setup and drain.
+    $result = Invoke-FrameEvidenceChild -Executable $Executable -Arguments $Arguments -TimeoutSeconds ([int][Math]::Ceiling($Seconds) + 300)
+    [IO.File]::WriteAllText($Log, $result['stdout'] + $result['stderr'])
+    if ($result['timedOut']) { throw "Attribution child exceeded its measurement and setup budget. Log file $Log" }
+    return $result
 }
 function Start-HostObserver([string] $Path) {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
@@ -162,12 +163,11 @@ function Stop-HostObserver([Diagnostics.Process] $Process, [string] $Path) {
         }
     } finally { $Process.Dispose() }
 }
-# The observer's log is read incrementally: each line is parsed once and kept compact (the host counters and only this run's
-# own processes: the measured child, the observer and this runner), so reading it never grows with the run.
+# The observer's log is read incrementally; only this pass's exact child, the observer and the runner qualify for subtraction.
 $script:ObserverOffset = 0L
 $script:ObserverRemainder = ''
 $script:ObserverSamples = [Collections.Generic.List[object]]::new()
-function Update-HostObservations([string] $Path) {
+function Update-HostObservations([string] $Path, [object] $Child) {
     $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     try {
         [void]$stream.Seek($script:ObserverOffset, [IO.SeekOrigin]::Begin)
@@ -181,10 +181,12 @@ function Update-HostObservations([string] $Path) {
         $line = $lines[$index]
         if (-not $line.Trim()) { continue }
         $sample = $line | ConvertFrom-Json -AsHashtable -Depth 6 -DateKind String
-        $own = @(@($sample['processes']) | Where-Object { $null -ne $_ -and $_.Contains('name') -and (
-            $_['name'] -in @('DxUi.EmbeddedTests','DxUi.ControlTests') -or $_['pid'] -eq $sample['observerPid'] -or $_['pid'] -eq $PID) } |
-            ForEach-Object { @{ pid = $_['pid']; cpuTicks = $_['cpuTicks'] } })
-        $script:ObserverSamples.Add(@{ utc = [datetime]::Parse([string]$sample['utc'], $culture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        $utc = [datetime]::Parse([string]$sample['utc'], $culture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        $own = @(@($sample['processes']) | Where-Object { $null -ne $_ -and $_.Contains('cpuTicks') -and (
+            $_['pid'] -eq $sample['observerPid'] -or $_['pid'] -eq $PID -or
+            ($null -ne $Child -and $_['pid'] -eq $Child['processId'] -and $utc -ge $Child['startedUtc'] -and $utc -le $Child['completedUtc'])) } |
+            ForEach-Object { @{ pid = $_['pid']; cpuTicks = $_['cpuTicks']; child = ($null -ne $Child -and $_['pid'] -eq $Child['processId']) } })
+        $script:ObserverSamples.Add(@{ utc = $utc
             idle100ns = $sample['idle100ns']; kernelIncludingIdle100ns = $sample['kernelIncludingIdle100ns']; user100ns = $sample['user100ns']; own = $own })
     }
 }
@@ -203,11 +205,14 @@ function Get-HostLoad([datetime] $From, [datetime] $To) {
     foreach ($sample in $window) {
         foreach ($process in @($sample['own'])) {
             $key = [string]$process['pid']; $ticks = [double]$process['cpuTicks']
-            if (-not $own.ContainsKey($key)) { $own[$key] = @{ first = $ticks; last = $ticks; seenFirst = ($sample -eq $window[0]) } } else { $own[$key].last = $ticks }
+            if (-not $own.ContainsKey($key)) {
+                $first = if ($process['child'] -and $sample -ne $window[0]) { 0.0 } else { $ticks }
+                $own[$key] = @{ first = $first; last = $ticks }
+            } else { $own[$key].last = $ticks }
         }
     }
     $ownTicks = 0.0
-    foreach ($entry in $own.Values) { $ownTicks += $(if ($entry.seenFirst) { $entry.last - $entry.first } else { $entry.last }) }
+    foreach ($entry in $own.Values) { $ownTicks += [Math]::Max(0.0, $entry.last - $entry.first) }
     $ownPercent = if ($total -gt 0) { [Math]::Min(100.0, $ownTicks / $total * 100.0) } else { 0.0 }
     return [ordered]@{ samples = $window.Count; busyPercent = $busy; ownPercent = $ownPercent; othersBusyPercent = [Math]::Max(0.0, $busy - $ownPercent) }
 }
@@ -265,6 +270,7 @@ function Get-PassAdmission([string] $Pass, [Collections.IDictionary] $Summary, [
     if ($Pass -eq 'present') {
         $limit = if ($rule['id'] -ceq 'host-busy-10pct-v1') { [double]$rule['hostBusyPercentMax'] / 100.0 * $logicalProcessors } else { Get-FrameTimingOtherProcessorCap -Rule $rule -LogicalProcessors $logicalProcessors }
         $reasons = @()
+        if ([int]$Summary['framesWithoutMetrics'] -gt 0) { $reasons += "$($Summary['framesWithoutMetrics']) frames did not record exactly one Present metric" }
         if ($null -eq $otherProcessors) { $reasons += 'no host observation during the pass' }
         elseif ($otherProcessors -gt $limit) { $reasons += [string]::Format($culture, 'other processes kept {0:0.00} logical processors busy, above {1}', $otherProcessors, $limit) }
         $passAdmission = [ordered]@{ rule = $rule['id']; judged = 'other processes'' load from the host observer (the window host''s thread is not pinned)'
@@ -293,6 +299,27 @@ function Get-PassAdmission([string] $Pass, [Collections.IDictionary] $Summary, [
     foreach ($reason in @($passAdmission['reasons'])) { $problems.Add($reason) }
     $passAdmission['problem'] = $(if ($problems.Count) { $problems -join '; ' } else { $null })
     return $passAdmission
+}
+function Read-AttributionPass([string] $Path, $Case, [string] $Pass, [string] $ExpectedHash = '') {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    if ($ExpectedHash -and $hash -cne $ExpectedHash) { throw "Cannot reuse attribution pass because its raw report hash changed. Report file $Path" }
+    $report = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) | ConvertFrom-Json -AsHashtable -Depth 30
+    Assert-FrameAttributionRequest -Report $report -Case $Case -Pass $Pass -Adapter $Adapter -MinimumFrames $MinimumFrames -MinimumSeconds ($milliseconds / 1000.0)
+    $frameRecord = if ($Pass -eq 'present') { $report } else { $report['timing'] }
+    $measuredAdapter = $frameRecord['adapter']
+    if (-not $measuredAdapter.Contains('software') -or $measuredAdapter['luid'] -cnotmatch '^0x[0-9a-f]{8}_0x[0-9a-f]{8}$') {
+        throw "Attribution report does not identify its actual adapter. Report file $Path"
+    }
+    $previous = $script:AdapterIdentity
+    if ($previous) {
+        foreach ($key in @('luid','vendorId','deviceId','driverVersion','software')) {
+            if ($measuredAdapter[$key] -cne $previous[$key]) { throw "Attribution passes used different adapters or drivers. Report file $Path" }
+        }
+    }
+    # Prefer the embedded description, which carries the additional GPU memory fields.
+    if (-not $previous -or $Pass -ne 'present') { $script:AdapterIdentity = $measuredAdapter }
+    return [ordered]@{ summary = (Get-PassSummary $Pass $report); report = $report; sha256 = $hash; frameRecord = $frameRecord }
 }
 function New-CaseRecord($Case) {
     $record = [ordered]@{}; foreach ($key in $Case.Keys) { $record[$key] = $Case[$key] }
@@ -330,9 +357,25 @@ if ($Configuration -eq 'Release' -and $Purpose -eq 'Receipt') {
 }
 $commit = @(& git -C $PSScriptRoot rev-parse HEAD)[0].Trim()
 $dirty = [bool]@(& git -C $PSScriptRoot status --porcelain).Count
+Add-Type -AssemblyName System.Windows.Forms
+function Get-AttributionDisplayState {
+    $scaleKey = 'HKCU:\Control Panel\Desktop'
+    [ordered]@{
+        displays = @(Get-PerformanceFixtureDisplayRecord | Sort-Object { $_['name'] }, { $_['driverVersion'] })
+        screens = @([Windows.Forms.Screen]::AllScreens | Sort-Object DeviceName | ForEach-Object {
+            [ordered]@{ device = $_.DeviceName; bounds = $_.Bounds.ToString(); primary = $_.Primary }
+        })
+        userDpi = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Control Panel\Desktop', 'LogPixels', $null)
+        perMonitorScale = @(Get-ChildItem -LiteralPath "$scaleKey\PerMonitorSettings" -ErrorAction SilentlyContinue | Sort-Object PSChildName | ForEach-Object {
+            [ordered]@{ device = $_.PSChildName; dpiOffset = $_.GetValue('DpiValue') }
+        })
+        powerLineStatus = [Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus.ToString()
+    }
+}
+$displayState = Get-AttributionDisplayState
 $identity = [ordered]@{ commit = $commit; dirty = $dirty; attestation = $(if ($state) { $state['buildAttestationIdentity'] } else { $null }); executablesSha256 = $hashes
     powerScheme = $powerScheme.guid; platform = $Platform; configuration = $Configuration; secondsPerPass = $Seconds; minimumFrames = $MinimumFrames; pinCore = $PinCore
-    admissionRule = $rule['id']; minimumWorkSharePercent = $MinimumWorkSharePercent; benchmarkInputs = $inputHashes }
+    admissionRule = $rule['id']; minimumWorkSharePercent = $MinimumWorkSharePercent; benchmarkInputs = $inputHashes; displayState = $displayState }
 foreach ($source in $ResumeFrom) {
     $path = [IO.Path]::GetFullPath($source, $PWD.ProviderPath)
     if (Test-Path -LiteralPath $path -PathType Container) { $path = Join-Path $path 'attribution.checkpoint.json' }
@@ -350,16 +393,20 @@ foreach ($source in $ResumeFrom) {
 }
 
 $observerPath = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory 'host.jsonl')
-foreach ($suffix in @('.ready', '.stop', '.completion.json')) { $null = Assert-CiContainedPath $PSScriptRoot ($observerPath + $suffix) }
+foreach ($suffix in @('', '.ready', '.stop', '.completion.json')) {
+    $path = Assert-CiContainedPath $PSScriptRoot ($observerPath + $suffix)
+    if (Test-Path -LiteralPath $path) { throw "Choose a fresh attribution output directory. An observation already exists at $path" }
+}
 $checkpointPath = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory 'attribution.checkpoint.json')
+if (Test-Path -LiteralPath $checkpointPath) { throw "Choose a fresh attribution output directory and use -ResumeFrom $OutputDirectory to reuse its verified passes." }
 $observer = $null
 $records = [Collections.Generic.List[object]]::new()
-$adapterIdentity = $null
+$script:AdapterIdentity = $null
 $preflight = $null
 $retriesUsed = 0
 $startedUtc = [DateTime]::UtcNow.ToString('o')
 function Save-Checkpoint {
-    $checkpoint = [ordered]@{ schema = 1; method = (Get-FrameAttributionMethod); runId = $runId; startedUtc = $startedUtc; identity = $identity; adapter = $adapterIdentity
+    $checkpoint = [ordered]@{ schema = 1; method = (Get-FrameAttributionMethod); runId = $runId; startedUtc = $startedUtc; identity = $identity; adapter = $script:AdapterIdentity
         cases = $records.ToArray() }
     [IO.File]::WriteAllText($checkpointPath, (ConvertTo-Json -InputObject $checkpoint -Depth 30).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
 }
@@ -394,9 +441,12 @@ try {
             }
             if ($reuse) {
                 Write-Host "[$Purpose] $($case.id): $pass pass reused from $($reuse.run.runId)"
-                foreach ($key in @('width','height','dpi')) { if ($reuse.case.Contains($key)) { $record[$key] = $reuse.case[$key] } }
-                $record[$pass] = $reuse.case[$pass]; $record['raw'][$pass] = $reuse.case['raw'][$pass]; $record['hostLoad'][$pass] = $reuse.case['hostLoad'][$pass]
-                $record['admission'][$pass] = $reuse.case['admission'][$pass]
+                $raw = $reuse.case['raw'][$pass]
+                if ($raw['sha256'] -cnotmatch '^[0-9A-F]{64}$') { throw 'Cannot reuse an attribution pass without its raw report hash.' }
+                $measured = Read-AttributionPass $raw['report'] $case $pass $raw['sha256']
+                foreach ($key in @('width','height','dpi')) { $record[$key] = $measured['frameRecord'][$key] }
+                $record[$pass] = $measured['summary']; $record['raw'][$pass] = $raw; $record['hostLoad'][$pass] = $reuse.case['hostLoad'][$pass]
+                $record['admission'][$pass] = Get-PassAdmission $pass $record[$pass] $measured['report'] $record['hostLoad'][$pass]
                 $record['attempts'][$pass] = @($reuse.case['attempts'][$pass]); $record['origin'][$pass] = $reuse.case['origin'][$pass]
                 Save-Checkpoint
                 continue
@@ -406,32 +456,24 @@ try {
                 $suffix = if ($attempt -gt 1) { "-attempt$attempt" } else { '' }
                 $report = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory "$slug-$pass$suffix.json")
                 $log = Assert-CiContainedPath $PSScriptRoot (Join-Path $OutputDirectory "$slug-$pass$suffix.log")
+                if ((Test-Path -LiteralPath $report) -or (Test-Path -LiteralPath $log)) { throw "Attribution output already exists. Choose a fresh output directory. Report file $report" }
                 $arguments = if ($pass -eq 'present') { @('--present-attribution', $report, $case.selection, $Adapter, "$MinimumFrames", "$milliseconds") }
                     else { @('--frame-attribution', $report, $case.selection, $case.frame, $Adapter, $PinCore, $pass, "$MinimumFrames", "$milliseconds") }
                 Write-Host "[$Purpose] $($case.id): $pass pass$(if ($attempt -gt 1) { ", attempt $attempt" })"
                 $child = Invoke-AttributionChild $executables[$(if ($pass -eq 'present') { 'window' } else { 'embedded' })] $arguments $log
                 if ($child.exitCode -ne 0) { throw "The $pass pass of $($case.id) failed with exit code $($child.exitCode). Log: $log" }
-                $bytes = [IO.File]::ReadAllBytes($report)
-                $parsed = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) | ConvertFrom-Json -AsHashtable -Depth 30
-                $summary = Get-PassSummary $pass $parsed
-                if ($pass -ne 'present') {
-                    if ($Adapter -eq 'Hardware' -and $parsed['timing']['adapter']['software']) { throw "The $pass pass of $($case.id) ran on a software adapter." }
-                    $measuredAdapter = $parsed['timing']['adapter']
-                    if ($null -eq $adapterIdentity) { $adapterIdentity = $measuredAdapter }
-                    elseif ((ConvertTo-Json -Compress -InputObject $measuredAdapter) -cne (ConvertTo-Json -Compress -InputObject $adapterIdentity)) {
-                        throw "The $pass pass of $($case.id) used a different adapter or driver."
-                    }
-                }
-                Update-HostObservations $observerPath
+                $measured = Read-AttributionPass $report $case $pass
+                $summary = $measured['summary']
+                Update-HostObservations $observerPath $child
                 $load = Get-HostLoad $child.startedUtc $child.completedUtc
-                $passAdmission = Get-PassAdmission $pass $summary $parsed $load
+                $passAdmission = Get-PassAdmission $pass $summary $measured['report'] $load
                 $problem = $passAdmission['problem']
-                $raw = [ordered]@{ report = $report; sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)); log = $log }
+                $raw = [ordered]@{ report = $report; sha256 = $measured['sha256']; log = $log }
                 $attempts.Add([ordered]@{ attempt = $attempt; clean = ($null -eq $problem); problem = $problem; othersBusyPercent = $load['othersBusyPercent']
                     workSharePercent = $summary['workSharePercent']; frames = $summary['frames']; admission = $passAdmission; report = $raw })
                 $retry = $Purpose -eq 'Receipt' -and $null -ne $problem -and $attempt -lt $MaxPassAttempts -and $retriesUsed -lt $MaxRetries
                 if (-not $retry) {
-                    if ($pass -ne 'present') { $record['width'] = [int]$parsed['timing']['width']; $record['height'] = [int]$parsed['timing']['height']; $record['dpi'] = [double]$parsed['timing']['dpi'] }
+                    foreach ($key in @('width','height','dpi')) { $record[$key] = $measured['frameRecord'][$key] }
                     $record[$pass] = $summary; $record['raw'][$pass] = $raw; $record['hostLoad'][$pass] = $load; $record['admission'][$pass] = $passAdmission
                     break
                 }
@@ -460,11 +502,9 @@ foreach ($key in $executables.Keys) {
 if ((ConvertTo-Json -Compress -InputObject (Get-FrameAttributionInputs -Root $PSScriptRoot)) -cne (ConvertTo-Json -Compress -InputObject $inputHashes)) {
     throw 'The attribution inputs changed during the run; the receipt cannot be published.'
 }
-foreach ($run in $resumed) {
-    if ($null -ne $run.adapter -and $null -ne $adapterIdentity -and (ConvertTo-Json -Compress -InputObject $run.adapter) -cne (ConvertTo-Json -Compress -InputObject $adapterIdentity)) {
-        throw "The run at $($run.path) measured another adapter or driver; its passes cannot be combined with this run's."
-    }
-    if ($null -eq $adapterIdentity) { $adapterIdentity = $run.adapter }
+if ((ConvertTo-Json -Compress -Depth 5 -InputObject (Get-AttributionDisplayState)) -cne (ConvertTo-Json -Compress -Depth 5 -InputObject $displayState) -or
+    (Get-FrameTimingActiveScheme).guid -cne $powerScheme.guid) {
+    throw 'The display or power state changed during attribution.'
 }
 
 $conditions = Get-FrameAttributionConditions -Cases $records.ToArray() -MinimumWorkSharePercent $MinimumWorkSharePercent
@@ -490,8 +530,8 @@ $receipt = [ordered]@{
     source = [ordered]@{ commit = $commit; dirty = $dirty }
     build = [ordered]@{ platform = $Platform; configuration = $Configuration; executablesSha256 = $hashes; attestation = $identity['attestation'] }
     machine = [ordered]@{ cpu = (Get-ItemProperty -LiteralPath 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -Name ProcessorNameString).ProcessorNameString.Trim()
-        os = (Get-PerformanceFixtureOsRecord); displays = @(Get-PerformanceFixtureDisplayRecord) }
-    adapter = $adapterIdentity; adapterMode = $Adapter
+        os = (Get-PerformanceFixtureOsRecord); displays = $displayState['displays']; screens = $displayState['screens']; powerLineStatus = $displayState['powerLineStatus'] }
+    adapter = $script:AdapterIdentity; adapterMode = $Adapter
     powerScheme = [ordered]@{ guid = $powerScheme.guid; text = $powerScheme.text; highPerformance = $highPerformance; changedByThisRun = $false }
     pinCore = $PinCore; secondsPerPass = $Seconds; minimumFrames = $MinimumFrames; skipWindow = [bool]$SkipWindow
     retries = [ordered]@{ maxPassAttempts = $MaxPassAttempts; maxRetries = $MaxRetries; used = $retriesUsed; idleWaitSeconds = $IdleWaitSeconds }

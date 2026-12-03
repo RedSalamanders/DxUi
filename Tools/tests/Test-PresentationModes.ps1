@@ -140,6 +140,33 @@ Invoke-TestCase 'invalid reversed run evidence makes that adapter incomplete' {
     Assert-True (@($receipt['problems'] | Where-Object { $_ -like '*reversed*does not calibrate*' }).Count -eq 1) 'the problem names the reversed run'
 }
 
+Invoke-TestCase 'receipt validation rechecks reversed evidence and fails on an order effect' {
+    $receipt = New-Receipt
+    $reverse = $receipt['cases'][0]['reversedOrder']
+    $reverse['case']['comparison']['pixels']['presentedImageDifference']['differing']++
+    Assert-True (-not (Test-PresentationModeReceipt -Receipt $receipt).Parts['Warp']['pixels']) 'an order effect fails even with the cached equality field set'
+    $reverse.Remove('case')
+    Assert-True (-not (Test-PresentationModeReceipt -Receipt $receipt).Parts['Warp']['pixels']) 'new receipts require original reversed-run evidence'
+    $receipt['schema'] = 1
+    Assert-True (Test-PresentationModeReceipt -Receipt $receipt).Parts['Warp']['pixels'] 'historical summary-only receipts remain readable'
+}
+
+Invoke-TestCase 'judged presentation observes load throughout the child window' {
+    Import-Module (Join-Path $root 'Tools/FrameTiming.psm1')
+    $start = [DateTime]::UtcNow
+    $rule = Get-FrameTimingAdmissionRule
+    $observations = @(0..4 | ForEach-Object {
+        @{ utc = $start.AddSeconds($_); sequence = $_; idle100ns = 50000000L * $_; kernelIncludingIdle100ns = 80000000L * $_
+            user100ns = 0L; qpcStart = $_ * 1000; qpcEnd = $_ * 1000; qpcFrequency = 1000; processes = @() }
+    })
+    $child = @{ processId = 123; startedUtc = $start.AddMilliseconds(10); completedUtc = $start.AddMilliseconds(3990); cpuTicks = 80000000L }
+    $admission = Get-PresentationModeHostAdmission -Samples $observations -Child $child -Rule $rule -LogicalProcessors 8 -RunnerId 1024
+    Assert-True ($admission.admitted -and $admission.busyProcessors -eq 1.0) 'only exact owned child CPU is subtracted from the observed load'
+    $child['cpuTicks'] = 0L
+    Assert-True (-not (Get-PresentationModeHostAdmission -Samples $observations -Child $child -Rule $rule -LogicalProcessors 8 -RunnerId 1024).admitted) 'unrelated CPU during the run is refused'
+    Assert-True (-not (Get-PresentationModeHostAdmission -Samples $observations[0..1] -Child $child -Rule $rule -LogicalProcessors 8 -RunnerId 1024).admitted) 'a preflight without observation through the run is refused'
+}
+
 Invoke-TestCase 'the runner refuses judged WARP and output outside the checkout before measuring' {
     $runner = Join-Path $root 'performance-presentation.ps1'
     $refusal = try { & $runner -Adapter Warp -Judged -TimingFrames 1000 -SkipBuild; '' } catch { $_.Exception.Message }

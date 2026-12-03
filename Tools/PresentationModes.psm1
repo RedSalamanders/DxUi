@@ -2,10 +2,14 @@
 # native case documents into presentation-mode.json, the cases this tooling cannot run, and the completeness check that decides
 # whether the receipt carries all four parts on both adapters. Read-only with respect to the machine.
 Set-StrictMode -Version Latest
+Import-Module (Join-Path $PSScriptRoot 'FrameTiming.psm1') -Function Test-FrameTimingPreflight, Get-FrameTimingOtherProcessorCap
 
 $script:Inputs = @(
     'performance-presentation.ps1',
     'Tools/PresentationModes.psm1',
+    'Tools/FrameAttribution.psm1',
+    'Tools/FrameTiming.psm1',
+    'Tools/Watch-BenchmarkHost.ps1',
     'Tests/Controls/Controls.Tests.PresentationModes.cpp',
     'Tests/Controls/Controls.Tests.PresentationModes.h',
     'Tests/Controls/Controls.Tests.PerformanceFixtures.cpp',
@@ -28,6 +32,25 @@ $script:BehaviorCases = [ordered]@{
 
 function Get-PresentationModeInputs { return @($script:Inputs) }
 function Get-PresentationModeFixtures { return @($script:Fixtures) }
+
+function Get-PresentationModeHostAdmission {
+    param([object[]] $Samples, [Collections.IDictionary] $Child, [Collections.IDictionary] $Rule, [int] $LogicalProcessors, [int] $RunnerId)
+    $start = @($Samples | Where-Object { [datetime]$_['utc'] -le $Child['startedUtc'] } | Select-Object -Last 1)
+    $end = @($Samples | Where-Object { [datetime]$_['utc'] -ge $Child['completedUtc'] } | Select-Object -First 1)
+    if (-not $start.Count -or -not $end.Count -or $end[0]['sequence'] -le $start[0]['sequence'] -or $null -eq $Child['cpuTicks']) {
+        return [ordered]@{ admitted = $false; reason = 'host observations or owned child CPU did not cover the measurement' }
+    }
+    $window = @($Samples | Where-Object { $_['sequence'] -ge $start[0]['sequence'] -and $_['sequence'] -le $end[0]['sequence'] })
+    if ($window.Count -lt 3) { return [ordered]@{ admitted = $false; reason = 'no host observation fell inside the measurement' } }
+    $whole = (Test-FrameTimingPreflight -Samples $window -Rule $Rule -LogicalProcessors $LogicalProcessors -ExcludeProcessIds $RunnerId)['busyProcessors']
+    $seconds = ([double]$end[0]['qpcEnd'] - [double]$start[0]['qpcStart']) / [double]$start[0]['qpcFrequency']
+    if ($seconds -le 0) { return [ordered]@{ admitted = $false; reason = 'host observations did not record an elapsed measurement window' } }
+    $ownedChildProcessors = [double]$Child['cpuTicks'] / 1e7 / $seconds
+    $other = [Math]::Max(0.0, $whole - $ownedChildProcessors)
+    $limit = Get-FrameTimingOtherProcessorCap -Rule $Rule -LogicalProcessors $LogicalProcessors
+    return [ordered]@{ admitted = ($other -le $limit); samples = $window.Count; seconds = $seconds; childProcessId = $Child['processId']
+        busyProcessors = $other; limit = $limit; reason = $(if ($other -gt $limit) { "other processes kept $([Math]::Round($other, 2)) logical processors busy above the cap of $limit" } else { $null }) }
+}
 
 function Get-PresentationModeInputHashes {
     <# SHA-256 of the files the comparison is built from, keyed by repository path. #>
@@ -131,6 +154,13 @@ function Test-PresentationModeReceipt {
             $reversed = $found[0]['reversedOrder']
             if ($null -eq $reversed -or $reversed['order'] -cne 'composition-first' -or $found[0]['primary']['order'] -cne 'hwnd-first') {
                 $caseProblems += "$fixture/$adapter did not record both run orders"
+            } elseif ($Receipt['schema'] -ge 2) {
+                if ($null -eq $reversed['case'] -or $reversed['case']['order'] -cne 'composition-first') { $caseProblems += "$fixture/$adapter is missing reversed-run evidence" }
+                else {
+                    $caseProblems += @(Test-PresentationModeCase -Case $reversed['case'] -Name "$fixture/$adapter reversed" -Judged:$judged)
+                    $determinism = Get-PresentationModeDeterminism -First $found[0]['primary'] -Second $reversed['case']
+                    foreach ($key in $determinism.Keys) { if (-not $determinism[$key]) { $caseProblems += "$fixture/$adapter changed result with run order ($key)" } }
+                }
             } elseif ($reversed.Contains('problems')) { $caseProblems += @($reversed['problems']) }
             if ($judged -and $adapter -cne 'Hardware') { $caseProblems += "$fixture/$adapter cannot carry judged timing" }
             if ($caseProblems.Count) { foreach ($text in $caseProblems) { $problems.Add($text) }; $complete = $false }
@@ -167,14 +197,13 @@ function New-PresentationModeReceipt {
     param([Parameter(Mandatory)][object[]] $Runs, [Parameter(Mandatory)][Collections.IDictionary] $Provenance, [Parameter(Mandatory)][Collections.IDictionary] $Inputs,
         [Parameter(Mandatory)][Collections.IDictionary] $Timing, [Parameter(Mandatory)][string] $JudgedCommand)
     $cases = foreach ($run in $Runs) {
-        $reversed = [ordered]@{ order = $run.Reversed['order'] }
+        $reversed = [ordered]@{ order = $run.Reversed['order']; case = $run.Reversed }
         foreach ($mode in $script:Modes) { $reversed[$mode] = [ordered]@{ memory = $run.Reversed['modes'][$mode]['memory'] } }
-        $reversed['problems'] = @(Test-PresentationModeCase -Case $run.Reversed -Name "$($run.Fixture)/$($run.Adapter) reversed" -Judged:$Timing['judged'])
         $reversed['sameResultsAsThePrimaryOrder'] = Get-PresentationModeDeterminism -First $run.Primary -Second $run.Reversed
         [ordered]@{ fixture = $run.Fixture; adapter = $run.Adapter; primary = $run.Primary; reversedOrder = $reversed }
     }
     $receipt = [ordered]@{
-        schema = 1; workloadOwner = 'DxUi'; fixture = 'dxui-presentation-mode-v1'; item = 'W0.9'
+        schema = 2; workloadOwner = 'DxUi'; fixture = 'dxui-presentation-mode-v1'; item = 'W0.9'
         title = 'Presentation-mode comparison: HwndSwapChain against CompositionSwapChain'
         benchmarkInputs = $Inputs; provenance = $Provenance; timing = $Timing; judgedTimingCommand = $JudgedCommand
         cases = @($cases); notRun = @(Get-PresentationModeNotRun); simulated = @(Get-PresentationModeSimulated)
@@ -185,5 +214,5 @@ function New-PresentationModeReceipt {
     return $receipt
 }
 
-Export-ModuleMember -Function Get-PresentationModeInputs, Get-PresentationModeFixtures, Get-PresentationModeInputHashes, Get-PresentationModeNotRun,
+Export-ModuleMember -Function Get-PresentationModeInputs, Get-PresentationModeFixtures, Get-PresentationModeHostAdmission, Get-PresentationModeInputHashes, Get-PresentationModeNotRun,
     Get-PresentationModeSimulated, Test-PresentationModeCase, Test-PresentationModeReceipt, Get-PresentationModeDeterminism, New-PresentationModeReceipt

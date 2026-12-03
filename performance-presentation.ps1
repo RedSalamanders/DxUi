@@ -8,8 +8,8 @@ host-idle record, input hashes), merges the case documents into one receipt, and
 both adapters. It changes nothing on the machine: the power plan is recorded, never switched, and nothing here runs
 performance-timing.ps1 or a calibration. Every window it shows is non-activating and off-screen.
 Timing is advisory. It is recorded as "not judged, machine busy" unless -Judged is given. -Judged takes at least 1,000 timed frames
-per mode and judges only when the idle preflight (Tools/Watch-BenchmarkHost.ps1 and the interference rule of the W0.2 timing
-harness) admits the host; otherwise the script stops before it measures anything. An existing receipt is never replaced without -Replace.
+  per mode. It uses Tools/Watch-BenchmarkHost.ps1 and the W0.2 CPU rule for an idle preflight and to check load throughout each
+  measurement. The script publishes judged timing only when both checks pass. An existing receipt is never replaced without -Replace.
 .EXAMPLE ./performance-presentation.ps1
 .EXAMPLE ./performance-presentation.ps1 -Adapter Hardware -Judged -TimingFrames 2000 -OutputRoot Measurements/PerformanceAndMotion_2026-11-13/W0.9/judged
 #>
@@ -29,6 +29,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Tools/PresentationModes.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'Tools/FrameTiming.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'Tools/FrameAttribution.psm1') -Function Invoke-FrameEvidenceChild
 Import-Module (Join-Path $PSScriptRoot 'Tools/PerformanceFixtures.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'Tools/DxUiBuildEvidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot '.ci-engine/Tools/Modules/Ci.Policy.psm1') -Function Assert-CiContainedPath
@@ -59,51 +60,74 @@ $raw = Assert-CiContainedPath $PSScriptRoot (Join-Path $PSScriptRoot ('.build/re
 New-Item -ItemType Directory -Force -Path $raw | Out-Null
 function Read-Json([string] $Path) { return (Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json -AsHashtable -Depth 60 -DateKind String) }
 
-function Get-HostIdleRecord([string] $Path) {
-    <# Tools/Watch-BenchmarkHost.ps1 for $IdleSeconds before the runs: an observation, and with -Judged the admission rule's input. #>
+function Start-HostObserver([string] $Path) {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     foreach ($argument in @('-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'Tools/Watch-BenchmarkHost.ps1'),'-OutputPath',$Path,'-IntervalMilliseconds','500')) { $start.ArgumentList.Add($argument) }
-    $process = [Diagnostics.Process]::Start($start)
-    try {
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        while (-not (Test-Path -LiteralPath ($Path + '.ready'))) {
-            if ($process.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw "The host observer did not start: $Path" }
-            Start-Sleep -Milliseconds 100
-        }
-        Start-Sleep -Seconds $IdleSeconds
-    } finally {
-        try {
-            if (-not $process.HasExited) { [IO.File]::WriteAllText($Path + '.stop', [DateTime]::UtcNow.ToString('o')) }
-            # The observer is this script's own child; only it is ever stopped forcibly.
-            if (-not $process.WaitForExit(30000)) { $process.Kill(); $process.WaitForExit() }
-        } finally { $process.Dispose() }
-    }
-    $samples = @(Get-Content -LiteralPath $Path | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable -Depth 6 })
-    $logical = [Environment]::ProcessorCount
-    $preflight = Test-FrameTimingPreflight -Samples $samples -Rule (Get-FrameTimingAdmissionRule) -LogicalProcessors $logical
-    return [ordered]@{ seconds = $IdleSeconds; busyPercent = $preflight['busyPercent']; busyProcessors = $preflight['busyProcessors']; logicalProcessors = $logical
-        rule = $preflight['rule']; admitted = $preflight['admitted']; reason = $preflight['reason']; observer = 'Tools/Watch-BenchmarkHost.ps1' }
+    return [Diagnostics.Process]::Start($start)
 }
 
-$idle = Get-HostIdleRecord (Join-Path $raw 'host.jsonl')
-if ($Judged -and -not $idle['admitted']) { throw "The machine is not quiet enough to judge timing: $($idle['reason']). Nothing was measured." }
+function Read-HostObservations([string] $Path) {
+    # The producer flushes complete lines. While it runs, a trailing write may be incomplete.
+    $text = Get-Content -Raw -LiteralPath $Path
+    $end = $text.LastIndexOf("`n")
+    if ($end -ge 0) { $text.Substring(0, $end) -split "`n" | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable -Depth 6 } }
+}
 
 $adapters = @(@('Warp','Hardware') | Where-Object { $Adapter -eq 'All' -or $_ -eq $Adapter })
 $runs = [Collections.Generic.List[object]]::new()
-foreach ($adapterName in $adapters) {
-    foreach ($fixture in (Get-PresentationModeFixtures)) {
-        $documents = @{}
-        foreach ($order in @('hwnd-first','composition-first')) {
-            $path = Join-Path $raw ("{0}-{1}-{2}.json" -f $fixture.ToLowerInvariant(), $adapterName.ToLowerInvariant(), $order)
-            $global:LASTEXITCODE = 0
-            & $executable '--presentation-modes' $path $fixture $adapterName $order $TimingFrames $(if ($Judged) { '1' } else { '0' }) '--no-activate' | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "The $fixture $adapterName case ($order) failed with exit code $LASTEXITCODE." }
-            $documents[$order] = Read-Json $path
-        }
-        $runs.Add([pscustomobject]@{ Fixture = $fixture; Adapter = $adapterName; Primary = $documents['hwnd-first']; Reversed = $documents['composition-first'] })
+$children = [Collections.Generic.List[object]]::new()
+$rule = Get-FrameTimingAdmissionRule
+$logical = [Environment]::ProcessorCount
+$observerPath = Join-Path $raw 'host.jsonl'
+$observer = Start-HostObserver $observerPath
+try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Test-Path -LiteralPath ($observerPath + '.ready'))) {
+        if ($observer.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw "The host observer did not start. Observation file $observerPath" }
+        Start-Sleep -Milliseconds 100
     }
+    Start-Sleep -Seconds $IdleSeconds
+    $preflight = Test-FrameTimingPreflight -Samples @(Read-HostObservations $observerPath) -Rule $rule -LogicalProcessors $logical -ExcludeProcessIds $PID
+    $idle = [ordered]@{ seconds = $IdleSeconds; busyPercent = $preflight['busyPercent']; busyProcessors = $preflight['busyProcessors']; logicalProcessors = $logical
+        rule = $preflight['rule']; admitted = $preflight['admitted']; reason = $preflight['reason']; observer = 'Tools/Watch-BenchmarkHost.ps1' }
+    if ($Judged -and -not $idle['admitted']) { throw "The idle preflight refused judged timing. $($idle['reason'])" }
+    foreach ($adapterName in $adapters) {
+        foreach ($fixture in (Get-PresentationModeFixtures)) {
+            $documents = @{}
+            foreach ($order in @('hwnd-first','composition-first')) {
+                if ($Judged -and $observer.HasExited) { throw "Host observation ended before the $fixture $order measurement." }
+                $path = Join-Path $raw ("{0}-{1}-{2}.json" -f $fixture.ToLowerInvariant(), $adapterName.ToLowerInvariant(), $order)
+                $child = Invoke-FrameEvidenceChild -Executable $executable -Arguments @('--presentation-modes', $path, $fixture, $adapterName, $order, $TimingFrames,
+                    $(if ($Judged) { '1' } else { '0' }), '--no-activate') -TimeoutSeconds (300 + [int][Math]::Ceiling(2 * $TimingFrames / 30.0))
+                [IO.File]::WriteAllText($path + '.log', $child['stdout'] + $child['stderr'])
+                if ($child['timedOut'] -or $child['exitCode'] -ne 0) { throw "The $fixture $adapterName case ($order) did not finish successfully. See $path.log" }
+                $documents[$order] = Read-Json $path
+                $document = $documents[$order]
+                if ($document['fixture']['id'] -cne $fixture -or $document['adapterRequested'] -cne $adapterName -or $document['order'] -cne $order -or
+                    $document['adapter']['software'] -ne ($adapterName -eq 'Warp')) { throw "Presentation-mode report does not match the $fixture $adapterName $order request." }
+                $children.Add([ordered]@{ fixture = $fixture; adapter = $adapterName; order = $order; child = $child })
+            }
+            $runs.Add([pscustomobject]@{ Fixture = $fixture; Adapter = $adapterName; Primary = $documents['hwnd-first']; Reversed = $documents['composition-first'] })
+        }
+    }
+} finally {
+    try {
+        if (-not $observer.HasExited) { [IO.File]::WriteAllText($observerPath + '.stop', [DateTime]::UtcNow.ToString('o')) }
+        if (-not $observer.WaitForExit(30000)) { $observer.Kill(); [void]$observer.WaitForExit(5000) }
+    } finally { $observer.Dispose() }
+}
+$observations = @()
+if ($Judged) {
+    $completion = Read-Json ($observerPath + '.completion.json')
+    if ($completion['reason'] -cne 'stop-requested') { throw "The host observer did not finish cleanly. See $observerPath" }
+    $samples = @(Read-HostObservations $observerPath)
+    $observations = @(foreach ($entry in $children) {
+        $check = Get-PresentationModeHostAdmission -Samples $samples -Child $entry['child'] -Rule $rule -LogicalProcessors $logical -RunnerId $PID
+        if (-not $check['admitted']) { throw "Judged timing refused for $($entry['fixture']) $($entry['order']). $($check['reason']). See $observerPath" }
+        [ordered]@{ fixture = $entry['fixture']; adapter = $entry['adapter']; order = $entry['order']; observation = $check }
+    })
 }
 
 if ((Get-ScopedBuildInputIdentity $PSScriptRoot $Platform) -cne $buildInputs -or
@@ -124,7 +148,7 @@ $provenance = [ordered]@{
     recordedUtc = [DateTime]::UtcNow.ToString('o')
 }
 $timing = if ($Judged) {
-    [ordered]@{ judged = $true; status = 'judged: the idle preflight admitted the host'; framesPerMode = $TimingFrames; rule = $idle['rule'] }
+    [ordered]@{ judged = $true; status = 'judged: preflight and during-run CPU admission passed'; framesPerMode = $TimingFrames; rule = $idle['rule']; hostObservations = $observations }
 } else {
     [ordered]@{ judged = $false; status = 'not judged, machine busy'; framesPerMode = $TimingFrames
         reason = 'recorded while other work ran on the machine; timing advises only (A6: a timing verdict needs a quiet hardware GPU). Counters and read-back decide.' }

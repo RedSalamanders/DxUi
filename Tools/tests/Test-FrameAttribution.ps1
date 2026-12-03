@@ -16,7 +16,7 @@ $script:Balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
 function New-AttributionReport([string] $Pass = 'timing', [int] $Frames = 10, [double] $PrepareTicks = 2000000, [double] $GpuUs = 1000, [int] $Unprepared = 0, [double] $GpuBusy100ns = -1, [int] $RunningPermyriad = 9990, [double] $SiblingBusy = 0.02) {
     $timing = [ordered]@{
         schema = 1; method = 'dxui-frame-timing-v1'; fixture = 'FX12@uhd-192dpi'; phase = 'dirty'; renderer = 'Hardware'; width = 3840; height = 2160; dpi = 192
-        adapter = [ordered]@{ description = 'Synthetic'; vendorId = 1; deviceId = 2; software = $false; driverVersion = '1.2.3.4'; dedicatedVideoBytes = 0 }
+        adapter = [ordered]@{ description = 'Synthetic'; vendorId = 1; deviceId = 2; software = $false; driverVersion = '1.2.3.4'; dedicatedVideoBytes = 0; luid = '0x00000000_0x00000001' }
         pinning = [ordered]@{ requested = 'auto'; pinned = $true; processor = 3; core = 3; isolationRequested = $true; isolated = $true; isolationError = 0 }
         warmupFrames = 60; minimumFrames = 1; minimumSeconds = 0; frames = $Frames; elapsedSeconds = 1.0
         gpuSlots = 2; gpuReadLatencyFrames = 1; timestampFrequency = 1000000000; disjointFrames = 0
@@ -62,7 +62,7 @@ function New-AttributionReport([string] $Pass = 'timing', [int] $Frames = 10, [d
 }
 function New-PresentReport([int] $Frames = 10) {
     return [ordered]@{ schema = 1; method = 'dxui-frame-attribution-v1'; pass = 'present'; fixture = 'FX12'; width = 1920; height = 1080; dpi = 96; renderer = 'Hardware'
-        adapter = [ordered]@{ description = 'Synthetic' }; window = [ordered]@{ left = -32000; top = -32000; nonActivating = $true; monitor = '\\.\DISPLAY1'; monitorOnAdapter = $true }
+        adapter = [ordered]@{ description = 'Synthetic'; vendorId = 1; deviceId = 2; software = $false; driverVersion = '1.2.3.4'; luid = '0x00000000_0x00000001' }; window = [ordered]@{ left = -32000; top = -32000; nonActivating = $true; monitor = '\\.\DISPLAY1'; monitorOnAdapter = $true }
         presentation = 'HwndSwapChain, Present(1, 0)'; pacing = 'DwmFlush after every frame'; warmupFrames = 60; frames = $Frames; elapsedSeconds = 1.0
         minimumFrames = 1; minimumSeconds = 0; framesWithoutMetrics = 0; tickSource = 'rdtsc'; ticksPerSecond = 1e9
         samples = [ordered]@{ frameCycles = @(1..$Frames | ForEach-Object { 3000000 }); renderUs = @(1..$Frames | ForEach-Object { 2500 }); presentUs = @(1..$Frames | ForEach-Object { 300 })
@@ -193,6 +193,16 @@ function New-AttributionRunnerFixture([string] $Root) {
     foreach ($module in @('FrameTiming.psm1','FrameAttribution.psm1','PerformanceComparison.psm1','PerformanceFixtures.psm1','InteractiveRun.psm1')) {
         Copy-Item -LiteralPath (Join-Path $repository "Tools/$module") -Destination (Join-Path $Root "Tools/$module")
     }
+    Add-Content -LiteralPath (Join-Path $Root 'Tools/FrameAttribution.psm1') -Value @'
+function Invoke-FrameEvidenceChild {
+    param($Executable, $Arguments, $TimeoutSeconds)
+    $start = [DateTime]::UtcNow
+    & $Executable @Arguments | Out-Null
+    return [ordered]@{ processId = [int]::MaxValue; startedUtc = $start; completedUtc = [DateTime]::UtcNow
+        exitCode = $LASTEXITCODE; timedOut = $false; stdout = ''; stderr = '' }
+}
+Export-ModuleMember -Function Invoke-FrameEvidenceChild
+'@
     foreach ($input in @(Get-FrameAttributionInputPaths -EmbeddedTestFiles @('Embedded.Tests.PerformanceFixture.h','Embedded.Tests.PerformanceFixtureFx5.h'))) {
         if (-not (Test-Path -LiteralPath (Join-Path $Root $input))) { Set-FixtureFile $Root $input "synthetic attribution input $input" }
     }
@@ -228,7 +238,7 @@ param($Platform, $Configuration)
 [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'calls.txt'), "build`n")
 $global:LASTEXITCODE = 0
 '@
-    Set-FixtureJson $Root 'templates.json' ([ordered]@{ timing = (New-AttributionReport -Pass 'timing'); phases = (New-AttributionReport -Pass 'phases'); sampling = (New-AttributionReport -Pass 'sampling'); present = (New-PresentReport) })
+    Set-FixtureJson $Root 'templates.json' ([ordered]@{ timing = (New-AttributionReport -Pass 'timing' -Frames 100); phases = (New-AttributionReport -Pass 'phases' -Frames 100); sampling = (New-AttributionReport -Pass 'sampling' -Frames 100); present = (New-PresentReport -Frames 100) })
     Set-FixtureFile $Root 'Invoke-Runner.ps1' @'
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -252,13 +262,28 @@ $native = {
     [IO.File]::AppendAllText((Join-Path $root 'calls.txt'), "native:$($args -join ':')`n")
     $pass = if ($args[0] -eq '--present-attribution') { 'present' } else { $args[6] }
     $report = $templates[$pass]
+    if ($pass -eq 'present') {
+        $timing = $report
+        $adapter = $args[3]; $minimumFrames = $args[4]; $minimumMs = $args[5]
+        if (Test-Path -LiteralPath (Join-Path $root 'missing-metrics.txt')) { $report['framesWithoutMetrics'] = 1 }
+    } else {
+        $timing = $report['timing']
+        $report['frame'] = $args[3]
+        $adapter = $args[4]; $minimumFrames = $args[7]; $minimumMs = $args[8]
+    }
+    $timing['fixture'] = $args[2]
+    $timing['renderer'] = if ($adapter -eq 'Warp') { 'WARP' } else { 'Hardware' }
+    $timing['adapter']['software'] = $adapter -eq 'Warp'
+    $timing['minimumFrames'] = [int]$minimumFrames
+    $timing['minimumSeconds'] = [double]$minimumMs / 1000.0
+    $timing['elapsedSeconds'] = $timing['minimumSeconds']
+    if (Test-Path -LiteralPath (Join-Path $root 'short-report.txt')) { $timing['elapsedSeconds'] = 0.01 }
     # idle-frames.txt: every pass prepares nothing; idle-calls.txt holds how many of the next passes prepare nothing.
     $idle = $pass -ne 'present' -and (Test-Path -LiteralPath (Join-Path $root 'idle-frames.txt'))
     $countPath = Join-Path $root 'idle-calls.txt'
     if ($pass -ne 'present' -and (Test-Path -LiteralPath $countPath)) { $left = [int][IO.File]::ReadAllText($countPath); if ($left -gt 0) { $idle = $true; [IO.File]::WriteAllText($countPath, [string]($left - 1)) } }
     if ($pass -ne 'present' -and (Test-Path -LiteralPath (Join-Path $root 'low-running.txt'))) { $report = $report.Clone(); $report['timing'] = $report['timing'].Clone(); $report['timing']['samples'] = $report['timing']['samples'].Clone(); $report['timing']['samples']['runningPermyriad'] = @($report['timing']['samples']['runningPermyriad'] | ForEach-Object { 9700 }) }
     if ($idle) { $report = $report.Clone(); $report['frames'] = $report['frames'].Clone(); $report['frames']['preparations'] = @($report['frames']['preparations'] | ForEach-Object { 0 }) }
-    if ($args[0] -eq '--frame-attribution' -and $args[4] -eq 'Warp') { $report['timing']['renderer'] = 'WARP'; $report['timing']['adapter']['software'] = $true }
     [IO.File]::WriteAllText($args[1], (ConvertTo-Json -Depth 20 -Compress -InputObject $report))
     $global:LASTEXITCODE = 0
 }
@@ -363,6 +388,24 @@ Invoke-TestCase 'runner: host observations of exactly one sample are one sample,
     Assert-Equal 2 (Get-HostLoad $now.AddSeconds(1) $now.AddSeconds(1)).samples 'two samples are two'
 }
 
+Invoke-FixtureCase 'runner: process names do not count as owned CPU' {
+    param($root)
+    $parsed = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repository 'performance-attribution.ps1'), [ref]$null, [ref]$null)
+    $function = $parsed.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Update-HostObservations' }, $true)
+    . ([scriptblock]::Create($function.Extent.Text))
+    $script:ObserverOffset = 0L
+    $script:ObserverRemainder = ''
+    $script:ObserverSamples = [Collections.Generic.List[object]]::new()
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $now = [DateTime]::UtcNow
+    $sample = @{ utc = $now.ToString('o'); idle100ns = 10; kernelIncludingIdle100ns = 100; user100ns = 0; observerPid = 2147483645
+        processes = @(@{ pid = 2147483646; name = 'DxUi.ControlTests'; cpuTicks = 200 }, @{ pid = 2147483647; name = 'DxUi.ControlTests'; cpuTicks = 100 }) }
+    Set-FixtureFile $root 'observer.jsonl' ((ConvertTo-Json -Compress -Depth 4 -InputObject $sample) + "`n")
+    Update-HostObservations (Join-Path $root 'observer.jsonl') @{ processId = 2147483647; startedUtc = $now.AddSeconds(-1); completedUtc = $now.AddSeconds(1) }
+    Assert-Equal 1 $script:ObserverSamples[0].own.Count 'the identically named unrelated process stays in foreign load'
+    Assert-Equal 2147483647 ([int]$script:ObserverSamples[0].own[0].pid) 'only the exact launched process is excluded'
+}
+
 Invoke-FixtureCase 'runner: a receipt whose frames did no work is never published and the run fails' {
     param($root)
     New-AttributionRunnerFixture $root
@@ -381,6 +424,25 @@ Invoke-FixtureCase 'runner: a receipt whose frames did no work is never publishe
     Assert-True (-not $rejected.cases[0].attempts.timing[2].clean -and $rejected.cases[0].attempts.timing[0].problem.Contains('frames did work')) 'each attempt says why it was not clean'
     Assert-Equal 4 ([int]$rejected.retries.used) 'retries used'
     Assert-Equal 0 @(Get-Calls $root | Where-Object { $_ -like 'powercfg:/setactive*' }).Count 'the scheme is never switched'
+}
+
+Invoke-FixtureCase 'runner: missing present metrics block admission' {
+    param($root)
+    New-AttributionRunnerFixture $root
+    Set-FixtureFile $root 'power.txt' $script:HighPerformance
+    Set-FixtureFile $root 'missing-metrics.txt' 'yes'
+    $run = Invoke-AttributionRunner $root @{ Purpose = 'Receipt'; Cases = @('FX12 present'); MaxPassAttempts = 1 }
+    Assert-True ($run.Exit -ne 0 -and $run.Text.Contains('exactly one Present metric')) "missing metrics were admitted: $($run.Text)"
+    $rejected = Get-FixtureJson $root 'out/attribution.rejected.json'
+    Assert-Equal 1 ([int]$rejected.cases[0].present.framesWithoutMetrics) 'the rejected output retains the lost metric count'
+}
+
+Invoke-FixtureCase 'runner: a raw pass must match the requested duration' {
+    param($root)
+    New-AttributionRunnerFixture $root
+    Set-FixtureFile $root 'short-report.txt' 'yes'
+    $run = Invoke-AttributionRunner $root @{ Purpose = 'Smoke'; Cases = @('FX12 present'); Seconds = 1; IdlePreflight = 'Record' }
+    Assert-True ($run.Exit -ne 0 -and $run.Text.Contains('requested frame count or duration')) "short Present report was accepted: $($run.Text)"
 }
 
 Invoke-FixtureCase 'runner: -SkipWindow leaves out the window-host cases' {
@@ -442,6 +504,10 @@ Invoke-FixtureCase 'runner: -CaseSet Decision measures the two decision cases, a
     Assert-Equal 'first' $receipt.cases[@($receipt.cases | ForEach-Object id).IndexOf('FX12@uhd-192dpi full')].origin.timing 'reused passes name their run'
     Assert-Equal 'second' $receipt.cases[0].origin.timing 'new passes name this run'
     Assert-Equal 'first' $receipt.resumedFrom[0].runId 'the resumed run is recorded'
+    $changed = $partial.cases[0].raw.timing.report
+    [IO.File]::AppendAllText($changed, ' ')
+    $third = Invoke-AttributionRunner $root @{ Purpose = 'Receipt'; CaseSet = 'Decision'; OutputDirectory = (Join-Path $root 'third'); ResumeFrom = @((Join-Path $root 'first')) }
+    Assert-True ($third.Exit -ne 0 -and $third.Text.Contains('raw report hash changed')) "changed raw report was reused: $($third.Text)"
 }
 
 Invoke-FixtureCase 'runner: a run of another build or an old run is never resumed' {
