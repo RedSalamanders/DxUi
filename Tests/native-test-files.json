@@ -274,6 +274,7 @@
   "Tests/Support/Support.Tests.CountingWriteFactory.h",
   "Tests/Support/Support.Tests.DesktopLease.h",
   "Tests/Support/Support.Tests.DumpReader.h",
+  "Tests/Support/Support.Tests.DxgiAdapter.h",
   "Tests/Support/Support.Tests.EmbeddedClock.h",
   "Tests/Support/Support.Tests.FailureHost.h",
   "Tests/Support/Support.Tests.FailureReports.h",

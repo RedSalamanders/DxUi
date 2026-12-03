@@ -3,9 +3,9 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls.Tests.PresentedFrame.h"
 #include "Controls/DxUi.Internal.h"
 #include "Embedded.Tests.PerformanceFixtureFx1.h"
-#include "Support.Tests.DxgiAdapter.h"
 #include "Support.Tests.FrameVerifier.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/FramePacing.Tests.Hooks.h"
@@ -191,23 +191,9 @@ enum class Outcome : uint8_t
 
 [[nodiscard]] bool IsSoftwareAdapter(DxUi::ControlHost& host)
 {
-    ID2D1DeviceContext* const context = host.GetDeviceContext();
-    Require(context != nullptr, "the partial-present host has a device context");
-    wil::com_ptr_nothrow<ID2D1Device> device;
-    context->GetDevice(device.put());
-    wil::com_ptr_nothrow<ID2D1Device2> device2;
-    RequireSucceeded(device.query_to(device2.put()), "query the Direct2D device");
-    wil::com_ptr_nothrow<IDXGIDevice> dxgi;
-    RequireSucceeded(device2->GetDxgiDevice(dxgi.put()), "read the DXGI device");
-    wil::com_ptr_nothrow<IDXGIAdapter> adapter;
-    RequireSucceeded(dxgi->GetAdapter(adapter.put()), "read the adapter");
-    DXGI_ADAPTER_DESC description{};
-    RequireSucceeded(adapter->GetDesc(&description), "read the adapter description");
-    std::string name;
-    for (const wchar_t ch : std::wstring_view(description.Description))
-        name.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
-    std::cerr << std::format("    [W4.9] adapter \"{}\" vendor 0x{:04X}\n", name, description.VendorId);
-    return DxUi::TestSupport::IsSoftwareAdapter(description);
+    const auto adapter = PresentedFrameTests::ReadAdapterIdentity(host);
+    std::cerr << std::format("    [W4.9] adapter \"{}\" vendor 0x{:04X}\n", adapter.description, adapter.vendorId);
+    return adapter.software;
 }
 
 // Runs `body` on a fresh thread that blocks activation (the thread's native device pool starts empty, so a WARP request is
