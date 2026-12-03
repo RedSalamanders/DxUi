@@ -4,6 +4,7 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Advance the shared CI engine pin and workflow callers to d8ace293, which archives the completed ecosystem audit.
 - Record the ecosystem audit plan for paint and host lifetime, accessible scroll geometry, text shaping, and API 6 producer and receiving qualification.
 - Check the repository's member naming configuration and vcpkg baseline in compiler-free PR CI. Use the reviewed restore workflow for vcpkg registry updates.
 - Document who trims the graphics device of an embedded view: a view makes one surface per pixel size, a driver may
