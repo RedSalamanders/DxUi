@@ -18,6 +18,7 @@
 #include "Controls.Tests.PerformanceFixtures.h"
 #include "Controls.Tests.PresentedFrame.h"
 #include "Embedded.Tests.PerformanceFixtureCatalog.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/Trace.h"
 #include "Support/WorkCounters.h"
@@ -655,7 +656,7 @@ struct MemorySnapshot
     if (! hardware || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) || FAILED(factory->EnumAdapters1(0u, adapter.put())))
         return adapter3;
     DXGI_ADAPTER_DESC1 description{};
-    if (SUCCEEDED(adapter->GetDesc1(&description)) && (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0u)
+    if (SUCCEEDED(adapter->GetDesc1(&description)) && ! DxUi::TestSupport::IsSoftwareAdapter(description))
         static_cast<void>(adapter.query_to(adapter3.put()));
     return adapter3;
 }

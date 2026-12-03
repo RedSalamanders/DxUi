@@ -27,10 +27,12 @@
 #include "Controls.Tests.HeapRetention.h"
 
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls.Tests.PresentedFrame.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
 #include "Embedded.Tests.PerformanceFixtureFx13.h"
 #pragma warning(pop)
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support.Tests.HeapWalk.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/Trace.h"
@@ -368,7 +370,10 @@ struct AdapterResult
         result.idleAboveEntry.push_back(Above(run.At("idle").privateBytes, run.At("entry").privateBytes));
         result.hiddenAbovePreShow.push_back(Above(run.At("hidden").privateBytes, run.At("built").privateBytes));
         result.hiddenAboveDevice.push_back(Above(run.At("hidden").privateBytes, run.At("device").privateBytes));
-        result.invalid.push_back(InvalidReason(run));
+        std::string invalid = InvalidReason(run);
+        if (invalid.empty() && run.software == hardware)
+            invalid = hardware ? "a software adapter supplied the requested hardware run" : "a hardware adapter supplied the requested WARP run";
+        result.invalid.push_back(std::move(invalid));
         result.runs.push_back(std::move(run));
     }
     return true;
@@ -414,8 +419,9 @@ void PrintAdapter(const AdapterResult& result, int idleSeconds)
                                  result.invalid[index].empty() ? std::string("a valid measurement") : "NOT A VALID MEASUREMENT: " + result.invalid[index]);
     }
     // The gate is judged on the hardware adapter; WARP's figures are recorded, not judged (no verdict).
-    const auto judged               = [&](uint64_t bound) { return result.hardware ? std::optional<uint64_t>(bound) : std::nullopt; };
-    const std::string_view recorded = result.hardware ? "" : " (recorded, not judged)";
+    const bool judge                = result.hardware && result.Valid();
+    const auto judged               = [&](uint64_t bound) { return judge ? std::optional<uint64_t>(bound) : std::nullopt; };
+    const std::string_view recorded = judge ? "" : " (recorded, not judged)";
     PrintLine(adapter,
               std::format("restated G13, idle native window ({} s) private above its device stack (idle minus stack){}", idleSeconds, recorded),
               result.idleAboveStack,
@@ -466,7 +472,8 @@ void WriteList(std::ostream& output, const char* name, const std::vector<int64_t
 
 void WriteAdapterJson(std::ostream& output, const AdapterResult& result)
 {
-    output << "{\"adapter\":\"" << (result.hardware ? "hardware" : "WARP") << "\",\"judged\":" << (result.hardware ? "true" : "false") << ",\"runs\":[";
+    output << "{\"adapter\":\"" << (result.hardware ? "hardware" : "WARP") << "\",\"judged\":" << (result.hardware && result.Valid() ? "true" : "false")
+           << ",\"runs\":[";
     for (size_t index = 0u; index < result.runs.size(); ++index)
     {
         const std::string& invalid = result.invalid[index];
@@ -502,7 +509,7 @@ void RunGate(bool hardware)
         return;
     AdapterResult result;
     Require(RunAdapter(hardware, kGateRuns, kGateIdleSeconds, result), "every heap retention child completes");
-    if (hardware && result.runs.front().software)
+    if (hardware && std::ranges::all_of(result.runs, &ChildRun::software))
     {
         SkipDxUiTest("no hardware adapter: the hardware heap retention clause is judged on a hardware adapter");
         return;
@@ -564,7 +571,20 @@ struct BareStack
                                               nullptr,
                                               stack.context.put());
     deviceUs              = MicrosecondsSince(start);
-    return SUCCEEDED(created);
+    if (FAILED(created))
+        return false;
+
+    wil::com_ptr_nothrow<IDXGIDevice> device;
+    wil::com_ptr_nothrow<IDXGIAdapter> adapter;
+    wil::com_ptr_nothrow<IDXGIAdapter1> adapter1;
+    DXGI_ADAPTER_DESC1 description{};
+    if (FAILED(stack.device.query_to(device.put())) || FAILED(device->GetAdapter(adapter.put())) || FAILED(adapter.query_to(adapter1.put())) ||
+        FAILED(adapter1->GetDesc1(&description)) || DxUi::TestSupport::IsSoftwareAdapter(description) == hardware)
+    {
+        std::fputs("heap retention bare child: could not verify the requested DXGI adapter type.\n", stderr);
+        return false;
+    }
+    return true;
 }
 
 [[nodiscard]] bool CreateBareDirect2D(BareStack& stack) noexcept
@@ -800,14 +820,11 @@ int RunHeapRetentionChild(int argc, wchar_t** argv)
             return 1;
         }
         Measure(steps[count++], "built", *heap);
-        const auto video = [&](StepFigures& figures)
+        const auto video = [](StepFigures& figures)
         {
             DxUi::NativeVideoMemory memory;
             if (DxUi::QueryNativeVideoMemory(memory))
-            {
                 figures.localVideoBytes = memory.localUsageBytes;
-                software                = memory.softwareAdapter;
-            }
         };
         // The device stack alone, before any swap chain or frame (restated G13 line's reference point).
         if (! DxUi::PresentedFrameAccess::EnsureDeviceStackForTest(window.Host()) || presents.presents != 0u)
@@ -862,6 +879,15 @@ int RunHeapRetentionChild(int argc, wchar_t** argv)
         Wait(window, 2'000u);
         Measure(steps[count], "rehidden", *heap);
         video(steps[count++]);
+        // Inspect the adapter after the last sample so the identity diagnostics stay outside the measured workload.
+        const auto adapter = PresentedFrameTests::ReadAdapterIdentity(window.Host());
+        software           = adapter.software;
+        std::fprintf(stderr,
+                     "heap retention child adapter %s (0x%04X:0x%04X, %s).\n",
+                     adapter.description.c_str(),
+                     adapter.vendorId,
+                     adapter.deviceId,
+                     software ? "software" : "hardware");
         if (guard.BlockedActivationCount() != 0u || guard.BlockedFocusCount() != 0u)
             std::fprintf(stderr,
                          "heap retention child: the guard refused %llu activations and %llu focus transfers.\n",

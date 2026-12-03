@@ -4,6 +4,7 @@
 #include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.RetainedCaches.h"
 #include "GraphicsFixture.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/WorkCounters.h"
 
@@ -693,7 +694,7 @@ struct ProcessMemory
     {
         memory.localBytes    = local.CurrentUsage;
         memory.nonLocalBytes = nonLocal.CurrentUsage;
-        memory.hardware      = (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0u;
+        memory.hardware      = ! DxUi::TestSupport::IsSoftwareAdapter(description);
     }
     PROCESS_MEMORY_COUNTERS_EX counters{};
     counters.cb = sizeof(counters);

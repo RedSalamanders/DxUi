@@ -3,6 +3,8 @@
 // Test fixtures only: the D3D11 timestamp queries, the staging pixel and the thread pinning below never enter the
 // library's rendering paths. This header is not a paired-benchmark input: older baseline trees never compile it,
 // so it may use the current library freely. Requires GraphicsFixture, Check and Hr from its includer.
+#include "Support.Tests.DxgiAdapter.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -401,7 +403,7 @@ inline AdapterIdentity DescribeAdapter(ID3D11Device* device)
     identity.luid        = desc.AdapterLuid;
     identity.vendorId    = desc.VendorId;
     identity.deviceId    = desc.DeviceId;
-    identity.software    = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u;
+    identity.software    = DxUi::TestSupport::IsSoftwareAdapter(desc);
     identity.videoBytes  = desc.DedicatedVideoMemory;
     LARGE_INTEGER version{};
     if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version)))

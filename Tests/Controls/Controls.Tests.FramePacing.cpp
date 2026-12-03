@@ -2,6 +2,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.PerformanceFixtures.h"
+#include "Support.Tests.DxgiAdapter.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // scenarios and ports are never copied
 #include "Embedded.Tests.PerformanceFixtureFx1.h"
@@ -983,7 +984,7 @@ void TestFramePacingSampleTimeIsTargetTimeOnHardware()
     wil::com_ptr<IDXGIAdapter1> adapter;
     DXGI_ADAPTER_DESC1 description{};
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) || FAILED(factory->EnumAdapters1(0u, adapter.put())) ||
-        FAILED(adapter->GetDesc1(&description)) || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u)
+        FAILED(adapter->GetDesc1(&description)) || DxUi::TestSupport::IsSoftwareAdapter(description))
     {
         std::cout << "    [CAPABILITY SKIP] W3.6 hardware pacing: no hardware adapter\n";
         return;

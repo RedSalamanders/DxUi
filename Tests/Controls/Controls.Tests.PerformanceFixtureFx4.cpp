@@ -42,6 +42,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "GraphicsFixture.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support/AnimationDispatcher.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // definitions are never copied
@@ -95,7 +96,7 @@ constexpr int kWorkAreaMarginPx     = 32;
     record.description += " (popup windows: the thread's shared native device stack, hardware first, WARP fallback)";
     record.vendorId   = description.VendorId;
     record.deviceId   = description.DeviceId;
-    record.software   = (description.Flags & static_cast<UINT>(DXGI_ADAPTER_FLAG_SOFTWARE)) != 0u;
+    record.software   = DxUi::TestSupport::IsSoftwareAdapter(description);
     record.videoBytes = description.DedicatedVideoMemory;
     LARGE_INTEGER driver{};
     if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver)))

@@ -5,6 +5,7 @@
 #include "Controls.Tests.MenuPopupReadiness.h"
 #include "Controls/DxUi.Internal.h"
 #include "Embedded.Tests.PerformanceFixtureFx1.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support.Tests.FrameVerifier.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/FramePacing.Tests.Hooks.h"
@@ -206,7 +207,7 @@ enum class Outcome : uint8_t
     for (const wchar_t ch : std::wstring_view(description.Description))
         name.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
     std::cerr << std::format("    [W4.9] adapter \"{}\" vendor 0x{:04X}\n", name, description.VendorId);
-    return description.VendorId == 0x1414u;
+    return DxUi::TestSupport::IsSoftwareAdapter(description);
 }
 
 // Runs `body` on a fresh thread that blocks activation (the thread's native device pool starts empty, so a WARP request is

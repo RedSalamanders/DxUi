@@ -5,6 +5,7 @@
 // buffer read before the last Present still holds an older frame outside B. Read through the non-activating presented-image
 // capture of Support.Tests.PresentedWindowCapture.h on WARP and on the default hardware adapter, in both presentation modes.
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support.Tests.FrameVerifier.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 
@@ -250,8 +251,7 @@ struct AdapterIdentity
         identity.description.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
     identity.vendorId = description.VendorId;
     identity.deviceId = description.DeviceId;
-    // The Microsoft Basic Render Driver (vendor 0x1414) is software whether or not it reports the flag.
-    identity.software = (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u || description.VendorId == 0x1414u;
+    identity.software = DxUi::TestSupport::IsSoftwareAdapter(description);
     LARGE_INTEGER umd{};
     if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
     {

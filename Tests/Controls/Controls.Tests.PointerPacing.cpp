@@ -2,6 +2,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.GridScrollScenario.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support/Trace.h"
 #include "Support/WorkCounters.h"
 
@@ -746,7 +747,7 @@ void TestPointerPacingInputToPresentOnHardware()
     wil::com_ptr<IDXGIAdapter1> adapter;
     DXGI_ADAPTER_DESC1 description{};
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) || FAILED(factory->EnumAdapters1(0u, adapter.put())) ||
-        FAILED(adapter->GetDesc1(&description)) || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u)
+        FAILED(adapter->GetDesc1(&description)) || DxUi::TestSupport::IsSoftwareAdapter(description))
     {
         std::cout << "    [CAPABILITY SKIP] W3.7 input to present: no hardware adapter\n";
         return;

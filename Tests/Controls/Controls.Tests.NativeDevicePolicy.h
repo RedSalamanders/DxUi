@@ -1,5 +1,6 @@
 #pragma once
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support/NativeRendering.h"
 #include <d2d1_3.h>
 #include <dxgi1_6.h>
@@ -119,7 +120,7 @@ inline void TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLos
                 RequireSucceeded(adapter.query_to(adapter1.put()), "read native adapter description");
                 DXGI_ADAPTER_DESC1 description{};
                 RequireSucceeded(adapter1->GetDesc1(&description), "read native adapter flags");
-                return (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                return DxUi::TestSupport::IsSoftwareAdapter(description);
             };
             Require(isSoftware(peer.Host()) && isSoftware(defaultOwner.Host()), "explicit and inherited native hosts use actual software adapters");
             const auto generation = peer.Host().GetResourceGeneration();

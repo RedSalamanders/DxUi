@@ -2,6 +2,8 @@
 // Memory metrics (performance and motion plan W0.3): control size probes, the retained-resource statistics of
 // EmbeddedStatistics, and the teardown accounting of the ComplexUi fixture (FX5). Included once, from
 // Embedded.Tests.Embedded.cpp, after the benchmark instrument whose counting operator new it reads.
+#include "Support.Tests.DxgiAdapter.h"
+
 #include <d3d11sdklayers.h>
 #include <dxgi1_4.h>
 
@@ -321,7 +323,7 @@ inline VideoMemory QueryVideoMemory(IDXGIAdapter3* adapter)
     VideoMemory memory{};
     DXGI_ADAPTER_DESC1 desc{};
     Hr(adapter->GetDesc1(&desc), "memory receipt adapter description");
-    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+    if (DxUi::TestSupport::IsSoftwareAdapter(desc))
         return memory;
     memory.applicable = true;
     Hr(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory.local), "memory receipt local video memory");
