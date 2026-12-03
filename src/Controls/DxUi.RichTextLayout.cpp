@@ -436,8 +436,9 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
         std::size_t covered = 0u;
         for (const auto& run : projection.runs)
         {
+            next->stackedCaretBoxes =
+                next->stackedCaretBoxes && run.start == covered && run.flags == projection.runs.front().flags && run.heading == projection.runs.front().heading;
             covered += run.length;
-            next->stackedCaretBoxes = next->stackedCaretBoxes && run.flags == projection.runs.front().flags && run.heading == projection.runs.front().heading;
         }
         next->stackedCaretBoxes = next->stackedCaretBoxes && covered == projection.text.size();
     }

@@ -7104,7 +7104,7 @@ void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noex
 }
 } // namespace
 
-void ControlHost::DiscardDeviceResources() noexcept
+void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
 {
     // W9.2: the frame in flight draws with this device context: it is discarded when that frame has ended.
     if (_frameInFlight)
@@ -7116,8 +7116,11 @@ void ControlHost::DiscardDeviceResources() noexcept
     EndPointerHitEvent();
     if (HitRevisionSiteLive(HitRevisionSite::DeviceLoss))
         AdvanceHitRevision();
-    CancelPreparedContent();
-    CancelPreparedVisualContent();
+    if (cancelPrepared)
+    {
+        CancelPreparedContent();
+        CancelPreparedVisualContent();
+    }
     ++_resourceGeneration;
     _contentGeometryChanged = false;
     if (_d2dContext || _targetBitmap || _swapChain || _d3dContext)

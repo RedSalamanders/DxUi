@@ -317,35 +317,38 @@ HRESULT EmbeddedHost::ReplaceDevice(std::shared_ptr<GraphicsDevice> graphics) no
     const auto finishReplacement      = wil::scope_exit([this]() noexcept { _replacingDevice = false; });
     const auto attachmentIsCurrent    = [&]() noexcept { return _state.get() == attachedState && _attachmentRevision == attachmentRevision && ! _detaching; };
     const auto operationIsCurrent     = [&]() noexcept { return attachmentIsCurrent() && _operationRevision == operationRevision; };
+    auto& g                           = *graphics->_state;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+    RETURN_IF_FAILED(CountedCreateDeviceContext(g.d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()));
     ReleaseSurface();
     if (! operationIsCurrent())
         return E_ABORT;
-    auto& s = *attachedState;
-    auto& g = *graphics->_state;
-    s.graphics.reset();
-    _host.DiscardDeviceResources();
+    // ReleaseSurface already cancelled visual preparation. Content cancellation can retire this attachment as well.
+    _host.CancelPreparedContent();
     if (! operationIsCurrent())
         return E_ABORT;
+    _host.DiscardDeviceResources(false);
+    auto& s              = *attachedState;
     _host._d3dDevice     = g.device.get();
     _host._d2dFactory    = g.factory.get();
     _host._d2dDevice     = g.d2d.get();
     _host._dwriteFactory = g.write.get();
+    g.device->GetImmediateContext(_host._d3dContext.put());
+    _host._d2dContext = std::move(context);
+    _host.ResetTextRenderingBinding();
+    _host._d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+    _host._d2dContext->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    s.graphics = std::move(graphics);
     ++_host._typographyRevision;
     // Text measured through the old factory no longer counts: the next preparation lays the content out again, as a DPI
     // change does, instead of keeping the old geometry until some other change asks for layout.
     if (_host._root)
         ControlModelQueryAccess::RequestIntrinsicLayoutOfTree(*_host._root);
-    g.device->GetImmediateContext(_host._d3dContext.put());
-    RETURN_IF_FAILED(CountedCreateDeviceContext(g.d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, _host._d2dContext.put()));
-    _host.ResetTextRenderingBinding();
-    _host._d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
-    _host._d2dContext->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    if (! _host.EnsureDeviceIndependentResources())
-        return E_FAIL;
     if (! operationIsCurrent())
         return E_ABORT;
+    if (! _host.EnsureDeviceIndependentResources())
+        return E_FAIL;
     _host.RecreateBrushCache();
-    s.graphics = std::move(graphics);
     if (s.prepareCallActive)
     {
         // This frame belongs to the retired resource epoch. Queue one owner
@@ -392,7 +395,7 @@ HRESULT EmbeddedHost::SetTextRenderingMonitor(HMONITOR monitor) noexcept
 }
 void EmbeddedHost::RequestPreparation(uint8_t traceFrameReason) noexcept
 {
-    if (! _state || _detaching || ! _state->visible || _state->zeroSized || _state->preparing || _state->preparationRequested ||
+    if (! _state || _detaching || _replacingDevice || ! _state->visible || _state->zeroSized || _state->preparing || _state->preparationRequested ||
         ! _state->callbacks.requestPreparation)
         return;
     if (InputScope::Active(*this))
@@ -1056,8 +1059,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                     return E_ABORT;
             }
         }
-        // A preparation that is likely to paint a region only keeps the cache frame (W4.10); one that turns out whole after layout
-        // merely skips one trim.
+        // A likely regional paint normally keeps the cache frame (W4.10). The caches age even on a regional frame when
+        // they exceed their bounds. A frame that turns out whole after layout may skip one ordinary trim.
         _host.TrimCaches(! surfaceReusable || _host._paintRegion.full);
         if (! preparationIsCurrent())
             return E_ABORT;
@@ -1271,7 +1274,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 {
                     if (! regionFrame)
                         return paintArea(surfaceDip, false);
-                    const float toDip = 96.0f / dpi;
+                    const float toDip         = 96.0f / dpi;
+                    const auto clearPaintArea = wil::scope_exit([&]() noexcept { PaintExtentAccess::SetPaintArea(_host, nullptr); });
                     for (size_t index = 0u; index < region.count; ++index)
                     {
                         const RECT& rect = region.rects[index];
@@ -1280,7 +1284,6 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                                         true))
                             return false;
                     }
-                    PaintExtentAccess::SetPaintArea(_host, nullptr);
                     return true;
                 });
                 if (! preparationIsCurrent())

@@ -7488,7 +7488,7 @@ private:
     static void GiveOwedUnseenTrim() noexcept;
     // W9.2: the frame in flight has ended: what a message delivered during it asked to release, discard or resize is done now.
     void EndFrameInFlight() noexcept;
-    void DiscardDeviceResources() noexcept;
+    void DiscardDeviceResources(bool cancelPrepared = true) noexcept;
     void RecreateBrushCache() const;
     // A frame that paints only a region (W4.10) passes false: it neither starts a new cache frame nor trims, so the entries
     // of the controls outside the region stay.

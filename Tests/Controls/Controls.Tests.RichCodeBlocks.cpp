@@ -2,6 +2,7 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls/DxUi.PreparedLayoutAccess.h"
 #include "Controls/DxUi.RichCodeLayoutCache.h"
+#include "Controls/DxUi.RichEditorLayout.h"
 #include "Controls/DxUi.RichLayoutOptions.h"
 #include "GraphicsFixture.h"
 #include "Support.Tests.RichSemanticGeometry.h"
@@ -482,6 +483,70 @@ void TestRichCodeBlockLayoutsAreSharedAcrossEdits()
     Require(mixed.numbers == 1200u + 5u, "a wider gutter is another format: the short fences' numbers are built again for it");
 }
 
+void TestRichCodeBlockFreshGeometryRestartsSameRequest()
+{
+    const auto factory  = RichSemanticGeometryTests::Factory();
+    const auto document = SemanticOf(CodeSource(40u, 5u, 10u));
+    const auto options  = CodeOptions();
+    PreparedSemanticGeometry geometry;
+    Require(Prepare(geometry, factory.get(), document, options).numbers == 40u, "the semantic geometry and its code cache are already published");
+    Require(geometry.Begin(factory.get(), document, options) == LayoutPreparationStatus::Complete, "an ordinary identical request reuses the publication");
+
+    DxUi::Detail::SetFreshPreparationForTest(true);
+    const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetFreshPreparationForTest(false); });
+    Require(geometry.Begin(factory.get(), document, options) == LayoutPreparationStatus::Pending, "fresh mode does not acknowledge the old publication");
+    const DxUi::Detail::WorkCounterScope staged;
+    for (std::size_t turn = 0u; turn < 128u && ! staged.Delta().rich.codeNumberLayouts; ++turn)
+        Require(geometry.Advance({1u, 4096u}).status == LayoutPreparationStatus::Pending, "fresh preparation yields while staging code layouts");
+    Require(staged.Delta().rich.codeNumberLayouts != 0u, "the first fresh request has staged code work");
+
+    const auto rebuilt = Prepare(geometry, factory.get(), document, options);
+    Require(rebuilt.numbers == 55u && rebuilt.badges == 3u && geometry.ReusedBoxCount() == 0u,
+            "the identical fresh request restarts without coalescing old work or reusing its boxes, numbers, or badges");
+}
+
+void TestRichCodeBlockPartialSourceSwitchKeepsSemanticGeometry()
+{
+    using Detail::DocumentViewport;
+    using Detail::RichEditorLayout;
+    const auto factory = RichSemanticGeometryTests::Factory();
+    const auto options = CodeOptions();
+    Document original(Fence(L"cpp", 10u));
+    const auto semantic = SemanticOf(original.Text());
+    RichEditorLayout layout;
+    Require(layout.BeginPreparation(factory.get(), original.Snapshot(), original.Revision(), ViewMode::Rich, options, semantic) ==
+                LayoutPreparationStatus::Pending,
+            "the initial semantic geometry stages");
+    for (std::size_t turn = 0u; turn < 128u && layout.HasPendingPreparation(); ++turn)
+        Require(layout.AdvancePreparation().status != LayoutPreparationStatus::Failed, "the initial semantic geometry advances");
+    const auto* published = layout.SemanticGeometry();
+    const auto entries    = layout.CodeLayoutCacheEntries();
+    Require(published && entries == 11u, "the semantic code geometry and its ten numbers and badge are published");
+    const auto completeGeneration = layout.Generation();
+
+    Document source(LatinLines(600));
+    Require(layout.BeginPreparation(factory.get(), source.Snapshot(), source.Revision(), ViewMode::Source, options) == LayoutPreparationStatus::Pending,
+            "a large Source layout stages a viewport-first switch");
+    for (std::size_t turn = 0u; turn < 128u && ! layout.Partial(); ++turn)
+        Require(layout.AdvancePreparation({1u, 4096u}, DocumentViewport::Of(0.0f, 90.0f)).status == LayoutPreparationStatus::Pending,
+                "the Source switch yields until the first viewport is prepared");
+    CaretGeometry caret{};
+    float partialTop{};
+    Require(layout.Partial() && layout.TakeViewportPublication() && ! layout.Ready() && ! layout.SemanticGeometry() &&
+                layout.TryCaret(0u, caret) == E_UNEXPECTED && layout.PartialSourceTop(0u, partialTop) == S_OK,
+            "only the laid viewport is available during the partial Source switch");
+    Require(layout.Generation() == completeGeneration + 1u && layout.CodeLayoutCacheEntries() == entries,
+            "the partial Source publication retains the previous code cache");
+    Require(layout.AdvancePreparation({0u, 1u}).result == E_INVALIDARG && layout.Partial() && layout.CodeLayoutCacheEntries() == entries,
+            "a refused budget preserves the staged viewport and prior semantic cache for retry");
+
+    layout.CancelPreparation();
+    Require(! layout.HasPendingPreparation() && ! layout.Partial() && ! layout.TakeViewportPublication() && layout.Ready() &&
+                layout.SemanticGeometry() == published && &published->Document() == semantic.get() && layout.TryCaret(0u, caret) == S_OK &&
+                layout.Generation() == completeGeneration + 2u && layout.CodeLayoutCacheEntries() == entries,
+            "cancelling the partial Source switch restores the exact semantic geometry and its cache");
+}
+
 // A change of anything a number or badge layout is made from is a different layout, never a stale one: after each change the
 // geometry draws exactly the numbers a geometry with no cache draws.
 void TestRichCodeBlockLayoutsAreNeverStale()
@@ -721,6 +786,14 @@ void TestRichCodeBlockStackedGateAndMixedRunSizes()
             "one style in natural spacing searches whatever its script");
     Require(! Detail::PreparedLayoutAccess::CaretBoxesStacked(*Prepared(factory.get(), hebrew + hebrew, NarrowOptions(1.65f))),
             "one style in uniform spacing searches only printable ASCII");
+
+    Document gap(L"AAAA\nBBBB\n");
+    auto projection = Project(gap.Snapshot(), gap.Revision(), ViewMode::Source);
+    projection.runs = {{0u, 5u, Regular, 1u}, {0u, 5u, Regular, 1u}};
+    PreparedLayout overlapping;
+    Require(SUCCEEDED(overlapping.TryPrepare(factory.get(), std::move(projection), NarrowOptions(1.0f))) &&
+                ! Detail::PreparedLayoutAccess::CaretBoxesStacked(overlapping),
+            "overlapping heading styles and an unstyled gap still prepare, but their summed lengths do not prove stacked caret boxes");
 }
 
 // The document-level query: chunks whose caret boxes are stacked are searched, the others stepped; both equal stepping
@@ -813,6 +886,8 @@ void RunRichCodeBlockTests()
     DXUI_RUN_TEST(TestRichCodeBlockVisibleRangeOfTheLargestLayouts);
     DXUI_RUN_TEST(TestRichCodeBlockSemanticVisibleRangesEqualTheFullScan);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutsAreSharedAcrossEdits);
+    DXUI_RUN_TEST(TestRichCodeBlockFreshGeometryRestartsSameRequest);
+    DXUI_RUN_TEST(TestRichCodeBlockPartialSourceSwitchKeepsSemanticGeometry);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutsAreNeverStale);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutCacheIsBounded);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutCacheCancellationAndTypography);

@@ -3310,8 +3310,8 @@ const Control* LayoutScopeAccess::TopmostIncompleteAncestor(const Control& contr
 // or (`check`) whose results are unchanged under every constraint the current layout consumed from it, stops the propagation;
 // otherwise its parent's revision moves and the parent is checked. Below an owner whose latest arrangement did not succeed
 // nothing is a cutoff point: the propagation reaches that owner, which is laid out again, as the eager invalidation does on any
-// change below it. Returns whether a check measured: application code ran, which may have changed the tree or destroyed any
-// control, so nothing held across that call is used before its lifetime is checked, and what is used is read again.
+// change below it. Returns whether application code may have run. It can change the tree or destroy any control, so
+// recheck lifetimes before reading anything held across the call.
 bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool check) noexcept
 {
     bool ran         = false;
@@ -3361,7 +3361,10 @@ bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool c
             if (Control* const grandparent = parent->_parent)
             {
                 if (check)
+                {
+                    ran = true; // An embedded preparation callback can run even when the cutoff measured nothing.
                     grandparent->InvalidateMeasure();
+                }
                 // A revision read can run inside layout and cannot invoke the preparation callback. The assignment
                 // already requested preparation and marked its paint; any geometry that layout changes adds its own damage.
                 else if (MarkMeasureAncestorsPending(*grandparent))
@@ -3370,32 +3373,6 @@ bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool c
             return ran;
         }
         control = parent;
-    }
-    return ran;
-}
-
-bool LayoutScopeAccess::Resolve(ControlHost& host) noexcept
-{
-    if (host._resolvingDeferredMeasures || host._deferredMeasures.empty())
-        return false;
-    host._resolvingDeferredMeasures = true;
-    const auto done                 = wil::scope_exit([&host]() noexcept { host._resolvingDeferredMeasures = false; });
-    bool ran                        = false;
-    // Each entry is taken out before it is resolved: a measurement may run code that queues again (the loop resolves it next)
-    // or that changes the tree; the entry holds the control by its lifetime.
-    while (! host._deferredMeasures.empty())
-    {
-        ControlHost::DeferredMeasure entry = std::move(host._deferredMeasures.back());
-        host._deferredMeasures.pop_back();
-        if (entry.lifetime.expired() || ! entry.control)
-            continue;
-        Control* const control = entry.control;
-        // An entry of a control that left this host is stale: PropagateHost invalidated the control eagerly, and the flag, if
-        // set, belongs to an entry its new host queued since. Only the host the control is attached to may consume it.
-        if ((control->_layoutFlags & kMeasureDeferred) == 0u || control->_host != &host)
-            continue;
-        control->_layoutFlags = static_cast<uint8_t>(control->_layoutFlags & ~kMeasureDeferred);
-        ran                   = PropagateEntry(host, *control, true) || ran;
     }
     return ran;
 }

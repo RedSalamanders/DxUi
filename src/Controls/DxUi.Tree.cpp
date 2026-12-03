@@ -1616,7 +1616,11 @@ void Tree::Paint(ControlHost& host) const
     }
     // A turning chevron shown again (its row scrolled back or expanded into view) asks for the ticks it went without.
     if (std::exchange(_paintedTurningChevron, paintedTurningChevron) != paintedTurningChevron && paintedTurningChevron)
+    {
         RequestMotionTicks(host);
+        if (! guard.IsCurrent())
+            return;
+    }
 
     if (_reorderDrop.has_value() && dc)
     {

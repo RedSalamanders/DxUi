@@ -1104,6 +1104,7 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
         std::function<void()> paint;
         std::function<void()> overlay;
         std::function<void()> dpi;
+        std::function<void()> cancelContent;
         size_t paintCalls   = 0u;
         size_t overlayCalls = 0u;
     };
@@ -1114,8 +1115,10 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
     class CallbackRoot final : public DxUi::Panel
     {
     public:
-        explicit CallbackRoot(State& state) noexcept : _state(&state)
+        explicit CallbackRoot(State& state, bool canCancelContent = false) noexcept : _state(&state)
         {
+            if (canCancelContent)
+                EnableContentPreparation();
         }
         void Paint(DxUi::ControlHost&) const override
         {
@@ -1136,6 +1139,12 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
         void OnHostDpiChanged(DxUi::ControlHost&) noexcept override
         {
             auto callback = std::move(_state->dpi);
+            if (callback)
+                callback();
+        }
+        void CancelContentPreparation() noexcept override
+        {
+            auto callback = std::move(_state->cancelContent);
             if (callback)
                 callback();
         }
@@ -1195,6 +1204,38 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
         Check(! target && state.overlayCalls == 0u, "the ended draw releases the retired target and dispatches no overlay");
         view.SetVisible(true);
         Hr(view.Prepare(320, 160), "the next visible preparation succeeds with a fresh target");
+    }
+    {
+        State state;
+        DxUi::EmbeddedHost view;
+        size_t requests      = 0u;
+        const auto callbacks = StoppedTestClock({.context = &requests, .requestPreparation = [](void* context) noexcept { ++*static_cast<size_t*>(context); }});
+        auto root            = std::make_unique<CallbackRoot>(state);
+        static_cast<void>(root->AddChild<DxUi::FlexPanel>());
+        view.Controls().SetRoot(std::move(root));
+        Hr(view.Attach(graphics, callbacks), "attach a tree with intrinsic layout without notifying the caller");
+        Check(requests == 0u, "the intrinsic layout request leaves the initial preparation to the caller");
+        Hr(view.Prepare(320, 160), "prepare before device replacement");
+        const size_t beforeReplacement = requests;
+        Hr(view.ReplaceDevice(graphics), "replace the device of a tree with intrinsic layout");
+        Check(requests == beforeReplacement && view.NeedsPreparation(),
+              "direct replacement leaves the caller's next preparation pending without a mid-replacement wake");
+
+        state.paint = [&]
+        {
+            Hr(view.ReplaceDevice(graphics), "replace the device from the retiring frame's paint callback");
+            Check(requests == beforeReplacement, "replacement during paint requests no wake before that frame unwinds");
+        };
+        Check(view.Prepare(320, 160) == E_ABORT, "retire the frame that replaced its own device");
+        Check(requests == beforeReplacement + 1u, "the retired preparation wakes once after the new device is installed");
+        Hr(view.Prepare(320, 160), "prepare on the replacement context after the recovery wake");
+
+        view.Controls().SetRoot(std::make_unique<CallbackRoot>(state, true));
+        Hr(view.Prepare(320, 160), "prepare a root with a cancellable content callback");
+        state.cancelContent = [&] { view.SetVisible(false); };
+        Check(view.ReplaceDevice(graphics) == E_ABORT, "content cancellation can supersede an in-flight replacement by hiding its view");
+        view.SetVisible(true);
+        Hr(view.Prepare(320, 160), "an aborted replacement leaves the original graphics context usable");
     }
     for (const bool replaceRoot : {false, true})
     {

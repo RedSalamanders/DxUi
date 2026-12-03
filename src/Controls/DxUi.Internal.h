@@ -208,15 +208,7 @@ struct ControlModelQueryAccess
     }
     // Every intrinsic layout of a subtree runs again at the next preparation, as after a DPI change: what it measured
     // through a replaced text factory counts no longer (its records key on the typography revision).
-    static void RequestIntrinsicLayoutOfTree(Control& control) noexcept
-    {
-        control.RequestIntrinsicLayout();
-        for (size_t index = 0u; index < control.GetLogicalChildCount(); ++index)
-        {
-            if (Control* const child = control.GetLogicalChild(index))
-                RequestIntrinsicLayoutOfTree(*child);
-        }
-    }
+    static void RequestIntrinsicLayoutOfTree(Control& control) noexcept;
     // A TabControl's tabs for UI Automation: each tab's title and identity, the part of its header the strip shows, and the
     // gesture that selects one (with its callback, as a click does).
     [[nodiscard]] static std::span<const TabControl::TabItem> Tabs(const TabControl& tabs) noexcept
@@ -692,7 +684,7 @@ struct LayoutScopeAccess final
     }
     // Resolves every queued invalidation of `host` (no-op while resolving or when the queue is empty). The cutoff checks run
     // MeasureOverride, which is application code that may change the tree or destroy any control: a caller holds no pointer or
-    // reference to a control across it and checks a lifetime first afterwards. Returns whether a check measured (ran code).
+    // reference to a control across it and checks a lifetime first afterwards. Returns whether application code may have run.
     static bool Resolve(ControlHost& host) noexcept;
     // Resolves the queued invalidations of `control` and the controls below it without any check (no cutoff besides a
     // declared size, as the eager invalidation): it runs no application code, so a measure revision read (GetMeasureRevision)
@@ -700,7 +692,7 @@ struct LayoutScopeAccess final
     static void ResolveBelowWithoutChecks(ControlHost& host, const Control& control) noexcept;
     // Whether `host`'s queue holds `control` or a control below it.
     [[nodiscard]] static bool HasQueuedAtOrBelow(const ControlHost& host, const Control& control) noexcept;
-    // One entry taken out of the queue (DxUi.cpp); `check` runs the cutoff check. Returns whether a check measured.
+    // One entry taken out of the queue (DxUi.cpp); `check` runs the cutoff check. Returns whether application code may have run.
     static bool PropagateEntry(ControlHost& host, Control& entry, bool check) noexcept;
     // The topmost ancestor of `control` whose latest arrangement did not succeed, or nullptr.
     [[nodiscard]] static const Control* TopmostIncompleteAncestor(const Control& control) noexcept;
@@ -829,6 +821,34 @@ enum class PaintKind : uint8_t
 };
 // The reach of every library control: PaintFocusRing strokes a 2 DIP ring 2 DIP outside the control, 3 DIP in all.
 inline constexpr float kLibraryPaintReachDip = 3.0f;
+inline void ControlModelQueryAccess::RequestIntrinsicLayoutOfTree(Control& control) noexcept
+{
+    ControlHost* const host = control._host;
+    const auto lifetime     = control.GetLifetimeToken();
+    const auto current      = [&]() noexcept { return ! lifetime.expired() && control._host == host; };
+    if (control._intrinsicLayoutEnabled)
+    {
+        // The enclosing resource operation already owns the repaint. Mark layout without a synchronous wake for each control.
+        control._intrinsicAllocationRetryUsed = false;
+        control._intrinsicLayoutPending       = true;
+        LayoutScopeAccess::MarkPending(control);
+        if (host)
+            host->_pendingIntrinsicLayout = true;
+    }
+    const size_t budget = control.GetLogicalChildCount();
+    for (size_t index = 0u; index < budget && current(); ++index)
+    {
+        const size_t count = control.GetLogicalChildCount();
+        if (! current() || index >= count)
+            return;
+        Control* const child = control.GetLogicalChild(index);
+        if (! current())
+            return;
+        if (child)
+            RequestIntrinsicLayoutOfTree(*child);
+    }
+}
+
 struct PaintExtentAccess final
 {
     static constexpr uint8_t kDeclared   = 1u; // Control::_paintFlags: the extent is trusted

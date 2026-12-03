@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -173,6 +174,33 @@ protected:
         result.sizeDip = D2D1::SizeF(10.0f, 10.0f);
         return S_OK;
     }
+};
+
+// An application measurement with one callback, which can run while a sibling's cached result is being read.
+class MeasureCallback final : public Control
+{
+public:
+    mutable std::function<void()> onMeasure;
+    void Touch() noexcept
+    {
+        Assign(_stamp, _stamp + 1u, Affects::Layout);
+    }
+    void Paint(ControlHost&) const override
+    {
+    }
+
+protected:
+    [[nodiscard]] HRESULT MeasureOverride(const MeasureContext&, const LayoutConstraints&, DesiredSize& result) const override
+    {
+        auto action = std::exchange(onMeasure, {});
+        if (action)
+            action();
+        result.sizeDip = D2D1::SizeF(10.0f, 10.0f);
+        return S_OK;
+    }
+
+private:
+    unsigned _stamp = 0u;
 };
 
 // The application callbacks an assignment is made from.
@@ -1105,6 +1133,96 @@ void TestMeasureRevisionReadDoesNotRequestAPreparation()
     });
 }
 
+void TestDeferredCallbackInvalidatesTheArrangeEvenOnAChildCacheHit()
+{
+    WithScopes(true,
+               []
+    {
+        ControlHost host;
+        auto root           = std::make_unique<Panel>();
+        auto* const drawing = root->AddChild<FlexPanel>();
+        auto* const pending = root->AddChild<FlexPanel>();
+        drawing->SetBounds(D2D1::RectF(0, 0, 200, 80));
+        pending->SetBounds(D2D1::RectF(0, 90, 200, 170));
+        drawing->AddChild<NarrowStep>();
+        auto* const callback = pending->AddChild<MeasureCallback>();
+        host.SetRoot(std::move(root));
+        RequireSucceeded(drawing->ApplyLayout(host), "populate the arranged child's measure cache");
+        RequireSucceeded(pending->ApplyLayout(host), "record the other branch's consumed measure");
+
+        callback->onMeasure = [drawing] { RequireSucceeded(drawing->SetGap(7.0f), "replace an input of the interrupted arrangement"); };
+        callback->Touch();
+        const Detail::WorkCounterScope scope;
+        Require(drawing->ApplyLayout(host) == E_ABORT, "the arrangement rejects a deferred callback's mutation despite the child cache hit");
+        Require(drawing->GetGap() == 7.0f && scope.Delta().layout.measureCacheHits != 0u, "the deferred callback ran and the arrange read its cached child");
+        RequireSucceeded(drawing->ApplyLayout(host), "a new arrangement uses the callback's change");
+    });
+}
+
+void TestDeferredCutoffChecksAnInProgressMeasureReader()
+{
+    WithScopes(true,
+               []
+    {
+        ControlHost host;
+        auto root          = std::make_unique<Panel>();
+        auto* const owner  = root->AddChild<FlexPanel>();
+        auto* const probe  = root->AddChild<NarrowStep>();
+        auto* const step   = owner->AddChild<WideStep>();
+        auto* const action = owner->AddChild<MeasureCallback>();
+        owner->SetBounds(D2D1::RectF(0, 0, 600, 100));
+        host.SetRoot(std::move(root));
+        RequireSucceeded(owner->ApplyLayout(host), "record the child's narrow arranged size");
+
+        // The wider measurement reads the step first. The next child edits the step and measures another control to
+        // resolve the change before the owner can store its wide result. The narrow size is still unchanged.
+        action->onMeasure = [step, probe, &host]
+        {
+            step->SetValue(5);
+            static_cast<void>(MeasureAt(*probe, host, 100.0f));
+        };
+        DesiredSize result;
+        const auto constraints = LayoutConstraints::AtMost(700.0f, std::nullopt);
+        Require(owner->Measure(MeasureContext{host}, constraints, result) == E_ABORT,
+                "the deferred check detects a change to the width read by the in-progress measurement");
+        Require(MeasureAt(*owner, host, 700.0f).sizeDip.height >= 50.0f, "the retry measures the step's new height");
+    });
+}
+
+void TestMeasureRejectsADeferredEditBelowAnApplicationContainer()
+{
+    class ApplicationPanel final : public Panel
+    {
+    public:
+        NarrowStep* step   = nullptr;
+        mutable bool armed = false;
+
+    protected:
+        [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override
+        {
+            const HRESULT hr = step->Measure(context, constraints, result);
+            if (std::exchange(armed, false))
+                step->SetValue(3);
+            return hr;
+        }
+    };
+    WithScopes(true,
+               []
+    {
+        ControlHost host;
+        auto root       = std::make_unique<FlexPanel>();
+        auto* const app = root->AddChild<ApplicationPanel>();
+        app->step       = app->AddChild<NarrowStep>();
+        host.SetRoot(std::move(root));
+        app->armed = true;
+        DesiredSize result;
+        const auto constraints = LayoutConstraints::AtMost(150.0f, std::nullopt);
+        Require(app->Measure(MeasureContext{host}, constraints, result) == E_ABORT,
+                "the application container cannot publish a result for a child it changed during measurement");
+        Require(MeasureAt(*app, host, 150.0f).sizeDip.height == 30.0f, "the next measure reports the child's updated content");
+    });
+}
+
 // An unattached FlexPanel has no host interaction revision to reveal a sibling move. The first child's bounds
 // callback moves the second; the outer pass must preserve that newer geometry and abort instead of overwriting it.
 void TestUnattachedFlexPanelPreservesSiblingBoundsChangedDuringArrange()
@@ -1165,4 +1283,7 @@ void RunLayoutScopeCallbackTests()
     DXUI_RUN_TEST(TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel);
     DXUI_RUN_TEST(TestUnattachedFlexPanelPreservesSiblingBoundsChangedDuringArrange);
     DXUI_RUN_TEST(TestMeasureRevisionReadDoesNotRequestAPreparation);
+    DXUI_RUN_TEST(TestDeferredCallbackInvalidatesTheArrangeEvenOnAChildCacheHit);
+    DXUI_RUN_TEST(TestDeferredCutoffChecksAnInProgressMeasureReader);
+    DXUI_RUN_TEST(TestMeasureRejectsADeferredEditBelowAnApplicationContainer);
 }

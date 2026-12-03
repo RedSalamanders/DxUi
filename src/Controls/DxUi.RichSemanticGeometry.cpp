@@ -2817,7 +2817,8 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
         return LayoutPreparationStatus::Failed;
     }
     _rejectedNativeObjects.clear();
-    const auto same = [&](const State& state)
+    const bool carry = ! IsFreshPreparationForTest();
+    const auto same  = [&](const State& state)
     {
         return state.factory.get() == factory && state.document == document && SameOptions(state.options, options) && state.imageResources == images &&
                state.imageEpochs.typography == epochs.typography &&
@@ -2826,9 +2827,9 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
                (! state.native || (state.native->drawing.get() == drawing && state.native->epochs == epochs &&
                                    (! state.native->targetBound || state.native->targetIdentity == raster)));
     };
-    if (_next && same(*_next->state))
+    if (carry && _next && same(*_next->state))
         return LayoutPreparationStatus::Pending;
-    if (_state && same(*_state))
+    if (carry && _state && same(*_state))
     {
         _next.reset();
         _valid = true;
@@ -2842,7 +2843,6 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     // options stay compatible. Placement geometry is rebuilt for the new
     // snapshot, and what the new one does not claim is released when it is
     // published. The oracle's fresh scene carries nothing.
-    const bool carry                          = ! IsFreshPreparationForTest();
     const NativeImageGeometry* previousImages = nullptr;
     if (carry && _state && _state->images && _state->factory.get() == factory && _state->images->targetIdentity == raster && _state->imageEpochs == epochs)
     {
@@ -2856,7 +2856,7 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     if (previousImages && previousImages->owner != _state->document.get())
         Failure::FailContract(E_UNEXPECTED);
     const auto* previous =
-        _state && _state->factory.get() == factory && _state->imageEpochs == epochs && SameOptions(_state->options, options) ? _state.get() : nullptr;
+        carry && _state && _state->factory.get() == factory && _state->imageEpochs == epochs && SameOptions(_state->options, options) ? _state.get() : nullptr;
     const auto* previousNative = carry && _state && _state->factory.get() == factory && _state->native && _state->native->drawing.get() == drawing &&
                                          _state->native->epochs == epochs && _state->options.fontFamily == options.fontFamily &&
                                          _state->options.fontSizeDip == options.fontSizeDip && _state->options.locale == options.locale &&
@@ -2877,7 +2877,7 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     if (carry && _state && _state->factory.get() == factory && _state->tableSizing && _state->imageEpochs.typography == epochs.typography &&
         options.markdownPresentation == MarkdownPresentationStyle::Subtle)
         next->previousTableState = _state.get();
-    if (options.markdownPresentation == MarkdownPresentationStyle::Subtle && ! IsFreshPreparationForTest())
+    if (carry && options.markdownPresentation == MarkdownPresentationStyle::Subtle)
     {
         if (! _codeLayouts)
             _codeLayouts = std::make_unique<CodeLayoutCache>();

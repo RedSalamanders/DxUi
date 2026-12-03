@@ -73,9 +73,10 @@ public:
                                              std::shared_ptr<const RichImageResourceSet> images = {},
                                              ID2D1RenderTarget* raster                          = nullptr)
     {
-        const bool semantic = mode == ViewMode::Rich && static_cast<bool>(document);
-        const auto result   = semantic ? _semantic.Begin(factory, std::move(document), options, drawing, epochs, std::move(images), raster)
-                                       : _v0.BeginPreparation(factory, std::move(source), revision, mode, options);
+        const bool wasPartial = Partial();
+        const bool semantic   = mode == ViewMode::Rich && static_cast<bool>(document);
+        const auto result     = semantic ? _semantic.Begin(factory, std::move(document), options, drawing, epochs, std::move(images), raster)
+                                         : _v0.BeginPreparation(factory, std::move(source), revision, mode, options);
         if (result == LayoutPreparationStatus::Failed)
         {
             _beginResult = semantic ? _semantic.Result() : _v0.Result();
@@ -88,7 +89,9 @@ public:
         else
             _semantic.Cancel();
         if (result == LayoutPreparationStatus::Complete)
-            Publish();
+            Publish(wasPartial);
+        else
+            RetireViewportPublication(wasPartial);
         return result;
     }
     HRESULT Result() const noexcept
@@ -99,20 +102,26 @@ public:
     // first and published as a partial publication before any other chunk (W7.3).
     LayoutAdvance AdvancePreparation(LayoutWorkBudget budget = {}, const DocumentViewport& viewport = {})
     {
-        const auto before = _v0.Generation();
+        const bool wasPartial = Partial();
+        const auto before     = _v0.Generation();
         LayoutAdvance result;
         if (_requestedSemantic)
             result = _semantic.Advance(budget);
         else
             result = PreparedDocumentLayoutAccess::Advance(_v0, budget, viewport);
         if (result.status == LayoutPreparationStatus::Complete)
-            Publish();
+            Publish(wasPartial);
         else if (result.status == LayoutPreparationStatus::Pending && ! _requestedSemantic && PreparedDocumentLayoutAccess::Partial(_v0) &&
                  _v0.Generation() != before)
         {
-            Publish();
+            // Only the viewport paint reads the partial graph. The old complete engine and its cache remain available
+            // if this switch is cancelled or fails before it publishes a complete graph.
+            ++_generation;
+            _activeSemantic      = false;
             _viewportPublication = true;
         }
+        else
+            RetireViewportPublication(wasPartial);
         return result;
     }
     // True once after an advance published the viewport's chunks while the rest of the preparation continues.
@@ -123,7 +132,7 @@ public:
     // The published v0 geometry is a partial publication: not Ready(), drawable in its laid chunks only.
     bool Partial() const noexcept
     {
-        return ! _activeSemantic && PreparedDocumentLayoutAccess::Partial(_v0);
+        return ! _requestedSemantic && PreparedDocumentLayoutAccess::Partial(_v0);
     }
     [[nodiscard]] HRESULT DrawPartial(ID2D1RenderTarget* target, ID2D1Brush* brush, D2D1_POINT_2F origin, float top, float bottom) const
     {
@@ -139,20 +148,26 @@ public:
     }
     void CancelPreparation() noexcept
     {
+        const bool wasPartial = Partial();
         _v0.CancelPreparation();
         _semantic.Cancel();
+        _requestedSemantic = _lastCompleteSemantic;
+        RetireViewportPublication(wasPartial);
     }
     void Invalidate() noexcept
     {
+        const bool wasPartial = Partial();
         _v0.Invalidate();
         _semantic.Invalidate();
+        _requestedSemantic = _lastCompleteSemantic;
+        RetireViewportPublication(wasPartial);
         _viewportPublication = false;
     }
     void Clear() noexcept
     {
         _v0.Clear();
         _semantic.Clear();
-        _activeSemantic = _requestedSemantic = false;
+        _activeSemantic = _lastCompleteSemantic = _requestedSemantic = false;
         _hasPublication = _viewportPublication = false;
         ++_generation;
     }
@@ -513,14 +528,24 @@ public:
 
 private:
     HRESULT _beginResult = S_OK;
-    void Publish() noexcept
+    void RetireViewportPublication(bool wasPartial) noexcept
+    {
+        if (wasPartial && ! Partial())
+        {
+            ++_generation;
+            _activeSemantic      = _lastCompleteSemantic;
+            _viewportPublication = false;
+        }
+    }
+    void Publish(bool wasPartial) noexcept
     {
         const auto targetGeneration = _requestedSemantic ? _semantic.Generation() : _v0.Generation();
-        if (! _hasPublication || _activeSemantic != _requestedSemantic || targetGeneration != _targetGeneration)
+        if (wasPartial || ! _hasPublication || _lastCompleteSemantic != _requestedSemantic || targetGeneration != _targetGeneration)
             ++_generation;
-        _hasPublication   = true;
-        _activeSemantic   = _requestedSemantic;
-        _targetGeneration = targetGeneration;
+        _hasPublication      = true;
+        _viewportPublication = false;
+        _activeSemantic = _lastCompleteSemantic = _requestedSemantic;
+        _targetGeneration                       = targetGeneration;
         if (_activeSemantic)
             _v0.Clear();
         else
@@ -529,7 +554,8 @@ private:
     PreparedDocumentLayout _v0;
     PreparedSemanticGeometry _semantic;
     std::uint64_t _generation{}, _targetGeneration{};
-    bool _activeSemantic{}, _requestedSemantic{}, _hasPublication{}, _viewportPublication{};
+    // While v0 has a partial publication, queries use its pending path and the last complete engine stays retained.
+    bool _activeSemantic{}, _lastCompleteSemantic{}, _requestedSemantic{}, _hasPublication{}, _viewportPublication{};
 };
 #pragma warning(pop)
 } // namespace DxUi::RichText::Detail
