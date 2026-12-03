@@ -1499,9 +1499,8 @@ The window host paints the region in the same way and presents exactly its recta
 damaged) joins the region first, and the whole-frame triggers of the swap chain are listed there.
 
 A drawing whose pixels depend on the paint clip declares it as it draws (plan item `W4.9`): Direct2D effects drawn into the
-frame for each paint, which are the shadow passes of `DrawDropShadow` and of a popup surface drawn over content (a `Solid`
-`ComboBox` list, a menu popup under a blurred backdrop) and a backdrop blur drawn per paint (the code before `W2.4`, kept for
-the oracle). A blurred backdrop drawn from its kept bitmap, a shadow drawn from its kept bitmap, layers, gradients, geometry
+frame for each paint, which are the shadow passes of `DrawDropShadow` and of a `Solid` popup drawn over content, and a backdrop
+blur drawn per paint (the code before `W2.4`, kept for the oracle). Kept backdrop and shadow bitmaps, layers, gradients, geometry
 and text do not depend on the clip. Each declaration records the drawing's output bounds, in device pixels of the view, in
 fixed storage of sixteen per host; past sixteen a drawing is merged into the recorded extent whose union with it is the
 smallest (`frame.clipDependentMerges`). A union encloses both drawings, so a rectangle that meets it grows to all of it and cuts

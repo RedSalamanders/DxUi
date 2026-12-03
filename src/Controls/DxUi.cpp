@@ -714,8 +714,8 @@ void PaintPopupMaterialSurface(ControlHost& host,
     const D2D1_ROUNDED_RECT innerRounded = D2D1::RoundedRect(innerRect, (std::max)(0.0f, cornerRadiusDip - 1.0f), (std::max)(0.0f, cornerRadiusDip - 1.0f));
     const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
     const bool hasBackdrop               = backdrop && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
-    // Keep the two shadow passes under a blurred backdrop. Compositing a pre-blended shadow changes the blur's output.
-    const PopupShadowTarget preparedShadowTarget = hasBackdrop ? PopupShadowTarget::OverContent : shadowTarget;
+    // Both paints reuse the pre-blended shadow under a blurred backdrop. Solid popups over content keep the live passes.
+    const PopupShadowTarget preparedShadowTarget = hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget;
     const D2D1_COLOR_F glazeColors[3]            = {
         material.glazeTop, material.glazeMid, D2D1::ColorF(material.glazeMid.r, material.glazeMid.g, material.glazeMid.b, 0.0f)};
     const D2D1_COLOR_F shadeColors[3] = {D2D1::ColorF(material.bottomShade.r, material.bottomShade.g, material.bottomShade.b, 0.0f),

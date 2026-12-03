@@ -88,6 +88,10 @@ void JoinBlocks(Projection& result, const std::vector<ProjectionBlock>& blocks, 
         }
     }
 }
+struct ChunkCaretBounds
+{
+    float minimumTop{}, maximumTop{}, maximumHeight{};
+};
 struct GeometryChunk
 {
     // Laid out at its own origin 0 (W7.3): every coordinate is chunk-local and the document adds the chunk's placement.
@@ -96,18 +100,18 @@ struct GeometryChunk
     // continuation height excludes that line. A final chunk contributes its whole layout height.
     // Sums of the layout's line heights in double precision, so a placement is the exact sum of every line before it.
     double continuationHeight{}, finalHeight{};
-    // Exact local vertical extent of the line-start caret boxes walked by VisibleRange. Chunk placement heights are sums
-    // of line metrics, but DirectWrite may place the first box above zero or the last below that sum.
-    float continuationCaretTop{}, continuationCaretBottom{}, finalCaretTop{}, finalCaretBottom{};
+    // Local bounds of the line-start caret boxes. Chunk placement heights are sums of line metrics, but DirectWrite
+    // may place a caret box outside those metrics.
+    ChunkCaretBounds continuationCaretBounds{}, finalCaretBounds{};
     float drawingTop{}, drawingBottom{};
     bool emptyDisplay{};
     [[nodiscard]] double HeightAt(bool final) const noexcept
     {
         return final ? finalHeight : continuationHeight;
     }
-    [[nodiscard]] std::pair<float, float> CaretBoundsAt(bool final) const noexcept
+    [[nodiscard]] ChunkCaretBounds CaretBoundsAt(bool final) const noexcept
     {
-        return final ? std::pair{finalCaretTop, finalCaretBottom} : std::pair{continuationCaretTop, continuationCaretBottom};
+        return final ? finalCaretBounds : continuationCaretBounds;
     }
 };
 struct ChunkPlacement
@@ -887,40 +891,39 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
                 const auto& text         = geometry->layout.Content().text;
                 geometry->emptyDisplay   = text.empty();
                 const auto lineMetrics   = geometry->layout.LineMetrics();
-                const auto count         = ! text.empty() && text.back() == L'\n' && ! lineMetrics.empty() ? lineMetrics.size() - 1u : lineMetrics.size();
+                const auto continuationLineCount =
+                    ! text.empty() && text.back() == L'\n' && ! lineMetrics.empty() ? lineMetrics.size() - 1u : lineMetrics.size();
                 for (std::size_t line = 0u; line < lineMetrics.size(); ++line)
                 {
-                    if (line < count)
+                    if (line < continuationLineCount)
                         geometry->continuationHeight += lineMetrics[line].height;
                     geometry->finalHeight += lineMetrics[line].height;
                 }
-                const auto starts          = Detail::PreparedLayoutAccess::LineStarts(geometry->layout);
-                const auto finalCaretCount = starts.size();
-                const auto continuationCaretCount =
-                    ! text.empty() && text.back() == L'\n' && ! lineMetrics.empty() ? lineMetrics.size() - 1u : lineMetrics.size();
-                const auto caretBounds = [&](std::size_t lines, float& top, float& bottom) -> HRESULT
+                const auto starts = Detail::PreparedLayoutAccess::LineStarts(geometry->layout);
+                ChunkCaretBounds bounds{std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), 0.0f};
+                const auto accumulateCaretBounds = [&](std::span<const std::size_t> lines) -> HRESULT
                 {
-                    top    = std::numeric_limits<float>::infinity();
-                    bottom = -std::numeric_limits<float>::infinity();
-                    for (std::size_t line = 0u; line < lines; ++line)
+                    for (const auto start : lines)
                     {
                         CaretGeometry caret{};
-                        if (const auto status = geometry->layout.TryCaret(starts[line], caret); FAILED(status))
+                        if (const auto status = geometry->layout.TryCaret(start, caret); FAILED(status))
                             return status;
-                        top    = std::min(top, caret.y);
-                        bottom = std::max(bottom, caret.y + caret.height);
+                        if (! std::isfinite(caret.y) || ! std::isfinite(caret.height))
+                            return E_BOUNDS;
+                        bounds.minimumTop    = std::min(bounds.minimumTop, caret.y);
+                        bounds.maximumTop    = std::max(bounds.maximumTop, caret.y);
+                        bounds.maximumHeight = std::max(bounds.maximumHeight, caret.height);
                     }
-                    if (! lines)
-                        top = bottom = 0.0f;
                     return S_OK;
                 };
-                if (const auto status = caretBounds(finalCaretCount, geometry->finalCaretTop, geometry->finalCaretBottom); FAILED(status))
+                if (const auto status = accumulateCaretBounds(starts.first(continuationLineCount)); FAILED(status))
                     return fail(status);
-                if (const auto status = caretBounds(continuationCaretCount, geometry->continuationCaretTop, geometry->continuationCaretBottom); FAILED(status))
+                if (continuationLineCount != 0u)
+                    geometry->continuationCaretBounds = bounds;
+                if (const auto status = accumulateCaretBounds(starts.subspan(continuationLineCount)); FAILED(status))
                     return fail(status);
-                if (! std::isfinite(geometry->finalHeight) || ! std::isfinite(geometry->continuationHeight) || ! std::isfinite(geometry->finalCaretTop) ||
-                    ! std::isfinite(geometry->finalCaretBottom) || ! std::isfinite(geometry->continuationCaretTop) ||
-                    ! std::isfinite(geometry->continuationCaretBottom))
+                geometry->finalCaretBounds = bounds;
+                if (! std::isfinite(geometry->finalHeight) || ! std::isfinite(geometry->continuationHeight))
                     return fail(E_BOUNDS);
                 // Counted against the request's own viewport window: a chunk outside it laid while a chunk meeting it is
                 // still not laid. Viewport-first preparation keeps this 0.
@@ -1338,12 +1341,13 @@ HRESULT Detail::PreparedDocumentLayoutAccess::VisibleRange(
     std::size_t last = 0u;
     for (std::size_t index = 0u; index < state.chunks.size(); ++index)
     {
-        const auto& chunk                  = state.chunks[index];
-        const auto [caretTop, caretBottom] = chunk.geometry->CaretBoundsAt(index + 1u == state.chunks.size());
-        // There are at most MaximumChunks. Test every chunk's two exact prepared scalars: caret overhang can cross either
-        // metric-height boundary, so neither the old y break nor a guessed DIP margin is a valid visibility bound.
-        if (chunk.top + static_cast<double>(caretTop) >= static_cast<double>(bottom) ||
-            chunk.top + static_cast<double>(caretBottom) <= static_cast<double>(top))
+        const auto& chunk = state.chunks[index];
+        const auto bounds = chunk.geometry->CaretBoundsAt(index + 1u == state.chunks.size());
+        // Round the placed tops before adding the height, as for the individual lines below. The maximum top and height
+        // can come from different lines, so the resulting bottom bounds every box even after rounding.
+        const float minimumTop    = static_cast<float>(chunk.top + bounds.minimumTop);
+        const float maximumBottom = static_cast<float>(chunk.top + bounds.maximumTop) + bounds.maximumHeight;
+        if (minimumTop >= bottom || maximumBottom <= top)
             continue;
         // The chunk's lines as the caret places them (each line's top rounded once from the double-precision placement,
         // plus its height): a line is visible when that placed box meets the viewport, the rule of the geometry oracle.
