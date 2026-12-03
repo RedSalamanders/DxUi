@@ -2607,9 +2607,8 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
     // A provider query or synchronous focus publication can move the snapshot ahead of the event baseline. A focus
     // reporter only chooses how that delta is reported. Drain the snapshot delta and explicit caret/conversion events
     // before coalescing later geometry.
-    const auto published = target.snapshot.load(std::memory_order_acquire);
-    if ((target.eventBaseline && target.eventBaseline != published) || target.pendingTextEventCount != 0u)
-        return false;
+    const auto published     = target.snapshot.load(std::memory_order_acquire);
+    const bool eventsPending = (target.eventBaseline && target.eventBaseline != published) || target.pendingTextEventCount != 0u;
     // A scroll (W8.3) is not coalesced: its publication re-reads nothing, and a client reads where content scrolled at once.
     constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
     bool geometryOnly = true, anyGeometry = false;
@@ -2632,8 +2631,7 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
     const bool recent = marks->geometryPublished && (now < marks->lastGeometryPublicationMs ||
                                                      now - marks->lastGeometryPublicationMs < Detail::AccessibilityRecordMarks::kGeometryPublicationIntervalMs);
     const bool settled = marks->geometryDeferred && marks->geometryMarks == marks->geometryMarksAtDeferral;
-    if (geometryOnly && ! due && recent && ! settled &&
-        MayPublishAccessibilitySuccessor(target, host, target.snapshot.load(std::memory_order_acquire).get(), *marks))
+    if (geometryOnly && ! eventsPending && ! due && recent && ! settled && MayPublishAccessibilitySuccessor(target, host, published.get(), *marks))
     {
         const bool wasDeferred         = std::exchange(marks->geometryDeferred, true);
         marks->geometryMarksAtDeferral = marks->geometryMarks;
