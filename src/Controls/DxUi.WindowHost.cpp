@@ -9454,6 +9454,10 @@ try
             if (_initialRootChildBatchFrame == &initialBatchFrame)
                 _initialRootChildBatchFrame = nullptr;
         });
+        // Direct2D's whole-target and clipped clears can round a fractional channel differently. Use the same
+        // representable BGRA8 color for both. Composition clears to transparent black.
+        const D2D1_COLOR_F clearColor =
+            _presentationMode == PresentationMode::CompositionSwapChain ? D2D1_COLOR_F{} : ColorFromArgb(PackColor(_palette.windowBackground));
         // Clears `clipDip` (the whole target when not clipped) and paints the tree, the smoke overlay, the overlays and the tooltip
         // into it; false when the tree changed under the paint.
         const auto paintArea = [&](const D2D1_RECT_F& clipDip, bool clipped)
@@ -9468,7 +9472,7 @@ try
                     _d2dContext->PopAxisAlignedClip();
             });
             PaintExtentAccess::SetClip(*this, clipDip);
-            _d2dContext->Clear(_presentationMode == PresentationMode::CompositionSwapChain ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : _palette.windowBackground);
+            _d2dContext->Clear(clearColor);
             if (_root)
             {
                 Detail::NotePaintDispatch();

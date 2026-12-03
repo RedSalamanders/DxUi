@@ -700,7 +700,9 @@ an empty paint region (a window off every monitor, whose damage Windows can clip
 pacer defers keeps its rectangles in the paint region, and the paced frame gives them back to the update region, so deferral
 never widens the region. The frame clears and repaints each rectangle, clamped to the back buffer and skipped when empty,
 under an aliased axis-aligned clip (its edges are whole pixels, so the clip covers exactly those pixels at any scale), culls
-the tree against it, and passes exactly those rectangles to `Present1` as dirty rectangles. A rectangle that meets a drawing
+the tree against it, and passes exactly those rectangles to `Present1` as dirty rectangles. HWND swap chains clear to the
+theme background rounded to the target's 8-bit channels, so both clipped and whole clears start from the same pixels.
+Composition swap chains clear to transparent black. A rectangle that meets a drawing
 whose pixels depend on the clip grows to it first (the paint region's rule). A region frame of k rectangles walks the tree k
 times (culling visits every child it tests in each walk): on `FX12`'s 10,000-control form, 8 scattered rectangles cost 80,080
 culled visits and 29 `Paint` executions against 10,010 and 180 for a whole frame, and on `FX5` 236 and 32 against 91 and 91
