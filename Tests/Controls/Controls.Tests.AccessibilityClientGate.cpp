@@ -1907,6 +1907,50 @@ private:
 };
 } // namespace
 
+// A window whose marks went dormant while nobody listened gets its first client, whose request cannot publish (a font query
+// fails while the rich editor's record is re-read). The client is now interested: a later mark must post its flush instead of
+// waiting, still dormant, for an owner-thread query (W8.2).
+void TestAccessibilityIncrementalFailedFirstRequestWakesDormantMarks()
+{
+    const SystemListeners nobody(false);
+    AttachedHostWindow window;
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* editor = root->AddChild<DxUi::RichTextEditor>(L"**alpha**\r\nbeta");
+    editor->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+    editor->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::CommonMark0312); // Its record then holds a rich document.
+    editor->SetMarkdownRenderingEnabled(true);
+    editor->SetAccessibleName(L"Notes");
+    auto* field = root->AddChild<DxUi::TextField>(L"a");
+    field->SetBounds(D2D1::RectF(0.0f, 130.0f, 240.0f, 158.0f));
+    window.Host().SetRoot(std::move(root));
+    for (size_t turn = 0u; turn < 1024u && window.Host().RenderInitialFrameForShow() && window.Host().HasPendingContentPreparation(); ++turn)
+    {
+    }
+    // A publication before any client: the window then keeps marks.
+    Require(DxUi::DebugSetAccessibilityMutationInterestForTest(window.Hwnd(), true), "the window publishes its first snapshot");
+    window.Host().RefreshAccessibilitySnapshot();
+    window.PumpMessages();
+    static_cast<void>(DxUi::DebugSetAccessibilityMutationInterestForTest(window.Hwnd(), std::nullopt));
+    Require(DxUi::DebugHoldAccessibilitySnapshotForTest(window.Host()) != nullptr, "the first snapshot is published");
+    editor->SetAccessibleName(L"Renamed"); // Nobody listens: the marks go dormant.
+
+    DxUi::DebugSetRichAccessibilityFontFailureForTest(E_FAIL);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> provider;
+    provider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    const uint64_t fontFailures = DxUi::DebugGetRichAccessibilityFontFailureCountForTest();
+    DxUi::DebugSetRichAccessibilityFontFailureForTest(S_OK);
+    Require(provider != nullptr && fontFailures > 0u, "the first request's publication fails at the font query");
+
+    const uint64_t before = Publications();
+    field->SetText(L"b");
+    window.PumpMessages();
+    std::vector<std::wstring> lines;
+    DxUi::DebugDescribeAccessibilitySnapshotForTest(DxUi::DebugHoldAccessibilitySnapshotForTest(window.Host()), lines);
+    const bool renamed = std::ranges::any_of(lines, [](const std::wstring& line) { return line.find(L"Renamed") != std::wstring::npos; });
+    std::cerr << "    [W8.2] publications after the client's mark: " << (Publications() - before) << ", renamed " << renamed << '\n';
+    Require(Publications() > before && renamed, "a mark after the client's failed first request publishes without waiting for an owner-thread query");
+}
+
 // A Splitter laid out narrower clamps its position in OnBoundsChanged, and its range maximum follows its extent: a
 // SetBounds marks only its geometry, so its record must be read again (W8.2 finding A1: the successor kept position 400
 // where a whole build has 146).

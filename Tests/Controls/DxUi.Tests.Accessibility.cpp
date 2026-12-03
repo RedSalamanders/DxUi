@@ -12171,6 +12171,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityIncrementalPublicationInsideSliderCallback);
     DXUI_RUN_TEST(TestAccessibilityIncrementalFlushRequestAcrossReattach);
     DXUI_RUN_TEST(TestAccessibilityIncrementalMarksWithoutClientStayCurrent);
+    DXUI_RUN_TEST(TestAccessibilityIncrementalFailedFirstRequestWakesDormantMarks);
     DXUI_RUN_TEST(TestAccessibilityIncrementalSplitterResizeRange);
     DXUI_RUN_TEST(TestAccessibilityIncrementalResizeOfEveryBoundsOverride);
     DXUI_RUN_TEST(TestAccessibilityRecordSweepEveryControl);

@@ -33,6 +33,7 @@ void TestAccessibilityIncrementalTabTitleMovesHeaderRectangles();
 void TestAccessibilityIncrementalPublicationInsideSliderCallback();
 void TestAccessibilityIncrementalFlushRequestAcrossReattach();
 void TestAccessibilityIncrementalMarksWithoutClientStayCurrent();
+void TestAccessibilityIncrementalFailedFirstRequestWakesDormantMarks();
 void TestAccessibilityIncrementalSplitterResizeRange();
 void TestAccessibilityIncrementalResizeOfEveryBoundsOverride();
 void TestAccessibilityRecordSweepEveryControl();
