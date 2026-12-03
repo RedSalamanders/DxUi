@@ -17694,8 +17694,13 @@ HRESULT EmbeddedHost::AttachAccessibility(std::shared_ptr<EmbeddedAccessibilityS
     target->rootLifetime                       = GetControlLifetimeToken(*_host.GetRoot());
     target->site                               = std::move(site);
     EmbeddedAccessibilityAccess::Target(_host) = target;
-    const HRESULT hr                           = UpdateAccessibility(placement);
-    if (hr != S_OK)
+    // A model callback during the first update may disconnect this attachment and attach another, which then stays: only the
+    // target this call registered is disconnected. The reference held here keeps its address from being reused meanwhile.
+    static_cast<void>(target->AddRef());
+    constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
+    const wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(target);
+    const HRESULT hr = UpdateAccessibility(placement);
+    if (hr != S_OK && EmbeddedAccessibilityAccess::Target(_host) == target)
         DisconnectAccessibility();
     return hr;
 }
@@ -17707,6 +17712,11 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         return S_FALSE;
     if (target->threadId != GetCurrentThreadId())
         return RPC_E_WRONG_THREAD;
+    // A model callback during the publication may disconnect the attachment, whose release would free a target no provider
+    // holds: the update keeps its own reference until it returns.
+    static_cast<void>(target->AddRef());
+    constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
+    const wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(target);
     // A deferred geometry-only publication keeps the view's animation request due only while this update deferred it again
     // (W8.2): an update that published it, or that returns for any other reason (nobody listens or asked, input not coherent,
     // a failure, a detach from a callback), leaves no request due with nothing to publish. Its marks stay for the next one.
@@ -17783,7 +17793,10 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         }
         // A geometry-only publication within the interval waits for a later update (W8.2 coalescing): the view's animation
         // request asks the application back on its next frame. The preparation stays unrecorded, so that update publishes.
-        target->placement = placement;
+        const auto before         = target->snapshot.load(std::memory_order_acquire);
+        const auto publishedPlace = target->placement; // The placement of the snapshot published now.
+        const bool deferredBefore = target->embeddedPublicationDeferred;
+        target->placement         = placement;
         if (DeferGeometryOnlyPublication(*target, _host))
         {
             deferredAgain = true;
@@ -17796,8 +17809,17 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         target->placement   = placement;
         // The publish diffs the selections against `previous` while clients listen.
         const WindowHostSnapshotChanges changes = PublishWindowHostAccessibilitySnapshot(*target, _host);
-        if (FAILED(changes.result))
-            return changes.result;
+        // A model callback during the build disconnected this attachment (and may have attached another): neither is written.
+        if (EmbeddedAccessibilityAccess::Target(_host) != target)
+            return FAILED(changes.result) ? changes.result : S_FALSE;
+        // Nothing published (a failure, or a build a model callback superseded): the snapshot that stays published keeps its
+        // placement, the preparation stays unrecorded so the next update builds again, and no event is owed.
+        if (FAILED(changes.result) || target->snapshot.load(std::memory_order_acquire) == before)
+        {
+            target->placement                   = publishedPlace;
+            target->embeddedPublicationDeferred = deferredBefore;
+            return FAILED(changes.result) ? changes.result : S_FALSE;
+        }
         target->preparation = preparation;
         // Before raising: a client callback during the raise may disconnect and destroy the target.
         target->eventBaseline = target->snapshot.load(std::memory_order_acquire);
