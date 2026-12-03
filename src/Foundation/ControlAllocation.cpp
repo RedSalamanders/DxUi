@@ -83,9 +83,9 @@ void FreeDefault(void* block) noexcept
 {
     if (! block)
         return;
-    // The prefix lies sizeof(Prefix) bytes below the block. The byte offset is taken on a character pointer: static analysis
-    // (CodeQL cpp/suspicious-add-sizeof) reads a sizeof offset on any other pointer type as a scaling mistake.
-    auto* const prefix = reinterpret_cast<Prefix*>(static_cast<unsigned char*>(block) - sizeof(Prefix));
+    // The prefix lies sizeof(Prefix) bytes below the block. Its address is computed as an integer, as FreeAligned computes its
+    // header's: static analysis (CodeQL cpp/suspicious-add-sizeof) reports a sizeof offset in pointer arithmetic.
+    auto* const prefix = reinterpret_cast<Prefix*>(reinterpret_cast<uintptr_t>(block) - sizeof(Prefix));
     const auto record  = *prefix;
     const wil::unique_process_heap_ptr<std::byte> storage(reinterpret_cast<std::byte*>(prefix));
     if (record.accounted)
