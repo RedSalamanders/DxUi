@@ -683,6 +683,8 @@ struct LayoutScopeAccess final
     // The measure invalidation of an assignment: deferred when the control is attached below an intrinsic owner, eager
     // (Control::InvalidateMeasure) otherwise.
     static void InvalidateMeasureOfAssignment(Control& control) noexcept;
+    // Marks a control and its ancestors without calling the host's preparation callback. Returns whether a layout owner is pending.
+    [[nodiscard]] static bool MarkMeasureAncestorsPending(Control& first) noexcept;
     // Leaves the queue: the control moved to another host or none, which invalidates its measure eagerly.
     static void Forget(Control& control) noexcept
     {

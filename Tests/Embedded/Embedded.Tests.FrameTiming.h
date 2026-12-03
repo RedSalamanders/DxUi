@@ -672,14 +672,6 @@ inline Run Measure(Fixture& fixture, const Options& options)
     return run;
 }
 
-// The adapter LUID as the "GPU Engine" performance counters spell it in their instance names: 0xHIGH_0xLOW.
-inline std::string LuidText(const LUID& luid)
-{
-    std::ostringstream text;
-    text << "0x" << std::hex << std::setw(8) << std::setfill('0') << static_cast<unsigned long>(luid.HighPart) << "_0x" << std::setw(8) << luid.LowPart;
-    return text.str();
-}
-
 inline void Write(const Run& run, std::ostream& output)
 {
     const auto& s     = run.samples;
@@ -697,7 +689,7 @@ inline void Write(const Run& run, std::ostream& output)
            << ",\"vendorId\":" << run.adapter.vendorId << ",\"deviceId\":" << run.adapter.deviceId
            << ",\"software\":" << (run.adapter.software ? "true" : "false") << ",\"driverVersion\":\"" << (run.adapter.driver >> 48u) << '.'
            << ((run.adapter.driver >> 32u) & 0xFFFFu) << '.' << ((run.adapter.driver >> 16u) & 0xFFFFu) << '.' << (run.adapter.driver & 0xFFFFu)
-           << "\",\"dedicatedVideoBytes\":" << run.adapter.videoBytes << ",\"luid\":\"" << LuidText(run.adapter.luid)
+           << "\",\"dedicatedVideoBytes\":" << run.adapter.videoBytes << ",\"luid\":\"" << DxUi::TestSupport::AdapterLuidText(run.adapter.luid)
            << "\"},\"pinning\":{\"requested\":" << JsonString(run.pinning.requested) << ",\"pinned\":" << (run.pinning.pinned ? "true" : "false")
            << ",\"processor\":" << run.pinning.processor << ",\"efficiencyClass\":" << +run.pinning.efficiencyClass
            << ",\"maximumEfficiencyClass\":" << +run.pinning.maximumEfficiency

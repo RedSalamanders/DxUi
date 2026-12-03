@@ -8,6 +8,7 @@ void TestEmbeddedGridSortGlyphSettlesAtAnyEpoch();
 void TestEmbeddedFirstTooltipHonorsItsDelayAtAnyEpoch();
 void TestEmbeddedAnimationClockSkipsPausesInTicking();
 void TestEmbeddedAnimationClockContinuesAcrossAttachments();
+void TestTransferredTransitionsResumeOnALowerHostClock();
 void TestNativeAnimationClockIsTheDispatcherTimeline();
 void TestNativeTransitionStartsOnTheDispatcherTimelineAfterAStall();
 void TestNativeTestTickSettlesWithoutLeavingADispatcherEntry();

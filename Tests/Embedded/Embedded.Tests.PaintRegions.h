@@ -842,6 +842,33 @@ __declspec(noinline) inline void TestClipMissAtTheExtentEdge(GraphicsFixture& gp
     std::cout << "PASS W4.10 the clip-miss predicate at the extent edge, 96, 120 and 168 DPI\n";
 }
 
+__declspec(noinline) inline void TestNonFiniteDamageRepaintsTheWholeView(GraphicsFixture& gpu)
+{
+    SmallView probe(gpu);
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* patch = root->AddChild<PaintRegionScript::Patch>();
+    patch->SetBounds(D2D1::RectF(30.0f, 40.0f, 50.0f, 60.0f));
+    DxUi::ControlHost& host = probe.view.Controls();
+    host.SetRoot(std::move(root));
+    static_cast<void>(probe.Frame());
+
+    const auto repaintIsWhole = [&]
+    {
+        patch->Flip();
+        const auto work = probe.Frame().frame;
+        return work.paintRegionFull == 1u && work.paintRegionRects == 0u;
+    };
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const D2D1_RECT_F bounds : {D2D1::RectF(10.0f, 20.0f, nan, 40.0f), D2D1::RectF(10.0f, 20.0f, 30.0f, inf)})
+    {
+        DxUi::PaintExtentAccess::AddDip(host, bounds);
+        Check(repaintIsWhole(), "non-finite damage falls back to a whole repaint");
+        DxUi::PaintExtentAccess::NoteClipDependentDraw(host, D2D1::Matrix3x2F::Identity(), bounds);
+        Check(repaintIsWhole(), "non-finite clip-dependent drawing bounds fall back to a whole repaint");
+    }
+}
+
 // Deterministic oracle scripts (Support.Tests.PaintRegions.h): the EdgeInk's last pixel column under a one-column region at
 // 96, 120 and 168 DPI, a declared reach taken away, a moved control's old place, an overfull PageIndicator and a 12 DIP
 // Slider. Each frame after the first is a region frame, compared with a fresh whole repaint.
@@ -1074,6 +1101,7 @@ inline void Run(GraphicsFixture& gpu)
     TestUndeclaredControlsRepaintTheWholeView(gpu);
     TestRegionEdgeScripts(gpu);
     TestClipMissAtTheExtentEdge(gpu);
+    TestNonFiniteDamageRepaintsTheWholeView(gpu);
     TestUndeclaredComposingPanelsCullNothing(gpu);
     TestSmallColorPickerStaysRight(gpu);
     TestRegionParityScripts(gpu);

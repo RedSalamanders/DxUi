@@ -602,6 +602,62 @@ void TestEmbeddedAnimationClockContinuesAcrossAttachments()
     RequireFloatNear(button->DebugGetHoverAnimationProgress(), 0.5f, 0.0001f, "half its duration later, it is half way");
 }
 
+void TestTransferredTransitionsResumeOnALowerHostClock()
+{
+    using namespace DxUi;
+    GraphicsFixture gpu;
+    const auto pool = MakeClockPool(gpu);
+    EmbeddedHost source;
+    EmbeddedHost destination;
+    auto root          = std::make_unique<Panel>();
+    auto* const owner  = root.get();
+    auto* const branch = owner->AddChild<Panel>();
+    auto* const button = branch->AddChild<Button>(L"Expand");
+    auto* const graph  = branch->AddChild<ThroughputGraph>();
+    branch->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 140.0f));
+    button->SetBounds(D2D1::RectF(0.0f, 0.0f, 160.0f, 40.0f));
+    graph->SetBounds(D2D1::RectF(0.0f, 44.0f, 300.0f, 125.0f));
+    button->SetDisclosureExpanded(false);
+    graph->SetTransitionDuration(180u);
+    const std::array initial{ThroughputGraphSample{.value = 10.0}};
+    const std::array next{ThroughputGraphSample{.value = 50.0}};
+    graph->SetSamples(initial);
+    graph->SetCurrentValueMarker(10.0, L"Current");
+    StartClockView(source, pool, std::move(root), 10'000u, kViewClockAboveUptimeMs, 320u, 140u);
+    StartClockView(destination, pool, std::make_unique<Panel>(), 0u, 0u, 320u, 140u);
+
+    button->SetDisclosureExpanded(true);
+    graph->SetSamples(next);
+    graph->SetCurrentValueMarker(50.0, L"Current");
+    static_cast<void>(source.AdvanceAnimation(10'001u));
+    static_cast<void>(source.AdvanceAnimation(10'041u));
+    const float chevron = button->DebugGetDisclosureAnimationProgress();
+    const auto values   = graph->GetDebugState();
+    Require(chevron > 0.0f && chevron < 1.0f && values.displayedLatestValue > 10.0 && values.displayedLatestValue < 50.0 &&
+                values.displayedCurrentValue > 10.0 && values.displayedCurrentValue < 50.0,
+            "all three transitions are part way through on the source clock");
+
+    auto transferred = owner->TakeChild(0u);
+    Require(transferred.get() == branch, "extract the same animated controls from their first host");
+    destination.Controls().SetRoot(std::move(transferred));
+    RequireSucceeded(destination.Prepare(320u, 140u), "prepare the transferred controls on their next host");
+    Require(AnimationRequested(destination.AdvanceAnimation(1u)), "the first tick transfers the animation to the lower clock");
+    const auto firstTick = graph->GetDebugState();
+    Require(button->DebugGetDisclosureAnimationProgress() == chevron && firstTick.displayedLatestValue == values.displayedLatestValue &&
+                firstTick.displayedCurrentValue == values.displayedCurrentValue,
+            "the lower clock keeps all three displayed positions on its first tick");
+    static_cast<void>(destination.AdvanceAnimation(41u));
+    const auto secondTick = graph->GetDebugState();
+    Require(button->DebugGetDisclosureAnimationProgress() > chevron && secondTick.displayedLatestValue > firstTick.displayedLatestValue &&
+                secondTick.displayedCurrentValue > firstTick.displayedCurrentValue,
+            "all three transitions advance immediately on the new clock");
+    static_cast<void>(destination.AdvanceAnimation(500u));
+    const auto settled = graph->GetDebugState();
+    Require(button->DebugGetDisclosureAnimationProgress() == 1.0f && settled.displayedLatestValue == 50.0 && settled.displayedCurrentValue == 50.0,
+            "all three transitions land on the new clock");
+    RequireIdleView(destination, 320u, 140u, "the transferred animations return to idle");
+}
+
 // Q14 of the 10 October review: a native host's animation clock is its thread's dispatcher timeline, which an idle host reads
 // too, never the last tick that host received.
 void TestNativeAnimationClockIsTheDispatcherTimeline()

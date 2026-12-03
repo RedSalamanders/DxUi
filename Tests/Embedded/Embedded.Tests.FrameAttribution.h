@@ -413,7 +413,7 @@ public:
         // The measured adapter, as the GPU Engine counters name it, for other processes' GPU busy time.
         if (device)
         {
-            const std::string text = FrameTiming::LuidText(FrameTiming::DescribeAdapter(device).luid); // ASCII hex digits
+            const std::string text = DxUi::TestSupport::AdapterLuidText(FrameTiming::DescribeAdapter(device).luid); // ASCII hex digits
             _luid.assign(text.begin(), text.end());
         }
         return _inner->Initialize(device);

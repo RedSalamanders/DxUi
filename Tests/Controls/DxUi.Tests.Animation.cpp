@@ -1669,6 +1669,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestEmbeddedFirstTooltipHonorsItsDelayAtAnyEpoch);
     DXUI_RUN_TEST(TestEmbeddedAnimationClockSkipsPausesInTicking);
     DXUI_RUN_TEST(TestEmbeddedAnimationClockContinuesAcrossAttachments);
+    DXUI_RUN_TEST(TestTransferredTransitionsResumeOnALowerHostClock);
     DXUI_RUN_TEST(TestNativeAnimationClockIsTheDispatcherTimeline);
     DXUI_RUN_TEST(TestNativeTransitionStartsOnTheDispatcherTimelineAfterAStall);
     DXUI_RUN_TEST(TestNativeTestTickSettlesWithoutLeavingADispatcherEntry);

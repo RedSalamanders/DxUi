@@ -1921,6 +1921,21 @@ bool g_paintRegionsEnabled       = true;
     return ! (rect.right > rect.left) || ! (rect.bottom > rect.top);
 }
 
+[[nodiscard]] bool IsFiniteExtent(const D2D1_RECT_F& rect) noexcept
+{
+    return std::isfinite(rect.left) && std::isfinite(rect.top) && std::isfinite(rect.right) && std::isfinite(rect.bottom);
+}
+
+[[nodiscard]] bool Meets(const RECT& a, const RECT& b) noexcept
+{
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+[[nodiscard]] bool Encloses(const RECT& outer, const RECT& inner) noexcept
+{
+    return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom;
+}
+
 // The axis-aligned box of `rect` under `transform`.
 [[nodiscard]] D2D1_RECT_F TransformBox(const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
 {
@@ -2101,7 +2116,7 @@ bool PaintExtentAccess::OwnExtent(const ControlHost& host, const Control& contro
                                            bounds.top - (std::max)(0.0f, overhang.top),
                                            bounds.right + (std::max)(0.0f, overhang.right),
                                            bounds.bottom + (std::max)(0.0f, overhang.bottom));
-    return true;
+    return IsFiniteExtent(extent);
 }
 
 bool PaintExtentAccess::Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept
@@ -2357,6 +2372,12 @@ void PaintExtentAccess::Invalidate(ControlHost& host, const Control& control) no
 
 void PaintExtentAccess::InvalidateInk(ControlHost& host, const Control& control, const D2D1_RECT_F& inkDip) noexcept
 {
+    if (! IsFiniteExtent(inkDip))
+    {
+        MarkFull(host);
+        host.RequestRegionFrame();
+        return;
+    }
     if (inkDip.left == inkDip.right || inkDip.top == inkDip.bottom)
         return;
     D2D1_RECT_F own{};
@@ -2469,22 +2490,34 @@ void PaintExtentAccess::MarkFull(const ControlHost& host) noexcept
     host._paintRegion.count = 0u;
 }
 
+namespace
+{
+[[nodiscard]] bool TrySnapDamagePixels(const D2D1_RECT_F& rectDip, float scale, UINT width, UINT height, RECT& pixels) noexcept
+{
+    const D2D1_RECT_F snapped =
+        D2D1::RectF(std::floor(rectDip.left * scale), std::floor(rectDip.top * scale), std::ceil(rectDip.right * scale), std::ceil(rectDip.bottom * scale));
+    if (! IsFiniteExtent(snapped))
+        return false;
+    const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    pixels             = RECT{clampPx(snapped.left, width), clampPx(snapped.top, height), clampPx(snapped.right, width), clampPx(snapped.bottom, height)};
+    return true;
+}
+} // namespace
+
 void PaintExtentAccess::AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) noexcept
 {
     if (host._paintRegion.full)
         return;
-    const UINT width  = host._widthPx;
-    const UINT height = host._heightPx;
     // Snapped outward to device pixels: every pixel the extent touches, partly or wholly. Antialiased coverage never reaches
     // beyond the pixels a shape's geometry touches, and a text extent is its glyphs' ink (overhang metrics). The scale is the one
     // the frame paints with (an embedded view's float DPI), so the rectangle is the pixels the paint clip later covers.
-    const float scale  = PixelScale(host);
-    const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
-    AddPx(host,
-          RECT{clampPx(std::floor(rectDip.left * scale), width),
-               clampPx(std::floor(rectDip.top * scale), height),
-               clampPx(std::ceil(rectDip.right * scale), width),
-               clampPx(std::ceil(rectDip.bottom * scale), height)});
+    RECT pixels{};
+    if (! TrySnapDamagePixels(rectDip, PixelScale(host), host._widthPx, host._heightPx, pixels))
+    {
+        MarkFull(host);
+        return;
+    }
+    AddPx(host, pixels);
 }
 
 RECT PaintExtentAccess::InkPixels(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& inkDip) noexcept
@@ -2590,26 +2623,27 @@ void PaintExtentAccess::NoteClipDependentDraw(ControlHost& host, const D2D1_MATR
     // The verifier's whole reference paint, and its repaint of a differing frame, change nothing the frame keeps.
     if (Detail::VerifierPaintDropsRequests())
         return;
-    const float scale     = PixelScale(host);
-    const D2D1_RECT_F box = TransformBox(transform, boundsDip);
-    const auto clampPx    = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
-    const RECT rect{clampPx(std::floor(box.left * scale), host._widthPx),
-                    clampPx(std::floor(box.top * scale), host._heightPx),
-                    clampPx(std::ceil(box.right * scale), host._widthPx),
-                    clampPx(std::ceil(box.bottom * scale), host._heightPx)};
+    RECT rect{};
+    if (! IsFiniteExtent(boundsDip) || ! TrySnapDamagePixels(TransformBox(transform, boundsDip), PixelScale(host), host._widthPx, host._heightPx, rect))
+    {
+        // Unknown effect bounds can cross the current clip and any later damage rectangle.
+        if (host._paintAreaBounded)
+            host._paintClipDependentCut = true;
+        MarkFull(host);
+        return;
+    }
     if (rect.right <= rect.left || rect.bottom <= rect.top)
         return;
-    // A region rectangle that does not enclose it cut it: the frame repaints whole (the next frame's region grows to it).
-    if (host._paintAreaBounded && (rect.left < host._paintAreaPx.left || rect.top < host._paintAreaPx.top || rect.right > host._paintAreaPx.right ||
-                                   rect.bottom > host._paintAreaPx.bottom))
+    // A partial overlap cuts the effect: the frame repaints whole, and later regions that meet it grow to it.
+    if (host._paintAreaBounded && Meets(host._paintAreaPx, rect) && ! Encloses(host._paintAreaPx, rect))
         host._paintClipDependentCut = true;
     ControlHost::ClipDependentExtents& extents = host._clipDependentExtents;
     for (size_t index = 0u; index < extents.count; ++index)
     {
         RECT& stored = extents.rects[index];
-        if (stored.left <= rect.left && stored.top <= rect.top && stored.right >= rect.right && stored.bottom >= rect.bottom)
+        if (Encloses(stored, rect))
             return;
-        if (rect.left <= stored.left && rect.top <= stored.top && rect.right >= stored.right && rect.bottom >= stored.bottom)
+        if (Encloses(rect, stored))
         {
             stored = rect;
             return;
@@ -2649,9 +2683,6 @@ void PaintExtentAccess::GrowRegionForClipDependentDraws(const ControlHost& host)
     const ControlHost::ClipDependentExtents& extents = host._clipDependentExtents;
     if (region.full || region.count == 0u || extents.count == 0u)
         return;
-    const auto meets    = [](const RECT& a, const RECT& b) noexcept { return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; };
-    const auto encloses = [](const RECT& a, const RECT& b) noexcept
-    { return a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom; };
     // Each pass adds an extent some rectangle meets and none encloses; adding merges, so it ends after at most one pass per extent.
     for (size_t pass = 0u; pass <= extents.count && ! region.full; ++pass)
     {
@@ -2661,8 +2692,8 @@ void PaintExtentAccess::GrowRegionForClipDependentDraws(const ControlHost& host)
             bool met = false, enclosed = false;
             for (size_t index = 0u; index < region.count; ++index)
             {
-                met      = met || meets(region.rects[index], extents.rects[extent]);
-                enclosed = enclosed || encloses(region.rects[index], extents.rects[extent]);
+                met      = met || Meets(region.rects[index], extents.rects[extent]);
+                enclosed = enclosed || Encloses(region.rects[index], extents.rects[extent]);
             }
             if (met && ! enclosed)
             {
@@ -3168,11 +3199,11 @@ void Control::RequestInvalidate() const noexcept
     }
 }
 
-void Control::InvalidateMeasure() noexcept
+bool LayoutScopeAccess::MarkMeasureAncestorsPending(Control& first) noexcept
 {
     ++Detail::Work().layout.measureInvalidations;
     bool hasLayoutOwner = false;
-    for (Control* control = this; control; control = control->_parent)
+    for (Control* control = &first; control; control = control->_parent)
     {
         ++control->_measureRevision;
         if (control->_intrinsicLayoutEnabled)
@@ -3183,6 +3214,12 @@ void Control::InvalidateMeasure() noexcept
             LayoutScopeAccess::MarkPending(*control);
         }
     }
+    return hasLayoutOwner;
+}
+
+void Control::InvalidateMeasure() noexcept
+{
+    const bool hasLayoutOwner = LayoutScopeAccess::MarkMeasureAncestorsPending(*this);
     // Geometry moves only when the next preparation arranges it, and SetBounds then advances the interaction revision.
     // Until then input keeps meeting the geometry on screen, so an edit (a validation message, a multiline field's text)
     // neither drops the next key nor cancels a press.
@@ -3303,7 +3340,14 @@ bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool c
         {
             // No complete record of what the parent was asked: everything above it is invalidated as before.
             if (Control* const grandparent = parent->_parent)
-                grandparent->InvalidateMeasure();
+            {
+                if (check)
+                    grandparent->InvalidateMeasure();
+                // A revision read can run inside layout and cannot invoke the preparation callback. The assignment
+                // already requested preparation and marked its paint; any geometry that layout changes adds its own damage.
+                else if (MarkMeasureAncestorsPending(*grandparent))
+                    host._pendingIntrinsicLayout = true;
+            }
             return ran;
         }
         control = parent;

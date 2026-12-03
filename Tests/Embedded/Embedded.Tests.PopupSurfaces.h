@@ -456,8 +456,31 @@ __declspec(noinline) inline void TestPopupShadowRebakesWhenOnlyTheTargetGrows(Gr
     Check(mask && probe.probe->cache.passes[0].mask.get() == mask.get(), "target-only growth kept the same popup mask");
     Check(probe.probe->cache.shadowBitmap && probe.probe->cache.shadowBitmap->GetPixelSize().width > narrow,
           "the shadow bitmap covers the newly available pixels");
+
+    // At 96 DPI these columns were outside the small target and lie beyond the popup body and border.
+    constexpr UINT firstShadowColumn = 281u;
+    constexpr UINT firstShadowRow    = 80u;
+    constexpr UINT endShadowRow      = 180u;
+    const auto exterior              = [](const std::vector<uint8_t>& pixels)
+    {
+        std::vector<uint8_t> strip;
+        strip.reserve(static_cast<size_t>(endShadowRow - firstShadowRow) * (kWidthDip - firstShadowColumn) * 4u);
+        for (UINT row = firstShadowRow; row < endShadowRow; ++row)
+        {
+            const size_t rowStart = static_cast<size_t>(row) * kWidthDip;
+            const auto* start     = pixels.data() + (rowStart + firstShadowColumn) * 4u;
+            const auto* end       = pixels.data() + (rowStart + kWidthDip) * 4u;
+            strip.insert(strip.end(), start, end);
+        }
+        return strip;
+    };
     probe.probe->cache.Release();
-    RequireSame(probe.Frame(96u, false), grown, "target-only growth against a fresh popup surface");
+    const auto freshExterior = exterior(probe.Frame(96u, false));
+    RequireSame(freshExterior, exterior(grown), "newly exposed exterior shadow after target-only growth");
+
+    probe.probe->material.shadowOuterOpacity = 0.0f;
+    probe.probe->material.shadowInnerOpacity = 0.0f;
+    Check(freshExterior != exterior(probe.Frame(96u, false)), "the newly exposed strip contains visible shadow");
 }
 
 __declspec(noinline) inline void TestPopupSurfacesInsideClipAndLayer(GraphicsFixture& gpu)
@@ -831,15 +854,15 @@ public:
 };
 #pragma warning(pop)
 
-// Draws the popup surface (menu material, over striped content, popup at (40,32)-(280,232)) with a 40 by 40 DIP declared marker
-// at (230,20)-(270,60), and compares a frame that repaints only the marker's region with the whole frame before it.
+// Draws the popup surface at (40,32)-(280,232) over striped content and compares a repaint of the marker's region with
+// the whole frame before it.
 [[nodiscard]] inline PixelDifference RegionAgainstWhole(GraphicsFixture& gpu,
                                                         DxUi::OverlayMaterial material,
                                                         UINT dpi,
                                                         bool perPaint,
                                                         D2D1_RECT_F markerDip = D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f),
                                                         D2D1_SIZE_U viewDip   = D2D1::SizeU(kWidthDip, kHeightDip),
-                                                        uint64_t* regionRects = nullptr)
+                                                        WorkCounters* work    = nullptr)
 {
     DxUi::EmbeddedHost view;
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
@@ -872,8 +895,8 @@ public:
     marker->Repaint(view.Controls());
     const WorkCounterScope regionWork;
     const std::vector<uint8_t> region = frame();
-    if (regionRects)
-        *regionRects = regionWork.Delta().frame.paintRegionRects;
+    if (work)
+        *work = regionWork.Delta();
     view.Detach();
     return Difference(whole, region, widthPx);
 }
@@ -887,12 +910,12 @@ __declspec(noinline) inline void TestPopupBlurRegionFramesEqualWholeFrames(Graph
         for (const UINT dpi : {96u, 144u})
         {
             // W4.9: the region grows to the popup's shadow passes (clip-dependent drawings); a view twice as large keeps it a region.
-            uint64_t rects = 0u;
+            WorkCounters work{};
             const PixelDifference difference =
-                RegionAgainstWhole(gpu, material, dpi, false, D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f), D2D1::SizeU(640u, 520u), &rects);
+                RegionAgainstWhole(gpu, material, dpi, false, D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f), D2D1::SizeU(640u, 520u), &work);
             if (difference.pixels != 0u)
                 std::cerr << std::format("  region frame against whole frame, {} at {} DPI: {}\n", MaterialName(material), dpi, Describe(difference));
-            Check(rects != 0u, "the frame over the blurred popup paints a region");
+            Check(work.frame.paintRegionRects != 0u, "the frame over the blurred popup paints a region");
             Check(difference.pixels == 0u, "a region frame over a blurred popup equals the whole frame");
         }
     const FrameVerifier::Totals after = FrameVerifier::Read();
@@ -901,28 +924,31 @@ __declspec(noinline) inline void TestPopupBlurRegionFramesEqualWholeFrames(Graph
                              after.mismatches - before.mismatches);
 }
 
-// W4.9 closes W4.10's open point: a Solid popup's two shadow passes over content depend on the paint clip, so a region rectangle
-// that meets them grows to their extent (PaintExtentAccess::NoteClipDependentDraw). The case W2.4 recorded as evidence (a region
-// on the popup's bottom-right corner at 96 DPI) and the top-right corner, at 96 and 144 DPI: 0 differences, verifier on.
+// A region meeting the Solid popup's shadow grows to its extent. A region far from the shadow stays partial even when the
+// popup runs its per-paint shadow passes.
 __declspec(noinline) inline void TestSolidShadowRegionFramesEqualWholeFrames(GraphicsFixture& gpu)
 {
     const FrameVerifier::Totals before = FrameVerifier::Read();
-    for (const D2D1_RECT_F marker : {D2D1::RectF(260.0f, 210.0f, 300.0f, 250.0f), D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f)})
+    for (const D2D1_RECT_F marker :
+         {D2D1::RectF(260.0f, 210.0f, 300.0f, 250.0f), D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f), D2D1::RectF(520.0f, 390.0f, 560.0f, 430.0f)})
         for (const UINT dpi : {96u, 144u})
         {
             // A view twice the popup's test view keeps the grown region below half the view, so the frame stays a region frame.
-            uint64_t rects                   = 0u;
-            const PixelDifference difference = RegionAgainstWhole(gpu, DxUi::OverlayMaterial::Solid, dpi, false, marker, D2D1::SizeU(640u, 520u), &rects);
+            WorkCounters work{};
+            const PixelDifference difference = RegionAgainstWhole(gpu, DxUi::OverlayMaterial::Solid, dpi, false, marker, D2D1::SizeU(640u, 520u), &work);
             if (difference.pixels != 0u)
                 std::cerr << std::format(
                     "  Solid shadow region ({},{})-({},{}) at {} DPI: {}\n", marker.left, marker.top, marker.right, marker.bottom, dpi, Describe(difference));
-            Check(rects != 0u, "W4.9: the frame over the Solid popup's shadow paints a region");
-            Check(difference.pixels == 0u, "W4.9: a region frame over a Solid popup's shadow passes equals the whole frame");
+            Check(work.frame.paintRegionRects != 0u && work.frame.paintRegionFull == 0u,
+                  "W4.9: a region near or far from a Solid popup's shadow stays partial");
+            Check(work.frame.shadowPasses == 2u, "W4.9: the partial frame runs both Solid popup shadow passes");
+            Check(difference.pixels == 0u, "W4.9: a region frame with a Solid popup equals the whole frame");
         }
     const FrameVerifier::Totals after = FrameVerifier::Read();
-    std::cout << std::format("PASS Solid shadow region frames equal whole frames (96 and 144 DPI, two corners); verifier {} frames, {} mismatches\n",
-                             after.verified - before.verified,
-                             after.mismatches - before.mismatches);
+    std::cout << std::format(
+        "PASS Solid shadow region frames equal whole frames (96 and 144 DPI, two corners and a disjoint region); verifier {} frames, {} mismatches\n",
+        after.verified - before.verified,
+        after.mismatches - before.mismatches);
 }
 
 // Evidence, not a gate: the per-paint blur (the code before W2.4) under a paint region. Its pixels depend on the paint clip,

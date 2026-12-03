@@ -4157,10 +4157,14 @@ void Button::SetDisclosureExpanded(bool expanded) noexcept
     // A rotation still running (held while unseen, or not yet ticked) is reversed from where the clock puts it.
     if (_disclosureTransition.active && host && ! host->GetTheme().reducedMotion)
     {
-        const uint64_t elapsedMs = ElapsedTickMs(_disclosureTransition.startTickMs, host->GetAnimationTickMs());
-        const float linear       = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_disclosureAnimationDurationMs), 0.0f, 1.0f);
-        _disclosureTransition.progress =
-            std::lerp(_disclosureTransition.startProgress, _disclosureTransition.target, EvaluateEasing(EasingCurve::PointToPoint, linear));
+        const uint64_t nowTickMs = host->GetAnimationTickMs();
+        if (nowTickMs >= _disclosureTransition.startTickMs)
+        {
+            const uint64_t elapsedMs = nowTickMs - _disclosureTransition.startTickMs;
+            const float linear       = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_disclosureAnimationDurationMs), 0.0f, 1.0f);
+            _disclosureTransition.progress =
+                std::lerp(_disclosureTransition.startProgress, _disclosureTransition.target, EvaluateEasing(EasingCurve::PointToPoint, linear));
+        }
     }
     _disclosureExpanded                 = expanded;
     _disclosureTransition.startProgress = _disclosureTransition.progress;
@@ -5021,6 +5025,12 @@ bool Button::AdvanceDisclosureTransition(ControlHost& host, uint64_t nowTickMs) 
     if (! _disclosureTransition.active)
     {
         return false;
+    }
+    // A transfer can carry a stamp from a later host clock. Continue on this clock from the last displayed position.
+    if (nowTickMs < _disclosureTransition.startTickMs)
+    {
+        _disclosureTransition.startTickMs   = nowTickMs;
+        _disclosureTransition.startProgress = _disclosureTransition.progress;
     }
     // Where the clock puts the rotation (W3.4): a hidden or unseen period, or a pause in ticking, does not hold it back.
     const uint64_t elapsedMs       = ElapsedTickMs(_disclosureTransition.startTickMs, nowTickMs);
@@ -6906,16 +6916,16 @@ void ThroughputGraph::Paint(ControlHost& host) const
 double ThroughputGraph::ResolveTransitionValueAt(
     double startValue, double targetValue, uint64_t startTickMs, double displayed, bool active, uint64_t nowTickMs) const noexcept
 {
-    if (! active || startTickMs == 0u)
+    if (! active || nowTickMs < startTickMs)
         return displayed;
-    const uint64_t elapsed = nowTickMs >= startTickMs ? nowTickMs - startTickMs : 0u;
+    const uint64_t elapsed = nowTickMs - startTickMs;
     const double linear    = std::clamp(static_cast<double>(elapsed) / static_cast<double>(_transitionDurationMs), 0.0, 1.0);
     return startValue + (targetValue - startValue) * (1.0 - std::pow(1.0 - linear, 3.0));
 }
 
 void ThroughputGraph::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // Two value transitions, each from its start on the clock (W3.4); one not yet stamped runs from now.
+    // Two value transitions, each from its start on the clock (W3.4).
     loop         = false;
     settleTickMs = 0u;
     if (host.GetTheme().reducedMotion)
@@ -6923,7 +6933,7 @@ void ThroughputGraph::StateMotion(const ControlHost& host, bool& loop, uint64_t&
     const auto settle = [&](bool active, uint64_t startTickMs) noexcept
     {
         if (active)
-            settleTickMs = (std::max)(settleTickMs, (startTickMs != 0u ? startTickMs : host.GetAnimationTickMs()) + _transitionDurationMs);
+            settleTickMs = (std::max)(settleTickMs, startTickMs + _transitionDurationMs);
     };
     settle(_transitionActive, _transitionStartTickMs);
     settle(_currentValueTransitionActive, _currentValueTransitionStartTickMs);
@@ -6946,17 +6956,19 @@ bool ThroughputGraph::Tick(ControlHost& host, uint64_t nowTickMs)
     }
 
     const auto advanceTransition =
-        [nowTickMs, this](double startValue, double targetValue, uint64_t& startTickMs, double& displayedValue, bool& active) noexcept
+        [nowTickMs, this](double& startValue, double targetValue, uint64_t& startTickMs, double& displayedValue, bool& active) noexcept
     {
         if (! active)
         {
             return;
         }
-        if (startTickMs == 0u)
+        // A lower clock belongs to another host (or a reset). Keep the last displayed value on its first tick.
+        if (nowTickMs < startTickMs)
         {
+            startValue  = displayedValue;
             startTickMs = nowTickMs;
         }
-        const uint64_t elapsed = nowTickMs >= startTickMs ? nowTickMs - startTickMs : 0u;
+        const uint64_t elapsed = nowTickMs - startTickMs;
         const double linear    = std::clamp(static_cast<double>(elapsed) / static_cast<double>(_transitionDurationMs), 0.0, 1.0);
         const double eased     = 1.0 - std::pow(1.0 - linear, 3.0);
         displayedValue         = startValue + (targetValue - startValue) * eased;

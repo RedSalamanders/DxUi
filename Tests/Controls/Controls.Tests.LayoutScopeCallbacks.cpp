@@ -1080,6 +1080,31 @@ void TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel()
     });
 }
 
+void TestMeasureRevisionReadDoesNotRequestAPreparation()
+{
+    WithScopes(true,
+               []
+    {
+        auto view         = std::make_unique<View>();
+        auto root         = std::make_unique<FlexPanel>();
+        auto* const owner = root.get();
+        auto* const panel = owner->AddChild<Panel>();
+        auto* const label = panel->AddChild<Label>(L"Short");
+        // The layout owner arranges the Panel without measuring it, so the Panel has no snapshot when the Label changes.
+        RequireSucceeded(owner->SetChildOptions(panel, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(240.0f, 120.0f)}), "use an unmeasured Panel");
+        view->Host().SetRoot(std::move(root));
+        view->Settle();
+        const uint64_t before = owner->GetMeasureRevision();
+        label->SetText(kLonger);
+        Require(view->view.NeedsPreparation(), "the assignment requests preparation");
+        const auto invalidations = Detail::Work().frame.invalidations;
+        Require(owner->GetMeasureRevision() != before, "the revision read propagates the queued change to its layout owner");
+        Require(Detail::Work().frame.invalidations == invalidations, "the revision read requests no second frame or preparation callback");
+        view->Settle();
+        Require(! view->view.NeedsPreparation(), "the assignment's preparation settles the layout");
+    });
+}
+
 // An unattached FlexPanel has no host interaction revision to reveal a sibling move. The first child's bounds
 // callback moves the second; the outer pass must preserve that newer geometry and abort instead of overwriting it.
 void TestUnattachedFlexPanelPreservesSiblingBoundsChangedDuringArrange()
@@ -1139,4 +1164,5 @@ void RunLayoutScopeCallbackTests()
     DXUI_RUN_TEST(TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt);
     DXUI_RUN_TEST(TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel);
     DXUI_RUN_TEST(TestUnattachedFlexPanelPreservesSiblingBoundsChangedDuringArrange);
+    DXUI_RUN_TEST(TestMeasureRevisionReadDoesNotRequestAPreparation);
 }

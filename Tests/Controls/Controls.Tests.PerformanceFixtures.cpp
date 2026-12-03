@@ -1071,7 +1071,8 @@ int RunWindowPresentAttributionCommand(int argc, wchar_t** argv)
     const auto adapter = PresentedFrameTests::ReadHostAdapter(instance.Host());
     DXGI_ADAPTER_DESC1 desc{};
     RequireSucceeded(adapter->GetDesc1(&desc), "present attribution adapter description");
-    if (hardware == DxUi::TestSupport::IsSoftwareAdapter(desc))
+    const bool software = DxUi::TestSupport::IsSoftwareAdapter(desc);
+    if (hardware == software)
     {
         std::fputs("--present-attribution could not create the requested rendering adapter.\n", stderr);
         return 2;
@@ -1158,7 +1159,9 @@ int RunWindowPresentAttributionCommand(int argc, wchar_t** argv)
            << "\",\"adapter\":{\"description\":";
     WritePresentJsonString(output, desc.Description);
     output << ",\"vendorId\":" << desc.VendorId << ",\"deviceId\":" << desc.DeviceId << ",\"driverVersion\":\"" << (driver >> 48u) << '.'
-           << ((driver >> 32u) & 0xFFFFu) << '.' << ((driver >> 16u) & 0xFFFFu) << '.' << (driver & 0xFFFFu) << "\",\"selection\":\"WindowHost DXGI device\"}"
+           << ((driver >> 32u) & 0xFFFFu) << '.' << ((driver >> 16u) & 0xFFFFu) << '.' << (driver & 0xFFFFu) << "\",\"luid\":\""
+           << DxUi::TestSupport::AdapterLuidText(desc.AdapterLuid) << "\",\"software\":" << (software ? "true" : "false")
+           << ",\"selection\":\"WindowHost DXGI device\"}"
            << ",\"window\":{\"left\":" << windowRect.left << ",\"top\":" << windowRect.top << ",\"nonActivating\":true,\"monitor\":";
     WritePresentJsonString(output, monitorInfo.szDevice);
     output << ",\"monitorOnAdapter\":" << (monitorOnAdapter ? "true" : "false") << "},\"presentation\":\"HwndSwapChain, Present(1, 0)\""
