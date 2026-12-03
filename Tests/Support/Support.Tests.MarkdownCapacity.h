@@ -125,6 +125,15 @@ template <typename Check> inline void ParserBounds(Check&& check)
         check(blocks.AdvanceTableCell() && stagedNodes.size() == before + 1u && stagedNodes.back().block.kind == MarkdownBlockKind::TableCell,
               "a pending header produces exactly one table cell per block work unit");
     }
+    std::vector<Detail::MarkdownNodeStaging> referenceNodes(0u);
+    std::vector<MarkdownEmptyLine> referenceEmptyLines(0u);
+    constexpr std::wstring_view referenceSource = L"[one]: /first\n[two]: /second\n";
+    Detail::MarkdownBlocks referenceBlocks(referenceSource, MarkdownProfile::Gfm029, referenceNodes, referenceEmptyLines, MarkdownExtensions::All);
+    referenceBlocks.Line(0u, 13u, 14u);
+    referenceBlocks.Line(14u, 28u, 29u);
+    referenceBlocks.Finish();
+    check(referenceBlocks.RetiredShells().size() == 1u && referenceBlocks.StagedNodes() == referenceNodes.size() + 1u,
+          "reference extraction counts its retired paragraph shell in parser admission after compaction");
     parser.Begin(pending, 5u, MarkdownProfile::Gfm029);
     for (std::size_t step = 0u; step < 128u; ++step)
         check(parser.Advance(1u).workUnits == 1u && parser.Published()->Source() == L"retry",

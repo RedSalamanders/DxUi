@@ -111,25 +111,18 @@ public:
     // computed on either side keep their place.
     [[nodiscard]] uint64_t GetCurrentTickMs() const noexcept
     {
-        if (_hasTickTimestamp && (_timerRunning || _pacedTimelines == 0u))
-            return _lastTickMs;
-        if (_hasTickTimestamp)
-        {
-            // Paced frames alone advance the timeline, and only while they come: between them (a tick that presented
-            // nothing, a stalled compositor) the clock runs on from the last sample at real time, so deadlines still come due.
-            const DxUi::FrameTimestamp now = _clock.Now();
-            const uint64_t sinceUs         = now.qpc > _lastTickTimestamp.qpc ? _clock.ElapsedUs(_lastTickTimestamp, now) : 0u;
-            _floorTickMs                   = (std::max)(_floorTickMs, _lastTickMs + sinceUs / 1'000u);
-            return _floorTickMs;
-        }
-        return IdleTickMs();
+        if (! _hasTickTimestamp)
+            return IdleTickMs();
+        if (_timerRunning || _pacedTimelines == 0u)
+            return (std::max)(_lastTickMs, _floorTickMs);
+        return ReadPacedClock(_clock.Now());
     }
 
     // Whether GetCurrentTickMs reads `tickMs` because it holds at the last periodic tick: while the periodic timer runs,
     // every reading between two ticks is the earlier tick's time (W8.2 dates a deferral read so at the next wake).
     [[nodiscard]] bool HoldsAtPeriodicTick(uint64_t tickMs) const noexcept
     {
-        return _hasTickTimestamp && _timerRunning && tickMs == _lastTickMs;
+        return _hasTickTimestamp && _timerRunning && tickMs == (std::max)(_lastTickMs, _floorTickMs);
     }
 
     // Native frame pacing (W3.6). While a paced host animates, its frames advance the same timeline as the periodic timer,
@@ -165,6 +158,7 @@ public:
             _elapsedTickUs     = 0u;
             _lastTickMs        = _tickEpochMs;
         }
+        AdoptPublishedClockFloor();
         const DxUi::FrameTimestamp target{static_cast<int64_t>(presentQpc)};
         const uint64_t rawDeltaUs = _clock.ElapsedUs(_lastTickTimestamp, target);
         const TickTiming timing   = ComputeTickTiming(rawDeltaUs);
@@ -173,11 +167,9 @@ public:
         Debug::Perf::EmitDurationUs(L"dxui.animation.jitter_us",
                                     AbsoluteDifference(timing.rawDeltaUs, periodUs != 0u ? periodUs : _frameBudget.refreshPeriodUs));
         PacedSample sample{};
-        const uint64_t advancedMs = AddElapsedTickUs(timing.callbackDeltaUs);
-        // Clamped, or held back by a read of the running clock that already passed the predicted time: either way the
-        // sample does not stand for the target time.
-        sample.clamped   = timing.callbackDeltaUs < rawDeltaUs || advancedMs < _floorTickMs;
-        sample.tickMs    = (std::max)(advancedMs, _floorTickMs);
+        // A sample shorter than the raw step, or a target older than the published time, does not represent that target.
+        sample.clamped   = timing.callbackDeltaUs < rawDeltaUs || target.qpc < _lastTickTimestamp.qpc;
+        sample.tickMs    = AddElapsedTickUs(timing.callbackDeltaUs);
         sample.sampleQpc = presentQpc;
         if (sample.clamped)
         {
@@ -329,6 +321,16 @@ public:
             timing.legacyOverrun,
         };
     }
+
+    [[nodiscard]] uint64_t DebugReadClockForTest(DxUi::FrameTimestamp timestamp) const noexcept
+    {
+        return ReadPacedClock(timestamp);
+    }
+
+    [[nodiscard]] uint64_t DebugAdvancePeriodicClockForTest(DxUi::FrameTimestamp timestamp) noexcept
+    {
+        return AdvancePeriodicClock(timestamp);
+    }
 #endif
 
 private:
@@ -428,22 +430,39 @@ private:
 
     [[nodiscard]] uint64_t AddElapsedTickUs(uint64_t deltaUs) noexcept
     {
-        if (deltaUs > std::numeric_limits<uint64_t>::max() - _elapsedTickUs)
-        {
-            _elapsedTickUs = std::numeric_limits<uint64_t>::max();
-        }
-        else
-        {
-            _elapsedTickUs += deltaUs;
-        }
+        _elapsedTickUs = SaturatingAdd(_elapsedTickUs, deltaUs);
+        return SaturatingAdd(_tickEpochMs, _elapsedTickUs / 1'000u);
+    }
 
-        const uint64_t elapsedMs = _elapsedTickUs / 1'000u;
-        if (elapsedMs > std::numeric_limits<uint64_t>::max() - _tickEpochMs)
-        {
-            return std::numeric_limits<uint64_t>::max();
-        }
+    [[nodiscard]] static constexpr uint64_t SaturatingAdd(uint64_t value, uint64_t delta) noexcept
+    {
+        constexpr auto maximum = std::numeric_limits<uint64_t>::max();
+        return value + (std::min)(delta, maximum - value);
+    }
 
-        return _tickEpochMs + elapsedMs;
+    [[nodiscard]] uint64_t ReadPacedClock(DxUi::FrameTimestamp now) const noexcept
+    {
+        // Between paced samples the clock runs from the last sample at real time, so deadlines still come due.
+        const uint64_t sinceUs = _clock.ElapsedUs(_lastTickTimestamp, now);
+        const uint64_t tickMs  = SaturatingAdd(_lastTickMs, sinceUs / 1'000u);
+        if (tickMs > _floorTickMs)
+        {
+            _floorTickMs        = tickMs;
+            _floorTickTimestamp = now;
+        }
+        return _floorTickMs;
+    }
+
+    void AdoptPublishedClockFloor() noexcept
+    {
+        if (_floorTickMs <= _lastTickMs)
+            return;
+        // An intervening clock read already published the real time since the last frame. Move both the
+        // accumulator and its anchor there, so subsequent frames neither replay that gap nor wait to catch it.
+        _tickEpochMs       = _floorTickMs;
+        _elapsedTickUs     = 0u;
+        _lastTickMs        = _floorTickMs;
+        _lastTickTimestamp = _floorTickTimestamp;
     }
 
     [[nodiscard]] TickTiming ComputeTickTiming(uint64_t rawDeltaUs) noexcept
@@ -567,10 +586,11 @@ private:
         // Keep what the timeline lost to hitch clamping, so the idle clock continues from the last periodic tick. A paced
         // timeline may stand ahead of uptime by up to a frame: the idle clock then holds at its last sample until uptime
         // catches up, so no tick ever reads an earlier time than one before it.
-        if (_hasTickTimestamp && _lastTickRealMs > _lastTickMs)
-            _lagMs = _lastTickRealMs - _lastTickMs;
         if (_hasTickTimestamp)
+        {
+            _lagMs       = _lastTickRealMs > _lastTickMs ? _lastTickRealMs - _lastTickMs : 0u;
             _floorTickMs = (std::max)(_floorTickMs, _lastTickMs);
+        }
         _lastTickMs        = 0u;
         _tickEpochMs       = 0u;
         _elapsedTickUs     = 0u;
@@ -621,7 +641,7 @@ private:
             return;
         }
         const uint64_t nowTickMs = GetCurrentTickMs();
-        const uint64_t delayMs   = dueTickMs > nowTickMs ? dueTickMs - nowTickMs + kDeadlineSlackMs : 0u;
+        const uint64_t delayMs   = dueTickMs > nowTickMs ? SaturatingAdd(dueTickMs - nowTickMs, kDeadlineSlackMs) : 0u;
         const UINT elapseMs      = static_cast<UINT>((std::min)(delayMs, static_cast<uint64_t>(USER_TIMER_MAXIMUM)));
         if (SetCoalescableTimer(_hwnd.get(), kDeadlineTimerId, elapseMs, nullptr, TIMERV_DEFAULT_COALESCING) != 0)
         {
@@ -708,8 +728,12 @@ private:
 
     [[nodiscard]] uint64_t AdvancePeriodicClock() noexcept
     {
-        const DxUi::FrameTimestamp timestamp = _clock.Now();
-        const bool hadPreviousTick           = _hasTickTimestamp;
+        return AdvancePeriodicClock(_clock.Now());
+    }
+
+    [[nodiscard]] uint64_t AdvancePeriodicClock(const DxUi::FrameTimestamp timestamp) noexcept
+    {
+        const bool hadPreviousTick = _hasTickTimestamp;
         if (! _hasTickTimestamp)
         {
             // The first tick after idle starts the timeline at the real time it runs: no frame is assumed to have passed.
@@ -721,6 +745,7 @@ private:
             _lastTickMs        = _tickEpochMs;
         }
 
+        AdoptPublishedClockFloor();
         const uint64_t rawDeltaUs = hadPreviousTick ? _clock.ElapsedUs(_lastTickTimestamp, timestamp) : 0u;
         const TickTiming timing   = ComputeTickTiming(rawDeltaUs);
         const uint64_t now        = AddElapsedTickUs(timing.callbackDeltaUs);
@@ -837,10 +862,11 @@ private:
     DxUi::FrameClock _clock;
     DxUi::FrameBudget _frameBudget{kTargetFrameUs, kHitchClampUs};
     DxUi::FrameTimestamp _lastTickTimestamp{};
-    bool _hasTickTimestamp                      = false;
-    uint64_t _lagMs                             = 0u; // uptime minus the timeline, kept across idle periods
-    uint64_t _lastTickRealMs                    = 0u;
-    mutable uint64_t _floorTickMs               = 0u; // the last tick a timeline gave out: the idle clock never reads less
+    bool _hasTickTimestamp        = false;
+    uint64_t _lagMs               = 0u; // uptime minus the timeline, kept across idle periods
+    uint64_t _lastTickRealMs      = 0u;
+    mutable uint64_t _floorTickMs = 0u; // the last tick a timeline gave out: the idle clock never reads less
+    mutable DxUi::FrameTimestamp _floorTickTimestamp{};
     uint32_t _pacedTimelines                    = 0u; // paced native hosts advancing the timeline (W3.6)
     static inline thread_local bool t_destroyed = false;
     std::vector<Subscription> _subscriptions;

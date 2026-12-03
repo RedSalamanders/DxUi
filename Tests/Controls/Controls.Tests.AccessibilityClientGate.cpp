@@ -2311,14 +2311,14 @@ void TestAccessibilityRecordSweepEveryControl()
     Require(scrollsThatReread == 0u, "a scroll moves its scroll scope: no record re-read and no rectangle rebuilt");
 }
 
-// A PageIndicator that gains pages becomes an element (probe): the publication equals a whole build.
+// A PageIndicator that gains pages becomes an element and one that loses them leaves the semantic tree: both
+// publications equal a whole build.
 void TestAccessibilityIncrementalPageIndicatorBecomesPaged()
 {
     const SystemListeners nobody(false);
     auto root   = std::make_unique<DxUi::Panel>();
     auto* pages = root->AddChild<DxUi::PageIndicator>();
     pages->SetBounds(D2D1::RectF(8.0f, 40.0f, 200.0f, 64.0f));
-    pages->SetPageCount(1u);
     InterestedWindow interested(std::move(root));
     const VerifiedPublications verified;
     const uint64_t publications = Publications();
@@ -2326,6 +2326,11 @@ void TestAccessibilityIncrementalPageIndicatorBecomesPaged()
     interested.Window().PumpMessages();
     Require(Publications() > publications, "the page count publishes");
     verified.RequireNoDifference("a page indicator that gains pages publishes what a whole build has");
+    const uint64_t pagedPublications = Publications();
+    pages->SetPageCount(0u);
+    interested.Window().PumpMessages();
+    Require(Publications() > pagedPublications, "removing every page publishes");
+    verified.RequireNoDifference("a page indicator that loses every page publishes what a whole build has");
 }
 
 // Native coalescing of geometry-only publications (W8.2 findings F3c, B2), on a window shown without activation: a second
@@ -2440,6 +2445,77 @@ void TestAccessibilityIncrementalNativeGeometryCoalescing()
     Require(hiddenDeferred == 0u && hiddenPublications == 2u,
             "a hidden window publishes every move at once: it presents no frame that could publish a deferral");
     Require(hiddenQuiet, "and holds no wake");
+
+    // A synchronous focus publication can move the immutable snapshot ahead of the event baseline. Geometry
+    // added before its posted drain must not defer the focus/property delta that is already owed.
+    {
+        const SystemListeners listening(true);
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* first = root->AddChild<DxUi::TextField>(L"first");
+        first->SetAccessibleName(L"First");
+        first->SetBounds(D2D1::RectF(8.0f, 20.0f, 240.0f, 48.0f));
+        auto* second = root->AddChild<DxUi::TextField>(L"second");
+        second->SetAccessibleName(L"Second");
+        second->SetBounds(D2D1::RectF(8.0f, 60.0f, 240.0f, 88.0f));
+        InterestedWindow interested(std::move(root));
+        AttachedHostWindow& window = interested.Window();
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages();
+        DxUi::WindowHost& host  = window.Host();
+        const uint64_t held     = GetTickCount64() + 700'000u;
+        const auto restoreClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+        host.DebugSetAnimationClockForTest(held);
+        first->SetBounds(D2D1::RectF(8.0f, 24.0f, 240.0f, 52.0f));
+        window.PumpMessages(); // Establish a recent geometry publication.
+        RecordedEvents raised;
+        DxUi::DebugSetAccessibilityEventRecorderForTest(&RecordedEvents::Record, &raised);
+        const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+        const DxUi::Detail::WorkCounterScope work;
+        host.SetFocusControl(second, false); // Publishes synchronously; its event remains queued for the posted drain.
+        first->SetBounds(D2D1::RectF(8.0f, 28.0f, 240.0f, 56.0f));
+        window.PumpMessages();
+        Require(work.Delta().accessibility.geometryPublicationsDeferred == 0u, "queued focus/property work prevents geometry deferral");
+        Require(std::ranges::find(raised.ids, UIA_HasKeyboardFocusPropertyId) != raised.ids.end(),
+                "the drain raises the focus property delta before later geometry can wait");
+    }
+
+    // When a full mark array collapses onto a common ancestor, preserve that one input was a scroll. Otherwise
+    // the common geometry mark can be coalesced even though a client must see scroll movement immediately.
+    {
+        auto root    = std::make_unique<DxUi::ScrollPanel>();
+        auto* scroll = root.get();
+        scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 180.0f));
+        scroll->SetContentHeight(800.0f);
+        std::array<DxUi::Label*, DxUi::Detail::AccessibilityRecordMarks::kCapacity> labels{};
+        for (size_t index = 0u; index < labels.size(); ++index)
+        {
+            labels[index] = scroll->AddChild<DxUi::Label>(std::format(L"Row {}", index));
+            labels[index]->SetBounds(D2D1::RectF(8.0f, 20.0f * static_cast<float>(index), 200.0f, 19.0f + 20.0f * static_cast<float>(index)));
+        }
+        InterestedWindow interested(std::move(root));
+        AttachedHostWindow& window = interested.Window();
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages();
+        DxUi::WindowHost& host  = window.Host();
+        const uint64_t held     = GetTickCount64() + 800'000u;
+        const auto restoreClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+        host.DebugSetAnimationClockForTest(held);
+        labels[0]->SetBounds(D2D1::RectF(9.0f, 0.0f, 201.0f, 19.0f));
+        window.PumpMessages(); // Establish a recent geometry publication.
+        host.DebugSetAnimationClockForTest(held + 8u);
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t before = Publications();
+        for (size_t index = 0u; index < labels.size(); ++index)
+        {
+            const float top = 20.0f * static_cast<float>(index);
+            labels[index]->SetBounds(D2D1::RectF(10.0f, top, 202.0f, top + 19.0f));
+        }
+        scroll->SetScrollOffset(40.0f); // The 33rd moved mark collapses the full array.
+        window.PumpMessages();
+        const auto delta = work.Delta().accessibility;
+        Require(delta.geometryMarksCollapsed >= 1u, "the full geometry/scroll mark array collapses onto its common ancestor");
+        Require(delta.geometryPublicationsDeferred == 0u && Publications() > before, "a collapsed scroll publication is immediate, not geometry-coalesced");
+    }
 }
 namespace
 {

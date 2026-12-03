@@ -211,6 +211,7 @@ struct CaseSpec final
     bool rtlFlow;
     bool markdown; // rich: rendered Markdown; false: plain source
     void (*arrange)(PerformanceFixtures::EmbeddedInstance& instance, DxUi::Control& editor);
+    bool caretOffscreen = false;
 };
 
 inline const CaseSpec* g_spec = nullptr;
@@ -352,6 +353,12 @@ inline void ArrangeStart(PerformanceFixtures::EmbeddedInstance& instance, DxUi::
 {
     Press(instance, VK_HOME, MK_CONTROL);
 }
+inline void ArrangeOffscreenCaret(PerformanceFixtures::EmbeddedInstance& instance, DxUi::Control& editor)
+{
+    Press(instance, VK_HOME, MK_CONTROL);
+    auto& field = static_cast<DxUi::TextField&>(editor);
+    Check(field.OnMouseWheel(instance.View().Controls(), D2D1::Point2F(40.0f, 50.0f), -480.0f, 0u), "multiline wheel scrolls past the caret");
+}
 inline void ArrangeMiddle(PerformanceFixtures::EmbeddedInstance& instance, DxUi::Control&)
 {
     Press(instance, VK_HOME, MK_CONTROL);
@@ -389,7 +396,7 @@ inline void ArrangeNothing(PerformanceFixtures::EmbeddedInstance&, DxUi::Control
 {
 }
 
-inline const std::array<CaseSpec, 25u> kCases{{
+inline const std::array<CaseSpec, 26u> kCases{{
     {"textfield-end", Kind::SingleLine, L"Caret at the end", nullptr, false, false, &ArrangeEnd},
     {"textfield-start", Kind::SingleLine, L"Caret at the start", nullptr, false, false, &ArrangeStart},
     {"textfield-middle", Kind::SingleLine, L"Caret in the middle", nullptr, false, false, &ArrangeMiddle},
@@ -412,6 +419,14 @@ inline const std::array<CaseSpec, 25u> kCases{{
     {"multiline-line-end", Kind::Multiline, L"first line\nsecond line\nthird line", nullptr, false, false, &ArrangeEndOfFirstLine},
     {"multiline-empty-line", Kind::Multiline, L"first\n\nthird", nullptr, false, false, &ArrangeEmptyLine},
     {"multiline-scrolled", Kind::Multiline, L"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve", nullptr, false, false, &ArrangeEnd},
+    {"multiline-offscreen-caret",
+     Kind::Multiline,
+     L"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve",
+     nullptr,
+     false,
+     false,
+     &ArrangeOffscreenCaret,
+     true},
     {"multiline-rtl-flow", Kind::Multiline, L"first\nsecond", nullptr, true, false, &ArrangeEnd},
     {"combobox-end", Kind::Combo, L"Editable combo box", nullptr, false, false, &ArrangeEnd},
     {"combobox-placeholder", Kind::Combo, L"", L"Placeholder", false, false, &ArrangeNothing},
@@ -478,6 +493,11 @@ inline constexpr std::array<float, 4u> kDpis{96.0f, 144.0f, 192.0f, 150.5f};
                                  frame.ink.Height(),
                                  Allowed(frame.ink));
         Expect(frame.whole == 0u, "W4.7: a caret flip does not repaint the whole view");
+        if (spec.caretOffscreen)
+        {
+            Expect(frame.rects == 0u && frame.pixels == 0u && frame.ink.Empty(), "W4.7: flipping a clipped-out caret requires no paint");
+            continue;
+        }
         Expect(frame.rects == 1u, "W4.7: a caret flip repaints one region rectangle");
         Expect(! frame.ink.Empty(), "W4.7: a caret flip changes pixels (the caret is on screen in this state)");
         Expect(frame.pixels <= Allowed(frame.ink), "W4.7: a caret flip paints at most the caret's ink bounds + 2 px");

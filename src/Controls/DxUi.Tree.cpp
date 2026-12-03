@@ -1521,7 +1521,7 @@ void Tree::Paint(ControlHost& host) const
             }
         }
 
-        const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, rowTopDip, item);
+        const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, contentRect, rowTopDip, item);
         if (! guard.IsCurrent())
         {
             if (dc)
@@ -1533,13 +1533,13 @@ void Tree::Paint(ControlHost& host) const
             continue;
         }
 
-        const bool selected                 = IsItemSelected(item.id);
-        const bool current                  = _focusedItemId && _focusedItemId.value() == item.id;
-        const bool hovered                  = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
-        const bool keyboardFocused          = current && HasFocus() && host.IsKeyboardFocusVisible();
-        const float expanderProgress        = theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
-        paintedTurningChevron               = paintedTurningChevron || isTurning(item.id);
-        const TreeItemLayoutMetrics nominal = ComputeItemLayoutMetrics(host, 0.0f, item);
+        const bool selected          = IsItemSelected(item.id);
+        const bool current           = _focusedItemId && _focusedItemId.value() == item.id;
+        const bool hovered           = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
+        const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
+        const float expanderProgress = theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
+        paintedTurningChevron        = paintedTurningChevron || isTurning(item.id);
+        const auto nominal           = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
         DrawTreeRow(host,
                     theme,
                     layout,
@@ -1580,18 +1580,18 @@ void Tree::Paint(ControlHost& host) const
                 const float rowTopDip    = Lerp(beforeTopDip, collapseTargetTopDip, progress);
                 if (rowTopDip + _rowHeightDip <= contentRect.top || rowTopDip >= contentRect.bottom)
                     continue;
-                const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, rowTopDip, removedItem);
+                const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, contentRect, rowTopDip, removedItem);
                 if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
                 {
                     continue;
                 }
 
-                const bool selected                 = IsItemSelected(removedItem.id);
-                const bool current                  = _focusedItemId && _focusedItemId.value() == removedItem.id;
-                const bool keyboardFocused          = current && HasFocus() && host.IsKeyboardFocusVisible();
-                const float expanderProgress        = theme.reducedMotion ? 0.0f : GetExpanderProgress(removedItem.id, false, nowTickMs);
-                paintedTurningChevron               = paintedTurningChevron || isTurning(removedItem.id);
-                const TreeItemLayoutMetrics nominal = ComputeItemLayoutMetrics(host, 0.0f, removedItem);
+                const bool selected          = IsItemSelected(removedItem.id);
+                const bool current           = _focusedItemId && _focusedItemId.value() == removedItem.id;
+                const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
+                const float expanderProgress = theme.reducedMotion ? 0.0f : GetExpanderProgress(removedItem.id, false, nowTickMs);
+                paintedTurningChevron        = paintedTurningChevron || isTurning(removedItem.id);
+                const auto nominal           = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, removedItem) : TreeItemLayoutMetrics{};
                 DrawTreeRow(host,
                             theme,
                             layout,
@@ -2861,13 +2861,18 @@ TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host, fl
 {
     const Failure::Scope outerFailureScope;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    TreeItemLayoutMetrics metrics{};
     const D2D1_RECT_F contentRect = GetContentRect();
-    if (! guard.IsCurrent() || contentRect.right <= contentRect.left || contentRect.bottom <= contentRect.top)
-    {
-        return metrics;
-    }
+    return guard.IsCurrent() ? ComputeItemLayoutMetrics(host, contentRect, rowTopDip, item) : TreeItemLayoutMetrics{};
+}
 
+TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host,
+                                                     const D2D1_RECT_F& contentRect,
+                                                     float rowTopDip,
+                                                     const TreeItemData& item) const noexcept
+{
+    TreeItemLayoutMetrics metrics{};
+    if (contentRect.right <= contentRect.left || contentRect.bottom <= contentRect.top)
+        return metrics;
     metrics.rowRect     = D2D1::RectF(contentRect.left + 2.0f, rowTopDip, contentRect.right - 2.0f, rowTopDip + _rowHeightDip);
     metrics.hasExpander = item.hasChildren && _appearance.showExpanders;
     metrics.hasIcon     = ! item.iconText.empty();
@@ -2905,7 +2910,7 @@ TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host, fl
     metrics.textRect = D2D1::RectF(contentLeft, metrics.rowRect.top, (std::max)(contentLeft, contentRight), metrics.rowRect.bottom);
     if (IsRightToLeft())
     {
-        const auto mirrorRect = [contentRect](D2D1_RECT_F& rect) noexcept
+        const auto mirrorRect = [&contentRect](D2D1_RECT_F& rect) noexcept
         {
             if (rect.right > rect.left)
             {

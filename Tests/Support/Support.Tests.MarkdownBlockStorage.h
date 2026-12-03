@@ -353,6 +353,16 @@ template <typename Check> inline void SharingAfterEdits(Check&& check)
 // ---- 2. The text sequence across real stored pieces --------------------------------------------------------------------
 template <typename Check> inline void TextSequenceAcrossPieces(Check&& check)
 {
+    TextSequence empty;
+    std::wstring emptyBuffer(L"unchanged"), emptyCopy(L"replace me");
+    std::wstring_view emptyPiece(L"unchanged");
+    const Detail::TextWindow emptyWindow(empty);
+    check(empty.Slice(0u, 0u, emptyBuffer).empty() && emptyBuffer == L"unchanged", "a default empty sequence slices without a reader or buffer mutation");
+    empty.CopyTo(emptyCopy);
+    check(emptyCopy.empty(), "a default empty sequence copies to an initialized empty output");
+    check(Detail::TextWindow::Piece(empty, 0u, 0u, emptyPiece) && emptyPiece.empty() && emptyWindow.substr(0u, 0u).empty(),
+          "default empty piece and window reads succeed without dispatching a reader");
+
     // Five root entries: "alpha\r\n" [0, 7), "\r\n" [7, 9), "beta gamma\n" [9, 20), "\n" [20, 21), "delta" [21, 26).
     const std::wstring_view text = L"alpha\r\n\r\nbeta gamma\n\ndelta";
     const auto syntax            = ParseText(text, check);
@@ -376,6 +386,10 @@ template <typename Check> inline void TextSequenceAcrossPieces(Check&& check)
     check(source.Slice(5u, 12u, buffer) == L"\r\n\r\nbet" && ! buffer.empty(), "a slice across pieces assembles in the buffer");
     buffer.clear();
     check(source.Slice(9u, 20u, buffer) == L"beta gamma\n" && buffer.empty(), "a slice of exactly one piece is a view");
+    buffer.assign(L"unchanged");
+    view = L"unchanged";
+    check(source.Slice(7u, 7u, buffer).empty() && buffer == L"unchanged" && Detail::TextWindow::Piece(source, 7u, 7u, view) && view.empty(),
+          "a backed zero-length range succeeds without reader dispatch or buffer mutation");
     check(syntax->Slice({20u, 22u}, buffer) == L"\nd", "the syntax's Slice assembles across a one-unit piece");
     std::wstring copy;
     source.CopyTo(copy);

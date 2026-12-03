@@ -129,9 +129,9 @@ public:
     {
         return Partial() ? PreparedDocumentLayoutAccess::DrawPartial(_v0, target, brush, origin, top, bottom) : E_UNEXPECTED;
     }
-    [[nodiscard]] HRESULT PartialSourceTop(std::size_t source, float& y) const
+    [[nodiscard]] HRESULT PartialSourceTop(std::size_t source, float& y, float* height = nullptr) const
     {
-        return Partial() ? PreparedDocumentLayoutAccess::PartialSourceTop(_v0, source, y) : E_UNEXPECTED;
+        return Partial() ? PreparedDocumentLayoutAccess::PartialSourceTop(_v0, source, y, height) : E_UNEXPECTED;
     }
     std::span<const NativeObjectRejection> RejectedNativeObjects() const noexcept
     {

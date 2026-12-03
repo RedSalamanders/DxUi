@@ -153,6 +153,7 @@ public:
     void ReleaseChain() noexcept
     {
         DrainWait();
+        ++_chainGeneration;
         _credit = false;
         framing = false;
         _waitable.reset();
@@ -161,6 +162,10 @@ public:
     [[nodiscard]] bool IsPaced() const noexcept
     {
         return static_cast<bool>(_waitable);
+    }
+    [[nodiscard]] uint64_t ChainGeneration() const noexcept
+    {
+        return _chainGeneration;
     }
     [[nodiscard]] bool HoldsWaitable() const noexcept
     {
@@ -288,7 +293,7 @@ public:
     // Whether the host's schedule asks for every frame and the pacer serves it.
     bool continuous       = false;
     bool framing          = false; // a paced frame is running: a deferred paint it holds is being rendered now
-    bool skipTimerArmed   = false;
+    UINT_PTR skipTimerId  = 0u;
     bool timelineAcquired = false;
     // W3.7: a pointer move that arrived while no credit was free waits for the next paced frame. Like a deferred paint it
     // always has a wake: the armed wait, the paced frame dispatching it now, or a posted pointer-move flush (pointerFlushPosted)
@@ -303,6 +308,8 @@ public:
     void ReplaceWaitableForTest(HANDLE waitable) noexcept
     {
         DrainWait();
+        ++_chainGeneration;
+        framing     = false;
         _credit     = false;
         HANDLE copy = nullptr;
         if (waitable && DuplicateHandle(GetCurrentProcess(), waitable, GetCurrentProcess(), &copy, 0u, FALSE, DUPLICATE_SAME_ACCESS))
@@ -351,6 +358,7 @@ private:
     wil::unique_threadpool_wait _wait;
     uint64_t _armedRequest     = 0u;
     uint64_t _cancelledRequest = 0u;
+    uint64_t _chainGeneration  = 0u;
     RECT _deferredRect{};
     DWORD _waitTimeoutMs = kFramePacerWaitTimeoutMs;
     bool _credit         = false;

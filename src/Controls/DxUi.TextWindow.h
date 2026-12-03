@@ -145,6 +145,13 @@ public:
     // [first, last) of text as a view when it lies in one stored piece (true), without a buffer; false otherwise.
     static bool Piece(const TextSequence& text, std::size_t first, std::size_t last, std::wstring_view& view) noexcept
     {
+        if (first > last || last > text._size)
+            return false;
+        if (first == last)
+        {
+            view = {};
+            return true;
+        }
         return text._reader->piece(text._owner, first, last, view, text._hint);
     }
     using TextUnits::Piece;

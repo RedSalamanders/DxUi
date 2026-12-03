@@ -1079,6 +1079,52 @@ void TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel()
         Require(over == 0u, "W6.3: as measured, at most one measurement more than the eager pass per level of the chain");
     });
 }
+
+// An unattached FlexPanel has no host interaction revision to reveal a sibling move. The first child's bounds
+// callback moves the second; the outer pass must preserve that newer geometry and abort instead of overwriting it.
+void TestUnattachedFlexPanelPreservesSiblingBoundsChangedDuringArrange()
+{
+    class MovingChild final : public Control
+    {
+    public:
+        MovingChild()                              = default;
+        MovingChild(const MovingChild&)            = delete;
+        MovingChild& operator=(const MovingChild&) = delete;
+        MovingChild(MovingChild&&)                 = delete;
+        MovingChild& operator=(MovingChild&&)      = delete;
+        ~MovingChild() override                    = default;
+        void Paint(ControlHost&) const override
+        {
+        }
+
+        Control* sibling = nullptr;
+        bool armed       = false;
+
+    protected:
+        void OnBoundsChanged() noexcept override
+        {
+            Control::OnBoundsChanged();
+            if (armed && sibling)
+            {
+                armed = false;
+                sibling->SetBounds(D2D1::RectF(40.0f, 50.0f, 90.0f, 80.0f));
+            }
+        }
+    };
+
+    ControlHost host;
+    FlexPanel panel;
+    panel.SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 100.0f));
+    auto* first  = panel.AddChild<MovingChild>();
+    auto* second = panel.AddChild<Label>();
+    RequireSucceeded(panel.SetChildOptions(first, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(60.0f, 20.0f)}), "first Flex child options");
+    RequireSucceeded(panel.SetChildOptions(second, FlexChildOptions{.explicitSizeDip = D2D1::SizeF(60.0f, 20.0f)}), "second Flex child options");
+    first->sibling = second;
+    first->armed   = true;
+
+    Require(panel.ApplyLayout(host) == E_ABORT, "unattached Flex layout aborts when an earlier child moves its sibling");
+    Require(SameRect(second->GetBounds(), D2D1::RectF(40.0f, 50.0f, 90.0f, 80.0f)), "the outer Flex pass preserves the sibling callback's bounds");
+}
 } // namespace
 
 void RunLayoutScopeCallbackTests()
@@ -1092,4 +1138,5 @@ void RunLayoutScopeCallbackTests()
     DXUI_RUN_TEST(TestFailedOwnerExcludesOnlyWhatItPlacesFromTheVerification);
     DXUI_RUN_TEST(TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt);
     DXUI_RUN_TEST(TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel);
+    DXUI_RUN_TEST(TestUnattachedFlexPanelPreservesSiblingBoundsChangedDuringArrange);
 }

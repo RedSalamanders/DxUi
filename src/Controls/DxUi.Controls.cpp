@@ -264,20 +264,21 @@ bool DrawShadowEffectPass(ControlHost& host, const D2D1_RECT_F& targetRect, floa
         return false;
     }
 
-    dc->SetTarget(mask.get());
-    const auto restoreTarget = wil::scope_exit([&]() noexcept { dc->SetTarget(previousTarget.get()); });
-
-    dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    if (auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)))
     {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(targetRect, cornerRadiusDip, cornerRadiusDip), maskBrush);
-    }
-    else
-    {
-        return false;
+        dc->SetTarget(mask.get());
+        const auto restoreTarget = wil::scope_exit([&]() noexcept { dc->SetTarget(previousTarget.get()); });
+
+        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        if (auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)))
+        {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(targetRect, cornerRadiusDip, cornerRadiusDip), maskBrush);
+        }
+        else
+        {
+            return false;
+        }
     }
 
-    dc->SetTarget(previousTarget.get());
     if (FAILED(mask->Close()))
     {
         return false;
@@ -5985,7 +5986,7 @@ D2D1_RECT_F ProgressBar::DebugGetIndeterminateSegmentRect(const ThemePalette& th
 PageIndicator::PageIndicator()
 {
     ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::PageIndicator);
-    SetFocusable(true);
+    SetFocusable(false);
 }
 
 void PageIndicator::SetPageCount(uint32_t count) noexcept
@@ -12759,9 +12760,11 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     // Placed in a control tree (a host's own layer has no host and is repainted by it), the tooltip it showed and the one it
     // shows now repaint: while it has text its extent is unbounded (Control::GetPaintOverhang), so each is a whole frame. A
     // call that only withdraws a pending hide draws nothing new and asks for no frame.
-    const bool drawnChanges = _text != text || ! TooltipPointsMatch(_originDip, originDip) || IsVisible() != nextVisible;
-    if (drawnChanges)
-        RequestInvalidate();
+    const bool drawnChanges       = _text != text || ! TooltipPointsMatch(_originDip, originDip) || IsVisible() != nextVisible;
+    ControlHost* const treeHost   = GetHost();
+    const std::weak_ptr<int> life = GetLifetimeToken();
+    if (drawnChanges && treeHost)
+        PaintExtentAccess::AddToRegion(*treeHost, *this, false);
     _text      = std::move(text);
     _originDip = originDip;
     _pendingText.clear();
@@ -12770,8 +12773,10 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     _hideScheduled = false;
     _hideTickMs    = 0u;
     InvalidateLayoutCache();
-    SetVisible(nextVisible);
     PaintExtentAccess::ExtentChanged(*this);
+    SetVisible(nextVisible);
+    if (life.expired())
+        return true;
     if (drawnChanges)
         RequestInvalidate();
     return true;
@@ -12913,9 +12918,11 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
             return false;
         }
         // The shown tooltip moves: in a control tree it repaints where it was and where it is (see SetTooltip).
-        RequestInvalidate();
+        if (ControlHost* const treeHost = GetHost())
+            PaintExtentAccess::AddToRegion(*treeHost, *this, false);
         _originDip = originDip;
         InvalidateLayoutCache();
+        PaintExtentAccess::ExtentChanged(*this);
         RequestInvalidate();
         return true;
     }
@@ -12937,14 +12944,19 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
     _hideTickMs       = 0u;
 
     // A layer placed in a control tree (it has a host; the host's own layer has none and the host repaints and ticks it).
-    ControlHost* const treeHost = GetHost();
+    ControlHost* const treeHost            = GetHost();
+    const std::weak_ptr<int> layerLifetime = GetLifetimeToken();
     if (! _text.empty())
     {
         // The tooltip it showed goes now, before its text does: while it has text its reach is unbounded (see SetTooltip).
-        RequestInvalidate();
+        if (treeHost)
+            PaintExtentAccess::AddToRegion(*treeHost, *this, false);
         _text.clear();
         InvalidateLayoutCache();
         PaintExtentAccess::ExtentChanged(*this);
+        RequestInvalidate();
+        if (layerLifetime.expired() || GetHost() != treeHost)
+            return true;
     }
     if (! treeHost)
     {
@@ -13025,17 +13037,21 @@ bool TooltipLayer::Clear() noexcept
         return false;
     }
 
-    if (! _text.empty())
-        RequestInvalidate(); // the tooltip it showed (see SetTooltip); a pending one painted nothing
+    ControlHost* const treeHost   = GetHost();
+    const std::weak_ptr<int> life = GetLifetimeToken();
+    if (! _text.empty() && treeHost)
+        PaintExtentAccess::AddToRegion(*treeHost, *this, false); // the tooltip it showed; a pending one painted nothing
     _text.clear();
     _pendingText.clear();
     InvalidateLayoutCache();
-    SetVisible(false);
-    PaintExtentAccess::ExtentChanged(*this);
     _showScheduled = false;
     _showTickMs    = 0u;
     _hideScheduled = false;
     _hideTickMs    = 0u;
+    PaintExtentAccess::ExtentChanged(*this);
+    SetVisible(false);
+    if (! life.expired() && treeHost && GetHost() == treeHost)
+        RequestInvalidate();
     return true;
 }
 
@@ -13088,16 +13104,27 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
         }
 
-        std::wstring text             = std::move(_pendingText);
-        const D2D1_POINT_2F originDip = _pendingOriginDip;
-        _pendingText.clear();
-        _showScheduled                               = false;
-        _showTickMs                                  = 0u;
-        const bool changed                           = SetTooltip(std::move(text), originDip);
+        std::wstring text                            = std::move(_pendingText);
+        const D2D1_POINT_2F originDip                = _pendingOriginDip;
         constexpr uint64_t kTooltipDisplayDurationMs = 5000u;
-        _hideScheduled                               = true;
-        _hideTickMs = kTooltipDisplayDurationMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)()
-                                                                                                     : nowTickMs + kTooltipDisplayDurationMs;
+        const bool nextVisible                       = ! text.empty();
+        ControlHost* const attachedHost              = GetHost();
+        const bool changed                           = _text != text || ! TooltipPointsMatch(_originDip, originDip) || IsVisible() != nextVisible;
+        if (changed)
+            PaintExtentAccess::AddToRegion(host, *this, false);
+        _text      = std::move(text);
+        _originDip = originDip;
+        _pendingText.clear();
+        _showScheduled = false;
+        _showTickMs    = 0u;
+        _hideScheduled = true;
+        _hideTickMs    = kTooltipDisplayDurationMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)()
+                                                                                                        : nowTickMs + kTooltipDisplayDurationMs;
+        InvalidateLayoutCache();
+        PaintExtentAccess::ExtentChanged(*this);
+        SetVisible(nextVisible);
+        if (lifetime.expired() || (attachedHost && GetHost() != attachedHost))
+            return false;
         if (changed)
         {
             Invalidate(host);

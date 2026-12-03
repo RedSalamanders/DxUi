@@ -89,22 +89,49 @@ DWRITE_READING_DIRECTION ParagraphDirection(const SemanticDocument& document, co
 {
     if (! options.autoParagraphDirection)
         return options.readingDirection;
-    const ::DxUi::RichText::Detail::TextWindow text(document.Map().Display());
+    const ::DxUi::RichText::Detail::TextUnits text(document.Map().Display());
     const auto first =
         paragraph.markerEnd > paragraph.display.first && paragraph.markerEnd <= paragraph.display.last ? paragraph.markerEnd : paragraph.display.first;
     if (first > paragraph.display.last || paragraph.display.last > text.size())
         return options.readingDirection;
     const auto spans = document.Map().Spans();
     auto span        = std::lower_bound(spans.begin(), spans.end(), first, [](const auto& value, auto at) { return value.display.last <= at; });
-    return FirstStrongDirection(text.substr(first, paragraph.display.last - first),
-                                options.readingDirection,
-                                [&](std::size_t relative) noexcept
+    std::size_t isolateDepth{};
+    for (auto at = first; at < paragraph.display.last;)
     {
-        const auto at = first + relative;
         while (span != spans.end() && span->display.last <= at)
             ++span;
-        return span == spans.end() || at < span->display.first || IsAuthoredSemanticSpan(span->kind);
-    });
+        const auto unit = text[at];
+        std::uint32_t scalar{static_cast<std::uint16_t>(unit)};
+        auto next = at + 1u;
+        if (IsUtf16LeadSurrogate(unit) && next < paragraph.display.last && IsUtf16TrailSurrogate(text[next]))
+        {
+            scalar = 0x10000u + ((static_cast<std::uint32_t>(unit) - 0xd800u) << 10u) + (static_cast<std::uint32_t>(text[next]) - 0xdc00u);
+            ++next;
+        }
+        const bool included = span == spans.end() || at < span->display.first || IsAuthoredSemanticSpan(span->kind);
+        at                  = next;
+        if (! included)
+            continue;
+        if (scalar >= 0x2066u && scalar <= 0x2068u)
+        {
+            ++isolateDepth;
+            continue;
+        }
+        if (scalar == 0x2069u)
+        {
+            if (isolateDepth)
+                --isolateDepth;
+            continue;
+        }
+        if (isolateDepth)
+            continue;
+        if (BidiRangeContains(MarkdownUnicodeData::kBidiL, scalar))
+            return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+        if (BidiRangeContains(MarkdownUnicodeData::kBidiR, scalar))
+            return DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
+    }
+    return options.readingDirection;
 }
 HRESULT UploadImageBitmap(
     ID2D1RenderTarget* target, D2D1_SIZE_U size, const void* pixels, UINT32 stride, const D2D1_BITMAP_PROPERTIES& properties, ID2D1Bitmap** bitmap) noexcept
@@ -1222,6 +1249,11 @@ struct PreparedSemanticGeometry::Preparation
             spacingItems = std::make_unique<std::vector<std::size_t>>(state->document->Syntax()->Nodes().size(), MarkdownNoNode);
         if (options.paragraphSpacingAfterLines && options.lineHeightMultiplier > 0.0f)
             SetBodyLineHeight(options.fontSizeDip * options.lineHeightMultiplier);
+    }
+    ~Preparation()
+    {
+        if (codeLayouts)
+            codeLayouts->Cancel();
     }
     std::unique_ptr<State> state;
     wil::com_ptr<ID2D1RenderTarget> raster; // Retained only across cooperative staging; released before publication.
@@ -2841,13 +2873,14 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     // shipping process always uses the cache.
     // A Subtle table's column sizing carries from the published generation, as the prepared objects above do (W7.5): with
     // the same factory, never into the oracle's fresh scene; the options are compared per table, apart from the width.
-    if (carry && _state && _state->factory.get() == factory && _state->tableSizing && options.markdownPresentation == MarkdownPresentationStyle::Subtle)
+    if (carry && _state && _state->factory.get() == factory && _state->tableSizing && _state->imageEpochs.typography == epochs.typography &&
+        options.markdownPresentation == MarkdownPresentationStyle::Subtle)
         next->previousTableState = _state.get();
     if (options.markdownPresentation == MarkdownPresentationStyle::Subtle && ! IsFreshPreparationForTest())
     {
         if (! _codeLayouts)
             _codeLayouts = std::make_unique<CodeLayoutCache>();
-        _codeLayouts->Bind(factory);
+        _codeLayouts->Bind(factory, epochs.typography);
         next->codeLayouts = _codeLayouts.get();
     }
     _next.swap(next);
@@ -3640,7 +3673,10 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                 work.state->tableSizing = std::move(work.tableSizing); // Carried by the next preparation (W7.5).
                 _state                  = std::move(work.state);
                 if (_codeLayouts)
+                {
                     _codeLayouts->Publish();
+                    work.codeLayouts = nullptr;
+                }
                 _next.reset();
                 _valid = true;
                 ++_generation;

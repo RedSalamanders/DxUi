@@ -5721,6 +5721,10 @@ private:
                                                             const TreeItemLayoutMetrics& layout) const;
     [[nodiscard]] TreeItemLayoutMetrics ComputeItemLayoutMetrics(const ControlHost& host, size_t visibleIndex, const TreeItemData& item) const noexcept;
     [[nodiscard]] TreeItemLayoutMetrics ComputeItemLayoutMetrics(const ControlHost& host, float rowTopDip, const TreeItemData& item) const noexcept;
+    [[nodiscard]] TreeItemLayoutMetrics ComputeItemLayoutMetrics(const ControlHost& host,
+                                                                 const D2D1_RECT_F& contentRect,
+                                                                 float rowTopDip,
+                                                                 const TreeItemData& item) const noexcept;
     void ClampScrollOffset() noexcept;
     void UpdateScrollbarHotState(const HitInfo& hit) noexcept;
     void SyncScrollbarAnimation(ControlHost& host) noexcept;
@@ -6242,6 +6246,7 @@ private:
         float height           = 0.0f;
         float paintHeight      = 0.0f;
         uint32_t lineClamp     = 0u;
+        uint32_t shapedUnits   = 0u;    // Single-line entry may shape only the part that can show.
         bool truncated         = false; // Paint cannot show the whole value; hover offers it in full.
         bool prefixOnly        = false; // text is the shaped prefix of a longer value.
         uint8_t breakShape     = 0u;    // With prefixOnly: how that value continues (none, a line break, a CR LF pair).
@@ -6285,9 +6290,7 @@ private:
                                                                    std::optional<CellTextLayoutCache>& temporary) const;
     // The layout of a cell drawn from glyph runs, rebuilt on demand for a draw the runs cannot make (a transform that is
     // not axis-aligned); never retained.
-    [[nodiscard]] wil::com_ptr<IDWriteTextLayout> RebuildSingleLineCellLayout(const ControlHost& host,
-                                                                              const GridCellData& cellData,
-                                                                              const D2D1_RECT_F& textRect) const;
+    [[nodiscard]] wil::com_ptr<IDWriteTextLayout> RebuildSingleLineCellLayout(const ControlHost& host, const CellTextLayoutCache& entry) const;
     // An entry's runs no longer draw it: they are cleared, and returned to _cellGlyphRunSpares (or freed when it is full).
     void RecycleCellGlyphRuns(CellTextLayoutCache& entry) const noexcept;
     [[nodiscard]] bool IsSingleLineCellTextClipped(const ControlHost& host,
@@ -8071,7 +8074,13 @@ private:
     uint8_t _wholeFrameReason              = 0u; // W4.9: the first reason the next frame is whole (WindowHost.cpp, WholeFrame)
     bool _initialRootChildBatchPending     = false;
     // W9.2: a new composition chain becomes its visual's content (and is committed) only after its first presented frame.
-    bool _compositionContentPending = false;
+    enum class CompositionContent : uint8_t
+    {
+        None,
+        AwaitingPresent,
+        AwaitingCommit,
+    };
+    CompositionContent _compositionContent = CompositionContent::None;
     // W9.2: the host released its swap chain (and trimmed once) for being minimized or hidden and has had no chain since.
     bool _releasedWhileUnseen = false;
     // W9.2: that release skipped the trim (another host of the thread held a chain); the trim is given once, when the last
@@ -8087,6 +8096,7 @@ private:
     // The delay of the next recovery retry (0 = the first, one frame) and whether one is armed.
     uint32_t _recoveryRetryNextDelayMs  = 0u;
     uint32_t _recoveryRetryArmedDelayMs = 0u;
+    UINT_PTR _recoveryRetryTimerId      = 0u;
 
     // A color key (8 bits per channel), the exact color it was first asked for with, which every later request of the key
     // draws, its keyed brush (none while only transitions drew the color) and the frame that last asked for it. A keyed
@@ -8277,6 +8287,7 @@ private:
         PointerHitCache hit;
     };
     PendingPointerMove _pendingPointerMove;
+    uint64_t _pointerMoveRevision{};
     // A dispatched move left a frame owed since the last present: a second move before that frame renders it first.
     bool _pointerMoveOwesFrame = false;
     // HandleMessage frames of this host on the stack: above 1, a handler of this host is pumping messages.
@@ -8312,6 +8323,9 @@ private:
     bool _hiddenThroughAncestor     = false;
     bool _nativePresentationVisible = true;
     uint64_t _nativePresentationRevision{};
+    uint64_t _nativeAttachmentRevision{};
+    bool _nativeRedrawSuppressed                    = false;
+    ID2D1DeviceContext* _embeddedActivePaintContext = nullptr;
     // W2.4: the frame RenderInitialFrameForShow presented, while it is still what the window would show: no invalidation since
     // (_frameInvalidationEpoch, advanced by every host invalidation), the same chain, size and DPI. The window's first show then
     // raises no visibility invalidation and its first WM_PAINT validates without rendering; any later paint clears it.

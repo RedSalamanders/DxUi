@@ -19,8 +19,9 @@
 // stop, locale, reading direction, alignment, wrap and DPI; options that only the semantic display reads do not matter to a
 // plain layout and are not compared). The factory is not in the key: the cache holds the one factory its layouts were made
 // by (Bind) and drops every entry when it is bound to another, so the address of a released factory can never name a
-// layout. A theme changes only colors, which no layout holds; a font, size, DPI, gutter-width or reading-direction change
-// is a different key.
+// layout. Bind also carries the host's typography epoch: a font collection change can alter fallback without changing an
+// option string, so it drops all layouts. A theme changes only colors, which no layout holds; a font, size, DPI,
+// gutter-width or reading-direction change is a different key.
 //
 // Insert allocates and does not catch: an allocation failure leaves the table as it was (the emplace gives the strong
 // guarantee) and propagates to the owner turn's `catch (const std::bad_alloc&)`, which enters the fatal allocation path
@@ -52,13 +53,14 @@ public:
         Number,
         Badge
     };
-    // The cache holds `factory` and serves layouts made by it only: bound to another factory it drops everything first.
-    void Bind(IDWriteFactory* factory)
+    // The cache serves layouts made by this factory and typography generation only.
+    void Bind(IDWriteFactory* factory, std::uint64_t typography)
     {
-        if (_factory.get() == factory)
+        if (_factory.get() == factory && _typography == typography)
             return;
         Clear();
-        _factory = factory;
+        _factory    = factory;
+        _typography = typography;
     }
     // The cached layout of `text` with `options`, or null. A hit marks the entry as used by the generation in preparation.
     [[nodiscard]] std::shared_ptr<const PreparedLayout> Find(Kind kind, std::wstring_view text, const LayoutOptions& options)
@@ -84,7 +86,7 @@ public:
             if (table.size() >= Limit(kind))
                 return;
         }
-        table.emplace(Hash(text, options), Entry{std::wstring(text), options, std::move(layout), _epoch});
+        table.emplace(Hash(text, options), Entry{std::wstring(text), options, std::move(layout), _epoch, false});
     }
     // The generation in preparation was published: the entries it did not use are dropped, and the next preparation
     // counts its own use.
@@ -92,6 +94,17 @@ public:
     {
         Trim(_numbers);
         Trim(_badges);
+        MarkPublished(_numbers);
+        MarkPublished(_badges);
+        _publishedEpoch = _epoch;
+        ++_epoch;
+    }
+    // An abandoned preparation must not make its additions or hits part of the next generation. Remove additions and
+    // return hits on the published generation to that generation before advancing the staging epoch.
+    void Cancel() noexcept
+    {
+        Cancel(_numbers);
+        Cancel(_badges);
         ++_epoch;
     }
     void Clear() noexcept
@@ -117,6 +130,7 @@ private:
         LayoutOptions options;
         std::shared_ptr<const PreparedLayout> layout;
         std::uint64_t epoch{};
+        bool published{};
     };
     using Map = std::unordered_multimap<std::size_t, Entry>;
     [[nodiscard]] Map& Table(Kind kind) noexcept
@@ -131,6 +145,26 @@ private:
     {
         for (auto entry = table.begin(); entry != table.end();)
             entry = entry->second.epoch == _epoch ? std::next(entry) : table.erase(entry);
+    }
+    void MarkPublished(Map& table) const noexcept
+    {
+        for (auto& entry : table)
+            entry.second.published = true;
+    }
+    void Cancel(Map& table) const noexcept
+    {
+        for (auto entry = table.begin(); entry != table.end();)
+        {
+            if (entry->second.epoch != _epoch)
+                entry = std::next(entry);
+            else if (! entry->second.published)
+                entry = table.erase(entry);
+            else
+            {
+                entry->second.epoch = _publishedEpoch;
+                entry               = std::next(entry);
+            }
+        }
     }
     [[nodiscard]] static std::size_t Hash(std::wstring_view text, const LayoutOptions& options) noexcept
     {
@@ -158,6 +192,6 @@ private:
     }
     wil::com_ptr<IDWriteFactory> _factory;
     Map _numbers, _badges;
-    std::uint64_t _epoch{1u};
+    std::uint64_t _typography{}, _epoch{1u}, _publishedEpoch{};
 };
 } // namespace DxUi::RichText::Detail

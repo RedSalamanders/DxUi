@@ -1173,6 +1173,29 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
             Hr(view.Composite(gpu.context.get(), gpu.Viewport()), "compose the coherent current-root surface");
         }
     }
+    {
+        State state;
+        DxUi::EmbeddedHost view;
+        Hr(view.Attach(graphics, StoppedTestClock()), "attach a view that hides during paint");
+        view.Controls().SetRoot(std::make_unique<CallbackRoot>(state));
+        wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+        state.paint = [&]
+        {
+            context = view.Controls().GetDeviceContext();
+            Check(static_cast<bool>(context), "the drawing context is current before suspension");
+            wil::com_ptr_nothrow<ID2D1Image> before, after;
+            context->GetTarget(before.put());
+            view.SetVisible(false);
+            context->GetTarget(after.put());
+            Check(before && before.get() == after.get(), "suspension leaves the render target until the draw ends");
+        };
+        Check(view.Prepare(320, 160) == E_ABORT, "hiding during paint aborts the old surface");
+        wil::com_ptr_nothrow<ID2D1Image> target;
+        context->GetTarget(target.put());
+        Check(! target && state.overlayCalls == 0u, "the ended draw releases the retired target and dispatches no overlay");
+        view.SetVisible(true);
+        Hr(view.Prepare(320, 160), "the next visible preparation succeeds with a fresh target");
+    }
     for (const bool replaceRoot : {false, true})
     {
         State state;

@@ -322,7 +322,8 @@ the first target after now. The hardware gate (sample within 1 ms of the target 
 ordinary runs on a shared machine only record the evidence. The sample advances the UI thread's one animation timeline
 (`GetAnimationTickMs`), with the existing 50 ms hitch clamp; the first paced frame after idle starts from the real time, and
 the timeline never reads less than a value it gave out, so a timeline up to one frame ahead of uptime holds the idle clock
-until uptime catches up, and between paced frames the clock runs on at real time. Caret blinks and tooltip delays stay
+until uptime catches up, and between paced frames the clock runs on at real time. Paced and periodic advances honor that
+published floor and bring the accumulator forward to it so the next advance can make progress. Caret blinks and tooltip delays stay
 deadlines on that timeline. When the statistics are unavailable (or report no period) the frame samples the current time
 (`frame.pacerStatsFallbacks`). A target is valid only after now and at most three refresh periods ahead (the confirmed frame
 targets the next vertical blank, the compositor composes at most one frame ahead of it, and one period absorbs the gap
@@ -944,8 +945,9 @@ A real hide now holds the host's [frame schedule](#frame-schedule) at once, as a
 with `SW_HIDE` noticed it at its next wake): releasing the chain therefore hands no every-frame request to a timer.
 
 The release runs only on those two messages. It arms no timer and no wait, and a minimized or hidden host still wakes
-for nothing ([frame schedule](#frame-schedule)). `WM_SETREDRAW FALSE` is not a hide: a redraw-blocked window keeps its
-chain. A child host whose top-level window is minimized keeps its chain too: it receives no message at the restore, so it
+for nothing ([frame schedule](#frame-schedule)). A redraw-blocked window keeps its chain. `WM_SETREDRAW TRUE` after
+a redraw block requests a whole repaint so that changes made while redraw was suppressed reach the window.
+A child host whose top-level window is minimized keeps its chain too: it receives no message at the restore, so it
 could not present a frame in time. Both are stated limits, measured in the
 [receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md).
 
@@ -956,8 +958,8 @@ follows creates the chain again at the current client size and DPI and presents 
 whole-frame rule (`_forceFullPresentAfterBufferReset`), whatever region the paint names. A hidden window kept its chain
 before W9.2, so a show after a hide cost nothing; now it costs a chain creation and a whole frame, and an application that
 hides and shows a window often pays that on every show (the receipt measures it). A composition chain becomes its
-visual's content, in one commit, only after its first frame was presented into it, so the compositor never shows a chain
-that holds no frame. This holds for every new composition chain, the first one included. A commit that fails arms the
+visual's content, in one commit, after its first `Present` with result `S_OK`. Each chain has its own first-frame and
+commit state. A recovery timer for an earlier chain or attachment cannot advance the new one. A commit that fails arms the
 [recovery retry](#shared-device-stack) (one frame, doubling to one second); the retry commits again and asks for a frame, so an idle window
 does not wait for another invalidation. Until a commit succeeds the visual shows nothing of the new chain (the
 diagnostics-only seam that injects the failure makes no `SetContent` and no `Commit`, so a test sees exactly that). A restore to another size, a

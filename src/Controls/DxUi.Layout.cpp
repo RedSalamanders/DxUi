@@ -1773,9 +1773,13 @@ HRESULT FlexPanel::ApplyLayout(const ControlHost& host) noexcept
     {
         if (! _records[index].visible)
             continue;
-        auto* const child                   = GetChildren()[index].get();
-        const auto childLifetime            = _records[index].lifetime;
-        const auto childBounds              = _records[index].bounds;
+        auto* const child        = GetChildren()[index].get();
+        const auto childLifetime = _records[index].lifetime;
+        const auto childBounds   = _records[index].bounds;
+        // A previous sibling's bounds callback can move this child. Check the captured entry before replacing
+        // it with this pass's bounds, including when the FlexPanel is not attached to a host.
+        if (child != _records[index].child || childLifetime.expired() || ! SameRect(child->GetBounds(), _records[index].entryBounds))
+            return E_ABORT;
         const auto* const previousBranch    = mutableHost._intrinsicArrangeBranch;
         const auto foreign                  = mutableHost._intrinsicArrangeForeignRevision;
         const auto geometry                 = mutableHost._interactionRevision;

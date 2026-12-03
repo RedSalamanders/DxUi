@@ -23,6 +23,7 @@
 namespace
 {
 using namespace DxUi::RichText;
+using DxUi::RichText::Detail::FlowchartResourceEpoch;
 using DxUi::RichText::Detail::PreparedSemanticGeometry;
 
 // One editor's chain of publications: one parser and one builder, so that each edit builds incrementally from the one
@@ -62,10 +63,11 @@ struct TableWork
 TableWork Prepare(PreparedSemanticGeometry& geometry,
                   IDWriteFactory* factory,
                   const std::shared_ptr<const SemanticDocument>& document,
-                  const LayoutOptions& options)
+                  const LayoutOptions& options,
+                  FlowchartResourceEpoch epochs = {})
 {
     const DxUi::Detail::WorkCounterScope scope;
-    geometry.Begin(factory, document, options);
+    geometry.Begin(factory, document, options, nullptr, epochs);
     RichSemanticGeometryTests::Complete(geometry);
     const auto delta = scope.Delta().rich;
     return {delta.tableProbeLayouts, delta.tableCellLayouts, delta.tableReuseUnitsCompared};
@@ -347,6 +349,15 @@ void TestRichTableMeasurementsAreNeverStale()
         PreparedSemanticGeometry warm;
         static_cast<void>(Prepare(warm, factory.get(), document, options));
         static_cast<void>(Pixels(warm));
+    }
+    {
+        PreparedSemanticGeometry carried;
+        static_cast<void>(Prepare(carried, factory.get(), document, TableOptions(), {1u, 1u}));
+        const auto work = Prepare(carried, factory.get(), document, TableOptions(), {2u, 1u});
+        Require(work.probes > 0u, "a typography generation change measures the table again even when its options are unchanged");
+        PreparedSemanticGeometry fresh;
+        static_cast<void>(Prepare(fresh, factory.get(), document, TableOptions(), {2u, 1u}));
+        Require(SameGeometry(carried, fresh), "after a typography generation change the geometry equals a fresh one");
     }
     for (const auto& change : changes)
     {

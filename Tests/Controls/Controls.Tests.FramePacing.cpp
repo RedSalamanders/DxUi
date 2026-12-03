@@ -51,6 +51,9 @@ public:
     ~PaceProbe() override                  = default;
     void Paint(DxUi::ControlHost&) const override
     {
+        auto paint = std::move(onPaint);
+        if (paint)
+            paint();
     }
     bool Tick(DxUi::ControlHost& host, uint64_t nowTickMs) override
     {
@@ -67,6 +70,7 @@ public:
     size_t ticks        = 0u;
     uint64_t lastTickMs = 0u;
     std::function<bool(DxUi::ControlHost&, uint64_t)> onTick;
+    mutable std::function<void()> onPaint;
 };
 
 void PumpFor(uint64_t durationMs)
@@ -756,10 +760,35 @@ void TestFramePacingStalledCompositorDefersWithoutPresenting()
 // refresh period is followed at the next frame. Statistics come from the test seam, so this runs on WARP.
 void TestFramePacingSampleTimeIsTheTargetTime()
 {
+    auto& dispatcher = DxUi::Ui::AnimationDispatcher::GetInstance();
+    {
+        // A running-clock read between paced frames shares the timestamp domain of both tick sources.
+        // Model two owners and a periodic wake, without a real stall or a dependency on compositor statistics.
+        const uint64_t base        = QpcNow();
+        const uint64_t millisecond = QpcFrequency() / 1'000u;
+        const auto timestamp       = [](uint64_t qpc) noexcept { return DxUi::FrameTimestamp{static_cast<int64_t>(qpc)}; };
+        dispatcher.BeginPacedTimeline();
+        dispatcher.BeginPacedTimeline();
+        const uint64_t first   = dispatcher.AdvancePacedTimeline(base).tickMs;
+        const uint64_t readQpc = base + 300u * millisecond;
+        const uint64_t floor   = dispatcher.DebugReadClockForTest(timestamp(readQpc));
+        Require(floor >= first + 298u, "the running clock advances during a compositor stall");
+        dispatcher.EndPacedTimeline();
+        Require(dispatcher.DebugGetPacedTimelineCountForTest() == 1u, "retiring one host keeps the shared timeline");
+        const uint64_t periodic = dispatcher.DebugAdvancePeriodicClockForTest(timestamp(readQpc + 10u * millisecond));
+        Require(periodic > floor && periodic <= floor + 11u, "the periodic wake continues from the published time without replaying the stall");
+        const auto pacedSample = dispatcher.AdvancePacedTimeline(readQpc + 20u * millisecond);
+        Require(! pacedSample.clamped && pacedSample.tickMs > periodic && pacedSample.tickMs <= periodic + 11u,
+                "the next paced sample continues the same clock from the periodic wake");
+        dispatcher.EndPacedTimeline();
+        Require(dispatcher.GetCurrentTickMs() >= pacedSample.tickMs, "the idle clock retains the published floor");
+        dispatcher.BeginPacedTimeline();
+        Require(dispatcher.AdvancePacedTimeline(QpcNow()).tickMs >= pacedSample.tickMs, "a restarted clock retains the prior timeline floor");
+        dispatcher.EndPacedTimeline();
+    }
     PacedWindow paced;
     auto& host = paced.Host();
     paced.Settle();
-    auto& dispatcher         = DxUi::Ui::AnimationDispatcher::GetInstance();
     const uint64_t frequency = QpcFrequency();
     const uint64_t base      = QpcNow();
     uint64_t periodQpc       = frequency / 60u;
@@ -870,6 +899,33 @@ void TestFramePacingEmbeddedHostOwnsNoPacer()
 // host, the teardown order holds, and no stale message is accepted.
 void TestFramePacingDetachFuzz()
 {
+    {
+        PacedWindow paced;
+        paced.Settle();
+        auto& host          = paced.Host();
+        auto& dispatcher    = DxUi::Ui::AnimationDispatcher::GetInstance();
+        const HWND hwnd     = paced.window.Hwnd();
+        bool retiredInPaint = false;
+        paced.probe->onTick = [&paced](DxUi::ControlHost& current, uint64_t)
+        {
+            paced.probe->Repaint(current);
+            return true;
+        };
+        paced.probe->onPaint = [&]
+        {
+            Require(dispatcher.DebugGetPacedTimelineCountForTest() == 1u, "the active paced timeline exists during paint");
+            host.Detach();
+            Require(dispatcher.DebugGetPacedTimelineCountForTest() == 0u, "detach retires the paced timeline even while EndDraw is pending");
+            const DxUi::WindowHost::AttachOptions replacement{.presentationMode = DxUi::WindowHost::PresentationMode::CompositionSwapChain, .forceWarp = true};
+            Require(host.Attach(hwnd, replacement), "reattach the same HWND in composition mode from the old paint callback");
+            host.SetRoot(std::make_unique<DxUi::Panel>());
+            retiredInPaint = true;
+        };
+        host.RequestAnimation(*paced.probe);
+        Require(PumpUntil(2'000u, [&] { return retiredInPaint; }), "a paced paint changes attachments");
+        Require(host.RenderInitialFrameForShow() && host.DebugIsFrameReadyForShowForTest(), "the replacement attachment has its own complete first present");
+        Require(dispatcher.DebugGetPacedTimelineCountForTest() == 0u, "unwinding the old frame leaves no extra owner");
+    }
     std::mt19937 random(0x36F5u);
     const auto pick = [&random](uint32_t limit) { return std::uniform_int_distribution<uint32_t>(0u, limit - 1u)(random); };
     const WorkCounterScope fuzz;

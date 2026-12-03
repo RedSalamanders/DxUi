@@ -1160,6 +1160,7 @@ void TestPageIndicatorDefaultState()
     PageIndicator indicator;
     Require(indicator.GetPageCount() == 0u, "page indicator defaults to zero pages");
     Require(indicator.GetSelectedIndex() == 0u, "page indicator defaults to selected index 0");
+    Require(! indicator.IsFocusable(), "page indicator with no pages is absent from keyboard and accessibility navigation");
     Require(indicator.GetHitBounds().right <= indicator.GetHitBounds().left, "page indicator is not hittable with zero pages");
 }
 
@@ -1170,6 +1171,7 @@ void TestPageIndicatorPageCountAndSelectionRoundtrip()
     PageIndicator indicator;
     indicator.SetPageCount(5);
     Require(indicator.GetPageCount() == 5u, "page indicator page count roundtrips");
+    Require(indicator.IsFocusable(), "page indicator with choices joins keyboard and accessibility navigation");
     indicator.SetSelectedIndex(3);
     Require(indicator.GetSelectedIndex() == 3u, "page indicator selected index roundtrips");
     indicator.SetSelectedIndex(8);
@@ -1178,6 +1180,8 @@ void TestPageIndicatorPageCountAndSelectionRoundtrip()
     Require(indicator.GetSelectedIndex() == 1u, "page indicator clamps selection when page count shrinks");
     indicator.SetPageCount(PageIndicator::kMaximumPages + 4);
     Require(indicator.GetPageCount() == PageIndicator::kMaximumPages, "page indicator caps page count");
+    indicator.SetPageCount(0u);
+    Require(! indicator.IsFocusable(), "page indicator leaves keyboard and accessibility navigation when its pages are removed");
 }
 
 void TestPageIndicatorClickSelectsPage()

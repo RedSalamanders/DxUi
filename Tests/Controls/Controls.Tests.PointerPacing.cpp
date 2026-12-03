@@ -100,6 +100,9 @@ public:
         lastMove = point;
         log.push_back({Kind::Move, point, point});
         Invalidate(host); // every move changes what the probe shows: each dispatched move owes a frame
+        auto move = std::move(onMove);
+        if (move)
+            move(host);
         return true;
     }
     bool OnMouseDown(DxUi::ControlHost& host, D2D1_POINT_2F point, bool, UINT) override
@@ -145,6 +148,7 @@ public:
     D2D1_POINT_2F lastMove{-1.0f, -1.0f};
     std::vector<Entry> log;
     std::function<void(DxUi::ControlHost&)> onDown;
+    std::function<void(DxUi::ControlHost&)> onMove;
     std::function<void()> onPaint;
     mutable size_t paints       = 0u;
     mutable size_t nestedPaints = 0u;
@@ -629,6 +633,25 @@ void TestPointerPacingNestedDeliveryNeverRendersReentrantly()
         PumpUntil([&] { return ! paced.State().pointerMovePending && paced.probe->moves == 1u; });
         Require(SamePoint(paced.probe->lastMove, paced.Dip(55, 33)) && work.Delta().frame.pacerInvariantViolations == 0u, "and was dispatched afterwards");
     }
+    {
+        PacedProbeWindow paced;
+        paced.TakeFrameLatencyObject();
+        paced.ReleaseUnit();
+        paced.Move(30, 30);
+        Require(paced.probe->moves == 1u && GetUpdateRect(paced.Hwnd(), nullptr, FALSE) != FALSE, "the first move owes a frame");
+        bool sent            = false;
+        paced.probe->onPaint = [&]
+        {
+            if (! std::exchange(sent, true))
+                paced.Move(60, 30);
+        };
+        paced.Move(40, 30); // Its synchronous owed paint delivers the newer move before this message returns.
+        paced.probe->onPaint = nullptr;
+        Require(sent && paced.State().pointerMovePending, "the owed frame queued the newer move");
+        paced.ReleaseUnit();
+        PumpUntil([&] { return ! paced.State().pointerMovePending; });
+        Require(paced.probe->moves == 2u && SamePoint(paced.probe->lastMove, paced.Dip(60, 30)), "the outer move cannot overwrite the newer nested move");
+    }
 }
 
 // A pending move whose wait goes with its swap chain (a device loss here) is dispatched from a posted flush. The flush carries
@@ -671,6 +694,27 @@ void TestPointerPacingReleasedChainFlushesByIdentity()
         } // detached and destroyed with the flush still queued
         PumpOnce();
         Require(work.Delta().frame.pointerMoveDispatches == 0u, "a destroyed window's flush dispatches nothing");
+    }
+    {
+        PacedProbeWindow paced;
+        paced.TakeFrameLatencyObject();
+        paced.Move(25, 22);
+        Require(paced.State().pointerMovePending, "the next input dispatches the pending move first");
+        const HWND hwnd        = paced.Hwnd();
+        MoveProbe* replacement = nullptr;
+        paced.probe->onMove    = [&](DxUi::ControlHost& host)
+        {
+            host.Detach();
+            Require(host.Attach(hwnd, DxUi::WindowHost::AttachOptions{.forceWarp = true}), "attach a new tree to the same HWND");
+            auto root   = std::make_unique<DxUi::Panel>();
+            replacement = root->AddChild<MoveProbe>();
+            replacement->SetBounds(D2D1::RectF(0.0f, 0.0f, 2000.0f, 2000.0f));
+            host.SetRoot(std::move(root));
+        };
+        static_cast<void>(SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(25, 22)));
+        Require(replacement && replacement->log.empty(), "the button message from the old attachment never reaches the replacement tree");
+        paced.Move(80, 35);
+        Require(replacement->moves == 1u && SamePoint(replacement->lastMove, paced.Dip(80, 35)), "new input reaches the current tree normally");
     }
 }
 

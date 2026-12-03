@@ -37,7 +37,7 @@ struct PreparedDocumentLayoutAccess
     static HRESULT VisibleRange(const PreparedDocumentLayout& owner, float top, float bottom, std::pair<std::size_t, std::size_t>& output, bool stepping);
     static HRESULT DrawPartial(
         const PreparedDocumentLayout& layout, ID2D1RenderTarget* target, ID2D1Brush* brush, D2D1_POINT_2F origin, float top, float bottom);
-    static HRESULT PartialSourceTop(const PreparedDocumentLayout& layout, std::size_t source, float& y);
+    static HRESULT PartialSourceTop(const PreparedDocumentLayout& layout, std::size_t source, float& y, float* height = nullptr);
     // The display offsets where the published chunks start (empty for whole geometry): tests bound DirectWrite's own
     // single-precision accumulation inside each chunk with them.
     [[nodiscard]] static std::vector<std::size_t> ChunkDisplayStarts(const PreparedDocumentLayout& layout);

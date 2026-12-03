@@ -488,9 +488,9 @@ class PreparedMath final
     // data keeps its family name and the system font collection it was read from; a lookup compares both (the hash only finds
     // the entry), and an entry whose collection is not the factory's current one (the system fonts changed:
     // Typography::IsFontFamilyAvailable asks DirectWrite for an updated collection on a miss) is erased and the font read again.
-    // Fixed storage of MaximumEntries entries of plain words and weak references, the oldest displaced first: constructing the
-    // cache, reading it and dropping it allocate nothing (no string is held here). A thread's cache is dropped by the
-    // retained-cache registry (RetainedCacheAccess::Drop).
+    // Fixed storage of MaximumEntries entries of plain words and weak references, an expired slot displaced before the
+    // oldest live slot: constructing the cache, reading it and dropping it allocate nothing (no string is held here). A
+    // thread's cache is dropped by the retained-cache registry (RetainedCacheAccess::Drop).
     class MathFontDataCache final
     {
     public:
@@ -534,7 +534,11 @@ class PreparedMath final
                     break;
                 }
             if (_count == MaximumEntries)
-                Erase(0u);
+            {
+                const auto end     = _entries.end();
+                const auto expired = std::find_if(_entries.begin(), end, [](const Entry& entry) { return entry.data.expired(); });
+                Erase(expired == end ? 0u : static_cast<std::size_t>(std::distance(_entries.begin(), expired)));
+            }
             _entries[_count++] = {factory, key, data};
         }
         // The entries whose data is alive.

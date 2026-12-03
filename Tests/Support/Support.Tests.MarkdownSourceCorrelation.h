@@ -170,7 +170,7 @@ template <typename Check> inline void LexicalEdits(Check&& check)
     MarkdownParser incremental;
     incremental.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
     Complete(incremental, check);
-    const std::wstring inserts[] = {L"&copy;", L"\\*", L"\r\n", std::wstring(L"\0", 1u), L"\U0001f600", L"&not-a-reference"};
+    const std::wstring inserts[] = {L"&copy;", L"\\*", L"\\", L"\r\n", L"\r", std::wstring(L"\0", 1u), L"\U0001f600", L"&not-a-reference"};
     for (const auto& value : inserts)
     {
         auto position = document.Length() / 2u;

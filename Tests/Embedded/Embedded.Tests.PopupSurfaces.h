@@ -568,11 +568,20 @@ class TransientProbe final : public DxUi::Control
 public:
     void Paint(DxUi::ControlHost& host) const override
     {
+        auto* const context = host.GetDeviceContext();
         if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(0.2f, 0.5f, 0.3f, 1.0f)))
-            host.GetDeviceContext()->FillRectangle(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f), brush);
+            context->FillRectangle(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f), brush);
+        if (clipSurface)
+            context->PushAxisAlignedClip(D2D1::RectF(80.0f, 55.0f, 225.0f, 125.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+        const auto pop = wil::scope_exit([&]() noexcept
+        {
+            if (clipSurface)
+                context->PopAxisAlignedClip();
+        });
         DxUi::PaintTransientSurface(host, D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f), DxUi::TransientSurfaceOptions{.backdrop = &backdrop});
     }
     mutable DxUi::TransientSurfaceBackdrop backdrop;
+    bool clipSurface = false;
 };
 #pragma warning(pop)
 
@@ -610,13 +619,17 @@ __declspec(noinline) inline void TestTransientSurfaceBackdropRetained(GraphicsFi
             probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
             view.Controls().SetRoot(std::move(root));
             const UINT widthPx = static_cast<UINT>(MulDiv(320, static_cast<int>(dpi), 96));
+            UINT frameDpi      = dpi;
             const auto frame   = [&](bool uncached, WorkCounters* work = nullptr)
             {
                 view.Controls().Invalidate();
                 WorkCounterScope scope;
                 {
                     const UncachedScope seam(uncached);
-                    Hr(view.Prepare(widthPx, static_cast<UINT>(MulDiv(200, static_cast<int>(dpi), 96)), static_cast<float>(dpi)), "transient surface frame");
+                    Hr(view.Prepare(static_cast<UINT>(MulDiv(320, static_cast<int>(frameDpi), 96)),
+                                    static_cast<UINT>(MulDiv(200, static_cast<int>(frameDpi), 96)),
+                                    static_cast<float>(frameDpi)),
+                       "transient surface frame");
                 }
                 if (work)
                     *work = scope.Delta();
@@ -645,6 +658,17 @@ __declspec(noinline) inline void TestTransientSurfaceBackdropRetained(GraphicsFi
                 RequireSame(steady, frame(false), context + ", after ReleaseRetainedBlur");
                 compared += 2u;
             }
+            frameDpi            = dpi == 96u ? 144u : 96u;
+            const auto rendered = frame(false);
+            Check(probe->backdrop.cachedBitmap != nullptr, "a DPI change keeps a usable transient capture");
+            float bitmapDpiX{}, bitmapDpiY{};
+            probe->backdrop.cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
+            Check(bitmapDpiX == static_cast<float>(frameDpi) && bitmapDpiY == bitmapDpiX, "a transient capture on the same device carries the replacement DPI");
+            probe->backdrop.ReleaseRetainedBlur();
+            probe->clipSurface = true;
+            static_cast<void>(frame(false));
+            probe->clipSurface = false;
+            RequireSame(rendered, frame(false), "a transient captured under a clip remains usable across the whole surface");
             probe->backdrop.ReleaseRetainedBlur();
             Check(! probe->backdrop.cachedBlurredBitmap && ! probe->backdrop.cachedClipGeometry,
                   "ReleaseRetainedBlur drops the transient surface's retained blur");

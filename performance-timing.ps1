@@ -218,9 +218,10 @@ function Read-HostObservations([string] $Path) {
 function Invoke-TimingRun([string] $Executable, [string] $Output, [string] $Environment = '') {
     $global:LASTEXITCODE = 0
     $name = if ($Environment) { $Environment.Split('=', 2)[0] } else { '' }
+    $priorValue = if ($name) { [Environment]::GetEnvironmentVariable($name) }
     if ($name) { [Environment]::SetEnvironmentVariable($name, $Environment.Split('=', 2)[1]) }
     try { & $Executable '--timing-method' $Output $Fixture $Phase $Adapter $PinCore $MinimumFrames $MinimumMilliseconds $(if ($CoreIsolation -eq 'On') { 'isolate' } else { 'share' }) | Out-Host }
-    finally { if ($name) { [Environment]::SetEnvironmentVariable($name, $null) } }
+    finally { if ($name) { [Environment]::SetEnvironmentVariable($name, $priorValue) } }
     if ($LASTEXITCODE -ne 0) { throw "Frame timing run failed with exit code $LASTEXITCODE. Executable: $Executable" }
     if (-not (Test-Path -LiteralPath $Output -PathType Leaf)) { throw "The frame timing run wrote no report: $Output" }
     $bytes = [IO.File]::ReadAllBytes($Output)

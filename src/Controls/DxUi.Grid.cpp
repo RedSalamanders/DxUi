@@ -4220,25 +4220,17 @@ bool Grid::DebugGlyphRunCellsEnabled() noexcept
 }
 #endif
 
-wil::com_ptr<IDWriteTextLayout> Grid::RebuildSingleLineCellLayout(const ControlHost& host, const GridCellData& cellData, const D2D1_RECT_F& textRect) const
+wil::com_ptr<IDWriteTextLayout> Grid::RebuildSingleLineCellLayout(const ControlHost& host, const CellTextLayoutCache& entry) const
 {
-    // The whole caption at the cell's box, in the format PrepareSingleLineCellLayout uses: it draws and measures what the
-    // entry's layout (possibly of a shaped prefix) drew and measured.
-    auto* factory = host.GetWriteFactory();
-    auto* format =
-        host.GetTextFormat(_cellTextFontRole, cellData.textAlignment, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(GetFlowDirection()));
+    // Keep the text, format and box that produced the retained glyph runs.
+    auto* const factory = host.GetWriteFactory();
     wil::com_ptr<IDWriteTextLayout> layout;
-    if (! factory || ! format || cellData.text.empty())
+    if (! factory || ! entry.format || ! entry.glyphRuns || entry.shapedUnits == 0u)
         return layout;
     ++_debugTextLayoutCreations;
-    _debugTextLayoutShapedUnits += cellData.text.size();
-    if (FAILED(CountedCreateTextLayout(factory,
-                                       cellData.text.data(),
-                                       static_cast<UINT32>(cellData.text.size()),
-                                       format,
-                                       textRect.right - textRect.left,
-                                       textRect.bottom - textRect.top,
-                                       layout.put())))
+    _debugTextLayoutShapedUnits += entry.shapedUnits;
+    if (FAILED(CountedCreateTextLayout(
+            factory, entry.text.data(), entry.shapedUnits, entry.format.get(), entry.glyphRuns->boxWidth, entry.glyphRuns->boxHeight, layout.put())))
         layout.reset();
     return layout;
 }
@@ -4293,6 +4285,7 @@ Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& 
     // clipped at the other, so a prefix that already overflows the cell, with no text that could reorder what shows
     // first, paints what the whole caption paints. Centred or trailing text overflows by the whole line, and several
     // paragraphs centre together, so they shape everything, as does a prefix still inside the cell after two doublings.
+    uint32_t shapedUnits = static_cast<uint32_t>(text.size());
     wil::com_ptr<IDWriteTextLayout> layout;
     if (cellData.textAlignment == DWRITE_TEXT_ALIGNMENT_LEADING && text.find_first_of(L"\r\n\x85\v\f\x2028\x2029") == std::wstring_view::npos)
     {
@@ -4311,6 +4304,8 @@ Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& 
             {
                 if (std::ranges::any_of(text.substr(0u, measured), MayReorderCellText))
                     layout.reset(); // Right-to-left text orders its whole line: shape all of it.
+                else
+                    shapedUnits = static_cast<uint32_t>(measured);
                 break;
             }
             layout.reset();
@@ -4340,6 +4335,7 @@ Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& 
     cache.width       = keyWidth;
     cache.height      = keyHeight;
     cache.lineClamp   = 0u;
+    cache.shapedUnits = shapedUnits;
     cache.paintHeight = height;
     cache.truncated   = false;
     return &cache;
@@ -4442,7 +4438,7 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
             if (! prepared->glyphRuns)
                 prepared->glyphRuns.reset(new Detail::CellGlyphRuns());
             ++Detail::Work().text.gridCellGlyphRunCaptures;
-            if (Detail::CaptureCellGlyphRuns(*prepared->layout, *prepared->glyphRuns, prepared->text.size()))
+            if (Detail::CaptureCellGlyphRuns(*prepared->layout, *prepared->glyphRuns, prepared->shapedUnits))
             {
                 prepared->glyphRunsCaptured = true;
                 prepared->layout.reset();
@@ -4462,7 +4458,7 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
                 return;
             }
             // A transform the runs' snapping cannot reproduce (rotation, skew): the layout is rebuilt for this draw.
-            const wil::com_ptr<IDWriteTextLayout> rebuilt = RebuildSingleLineCellLayout(host, cellData, bounds);
+            const wil::com_ptr<IDWriteTextLayout> rebuilt = RebuildSingleLineCellLayout(host, *prepared);
             if (rebuilt)
             {
                 ++Detail::Work().text.gridCellLayoutDraws;
@@ -5166,8 +5162,8 @@ Grid::GridDebugTextLayoutStatistics Grid::DebugGetTextLayoutStatistics() const n
     for (const CellDisplayLayoutCache& entry : _cellDisplayLayouts)
         statistics.textUnits += heapUnits(entry.text);
     statistics.textUnits += heapUnits(_cellVisibleText);
-    statistics.tableBytes = (_cellTextLayouts.capacity() * sizeof(CellTextLayoutCache)) + (_cellDisplayLayouts.capacity() * sizeof(CellDisplayLayoutCache));
-    statistics.ellipsis   = _cellEllipsis != nullptr || _cellEllipsisFormat != nullptr;
+    statistics.tableBytes += (_cellTextLayouts.capacity() * sizeof(CellTextLayoutCache)) + (_cellDisplayLayouts.capacity() * sizeof(CellDisplayLayoutCache));
+    statistics.ellipsis = _cellEllipsis != nullptr || _cellEllipsisFormat != nullptr;
     return statistics;
 }
 

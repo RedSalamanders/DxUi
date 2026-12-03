@@ -302,9 +302,20 @@ public:
             case UIA_NamePropertyId:
             {
                 const auto& named = element.role == Task && element.parent != RichText::MarkdownNoNode ? document.Elements()[element.parent] : element;
-                const RichText::Detail::TextWindow display(document.Map().Display());
-                const auto name = ! named.name.empty() ? named.name : display.substr(named.display.first, named.display.last - named.display.first);
-                return SetVariantFromString(result, name);
+                if (! named.name.empty())
+                    return SetVariantFromString(result, named.name);
+                const RichText::Detail::TextUnits display(document.Map().Display());
+                if (named.display.first > named.display.last || named.display.last > display.size())
+                    return E_UNEXPECTED;
+                const auto length = named.display.last - named.display.first;
+                BSTR name         = SysAllocStringLen(nullptr, static_cast<UINT>(length));
+                if (! name && length)
+                    return E_OUTOFMEMORY;
+                for (std::size_t index = 0u; index < length; ++index)
+                    name[index] = display[named.display.first + index];
+                result->vt      = VT_BSTR;
+                result->bstrVal = name;
+                return S_OK;
             }
             case UIA_HelpTextPropertyId:
                 if (const auto source = document.SourceEditingRange(_element);

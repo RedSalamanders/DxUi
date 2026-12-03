@@ -2,10 +2,9 @@
 
 ## API 6
 
-API revision 6 is unreleased and still collecting changes: each change below is a compile break by design, so revision-5
-code that used a changed call stops compiling instead of running with a changed meaning. No API 6 commit has a consumer
-qualification record yet: pin a reviewed exact commit with `"apiRevision": 6` and qualify it as described below. The
-revision-6 compile fixture is [`ConsumerApi.Tests.Revision6.cpp`](../Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp).
+API revision 6 is unreleased. The migration includes source changes, changed object layouts and runtime contracts.
+Select a qualified exact commit before changing a product's pin. The revision-6 compile fixture is
+[`ConsumerApi.Tests.Revision6.cpp`](../Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp).
 
 Changes in API 6:
 
@@ -67,6 +66,7 @@ change.
 | a timer or frame loop running while `NeedsAnimation()` | sleep until the request: `None` sleeps, `Continuous` advances every frame, `Deadline` advances once at `dueTickMs` on your own clock |
 | "call only while `NeedsAnimation()`" | an `AdvanceAnimation` with nothing requested does nothing and returns `None` |
 | `view.Attach(pool, {context, requestPreparation})` | `view.Attach(pool, {context, requestPreparation, nowTickMs})`: your clock is required; `Attach` returns `E_INVALIDARG` without it |
+| `view.Attach(graphics)` | `view.Attach(graphics, {context, requestPreparation, nowTickMs})`. The one-argument call still matches the signature and returns `E_INVALIDARG` at runtime. |
 
 `AdvanceAnimation` still takes your application's milliseconds and the clock rules are unchanged: the first advance after
 a pause only sets the baseline, a tick that goes back adds nothing, and the clock saturates. `EmbeddedCallbacks::nowTickMs`
@@ -123,6 +123,9 @@ failure (fatal, `E_BOUNDS`) in every configuration, so a revision-5 one-argument
 buffered `Slice`, which returns a view of the parse when the range lies in one stored block and assembles it into `buffer`
 otherwise. An empty range is accepted by `SliceInBlock` at every offset. A record index at or past `size()`, and a source
 unit at or past `size()`, are the same contract failure.
+
+A default-constructed `TextSequence` is empty. Its `Slice(0, 0, buffer)` returns an empty view and leaves the buffer
+untouched. `CopyTo(output)` clears the output.
 
 Records returned by value: in revision 5, `&syntax.Nodes()[i]` and `for (const auto& node : syntax.Nodes())
 keep.push_back(&node);` kept a pointer into the parse. In revision 6 each element is a temporary: `&syntax.Nodes()[i]` no
@@ -352,7 +355,7 @@ depend on it. This boundary does not remove existing declarations or change thei
 
 | Current consumer | Work to do |
 | --- | --- |
-| Already on API 5 | Port embedded animation to the API 6 request and forward `WM_SETTINGCHANGE` to `RefreshUserSettings` (above); select a reviewed exact API 6 pin and qualify the consumer. |
+| Already on API 5 | Supply an embedded clock and port the animation request where used. Forward `WM_SETTINGCHANGE` to `RefreshUserSettings` where required. Port Markdown and semantic consumers to the sequence and lifetime contracts, verify native presentation, then rebuild and qualify at an exact API 6 pin. |
 | Already on API 4 | Implement the API 5 host, checked-result and rebuild work above; select a reviewed exact API 5 pin and qualify the consumer. Then the API 6 port. |
 | Still on API 3 | Also port the historical revision-4 Grid/Tree focus and selection, child/tab transfer and menu contracts below. Update the consumer's expected-revision guard together with its adapters and lock. |
 | API 2 or older | First apply the earlier interface/script renames in the [compatibility contract](../Specs/Build/Build_ToolchainAndConsumption.md#compatibility-and-the-consumer-interface), then the revision-4 and API 5 migrations. |
@@ -367,7 +370,19 @@ or another application's successful build do not identify or qualify this applic
    [getting started](getting-started.md#consume-the-library) and the
    [consumption contract](../Specs/Build/Build_ToolchainAndConsumption.md).
 2. Use the consumer's existing update workflow, or edit its exact lock in that reviewed change. Preserve any
-   additional consumer-owned fields. The tested API 5 library lock is:
+   additional consumer-owned fields. An API 6 lock uses this shape. Replace the placeholder with the qualified
+   40-character commit before restoring.
+
+   ```json
+   {
+     "repository": "https://github.com/RedSalamanders/DxUi",
+     "commit": "<qualified API 6 commit>",
+     "apiRevision": 6,
+     "targets": ["DxUi"]
+   }
+   ```
+
+   The earlier tested API 5 library lock was:
 
    ```json
    {
@@ -378,8 +393,8 @@ or another application's successful build do not identify or qualify this applic
    }
    ```
 
-   A consumer that explicitly expects API 3 or 4 must port its adapters and advance that guard in the same
-   change. Changing the lock alone will correctly fail restore. Pin the complete commit, rather than `main`.
+   Port the adapters and update the consumer's expected-revision guard in the same change as the lock.
+   The restore validates the full producer commit and the declared API revision.
 3. Run the consumer's restore entrypoint for each target architecture. It resolves a clean, isolated source
    checkout and fingerprinted outputs; it must leave any developer sibling checkout alone. Its resolved
    `DxUiRoot`, lock and output root must agree. The public

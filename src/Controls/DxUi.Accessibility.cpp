@@ -1678,11 +1678,12 @@ public:
     {
         if (! _sealed)
             return 0u;
-        uint64_t bytes = AccessibilityVectorBytes(_chunks);
-        if (_block)
-            bytes += AccessibilitySharedObjectBytes(sizeof(std::vector<Record>)) + AccessibilityVectorBytes(*_block);
-        const Record* const blockBegin = _block ? _block->data() : nullptr;
-        const Record* const blockEnd   = _block ? _block->data() + _block->size() : nullptr;
+        uint64_t bytes   = AccessibilityVectorBytes(_chunks);
+        const auto block = _block.lock();
+        if (block)
+            bytes += AccessibilitySharedObjectBytes(sizeof(std::vector<Record>)) + AccessibilityVectorBytes(*block);
+        const Record* const blockBegin = block ? block->data() : nullptr;
+        const Record* const blockEnd   = block ? block->data() + block->size() : nullptr;
         for (const std::shared_ptr<const Chunk>& chunk : _chunks)
         {
             bytes += AccessibilitySharedObjectBytes(sizeof(Chunk));
@@ -1701,7 +1702,9 @@ public:
 private:
     std::vector<Record> _building;
     std::vector<std::shared_ptr<const Chunk>> _chunks;
-    std::shared_ptr<const std::vector<Record>> _block; // the whole build's records, shared by its successors
+    // The records' aliasing shared_ptrs own this block. Keeping only a weak descriptor here lets a successor
+    // release the whole-build allocation as soon as its last unchanged light record is replaced.
+    std::weak_ptr<const std::vector<Record>> _block;
     size_t _size = 0u;
     bool _sealed = false;
 };
@@ -2601,6 +2604,12 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
     Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
     if (! marks || marks->count == 0u)
         return false;
+    // A provider query or synchronous focus publication can move the immutable snapshot ahead of the event
+    // baseline. Likewise, caret/conversion and focus ownership can already be queued. Drain those notifications
+    // before coalescing later geometry; geometry deferral owns no event ordering.
+    const auto published = target.snapshot.load(std::memory_order_acquire);
+    if ((target.eventBaseline && target.eventBaseline != published) || target.pendingFocusReporter || target.pendingTextEventCount != 0u)
+        return false;
     // A scroll (W8.3) is not coalesced: its publication re-reads nothing, and a client reads where content scrolled at once.
     constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
     bool geometryOnly = true, anyGeometry = false;
@@ -2891,13 +2900,25 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
                     geometry = true;
             }
         }
-        // A label's text names its mnemonic target too.
+        // A label's text names its mnemonic target too. Resolve that target from the previous immutable
+        // generation: Label keeps only the consumer's raw pointer, which can already name a retired object.
         if ((mark.aspects & static_cast<uint8_t>(AccessibilityRecordAspect::Name)) != 0u)
-            if (const auto* label = AccessibilityAs<Label>(mark.control); label && label->GetMnemonicTarget())
+            if (const auto* label = AccessibilityAs<Label>(mark.control))
             {
-                ControlPath targetPath{};
-                if (MarkedAccessibilityPath(root, previous, *label->GetMnemonicTarget(), targetPath))
-                    addPath(targetPath);
+                const uintptr_t currentTarget = reinterpret_cast<uintptr_t>(label->GetMnemonicTarget());
+                const auto link               = std::ranges::find_if(previous.labelLinks, [&](const AccessibilityLabelLink& candidate) noexcept {
+                    return candidate.label == label && SameControlLifetime(candidate.lifetime, mark.lifetime);
+                });
+                // Binding changes publish whole. Keep that fail-closed here too, so a target added or rebound after
+                // the previous generation can never be mistaken for that generation's address-only association.
+                if ((link == previous.labelLinks.end() && currentTarget != 0u) || (link != previous.labelLinks.end() && link->target != currentTarget))
+                    return nullptr;
+                if (link != previous.labelLinks.end())
+                {
+                    const auto address = std::ranges::lower_bound(previous.controlsByAddress, link->target, {}, &AccessibilityControlAddress::address);
+                    if (address != previous.controlsByAddress.end() && address->address == link->target)
+                        ordinals.push_back(address->ordinal);
+                }
             }
     }
     std::ranges::sort(ordinals);
@@ -15862,6 +15883,20 @@ bool RaiseWindowHostTextInputAutomationEvent(HWND hwnd, const Control* control, 
     RefreshWindowHostAccessibilitySnapshot(hwnd, host);
     return true;
 }
+
+void ResetAccessibilityTargetPendingPublication(WindowHostAccessibilityTarget& target) noexcept
+{
+    target.flushPosted = false;
+    target.geometryDeferredForQuery.store(false, std::memory_order_release);
+    target.queryFlushPosted.store(false, std::memory_order_release);
+    target.pendingFocusReporter.reset();
+    target.pendingTextEventCount = 0u;
+    for (auto& pending : target.pendingTextEvents)
+        pending = {};
+    target.heardChanges   = false;
+    target.unheardChanges = false;
+}
+
 void RegisterWindowHostAccessibilityTarget(HWND hwnd, ControlHost* host) noexcept
 {
     const Failure::Scope failureScope;
@@ -15870,9 +15905,12 @@ void RegisterWindowHostAccessibilityTarget(HWND hwnd, ControlHost* host) noexcep
     if (hwnd && host)
     {
         const std::scoped_lock lock(GetAccessibilityTargetMutex());
+        static std::atomic<uintptr_t> nextCookie{1u};
         if (auto* target = FindRegisteredAccessibilityTarget(hwnd))
         {
+            ResetAccessibilityTargetPendingPublication(*target);
             target->host.store(host, std::memory_order_release);
+            target->attachmentCookie = nextCookie.fetch_add(1u, std::memory_order_relaxed);
             ++target->dirtyRevision;
             return;
         }
@@ -15902,7 +15940,6 @@ void RegisterWindowHostAccessibilityTarget(HWND hwnd, ControlHost* host) noexcep
             return;
         }
 
-        static std::atomic<uintptr_t> nextCookie{1u};
         target->attachmentCookie = nextCookie.fetch_add(1u, std::memory_order_relaxed);
     }
 }
@@ -15931,6 +15968,7 @@ void UnregisterWindowHostAccessibilityTarget(HWND hwnd, ControlHost* host) noexc
 
         target->diffBaseline.reset();
         target->eventBaseline.reset();
+        ResetAccessibilityTargetPendingPublication(*target);
         PublishEmptyAccessibilitySnapshot(*target);
         // A flush posted for this attachment carries its cookie and is ignored after it: no later mark may wait on it (W8.2).
         if (current)
@@ -16037,7 +16075,8 @@ void AddAccessibilityRecordMark(Detail::AccessibilityRecordMarks& marks, const C
             marks.marks[index].aspects = static_cast<uint8_t>(marks.marks[index].aspects | static_cast<uint8_t>(aspect));
             return;
         }
-    // A scroll collapses as geometry does (W8.3): the common ancestor's geometry mark covers it.
+    // A scroll collapses as geometry does (W8.3): the common ancestor's geometry mark covers it. Its Scroll bit
+    // survives so the publication gate still knows not to defer client-visible scroll movement.
     constexpr auto moved = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry) | static_cast<uint8_t>(AccessibilityRecordAspect::Scroll);
     if (marks.count == marks.marks.size() && (static_cast<uint8_t>(aspect) & moved) != 0u)
     {
@@ -16049,12 +16088,16 @@ void AddAccessibilityRecordMark(Detail::AccessibilityRecordMarks& marks, const C
         size_t chainLength = 0u;
         for (const Control* ancestor = &control; ancestor && chainLength < kDepth; ancestor = ControlModelQueryAccess::LogicalParent(*ancestor))
             chain[chainLength++] = ancestor;
-        size_t common = 0u; // chain[common] is the deepest ancestor every geometry mark lies under
+        size_t common                          = 0u; // chain[common] is the deepest ancestor every geometry mark lies under
+        const unsigned int initialMovedAspects = static_cast<unsigned int>(aspect) & static_cast<unsigned int>(moved);
+        uint8_t collapsedAspects               = static_cast<uint8_t>(initialMovedAspects);
         for (size_t index = 0u; index < marks.count && common < chainLength; ++index)
         {
             const Detail::AccessibilityRecordMark& mark = marks.marks[index];
             if ((mark.aspects & moved) == 0u)
                 continue;
+            const unsigned int markMovedAspects = static_cast<unsigned int>(mark.aspects) & static_cast<unsigned int>(moved);
+            collapsedAspects                    = static_cast<uint8_t>(static_cast<unsigned int>(collapsedAspects) | markMovedAspects);
             if (mark.lifetime.expired())
             {
                 common = chainLength; // a removed control: the structure changed, and the publication is whole anyway
@@ -16087,8 +16130,11 @@ void AddAccessibilityRecordMark(Detail::AccessibilityRecordMarks& marks, const C
             if (marks.count < marks.marks.size())
             {
                 const Control& ancestor = *chain[common];
-                marks.marks[marks.count++] =
-                    Detail::AccessibilityRecordMark{&ancestor, GetControlLifetimeToken(ancestor), static_cast<uint8_t>(AccessibilityRecordAspect::Geometry)};
+                const unsigned int commonMovedAspects =
+                    static_cast<unsigned int>(AccessibilityRecordAspect::Geometry) |
+                    (static_cast<unsigned int>(collapsedAspects) & static_cast<unsigned int>(AccessibilityRecordAspect::Scroll));
+                const uint8_t commonAspects = static_cast<uint8_t>(commonMovedAspects);
+                marks.marks[marks.count++]  = Detail::AccessibilityRecordMark{&ancestor, GetControlLifetimeToken(ancestor), commonAspects};
                 return;
             }
         }
@@ -16109,16 +16155,21 @@ void ResetAccessibilityRecordMarks(const ControlHost& host) noexcept
         return;
     for (size_t index = 0u; index < marks->count; ++index)
         marks->marks[index] = {};
-    marks->count             = 0u;
-    marks->overflow          = false;
-    marks->wholeOwed         = true;
-    marks->flushRequested    = false;
-    marks->dormant           = false;
-    marks->baseGeneration    = 0u;
-    marks->geometryPublished = false;
-    marks->geometryDeferred  = false;
-    marks->geometryDue       = false;
-    marks->geometryWakeMs    = 0u;
+    marks->count                     = 0u;
+    marks->overflow                  = false;
+    marks->wholeOwed                 = true;
+    marks->flushRequested            = false;
+    marks->dormant                   = false;
+    marks->baseGeneration            = 0u;
+    marks->geometryPublished         = false;
+    marks->geometryDeferred          = false;
+    marks->geometryDue               = false;
+    marks->geometryMarks             = 0u;
+    marks->geometryMarksAtDeferral   = 0u;
+    marks->geometryDeferredAtMs      = 0u;
+    marks->geometryWakeMs            = 0u;
+    marks->geometryDeferralUndated   = false;
+    marks->lastGeometryPublicationMs = 0u;
     ++marks->epoch;
 }
 
@@ -17727,6 +17778,7 @@ void EmbeddedHost::DisconnectAccessibility() noexcept
     target->snapshot.store(nullptr, std::memory_order_release);
     target->eventBaseline.reset();
     target->diffBaseline.reset();
+    ResetAccessibilityTargetPendingPublication(*target);
     target->site.reset();
     std::shared_ptr<AccessibilityPropertyRegistration> structureRegistration;
     std::vector<AccessibilityPendingProperty> properties;

@@ -1756,6 +1756,34 @@ void TestRichDocumentLayoutCoalescingCancellationAndFailure()
     layout.CancelPreparation();
     Require(! layout.HasPendingPreparation() && layout.Ready() && layout.SourceMatches(original.Text()) && layout.Generation() == generation,
             "cancellation retires only staging and does not fabricate a publication");
+    {
+        Document viewportDocument(ViewportFixtureSource());
+        PreparedDocumentLayout viewportLayout;
+        const auto wide = ViewportFixtureOptions(420.0f);
+        viewportLayout.Prepare(factory.get(), viewportDocument.Snapshot(), viewportDocument.Revision(), ViewMode::Source, wide);
+        const auto position       = viewportLayout.DisplayLength() / 2u;
+        const auto completeCaret  = viewportLayout.Caret(position);
+        const auto completeRange  = viewportLayout.VisibleRange(completeCaret.y, completeCaret.y + completeCaret.height);
+        const auto completeHeight = viewportLayout.Height();
+        const auto completeChunks = viewportLayout.ChunkCount();
+        const auto top            = std::max(0.0f, completeCaret.y - 100.0f);
+        const auto partialBefore  = viewportLayout.Generation();
+        Require(viewportLayout.BeginPreparation(
+                    factory.get(), viewportDocument.Snapshot(), viewportDocument.Revision(), ViewMode::Source, ViewportFixtureOptions(383.0f)) ==
+                    LayoutPreparationStatus::Pending,
+                "a viewport width change stages");
+        AdvanceUntilPublication(viewportLayout, top, top + 500.0f);
+        Require(Detail::PreparedDocumentLayoutAccess::Partial(viewportLayout) && viewportLayout.Generation() == partialBefore + 1u,
+                "the changed viewport publishes before the remaining chunks complete");
+        viewportLayout.CancelPreparation();
+        Require(viewportLayout.Ready() && ! viewportLayout.HasPendingPreparation() && ! Detail::PreparedDocumentLayoutAccess::Partial(viewportLayout),
+                "cancelling after a partial publication restores a complete queryable snapshot");
+        const auto restoredCaret = viewportLayout.Caret(position);
+        Require(restoredCaret.x == completeCaret.x && restoredCaret.y == completeCaret.y && restoredCaret.height == completeCaret.height &&
+                    viewportLayout.VisibleRange(completeCaret.y, completeCaret.y + completeCaret.height) == completeRange &&
+                    viewportLayout.Height() == completeHeight && viewportLayout.ChunkCount() == completeChunks,
+                "cancellation preserves the last complete caret boxes, visible range, height and chunk graph");
+    }
     layout.BeginPreparation(factory.get(), candidate.Snapshot(), candidate.Revision(), ViewMode::Rich, options);
     Document replacement(L"different identity, equal caller revision");
     layout.BeginPreparation(factory.get(), replacement.Snapshot(), candidate.Revision(), ViewMode::Source, options);

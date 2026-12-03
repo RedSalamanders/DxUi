@@ -15,6 +15,7 @@
 #include "Embedded.Tests.PerformanceFixtureCatalog.h"
 #pragma warning(pop)
 #include "Support.Tests.PresentedWindowCapture.h"
+#include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 #include <crtdbg.h>
@@ -1606,20 +1607,28 @@ void TestVideoMemoryCompositionCommitFailureRetries()
         host.DebugSetRecoveryRetryClockForTest(0u);
         const auto clock = wil::scope_exit([&] { host.DebugSetRecoveryRetryClockForTest(std::nullopt); });
         application.Minimize();
-        DxUi::SetNextCompositionContentResultForTest(E_FAIL);
         ShowWindow(application.Hwnd(), SW_SHOWNOACTIVATE);
+        DxUi::SetNextCompositionContentResultForTest(E_FAIL);
+        DxUi::Detail::SetNextPresentResultForTest(DXGI_STATUS_OCCLUDED);
+        Require(host.RenderInitialFrameForShow(), "render the restored attachment with the initial present unable to complete");
+        Require(host.DebugGetLastPresentResult() == DXGI_STATUS_OCCLUDED && ! host.DebugIsFrameReadyForShowForTest(),
+                "an occluded present does not publish or satisfy the restored frame");
+        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 16u, "the initial present arms one retry");
+        host.DebugAdvanceRecoveryRetryClockForTest(16u);
+        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 0u, "the timer requests a paint without attempting to commit an unpresented chain");
         application.Pump();
         Require(host.DebugGetSwapChainSizeForTest().cx == 640, "the restore presents into a new chain");
-        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 16u, "a failed content commit arms the recovery retry, one frame");
+        Require(host.DebugGetLastPresentResult() == S_OK && host.DebugGetArmedRecoveryRetryDelayMs() == 32u,
+                "the first successful present attempts the first content commit, whose failure keeps the backoff");
         const PresentedRead whileFailing = ReadUntilEqual(application, expected);
         std::cout << std::format(
             "  [COMMIT] while the commit has failed: reads {}, {} pixels differ from the frame\n", whileFailing.reads, whileFailing.differing);
         Require(whileFailing.status == PresentedCaptureStatus::Captured && whileFailing.differing != 0u,
                 "the window does not show the frame while its content commit has failed");
         DxUi::SetNextCompositionContentResultForTest(E_FAIL);
-        host.DebugAdvanceRecoveryRetryClockForTest(16u);
-        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 32u, "the retry commits again, fails again and waits twice as long");
         host.DebugAdvanceRecoveryRetryClockForTest(32u);
+        Require(host.DebugGetArmedRecoveryRetryDelayMs() == 64u, "the retry commits again, fails again and waits twice as long");
+        host.DebugAdvanceRecoveryRetryClockForTest(64u);
         Require(host.DebugGetArmedRecoveryRetryDelayMs() == 0u, "the third commit succeeds and nothing stays armed");
         application.Pump();
         Require(host.DebugGetArmedRecoveryRetryDelayMs() == 0u, "the frame the retry asked for arms nothing");
@@ -1851,6 +1860,28 @@ void TestVideoMemoryMessageOrdersPresentWholeFrames()
         p.LabelControl().SetText(L"Changed while hidden");
         p.Pump();
         ShowWindow(p.Hwnd(), SW_SHOWNOACTIVATE);
+        p.Pump();
+    }},
+        {"deferred damage, redraw suppression, targeted invalidation",
+         [](SceneWindow& p)
+    {
+        wil::unique_handle stalled(CreateSemaphoreW(nullptr, 0, 1, nullptr));
+        Require(static_cast<bool>(stalled), "create a frame-latency object that withholds the next unit");
+        p.Host().DebugSetFramePacerWaitableForTest(stalled.get());
+        p.LabelControl().SetText(L"Changed before redraw stopped");
+        static_cast<void>(UpdateWindow(p.Hwnd()));
+        Require(p.Host().DebugGetFramePacerStateForTest().deferred, "the current damage is waiting for frame credit");
+
+        SendMessageW(p.Hwnd(), WM_SETREDRAW, FALSE, 0);
+        const WorkCounterScope suppressed;
+        p.LabelControl().SetText(L"Changed while redraw stopped");
+        p.Pump();
+        Require(suppressed.Delta().frame.renders == 0u && suppressed.Delta().frame.presents == 0u, "suppressed redraw paints and presents nothing");
+
+        SendMessageW(p.Hwnd(), WM_SETREDRAW, TRUE, 0);
+        p.Host().DebugSetFramePacerWaitableForTest(nullptr);
+        constexpr RECT targeted{0, 0, 1, 1};
+        Require(InvalidateRect(p.Hwnd(), &targeted, FALSE) != FALSE, "invalidate one pixel after redraw resumes");
         p.Pump();
     }},
         {"minimize, WM_DISPLAYCHANGE, restore",

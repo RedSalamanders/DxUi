@@ -434,7 +434,7 @@ void EmbeddedHost::ReleaseSurface() noexcept
         return;
     auto& s = *attachedState;
     // Drop the borrowed D2D target before the bitmap so no context reference keeps the texture alive.
-    if (_host._d2dContext)
+    if (_host._d2dContext && _host._d2dContext.get() != _host._embeddedActivePaintContext)
         _host._d2dContext->SetTarget(nullptr);
     s.bitmap.reset();
     s.view.reset();
@@ -1137,12 +1137,25 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         ControlHost::PaintRegion region = _host._paintRegion;
         _host._paintRegion              = ControlHost::PaintRegion{.rects = {}, .count = 0u, .full = false};
         const bool partial              = Detail::PaintRegionsEnabled() && surfaceReusable && ! textRenderingChanged && ! region.full;
-        auto regionLost                 = wil::scope_exit([&]() noexcept { PaintExtentAccess::MarkFull(_host); });
+        auto regionLost                 = wil::scope_exit([&]() noexcept
+        {
+            if (attachmentIsCurrent())
+                PaintExtentAccess::MarkFull(_host);
+        });
         // One generation of the host's retained text layouts: a string new to them is laid out here, in preparation, never
         // in composition, which only composites the surface. A region alone starts none (W4.10), and ends one for the strings
         // inside it once it has painted all its rectangles (W9.5).
         TextLayoutPaintScope textLayoutPaint(_host, partial, std::span<const RECT>(region.rects.data(), region.count));
         const PaintExtentAccess::ClipScope paintClip(_host);
+        // A callback may release this surface or replace the device. Keep the active target with the context until
+        // the drawing scopes have popped their clips and ended the draw, then retire it on the original context.
+        auto* const previousPaintContext = std::exchange(_host._embeddedActivePaintContext, dc);
+        const auto retireLostTarget      = wil::scope_exit([&]() noexcept
+        {
+            _host._embeddedActivePaintContext = previousPaintContext;
+            if (! preparationIsCurrent())
+                dc->SetTarget(nullptr);
+        });
         dc->BeginDraw();
         auto finish = wil::scope_exit([&] { (void)Detail::EndDrawNative(dc); });
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -1156,6 +1169,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         // Clears `clipDip` (the whole surface when not clipped) and paints the tree, its overlays and the tooltip into it.
         const auto paintArea = [&](const D2D1_RECT_F& clipDip, bool clipped)
         {
+            if (! treeStillCurrent())
+                return false;
             if (clipped)
                 dc->PushAxisAlignedClip(clipDip, D2D1_ANTIALIAS_MODE_ALIASED);
             auto popClip = wil::scope_exit([&]() noexcept
@@ -1210,6 +1225,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                     return E_ABORT;
                 pixelsPainted += uint64_t(rect.right - rect.left) * uint64_t(rect.bottom - rect.top);
                 ++Detail::Work().frame.paintRegionRects;
+                if (_host._paintInkEscapedNew || _host._paintClipDependentCut)
+                    break;
             }
             // Text that newly escaped its control's extent may reach outside the region, and a region rectangle may have cut a
             // clip-dependent drawing (W4.9): the surface repaints whole.
@@ -1221,7 +1238,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             PaintExtentAccess::SetPaintArea(_host, nullptr);
             if (! paintArea(surfaceDip, false))
                 return E_ABORT;
-            pixelsPainted = uint64_t(width) * height;
+            pixelsPainted += uint64_t(width) * height;
             ++Detail::Work().frame.paintRegionFull;
         }
         finish.release();
@@ -1239,11 +1256,13 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             if ((partial && ! paintedWhole) || culled)
             {
                 const bool regionFrame = partial && ! paintedWhole;
+                const auto surface     = s.texture;
+                const auto target      = s.bitmap;
                 VerifyPaintedFrame(_host,
                                    *dc,
                                    *g.device,
-                                   s.texture.get(),
-                                   s.bitmap.get(),
+                                   surface.get(),
+                                   target.get(),
                                    dpi,
                                    region,
                                    regionFrame,
@@ -1445,6 +1464,10 @@ void EmbeddedHost::CancelPointer(bool clearPendingDoubleClick) noexcept
         if (clearPendingDoubleClick)
             _host.ClearPendingPointerDoubleClick();
         _host.PruneStaleInteractionState();
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
     }
     catch (const std::exception&)
     {
@@ -1669,6 +1692,10 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
             case ::DxUi::PointerAction::Leave:
             default: return false;
         }
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
     }
     catch (const std::exception&)
     {

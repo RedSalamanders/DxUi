@@ -410,7 +410,7 @@ __declspec(noinline) inline void TestUndeclaredControlsRepaintTheWholeView(Graph
         const DxUi::Detail::WorkCounters work = probe.Frame();
         std::cout << "  " << what << ": " << (work.frame.paintRegionFull != 0u ? "whole view" : "region") << ", " << work.frame.paintRegionRects
                   << " rectangles\n";
-        // A preparation in which text newly escapes paints its rectangles, then the whole view.
+        // A preparation in which text newly escapes drops remaining rectangles and paints the whole view.
         Check(work.frame.preparations == 1u && (work.frame.paintRegionFull != 0u) == whole && (whole || work.frame.paintRegionRects != 0u),
               std::string(what).c_str());
     };
@@ -427,8 +427,13 @@ __declspec(noinline) inline void TestUndeclaredControlsRepaintTheWholeView(Graph
     {
         const DxUi::Detail::WorkCounterScope scope;
         escaping->SetText(L"A caption far wider than its narrow box, escaping it");
+        plain->SetText(L"Other");
         expect("W4.10: text that newly escapes its control repaints the whole view in the same preparation", true);
-        Check(scope.Delta().frame.inkEscapes == 1u, "W4.10: the escape is counted once");
+        const auto work            = scope.Delta().frame;
+        const uint64_t framePixels = static_cast<uint64_t>(probe.width) * probe.height;
+        Check(work.inkEscapes == 1u, "W4.10: the escape is counted once");
+        Check(work.paintRegionRects == 1u && work.pixelsPainted > framePixels,
+              "skip the second disjoint rectangle and count the first before the whole repaint");
     }
     escaping->SetText(L"Fits");
     expect("W4.10: a control whose ink escaped repaints the whole view when it changes", true);

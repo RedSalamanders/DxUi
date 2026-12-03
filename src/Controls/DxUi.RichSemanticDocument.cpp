@@ -635,7 +635,9 @@ LocatedEntry LocateEntry(const SemanticProjectionIndex& index, SemanticBase kind
         hint = kTailHint;
         return EntryAt(index, root.size(), 0u);
     }
+#if DXUI_ENABLE_DIAGNOSTICS
     ++testSemanticIndexSearches;
+#endif
     auto leaf        = static_cast<std::size_t>(std::upper_bound(root.begin(), root.end(), at, [&](std::size_t value, const SemanticRootEntry& item) {
         return value < item.base[kind];
     }) - root.begin());
@@ -668,7 +670,9 @@ std::size_t NextTopLevelAfter(const LocatedEntry& located) noexcept
 } // namespace
 SemanticBlockRef MakeBlockRef(const SemanticProjectionIndex& index, std::size_t root, std::size_t entry) noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
     ++testSemanticBlockRefs;
+#endif
     SemanticBlockRef ref;
     if (root >= index.root.size())
     {
@@ -694,7 +698,9 @@ SemanticBlockRef SemanticProjectionIndex::AtBlock(std::size_t block) const noexc
 {
     if (block >= blocks)
         return MakeBlockRef(*this, root.size(), 0u);
+#if DXUI_ENABLE_DIAGNOSTICS
     ++testSemanticIndexSearches;
+#endif
     const auto found = std::upper_bound(root.begin(), root.end(), block, [](std::size_t value, const SemanticRootEntry& item) { return value < item.block; });
     const auto at    = static_cast<std::size_t>(found - root.begin()) - 1u;
     return MakeBlockRef(*this, at, block - root[at].block);
@@ -984,12 +990,12 @@ StyleRun SourcePiece(const LocatedEntry& ref, std::size_t local) noexcept
     {
         if (entry.body->gapRuns.empty())
             return {source - entry.gap, entry.gap, Regular, 0u};
-        auto piece = entry.body->gapRuns[local];
-        piece.start += source;
+        auto piece  = entry.body->gapRuns[local];
+        piece.start = ref.Source(piece.start);
         return piece;
     }
-    auto piece = entry.body->sourceRuns[local - gap];
-    piece.start += source;
+    auto piece  = entry.body->sourceRuns[local - gap];
+    piece.start = ref.Source(piece.start);
     return piece;
 }
 std::size_t SourceStartPiece(const LocatedEntry& ref, std::size_t at) noexcept
@@ -1229,7 +1235,9 @@ private:
         const auto& root = _index->root;
         if (root.empty() || offset < root.front().base[BaseSource])
             return {};
+#if DXUI_ENABLE_DIAGNOSTICS
         ++testSemanticIndexSearches;
+#endif
         const auto leaf =
             static_cast<std::size_t>(
                 std::upper_bound(
@@ -1886,6 +1894,63 @@ struct SemanticBuilder::Preparation
     {
         return stageOpen ? stages.back().heading + stages.back().headings.size() : totals.heading;
     }
+    static bool NameUsesDisplay(SemanticRole role) noexcept
+    {
+        switch (role)
+        {
+            case SemanticRole::Paragraph:
+            case SemanticRole::Heading:
+            case SemanticRole::Code:
+            case SemanticRole::Html:
+            case SemanticRole::Metadata:
+            case SemanticRole::Cell:
+            case SemanticRole::Link:
+            case SemanticRole::Disclosure:
+            case SemanticRole::Abbreviation:
+            case SemanticRole::DefinitionTerm:
+            case SemanticRole::DefinitionDescription: return true;
+            case SemanticRole::Document:
+            case SemanticRole::Quote:
+            case SemanticRole::List:
+            case SemanticRole::ListItem:
+            case SemanticRole::Table:
+            case SemanticRole::Row:
+            case SemanticRole::Image:
+            case SemanticRole::Task:
+            case SemanticRole::Rule:
+            case SemanticRole::Footnote:
+            case SemanticRole::FootnoteReference:
+            case SemanticRole::FootnoteBacklink:
+            case SemanticRole::Diagram:
+            case SemanticRole::Math:
+            case SemanticRole::Callout:
+            case SemanticRole::DefinitionList: return false;
+        }
+        return false;
+    }
+    void AssignDisplayName(Detail::SemanticElementData& element)
+    {
+        if (NameUsesDisplay(element.role))
+            element.name.assign(output.text, element.display.first - output.DisplayBase(), element.display.last - element.display.first);
+    }
+    void NormalizeDisplayNamesAtTrailingCr(Stage& stage)
+    {
+        if (output.text.empty() || output.text.back() != L'\r')
+            return;
+        auto localRun = output.text.size();
+        while (localRun && output.text[localRun - 1u] == L'\r')
+            --localRun;
+        const auto run = output.DisplayBase() + localRun;
+        for (auto& element : stage.elements)
+        {
+            const auto length = element.display.last - element.display.first;
+            if (! NameUsesDisplay(element.role) || element.name.size() != length || element.display.last <= run ||
+                element.name != std::wstring_view(output.text).substr(element.display.first - output.DisplayBase(), length))
+                continue;
+            for (auto at = std::max(run, element.display.first); at < element.display.last; ++at)
+                element.name[at - element.display.first] = L'\n';
+        }
+    }
     // Close the open block: its output moves into its stage and the totals move past it.
     void CloseStage()
     {
@@ -1893,7 +1958,10 @@ struct SemanticBuilder::Preparation
             return;
         auto& stage = stages.back();
         // A block's display never ends with a CR: whatever display the next block starts with, no CR LF straddles them.
+        NormalizeDisplayNamesAtTrailingCr(stage);
         output.EndLineAtCr();
+        for (auto& heading : stage.headings)
+            heading.name.assign(stage.elements[heading.element - stage.element].name);
         stage.text.swap(output.text);
         stage.spans.swap(output.spans);
         stage.runs.swap(output.runs);
@@ -2946,39 +3014,7 @@ struct SemanticBuilder::Preparation
     {
         auto& element        = ElementAt(index);
         element.display.last = output.Size();
-        switch (element.role)
-        {
-            case SemanticRole::Paragraph:
-            case SemanticRole::Heading:
-            case SemanticRole::Code:
-            case SemanticRole::Html:
-            case SemanticRole::Metadata:
-            case SemanticRole::Cell:
-            case SemanticRole::Link:
-            case SemanticRole::Disclosure:
-            case SemanticRole::Abbreviation:
-            case SemanticRole::DefinitionTerm:
-            case SemanticRole::DefinitionDescription:
-                element.name.assign(output.text, element.display.first - output.DisplayBase(), element.display.last - element.display.first);
-                break;
-            case ::DxUi::RichText::SemanticRole::Diagram:
-            case ::DxUi::RichText::SemanticRole::Callout:
-            case ::DxUi::RichText::SemanticRole::DefinitionList:
-            case ::DxUi::RichText::SemanticRole::Document:
-            case ::DxUi::RichText::SemanticRole::Footnote:
-            case ::DxUi::RichText::SemanticRole::FootnoteBacklink:
-            case ::DxUi::RichText::SemanticRole::FootnoteReference:
-            case ::DxUi::RichText::SemanticRole::Image:
-            case ::DxUi::RichText::SemanticRole::List:
-            case ::DxUi::RichText::SemanticRole::ListItem:
-            case ::DxUi::RichText::SemanticRole::Math:
-            case ::DxUi::RichText::SemanticRole::Quote:
-            case ::DxUi::RichText::SemanticRole::Row:
-            case ::DxUi::RichText::SemanticRole::Rule:
-            case ::DxUi::RichText::SemanticRole::Table:
-            case ::DxUi::RichText::SemanticRole::Task:
-            default: break;
-        }
+        AssignDisplayName(element);
         if (element.role == SemanticRole::Heading)
             RecordHeading(index);
     }

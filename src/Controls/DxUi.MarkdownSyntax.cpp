@@ -1338,7 +1338,7 @@ struct MarkdownParser::Preparation
         MarkdownLexeme token;
         if (character == L'&' && CharacterReference(lexed, first, token))
             lexicalCursor = token.source.last;
-        else if (character == L'\\' && first + 1u < source.size() && Punctuation(lexed[first + 1u]))
+        else if (character == L'\\' && first + 1u < lexed.size() && Punctuation(lexed[first + 1u]))
         {
             lexicalCursor += 2u;
             token = {MarkdownLexemeKind::EscapedPunctuation, {first, lexicalCursor}};
@@ -1347,7 +1347,7 @@ struct MarkdownParser::Preparation
         else if (character == L'\r' || character == L'\n' || character == L'\0')
         {
             ++lexicalCursor;
-            if (character == L'\r' && lexicalCursor < source.size() && lexed[lexicalCursor] == L'\n')
+            if (character == L'\r' && lexicalCursor < lexed.size() && lexed[lexicalCursor] == L'\n')
                 ++lexicalCursor;
             token = {character == L'\0' ? MarkdownLexemeKind::NulReplacement : MarkdownLexemeKind::LineEnding, {first, lexicalCursor}};
             AppendScalar(token, character == L'\0' ? 0xfffdu : static_cast<std::uint32_t>(L'\n'));

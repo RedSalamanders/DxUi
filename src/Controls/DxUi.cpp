@@ -125,6 +125,12 @@ bool CaptureTransientSurfaceBackdrop(const RECT& surfaceScreenRect, TransientSur
 
 namespace
 {
+[[nodiscard]] bool SameRoundedRect(const D2D1_ROUNDED_RECT& a, const D2D1_ROUNDED_RECT& b) noexcept
+{
+    return a.rect.left == b.rect.left && a.rect.top == b.rect.top && a.rect.right == b.rect.right && a.rect.bottom == b.rect.bottom && a.radiusX == b.radiusX &&
+           a.radiusY == b.radiusY;
+}
+
 [[nodiscard]] ID2D1Bitmap1* EnsureTransientSurfaceBackdropBitmap(ControlHost& host, TransientSurfaceBackdrop& backdrop) noexcept
 {
     if (! backdrop.HasCapture())
@@ -145,13 +151,18 @@ namespace
         return nullptr;
     }
 
-    if (backdrop.cachedBitmap && backdrop.cachedDevice && backdrop.cachedDevice.get() == device.get())
+    const float dpi = host.GetDpi();
+    if (backdrop.cachedBitmap && backdrop.cachedDevice.get() == device.get())
     {
-        return backdrop.cachedBitmap.get();
+        float bitmapDpiX = 0.0f;
+        float bitmapDpiY = 0.0f;
+        backdrop.cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
+        if (bitmapDpiX == dpi && bitmapDpiY == dpi)
+            return backdrop.cachedBitmap.get();
     }
 
-    const D2D1_BITMAP_PROPERTIES1 bitmapProperties = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), host.GetDpi(), host.GetDpi());
+    const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
     wil::com_ptr<ID2D1Bitmap1> bitmap;
     const UINT32 pitch = backdrop.capture.widthPx * 4u;
     const HRESULT hr   = CountedCreateBitmap(
@@ -208,7 +219,7 @@ void PaintTransientSurfaceBackdrop(ControlHost& host, const D2D1_RECT_F& surface
         EnsurePopupBlurredBackdrop(host, *dc, state, bitmap, blurDip);
     }
     const D2D1_ROUNDED_RECT shape = D2D1::RoundedRect(surfaceRect, cornerRadiusDip, cornerRadiusDip);
-    if (state.clipGeometry && std::memcmp(&state.clipShape, &shape, sizeof(shape)) == 0)
+    if (state.clipGeometry && SameRoundedRect(state.clipShape, shape))
         PaintPopupBackdropLayer(host, *dc, state, bitmap, surfaceRect, cornerRadiusDip, opacity, blurDip, 0.0f, true, false);
     else
     {
@@ -228,12 +239,6 @@ namespace
 [[nodiscard]] bool SameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept
 {
     return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-}
-
-[[nodiscard]] bool SameRoundedRect(const D2D1_ROUNDED_RECT& a, const D2D1_ROUNDED_RECT& b) noexcept
-{
-    return a.rect.left == b.rect.left && a.rect.top == b.rect.top && a.rect.right == b.rect.right && a.rect.bottom == b.rect.bottom && a.radiusX == b.radiusX &&
-           a.radiusY == b.radiusY;
 }
 
 [[nodiscard]] bool SameMatrix(const D2D1_MATRIX_3X2_F& a, const D2D1_MATRIX_3X2_F& b) noexcept
@@ -450,13 +455,14 @@ constexpr GUID kPopupShadowEffectId = {0xC67EA361, 0x1863, 0x4e69, {0x89, 0xDB, 
         if (FAILED(CountedCreateCommandList(&dc, mask.put())) || ! mask)
             return false;
         dc.SetTarget(mask.get());
-        const auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(previousTarget.get()); });
+        auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(previousTarget.get()); });
         dc.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
         if (! maskBrush)
             return false;
         dc.FillRoundedRectangle(shape, maskBrush);
         dc.SetTarget(previousTarget.get());
+        restoreTarget.release();
         if (FAILED(mask->Close()))
             return false;
         pass.mask      = std::move(mask);
@@ -708,7 +714,9 @@ void PaintPopupMaterialSurface(ControlHost& host,
     const D2D1_ROUNDED_RECT innerRounded = D2D1::RoundedRect(innerRect, (std::max)(0.0f, cornerRadiusDip - 1.0f), (std::max)(0.0f, cornerRadiusDip - 1.0f));
     const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
     const bool hasBackdrop               = backdrop && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
-    const D2D1_COLOR_F glazeColors[3]    = {
+    // Keep the two shadow passes under a blurred backdrop. Compositing a pre-blended shadow changes the blur's output.
+    const PopupShadowTarget preparedShadowTarget = hasBackdrop ? PopupShadowTarget::OverContent : shadowTarget;
+    const D2D1_COLOR_F glazeColors[3]            = {
         material.glazeTop, material.glazeMid, D2D1::ColorF(material.glazeMid.r, material.glazeMid.g, material.glazeMid.b, 0.0f)};
     const D2D1_COLOR_F shadeColors[3] = {D2D1::ColorF(material.bottomShade.r, material.bottomShade.g, material.bottomShade.b, 0.0f),
                                          D2D1::ColorF(material.bottomShade.r, material.bottomShade.g, material.bottomShade.b, material.bottomShade.a * 0.35f),
@@ -761,7 +769,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
                            SameRoundedRect(cache.backdrop.clipShape, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip))));
     if (referenceFromRetained)
     {
-        DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget);
+        DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
         if (hasBackdrop)
         {
             PaintPopupBackdropLayer(host,
@@ -808,20 +816,17 @@ void PaintPopupMaterialSurface(ControlHost& host,
         // way: making objects records masks and switches targets, which changes how Direct2D batches and blends the draws
         // around it (a level on a few pixels). A frame that made nothing draws only from what is retained, and draws exactly
         // the per-paint pixels.
-        // Over a cleared surface the shadow is drawn from its bitmap, except under a blurred backdrop: the blur drawn after the
-        // bitmap differs from the blur drawn after the passes by a level on a pixel, so there the passes run.
-        const PopupShadowTarget shadowFromBitmap = hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget;
-        const uint64_t createdBefore             = PopupResourceCreations();
-        const bool shadowReady                   = PreparePopupShadow(host,
-                                                                      *dc,
-                                                                      cache,
-                                                                      shadowTargetRect,
-                                                                      shadowRadiusDip,
-                                                                      material.shadowYOffsetDip,
-                                                                      material.shadowSpreadDip,
-                                                                      material.shadowOuterOpacity,
-                                                                      material.shadowInnerOpacity,
-                                                                      shadowFromBitmap);
+        const uint64_t createdBefore = PopupResourceCreations();
+        const bool shadowReady       = PreparePopupShadow(host,
+                                                          *dc,
+                                                          cache,
+                                                          shadowTargetRect,
+                                                          shadowRadiusDip,
+                                                          material.shadowYOffsetDip,
+                                                          material.shadowSpreadDip,
+                                                          material.shadowOuterOpacity,
+                                                          material.shadowInnerOpacity,
+                                                          preparedShadowTarget);
         if (hasBackdrop)
         {
             static_cast<void>(EnsurePopupClipGeometry(*dc, cache.backdrop, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip)));
@@ -839,7 +844,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
         }
         else
         {
-            DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, shadowFromBitmap);
+            DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
             if (hasBackdrop)
             {
                 PaintPopupBackdropLayer(host,
@@ -2347,6 +2352,8 @@ void PaintExtentAccess::Invalidate(ControlHost& host, const Control& control) no
 
 void PaintExtentAccess::InvalidateInk(ControlHost& host, const Control& control, const D2D1_RECT_F& inkDip) noexcept
 {
+    if (inkDip.left == inkDip.right || inkDip.top == inkDip.bottom)
+        return;
     D2D1_RECT_F own{};
     if (! Detail::PaintRegionsEnabled() || control._host != &host || (control._paintFlags & kClipsText) == 0u || inkDip.right < inkDip.left ||
         inkDip.bottom < inkDip.top || ! OwnExtent(host, control, own))
@@ -2357,12 +2364,16 @@ void PaintExtentAccess::InvalidateInk(ControlHost& host, const Control& control,
     // What the control draws lies inside its own extent; the ink is mapped through its ancestors as the extent is.
     D2D1_RECT_F rect = D2D1::RectF(
         (std::max)(inkDip.left, own.left), (std::max)(inkDip.top, own.top), (std::min)(inkDip.right, own.right), (std::min)(inkDip.bottom, own.bottom));
-    if (! IsEmptyExtent(rect) && ! MapToView(host, control._parent, false, rect))
+    if (IsEmptyExtent(rect))
+        return;
+    if (! MapToView(host, control._parent, false, rect))
     {
         Invalidate(host, control);
         return;
     }
-    if (! host._paintRegion.full && ! IsEmptyExtent(rect))
+    if (IsEmptyExtent(rect))
+        return;
+    if (! host._paintRegion.full)
         AddDip(host, rect);
     host.RequestRegionFrame();
 }

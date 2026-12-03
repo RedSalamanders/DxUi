@@ -2083,7 +2083,7 @@ void TextField::Paint(ControlHost& host) const
                               (std::max)(ink.top, caretClip.top),
                               (std::min)(ink.right, caretClip.right),
                               (std::min)(ink.bottom, caretClip.bottom));
-        _caretInkDip   = ink;
+        _caretInkDip   = ink.right <= ink.left || ink.bottom <= ink.top ? D2D1_RECT_F{} : ink;
         _caretInkKnown = true;
         if (CaretClockAccess::Shown(host, *this))
         {

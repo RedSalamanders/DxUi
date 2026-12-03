@@ -86,6 +86,11 @@ bool TextSequence::Equals(std::wstring_view text) const noexcept
 }
 void TextSequence::CopyTo(std::wstring& output) const
 {
+    if (_size == 0u)
+    {
+        output.clear();
+        return;
+    }
     if (std::wstring_view view; _reader->piece(_owner, 0u, _size, view, _hint))
     {
         output.assign(view);

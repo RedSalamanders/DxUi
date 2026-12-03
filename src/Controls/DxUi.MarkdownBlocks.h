@@ -1066,7 +1066,7 @@ public:
     // Staging records so far, with retired shells (the block pass's capacity count).
     std::size_t StagedNodes() const noexcept
     {
-        return _nodes.size();
+        return _nodes.size() + _retired.size();
     }
     void Line(std::size_t first, std::size_t bodyEnd, std::size_t end)
     {

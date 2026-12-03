@@ -347,24 +347,36 @@ __declspec(noinline) inline void TestGridGlyphRunsMatchDrawTextLayout()
 class ScriptGridModel final : public DxUi::IGridModel
 {
 public:
+    static constexpr std::size_t LongCaptionUnits = 384u;
+
+    explicit ScriptGridModel(bool longCaption = false) noexcept : _longCaption(longCaption)
+    {
+    }
+
     [[nodiscard]] size_t GetRowCount() const noexcept override
     {
-        return 24u;
+        return _longCaption ? 1u : 24u;
     }
     [[nodiscard]] size_t GetColumnCount() const noexcept override
     {
-        return 3u;
+        return _longCaption ? 1u : 3u;
     }
     [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
     {
         DxUi::GridColumnDesc desc;
         desc.id       = std::to_wstring(column);
         desc.title    = column == 0u ? L"Value" : column == 1u ? L"Narrow" : L"Size";
-        desc.widthDip = column == 0u ? 230.0f : column == 1u ? 64.0f : 90.0f;
+        desc.widthDip = _longCaption ? 64.0f : column == 0u ? 230.0f : column == 1u ? 64.0f : 90.0f;
         return desc;
     }
     void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
     {
+        if (_longCaption)
+        {
+            cell.text.assign(LongCaptionUnits, L'w');
+            cell.textAlignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+            return;
+        }
         const Script& script = kScripts[row % kScripts.size()];
         if (column == 2u)
         {
@@ -393,6 +405,32 @@ public:
     {
         return row;
     }
+
+private:
+    bool _longCaption;
+};
+
+class SkewedGridPanel final : public DxUi::Panel
+{
+public:
+    SkewedGridPanel()                                  = default;
+    SkewedGridPanel(const SkewedGridPanel&)            = delete;
+    SkewedGridPanel& operator=(const SkewedGridPanel&) = delete;
+    SkewedGridPanel(SkewedGridPanel&&)                 = delete;
+    SkewedGridPanel& operator=(SkewedGridPanel&&)      = delete;
+    ~SkewedGridPanel() override                        = default;
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        auto* const context = host.GetDeviceContext();
+        D2D1_MATRIX_3X2_F original{};
+        context->GetTransform(&original);
+        const auto restore = wil::scope_exit([&]() noexcept { context->SetTransform(original); });
+        auto skewed        = original;
+        skewed._12 += 0.125f;
+        context->SetTransform(skewed);
+        Panel::Paint(host);
+    }
 };
 
 struct GridScene
@@ -402,13 +440,17 @@ struct GridScene
     DxUi::Grid* grid = nullptr;
     UINT dpi         = 96u;
 
-    GridScene(ID3D11Device* device, UINT sceneDpi) : dpi(sceneDpi)
+    GridScene(ID3D11Device* device, UINT sceneDpi, bool transformed = false) : model(transformed), dpi(sceneDpi)
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         CheckHr(DxUi::GraphicsDevice::Create(device, graphics), "grid scene graphics");
         CheckHr(view.Attach(std::move(graphics), StoppedTestClock()), "grid scene attachment");
-        auto root = std::make_unique<DxUi::Panel>();
-        grid      = root->AddChild<DxUi::Grid>();
+        std::unique_ptr<DxUi::Panel> root;
+        if (transformed)
+            root = std::make_unique<SkewedGridPanel>();
+        else
+            root = std::make_unique<DxUi::Panel>();
+        grid = root->AddChild<DxUi::Grid>();
         // A fractional top edge: rows land between device pixels at 144 DPI.
         grid->SetBounds(D2D1::RectF(4.0f, 3.33f, 404.0f, 480.0f));
         grid->SetModel(&model);
@@ -508,6 +550,24 @@ __declspec(noinline) inline void TestGridSceneGlyphRunCells(GraphicsFixture& gpu
                   << " layout kept, against " << before.retainedLayouts << " layouts\n";
         Require(comparison.largestLevel <= 8u && ! comparison.displaced, "the glyph-run Grid stays within the pixel gate of the layout Grid");
     }
+
+    const bool glyphRuns = DxUi::Grid::DebugGlyphRunCellsEnabled();
+    const auto restore   = wil::scope_exit([glyphRuns] { DxUi::Grid::DebugSetGlyphRunCellsEnabled(glyphRuns); });
+    DxUi::Grid::DebugSetGlyphRunCellsEnabled(false);
+    const auto expected = [&]
+    {
+        GridScene scene(gpu.device.get(), 96u, true);
+        return scene.Frame();
+    }();
+    DxUi::Grid::DebugSetGlyphRunCellsEnabled(true);
+    GridScene scene(gpu.device.get(), 96u, true);
+    Require(scene.Frame() == expected, "a transformed grid draws the same caption with and without retained glyph runs");
+    const auto first = scene.grid->DebugGetTextLayoutStatistics();
+    Require(first.glyphRunCells == 1u, "the transformed scene's clipped caption captured its glyph runs");
+    scene.view.Controls().Invalidate();
+    Require(scene.Frame() == expected, "a retained transformed caption also draws exactly on repaint");
+    const auto rebuilt = scene.grid->DebugGetTextLayoutStatistics().shapedUnits - first.shapedUnits;
+    Require(rebuilt > 0u && rebuilt < ScriptGridModel::LongCaptionUnits, "the transformed draw rebuilds the shaped prefix on repaint");
 }
 
 // 24 rows of single-line cells, each a different value, so a Grid whose layout table is held to a few entries must re-key the

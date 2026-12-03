@@ -96,11 +96,18 @@ struct GeometryChunk
     // continuation height excludes that line. A final chunk contributes its whole layout height.
     // Sums of the layout's line heights in double precision, so a placement is the exact sum of every line before it.
     double continuationHeight{}, finalHeight{};
+    // Exact local vertical extent of the line-start caret boxes walked by VisibleRange. Chunk placement heights are sums
+    // of line metrics, but DirectWrite may place the first box above zero or the last below that sum.
+    float continuationCaretTop{}, continuationCaretBottom{}, finalCaretTop{}, finalCaretBottom{};
     float drawingTop{}, drawingBottom{};
     bool emptyDisplay{};
     [[nodiscard]] double HeightAt(bool final) const noexcept
     {
         return final ? finalHeight : continuationHeight;
+    }
+    [[nodiscard]] std::pair<float, float> CaretBoundsAt(bool final) const noexcept
+    {
+        return final ? std::pair{finalCaretTop, finalCaretBottom} : std::pair{continuationCaretTop, continuationCaretBottom};
     }
 };
 struct ChunkPlacement
@@ -399,8 +406,13 @@ LayoutPreparation PreparedDocumentLayout::PendingPreparation() const noexcept
 }
 void PreparedDocumentLayout::CancelPreparation() noexcept
 {
-    // No retirement container is constructed in this noexcept path.
+    // The pending request can borrow the interim state's chunks.
     _pending.reset();
+    if (_state && _state->partial)
+    {
+        auto complete = std::move(_state->lastComplete);
+        _state        = std::move(complete);
+    }
 }
 LayoutPreparationStatus PreparedDocumentLayout::BeginPreparation(
     IDWriteFactory* factory, SourceSnapshot source, std::uint64_t revision, ViewMode mode, const LayoutOptions& options)
@@ -524,7 +536,7 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
         result.result = error;
         return result;
     };
-    auto discardOnFailure = wil::scope_exit([&] { _pending.reset(); });
+    auto discardOnFailure = wil::scope_exit([this] { CancelPreparation(); });
     const auto leave      = [&](LayoutPreparationStatus status)
     {
         result.status = status;
@@ -882,7 +894,33 @@ LayoutAdvance PreparedDocumentLayout::AdvancePreparation(const LayoutWorkBudget&
                         geometry->continuationHeight += lineMetrics[line].height;
                     geometry->finalHeight += lineMetrics[line].height;
                 }
-                if (! std::isfinite(geometry->finalHeight) || ! std::isfinite(geometry->continuationHeight))
+                const auto starts          = Detail::PreparedLayoutAccess::LineStarts(geometry->layout);
+                const auto finalCaretCount = starts.size();
+                const auto continuationCaretCount =
+                    ! text.empty() && text.back() == L'\n' && ! lineMetrics.empty() ? lineMetrics.size() - 1u : lineMetrics.size();
+                const auto caretBounds = [&](std::size_t lines, float& top, float& bottom) -> HRESULT
+                {
+                    top    = std::numeric_limits<float>::infinity();
+                    bottom = -std::numeric_limits<float>::infinity();
+                    for (std::size_t line = 0u; line < lines; ++line)
+                    {
+                        CaretGeometry caret{};
+                        if (const auto status = geometry->layout.TryCaret(starts[line], caret); FAILED(status))
+                            return status;
+                        top    = std::min(top, caret.y);
+                        bottom = std::max(bottom, caret.y + caret.height);
+                    }
+                    if (! lines)
+                        top = bottom = 0.0f;
+                    return S_OK;
+                };
+                if (const auto status = caretBounds(finalCaretCount, geometry->finalCaretTop, geometry->finalCaretBottom); FAILED(status))
+                    return fail(status);
+                if (const auto status = caretBounds(continuationCaretCount, geometry->continuationCaretTop, geometry->continuationCaretBottom); FAILED(status))
+                    return fail(status);
+                if (! std::isfinite(geometry->finalHeight) || ! std::isfinite(geometry->continuationHeight) || ! std::isfinite(geometry->finalCaretTop) ||
+                    ! std::isfinite(geometry->finalCaretBottom) || ! std::isfinite(geometry->continuationCaretTop) ||
+                    ! std::isfinite(geometry->continuationCaretBottom))
                     return fail(E_BOUNDS);
                 // Counted against the request's own viewport window: a chunk outside it laid while a chunk meeting it is
                 // still not laid. Viewport-first preparation keeps this 0.
@@ -1300,11 +1338,12 @@ HRESULT Detail::PreparedDocumentLayoutAccess::VisibleRange(
     std::size_t last = 0u;
     for (std::size_t index = 0u; index < state.chunks.size(); ++index)
     {
-        const auto& chunk = state.chunks[index];
-        if (chunk.y >= bottom)
-            break;
-        // A margin of one DIP: whether a line near the chunk's end is visible is decided below, by its placed caret box.
-        if (chunk.top + static_cast<double>(chunk.height) + 1.0 <= static_cast<double>(top))
+        const auto& chunk                  = state.chunks[index];
+        const auto [caretTop, caretBottom] = chunk.geometry->CaretBoundsAt(index + 1u == state.chunks.size());
+        // There are at most MaximumChunks. Test every chunk's two exact prepared scalars: caret overhang can cross either
+        // metric-height boundary, so neither the old y break nor a guessed DIP margin is a valid visibility bound.
+        if (chunk.top + static_cast<double>(caretTop) >= static_cast<double>(bottom) ||
+            chunk.top + static_cast<double>(caretBottom) <= static_cast<double>(top))
             continue;
         // The chunk's lines as the caret places them (each line's top rounded once from the double-precision placement,
         // plus its height): a line is visible when that placed box meets the viewport, the rule of the geometry oracle.
@@ -1467,7 +1506,7 @@ HRESULT Detail::PreparedDocumentLayoutAccess::DrawPartial(
     }
     return S_OK;
 }
-HRESULT Detail::PreparedDocumentLayoutAccess::PartialSourceTop(const PreparedDocumentLayout& layout, std::size_t source, float& y)
+HRESULT Detail::PreparedDocumentLayoutAccess::PartialSourceTop(const PreparedDocumentLayout& layout, std::size_t source, float& y, float* height)
 {
     const Failure::Scope failureScope;
     if (! Partial(layout))
@@ -1488,6 +1527,8 @@ HRESULT Detail::PreparedDocumentLayoutAccess::PartialSourceTop(const PreparedDoc
     if (const auto status = chunk.geometry->layout.TryCaret(display - chunk.displayStart, caret); FAILED(status))
         return status;
     y = static_cast<float>(chunk.top + caret.y);
+    if (height)
+        *height = caret.height;
     return S_OK;
 }
 Detail::PreparedDocumentLayoutAccess::Retention Detail::PreparedDocumentLayoutAccess::Retained(const PreparedDocumentLayout& layout)

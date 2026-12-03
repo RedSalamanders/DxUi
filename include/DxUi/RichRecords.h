@@ -95,6 +95,8 @@ public:
     {
         if (first > last || last > _size)
             Failure::FailContract(E_BOUNDS);
+        if (first == last)
+            return {};
         return _reader->slice(_owner, first, last, buffer, _hint);
     }
     // Searches with std::wstring_view's meaning (npos when nothing is found), reading units in place.

@@ -1470,7 +1470,8 @@ view, or on any invalidation it cannot attribute, the region is the whole view. 
 - a caret blink flip (plan item `W4.7`) of a focused `TextField`, editable `ComboBox` or `RichTextEditor` adds only the ink of
   the caret: each `Paint` of such an exact library editor records the rectangle the control draws for its caret (the
   one-DIP line at its snapped position, inside the clip it is drawn under), in the control's coordinates and also while the
-  caret is hidden, and the blink tick adds it through the same mapping as an extent. It is the whole control's extent when no
+  caret is hidden, and the blink tick adds it through the same mapping as an extent. A known fully clipped caret adds
+  no damage. It is the whole control's extent when no
   paint has recorded it (the paint did not run since focus, the rich editor shows a focused rendered element instead of
   the caret, its layout is not current), when the extent is unbounded (an open `ComboBox` popup), and for a control derived
   from a library editor. A flip changes nothing else the editor draws; everything that moves or resizes the caret (typing,

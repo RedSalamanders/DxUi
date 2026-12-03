@@ -549,6 +549,31 @@ void TestRichCodeBlockLayoutCacheIsBounded()
     Require(geometry.CodeLayoutCacheEntries() == 0u && geometry.CodeLayoutCacheBytes() == 0u, "clearing releases the cache");
 }
 
+// A cancelled generation neither publishes its additions nor makes its cache hits survive as uses by the next one.
+// A typography epoch change invalidates layouts even when their option strings and factory are unchanged.
+void TestRichCodeBlockLayoutCacheCancellationAndTypography()
+{
+    const auto factory = RichSemanticGeometryTests::Factory();
+    const auto options = CodeOptions();
+    Detail::CodeLayoutCache cache;
+    cache.Bind(factory.get(), 1u);
+    auto published = std::make_shared<PreparedLayout>();
+    cache.Insert(Detail::CodeLayoutCache::Kind::Badge, L"published", options, published);
+    cache.Publish();
+    Require(cache.Entries() == 1u, "publication keeps the generation's cache entry");
+
+    Require(cache.Find(Detail::CodeLayoutCache::Kind::Badge, L"published", options) == published, "a staging generation can use the published layout");
+    auto abandoned = std::make_shared<PreparedLayout>();
+    cache.Insert(Detail::CodeLayoutCache::Kind::Badge, L"abandoned", options, abandoned);
+    cache.Cancel();
+    Require(cache.Entries() == 1u && ! cache.Find(Detail::CodeLayoutCache::Kind::Badge, L"abandoned", options),
+            "cancellation drops only the abandoned generation's addition");
+    Require(cache.Find(Detail::CodeLayoutCache::Kind::Badge, L"published", options) == published, "cancellation preserves the last published layout");
+
+    cache.Bind(factory.get(), 2u);
+    Require(cache.Entries() == 0u, "a typography generation change invalidates layouts of the same factory and options");
+}
+
 // What bounds one Advance call when every number is a cache hit: `while (result.blockSteps < budget.maximumBlockSteps)`
 // at the head of PreparedSemanticGeometry::Advance's loop, and a number placed (hit or built) ends its iteration in
 // `++result.blockSteps`; only a miss also spends `maximumLayouts`. On a 2,000-line fence, every number a hit.
@@ -777,6 +802,7 @@ void RunRichCodeBlockTests()
     DXUI_RUN_TEST(TestRichCodeBlockLayoutsAreSharedAcrossEdits);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutsAreNeverStale);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutCacheIsBounded);
+    DXUI_RUN_TEST(TestRichCodeBlockLayoutCacheCancellationAndTypography);
     DXUI_RUN_TEST(TestRichCodeBlockTurnsAreBoundedWhenEveryNumberHits);
     DXUI_RUN_TEST(TestRichCodeBlockCacheFollowsItsFactory);
     DXUI_RUN_TEST(TestRichCodeBlockStackedGateAndMixedRunSizes);

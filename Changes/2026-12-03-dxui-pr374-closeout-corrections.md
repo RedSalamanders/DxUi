@@ -1,0 +1,1 @@
+- Resolve reviewed performance and motion correctness issues in host lifetime, frame pacing, accessibility publication, rich document preparation, popup caches, and Grid and caret painting. Clarify API 6 attachment, migration, and exact pin requirements.

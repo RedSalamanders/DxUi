@@ -4700,11 +4700,12 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 NativeGeometryDiagnosticThrowOrigin(failure);
             }
 #endif
-            const auto shown = TextViewport();
-            // The caret is revealed when the preparation completes: its chunk then belongs to the viewport (W7.3).
-            const auto focus   = state.revealCaret ? state.document.GetSelection().caret : RichText::Detail::DocumentViewport::NoFocus;
-            const auto advance = state.layout.AdvancePreparation(
-                {}, RichText::Detail::DocumentViewport::Of(state.scrollDip, state.scrollDip + std::max(0.0f, shown.bottom - shown.top), focus));
+            const auto shown           = TextViewport();
+            const float viewportHeight = std::max(0.0f, shown.bottom - shown.top);
+            // Prepare around the caret when a reveal will change the visible viewport (W7.3).
+            const auto focus = state.revealCaret ? state.document.GetSelection().caret : RichText::Detail::DocumentViewport::NoFocus;
+            const auto advance =
+                state.layout.AdvancePreparation({}, RichText::Detail::DocumentViewport::Of(state.scrollDip, state.scrollDip + viewportHeight, focus));
             if (const auto rejected = state.layout.RejectedNativeObjects(); ! rejected.empty())
                 return rejectNativeObjects(rejected);
             state.lastAdvanceLayouts     = advance.layoutsPrepared;
@@ -4713,6 +4714,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             if (advance.status == RichText::LayoutPreparationStatus::Failed)
             {
                 state.requestActive = false;
+                state.partialView.reset();
                 if (advance.result == E_BOUNDS && semanticDocument && state.semanticRejected != GetMarkdownSyntax())
                 {
                     state.semanticRejected = GetMarkdownSyntax();
@@ -4727,16 +4729,33 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 // Viewport first (W7.3): the v0 layout published the viewport's chunks (laid chunks only; the rest are
                 // stand-ins or estimated placeholders). Paint draws it; the layout stays not current, so input, caret,
                 // selection, scrolling, find, UI Automation and text services wait for completion as for any pending
-                // preparation. The anchored first visible line keeps its place on screen.
-                if (state.layout.TakeViewportPublication() && GetHost() == &host && Revision() == revision &&
+                // preparation. A pending reveal and an anchored reflow each use their own viewport origin.
+                if (state.layout.TakeViewportPublication() && GetHost() == &host && Revision() == revision && state.bindingRevision == binding &&
                     std::max(1.0f, TextViewport().right - TextViewport().left) == width && host.GetResourceGeneration() == resources &&
                     host.GetTypographyRevision() == typography)
                 {
                     auto scroll = state.scrollDip;
-                    float anchorTop{};
-                    if (state.viewportAnchor && state.layout.PartialSourceTop(state.viewportAnchor->position, anchorTop) == S_OK)
-                        scroll = std::max(0.0f, anchorTop - state.viewportAnchor->viewportY);
-                    state.partialView = State::PartialView{revision, binding, typography, resources, width, scroll};
+                    if (focus != RichText::Detail::DocumentViewport::NoFocus)
+                    {
+                        float caretTop{}, caretHeight{};
+                        if (state.layout.PartialSourceTop(focus, caretTop, &caretHeight) != S_OK)
+                        {
+                            state.partialView.reset();
+                            return S_FALSE;
+                        }
+                        if (caretTop < scroll)
+                            scroll = caretTop;
+                        if (caretTop + caretHeight > scroll + viewportHeight)
+                            scroll = caretTop + caretHeight - viewportHeight;
+                    }
+                    else if (state.viewportAnchor && state.viewportAnchor->binding == binding &&
+                             state.viewportAnchor->source.IsSameRevision(state.document.Snapshot()))
+                    {
+                        float anchorTop{};
+                        if (state.layout.PartialSourceTop(state.viewportAnchor->position, anchorTop) == S_OK)
+                            scroll = anchorTop - state.viewportAnchor->viewportY;
+                    }
+                    state.partialView = State::PartialView{revision, binding, typography, resources, width, std::max(0.0f, scroll)};
                     Invalidate(host);
                 }
                 return S_FALSE;
@@ -5376,21 +5395,25 @@ void RichTextEditor::Paint(ControlHost& host) const
         style.fill = host.GetTheme().windowBackground;
     if (appearance.drawBorder)
         DrawRoundedRect(host, GetBounds(), style.fill, style.border, 4.0f);
-    else
-        context->FillRectangle(GetBounds(), host.GetSolidBrush(style.fill));
+    else if (auto* const fill = host.GetSolidBrush(style.fill))
+        context->FillRectangle(GetBounds(), fill);
     const bool showFocusIndicator = appearance.drawFocusIndicator || host.GetTheme().highContrast;
     if (showFocusIndicator && ! appearance.drawBorder && (style.showFocus || (host.GetTheme().highContrast && HasFocus())))
     {
-        const auto bounds = GetBounds();
-        context->DrawRectangle(D2D1::RectF(bounds.left + 1.0f, bounds.top + 1.0f, bounds.right - 1.0f, bounds.bottom - 1.0f),
-                               host.GetSolidBrush(host.GetTheme().focusStroke),
-                               1.0f);
+        if (auto* const focusStroke = host.GetSolidBrush(host.GetTheme().focusStroke))
+        {
+            const auto bounds = GetBounds();
+            context->DrawRectangle(D2D1::RectF(bounds.left + 1.0f, bounds.top + 1.0f, bounds.right - 1.0f, bounds.bottom - 1.0f), focusStroke, 1.0f);
+        }
     }
     if (showFocusIndicator && style.showFocus && appearance.drawBorder)
-        context->DrawLine(D2D1::Point2F(GetBounds().left + 4, GetBounds().bottom - 1),
-                          D2D1::Point2F(GetBounds().right - 4, GetBounds().bottom - 1),
-                          host.GetSolidBrush(host.GetTheme().accent),
-                          2.0f);
+    {
+        if (auto* const accent = host.GetSolidBrush(host.GetTheme().accent))
+        {
+            const auto bounds = GetBounds();
+            context->DrawLine(D2D1::Point2F(bounds.left + 4, bounds.bottom - 1), D2D1::Point2F(bounds.right - 4, bounds.bottom - 1), accent, 2.0f);
+        }
+    }
     const auto viewport = TextViewport();
     if (viewport.right <= viewport.left || viewport.bottom <= viewport.top)
         return;
@@ -5402,11 +5425,14 @@ void RichTextEditor::Paint(ControlHost& host) const
             host.GetTypographyRevision() == partial->typography && host.GetResourceGeneration() == partial->resources &&
             std::max(1.0f, viewport.right - viewport.left) == partial->width)
         {
+            auto* const textBrush = host.GetSolidBrush(style.text);
+            if (! textBrush)
+                return;
             context->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             const auto restoreClip = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });
             const auto origin      = D2D1::Point2F(viewport.left + HorizontalTranslation(), viewport.top - partial->scrollDip);
-            if (const auto status = _state->layout.DrawPartial(
-                    context, host.GetSolidBrush(style.text), origin, partial->scrollDip, partial->scrollDip + viewport.bottom - viewport.top);
+            if (const auto status =
+                    _state->layout.DrawPartial(context, textBrush, origin, partial->scrollDip, partial->scrollDip + viewport.bottom - viewport.top);
                 FAILED(status))
                 Failure::FailContract(status);
         }
@@ -5687,18 +5713,23 @@ void RichTextEditor::Paint(ControlHost& host) const
         }
         if (HasFocus() && IsEnabled() && state.keyboardNavigationElement != RichText::MarkdownNoNode &&
             state.keyboardNavigationDocument.lock() == GetAcknowledgedSemanticDocument(host))
-            if (const auto bounds = GetSemanticElementBounds(host, state.keyboardNavigationElement))
-                context->DrawRectangle(*bounds, host.GetSolidBrush(host.GetTheme().focusStroke), 1.0f);
+        {
+            if (auto* const focusStroke = host.GetSolidBrush(host.GetTheme().focusStroke))
+                if (const auto bounds = GetSemanticElementBounds(host, state.keyboardNavigationElement))
+                    context->DrawRectangle(*bounds, focusStroke, 1.0f);
+        }
         if (HasFocus() && IsEnabled() && state.keyboardNavigationElement == RichText::MarkdownNoNode)
         {
             const auto caret =
                 state.layout.SourceCaret(selection.caret, state.sourceCaretSite, state.CaretAffinityAt(selection.caret, state.document._selectionEpoch));
             const float x = std::clamp(origin.x + caret.x, viewport.left, std::max(viewport.left, viewport.right - 1.0f));
             // A 1 DIP line centred on x with flat caps, under the viewport clip; worked out while the caret is hidden too (W4.7).
-            state.caretInkDip   = D2D1::RectF(std::max(x - 0.5f, viewport.left),
-                                              std::max(std::min(origin.y + caret.y, origin.y + caret.y + caret.height), viewport.top),
-                                              std::min(x + 0.5f, viewport.right),
-                                              std::min(std::max(origin.y + caret.y, origin.y + caret.y + caret.height), viewport.bottom));
+            state.caretInkDip = D2D1::RectF(std::max(x - 0.5f, viewport.left),
+                                            std::max(std::min(origin.y + caret.y, origin.y + caret.y + caret.height), viewport.top),
+                                            std::min(x + 0.5f, viewport.right),
+                                            std::min(std::max(origin.y + caret.y, origin.y + caret.y + caret.height), viewport.bottom));
+            if (state.caretInkDip.right <= state.caretInkDip.left || state.caretInkDip.bottom <= state.caretInkDip.top)
+                state.caretInkDip = {};
             state.caretInkKnown = true;
             if (CaretClockAccess::Shown(host, *this))
                 context->DrawLine(D2D1::Point2F(x, origin.y + caret.y), D2D1::Point2F(x, origin.y + caret.y + caret.height), caretBrush, 1.0f);
