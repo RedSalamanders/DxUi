@@ -178,13 +178,18 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
         return nullptr;
     }
 
-    if (cachedBitmap && cachedDevice && cachedDevice.get() == device.get())
+    const float dpi = host.GetDpi();
+    if (cachedBitmap && cachedDevice.get() == device.get())
     {
-        return cachedBitmap.get();
+        float bitmapDpiX = 0.0f;
+        float bitmapDpiY = 0.0f;
+        cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
+        if (bitmapDpiX == dpi && bitmapDpiY == dpi)
+            return cachedBitmap.get();
     }
 
-    const D2D1_BITMAP_PROPERTIES1 bitmapProperties = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), host.GetDpi(), host.GetDpi());
+    const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
 
     wil::com_ptr<ID2D1Bitmap1> bitmap;
     const UINT32 pitch = static_cast<UINT32>(capture.widthPx * 4u);
@@ -787,7 +792,7 @@ void ComboBox::PaintOverlay(ControlHost& host) const
             Failure::FailAllocation(sizeof(PopupSurfaceCache));
         }
     }
-    // The list is drawn over the view's content: its shadow passes run each paint, from retained objects (W2.4).
+    // Solid draws its retained shadow passes over the view. Blurred materials use a retained blur and shadow bitmap for clip parity.
     PopupSurfaceCache unused;
     PaintPopupMaterialSurface(
         host, _popupSurfaceCache ? *_popupSurfaceCache : unused, backdrop, popup, kComboBoxPopupCornerRadiusDip, material, PopupShadowTarget::OverContent);

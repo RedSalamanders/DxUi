@@ -3504,7 +3504,11 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
     // changed none of them (the selected item selected again) asks for no frame.
     if (previousFocus != _focusedItemId || previousPrimary != _selectedItemId || previousScrollDip != _verticalScrollDip ||
         ! SameSelectedItems(previousSelection, GetSelectedItemIds()))
+    {
         RequestInvalidate();
+        if (! guard.ResumeAfterCallback())
+            return false;
+    }
     if (notifyDelegate && _delegate)
     {
         // The selection is committed. The reports below run application code, which may refresh the model or change
@@ -3746,6 +3750,8 @@ try
     }
     // The row's highlight goes: it repaints whoever asked (see SelectVisibleIndex).
     RequestInvalidate();
+    if (! guard.ResumeAfterCallback())
+        return false;
     const std::vector<uint64_t> currentSelection = GetSelectedItemIds();
     if (_delegate && ! SameSelectedItems(previousSelection, currentSelection))
     {

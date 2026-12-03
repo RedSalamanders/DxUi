@@ -486,13 +486,18 @@ struct MenuBackdropSnapshot
         return nullptr;
     }
 
-    if (snapshot.cachedBitmap && snapshot.cachedDevice && snapshot.cachedDevice.get() == device.get())
+    const float dpi = host.GetDpi();
+    if (snapshot.cachedBitmap && snapshot.cachedDevice.get() == device.get())
     {
-        return snapshot.cachedBitmap.get();
+        float bitmapDpiX = 0.0f;
+        float bitmapDpiY = 0.0f;
+        snapshot.cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
+        if (bitmapDpiX == dpi && bitmapDpiY == dpi)
+            return snapshot.cachedBitmap.get();
     }
 
-    const D2D1_BITMAP_PROPERTIES1 bitmapProperties = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), host.GetDpi(), host.GetDpi());
+    const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
 
     wil::com_ptr<ID2D1Bitmap1> bitmap;
     const UINT32 pitch = static_cast<UINT32>(snapshot.capture.widthPx * 4u);

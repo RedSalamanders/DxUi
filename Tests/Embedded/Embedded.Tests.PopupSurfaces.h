@@ -93,6 +93,7 @@ public:
     D2D1_RECT_F rect                     = D2D1::RectF(40.0f, 32.0f, 280.0f, 232.0f);
     DxUi::PopupShadowTarget shadowTarget = DxUi::PopupShadowTarget::OverContent;
     uint32_t captureSeed                 = 1u;
+    bool clipWithLayer                   = false;
     mutable DxUi::PopupSurfaceCache cache;
 
     void Paint(DxUi::ControlHost& host) const override
@@ -111,6 +112,20 @@ public:
             }
         }
         ID2D1Bitmap1* const source = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f ? EnsureCapture(host, *dc) : nullptr;
+        if (clipWithLayer)
+        {
+            dc->PushAxisAlignedClip(D2D1::RectF(88.0f, 56.0f, 200.0f, 160.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), 0.6f),
+                          nullptr);
+        }
+        const auto restoreClip = wil::scope_exit([&]() noexcept
+        {
+            if (clipWithLayer)
+            {
+                dc->PopLayer();
+                dc->PopAxisAlignedClip();
+            }
+        });
         DxUi::PaintPopupMaterialSurface(host, cache, source, rect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget);
     }
 
@@ -175,13 +190,13 @@ struct ProbeView final
     ProbeView& operator=(ProbeView&&)      = delete;
 
     // One whole frame at `dpi`, uncached (the oracle) or retained; its pixels, and its work counters in `work`.
-    [[nodiscard]] std::vector<uint8_t> Frame(UINT dpi, bool uncached, WorkCounters* work = nullptr)
+    [[nodiscard]] std::vector<uint8_t> Frame(UINT dpi, bool uncached, WorkCounters* work = nullptr, UINT widthDip = kWidthDip)
     {
         view.Controls().Invalidate();
         WorkCounterScope scope;
         {
             const UncachedScope seam(uncached);
-            Hr(view.Prepare(static_cast<UINT>(MulDiv(static_cast<int>(kWidthDip), static_cast<int>(dpi), 96)),
+            Hr(view.Prepare(static_cast<UINT>(MulDiv(static_cast<int>(widthDip), static_cast<int>(dpi), 96)),
                             static_cast<UINT>(MulDiv(static_cast<int>(kHeightDip), static_cast<int>(dpi), 96)),
                             static_cast<float>(dpi)),
                "popup surface probe frame");
@@ -427,6 +442,43 @@ __declspec(noinline) inline void TestPopupSurfaceReleases(GraphicsFixture& gpu)
                  "surface draws\n";
 }
 
+__declspec(noinline) inline void TestPopupShadowRebakesWhenOnlyTheTargetGrows(GraphicsFixture& gpu)
+{
+    ProbeView probe(gpu.device.get());
+    const DxUi::ThemePalette theme = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
+    probe.view.Controls().SetTheme(theme);
+    probe.probe->material = DxUi::ResolveMenuPopupMaterialForTest(theme);
+    constexpr UINT narrow = 278u;
+    static_cast<void>(probe.Frame(96u, false, nullptr, narrow));
+    const auto mask = probe.probe->cache.passes[0].mask;
+    Check(probe.probe->cache.shadowBitmap && probe.probe->cache.shadowBitmap->GetPixelSize().width == narrow, "the smaller target clipped the shadow bitmap");
+    const auto grown = probe.Frame(96u, false);
+    Check(mask && probe.probe->cache.passes[0].mask.get() == mask.get(), "target-only growth kept the same popup mask");
+    Check(probe.probe->cache.shadowBitmap && probe.probe->cache.shadowBitmap->GetPixelSize().width > narrow,
+          "the shadow bitmap covers the newly available pixels");
+    probe.probe->cache.Release();
+    RequireSame(probe.Frame(96u, false), grown, "target-only growth against a fresh popup surface");
+}
+
+__declspec(noinline) inline void TestPopupSurfacesInsideClipAndLayer(GraphicsFixture& gpu)
+{
+    for (const auto material : {DxUi::OverlayMaterial::Solid, DxUi::OverlayMaterial::Acrylic})
+    {
+        ProbeView probe(gpu.device.get());
+        const auto theme = MakeTheme(material, true);
+        probe.view.Controls().SetTheme(theme);
+        probe.probe->material = DxUi::ResolveMenuPopupMaterialForTest(theme);
+        const auto whole      = probe.Frame(96u, false);
+        probe.probe->cache.Release();
+        probe.probe->clipWithLayer = true;
+        const auto cold            = probe.Frame(96u, false);
+        Check(cold != whole, "the viewport clip and transition opacity affect the popup pixels");
+        RequireSame(cold, probe.Frame(96u, false), "clipped and layered popup, first against retained paint");
+        probe.probe->clipWithLayer = false;
+        RequireSame(whole, probe.Frame(96u, false), "popup prepared in a clip and layer is complete when painted without them");
+    }
+}
+
 [[nodiscard]] inline size_t ComboRowEntries(DxUi::ControlHost& host, uint64_t* bytes = nullptr)
 {
     std::vector<DxUi::RetainedCacheCount> counts;
@@ -534,6 +586,23 @@ __declspec(noinline) inline void TestComboBoxPopupSurface(GraphicsFixture& gpu)
     std::cout << "PASS ComboBox popup surface: " << compared
               << " comparisons (4 materials, 96/144/192 DPI): Solid exact, blurred within one level; the registry counts and drops it; closing "
                  "releases it\n";
+}
+
+__declspec(noinline) inline void TestOpenComboBoxRecreatesItsCaptureBitmapAtNewDpi(GraphicsFixture& gpu)
+{
+    ComboView combo(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 96u);
+    static_cast<void>(combo.Frame(true));
+    static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+    static_cast<void>(combo.Frame(true));
+    auto& host           = combo.view.Controls();
+    const auto* const dc = host.GetDeviceContext();
+    host.Invalidate();
+    // With paint-time popup retention disabled and the pixel dimensions unchanged, the capture is the only bitmap to remake.
+    const UncachedScope uncached(true);
+    const WorkCounterScope work;
+    Hr(combo.view.Prepare(combo.WidthPx(), 360u, 144.0f), "change the DPI of an open ComboBox popup");
+    Check(combo.combo->IsPopupOpen() && host.GetDeviceContext() == dc, "the popup and the context survive the DPI change");
+    Check(work.Delta().resources.bitmap.created == 1u, "the same-device DPI change recreates the source capture bitmap once");
 }
 
 // The backdrop is the content captured when the popup opened: content that changes behind an open popup is not captured
@@ -897,7 +966,10 @@ inline void Run(GraphicsFixture& gpu)
     const FrameVerifier::Scope verifier;
     TestPopupSurfaceMatchesUncached(gpu);
     TestPopupSurfaceReleases(gpu);
+    TestPopupShadowRebakesWhenOnlyTheTargetGrows(gpu);
+    TestPopupSurfacesInsideClipAndLayer(gpu);
     TestComboBoxPopupSurface(gpu);
+    TestOpenComboBoxRecreatesItsCaptureBitmapAtNewDpi(gpu);
     TestPopupBackdropDoesNotFollowContent(gpu);
     TestTransientSurfaceBackdropRetained(gpu);
     TestFx2PopupSurfaceGate(gpu);

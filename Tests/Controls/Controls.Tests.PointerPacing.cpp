@@ -712,7 +712,9 @@ void TestPointerPacingReleasedChainFlushesByIdentity()
             replacement->SetBounds(D2D1::RectF(0.0f, 0.0f, 2000.0f, 2000.0f));
             host.SetRoot(std::move(root));
         };
-        static_cast<void>(SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(25, 22)));
+        bool handled = true;
+        static_cast<void>(paced.Host().HandleMessage(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(25, 22), handled));
+        Require(! handled, "the old attachment leaves an unhandled message to default processing");
         Require(replacement && replacement->log.empty(), "the button message from the old attachment never reaches the replacement tree");
         paced.Move(80, 35);
         Require(replacement->moves == 1u && SamePoint(replacement->lastMove, paced.Dip(80, 35)), "new input reaches the current tree normally");

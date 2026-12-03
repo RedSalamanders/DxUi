@@ -566,6 +566,23 @@ struct ReachCase final
         return slider;
     },
          {10, 160}},
+        {"Slider (8-DIP horizontal axis)",
+         [](DxUi::Panel& r, auto&) -> DxUi::Control*
+    {
+        auto* slider = r.AddChild<DxUi::Slider>();
+        slider->SetTickMarks({0.0, 100.0});
+        return slider;
+    },
+         {8, 32}},
+        {"Slider (8-DIP vertical axis)",
+         [](DxUi::Panel& r, auto&) -> DxUi::Control*
+    {
+        auto* slider = r.AddChild<DxUi::Slider>();
+        slider->SetOrientation(DxUi::SliderOrientation::Vertical);
+        slider->SetTickMarks({0.0, 100.0});
+        return slider;
+    },
+         {32, 8}},
         {"Toolbar",
          [](DxUi::Panel& r, auto&) -> DxUi::Control*
     {

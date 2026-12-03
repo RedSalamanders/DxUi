@@ -15,6 +15,48 @@ void TestMarkdownBlockStorageSharesUneditedBlocks()
 {
     MarkdownBlockStorageTests::SharingAfterEdits(Require);
 }
+void TestMarkdownBlockStorageRetiredReferenceShells()
+{
+    using DxUi::RichText::Document;
+    using DxUi::RichText::MarkdownParser;
+    using DxUi::RichText::Detail::StoredKind;
+    using MarkdownBlockStorageTests::Access;
+    constexpr std::size_t definitions = 1024u;
+    std::wstring source;
+    for (std::size_t index = 0u; index < definitions; ++index)
+        source += L"[x]: y\n\n";
+    source += L"[x]\n";
+    Document document(source);
+    MarkdownParser incremental;
+    const auto original = MarkdownBlockStorageTests::Parse(incremental, document, Require);
+
+    const auto checkStaging = [](const DxUi::RichText::MarkdownSyntax& syntax)
+    {
+        const auto nodes   = syntax.Nodes();
+        std::size_t node   = 1u; // The document record is outside the block partition.
+        std::size_t shells = 0u;
+        for (const auto* block : Access::Blocks(syntax))
+        {
+            const auto staged      = block->Count(StoredKind::BlockStaging);
+            const auto nodeCount   = block->Count(StoredKind::Node);
+            std::size_t references = 0u;
+            for (std::size_t end = node + nodeCount; node < end; ++node)
+                references += nodes[node].block.kind == DxUi::RichText::MarkdownBlockKind::ReferenceDefinition;
+            Require(staged == nodeCount + references, "each retired shell belongs to the block holding its reference definition");
+            shells += references;
+        }
+        Require(shells == definitions, "every retired reference shell is counted exactly once");
+    };
+    checkStaging(*original);
+    const auto edit = source.size() - 3u;
+    document.Replace(edit, edit + 1u, L"z", {edit + 1u, edit + 1u});
+    const auto updated = MarkdownBlockStorageTests::Parse(incremental, document, Require);
+    MarkdownParser fresh;
+    const auto whole = MarkdownBlockStorageTests::Parse(fresh, document, Require);
+    checkStaging(*updated);
+    checkStaging(*whole);
+    Require(MarkdownParseReuseTests::FirstDifference(*updated, *whole).empty(), "duplicate reference definitions retain fresh parse parity after an edit");
+}
 void TestMarkdownBlockStorageTextAcrossPieces()
 {
     MarkdownBlockStorageTests::TextSequenceAcrossPieces(Require);
@@ -192,12 +234,46 @@ void TestMarkdownParseAtTheRootEntryCap()
                 std::cout << std::format("  cap document {}: {}\n", shape.name, difference);
             Require(difference.empty(), "the edited cap document parses as a fresh parse does");
         }
+    using DxUi::RichText::Document;
+    using DxUi::RichText::MarkdownParser;
+    using DxUi::RichText::MarkdownSyntax;
+    constexpr auto capacity = MarkdownSyntax::MaximumNodeRecords;
+    std::wstring atCapSource;
+    atCapSource.reserve(Document::MaximumUnits);
+    for (std::size_t heading = 0u; heading < capacity - 2u; ++heading)
+        atCapSource += L"#\n";
+    atCapSource += L" \n";
+    Document document(atCapSource);
+    MarkdownParser incremental;
+    Require(parse(incremental, document), "a document one node below the limit publishes");
+    const auto previous = incremental.Published();
+    const auto edit     = atCapSource.size() - 2u;
+    document.Replace(edit, edit + 1u, L"#", {edit + 1u, edit + 1u});
+    {
+        MarkdownBlockStorageTests::PairingProbe probe;
+        Require(parse(incremental, document), "a local edit to exactly the node limit publishes");
+        const auto reuse = MarkdownBlockStorageTests::CheckOutsideWindow(*previous, *incremental.Published(), probe.window);
+        Require(reuse.failure.empty() && reuse.shared != 0u, "a local edit to exactly the node limit reuses blocks outside its parse window");
+    }
+    const auto capped = incremental.Published();
+    MarkdownParser fresh;
+    Require(parse(fresh, document) && capped->Nodes().size() == capacity && MarkdownParseReuseTests::FirstDifference(*capped, *fresh.Published()).empty(),
+            "the exact-limit incremental publication matches a fresh parse");
+
+    const auto end = atCapSource.size();
+    document.Replace(end, end, L"#\n", {end + 2u, end + 2u});
+    MarkdownParser freshOverCap;
+    const bool incrementalOverCap = parse(incremental, document);
+    const bool freshAccepted      = parse(freshOverCap, document);
+    Require(! incrementalOverCap && incremental.Published() == capped && ! freshAccepted,
+            "both parsers refuse one node over the limit and the incremental parser keeps its prior publication");
     std::cout << std::format("  W7.1 cap documents: {} rounds, {} parses ({} refused for capacity), no crash\n", repeat, parses, refused);
 }
 } // namespace
 __declspec(noinline) void RunMarkdownBlockStorageTests()
 {
     DXUI_RUN_TEST(TestMarkdownBlockStorageSharesUneditedBlocks);
+    DXUI_RUN_TEST(TestMarkdownBlockStorageRetiredReferenceShells);
     DXUI_RUN_TEST(TestMarkdownBlockStorageTextAcrossPieces);
     DXUI_RUN_TEST(TestMarkdownBlockStorageIndexShape);
     DXUI_RUN_TEST(TestMarkdownCommandReadersAtPieceEdges);

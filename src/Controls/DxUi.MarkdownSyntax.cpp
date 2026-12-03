@@ -810,6 +810,7 @@ struct MarkdownParser::Preparation
     {
         std::uint32_t entryFirst{}, entryLast{}, nodeFirst{}, nodeLast{}, inlineFirst{}, inlineLast{};
         std::uint32_t lexemeFirst{}, lexemeLast{}, emptyFirst{}, emptyLast{}, diagnosticFirst{}, diagnosticLast{}, sourceFirst{}, sourceLast{};
+        std::uint32_t retiredShells{};
     };
     std::vector<NewBlock> newBlocks;
     std::shared_ptr<Detail::MarkdownBlockStore> store;
@@ -1764,6 +1765,14 @@ struct MarkdownParser::Preparation
                                                          : suffixMinInline[entry + 1u]);
         }
         emit(entries, count, inlines.size());
+        // A retired paragraph still counts toward block staging. Its source start belongs to one partition block;
+        // place each shell once, including duplicate starts, with positions at the end assigned to the last block.
+        for (const auto start : blocks->RetiredShells())
+        {
+            const auto block = std::upper_bound(
+                newBlocks.begin(), newBlocks.end(), start, [](std::size_t offset, const NewBlock& candidate) { return offset < candidate.sourceLast; });
+            ++(block == newBlocks.end() ? newBlocks.back() : *block).retiredShells;
+        }
         // Records placed by source position; those at the end of the text go to the last block.
         const auto place = [&](const auto& records, auto firstOf, auto setRange)
         {
@@ -1907,10 +1916,7 @@ struct MarkdownParser::Preparation
         const auto& leafStaging   = inlinePass->LeafStaging();
         for (auto index = block.nodeFirst; index < block.nodeLast && index < leafStaging.size(); ++index)
             inlineStaging += leafStaging[index];
-        std::size_t retired = 0u;
-        for (const auto at : blocks->RetiredShells())
-            retired += at >= block.sourceFirst && (at < block.sourceLast || (&block == &newBlocks.back())) ? 1u : 0u;
-        set(StoredKind::BlockStaging, block.nodeLast - block.nodeFirst + retired);
+        set(StoredKind::BlockStaging, block.nodeLast - block.nodeFirst + block.retiredShells);
         set(StoredKind::InlineStaging, inlineStaging);
         owner->blocks.push_back(stored);
         records.push_back(&owner->blocks.back());
@@ -2369,7 +2375,8 @@ struct MarkdownParser::Preparation
         const auto blockRecords  = total(StoredKind::BlockStaging) + blocks->StagedNodes();
         const auto nodeRecords   = total(StoredKind::Node) + nodes.size();
         const auto inlineRecords = total(StoredKind::InlineStaging) + inlineStaging;
-        return blockRecords < MarkdownSyntax::MaximumNodeRecords && nodeRecords + inlineRecords < MarkdownSyntax::MaximumNodeRecords;
+        // The whole parser checks the count before adding a record, so ending exactly at the limit is valid.
+        return blockRecords <= MarkdownSyntax::MaximumNodeRecords && nodeRecords + inlineRecords <= MarkdownSyntax::MaximumNodeRecords;
     }
 
     // -----------------------------------------------------------------------------------------------------------------

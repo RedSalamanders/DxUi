@@ -513,17 +513,20 @@ void DrawPopupShadowPass(ID2D1DeviceContext& dc, const PopupShadowPass& pass, fl
 // transform, so its pixels are those the passes leave on cleared transparent pixels; drawn back at (0,0) unscaled.
 [[nodiscard]] ID2D1Bitmap1* EnsurePopupShadowBitmap(ID2D1DeviceContext& dc, PopupSurfaceCache& cache, float yOffsetDip) noexcept
 {
-    if (cache.shadowBitmap && cache.shadowYOffsetDip == yOffsetDip)
+    const D2D1_SIZE_U targetPx = dc.GetPixelSize();
+    // The target clips the bake, so target-only growth can expose shadow pixels missing from the old bitmap.
+    if (cache.shadowBitmap && cache.shadowYOffsetDip == yOffsetDip && cache.shadowTargetSizePx.width == targetPx.width &&
+        cache.shadowTargetSizePx.height == targetPx.height)
         return cache.shadowBitmap.get();
     cache.shadowBitmap.reset();
+    if (targetPx.width == 0u || targetPx.height == 0u)
+        return nullptr;
     wil::com_ptr<ID2D1Image> previousTarget;
     dc.GetTarget(previousTarget.put());
-    wil::com_ptr<ID2D1Bitmap> targetBitmap;
-    if (! previousTarget || FAILED(previousTarget->QueryInterface(IID_PPV_ARGS(targetBitmap.put()))) || ! targetBitmap)
+    if (! previousTarget)
         return nullptr;
-    const D2D1_SIZE_U targetPx = targetBitmap->GetPixelSize();
-    float dpiX                 = 96.0f;
-    float dpiY                 = 96.0f;
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
     dc.GetDpi(&dpiX, &dpiY);
     D2D1_RECT_F bounds{};
     for (const PopupShadowPass& pass : cache.passes)
@@ -547,8 +550,9 @@ void DrawPopupShadowPass(ID2D1DeviceContext& dc, const PopupShadowPass& pass, fl
     DrawPopupShadowPass(dc, cache.passes[0], yOffsetDip);
     DrawPopupShadowPass(dc, cache.passes[1], yOffsetDip);
     dc.SetTarget(previousTarget.get());
-    cache.shadowBitmap     = std::move(bitmap);
-    cache.shadowYOffsetDip = yOffsetDip;
+    cache.shadowBitmap       = std::move(bitmap);
+    cache.shadowYOffsetDip   = yOffsetDip;
+    cache.shadowTargetSizePx = targetPx;
     return cache.shadowBitmap.get();
 }
 
@@ -807,10 +811,11 @@ void PaintPopupMaterialSurface(ControlHost& host,
         float dpiX = 96.0f;
         float dpiY = 96.0f;
         dc->GetDpi(&dpiX, &dpiY);
-        if (cache.dpi != dpiX)
+        if (cache.dpiX != dpiX || cache.dpiY != dpiY)
         {
             cache.shadowBitmap.reset();
-            cache.dpi = dpiX;
+            cache.dpiX = dpiX;
+            cache.dpiY = dpiY;
         }
         // Everything is made (or kept) before the surface draws, then a frame that had to make anything draws the per-paint
         // way: making objects records masks and switches targets, which changes how Direct2D batches and blends the draws

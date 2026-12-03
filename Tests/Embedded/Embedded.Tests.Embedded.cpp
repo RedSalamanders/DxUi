@@ -1427,6 +1427,113 @@ __declspec(noinline) static void TestGridModelMutationDuringCellPaintAbortsPrepa
     }
 }
 
+__declspec(noinline) static void TestListRepaintWakeRetiresOwner(GraphicsFixture& gpu)
+{
+    using namespace DxUi;
+    struct GridModel final : IGridModel
+    {
+        size_t GetRowCount() const noexcept override
+        {
+            return 32u;
+        }
+        size_t GetColumnCount() const noexcept override
+        {
+            return 1u;
+        }
+        GridColumnDesc GetColumn(size_t) const override
+        {
+            return {L"row", L"Row", 240.0f};
+        }
+        void GetCellData(size_t row, size_t, GridCellData& cell) const override
+        {
+            cell.text = std::to_wstring(row);
+        }
+    } gridModel;
+    struct TreeModel final : ITreeModel
+    {
+        size_t GetVisibleItemCount() const noexcept override
+        {
+            return 2u;
+        }
+        void GetVisibleItem(size_t index, TreeItemData& item) const override
+        {
+            item = {.id = index + 1u, .text = std::to_wstring(index)};
+        }
+    } treeModel;
+    struct Wake
+    {
+        EmbeddedHost* view{};
+        bool armed{};
+        unsigned retirements{};
+    };
+    std::shared_ptr<GraphicsDevice> graphics;
+    Hr(GraphicsDevice::Create(gpu.device.get(), graphics), "create list repaint retirement graphics");
+    const auto attach = [&](EmbeddedHost& view, Wake& wake)
+    {
+        EmbeddedCallbacks callbacks{};
+        callbacks.context            = &wake;
+        callbacks.requestPreparation = [](void* context) noexcept
+        {
+            auto& state = *static_cast<Wake*>(context);
+            if (std::exchange(state.armed, false))
+            {
+                ++state.retirements;
+                state.view->Controls().SetRoot(nullptr);
+            }
+        };
+        Hr(view.Attach(graphics, StoppedTestClock(callbacks)), "attach list repaint retirement host");
+    };
+    for (const bool remove : {false, true})
+    {
+        Wake wake;
+        EmbeddedHost view;
+        wake.view = &view;
+        attach(view, wake);
+        auto root        = std::make_unique<Grid>();
+        auto* const grid = root.get();
+        grid->SetBounds(D2D1::RectF(0, 0, 320, 160));
+        grid->SetModel(&gridModel);
+        view.Controls().SetRoot(std::move(root));
+        if (remove)
+            Check(grid->RequestSelectRow(1u, 0u), "select the Grid row before removing it");
+        Hr(PrepareRichEmbeddedContent(view, 320, 160), "settle the Grid before arming its repaint callback");
+        wake.armed         = true;
+        const bool current = remove ? grid->RequestRemoveRowSelection(1u) : grid->RequestSelectRow(1u, 0u);
+        Check(! current && wake.retirements == 1u && ! view.Controls().GetRoot(), "Grid selection stops when its repaint retires the control");
+    }
+    for (const bool remove : {false, true})
+    {
+        Wake wake;
+        EmbeddedHost view;
+        wake.view = &view;
+        attach(view, wake);
+        auto root        = std::make_unique<Tree>();
+        auto* const tree = root.get();
+        tree->SetBounds(D2D1::RectF(0, 0, 320, 160));
+        tree->SetModel(&treeModel);
+        view.Controls().SetRoot(std::move(root));
+        if (remove)
+            Check(tree->RequestSelectVisibleItem(1u), "select the Tree item before removing it");
+        Hr(PrepareRichEmbeddedContent(view, 320, 160), "settle the Tree before arming its repaint callback");
+        wake.armed         = true;
+        const bool current = remove ? tree->RequestRemoveVisibleItemFromSelection(1u) : tree->RequestSelectVisibleItem(1u);
+        Check(! current && wake.retirements == 1u && ! view.Controls().GetRoot(), "Tree selection stops when its repaint retires the control");
+    }
+    Wake wake;
+    EmbeddedHost view;
+    wake.view = &view;
+    attach(view, wake);
+    auto root        = std::make_unique<Grid>();
+    auto* const grid = root.get();
+    grid->SetBounds(D2D1::RectF(0, 0, 320, 160));
+    grid->SetModel(&gridModel);
+    view.Controls().SetRoot(std::move(root));
+    Hr(PrepareRichEmbeddedContent(view, 320, 160), "settle the Grid before revealing an offscreen cell");
+    wake.armed = true;
+    ControlModelQueryAccess::RevealGridItem(*grid, 31u, 0u);
+    Check(wake.retirements == 1u && ! view.Controls().GetRoot(), "Grid cell reveal stops when the row repaint retires the control");
+}
+
 __declspec(noinline) static void TestTreeReorderWakeRetiresOwner(GraphicsFixture& gpu)
 {
     using namespace DxUi;
@@ -2553,6 +2660,7 @@ __declspec(noinline) static int RunFunctionalTests()
 #endif
     TestGridModelMutationDuringCellPaintAbortsPreparation(gpu);
     TestTreeDelegateMutationDuringItemPaintAbortsPreparation(gpu);
+    TestListRepaintWakeRetiresOwner(gpu);
     TestTreeReorderWakeRetiresOwner(gpu);
     TreeDataPathTests::Run();
     TestPointerDoesNotRetargetAfterHoverOrHitGeometryMutation(gpu);

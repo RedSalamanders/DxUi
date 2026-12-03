@@ -5064,7 +5064,6 @@ try
         FlushPendingPointerMove();
         if (_nativeAttachmentRevision != attachment || _hwnd != hwnd)
         {
-            handled = true;
             return 0;
         }
     }

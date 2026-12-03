@@ -232,8 +232,8 @@ private:
     struct State;
     struct Preparation;
     std::unique_ptr<State> _state;
-    std::unique_ptr<Preparation> _next;
     std::unique_ptr<CodeLayoutCache> _codeLayouts; // W7.6; registered as a retained cache (DxUi.RetainedCaches.cpp)
+    std::unique_ptr<Preparation> _next;            // Cancels through _codeLayouts during destruction.
     [[nodiscard]] HRESULT VisibleRangeOf(float top, float bottom, std::pair<std::size_t, std::size_t>& output, bool fullScan) const;
     [[nodiscard]] HRESULT VisibleSourceRangeOf(float top, float bottom, std::pair<std::size_t, std::size_t>& output, bool fullScan) const;
     std::vector<NativeObjectRejection> _rejectedNativeObjects;

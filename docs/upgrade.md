@@ -29,6 +29,8 @@ group, the progress bar and the graph publish no UI Automation element, a `Scrol
 build the whole window), and a `RichTextEditor` is not published as a rich text editor. Rebuilding against the revision-6 headers, which every
 module needs anyway, gives every control its kind.
 
+A `PageIndicator` enters the default tab order once it has at least two pages. Set its page count before restoring focus to it.
+
 Not compile breaks either (additive, W2.4): a blurred popup (`ComboBox` list or menu popup with `OverlayMaterial::Mica`,
 `MicaAlt` or `Acrylic`) keeps its backdrop blur as a bitmap made when it opens, so its pixels may differ by one level on
 some pixels from earlier builds (`Solid` popups are unchanged), and the backdrop does not follow content that changes behind

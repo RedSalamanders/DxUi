@@ -1294,12 +1294,13 @@ void TextField::RefreshAccessibilitySnapshot() const noexcept
 
 void TextField::SetText(std::wstring text)
 {
-    const auto lifetime   = GetLifetimeToken();
-    _pendingLeadSurrogate = 0;
-    _text                 = MakeSharedText(std::move(text));
+    const auto lifetime      = GetLifetimeToken();
+    ControlHost* const owner = GetHost();
+    _pendingLeadSurrogate    = 0;
+    _text                    = MakeSharedText(std::move(text));
     if (_multiline)
         InvalidateMeasure();
-    if (lifetime.expired())
+    if (lifetime.expired() || GetHost() != owner)
         return;
     _caretIndex = std::min(_caretIndex, _text->size());
     _selectionAnchorIndex.reset();
@@ -1307,7 +1308,11 @@ void TextField::SetText(std::wstring text)
     _preferredMultilineXOffsetDip.reset();
     // A focused field restarts its blink now, with the caret shown, and sleeps until the first flip.
     if (ControlHost* const caretHost = GetHost(); caretHost && HasFocus())
+    {
         ResetCaretBlink(*caretHost);
+        if (lifetime.expired() || GetHost() != owner)
+            return;
+    }
     _horizontalScrollDip          = 0.0f;
     _multilineFirstVisibleLine    = 0u;
     _multilineWheelDeltaRemainder = 0.0f;
@@ -1321,15 +1326,17 @@ void TextField::SetText(std::wstring text)
     if (auto* host = GetHost(); host && host->GetFocusControl() == this)
     {
         host->SyncTextInput(this);
-        if (lifetime.expired())
+        if (lifetime.expired() || GetHost() != owner)
             return;
     }
     // The text, caret, selection and scroll it resets are this field's record alone (W8.2): a mark, and a declared repaint.
     NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Value);
+    if (lifetime.expired() || GetHost() != owner)
+        return;
     // A masked field shows its reveal button only with text: that button's rectangle may come or go.
     if (IsMasked())
         NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Geometry);
-    if (lifetime.expired())
+    if (lifetime.expired() || GetHost() != owner)
         return;
     const AttestedInvalidation declared(GetHost());
     RequestInvalidate();

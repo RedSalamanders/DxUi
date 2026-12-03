@@ -2005,6 +2005,8 @@ void Grid::ApplyColumnLayout(std::span<const GridColumnLayoutEntry> layout) noex
         _columnDisplayOrder = std::move(displayOrder);
         RebuildColumnDisplayIndexLookup();
         ClampScrollOffsets();
+        if (! guard.IsCurrent())
+            return;
         RequestInvalidate(); // the columns are drawn at their new widths and places
         if (guard.IsCurrent())
         {
@@ -2687,7 +2689,7 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
 
         ClampScrollOffsets();
         // A scroll repaints the rows whoever asked for it (a programmatic or UI Automation scroll into view).
-        if (_verticalScrollDip != scrollBefore)
+        if (guard.IsCurrent() && _verticalScrollDip != scrollBefore)
             RequestInvalidate();
     }
     catch (const std::bad_alloc&)
@@ -3534,6 +3536,8 @@ bool Grid::RequestRemoveRowSelection(size_t rowIndex)
     }
     _selectionModel.SetAnchor(previousAnchor);
     RequestInvalidate(); // the row's highlight goes (see SelectRow)
+    if (! guard.ResumeAfterCallback())
+        return false;
 
     // The delegate may rebuild the controls and destroy this grid; the caller revalidates its element.
     if (! NotifySelectionAndFocusChanges(previousSelection, _currentRowId) || ! guard.ResumeAfterCallback())
@@ -3679,6 +3683,14 @@ bool Grid::RequestFocusCell(size_t rowIndex, size_t columnIndex)
     return true;
 }
 
+void ControlModelQueryAccess::RevealGridItem(Grid& grid, size_t rowIndex, std::optional<size_t> columnIndex)
+{
+    const GridModelQueryGuard guard(grid, grid.GetLifetimeToken(), grid.GetModel());
+    grid.EnsureRowVisible(rowIndex);
+    if (columnIndex && guard.IsCurrent())
+        static_cast<void>(grid.RevealColumn(*columnIndex));
+}
+
 bool Grid::RevealColumn(size_t columnIndex)
 {
     const Failure::Scope outerFailureScope;
@@ -3728,7 +3740,10 @@ bool Grid::RevealColumn(size_t columnIndex)
     _horizontalScrollDip     = ClampScroll(scrollDip, horizontalExtent);
     // A scroll repaints the columns whoever asked for it (a UI Automation cell's ScrollIntoView, see EnsureRowVisible).
     if (_horizontalScrollDip != scrollBefore)
+    {
         RequestInvalidate();
+        return guard.IsCurrent();
+    }
     return true;
 }
 
@@ -7265,11 +7280,12 @@ void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
         {
             return;
         }
-        _verticalScrollDip = ClampScroll(_verticalScrollDip, GetVerticalScrollableExtent(groups));
+        const float verticalExtent = GetVerticalScrollableExtent(groups);
         if (! guard.IsCurrent())
         {
             return;
         }
+        _verticalScrollDip = ClampScroll(_verticalScrollDip, verticalExtent);
         if (normalizeVertical)
         {
             _verticalScrollDip = NormalizeVerticalScrollOffset(_verticalScrollDip, groups);
@@ -7365,7 +7381,7 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
     const Failure::Scope outerFailureScope;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     IGridModel* const model           = _model;
-    const GridModelQueryGuard guard(*this, lifetime, model);
+    GridModelQueryGuard guard(*this, lifetime, model);
     if (! model)
     {
         return true;
@@ -7569,7 +7585,11 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
     // input handler that repaints after it, and under partial present nothing else would repaint them). A request that changed
     // neither (the selected row selected again; the epoch moves exactly when the ordered selection changes) asks for no frame.
     if (previousSelection.epoch != _selectionModel.GetEpoch() || previousFocus != _currentRowId || previousFocusedRowIndex != _focusedRowIndex)
+    {
         RequestInvalidate();
+        if (! guard.ResumeAfterCallback())
+            return false;
+    }
 
     if (! NotifySelectionAndFocusChanges(previousSelection, previousFocus))
     {

@@ -247,12 +247,7 @@ struct ControlModelQueryAccess
         return grid._columnDisplayOrder;
     }
     // Scrolls the grid until the row, and the column when given, is in its viewport. Runs the model's getters.
-    static void RevealGridItem(Grid& grid, size_t rowIndex, std::optional<size_t> columnIndex)
-    {
-        grid.EnsureRowVisible(rowIndex);
-        if (columnIndex)
-            static_cast<void>(grid.RevealColumn(*columnIndex));
-    }
+    static void RevealGridItem(Grid& grid, size_t rowIndex, std::optional<size_t> columnIndex);
     [[nodiscard]] static uint64_t Revision(const Tree& owner) noexcept
     {
         return owner._modelRevision;
@@ -1452,10 +1447,8 @@ struct PopupMaterialStyle
     float backdropDetailOpacity = 0.0f;
 };
 
-// What lies under the popup's shadow when it is drawn. A shadow over a surface the frame cleared to transparent (a menu popup
-// window on its composition swap chain) is drawn from a bitmap both passes were rendered into once: over transparent pixels
-// that bitmap gives the very pixels the passes give. Over other content it would not (the direct pass blends the effect's
-// unquantized output; a bitmap holds it at 8 bits), so the passes run every paint there, from retained objects.
+// Selects the shadow strategy. Solid popups over content draw both retained effect passes to preserve their blend.
+// Cleared surfaces and blurred popups use a retained shadow bitmap so region and whole-frame paints use the same pixels.
 enum class PopupShadowTarget : uint8_t
 {
     OverContent,
@@ -1503,10 +1496,12 @@ struct PopupSurfaceCache
 {
     wil::com_ptr<ID2D1Device> device;            // the device every object below was made on
     const ID2D1DeviceContext* context = nullptr; // and the context (identity only)
-    float dpi                         = 0.0f;
+    float dpiX                        = 0.0f;
+    float dpiY                        = 0.0f;
     PopupShadowPass passes[2];
     // OverClearedSurface: both passes rendered once, from device pixel (0,0) on the target's pixel grid.
     wil::com_ptr<ID2D1Bitmap1> shadowBitmap;
+    D2D1_SIZE_U shadowTargetSizePx{};
     float shadowYOffsetDip = 0.0f;
     PopupBackdropState backdrop;
     PopupGradient glaze;

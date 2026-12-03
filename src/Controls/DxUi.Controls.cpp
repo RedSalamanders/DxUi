@@ -7473,24 +7473,28 @@ D2D1_RECT_F Slider::GetTouchHaloRect() const noexcept
 
 PaintOverhang Slider::GetPaintOverhang(const ControlHost& host) const noexcept
 {
-    // Across the track the hovered thumb (radius 10 DIP) and the tick marks (9 DIP from the track's centre line) are drawn
-    // whatever the cross size, centred on it; along it the track's 12 DIP inset keeps them inside, the focus ring 3 DIP out.
-    // The touch halo is clipped to the bounds.
-    PaintOverhang reach       = Control::GetPaintOverhang(host);
-    const D2D1_RECT_F bounds  = GetBounds();
-    const bool vertical       = _orientation == SliderOrientation::Vertical;
-    const float cross         = (std::max)(0.0f, vertical ? bounds.right - bounds.left : bounds.bottom - bounds.top);
-    const float halfDrawn     = (std::max)(kSliderThumbHoverDiameterDip * 0.5f, kSliderTrackThicknessDip * 0.5f + kSliderTickLengthDip);
-    const float crossOverhang = (std::max)(0.0f, halfDrawn - cross * 0.5f);
-    if (vertical)
+    // On a very short axis the inset track endpoints can cross. Include both endpoints and the largest thumb or focus ring.
+    // The touch halo is clipped to the bounds, and the cross-axis bound also includes the stroked ticks.
+    PaintOverhang reach      = Control::GetPaintOverhang(host);
+    const D2D1_RECT_F bounds = GetBounds();
+    const D2D1_RECT_F track  = GetTrackRect();
+    const float radius       = (std::max)(kSliderThumbHoverDiameterDip * 0.5f, ResolveHaloDiameter(bounds) * 0.5f + 3.0f);
+    const float crossRadius  = (std::max)(radius, kSliderTrackThicknessDip * 0.5f + kSliderTickLengthDip + 0.5f);
+    if (_orientation == SliderOrientation::Vertical)
     {
-        reach.left  = (std::max)(reach.left, crossOverhang);
-        reach.right = (std::max)(reach.right, crossOverhang);
+        const float crossOverhang = crossRadius - (bounds.right - bounds.left) * 0.5f;
+        reach.left                = (std::max)(reach.left, crossOverhang);
+        reach.right               = (std::max)(reach.right, crossOverhang);
+        reach.top                 = (std::max)(reach.top, bounds.top - (std::min)(track.top, track.bottom) + radius);
+        reach.bottom              = (std::max)(reach.bottom, (std::max)(track.top, track.bottom) - bounds.bottom + radius);
     }
     else
     {
-        reach.top    = (std::max)(reach.top, crossOverhang);
-        reach.bottom = (std::max)(reach.bottom, crossOverhang);
+        const float crossOverhang = crossRadius - (bounds.bottom - bounds.top) * 0.5f;
+        reach.top                 = (std::max)(reach.top, crossOverhang);
+        reach.bottom              = (std::max)(reach.bottom, crossOverhang);
+        reach.left                = (std::max)(reach.left, bounds.left - (std::min)(track.left, track.right) + radius);
+        reach.right               = (std::max)(reach.right, (std::max)(track.left, track.right) - bounds.right + radius);
     }
     return reach;
 }
@@ -12775,7 +12779,7 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     InvalidateLayoutCache();
     PaintExtentAccess::ExtentChanged(*this);
     SetVisible(nextVisible);
-    if (life.expired())
+    if (life.expired() || GetHost() != treeHost)
         return true;
     if (drawnChanges)
         RequestInvalidate();
@@ -12785,14 +12789,20 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
 bool TooltipLayer::Inspect(std::wstring text, const D2D1_POINT_2F& originDip)
 {
     // Replacing an inspection starts at the first line, even for the same value (in a control tree, a scrolled one repaints).
-    _inspecting                 = false;
-    const bool shownAndScrolled = HasTooltip() && _scrollOffsetDip != 0.0f;
-    if (! SetTooltip(std::move(text), originDip) && shownAndScrolled)
-        RequestInvalidate();
+    const std::weak_ptr<int> life = GetLifetimeToken();
+    ControlHost* const treeHost   = GetHost();
+    _inspecting                   = false;
+    const bool shownAndScrolled   = HasTooltip() && _scrollOffsetDip != 0.0f;
+    const bool changed            = SetTooltip(std::move(text), originDip);
+    if (life.expired() || GetHost() != treeHost)
+        return false;
+
     _scrollOffsetDip    = 0.0f;
     _inspectionDragging = false;
     _inspecting         = HasTooltip();
-    return _inspecting;
+    if (shownAndScrolled && ! changed)
+        RequestInvalidate();
+    return ! life.expired() && GetHost() == treeHost && _inspecting;
 }
 
 bool TooltipLayer::IsInspecting() const noexcept
@@ -12827,9 +12837,14 @@ bool TooltipLayer::HandleInspectionKey(ControlHost& host, UINT virtualKey) noexc
     {
         case VK_ESCAPE:
         case VK_F1:
+        {
+            const std::weak_ptr<int> life = GetLifetimeToken();
+            ControlHost* const treeHost   = GetHost();
             static_cast<void>(Clear());
-            host.Invalidate();
+            if (! life.expired() && GetHost() == treeHost)
+                host.Invalidate();
             return true;
+        }
         case VK_UP: ScrollInspection(host, _scrollOffsetDip - kTooltipFallbackLineHeightDip); return true;
         case VK_DOWN: ScrollInspection(host, _scrollOffsetDip + kTooltipFallbackLineHeightDip); return true;
         case VK_PRIOR: ScrollInspection(host, _scrollOffsetDip - page); return true;
@@ -12878,7 +12893,11 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
     {
         if (! PointInRect(bounds, point))
         {
+            const std::weak_ptr<int> life = GetLifetimeToken();
+            ControlHost* const treeHost   = GetHost();
             static_cast<void>(Clear());
+            if (life.expired() || GetHost() != treeHost)
+                return true;
             _dismissGestureActive    = true;
             _dismissGestureUpMessage = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK ? WM_RBUTTONUP : WM_LBUTTONUP;
             host.Invalidate();
@@ -12891,8 +12910,9 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
     }
     else if (message == WM_MOUSEMOVE && _inspectionDragging)
     {
-        ScrollInspection(host, _scrollOffsetDip + _inspectionDragY - point.y);
-        _inspectionDragY = point.y;
+        const float offset = _scrollOffsetDip + _inspectionDragY - point.y;
+        _inspectionDragY   = point.y;
+        ScrollInspection(host, offset);
     }
     else if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_MOUSELEAVE)
         _inspectionDragging = false;
@@ -13089,6 +13109,7 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     // Invalidate may run application code (an embedded view's callback) that destroys a layer placed in a tree.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    ControlHost* const attachedHost   = GetHost();
     const auto armNext                = wil::scope_exit([this, &host, &lifetime]() noexcept
     {
         if (! lifetime.expired() && GetHost() == &host)
@@ -13108,7 +13129,6 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
         const D2D1_POINT_2F originDip                = _pendingOriginDip;
         constexpr uint64_t kTooltipDisplayDurationMs = 5000u;
         const bool nextVisible                       = ! text.empty();
-        ControlHost* const attachedHost              = GetHost();
         const bool changed                           = _text != text || ! TooltipPointsMatch(_originDip, originDip) || IsVisible() != nextVisible;
         if (changed)
             PaintExtentAccess::AddToRegion(host, *this, false);
@@ -13123,7 +13143,7 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
         InvalidateLayoutCache();
         PaintExtentAccess::ExtentChanged(*this);
         SetVisible(nextVisible);
-        if (lifetime.expired() || (attachedHost && GetHost() != attachedHost))
+        if (lifetime.expired() || GetHost() != attachedHost)
             return false;
         if (changed)
         {
@@ -13144,7 +13164,7 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
 
     _hideScheduled = false;
     _hideTickMs    = 0u;
-    if (Clear())
+    if (Clear() && ! lifetime.expired() && GetHost() == attachedHost)
     {
         Invalidate(host);
     }

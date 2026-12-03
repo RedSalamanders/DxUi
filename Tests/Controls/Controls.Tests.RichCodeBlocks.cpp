@@ -574,6 +574,19 @@ void TestRichCodeBlockLayoutCacheCancellationAndTypography()
     Require(cache.Entries() == 0u, "a typography generation change invalidates layouts of the same factory and options");
 }
 
+void TestRichCodeBlockGeometryDestroysPendingCacheWorkSafely()
+{
+    const auto factory  = RichSemanticGeometryTests::Factory();
+    const auto document = SemanticOf(CodeSource(2000u, 5u, 10u));
+    const auto options  = CodeOptions();
+    {
+        PreparedSemanticGeometry geometry;
+        Require(geometry.Begin(factory.get(), document, options) == LayoutPreparationStatus::Pending, "the code-block geometry begins preparing");
+        static_cast<void>(geometry.Advance({1u, 16u}));
+        Require(geometry.Pending(), "geometry is destroyed with its code-layout preparation pending");
+    }
+}
+
 // What bounds one Advance call when every number is a cache hit: `while (result.blockSteps < budget.maximumBlockSteps)`
 // at the head of PreparedSemanticGeometry::Advance's loop, and a number placed (hit or built) ends its iteration in
 // `++result.blockSteps`; only a miss also spends `maximumLayouts`. On a 2,000-line fence, every number a hit.
@@ -803,6 +816,7 @@ void RunRichCodeBlockTests()
     DXUI_RUN_TEST(TestRichCodeBlockLayoutsAreNeverStale);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutCacheIsBounded);
     DXUI_RUN_TEST(TestRichCodeBlockLayoutCacheCancellationAndTypography);
+    DXUI_RUN_TEST(TestRichCodeBlockGeometryDestroysPendingCacheWorkSafely);
     DXUI_RUN_TEST(TestRichCodeBlockTurnsAreBoundedWhenEveryNumberHits);
     DXUI_RUN_TEST(TestRichCodeBlockCacheFollowsItsFactory);
     DXUI_RUN_TEST(TestRichCodeBlockStackedGateAndMixedRunSizes);

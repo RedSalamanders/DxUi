@@ -6054,7 +6054,7 @@ public:
         size_t displayLayouts    = 0u; // The same for the omitted-tail table: the value entries share its layouts and it lets go at the next paint that hits.
         size_t displayCapacity   = 0u;
         size_t textUnits         = 0u;    // UTF-16 units of heap storage the two tables' key strings and the scratch string hold.
-        size_t tableBytes        = 0u;    // Bytes of the two tables' entries.
+        size_t tableBytes        = 0u;    // Storage for both layout tables and the spare glyph-run pointers.
         bool ellipsis            = false; // The ellipsis trimming sign of the omitted tails, or its text format, is held.
         size_t glyphRunCells     = 0u;    // Single-line entries drawn from captured glyph runs, their layouts released (W9.4).
         size_t glyphRunRefusals  = 0u;    // Single-line entries whose layout could not be captured and is kept.
