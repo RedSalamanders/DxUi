@@ -13,4 +13,6 @@ void SetNextPresentResultForTest(HRESULT result) noexcept;
 // call (DXGI_ERROR_INVALID_CALL) and queues nothing: the clamped rectangles the host passes otherwise never fail that way. One
 // present only.
 void SetNextPresentRectOutOfBufferForTest() noexcept;
+// For the next wait armed for this window, take the same fallback as a failed PostMessageW. nullptr clears the seam.
+void FailNextPacedFramePostForTest(HWND hwnd) noexcept;
 } // namespace DxUi::Detail

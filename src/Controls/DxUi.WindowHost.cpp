@@ -5186,6 +5186,22 @@ try
             break;
         case WM_PAINT:
             handled = true;
+            if (_framePacer)
+            {
+                const WPARAM missedFrame = _framePacer->TakeFailedPost();
+                if (missedFrame != 0u)
+                {
+                    OnPacedFrameMessage(missedFrame);
+                    if (! IsAttachedWindowHostRegistered(this) || _nativeAttachmentRevision != attachment || _hwnd != hwnd)
+                    {
+                        handled = false;
+                        return 0;
+                    }
+                    // A signaled request may already have painted the update region in RunPacedFrame.
+                    if (GetUpdateRect(hwnd, nullptr, FALSE) == FALSE)
+                        return 0;
+                }
+            }
             // A window painting again is visible again, whatever message (or none) the host saw on the way.
             if (! _nativeRedrawSuppressed && (_animationSuspendedWhileHidden || _hiddenThroughAncestor) && IsHostWindowEffectivelyVisible(hwnd))
             {
@@ -7912,6 +7928,11 @@ void Detail::SetNextPresentResultForTest(HRESULT result) noexcept
 void Detail::SetNextPresentRectOutOfBufferForTest() noexcept
 {
     t_nextPresentRectOutOfBufferForTest = true;
+}
+
+void Detail::FailNextPacedFramePostForTest(HWND hwnd) noexcept
+{
+    g_failNextPacedFramePostWindowForTest = hwnd;
 }
 
 void ControlHost::BindFramePacer() noexcept

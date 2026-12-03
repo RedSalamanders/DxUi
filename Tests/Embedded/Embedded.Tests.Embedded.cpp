@@ -1448,6 +1448,14 @@ __declspec(noinline) static void TestListRepaintWakeRetiresOwner(GraphicsFixture
         {
             cell.text = std::to_wstring(row);
         }
+        uint64_t GetStableRowId(size_t row) const noexcept override
+        {
+            return row + 1u;
+        }
+        std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+        {
+            return id > 0u && id <= GetRowCount() ? std::optional{static_cast<size_t>(id - 1u)} : std::nullopt;
+        }
     } gridModel;
     struct TreeModel final : ITreeModel
     {
@@ -1462,7 +1470,7 @@ __declspec(noinline) static void TestListRepaintWakeRetiresOwner(GraphicsFixture
     } treeModel;
     struct Wake
     {
-        EmbeddedHost* view{};
+        ControlHost* host{};
         bool armed{};
         unsigned retirements{};
     };
@@ -1478,16 +1486,16 @@ __declspec(noinline) static void TestListRepaintWakeRetiresOwner(GraphicsFixture
             if (std::exchange(state.armed, false))
             {
                 ++state.retirements;
-                state.view->Controls().SetRoot(nullptr);
+                state.host->SetRoot(nullptr);
             }
         };
         Hr(view.Attach(graphics, StoppedTestClock(callbacks)), "attach list repaint retirement host");
+        wake.host = &view.Controls();
     };
     for (const bool remove : {false, true})
     {
         Wake wake;
         EmbeddedHost view;
-        wake.view = &view;
         attach(view, wake);
         auto root        = std::make_unique<Grid>();
         auto* const grid = root.get();
@@ -1505,7 +1513,6 @@ __declspec(noinline) static void TestListRepaintWakeRetiresOwner(GraphicsFixture
     {
         Wake wake;
         EmbeddedHost view;
-        wake.view = &view;
         attach(view, wake);
         auto root        = std::make_unique<Tree>();
         auto* const tree = root.get();
@@ -1521,7 +1528,6 @@ __declspec(noinline) static void TestListRepaintWakeRetiresOwner(GraphicsFixture
     }
     Wake wake;
     EmbeddedHost view;
-    wake.view = &view;
     attach(view, wake);
     auto root        = std::make_unique<Grid>();
     auto* const grid = root.get();

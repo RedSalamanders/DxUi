@@ -754,6 +754,33 @@ void TestFramePacingStalledCompositorDefersWithoutPresenting()
     delta = stall.Delta();
     Require(delta.frame.presentsWithoutCredit == 0u, "with the credit that retirement returned");
     host.DebugSetFramePacerWaitableForTest(nullptr);
+
+    // Both completion states need a wake after a failed post. Drive them through the ordinary window pump.
+    paced.Settle();
+    wil::unique_handle lostPostUnits(CreateSemaphoreW(nullptr, 0, 8, nullptr));
+    host.DebugSetFramePacerWaitableForTest(lostPostUnits.get(), kTimeoutMs);
+    const auto clearPostSeam = wil::scope_exit([]() noexcept { DxUi::Detail::FailNextPacedFramePostForTest(nullptr); });
+    const WorkCounterScope lostTimeout;
+    DxUi::Detail::FailNextPacedFramePostForTest(paced.window.Hwnd());
+    paced.probe->Repaint(host);
+    static_cast<void>(UpdateWindow(paced.window.Hwnd()));
+    Require(PumpUntil(1'000u, [&lostTimeout] { return lostTimeout.Delta().frame.pacerWaitTimeouts != 0u; }),
+            "a timeout whose message could not post still reaches the owner");
+    Require(host.DebugGetFramePacerStateForTest().waitArmed && lostTimeout.Delta().frame.presents == 0u,
+            "the recovered timeout re-arms without spending a credit");
+    Require(ReleaseSemaphore(lostPostUnits.get(), 1, nullptr) != FALSE, "the next wait takes a retired present");
+    Require(PumpUntil(1'000u, [&lostTimeout] { return lostTimeout.Delta().frame.presents == 1u; }), "the rearmed wait presents the deferred paint");
+
+    host.DebugSetFramePacerWaitableForTest(lostPostUnits.get(), 5'000u);
+    DxUi::Detail::FailNextPacedFramePostForTest(paced.window.Hwnd());
+    const size_t ticksBefore = paced.probe->ticks;
+    host.RequestAnimation(*paced.probe);
+    Require(host.DebugGetFramePacerStateForTest().waitArmed, "continuous animation waits without an existing paint");
+    Require(ReleaseSemaphore(lostPostUnits.get(), 1, nullptr) != FALSE, "a retirement signals the continuous wait");
+    Require(PumpUntil(1'000u, [&] { return paced.probe->ticks > ticksBefore; }), "an undelivered signaling wake still ticks continuous animation");
+    host.CancelAnimation(*paced.probe);
+    host.DebugSetFramePacerWaitableForTest(nullptr);
+    Require(lostTimeout.Delta().frame.presentsWithoutCredit == 0u, "both recovered wake paths preserve credit accounting");
 }
 
 // The animation sample of a paced frame is the compositor's first target time after now (within the clock's 1 ms), on the

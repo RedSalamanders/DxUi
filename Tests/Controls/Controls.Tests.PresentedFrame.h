@@ -230,9 +230,8 @@ struct AdapterIdentity
     std::string driverVersion;
 };
 
-[[nodiscard]] inline AdapterIdentity ReadAdapterIdentity(DxUi::ControlHost& host)
+[[nodiscard]] inline wil::com_ptr_nothrow<IDXGIAdapter1> ReadHostAdapter(DxUi::ControlHost& host)
 {
-    AdapterIdentity identity;
     ID2D1DeviceContext* const context = host.GetDeviceContext();
     Require(context != nullptr, "presented-frame host has a device context");
     wil::com_ptr_nothrow<ID2D1Device> device;
@@ -245,8 +244,15 @@ struct AdapterIdentity
     RequireSucceeded(dxgi->GetAdapter(adapter.put()), "read the presented-frame adapter");
     wil::com_ptr_nothrow<IDXGIAdapter1> adapter1;
     RequireSucceeded(adapter.query_to(adapter1.put()), "read the presented-frame adapter description");
+    return adapter1;
+}
+
+[[nodiscard]] inline AdapterIdentity ReadAdapterIdentity(DxUi::ControlHost& host)
+{
+    AdapterIdentity identity;
+    const auto adapter = ReadHostAdapter(host);
     DXGI_ADAPTER_DESC1 description{};
-    RequireSucceeded(adapter1->GetDesc1(&description), "read the presented-frame adapter identity");
+    RequireSucceeded(adapter->GetDesc1(&description), "read the presented-frame adapter identity");
     for (const wchar_t ch : std::wstring_view(description.Description))
         identity.description.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
     identity.vendorId = description.VendorId;

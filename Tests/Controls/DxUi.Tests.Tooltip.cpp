@@ -791,15 +791,16 @@ void TestTooltipLayerStopsAfterPreparationDetachesIt()
         auto root         = std::make_unique<Panel>();
         auto* const layer = root->AddChild<TooltipLayer>();
         layer->SetVisible(false);
+        std::unique_ptr<Control> detached;
 
         struct State
         {
-            Panel& root;
-            const WorkCounterScope& work;
-            std::unique_ptr<Control> detached;
+            Panel* root;
+            const WorkCounterScope* work;
+            std::unique_ptr<Control>* detached;
             uint64_t invalidationsAtDetach = 0u;
             bool armed                     = false;
-        } state{*root, work, {}};
+        } state{root.get(), &work, &detached};
 
         EmbeddedHost view;
         const auto requestPreparation = [](void* context) noexcept
@@ -807,8 +808,8 @@ void TestTooltipLayerStopsAfterPreparationDetachesIt()
             auto& current = *static_cast<State*>(context);
             if (std::exchange(current.armed, false))
             {
-                current.detached              = current.root.TakeChild(0u);
-                current.invalidationsAtDetach = current.work.Delta().frame.invalidations;
+                *current.detached             = current.root->TakeChild(0u);
+                current.invalidationsAtDetach = current.work->Delta().frame.invalidations;
             }
         };
         RequireSucceeded(view.Attach(pool, StoppedTestClock({.context = &state, .requestPreparation = requestPreparation})), "attach the tooltip reentry view");
@@ -830,7 +831,7 @@ void TestTooltipLayerStopsAfterPreparationDetachesIt()
         else
             Require(! layer->Inspect(L"Inspectable help", origin), "inspection stops when preparation removes the layer");
 
-        Require(state.detached.get() == layer, "the preparation callback detached and retained the original layer");
+        Require(detached.get() == layer, "the preparation callback detached and retained the original layer");
         Require(! layer->IsInspecting(), "the detached layer did not enter inspection mode");
         Require(work.Delta().frame.invalidations == state.invalidationsAtDetach, "the detached layer did not further invalidate its old host");
     }

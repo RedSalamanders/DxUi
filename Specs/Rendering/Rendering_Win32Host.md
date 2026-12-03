@@ -244,7 +244,7 @@ therefore never presents without a unit. A unit the host holds is its credit:
 - Every present is made with a credit; a present without one is counted (`frame.presentsWithoutCredit`) and does not happen
   on any path of the host.
 - Only the attachment owner thread reads or writes the credit.
-- A deferred paint always has a wake: an armed wait (whose message may already be posted) or the paced frame rendering it
+- A deferred paint always has a wake: an armed wait (which may already have queued a message or recovery paint) or the paced frame rendering it
   now. A path that takes the credit while a paint is deferred (a synchronous render, a test seam) or keeps it after a failed
   present hands the deferred region back to the window's update region, where the next `WM_PAINT` renders it with that
   credit. Debug builds check this after each pacer transition (`frame.pacerInvariantViolations` stays 0).
@@ -253,8 +253,9 @@ When a frame is wanted (an every-frame request of the [frame schedule](#frame-sc
 no credit is held, the host arms one thread-pool wait on the object (`SetThreadpoolWait`, re-armed per frame) in the process
 default pool; DxUi starts no thread and polls nothing. The wait's callback reads the request identity it was armed for,
 records that the request was signaled and posts one paced-frame message to the host window through the posted-payload
-helper, with the identity in `wParam`. It touches no host, allocates nothing and takes no lock. The message carries no heap
-payload, so there is nothing to drain from the payload registry at teardown: a message that outlives its request owns
+helper, with the identity in `wParam`. If the window's queue refuses the post, the callback records the missed request and
+invalidates one pixel. The next `WM_PAINT` processes that request through the same signaled or timed-out path before painting.
+The callback touches no host and owns no heap payload. A message that outlives its request owns
 nothing and is recognized by its identity. Identities come from one process-wide counter and are never reused; a message
 whose identity is not the armed request (cancelled, an earlier chain, an earlier attachment of the same HWND) is ignored and
 counted (`frame.pacerStaleFrames`). Cancelling a wait sets it to nothing and then waits for its callbacks without cancelling

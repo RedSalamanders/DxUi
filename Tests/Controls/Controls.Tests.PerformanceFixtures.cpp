@@ -10,6 +10,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.PerformanceFixtureFx4.h"
+#include "Controls.Tests.PresentedFrame.h"
 #include "Embedded.Tests.PerformanceFixtureCatalog.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // scenarios are never copied
@@ -1062,45 +1063,41 @@ int RunWindowPresentAttributionCommand(int argc, wchar_t** argv)
     }
     const bool hardware = std::wstring_view(argv[4]) == L"Hardware";
 
-    // The adapter a hardware WindowHost device lands on: the default adapter, as the host creates its device with none named.
-    std::wstring adapterName = L"Microsoft Basic Render Driver (WindowHost forceWarp)";
-    UINT vendorId = 0x1414u, deviceId = 0u;
-    uint64_t driver = 0u;
-    std::vector<HMONITOR> adapterMonitors;
-    if (hardware)
-    {
-        wil::com_ptr<IDXGIFactory1> factory;
-        Require(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))), "present attribution DXGI factory");
-        wil::com_ptr<IDXGIAdapter1> adapter;
-        Require(SUCCEEDED(factory->EnumAdapters1(0u, adapter.put())), "present attribution default adapter");
-        DXGI_ADAPTER_DESC1 desc{};
-        Require(SUCCEEDED(adapter->GetDesc1(&desc)), "present attribution adapter description");
-        adapterName = desc.Description;
-        vendorId    = desc.VendorId;
-        deviceId    = desc.DeviceId;
-        LARGE_INTEGER version{};
-        if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version)))
-            driver = static_cast<uint64_t>(version.QuadPart);
-        wil::com_ptr<IDXGIOutput> output;
-        for (UINT index = 0u; SUCCEEDED(adapter->EnumOutputs(index, output.put())); ++index)
-        {
-            DXGI_OUTPUT_DESC outputDesc{};
-            if (SUCCEEDED(output->GetDesc(&outputDesc)))
-                adapterMonitors.push_back(outputDesc.Monitor);
-            output.reset();
-        }
-    }
-
     WindowInstance instance;
     instance.Instantiate(*definition);
     instance.Create(*variant, ! hardware);
     HMONITOR monitor = MonitorFromWindow(instance.Hwnd(), MONITOR_DEFAULTTONEAREST);
+
+    const auto adapter = PresentedFrameTests::ReadHostAdapter(instance.Host());
+    DXGI_ADAPTER_DESC1 desc{};
+    RequireSucceeded(adapter->GetDesc1(&desc), "present attribution adapter description");
+    if (hardware == DxUi::TestSupport::IsSoftwareAdapter(desc))
+    {
+        std::fputs("--present-attribution could not create the requested rendering adapter.\n", stderr);
+        return 2;
+    }
+    uint64_t driver = 0u;
+    LARGE_INTEGER version{};
+    if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version)))
+        driver = static_cast<uint64_t>(version.QuadPart);
+    bool monitorOnAdapter = false;
+    wil::com_ptr<IDXGIOutput> adapterOutput;
+    for (UINT index = 0u; SUCCEEDED(adapter->EnumOutputs(index, adapterOutput.put())); ++index)
+    {
+        DXGI_OUTPUT_DESC outputDesc{};
+        if (SUCCEEDED(adapterOutput->GetDesc(&outputDesc)) && outputDesc.Monitor == monitor)
+        {
+            monitorOnAdapter = true;
+            break;
+        }
+        adapterOutput.reset();
+    }
+
     MONITORINFOEXW monitorInfo{};
     monitorInfo.cbSize = sizeof(monitorInfo);
     static_cast<void>(GetMonitorInfoW(monitor, &monitorInfo));
     RECT windowRect{};
     static_cast<void>(GetWindowRect(instance.Hwnd(), &windowRect));
-    const bool monitorOnAdapter = std::find(adapterMonitors.begin(), adapterMonitors.end(), monitor) != adapterMonitors.end();
 
     PresentFrameMetrics metrics;
     DxUi::SetFrameMetricSink(&CollectPresentFrameMetric, &metrics);
@@ -1159,9 +1156,9 @@ int RunWindowPresentAttributionCommand(int argc, wchar_t** argv)
            << (variant == &definition->variants.front() ? std::string() : '@' + std::string(variant->name)) << "\",\"width\":" << variant->width
            << ",\"height\":" << variant->height << ",\"dpi\":" << variant->dpi << ",\"renderer\":\"" << (hardware ? "Hardware" : "WARP")
            << "\",\"adapter\":{\"description\":";
-    WritePresentJsonString(output, adapterName);
-    output << ",\"vendorId\":" << vendorId << ",\"deviceId\":" << deviceId << ",\"driverVersion\":\"" << (driver >> 48u) << '.' << ((driver >> 32u) & 0xFFFFu)
-           << '.' << ((driver >> 16u) & 0xFFFFu) << '.' << (driver & 0xFFFFu) << "\",\"selection\":\"default adapter (the WindowHost names none)\"}"
+    WritePresentJsonString(output, desc.Description);
+    output << ",\"vendorId\":" << desc.VendorId << ",\"deviceId\":" << desc.DeviceId << ",\"driverVersion\":\"" << (driver >> 48u) << '.'
+           << ((driver >> 32u) & 0xFFFFu) << '.' << ((driver >> 16u) & 0xFFFFu) << '.' << (driver & 0xFFFFu) << "\",\"selection\":\"WindowHost DXGI device\"}"
            << ",\"window\":{\"left\":" << windowRect.left << ",\"top\":" << windowRect.top << ",\"nonActivating\":true,\"monitor\":";
     WritePresentJsonString(output, monitorInfo.szDevice);
     output << ",\"monitorOnAdapter\":" << (monitorOnAdapter ? "true" : "false") << "},\"presentation\":\"HwndSwapChain, Present(1, 0)\""

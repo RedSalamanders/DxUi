@@ -9,10 +9,11 @@
 // and it never waits on the object while it holds one, so nothing can wait for a unit that no present will return.
 //
 // Only the UI thread reads or writes the credit. When the host needs a frame and holds no credit, it arms one thread-pool
-// wait (the process default pool; DxUi starts no thread) on the object. The wait's callback runs on a pool thread and does
-// exactly three things: reads the request it was armed for, records that the request was signaled, and posts one paced-frame
-// message carrying that request's identity in wParam through the posted-payload helper. It touches no host, allocates
-// nothing and takes no lock. There is no heap payload, so a queued paced-frame message owns nothing and teardown has nothing
+// wait (the process default pool; DxUi starts no thread) on the object. The wait's callback runs on a pool thread, reads
+// the request it was armed for, records whether the request was signaled, and posts one paced-frame
+// message carrying that request's identity in wParam through the posted-payload helper. If the post fails, the callback
+// records the undelivered request and invalidates one pixel to wake the window without consuming a posted message slot.
+// It touches no host and allocates no payload, so a queued paced-frame message owns nothing and teardown has nothing
 // to drain from the payload registry: a message that outlives its request is recognized by its identity and ignored.
 //
 // Request identities come from one process-wide counter and are never reused. Cancelling a wait (SetThreadpoolWait to null,
@@ -69,7 +70,11 @@ struct FramePacerSignal final
     UINT message = 0u;
     std::atomic<uint64_t> armed{0u};
     std::atomic<uint64_t> signaled{0u};
+    std::atomic<uint64_t> failedPost{0u};
+    std::atomic<bool> failPostForTest{false};
 };
+
+inline thread_local HWND g_failNextPacedFramePostWindowForTest = nullptr;
 
 // A wait that sees no retired frame for this long (a stalled compositor: display off, a locked or disconnected session, a
 // remote session that stops composing) reports a timeout: the frame stays deferred and the wait is armed again, so a pending
@@ -89,11 +94,17 @@ inline void CALLBACK FramePacerWaitCallback(PTP_CALLBACK_INSTANCE, void* context
 {
     auto* const signal     = static_cast<FramePacerSignal*>(context);
     const uint64_t request = signal->armed.load(std::memory_order_acquire);
+    const HWND hwnd        = signal->hwnd;
     // Only a satisfied wait took a unit; a timed-out one leaves `signaled` behind, which is how the receiver tells them apart.
     if (result == WAIT_OBJECT_0)
         signal->signaled.store(request, std::memory_order_release);
     // The helper's payload-free form: identity in wParam, nothing registered, nothing to drain.
-    static_cast<void>(PostMessagePayload<PacedFramePost>(signal->hwnd, signal->message, static_cast<WPARAM>(request), std::unique_ptr<PacedFramePost>{}));
+    if (! signal->failPostForTest.load(std::memory_order_relaxed) &&
+        PostMessagePayload<PacedFramePost>(hwnd, signal->message, static_cast<WPARAM>(request), {}))
+        return;
+    signal->failedPost.store(request, std::memory_order_release);
+    constexpr RECT wakePixel{0, 0, 1, 1};
+    static_cast<void>(InvalidateRect(hwnd, &wakePixel, FALSE));
 }
 
 class FramePacer final
@@ -197,7 +208,11 @@ public:
     {
         if (! _waitable || ! _wait || _credit || _waitArmed)
             return _waitArmed;
-        _armedRequest = FramePacerRequestCounter().fetch_add(1u, std::memory_order_relaxed) + 1u;
+        _armedRequest              = FramePacerRequestCounter().fetch_add(1u, std::memory_order_relaxed) + 1u;
+        const bool failPostForTest = g_failNextPacedFramePostWindowForTest == _signal.hwnd;
+        _signal.failPostForTest.store(failPostForTest, std::memory_order_relaxed);
+        if (failPostForTest)
+            g_failNextPacedFramePostWindowForTest = nullptr;
         _signal.armed.store(_armedRequest, std::memory_order_release);
         // Relative due time in 100 ns units.
         ULARGE_INTEGER due{};
@@ -267,6 +282,14 @@ public:
         return FrameMessage::Signaled;
     }
 
+    [[nodiscard]] WPARAM TakeFailedPost() noexcept
+    {
+        if (_signal.failedPost.load(std::memory_order_relaxed) == 0u)
+            return 0u;
+        const uint64_t request = _signal.failedPost.exchange(0u, std::memory_order_acq_rel);
+        return _waitArmed && request == _armedRequest ? static_cast<WPARAM>(request) : 0u;
+    }
+
     // Deferred paint: the union of the regions WM_PAINT validated while no credit was held.
     void Defer(const RECT& rect) noexcept
     {
@@ -331,7 +354,7 @@ private:
     void DrainWait() noexcept
     {
         _cancelledRequest = 0u;
-        if (! _waitArmed || ! _wait)
+        if (! _wait)
         {
             _waitArmed = false;
             return;
@@ -345,8 +368,10 @@ private:
             return;
         }
         SetThreadpoolWait(_wait.get(), nullptr, nullptr);
-        // FALSE: a callback whose wait was satisfied still runs, so the unit it took is recorded, never lost.
+        // FALSE: a callback whose wait was satisfied still runs, so the unit it took is recorded, never lost. Even
+        // when the owner consumed a request, its callback may still be invalidating the old HWND after a failed post.
         WaitForThreadpoolWaitCallbacks(_wait.get(), FALSE);
+        _signal.failedPost.store(0u, std::memory_order_relaxed);
         _cancelledRequest = _armedRequest;
         _waitArmed        = false;
         _armedRequest     = 0u;
