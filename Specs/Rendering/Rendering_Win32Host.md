@@ -744,7 +744,7 @@ knows the image the window presents, and the test that made it fails. It does no
 content that is animating from the animation clock (below), and a change followed only by frames presented while it did not
 know the presented image (after an unread present, until the next whole frame). The converse also holds: a call that changes
 nothing a control shows asks for no frame (a selected `Tree` item or `Grid` row selected again, a `Grid`'s own column layout
-applied again, the same code tokenizer function set again).
+applied again, an absent code tokenizer cleared again).
 
 The window frame verifier (test programs only, on the switch of the embedded one; [validation](../Testing/Testing_Validation.md#frame-verifier))
 checks every region frame before it presents: the scene painted whole with regions and culling off into a scratch target

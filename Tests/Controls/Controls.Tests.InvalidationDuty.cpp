@@ -865,7 +865,8 @@ void TestInvalidationDutyUnchangedCallsPresentNoFrame()
                 RequireSucceeded(cell.query_to(fragment.put()), "the cell is a fragment");
                 RequireSucceeded(PatternOf<IScrollItemProvider>(*fragment.get(), UIA_ScrollItemPatternId)->ScrollIntoView(), "ScrollIntoView");
             });
-            unchanged("RichTextEditor SetCodeTokenizer of the same function", [editor] { editor->SetCodeTokenizer(&MarkInt); });
+            Require(presentsFor([editor] { editor->SetCodeTokenizer(&MarkInt); }) != 0u,
+                    "an explicit registration of the same tokenizer function refreshes code coloring");
             unchanged("TooltipLayer SetTooltip of the same tooltip",
                       [layer] { Require(! layer->SetTooltip(L"Tip", D2D1::Point2F(300.0f, 200.0f)), "no change"); });
             unchanged("TooltipLayer SetTooltipDelayed of the shown tooltip", [layer, &host] {
@@ -882,14 +883,6 @@ void TestInvalidationDutyUnchangedCallsPresentNoFrame()
             unchanged("RichTextEditor SetCodeTokenizer(none) again", [editor] { editor->SetCodeTokenizer(nullptr); });
             static_cast<void>(presentsFor([layer] { static_cast<void>(layer->Clear()); }));
             unchanged("TooltipLayer Clear (nothing to clear)", [layer] { Require(! layer->Clear(), "no change"); });
-            // A callable that is not a plain function cannot be compared: setting it again prepares the colouring again (stated in
-            // docs/rich-text.md). A figure, without a rule.
-            const auto lambda = [](std::wstring_view language, std::wstring_view text, std::vector<DxUi::RichText::CodeToken>& tokens)
-            { return MarkInt(language, text, tokens); };
-            static_cast<void>(presentsFor([editor, lambda] { editor->SetCodeTokenizer(lambda); }));
-            std::cout << std::format("    [W4.9] {} RichTextEditor SetCodeTokenizer of the same lambda again: {} present(s) (not comparable)\n",
-                                     ModeName(mode),
-                                     presentsFor([editor, lambda] { editor->SetCodeTokenizer(lambda); }));
         }
     },
         true);

@@ -248,9 +248,11 @@ struct LayoutConsumerFrame final
         : control(&owner),
           lifetime(ownerLifetime),
           bit(slotBit),
-          activeBefore(std::exchange(g_activeLayoutConsumer, this)),
-          consumerBefore(std::exchange(g_layoutConsumer, this))
+          activeBefore(g_activeLayoutConsumer),
+          consumerBefore(g_layoutConsumer)
     {
+        g_activeLayoutConsumer = this;
+        g_layoutConsumer       = this;
     }
     LayoutConsumerFrame(const LayoutConsumerFrame&)            = delete;
     LayoutConsumerFrame& operator=(const LayoutConsumerFrame&) = delete;
