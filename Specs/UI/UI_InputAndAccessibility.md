@@ -886,6 +886,10 @@ query on the owner thread, a query from another thread that asked the owner to p
 (`TestAccessibilityIncrementalClientRequestAnchorsTheInterval`). No timer is added: a deferral asks the host's existing
 frame schedule for a wake.
 
+A provider query that publishes only geometry preserves the semantic event state of its predecessor. When a publication
+has already exposed a semantic change or queued text notifications are pending, the host drains those events before it
+defers later geometry. A geometry publication made during that drain still starts the coalescing interval.
+
 - A window host defers only while it presents frames, by the frame schedule's own predicate (`HostPresentsNoFrame`: no
   window, presentation turned off with `SetNativePresentationVisible`, the window hidden or minimized, hidden through an
   ancestor, no dispatcher). A host that presents no frame publishes every move at once, and one that stops presenting with

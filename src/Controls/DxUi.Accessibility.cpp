@@ -1728,6 +1728,8 @@ struct AccessibilitySnapshot
     float pixelsToDipScale        = 1.0f;
     // A process-wide serial: the generation a host's record marks apply to (0 for a stand-in).
     uint64_t generation = 0u;
+    // Geometry-only successors can keep the same semantic event state as their predecessor.
+    uint64_t semanticEventGeneration = 0u;
     std::wstring windowName;
     std::optional<AccessibilityFocusedFragmentSnapshot> focusedFragment;
     // Every fragment's rectangle relative to its scroll scope, in hit-test order (W8.3), and the scopes (scope 0, the window,
@@ -2604,11 +2606,11 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
     Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
     if (! marks || marks->count == 0u)
         return false;
-    // A provider query or synchronous focus publication can move the snapshot ahead of the event baseline. A focus
-    // reporter only chooses how that delta is reported. Drain the snapshot delta and explicit caret/conversion events
-    // before coalescing later geometry.
+    // A provider query can publish geometry ahead of the event baseline without creating a semantic event. Drain
+    // any semantic delta and explicit caret/conversion events before coalescing later geometry.
     const auto published     = target.snapshot.load(std::memory_order_acquire);
-    const bool eventsPending = (target.eventBaseline && target.eventBaseline != published) || target.pendingTextEventCount != 0u;
+    const bool eventsPending = target.pendingTextEventCount != 0u ||
+                               (target.eventBaseline && published && target.eventBaseline->semanticEventGeneration != published->semanticEventGeneration);
     // A scroll (W8.3) is not coalesced: its publication re-reads nothing, and a client reads where content scrolled at once.
     constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
     bool geometryOnly = true, anyGeometry = false;
@@ -2840,6 +2842,7 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
     ordinals.reserve(marks.count * 2u);
     bool geometry      = false;
     bool scrolled      = false;
+    bool geometryOnly  = marks.count != 0u;
     const auto addPath = [&](const ControlPath& path)
     {
         if (const std::optional<uint32_t> ordinal = FindControlRecordOrdinal(previous, path))
@@ -2854,6 +2857,7 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
         constexpr auto geometryAspect = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
         constexpr auto scrollAspect   = static_cast<uint8_t>(AccessibilityRecordAspect::Scroll);
         uint8_t aspects               = mark.aspects;
+        geometryOnly                  = geometryOnly && aspects == geometryAspect;
         // A scroll of a ScrollPanel that is a scroll scope of the previous generation moves that scope alone (W8.3): nothing
         // in its content changed. Any other scroll mark, or one with a geometry change besides, is a geometry change.
         if ((aspects & scrollAspect) != 0u)
@@ -2951,6 +2955,7 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
             return nullptr;
         if (target.embedded && ! target.placement.hasKeyboardFocus)
             record->controlHasFocus = false;
+        geometryOnly = geometryOnly && old.controlHasFocus == record->controlHasFocus;
         replacements.push_back({ordinal, std::move(record)});
     }
 
@@ -3010,6 +3015,10 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
     whole = false;
     if (! build.IsCurrent())
         return nullptr;
+    // This path inherits the event state only for marks recording bounds changes alone. A focus change found while
+    // rebuilding the geometry starts its own generation too.
+    if (geometryOnly && SameFocusedElement(previous, *successor))
+        successor->semanticEventGeneration = previous.semanticEventGeneration;
     return successor;
 }
 
@@ -3049,6 +3058,8 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
     }
     snapshot->controlNavigationRecords.Seal();
     snapshot->generation = NextAccessibilitySnapshotGeneration();
+    if (snapshot->semanticEventGeneration == 0u)
+        snapshot->semanticEventGeneration = snapshot->generation;
     if (whole)
         Detail::Work().accessibility.snapshotBytes += AccessibilitySnapshotHeapBytes(*snapshot);
 #if DXUI_ENABLE_DIAGNOSTICS
