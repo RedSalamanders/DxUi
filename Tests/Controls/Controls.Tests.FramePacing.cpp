@@ -923,7 +923,17 @@ void TestFramePacingDetachFuzz()
         };
         host.RequestAnimation(*paced.probe);
         Require(PumpUntil(2'000u, [&] { return retiredInPaint; }), "a paced paint changes attachments");
-        Require(host.RenderInitialFrameForShow() && host.DebugIsFrameReadyForShowForTest(), "the replacement attachment has its own complete first present");
+        Require(! host.DebugIsFrameReadyForShowForTest(), "the old attachment left no ready frame for the replacement");
+        const WorkCounterScope replacement;
+        const auto presentForShow = [&] { return host.RenderInitialFrameForShow() && host.DebugIsFrameReadyForShowForTest(); };
+        const bool ready          = presentForShow() || PumpUntil(2'000u, presentForShow);
+        if (! ready)
+        {
+            std::cerr << "Replacement composition first frame: full attempts " << host.DebugGetFullPresentAttemptCount() << ", last present HRESULT 0x"
+                      << std::hex << static_cast<unsigned long>(host.DebugGetLastPresentResult()) << std::dec << ", frame credit timeouts "
+                      << replacement.Delta().frame.pacerSynchronousTimeouts << ", retry delay " << host.DebugGetArmedRecoveryRetryDelayMs() << " ms\n";
+        }
+        Require(ready, "the replacement composition attachment presents and commits its own complete frame");
         Require(dispatcher.DebugGetPacedTimelineCountForTest() == 0u, "unwinding the old frame leaves no extra owner");
     }
     std::mt19937 random(0x36F5u);

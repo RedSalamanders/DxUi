@@ -12787,6 +12787,9 @@ void TestPointerHitRealInputReusesTheCursorQuery()
     window.Host().SetRoot(std::move(root));
     Require(RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW) != FALSE, "the window paints now");
     window.PumpMessages(50u);
+    // W2.9 counts a dispatch for every delivered pair. The W3.7 tests exercise paced coalescing separately.
+    window.Host().DebugSetFramePacerWaitableForTest(nullptr);
+    Require(! window.Host().DebugGetFramePacerStateForTest().paced, "the real-input cursor-reuse fixture is unpaced");
     ScopedMenuPointerFixture pointer(window.Hwnd());
     size_t steps = 0u;
     for (int step = 0; step < 12; ++step)
@@ -12826,6 +12829,7 @@ void TestPointerHitRealInputReusesTheCursorQuery()
                         static_cast<unsigned long long>(work.pointerMovesCoalesced),
                         static_cast<unsigned long long>(work.pointerMoveOwedRenders));
             Require(! observed.pointConversionFailed, "the cursor query maps its screen point to the host client");
+            Require(work.pointerMovesCoalesced == 0u, "every delivered move can consume its own cursor query");
             Require(work.hitTests == observed.clientCursorQueries + observed.mouseMoves - observed.pairedMoves && work.hitTestReuses == observed.pairedMoves,
                     "the same-point stable pairs reuse the cursor walk and the remaining mouse moves each walk once");
             if (observed.pairedMoves == 0u)

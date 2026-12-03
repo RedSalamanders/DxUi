@@ -2583,8 +2583,12 @@ void TestAccessibilityIncrementalGeometryOnAPacedHost()
             while (Publications() <= before + 1u && GetTickCount64() - started < 2'000u)
                 window.PumpMessages(20u);
             Require(Publications() > before + 1u, "the deferred move is published at its deadline");
-            Require(deadlineOnly.Delta().wakes.pacedFrame == deadlineOnly.Delta().frame.pacerDeferredPaints && deadlineOnly.Delta().wakes.pacerTimer == 0u,
-                    "an accessibility deadline wakes no pacer: paced frames come only for paints that had to defer");
+            const auto work = deadlineOnly.Delta();
+            // The interval may start with a paint already waiting. The raw wake counter also includes stale messages and timeouts.
+            const uint64_t priorPaintWait = (state.waitArmed || state.deferred) ? 1u : 0u;
+            const uint64_t paintWakes     = priorPaintWait + work.frame.pacerDeferredPaints + work.frame.pacerStaleFrames + work.frame.pacerWaitTimeouts;
+            Require(work.frame.pacedFrames == 0u && work.wakes.pacerTimer == 0u && work.wakes.pacedFrame <= paintWakes,
+                    "an accessibility deadline starts no pacing and successful paced wakes belong to deferred paints");
         }
 
         // Animating, then a deferral, then the hide.

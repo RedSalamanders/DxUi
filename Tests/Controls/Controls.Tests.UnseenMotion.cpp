@@ -478,7 +478,7 @@ void TestUnseenMotionNativeWindowShownAgainCatchesUpItsFirstFrame()
                 static_cast<void>(DispatchQueuedMessageForTest(message));
             else
                 static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 20u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
-            if (scenePresentAttempts() != presentsBefore)
+            if (scenePresentAttempts() != presentsBefore && host.DebugGetLastPresentResult() == S_OK)
             {
                 presented = true;
                 first     = scene.bar->DebugGetIndeterminateSegmentRect(theme);
@@ -498,7 +498,8 @@ void TestUnseenMotionNativeWindowShownAgainCatchesUpItsFirstFrame()
         Require(sceneTicks == 0u && scenePresents == 0u, "W3.4: a window that cannot be seen ticks and presents nothing");
         Require(mode == Mode::HiddenParent || ! subscribed, "W3.4: a window that cannot be seen leaves its dispatcher");
         Require(presented, "the window presents a frame after the show");
-        Require(work.frame.tickCatchUps >= 1u && first.left == expected.left && first.right == expected.right && expected.right > expected.left,
+        // A scheduled tick or the paint itself can catch the loop up. Both deliver the same phase at the first successful frame.
+        Require(first.left == expected.left && first.right == expected.right && expected.right > expected.left,
                 "W3.4: the first frame a window presents after the show shows its loop at the phase the clock gives it");
         Require(next.left == nextTwin.left && next.right == nextTwin.right, "W3.4: the loop runs on in phase after the show");
     }

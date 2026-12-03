@@ -126,11 +126,16 @@ __declspec(noinline) inline void TestHeapWalkProbeMeasuresKnownAllocations()
     Check(retainFreed.committedBytes + 65'536u >= retainAllocated.committedBytes &&
               retainFreed.FreeCommittedBytes() >= retainBefore.FreeCommittedBytes() + 2'000'000u,
           "freed 1,000 B blocks stay committed and are counted free-but-committed");
-    const auto [largeBefore, largeAllocated, largeFreed] = cycle(3u, 2u * 1024u * 1024u, "blocks too large for a segment");
-    Check(largeAllocated.largeBlocks == largeBefore.largeBlocks + 3u && largeAllocated.committedBytes >= largeBefore.committedBytes + 3u * 2u * 1024u * 1024u,
-          "a block too large for a segment is a large block, committed while it lives");
+    constexpr size_t kLargeBlockCount                    = 3u;
+    constexpr size_t kLargeBlockBytes                    = 2u * 1024u * 1024u;
+    const auto [largeBefore, largeAllocated, largeFreed] = cycle(kLargeBlockCount, kLargeBlockBytes, "2 MiB blocks");
+    Check(largeAllocated.committedBytes >= largeBefore.committedBytes + kLargeBlockCount * kLargeBlockBytes, "the 2 MiB blocks are committed while they live");
+#if defined(_M_X64)
+    // The x64 NT heap reports these blocks outside its regions. An ARM64 heap may report them within a region.
+    Check(largeAllocated.largeBlocks == largeBefore.largeBlocks + kLargeBlockCount, "the blocks outside x64 heap regions are counted as large blocks");
+#endif
     Check(largeFreed.committedBytes <= largeBefore.committedBytes + 65'536u && largeFreed.FreeCommittedBytes() <= largeBefore.FreeCommittedBytes() + 65'536u,
-          "a freed large block leaves nothing committed (64 KB of tolerance for the heap's own bookkeeping)");
+          "freeing the 2 MiB blocks leaves nothing committed (64 KB of tolerance for the heap's own bookkeeping)");
 
     // Through the C++ allocator, on the process heap, with other threads alive: inexact by their concurrent allocations.
     constexpr size_t kCount = 2'000u;

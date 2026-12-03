@@ -7,6 +7,41 @@
       "suite": "WindowHost",
       "test": "TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnHardware",
       "reason": "presented-frame hardware case needs a hardware Direct3D adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestPartialPresentBufferHistoryOnHardware",
+      "reason": "the partial-present hardware case needs a hardware Direct3D adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestPartialPresentFx1CaretFlipOnHardware",
+      "reason": "the FX1 hardware case needs a hardware Direct3D adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestPresentationModeComparisonOnHardware",
+      "reason": "presentation-mode hardware case needs a hardware Direct3D adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Release", "ARM64|Release"],
+      "suite": "Control",
+      "test": "TestFailedOwnerExcludesOnlyWhatItPlacesFromTheVerification",
+      "reason": "W6.3: the layout verification exists in Debug builds only"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Release", "ARM64|Release"],
+      "suite": "Control",
+      "test": "TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt",
+      "reason": "W6.3: the layout verification exists in Debug builds only"
     }
   ]
 }

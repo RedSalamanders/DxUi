@@ -651,6 +651,9 @@ per campaign and cannot be inferred from local scheduler controls or the earlier
 Use the [performance contract](../Core/Core_PerformanceAndResources.md) for before/after acceptance and regression advice.
 Long paired studies use the explicit manual benchmark.yml action; a required passing verdict remains the acceptance gate.
 PRs run compiler-free formatting/tooling/security. Main batches retain normal Full native suites and consumer/gallery checks.
+The [exact capability allowances](../../Tests/capability-skip-allowlist.json) cover the named hardware-only presentation
+cases on GitHub-hosted Windows without a hardware Direct3D adapter, and the two Debug-only layout verifier cases in
+hosted Release. The WARP presentation cases remain required. Debug and ASan Debug exercise the layout verifier.
 Tools/tests/Test-BenchmarkGate.ps1 still runs in complete local validation and the main tooling phase.
 The short WARP benchmark reports completed offscreen throughput, not display refresh or hardware acceptance.
 `DxUi.ControlTests.exe --suite=<Suite> --test=<Name>[,<Name>...]` (`test.ps1 -Suites <Suite> -Tests <Name>[,<Name>]`) runs
