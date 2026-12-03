@@ -396,6 +396,8 @@ inline void ArrangeNothing(PerformanceFixtures::EmbeddedInstance&, DxUi::Control
 {
 }
 
+inline constexpr CaseSpec kComboEndCase{"combobox-end", Kind::Combo, L"Editable combo box", nullptr, false, false, &ArrangeEnd};
+
 inline const std::array<CaseSpec, 26u> kCases{{
     {"textfield-end", Kind::SingleLine, L"Caret at the end", nullptr, false, false, &ArrangeEnd},
     {"textfield-start", Kind::SingleLine, L"Caret at the start", nullptr, false, false, &ArrangeStart},
@@ -428,7 +430,7 @@ inline const std::array<CaseSpec, 26u> kCases{{
      &ArrangeOffscreenCaret,
      true},
     {"multiline-rtl-flow", Kind::Multiline, L"first\nsecond", nullptr, true, false, &ArrangeEnd},
-    {"combobox-end", Kind::Combo, L"Editable combo box", nullptr, false, false, &ArrangeEnd},
+    kComboEndCase,
     {"combobox-placeholder", Kind::Combo, L"", L"Placeholder", false, false, &ArrangeNothing},
     {"combobox-hebrew", Kind::Combo, L"שלום", nullptr, false, false, &ArrangeEnd},
     {"rich-source-end", Kind::Rich, L"Plain **source** text\nsecond line", nullptr, false, false, &ArrangeEnd},
@@ -578,8 +580,7 @@ __declspec(noinline) inline void TestCaretFlipFallsBackWhenTheInkIsUnknown()
     Hr(gpu.Create(true), "W4.7 fallback device");
     // An open ComboBox popup: its extent is unbounded, so a flip repaints the whole view.
     {
-        const CaseSpec& spec        = kCases[17];
-        const Definition definition = MakeDefinition(spec);
+        const Definition definition = MakeDefinition(kComboEndCase);
         EmbeddedInstance instance;
         instance.Instantiate(definition);
         const Variant variant{"caret-flip", 320u, 160u, 96.0f, false, false};
