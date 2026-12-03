@@ -2645,7 +2645,9 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
         return false;
     }
     const uint64_t now = host.GetAnimationTickMs();
-    const bool due     = std::exchange(marks->geometryDue, false);
+    if (target.embedded && target.ResolveHost() != &host)
+        return false; // The application clock can retire the attachment before we use its marks again.
+    const bool due    = std::exchange(marks->geometryDue, false);
     const bool recent = marks->geometryPublished && (now < marks->lastGeometryPublicationMs ||
                                                      now - marks->lastGeometryPublicationMs < Detail::AccessibilityRecordMarks::kGeometryPublicationIntervalMs);
     const bool settled = marks->geometryDeferred && marks->geometryMarks == marks->geometryMarksAtDeferral;
@@ -3063,7 +3065,12 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
     AccessibilityRecordArray::SuccessorCost cost{};
     std::shared_ptr<AccessibilitySnapshot> snapshot;
     if (MayPublishAccessibilitySuccessor(target, host, published.get(), marks))
+    {
         snapshot = BuildAccessibilitySuccessor(target, host, *published, marks, revision, text, buildFailure, whole, cost);
+        // A failed successor may have called a model that retired the attachment. Its old host cannot build a fallback.
+        if (! snapshot && whole && (target.ResolveHost() != &host || revision != target.dirtyRevision))
+            return WindowHostSnapshotChanges{.result = buildFailure};
+    }
     if (! snapshot && whole)
         snapshot = BuildWholeAccessibilitySnapshot(target, host, revision, text, true, buildFailure);
     if (! snapshot)
@@ -3078,7 +3085,7 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
     {
         VerifyAccessibilitySuccessor(target, host, revision, text, *snapshot);
         // The verification build also reads application models. Keep any mutation it observed for the next turn.
-        if (! target.embedded && (target.ResolveHost() != &host || target.dirtyRevision != revision))
+        if (target.ResolveHost() != &host || target.dirtyRevision != revision)
             return {};
     }
 #endif
@@ -3465,8 +3472,10 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
     if (! target.embedded || target.threadId != GetCurrentThreadId() || ! target.embeddedOwner || target.embeddedRaising)
         return;
     target.embeddedRequested = true;
+    if (target.publishing)
+        return;
     ReleaseUnheardEmbeddedBaseline(target);
-    if (! target.embeddedPublicationDeferred || target.publishing ||
+    if (! target.embeddedPublicationDeferred || ! target.embeddedOwner ||
         ! EmbeddedAccessibilityAccess::GeometryIsPreparedAt(*target.embeddedOwner, target.deferredPlacement))
         return;
     ControlHost* const host = target.ResolveHost();
@@ -3480,7 +3489,9 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
         const auto published = target.placement;
         target.placement     = target.deferredPlacement;
         const auto changes   = PublishWindowHostAccessibilitySnapshot(target, *host);
-        const auto current   = target.snapshot.load(std::memory_order_acquire);
+        if (target.host.load(std::memory_order_acquire) != host)
+            return;
+        const auto current = target.snapshot.load(std::memory_order_acquire);
         if (FAILED(changes.result) || current == before)
         {
             target.placement = published; // Still the placement of the snapshot that stays published.
@@ -17699,8 +17710,9 @@ HRESULT EmbeddedHost::AttachAccessibility(std::shared_ptr<EmbeddedAccessibilityS
     static_cast<void>(target->AddRef());
     constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
     const wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(target);
-    const HRESULT hr = UpdateAccessibility(placement);
-    if (hr != S_OK && EmbeddedAccessibilityAccess::Target(_host) == target)
+    ControlHost* const host = &_host;
+    const HRESULT hr        = UpdateAccessibility(placement);
+    if (hr != S_OK && target->host.load(std::memory_order_acquire) == host && EmbeddedAccessibilityAccess::Target(*host) == target)
         DisconnectAccessibility();
     return hr;
 }
@@ -17712,44 +17724,47 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         return S_FALSE;
     if (target->threadId != GetCurrentThreadId())
         return RPC_E_WRONG_THREAD;
+    if (target->publishing)
+        return S_FALSE; // A provider or model callback cannot publish recursively on the same target.
     // A model callback during the publication may disconnect the attachment, whose release would free a target no provider
     // holds: the update keeps its own reference until it returns.
     static_cast<void>(target->AddRef());
     constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
     const wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(target);
+    target->publishing       = true;
+    const auto finish        = wil::scope_exit([target]() noexcept { target->publishing = false; });
+    ControlHost* const host  = &_host;
+    const auto stillAttached = [target, host]() noexcept
+    { return target->host.load(std::memory_order_acquire) == host && EmbeddedAccessibilityAccess::Target(*host) == target; };
     // A deferred geometry-only publication keeps the view's animation request due only while this update deferred it again
     // (W8.2): an update that published it, or that returns for any other reason (nobody listens or asked, input not coherent,
     // a failure, a detach from a callback), leaves no request due with nothing to publish. Its marks stay for the next one.
     bool deferredAgain       = false;
-    const auto endDeferral   = wil::scope_exit([this, &deferredAgain]() noexcept
+    const auto endDeferral   = wil::scope_exit([host, &stillAttached, &deferredAgain]() noexcept
     {
-        if (! deferredAgain)
-            if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(_host))
+        if (! deferredAgain && stillAttached())
+            if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*host))
                 marks->geometryDeferred = false;
     });
-    const bool geometryWaits = AccessibilityGeometryWakeDueTickMs(_host).has_value();
+    const bool geometryWaits = AccessibilityGeometryWakeDueTickMs(*host).has_value();
     const auto& box          = placement.viewport;
     if (! std::isfinite(box.left) || ! std::isfinite(box.top) || ! std::isfinite(box.width) || ! std::isfinite(box.height) || box.width <= 0 ||
         box.height <= 0 || box.left < LONG_MIN || box.top < LONG_MIN || box.left + box.width > LONG_MAX || box.top + box.height > LONG_MAX)
         return E_INVALIDARG;
     if (! InputIsCoherent(false) || ! target->ResolveHost())
         return S_FALSE;
-    if (std::abs(box.width - _host._widthPx) > 0.01 || std::abs(box.height - _host._heightPx) > 0.01)
+    if (std::abs(box.width - host->_widthPx) > 0.01 || std::abs(box.height - host->_heightPx) > 0.01)
         return E_INVALIDARG;
     const auto preparation = PreparationCount(); // Not GetStatistics(): it walks the whole tree.
-    // Raises the events of target's snapshot against `previous` with the changes the publish computed. A client callback during
-    // the raise may disconnect the target: the reference kept here lets the caller read whether it is still this view's.
-    const auto raise = [this](WindowHostAccessibilityTarget& raised,
-                              const std::shared_ptr<const AccessibilitySnapshot>& previous,
-                              const WindowHostSnapshotChanges& changes) noexcept
+    // The update retains the target if a client disconnects it while an event is delivered.
+    const auto raise = [&stillAttached](WindowHostAccessibilityTarget& raised,
+                                        const std::shared_ptr<const AccessibilitySnapshot>& previous,
+                                        const WindowHostSnapshotChanges& changes) noexcept
     {
-        static_cast<void>(raised.AddRef());
         raised.embeddedRaising = true;
         RaiseAccessibilitySnapshotChanges(raised, previous, changes);
         raised.embeddedRaising = false;
-        const bool attached    = EmbeddedAccessibilityAccess::Target(_host) == &raised;
-        static_cast<void>(raised.Release());
-        return attached;
+        return stillAttached();
     };
     try
     {
@@ -17757,6 +17772,8 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         // the events it owes, from the event baseline to the snapshot it published, are raised here, before anything else.
         bool raisedOwed = false;
         ReleaseUnheardEmbeddedBaseline(*target); // Nobody listens any more: nothing is owed, and the baseline is the published generation.
+        if (! stillAttached())
+            return S_FALSE;
         if (std::exchange(target->embeddedRaisePending, false))
         {
             const auto published = target->snapshot.load(std::memory_order_acquire);
@@ -17797,20 +17814,23 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         const auto publishedPlace = target->placement; // The placement of the snapshot published now.
         const bool deferredBefore = target->embeddedPublicationDeferred;
         target->placement         = placement;
-        if (DeferGeometryOnlyPublication(*target, _host))
+        const bool defer          = DeferGeometryOnlyPublication(*target, *host);
+        if (! stillAttached())
+            return S_FALSE;
+        if (defer)
         {
-            deferredAgain = true;
+            target->placement = publishedPlace;
+            deferredAgain     = true;
             return S_OK;
         }
         target->embeddedPublicationDeferred = false;
         // The events raised here cover everything since the last update, including what a publication between the two
         // (an uncached GetItem row) already showed: it diffs against the event baseline, not the latest snapshot.
         const auto previous = target->eventBaseline ? target->eventBaseline : target->snapshot.load(std::memory_order_acquire);
-        target->placement   = placement;
         // The publish diffs the selections against `previous` while clients listen.
-        const WindowHostSnapshotChanges changes = PublishWindowHostAccessibilitySnapshot(*target, _host);
+        const WindowHostSnapshotChanges changes = PublishWindowHostAccessibilitySnapshot(*target, *host);
         // A model callback during the build disconnected this attachment (and may have attached another): neither is written.
-        if (EmbeddedAccessibilityAccess::Target(_host) != target)
+        if (! stillAttached())
             return FAILED(changes.result) ? changes.result : S_FALSE;
         // Nothing published (a failure, or a build a model callback superseded): the snapshot that stays published keeps its
         // placement, the preparation stays unrecorded so the next update builds again, and no event is owed.

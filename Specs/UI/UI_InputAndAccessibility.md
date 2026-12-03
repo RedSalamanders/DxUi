@@ -1659,7 +1659,10 @@ proxies marshal actions to the owning STA. Raw foreign-thread actions fail inste
 Windows [provider threading contract](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/ne-uiautomationcore-provideroptions).
 
 Call UpdateAccessibility after changed preparation, placement or OS focus. Unchanged updates reuse the snapshot
-without allocation. Until a provider call first reaches the view during this attachment, and while the system reports no
+without allocation. A reentrant update on the same target returns `S_FALSE`. If a model callback supersedes a build,
+the previous snapshot keeps its placement and preparation. The update raises no events for the incomplete build and
+returns `S_FALSE` unless it has a failure to report. Cleanup from a disconnected target leaves a replacement attachment's state intact.
+Until a provider call first reaches the view during this attachment, and while the system reports no
 listening client, a changed update after the first (attaching) one only records its preparation and placement and returns
 `S_OK`: it builds nothing, however often the application calls it. Handing out the root (GetAccessibilityProvider) is not a
 request, since an application's bridge does that at attachment; a call of one of its methods is. The first request builds

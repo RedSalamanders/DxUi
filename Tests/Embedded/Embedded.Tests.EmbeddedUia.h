@@ -1293,6 +1293,21 @@ __declspec(noinline) static void TestEmbeddedAttachReplacedByAModelCallback(Grap
     Check(test.HasProvider(), "the callback's attachment survives the replaced attachment's failure");
     Check(test.view.UpdateAccessibility(kEmbeddedCallbackPlacement) == S_FALSE, "the surviving attachment keeps its own placement and preparation");
 }
+
+__declspec(noinline) static void TestEmbeddedUpdateRefusesSameTargetPublicationDuringAModelCallback(GraphicsFixture& gpu)
+{
+    EmbeddedCallbackTreeView test(gpu);
+    Hr(test.Attach(0x5E4D6009ull, kEmbeddedCallbackPlacement), "attach a tree for the recursive update");
+    constexpr DxUi::EmbeddedAccessibilityPlacement moved{{40.0, 56.0, 320.0, 160.0}, true};
+    HRESULT nested              = E_FAIL;
+    test.model.onCount          = [&] { nested = test.view.UpdateAccessibility(moved); };
+    const uint64_t publications = DxUi::DebugGetAccessibilityPublicationCountForTest();
+    const HRESULT outer         = test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused);
+    Check(nested == S_FALSE, "a model callback cannot publish recursively on the same target");
+    Check(outer == S_OK && DxUi::DebugGetAccessibilityPublicationCountForTest() == publications + 1u, "the outer update publishes exactly once");
+    Check(test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused) == S_FALSE, "the outer placement is current");
+    Check(test.view.UpdateAccessibility(moved) == S_OK, "a later independent update can publish the other placement");
+}
 #endif
 
 __declspec(noinline) static void TestEmbeddedUiaEventHarness(GraphicsFixture& gpu)
@@ -1302,6 +1317,7 @@ __declspec(noinline) static void TestEmbeddedUiaEventHarness(GraphicsFixture& gp
     TestEmbeddedUpdateSupersededByARootReplacement(gpu);
     TestEmbeddedUpdateReattachedByAModelCallback(gpu);
     TestEmbeddedAttachReplacedByAModelCallback(gpu);
+    TestEmbeddedUpdateRefusesSameTargetPublicationDuringAModelCallback(gpu);
 #endif
     TestEmbeddedSingleTreeIsNavigableFromTheApplicationsElement(gpu);
     TestEmbeddedSingleGridIsNavigableFromTheApplicationsElement(gpu);

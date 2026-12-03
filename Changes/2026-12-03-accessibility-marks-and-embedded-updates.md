@@ -6,7 +6,9 @@
   whose build a callback superseded or disconnected now returns `S_FALSE` and writes nothing: the published snapshot keeps
   its placement, the preparation stays unrecorded, and no event is raised. When the first update fails or is superseded,
   `AttachAccessibility` disconnects only the attachment it registered, so an attachment a callback made in the meantime
-  survives. Tests: `TestAccessibilityIncrementalFailedFirstRequestWakesDormantMarks`,
+  survives. A nested update on the same target returns `S_FALSE` and the outer update keeps ownership of its publication.
+  Coverage includes `TestAccessibilityIncrementalFailedFirstRequestWakesDormantMarks`,
   `TestAccessibilityIncrementalNameMarksDoNotCountACollapse` (Accessibility suite) and the embedded
   `TestEmbeddedUpdateDisconnectedByAModelCallback`, `TestEmbeddedUpdateSupersededByARootReplacement`,
-  `TestEmbeddedUpdateReattachedByAModelCallback` and `TestEmbeddedAttachReplacedByAModelCallback`.
+  `TestEmbeddedUpdateReattachedByAModelCallback`, `TestEmbeddedAttachReplacedByAModelCallback` and
+  `TestEmbeddedUpdateRefusesSameTargetPublicationDuringAModelCallback`.
