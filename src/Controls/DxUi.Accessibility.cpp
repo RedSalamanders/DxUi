@@ -17731,8 +17731,6 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
     static_cast<void>(target->AddRef());
     constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
     const wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(target);
-    target->publishing       = true;
-    const auto finish        = wil::scope_exit([target]() noexcept { target->publishing = false; });
     ControlHost* const host  = &_host;
     const auto stillAttached = [target, host]() noexcept
     { return target->host.load(std::memory_order_acquire) == host && EmbeddedAccessibilityAccess::Target(*host) == target; };
@@ -17740,7 +17738,7 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
     // (W8.2): an update that published it, or that returns for any other reason (nobody listens or asked, input not coherent,
     // a failure, a detach from a callback), leaves no request due with nothing to publish. Its marks stay for the next one.
     bool deferredAgain       = false;
-    const auto endDeferral   = wil::scope_exit([host, &stillAttached, &deferredAgain]() noexcept
+    auto endDeferral         = wil::scope_exit([host, &stillAttached, &deferredAgain]() noexcept
     {
         if (! deferredAgain && stillAttached())
             if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*host))
@@ -17761,9 +17759,9 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
                                         const std::shared_ptr<const AccessibilitySnapshot>& previous,
                                         const WindowHostSnapshotChanges& changes) noexcept
     {
-        raised.embeddedRaising = true;
+        const bool alreadyRaising = std::exchange(raised.embeddedRaising, true);
         RaiseAccessibilitySnapshotChanges(raised, previous, changes);
-        raised.embeddedRaising = false;
+        raised.embeddedRaising = alreadyRaising;
         return stillAttached();
     };
     try
@@ -17788,8 +17786,11 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
                 }
                 target->eventBaseline = published;
                 raisedOwed            = true;
-                if (! raise(*target, baseline, owed))
+                if (! raise(*target, baseline, owed) || target->snapshot.load(std::memory_order_acquire) != published)
+                {
+                    endDeferral.release(); // A replacement or a nested publication owns its own geometry now.
                     return S_OK;
+                }
             }
         }
         const auto& latest      = target->embeddedPublicationDeferred ? target->deferredPlacement : target->placement;
@@ -17810,6 +17811,8 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         }
         // A geometry-only publication within the interval waits for a later update (W8.2 coalescing): the view's animation
         // request asks the application back on its next frame. The preparation stays unrecorded, so that update publishes.
+        target->publishing        = true;
+        auto finish               = wil::scope_exit([target]() noexcept { target->publishing = false; });
         const auto before         = target->snapshot.load(std::memory_order_acquire);
         const auto publishedPlace = target->placement; // The placement of the snapshot published now.
         const bool deferredBefore = target->embeddedPublicationDeferred;
@@ -17829,6 +17832,8 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         const auto previous = target->eventBaseline ? target->eventBaseline : target->snapshot.load(std::memory_order_acquire);
         // The publish diffs the selections against `previous` while clients listen.
         const WindowHostSnapshotChanges changes = PublishWindowHostAccessibilitySnapshot(*target, *host);
+        target->publishing                      = false;
+        finish.release();
         // A model callback during the build disconnected this attachment (and may have attached another): neither is written.
         if (! stillAttached())
             return FAILED(changes.result) ? changes.result : S_FALSE;
@@ -17843,6 +17848,7 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         target->preparation = preparation;
         // Before raising: a client callback during the raise may disconnect and destroy the target.
         target->eventBaseline = target->snapshot.load(std::memory_order_acquire);
+        endDeferral.release(); // Publication cleared its marks. Event callbacks can now publish or defer newer work.
         static_cast<void>(raise(*target, previous, changes));
         return S_OK;
     }

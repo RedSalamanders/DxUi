@@ -280,7 +280,7 @@ public:
     // Lazy UIA attachment on the caller's COM STA, after preparation. runtimeId is nonzero and process-unique
     // for this attachment. Uses the existing control patterns; no HWND, worker, timer or graphics work is created.
     HRESULT AttachAccessibility(std::shared_ptr<EmbeddedAccessibilitySite> site, uint64_t runtimeId, const EmbeddedAccessibilityPlacement& placement) noexcept;
-    // S_FALSE means the update had no effect, including a reentrant update of the same target or a superseded build.
+    // S_FALSE means the update had no effect, including a nested update during the target's build or a superseded build.
     HRESULT UpdateAccessibility(const EmbeddedAccessibilityPlacement& placement) noexcept;
     HRESULT GetAccessibilityProvider(IRawElementProviderFragmentRoot** result) noexcept;
     // Required before unloading a provider's module. Detach, hide and device replacement call this automatically.
