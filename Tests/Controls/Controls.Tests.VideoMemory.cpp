@@ -17,6 +17,7 @@
 #pragma warning(pop)
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/FramePacing.Tests.Hooks.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 #include <crtdbg.h>
@@ -305,11 +306,10 @@ namespace
 [[nodiscard]] uint64_t DefaultAdapterLocal();
 void CompositorFrames(int frames, Application* application);
 
-// What a 1080p FX13 window leaves on the device once it is closed: the stack kept by an EmbeddedHost (on its own WARP device),
-// trimmed. Nothing of the window remains; what is read is the device's floor after its first present and Direct2D's caches.
-[[nodiscard]] uint64_t ClosedWindowLeaves(Mode mode)
+// The EmbeddedHost keeps the thread's native stack after all native windows close. Its own WARP device does not
+// use local memory on the hardware adapter being measured.
+void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measurement)
 {
-    uint64_t left = 0u;
     OnCleanThread([&]
     {
         GraphicsFixture gpu;
@@ -318,14 +318,24 @@ void CompositorFrames(int frames, Application* application);
         Require(SUCCEEDED(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics)), "the application's pool");
         DxUi::EmbeddedHost view;
         Require(SUCCEEDED(view.Attach(graphics, StoppedTestClock())), "an EmbeddedHost keeps the native stack");
+        measurement();
+        Require(DxUi::ReleaseRetainedNativeDeviceStack(), "the kept stack is released");
+        view.Detach();
+    });
+}
+
+// What a 1080p FX13 window leaves on the retained stack after its first present and close.
+[[nodiscard]] uint64_t ClosedWindowLeaves(Mode mode)
+{
+    uint64_t left = 0u;
+    OnCleanThreadWithRetainedNativeStack([&]
+    {
         {
             Application application(mode, false);
         }
         DxUi::TrimNativeDeviceStack();
         CompositorFrames(5, nullptr);
         left = Video().localUsageBytes;
-        Require(DxUi::ReleaseRetainedNativeDeviceStack(), "the kept stack is released");
-        view.Detach();
     });
     return left;
 }
@@ -2440,13 +2450,17 @@ void TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses()
     Require(mismatches == 0, "a skipped trim is given once when the last chain closes, and settled by a show or another trim");
 }
 
-// The restated gate on hardware (FX13 at 1080p): a minimized or hidden window holds at most 256 KiB above its device's floor (what
-// the closed window leaves), through repeated minimize and hide cycles, and also when it was hidden beside a shown window that
-// then closes: the trim the hide skipped (a chain was held) is given when the last window holding one goes, once.
+// The restated hardware gate compares the unseen window with what closing it leaves on the same device, after the same
+// presentations. Report the first-present floor too, so growth retained by the device stays visible across lifecycles.
 void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware()
 {
     if (! Desktop())
         return;
+    // The pixel verifier allocates a staging texture on every whole restore. Leave those readbacks out of
+    // this residency measurement. The restore tests separately check the exact image that presents.
+    const bool verification        = DxUi::Detail::GetPaintRegionVerificationForTest();
+    const auto restoreVerification = wil::scope_exit([verification]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(verification); });
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
     if (! HardwareAvailable())
     {
         SkipDxUiTest("video memory is read on a hardware adapter");
@@ -2455,68 +2469,88 @@ void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware()
     constexpr uint64_t kAboveFloor = 256u * 1024u;
     constexpr int kCycles          = 3;
     uint32_t failures              = 0u;
+    const auto closeAndMeasure     = [](std::unique_ptr<Application>& application)
+    {
+        application.reset();
+        DxUi::TrimNativeDeviceStack();
+        SettleFrames({});
+        return Video().localUsageBytes;
+    };
     for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
     {
-        const uint64_t floor = ClosedWindowLeaves(mode);
-        std::cout << std::format("  [FLOOR] {} floor (what the closed window leaves) {} B\n", ModeName(mode), floor);
+        const uint64_t firstFloor = ClosedWindowLeaves(mode);
+        std::cout << std::format("  [FLOOR] {} first-present floor {} B\n", ModeName(mode), firstFloor);
         for (const int unseen : {SW_SHOWMINNOACTIVE, SW_HIDE})
-            OnCleanThread([&]
-            {
-                Application application(mode, false);
-                SettleFrames({&application});
-                for (int cycle = 1; cycle <= kCycles; ++cycle)
+            for (int cycles = 1; cycles <= kCycles; ++cycles)
+                OnCleanThreadWithRetainedNativeStack([&]
                 {
-                    ShowWindow(application.Hwnd(), unseen);
-                    application.Pump();
-                    SettleFrames({&application});
-                    const uint64_t held = Video().localUsageBytes;
-                    const int64_t above = static_cast<int64_t>(held) - static_cast<int64_t>(floor);
-                    const bool ok       = above <= static_cast<int64_t>(kAboveFloor);
+                    auto application = std::make_unique<Application>(mode, false);
+                    SettleFrames({application.get()});
+                    for (int cycle = 1; cycle <= cycles; ++cycle)
+                    {
+                        if (cycle != 1)
+                        {
+                            application->Show();
+                            SettleFrames({application.get()});
+                        }
+                        const WorkCounterScope scope;
+                        ShowWindow(application->Hwnd(), unseen);
+                        application->Pump();
+                        const WorkCounters work = scope.Delta();
+                        Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u &&
+                                    application->Host().DebugGetSwapChainSizeForTest().cx == 0,
+                                "each unseen transition releases its chain and trims the stack once");
+                        SettleFrames({application.get()});
+                    }
+                    const uint64_t held  = Video().localUsageBytes;
+                    const uint64_t floor = closeAndMeasure(application);
+                    const int64_t above  = static_cast<int64_t>(held) - static_cast<int64_t>(floor);
+                    const bool ok        = above <= static_cast<int64_t>(kAboveFloor);
                     failures += ok ? 0u : 1u;
-                    std::cout << std::format("  [FLOOR] {} {} cycle {}: holds {} B, {} B above the floor{}\n",
+                    std::cout << std::format("  [FLOOR] {} {} after {} cycle(s): held {} B, same-device closed floor {} B, "
+                                             "window retains {} B, device floor changes by {} B from its first present{}\n",
                                              ModeName(mode),
                                              unseen == SW_HIDE ? "hidden" : "minimized",
-                                             cycle,
+                                             cycles,
                                              held,
+                                             floor,
                                              above,
+                                             static_cast<int64_t>(floor) - static_cast<int64_t>(firstFloor),
                                              ok ? "" : "  OVER 256 KiB");
-                    ShowWindow(application.Hwnd(), SW_SHOWNOACTIVATE);
-                    application.Pump();
-                    SettleFrames({&application});
-                }
-            });
-        OnCleanThread([&]
+                });
+        OnCleanThreadWithRetainedNativeStack([&]
         {
-            Application big(mode, false);
+            auto big              = std::make_unique<Application>(mode, false);
             uint64_t hiddenBeside = 0u;
             uint64_t trims        = 0u;
             {
                 auto other = std::make_unique<Application>(Mode::HwndSwapChain, false, SIZE{320, 200});
-                SettleFrames({&big, other.get()});
-                ShowWindow(big.Hwnd(), SW_HIDE);
-                big.Pump();
-                SettleFrames({&big, other.get()});
+                SettleFrames({big.get(), other.get()});
+                big->Hide();
+                Require(big->Host().DebugGetSwapChainSizeForTest().cx == 0, "hiding beside a shown window releases the hidden window's chain");
+                SettleFrames({big.get(), other.get()});
                 hiddenBeside = Video().localUsageBytes;
                 const WorkCounterScope scope;
                 other.reset(); // the shown window closes; the hidden one stays
-                big.Pump();
+                big->Pump();
                 trims = scope.Delta().memory.deviceTrims;
             }
-            SettleFrames({&big});
-            const uint64_t held = Video().localUsageBytes;
-            const int64_t above = static_cast<int64_t>(held) - static_cast<int64_t>(floor);
-            const bool ok       = above <= static_cast<int64_t>(kAboveFloor) && trims == 1u;
+            SettleFrames({big.get()});
+            const uint64_t held  = Video().localUsageBytes;
+            const uint64_t floor = closeAndMeasure(big);
+            const int64_t above  = static_cast<int64_t>(held) - static_cast<int64_t>(floor);
+            const bool ok        = above <= static_cast<int64_t>(kAboveFloor) && trims == 1u;
             failures += ok ? 0u : 1u;
-            std::cout << std::format(
-                "  [FLOOR] {} hidden beside a shown window: {} B; after that window closed: holds {} B, {} B above the floor, trims {}{}\n",
-                ModeName(mode),
-                hiddenBeside,
-                held,
-                above,
-                trims,
-                ok ? "" : "  FAIL");
-            ShowWindow(big.Hwnd(), SW_SHOWNOACTIVATE);
-            big.Pump();
+            std::cout << std::format("  [FLOOR] {} hidden beside a shown window: {} B; after that window closed: holds {} B, same-device closed floor {} B, "
+                                     "window retains {} B, device floor changes by {} B from its first present, trims {}{}\n",
+                                     ModeName(mode),
+                                     hiddenBeside,
+                                     held,
+                                     floor,
+                                     above,
+                                     static_cast<int64_t>(floor) - static_cast<int64_t>(firstFloor),
+                                     trims,
+                                     ok ? "" : "  FAIL");
         });
     }
     Require(failures == 0u, "a minimized or hidden window holds at most 256 KiB above its device's floor, also after the last shown window closes");
