@@ -1594,14 +1594,15 @@ hardware, hidden residency), the retained-cache rows and every `G13` memory budg
 [memory metrics](../Core/Core_PerformanceAndResources.md#g13-budget-lines)). Both runners add a heap walk to each memory
 sample (W9.5, `Tests/Support/Support.Tests.HeapWalk.h`; see
 [heap retention](../Core/Core_PerformanceAndResources.md#heap-retention)), taken after the run's resource tracker was
-swept, with the walk taken before the sweep beside each phase sample. The walk locks and walks only the heaps whose lock is
-known to exclude other threads (the process heap and every heap with its low-fragmentation front end on); `HeapLock` excludes
-nobody from a heap created with `HEAP_NO_SERIALIZE`, and no documented call tells how a heap was created, so every other heap
-is listed, never walked, counted in `skipped` and in no figure. Each heap's query, lock, walk and unlock run under a
+swept, with the walk taken before the sweep beside each phase sample. Ordinary samples lock and walk the process heap.
+A test may additionally supply a private serialized heap it owns. The probe lists other heaps in `skipped` and leaves their
+bytes out of its figures. Low-fragmentation compatibility is diagnostic because the hosted ARM64 replay reported it for a
+heap created with `HEAP_NO_SERIALIZE`. Each admitted heap's query, lock, walk and unlock run under a
 structured exception handler that catches access faults, and each walk is bounded: a heap whose query, lock or walk faults
 (one destroyed under the walk) or whose walk does not end is counted in `faulted` or `bounded`, its figures are dropped,
 its lock is released if it was taken, and the other heaps are still walked. The probe's test raises an access violation in
-the middle of the walk of a locked heap of its own and shows exactly that. What the probe guarantees: the figures of a
+the middle of the walk of a locked heap of its own and shows exactly that. It also checks that the same private heap is skipped
+until its owner supplies the handle. What the probe guarantees: the figures of a
 walked heap are those of a heap no other thread changed during its walk, and every listed heap is walked, skipped, faulted
 or bounded, which each sample states. What it does not: bytes in a skipped heap are in no figure, so a receipt states the
 heaps skipped beside every figure; a heap destroyed while it is walked may be read without a fault (its memory reused);
@@ -1618,7 +1619,7 @@ verdict. Those three memory figures are printed verdicts, met or NOT MET, and ne
 their margins are 1 % to 25 % of the bounds. What fails a test, the judged receipt command and the suite's gate check is a measurement that is not valid: a heap that
 faulted, was bounded or whose walk failed in any walk of the run (the walks taken between two samples included), a change of
 the set of skipped heaps during a run, more heaps than the probe lists, or a debugger attached to the process
-(`IsDebuggerPresent`, under which every heap but the process heap loses its low-fragmentation front end and is skipped).
+(`IsDebuggerPresent`).
 
 The determinism gate runs every built fixture twice on each of its hosts at every WARP variant (the embedded host in
 the Embedded suite, the window host in the Rendering suite) except a variant declared receipt-only: a full-size scene too

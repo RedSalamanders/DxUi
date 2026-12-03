@@ -32,25 +32,26 @@ using DxUi::TestSupport::HeapWalkSample;
 // on the process heap, through the C++ allocator, which is where DxUi's allocations go (inexact by what other threads do).
 __declspec(noinline) inline void TestHeapWalkProbeMeasuresKnownAllocations()
 {
-    const auto walk = []
+    const auto walk = [](HANDLE ownedSerializedHeap = nullptr)
     {
         auto sample = std::make_unique<HeapWalkSample>();
-        DxUi::TestSupport::WalkProcessHeaps(*sample);
-        Check(sample->taken && sample->failed == 0u && ! sample->truncated, "the heap walk completes on every heap");
+        DxUi::TestSupport::WalkProcessHeaps(*sample, ownedSerializedHeap);
+        Check(sample->taken && sample->failed == 0u && ! sample->truncated, "the admitted heap walks complete");
         return sample;
     };
 #if defined(__SANITIZE_ADDRESS__)
     // AddressSanitizer serves HeapAlloc on every heap from its own allocator, as it does the C++ allocator: a known allocation
-    // never reaches a heap the walk lists, so the exact checks below cannot hold here. Asserted instead: every heap walks, and
+    // never reaches a heap the walk lists, so the exact checks below cannot hold here. The owned heap is still walked, and
     // 2,000 known blocks of 1,000 B move the walk's live bytes by less than a quarter of their size.
     {
         const wil::unique_hheap heap(HeapCreate(0u, 0u, 0u));
         Check(heap != nullptr, "the probe's private test heap");
         std::vector<void*> known(2'000u, nullptr);
-        const auto before = walk();
+        const auto before = walk(heap.get());
         for (void*& block : known)
             block = HeapAlloc(heap.get(), 0u, 1'000u);
-        const auto after = walk();
+        const auto after = walk(heap.get());
+        Check(FindHeap(*before, heap.get()) && FindHeap(*after, heap.get()), "the probe walks the owned serialized heap under AddressSanitizer");
         for (void* block : known)
             static_cast<void>(HeapFree(heap.get(), 0u, block));
         const int64_t seen = Delta(after->total.liveBytes, before->total.liveBytes);
@@ -77,17 +78,17 @@ __declspec(noinline) inline void TestHeapWalkProbeMeasuresKnownAllocations()
     blocks.reserve(4'000u);
     const auto cycle = [&](size_t count, size_t bytes, const char* what)
     {
-        const auto before = walk();
+        const auto before = walk(privateHeap.get());
         for (size_t index = 0u; index < count; ++index)
         {
             blocks.push_back(HeapAlloc(privateHeap.get(), 0u, bytes));
             Check(blocks.back() != nullptr, "a known test block is allocated");
         }
-        const auto allocated = walk();
+        const auto allocated = walk(privateHeap.get());
         for (void* block : blocks)
             Check(HeapFree(privateHeap.get(), 0u, block) != FALSE, "a known test block is freed");
         blocks.clear();
-        const auto freed            = walk();
+        const auto freed            = walk(privateHeap.get());
         const HeapWalkFigures a     = figuresOf(*before);
         const HeapWalkFigures b     = figuresOf(*allocated);
         const HeapWalkFigures c     = figuresOf(*freed);
@@ -120,7 +121,7 @@ __declspec(noinline) inline void TestHeapWalkProbeMeasuresKnownAllocations()
         return std::tuple{a, b, c};
     };
     static_cast<void>(cycle(4'000u, 64u, "small blocks"));
-    Check(FindHeap(*walk(), privateHeap.get())->lowFragmentation, "the private test heap has its low-fragmentation front end");
+    Check(FindHeap(*walk(privateHeap.get()), privateHeap.get())->lowFragmentation, "the private test heap has its low-fragmentation front end");
     const auto [retainBefore, retainAllocated, retainFreed] = cycle(2'000u, 1'000u, "1,000 B blocks");
     // The heap may decommit a page of its own bookkeeping meanwhile: 64 KB of tolerance on the committed figure.
     Check(retainFreed.committedBytes + 65'536u >= retainAllocated.committedBytes &&
@@ -164,9 +165,8 @@ __declspec(noinline) inline void TestHeapWalkProbeMeasuresKnownAllocations()
 #endif
 }
 
-// What the probe promises about the heaps it does not walk (Support.Tests.HeapWalk.h). A heap created with HEAP_NO_SERIALIZE
-// takes HeapLock and excludes nobody: it is listed, never walked, counted in `skipped`, and its bytes are in no figure. A
-// handle that is no heap (reserved address space that faults on any access) answers no query and is skipped. An access
+// The probe lists a heap created with HEAP_NO_SERIALIZE and counts it as skipped without touching it. It also skips an
+// unregistered private heap configured for low fragmentation and an unrecognized handle to reserved address space. An access
 // violation raised while a heap of the test's own is locked and half walked is caught: that heap is counted faulted with no
 // figure, its lock is released, every other heap is still walked and the process goes on.
 __declspec(noinline) inline void TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers()
@@ -223,16 +223,20 @@ __declspec(noinline) inline void TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthe
               "a handle that is no heap answers no query: it is skipped, never locked nor walked");
     }
     {
-        // The handler's own path: an access violation raised in the middle of the walk of a locked heap of the test's own (its
-        // low-fragmentation front end on, so it is walked), after its first entry was counted.
+        // The test owns this serialized heap. Raise an access violation after the walk counts its first entry.
         wil::unique_hheap owned(HeapCreate(0u, 0u, 0u));
         Check(owned != nullptr, "a heap of the test's own for the fault");
         ULONG lowFragmentation = 2u;
         static_cast<void>(HeapSetInformation(owned.get(), HeapCompatibilityInformation, &lowFragmentation, sizeof(lowFragmentation)));
         void* const block = HeapAlloc(owned.get(), 0u, 4'096u);
         Check(block != nullptr, "a block of that heap");
-        DxUi::TestSupport::HeapWalkDetail::g_raiseAccessViolationInWalkOf = owned.get();
         DxUi::TestSupport::WalkProcessHeaps(*sample);
+        const auto* const unregistered = find(owned.get());
+        Check(unregistered && unregistered->outcome == HeapWalkOutcome::Skipped && ! unregistered->walked,
+              "a private heap needs explicit proof even when configured for low fragmentation");
+
+        DxUi::TestSupport::HeapWalkDetail::g_raiseAccessViolationInWalkOf = owned.get();
+        DxUi::TestSupport::WalkProcessHeaps(*sample, owned.get());
         DxUi::TestSupport::HeapWalkDetail::g_raiseAccessViolationInWalkOf = nullptr;
         const DxUi::TestSupport::HeapWalkHeap* const heap                 = find(owned.get());
         // The lock was released by the handler: another thread takes it (it would wait forever on a lock left held; the
@@ -405,7 +409,7 @@ __declspec(noinline) inline void TestHeapWalkNamesEveryHeapItSkips()
         HeapCounts(DxUi::TestSupport::CountsOf(*before)),
         HeapCounts(DxUi::TestSupport::CountsOf(*after)));
     Check(heap != nullptr && heap->outcome == HeapWalkOutcome::Skipped && heap->figures.liveBytes == 0u,
-          "a serialized heap whose front end is off is skipped: nothing is read from it");
+          "an unregistered private heap is skipped and its bytes stay out of the figures");
     Check(after->skipped == before->skipped + 1u && after->skippedSet != before->skippedSet, "the skipped heap is counted and named in the sample");
     Check(liveSeen < 4'000'000, "its 8 MB are in no figure (the growth the skipped set exposes)");
     // The set changed between two walks: a run holding both is not a valid measurement.

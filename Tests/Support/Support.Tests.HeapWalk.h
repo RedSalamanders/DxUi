@@ -22,18 +22,17 @@
 //   no entry lists). `unlistedCommittedBytes` is that last part with the region headers.
 //
 // Which heaps it walks, and what is guaranteed (documented API only; no heap structure is read):
-// - HeapLock excludes other threads only from a serialized heap. On a heap created with HEAP_NO_SERIALIZE it returns TRUE and
-//   excludes nobody (the documentation leaves its result undefined there), and no documented call tells how a heap was
-//   created. A heap is therefore locked and walked only when its serialization is established: the process heap
-//   (GetProcessHeap; the system's own threads use it concurrently, and HEAP_NO_SERIALIZE is documented as not to be used on
-//   it) and every heap whose low-fragmentation front end is on (HeapCompatibilityInformation 2: Windows does not enable it on
-//   a heap created with HEAP_NO_SERIALIZE). Every other heap is listed with its handle, never locked nor walked, and counted
-//   in `skipped`; its bytes are in no figure. The figures of a walked heap are those of a heap no other thread allocated in
+// - HeapLock excludes other threads only from a serialized heap. Its behavior on HEAP_NO_SERIALIZE heaps is undefined.
+//   Normal samples walk the process heap, which the system uses concurrently. A test may also supply a live private heap it
+//   created with serialization enabled and whose callers serialize their accesses. HeapCompatibilityInformation describes
+//   the front end of an admitted heap. Hosted ARM64 reported 2 for a heap created with HEAP_NO_SERIALIZE, so the value cannot
+//   establish serialization. Every other heap is listed with its handle, never locked nor walked, and counted in `skipped`.
+//   Its bytes are in no figure. The figures of a walked heap are those of a heap no other thread allocated in
 //   or freed into during its walk.
 // - Nothing is read from a skipped heap. No documented call reads a heap's size without its serialization: HeapWalk,
 //   HeapCompact and HeapValidate take the lock a HEAP_NO_SERIALIZE heap does not have, and the documentation of HeapSummary
 //   (Windows 10 build 20348) says nothing about locking or serialization, so it gives no guarantee either. A skipped heap can
-//   therefore hold growth no heap figure shows (a serialized heap of a fixed size, whose front end is never on, is one: the test
+//   therefore hold growth no heap figure shows (an unregistered serialized heap is one: the test
 //   TestHeapWalkNamesEveryHeapItSkips holds 8 MB in one). What the probe gives instead: every sample carries the count and the
 //   identity of the skipped heaps (skippedSet) beside its figures, and a run is not a valid measurement when that set changes
 //   between two of its walks (a heap created or destroyed in the run, which then held or returned bytes unseen); a heap that
@@ -269,20 +268,23 @@ inline HANDLE g_raiseAccessViolationInWalkOf = nullptr;
 }
 
 // Whether a heap's lock is known to exclude other threads (Support.Tests.HeapWalk.h, top). Under the caller's handler.
-[[nodiscard]] inline bool SerializationEstablished(HANDLE handle, HeapWalkHeap& heap) noexcept
+[[nodiscard]] inline bool SerializationEstablished(HANDLE handle, HANDLE ownedSerializedHeap, HeapWalkHeap& heap) noexcept
 {
-    heap.processHeap    = handle == GetProcessHeap();
+    heap.processHeap = handle == GetProcessHeap();
+    if (! heap.processHeap && (ownedSerializedHeap == nullptr || handle != ownedSerializedHeap))
+        return false;
+
     ULONG compatibility = 0u;
     SIZE_T returned     = 0u;
     if (HeapQueryInformation(handle, HeapCompatibilityInformation, &compatibility, sizeof(compatibility), &returned) != FALSE)
         heap.lowFragmentation = compatibility == 2u;
-    return heap.processHeap || heap.lowFragmentation;
+    return true;
 }
 } // namespace HeapWalkDetail
 
 // One heap, guarded: decides, locks, walks and unlocks it under a structured exception handler (no object with a destructor
 // lives in this frame). `heap.outcome` says what became of it. Usable on any handle, a stale one included.
-inline void WalkOneHeap(HANDLE handle, HeapWalkHeap& heap, HeapWalkHistograms& histograms) noexcept
+inline void WalkOneHeap(HANDLE handle, HeapWalkHeap& heap, HeapWalkHistograms& histograms, HANDLE ownedSerializedHeap = nullptr) noexcept
 {
     heap         = HeapWalkHeap{};
     heap.handle  = reinterpret_cast<uintptr_t>(handle);
@@ -291,7 +293,7 @@ inline void WalkOneHeap(HANDLE handle, HeapWalkHeap& heap, HeapWalkHistograms& h
     bool locked  = false;
     __try
     {
-        if (! HeapWalkDetail::SerializationEstablished(handle, heap))
+        if (! HeapWalkDetail::SerializationEstablished(handle, ownedSerializedHeap, heap))
             heap.outcome = HeapWalkOutcome::Skipped;
         else if (HeapLock(handle) != FALSE) // a serialized heap that refuses its lock is gone or no heap: Faulted
         {
@@ -329,8 +331,8 @@ inline void WalkOneHeap(HANDLE handle, HeapWalkHeap& heap, HeapWalkHistograms& h
     heap.walked = true;
 }
 
-// Walks the heaps of the process into `sample`. Allocates nothing; the caller owns the storage (about 10 KB).
-inline void WalkProcessHeaps(HeapWalkSample& sample) noexcept
+// Samples the heap roster without allocating. The caller owns the storage and any explicitly admitted serialized heap.
+inline void WalkProcessHeaps(HeapWalkSample& sample, HANDLE ownedSerializedHeap = nullptr) noexcept
 {
     sample                 = HeapWalkSample{};
     sample.debuggerPresent = IsDebuggerPresent() != FALSE;
@@ -343,7 +345,7 @@ inline void WalkProcessHeaps(HeapWalkSample& sample) noexcept
     {
         HeapWalkHeap& heap = sample.perHeap[index];
         HeapWalkHistograms histograms;
-        WalkOneHeap(heaps[index], heap, histograms);
+        WalkOneHeap(heaps[index], heap, histograms, ownedSerializedHeap);
         switch (heap.outcome)
         {
             case HeapWalkOutcome::Skipped:

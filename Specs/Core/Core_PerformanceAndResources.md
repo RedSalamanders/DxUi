@@ -2085,14 +2085,13 @@ It counts, as HeapWalk reports them:
 - free-but-committed bytes: committed bytes minus live blocks and their headers. Besides the listed free blocks this holds
   committed pages that no entry lists, such as an emptied low-fragmentation subsegment the heap keeps.
 
-Only a heap whose lock is known to exclude other threads is locked and walked: the process heap, and every heap whose
-low-fragmentation front end is on (Windows does not enable it on a heap created with `HEAP_NO_SERIALIZE`, on which `HeapLock`
-succeeds and excludes nobody). Every other heap is listed, never walked, counted as skipped and in no figure; the figures the
-gate judges are those of the walked heaps. Nothing is read from a skipped heap: no documented call reads a heap without its
-serialization (`HeapWalk`, `HeapCompact` and `HeapValidate` take the lock such a heap lacks, and the documentation of
-`HeapSummary` says nothing about locking or serialization), so a skipped heap can hold growth no heap figure shows; a
-serialized heap of a fixed size, whose front end is never on, is one (`TestHeapWalkNamesEveryHeapItSkips` holds 8 MB in
-one). Every sample, and every walk taken between two samples, therefore states the heaps listed, walked, skipped, faulted,
+Ordinary samples lock and walk the process heap. A test may also supply the handle of a live private heap it created with
+serialization enabled and whose callers serialize their accesses. The ARM64 replay reported low-fragmentation compatibility
+for a heap created with `HEAP_NO_SERIALIZE`. The probe records compatibility for admitted heaps and establishes admission
+from ownership. [Windows heap-lock contract](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heaplock).
+The probe lists every other heap as skipped and reads no figures from it. `TestHeapWalkNamesEveryHeapItSkips` demonstrates
+that a serialized heap outside the sampled set can hold 8 MB. Every sample, and every walk taken between two samples,
+states the heaps listed, walked, skipped, faulted,
 bounded and failed, whether a debugger was attached, and the identity of the skipped heaps (each sample lists their
 handles); a heap skipped for a whole run shows only in private bytes, sampled beside. A run is not a valid measurement, and
 its gate check and the command that writes its receipt fail without judging any figure, when any of its walks faulted, was
@@ -2107,6 +2106,9 @@ and a heap destroyed while it is walked may be read without a fault; the probe c
 process heap, so the probe sees only what system code allocates there and no ASan figure is judged.
 Heap figures are advisory, like private bytes and working set: the determinism gate never compares them and no counted
 field depends on them.
+
+Earlier receipts retain the heap population of their source revision. A paired memory comparison samples the same heap
+population policy on both sides.
 
 The gate of `W9.5` has three clauses; [the W9.5 receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.5/README.md)
 records each figure with its verdict. The developer decided on 29 November 2026 that a native host keeps its device while

@@ -439,10 +439,9 @@ present from the trace provider's test sink; the presented image must show a dra
 
 Every memory sample of both runners carries a heap walk (`Support.Tests.HeapWalk.h`, plan item `W9.5`): live, listed
 free, free-but-committed, committed and reserved heap bytes, taken after a sweep of the run's resource tracker, with the
-unswept walk beside each phase sample. It walks only the heaps whose lock excludes other threads (the process heap and
-the low-fragmentation heaps), reads nothing from the others (no documented call reads a heap without its serialization) and
-counts and names them as skipped, guards each walk and counts a heap it faulted on, could not finish or whose walk failed;
-the header states what is and is not guaranteed. Every sample and every walk between samples carries those counts, whether
+unswept walk beside each phase sample. Ordinary samples walk the process heap. A test may also admit a private serialized
+heap it owns. The probe lists the other heaps as skipped and records walk faults, bounds and errors.
+Every sample and every walk between samples carries those counts, whether
 a debugger was attached and the identity of the skipped heaps. It is advisory, like private bytes, and never compared by
 the determinism gate. The heap gate is judged on the hardware adapter and its memory figures are printed verdicts that fail
 no test; WARP's are recorded, not judged. What fails a test and the commands below is a measurement that is not valid: a
