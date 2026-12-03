@@ -35,6 +35,8 @@ using DxUi::TestSupport::PresentedWindowImage;
 constexpr LONG kWidthPx  = 192;
 constexpr LONG kHeightPx = 128;
 constexpr COLORREF kBackdrop{RGB(0xF0, 0x80, 0x00)};
+// The FX1 fixture contains fractional alpha. Black preserves its premultiplied color without an extra rounding step.
+constexpr COLORREF kFx1Backdrop{RGB(0, 0, 0)};
 // Four disjoint rectangles; everything else is the background.
 constexpr std::array<RECT, 4u> kRects{{{8, 8, 48, 40}, {56, 8, 96, 40}, {104, 8, 144, 40}, {8, 56, 48, 88}}};
 constexpr uint32_t kBackground = 0x204060u; // 0xRRGGBB
@@ -139,7 +141,7 @@ private:
 
 // The presented image once two reads in a row agree: the compositor may show a presented frame one compositor frame late, so
 // a single read can be the frame before (within the capture's frame budget).
-[[nodiscard]] PresentedCaptureStatus ReadSettledImage(HWND hwnd, PresentedWindowImage& out)
+[[nodiscard]] PresentedCaptureStatus ReadSettledImage(HWND hwnd, PresentedWindowImage& out, COLORREF backdrop = kBackdrop)
 {
     PresentedWindowImage last;
     bool haveLast = false;
@@ -152,7 +154,7 @@ private:
         return same;
     },
                                                     out,
-                                                    kBackdrop);
+                                                    backdrop);
 }
 
 // The window frame verifier is these tests' instrument (its reference is what the presented image is compared with), so it is on
@@ -413,15 +415,15 @@ struct Box final
 
 // After a partial present, the presented image equals the whole frame the window verifier painted for that frame (composed
 // over the capture's backdrop in composition mode). Returns the presented image.
-[[nodiscard]] PresentedWindowImage RequirePresentedEqualsReference(HWND hwnd, bool composition, const char* what)
+[[nodiscard]] PresentedWindowImage RequirePresentedEqualsReference(HWND hwnd, bool composition, const char* what, COLORREF backdrop = kBackdrop)
 {
     DxUi::WindowHostBitmapCapture reference;
     Require(DxUi::Detail::GetLastWindowFrameReferenceForTest(hwnd, reference), "the window verifier checked the partial frame (its reference exists)");
     const PresentedWindowImage expected =
-        DxUi::TestSupport::ComposeOverBackdrop(reference.widthPx, reference.heightPx, reference.bgraPixels, composition, kBackdrop);
+        DxUi::TestSupport::ComposeOverBackdrop(reference.widthPx, reference.heightPx, reference.bgraPixels, composition, backdrop);
     PresentedWindowImage image;
     const PresentedCaptureStatus status = DxUi::TestSupport::WaitForPresentedFrame(
-        hwnd, [&](const PresentedWindowImage& shown) { return CountDifferences(shown, expected) == 0u; }, image, kBackdrop);
+        hwnd, [&](const PresentedWindowImage& shown) { return CountDifferences(shown, expected) == 0u; }, image, backdrop);
     if (status != PresentedCaptureStatus::Captured)
         std::cerr << std::format("    [W4.9] {}: {}: {} differences against the whole frame (status: {})\n",
                                  what,
@@ -525,7 +527,7 @@ Outcome RunFx1Case(bool forceWarp, DxUi::WindowHost::PresentationMode mode, Fx1T
         scene->Step(context, phase, 0u); // focuses the editable (warm) or the multiline field
         pumpUntil(settled);
         PresentedWindowImage previous;
-        Require(ReadSettledImage(window->Hwnd(), previous) == PresentedCaptureStatus::Captured, "the focused FX1 field is read");
+        Require(ReadSettledImage(window->Hwnd(), previous, kFx1Backdrop) == PresentedCaptureStatus::Captured, "the focused FX1 field is read");
         for (size_t flip = 0u; flip < kFlipsPerField; ++flip)
         {
             const bool shown = host.DebugIsCaretClockVisibleForTest();
@@ -535,11 +537,12 @@ Outcome RunFx1Case(bool forceWarp, DxUi::WindowHost::PresentationMode mode, Fx1T
             PresentedWindowImage presented;
             if (work.frame.presentsPartial != 0u)
             {
-                presented = RequirePresentedEqualsReference(window->Hwnd(), composition, caseName);
+                Require(host.DebugGetLastPresentResult() == S_OK, "the FX1 region was presented successfully");
+                presented = RequirePresentedEqualsReference(window->Hwnd(), composition, caseName, kFx1Backdrop);
                 ++totals.partialChecked;
             }
             else
-                Require(ReadSettledImage(window->Hwnd(), presented) == PresentedCaptureStatus::Captured, "the FX1 frame is read");
+                Require(ReadSettledImage(window->Hwnd(), presented, kFx1Backdrop) == PresentedCaptureStatus::Captured, "the FX1 frame is read");
             const Box ink        = DifferenceBox(previous, presented);
             const uint64_t bound = (ink.Width() + 2u) * (ink.Height() + 2u);
             ++totals.flips;

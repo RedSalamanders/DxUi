@@ -2591,6 +2591,7 @@ SessionSeries RunWindowSession(Session session, float step, WindowHost::Presenta
             // (a whole reference paint and a readback per frame cost about 100 ms in the ASan Debug program).
             if (k == 201u)
                 Detail::SetPaintRegionVerificationForTest(false);
+            Require(AwaitFrameCreditForTest(host), "the session takes a frame credit before the step's input");
             const Detail::WorkCounterScope scope;
             if (const std::optional<PointerEvent> event = scene.Apply(k))
             {
@@ -2605,8 +2606,7 @@ SessionSeries RunWindowSession(Session session, float step, WindowHost::Presenta
             }
             // The messages the host posted to itself, without the timers (time reaches it only through the steps). WM_PAINT comes
             // when nothing else is queued and stays until the window is painted, so the pump stops there. The step's invalid
-            // rectangle is then rendered as one frame that waits for its present credit (as the region scenario does), so every
-            // step is one frame whatever the frame pacer would have coalesced.
+            // rectangle is then rendered using the credit already held, so every changed step is one frame.
             MSG message{};
             while (PeekMessageW(&message, hwnd, 0u, 0u, PM_REMOVE) != FALSE && message.message != WM_PAINT)
                 if (message.message != WM_TIMER)
@@ -2670,7 +2670,7 @@ void CheckWindowScrolledLabels(Session session, float step)
     {
         const SessionSeries series = RunWindowSession(session, step, mode, kWindowLabelSteps, kWindowLabels);
         PrintSession(std::format("window ({}), {} by {:.4} DIP, {} steps", NameOf(mode), NameOf(session), step, kWindowLabelSteps), series);
-        Require(series.wholeFrames == 0u, "every step of the scroll presents a region");
+        Require(series.regionFrames == kWindowLabelSteps && series.wholeFrames == 0u, "every step of the scroll presents a region");
         static_cast<void>(CheckDxUiTestResult(series.entries[99] <= kScrolledLabelsBound && series.Most(99u) <= kScrolledLabelsBound,
                                               "a region-only scroll of labels keeps the table bounded by the labels it shows"));
     }

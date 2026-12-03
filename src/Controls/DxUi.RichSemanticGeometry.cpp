@@ -2820,6 +2820,7 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     const auto same = [&](const State& state)
     {
         return state.factory.get() == factory && state.document == document && SameOptions(state.options, options) && state.imageResources == images &&
+               state.imageEpochs.typography == epochs.typography &&
                (! state.images || (state.images->targetIdentity == raster && state.imageEpochs == epochs)) &&
                (! state.hasScripts || state.scriptTarget.get() == raster) &&
                (! state.native || (state.native->drawing.get() == drawing && state.native->epochs == epochs &&

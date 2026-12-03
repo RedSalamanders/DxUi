@@ -2497,12 +2497,12 @@ each of its 1,000 cells compared the whole table before, 6.5 million units). A S
 column's natural and minimum width, measured unwrapped at 1,048,576 DIP, and the widest leading-aligned cell's layout, its
 probe) carry from the published generation into the next one, as prepared objects do: the published geometry keeps them
 (per column four widths and at most one probe layout, for its own generation only), the oracle's fresh scene carries
-nothing, and a carry needs the same DirectWrite factory, layout options equal apart from the width while both widths stay
-below the measuring width, a table whose top-level block the semantic builder reused from the previous publication (so its
-display text, spans, runs and enclosing task state are unchanged), the same recorded table source, and no image, formula or
-diagram inside the table. Otherwise the table is measured again (`rich.tableProbeLayouts`). A width step therefore measures
-no cell and lays only the drawn cells again (`rich.tableCellLayouts`; changing a layout's width costs as much as creating
-it on this Windows build, `W6.1`). Each change of an input is tested against a geometry prepared with no previous
+nothing, and a carry needs the same DirectWrite factory and typography generation, layout options equal apart from the width
+while both widths stay below the measuring width, a table whose top-level block the semantic builder reused from the previous
+publication (so its display text, spans, runs and enclosing task state are unchanged), the same recorded table source, and no
+image, formula or diagram inside the table. Otherwise the table is measured again (`rich.tableProbeLayouts`). A width step
+therefore measures no cell and lays only the drawn cells again (`rich.tableCellLayouts`; changing a layout's width costs as
+much as creating it on this Windows build, `W6.1`). Each change of an input is tested against a geometry prepared with no previous
 generation (`TestRichTableMeasurementsAreNeverStale`). A carried table's cells still take one block step each, so a turn
 stays bounded by its block steps (`TestRichTableTurnsAreBoundedWhenCarried`). On `FX8`, table layouts created per
 one-character insert or Enter outside the table are 0 in the Subtle presentation (1,005 measurements before), units
