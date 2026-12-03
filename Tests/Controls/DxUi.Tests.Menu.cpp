@@ -12605,6 +12605,68 @@ void TestDescribedMenuDrawsItsDescriptionAgainAfterDeviceLoss()
     Require(closed && WaitForWindowDestroyed(popup), "device loss menu closes");
 }
 
+// W3.6: a menu popup is a paced native host. With its frame-latency credit taken first through the diagnostics seam (as the
+// FX4 runner does before each keyboard step), the WM_PAINT a key causes renders and presents in the pump that follows,
+// exactly once, and never defers to a paced frame. The seam refuses a window that is not a menu popup.
+void TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce()
+{
+    using namespace DxUi;
+    AttachedHostWindow owner;
+    Require(! DebugWaitForContextMenuPopupFrameCreditForTest(nullptr, 0u) && ! DebugWaitForContextMenuPopupFrameCreditForTest(owner.Hwnd(), 0u),
+            "the popup credit seam refuses a window that is not a menu popup");
+    std::vector<MenuFlyoutItem> items;
+    for (int index = 0; index < 8; ++index)
+        items.push_back(MenuFlyoutItem{.text = std::format(L"Credit row {}", index + 1), .commandId = 9701 + index});
+    ContextMenuSessionCallbacks callbacks{};
+    callbacks.focusFirstNavigableItem = true;
+    bool closed                       = false;
+    const POINT anchor                = ClientScreenPointForTest(owner.Hwnd(), 20, 20, "credit seam menu anchor maps to screen");
+    Require(ContextMenu::ShowAsync(owner.Hwnd(), anchor, items, owner.Host().GetTheme(), [&](std::optional<int>) noexcept { closed = true; }, callbacks),
+            "credit seam menu opens");
+    const HWND popup = WaitForOwnedContextMenuPopupWindowByFirstItemText(owner.Hwnd(), items.front().text);
+    Require(popup != nullptr, "credit seam menu appears");
+    const auto dismiss = wil::scope_exit([&]() noexcept
+    {
+        if (IsWindow(popup) != FALSE)
+            SendMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0);
+    });
+    // Every posted and sent message but timers (they depend on the real clock), as the FX4 runner pumps a step.
+    const auto pump = []() noexcept
+    {
+        constexpr UINT kSystemTimer = 0x0118u;
+        MSG message{};
+        for (size_t count = 0u; count < 4096u; ++count)
+        {
+            if (! PeekMessageW(&message, nullptr, 0u, WM_TIMER - 1u, PM_REMOVE) && ! PeekMessageW(&message, nullptr, kSystemTimer + 1u, 0xFFFFu, PM_REMOVE))
+                break;
+            static_cast<void>(DispatchQueuedMessageForTest(message));
+        }
+    };
+    pump();
+    for (size_t step = 0u; step < 6u; ++step)
+    {
+        // The owner is a paced host too: it holds its credit, so any paint of its own in the step renders and defers nothing.
+        Require(AwaitFrameCreditForTest(owner.Host()), "the owner host takes a frame credit");
+        while (! DebugWaitForContextMenuPopupFrameCreditForTest(popup, 250u))
+            Require(IsWindow(popup) != FALSE && ! closed, "the popup stays open while its credit comes back");
+        const Detail::WorkCounterScope counters;
+        SendMessageW(popup, WM_KEYDOWN, VK_DOWN, 1);
+        pump();
+        const auto work = counters.Delta();
+        Require(work.popups.menuPopupPaints == 1u && work.frame.pacerDeferredPaints == 0u && work.frame.presentsWithoutCredit == 0u,
+                std::format("key step {} renders the popup once within its pump ({} paints, {} deferred)",
+                            step,
+                            work.popups.menuPopupPaints,
+                            work.frame.pacerDeferredPaints)
+                    .c_str());
+        ContextMenuPopupDebugState state{};
+        Require(DebugGetContextMenuPopupState(popup, state) && state.keyboardIndex == std::optional<size_t>(step + 1u), "each key moves the keyboard row");
+    }
+    SendMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0);
+    owner.PumpMessages();
+    Require(closed && WaitForWindowDestroyed(popup), "credit seam menu closes");
+}
+
 void TestDescribedMenuChoosesContentWidthBelowItsMaximum()
 {
     using namespace DxUi;
@@ -12821,6 +12883,7 @@ void RunMenuDescriptionTests()
     DXUI_RUN_TEST(TestDescribedRowDescriptionKeepsTheSmallFontTabStops);
     DXUI_RUN_TEST(TestBodyAndSmallFormatsAgreeOnWhatOneRowLayoutHoldsForAllItsText);
     DXUI_RUN_TEST(TestDescribedMenuDrawsItsDescriptionAgainAfterDeviceLoss);
+    DXUI_RUN_TEST(TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce);
     DXUI_RUN_TEST(TestDescribedMenuChoosesContentWidthBelowItsMaximum);
     DXUI_RUN_TEST(TestModalMenuDispatchesUnrelatedTimerWithSubmenuId);
     DXUI_RUN_TEST(TestMenuDriverThatFailsBeforeItsPopupComesUpStillClosesTheMenu);

@@ -12,7 +12,8 @@
 // -Interactive (the receipt), both under the desktop lease. Every other runner, gate, receipt command and the timing harness
 // skips it with "FX4: interactive, not run". The run sheet is Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md.
 //
-// What each phase gives the gates that name FX4 (counters are those of every step; see the runner for how a step works):
+// What each phase gives the gates that name FX4 (counters are those of every step; see the runner for how a step works and
+// how each step holds the popup's frame-latency credit, W3.6):
 // - open: popups.menuPopupPaints (renders per open; W2.4 "one render per menu open"), popups.backdropCaptures (W5.12),
 //   resources.*.created and text layouts of an open;
 // - keyboard: one VK_DOWN per step, a steady popup frame each: resources.effect / commandList / layer / geometry /

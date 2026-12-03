@@ -6805,6 +6805,23 @@ bool DebugSimulateContextMenuPopupDeviceLoss(HWND hwnd) noexcept
     return true;
 }
 
+bool DebugWaitForContextMenuPopupFrameCreditForTest(HWND hwnd, DWORD timeoutMs) noexcept
+{
+    // The pacer is read and written only on the popup's own thread. Only a window of the popup class has its user data read
+    // as a popup: another window may keep an object of its own there (the test harness's host windows do).
+    if (! hwnd || GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId() || ! IsNativeMenuPopupWindow(hwnd))
+    {
+        return false;
+    }
+    auto* popup = reinterpret_cast<MenuPopup*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (! popup || popup->hwnd != hwnd)
+    {
+        return false;
+    }
+
+    return popup->host.DebugWaitForFrameCreditForTest(timeoutMs);
+}
+
 bool DebugCaptureContextMenuPopupBitmap(HWND hwnd, WindowHostBitmapCapture& outCapture) noexcept
 {
     outCapture = {};

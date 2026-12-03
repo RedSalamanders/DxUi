@@ -94,5 +94,13 @@ An invalidated run fails and writes no receipt, naming the reason:
   anything.
 - `the pointer rests where the menu opened`: move the pointer to the other half of the primary monitor and run again.
 
+**Frame pacing.** A menu popup is a paced native host: its `WM_PAINT` renders and presents only while the popup's host
+holds a frame-latency credit, which comes back when the compositor retires the popup's previous frame; without one the
+paint waits for the popup's paced frame. Every step that renders the popup holds the credit when it starts: an open on the
+new popup's first credit, each keyboard step on the credit the runner takes before the step and outside its counters. So
+each step renders its popup within its own pump, and two runs count the same work whatever the display's timing. A run in
+which a step deferred a popup paint (`phase ... deferred ... popup paint(s) to a paced frame`) or a keyboard step rendered
+nothing (`a keyboard step did not render the popup`) measured nothing: it fails and writes no receipt.
+
 A nondeterministic counter between the two runs fails the gate with the phase, step and counter; it is a defect of the
 fixture or the library, never a reason to drop the counter.

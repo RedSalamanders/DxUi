@@ -544,6 +544,11 @@ void DebugSetContextMenuModalLoopPeekHookForTest(ContextMenuModalLoopPeekHook ho
 // Discards the popup host's graphics device as a lost device would, so its next paint recreates the device resources. The
 // popup must belong to the calling thread.
 [[nodiscard]] bool DebugSimulateContextMenuPopupDeviceLoss(HWND hwnd) noexcept;
+// Tests only (W3.6). The popup host's ControlHost::DebugWaitForFrameCreditForTest: takes a frame-latency credit, waiting at
+// most timeoutMs, so the popup's next WM_PAINT renders at once instead of deferring to its paced frame. The popup must belong
+// to the calling thread. True when the popup's host holds a credit or is unpaced; false when the window is not a menu popup
+// of this thread or no credit came within timeoutMs.
+[[nodiscard]] bool DebugWaitForContextMenuPopupFrameCreditForTest(HWND hwnd, DWORD timeoutMs) noexcept;
 [[nodiscard]] bool DebugFireContextMenuPopupHoverTimer(HWND hwnd) noexcept;
 [[nodiscard]] bool DebugComputeContextMenuPopupPosition(POINT screenPoint,
                                                         float widthDip,

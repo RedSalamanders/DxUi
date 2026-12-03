@@ -405,8 +405,9 @@ Timing stays "not measured" unless it comes from `performance-timing.ps1` on a h
 100 times with the keyboard, an open/close cycle and ten menu sessions in an embedded-only application) is built but
 interactive only, because a menu takes the foreground: ordinary runs print `FX4: interactive, not run`, and it runs only
 with the person's agreement, under the desktop lease (`test.ps1 -Interactive -Suites Menu -Tests
-TestPerformanceFixtureFx4IsDeterministic`, `performance-fixtures.ps1 -Fixture FX4 -Interactive`). It has not run yet; see
-its [run sheet](../Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md). See the receipts of
+TestPerformanceFixtureFx4IsDeterministic`, `performance-fixtures.ps1 -Fixture FX4 -Interactive`). Each of its steps
+renders the popup within the step while the popup's host holds its frame-latency credit, so the paced popup never defers a
+step's paint to a later one; see its [run sheet](../Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md). See the receipts of
 [FX1](../Measurements/PerformanceAndMotion_2026-11-13/FX1/README.md), [FX2](../Measurements/PerformanceAndMotion_2026-11-13/FX2/README.md),
 [FX3](../Measurements/PerformanceAndMotion_2026-11-13/FX3/README.md), [FX5](../Measurements/PerformanceAndMotion_2026-11-13/FX5/README.md) and
 [FX14](../Measurements/PerformanceAndMotion_2026-11-13/FX14/README.md), the

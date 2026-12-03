@@ -342,7 +342,10 @@ interactive entry points, both under the desktop lease and only after the person
 The runner fails, and writes no receipt, when the activation was blocked (the application window cannot take the
 foreground; a popup that is 1 by 1 pixels, differs from its layout rectangle, or is not the foreground window with focus
 and capture) or when the person's input reached the menu (a hovered row, an unexpected keyboard row, a dismissed menu).
-It never moves the pointer. The run sheet is
+It never moves the pointer. A popup is a paced native host (W3.6): every step renders its popup within the step, an open
+on the new popup's first credit and each keyboard step on the credit the runner takes before the step, outside its counters
+(`DebugWaitForContextMenuPopupFrameCreditForTest`), so the popup's `WM_PAINT` never defers to a paced frame; a run in
+which a step deferred a popup paint or a keyboard step rendered nothing fails as unmeasured. The run sheet is
 [`Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md`](../Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md).
 
 **Building a declared fixture.** Every fixture already has its header and catalog line, so fixtures built at the same
