@@ -716,8 +716,7 @@ assumes nothing about pixels outside the rectangles it presents: it never reads 
 rely on this rule: the next native frame is whole (cleared and painted entirely, presented with `Present`) after a new swap
 chain (the first frame), a `ResizeBuffers` or a recreation, a device loss, a DPI change, a changed text antialias mode or
 rendering parameters, a show after a hide, a restore from minimized and `SetNativePresentationVisible(true)`, any present that
-did not return `S_OK` (a failure, or a success status other than `S_OK`, which a flip-model chain on the supported baseline is not
-expected to return: the tests inject one), any render that drew into the back buffer and
+did not return `S_OK` (including `DXGI_STATUS_OCCLUDED`), any render that drew into the back buffer and
 presented nothing (no frame credit, a draw that failed or was aborted because the tree changed under it), an unattributed
 invalidation, a paint region above half the window, and a frame in which text newly escaped its control or a rectangle cut a
 clip-dependent drawing (that frame repaints whole at once). A frame whose caller reads the whole target is whole itself
@@ -730,6 +729,8 @@ keeps the frame credit (frame pacing) and invalidates the window, so the next pa
 present only forces the next frame whole. A consumer that draws into the host's swap chain itself is outside this contract:
 DxUi neither reads nor preserves what it drew, and only a whole frame (`Invalidate`) repaints over it; a consumer that calls
 `RedrawWindow` or `InvalidateRect` gets the rectangles it invalidated repainted, and the whole window for a null rectangle.
+An HWND present that succeeds with `DXGI_STATUS_OCCLUDED` resets the device-recovery backoff, so the next loss starts at
+one frame. A pending composition content commit keeps the backoff until that commit succeeds.
 The scroll rectangle (`DXGI_PRESENT_PARAMETERS::pScrollRect`) is not used: the present parameters are built in one place, where
 it would join the dirty rectangles. Work counters: `frame.presentsPartial`, `frame.presentDirtyRects`, `frame.presentPixels`
 and a `frame.wholeFrames…` counter per reason above. A whole frame counts once, under the first reason recorded for it: a
