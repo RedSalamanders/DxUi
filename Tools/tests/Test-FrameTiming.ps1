@@ -236,6 +236,8 @@ Invoke-TestCase 'admission: decisions on recorded samples (quiet, loaded elsewhe
     Assert-True (-not $sibling.admitted -and $sibling.reasons[0].Contains('sibling')) 'a busy sibling is refused'
     $gpu = & $admit (New-TimingRun) 0.2
     Assert-True (-not $gpu.admitted -and $gpu.reasons[0].Contains('GPU')) 'another process busy on the measured GPU is refused'
+    $noGpu = & $admit (New-TimingRun) $null
+    Assert-True (-not $noGpu.admitted -and ($noGpu.reasons -join ' ').Contains('other-process GPU load was not recorded')) 'a session without a GPU figure is refused'
     $preempted = & $admit (New-TimingRun -RunningPermyriad 9700)
     Assert-True (-not $preempted.admitted -and $preempted.reasons[0].Contains('median')) 'a thread that lost 3% of its frame time is refused'
     $old = New-TimingRun; $old.Remove('interference'); $old.samples.Remove('runningPermyriad')
@@ -389,7 +391,15 @@ Invoke-TestCase 'power plan: an absent or refused High Performance scheme is nev
 function New-TimingRunnerFixture([string] $Root) {
     Copy-Item -LiteralPath (Join-Path $repository 'performance-timing.ps1') -Destination (Join-Path $Root 'performance-timing.ps1')
     New-Item -ItemType Directory -Force -Path (Join-Path $Root 'Tools') | Out-Null
-    foreach ($module in @('FrameTiming.psm1','PerformanceComparison.psm1')) { Copy-Item -LiteralPath (Join-Path $repository "Tools/$module") -Destination (Join-Path $Root "Tools/$module") }
+    foreach ($module in @('FrameTiming.psm1','FrameAttribution.psm1','PerformanceComparison.psm1')) { Copy-Item -LiteralPath (Join-Path $repository "Tools/$module") -Destination (Join-Path $Root "Tools/$module") }
+    Add-Content -LiteralPath (Join-Path $Root 'Tools/FrameAttribution.psm1') -Value @'
+function Invoke-FrameEvidenceChild {
+    param($Executable, $Arguments, $TimeoutSeconds)
+    & $Executable @Arguments | Out-Null
+    return [ordered]@{ exitCode = $LASTEXITCODE; timedOut = $false; stdout = ''; stderr = '' }
+}
+Export-ModuleMember -Function Invoke-FrameEvidenceChild
+'@
     Set-FixtureFile $Root ".build/$fixturePlatform/Release/DxUi.EmbeddedTests.exe" 'synthetic candidate bytes; a function shim runs instead'
     Set-FixtureFile $Root 'baseline/DxUi.EmbeddedTests.exe' 'synthetic baseline bytes; a function shim runs instead'
     foreach ($path in @('Tests/Embedded/Embedded.Tests.FrameTiming.h','Tests/Embedded/Embedded.Tests.Embedded.cpp','Samples/ComplexUi/ComplexUiScene.h','Samples/EmbeddedControls/GraphicsFixture.h')) {
@@ -476,12 +486,20 @@ $native = {
         $global:LASTEXITCODE = 0
         return
     }
+    if ($Flag -eq '--processor-topology') {
+        # Four logical processors on two cores; the quietest is processor 0. Level 0 starts no load, so no child process.
+        [IO.File]::AppendAllText((Join-Path $root 'calls.txt'), "topology`n")
+        [IO.File]::WriteAllText($Output, '{"quietest":{"processor":0},"processors":[{"index":0,"core":0},{"index":1,"core":0},{"index":2,"core":1},{"index":3,"core":1}]}')
+        $global:LASTEXITCODE = 0
+        return
+    }
     [IO.File]::AppendAllText((Join-Path $root 'calls.txt'), "native:${Flag}:${Fixture}:${Phase}:${Adapter}:${Pin}:${Frames}:${Milliseconds}`n")
     $count = @([IO.File]::ReadAllLines((Join-Path $root 'calls.txt')) | Where-Object { $_.StartsWith('native:') }).Count
     $global:LASTEXITCODE = 0
     if ([IO.File]::ReadAllText((Join-Path $root 'mode.txt')) -eq 'fail-third' -and $count -eq 3) { $global:LASTEXITCODE = 7; return }
     if ([IO.File]::ReadAllText((Join-Path $root 'mode.txt')) -eq 'fail-ninth' -and $count -eq 9) { $global:LASTEXITCODE = 9; return }
     $run = [IO.File]::ReadAllText((Join-Path $root 'run-template.json')) | ConvertFrom-Json -AsHashtable
+    $run['fixture'] = $Fixture; $run['phase'] = $Phase.ToLowerInvariant()
     $run['minimumFrames'] = [int]$Frames; $run['minimumSeconds'] = [double]$Milliseconds / 1000.0
     $mode = [IO.File]::ReadAllText((Join-Path $root 'mode.txt'))
     if ($mode -eq 'sibling-loaded' -or ($mode -eq 'reject-first-session' -and $count -le 4)) { $run['interference']['siblingBusy'] = 0.6 }
@@ -567,7 +585,7 @@ Invoke-FixtureCase 'runner: calibration activates High Performance, measures it 
     Assert-Equal 'README.md|receipt.json' ((@(Get-ChildItem -LiteralPath (Join-Path $root 'out') | ForEach-Object Name | Sort-Object)) -join '|') 'the receipt directory holds only the receipt and its explanation'
     Assert-Equal 'DxUi' $receipt.workloadOwner 'library-owned workload'
     Assert-True $receipt.fixture.StartsWith('dxui-') 'library fixture identity'
-    Assert-Equal 6 @($receipt.benchmarkInputs.Keys).Count 'timing input hashes'
+    Assert-Equal 7 @($receipt.benchmarkInputs.Keys).Count 'timing input hashes'
     Assert-True (-not $receipt.sessions[0].runs[0].Contains('raw')) 'the retained receipt embeds no raw report'
     Assert-Equal 'dxui-frame-timing-retained-v1' $receipt.retainedForm 'retained form'
     $raw = $receipt.sessions[0].runs[0].report
@@ -623,6 +641,26 @@ Invoke-FixtureCase 'runner: another process busy on the measured GPU rejects the
     Assert-True ($receipt.sessions[0].otherGpuBusy -gt 0.1) 'the GPU load is still recorded'
 }
 
+Invoke-FixtureCase 'runner: a load-sensitivity session judges its quiet runs on a recorded other-process GPU load' {
+    param($root)
+    New-TimingRunnerFixture $root
+    $calibration = Invoke-TimingRunner $root @{ Purpose = 'Calibration'; Sessions = 5; SkipBuild = $true }
+    Assert-Equal 0 $calibration.Exit "calibration failed: $($calibration.Text)"
+    $study = @{ Purpose = 'LoadSensitivity'; Sessions = 5; SkipBuild = $true; LoadLevels = @(0); NoSiblingArm = $true; SessionAttempts = 1
+        CalibrationPath = (Join-Path $root 'out/receipt.json') }
+    Remove-Item -LiteralPath (Join-Path $root 'calls.txt'), (Join-Path $root 'gpu-samples.txt') -ErrorAction SilentlyContinue
+    $run = Invoke-TimingRunner $root ($study + @{ OutputDirectory = (Join-Path $root 'quiet') })
+    Assert-Equal 0 $run.Exit "a quiet load-sensitivity study was refused: $($run.Text)"
+    Assert-True (-not $run.Text.Contains('was not recorded')) 'the GPU load is recorded'
+    $receipt = Get-FixtureJson $root 'quiet/receipt.json'
+    Assert-True ($null -ne $receipt.sessions[0].otherGpuBusy -and $receipt.sessions[0].otherGpuBusy -lt 0.15) 'a GPU figure below the limit is recorded'
+    Assert-Equal 10 @(Get-Calls $root | Where-Object { $_ -eq 'gpu-counter' }).Count 'one GPU engine snapshot before and after every session'
+    # Another process busy on the measured GPU rejects the quiet runs of the session.
+    Set-FixtureFile $root 'mode.txt' 'gpu-busy'
+    $busy = Invoke-TimingRunner $root ($study + @{ OutputDirectory = (Join-Path $root 'busy') })
+    Assert-True ($busy.Exit -ne 0 -and $busy.Text.Contains('busiest engine') -and -not $busy.Text.Contains('was not recorded')) "a busy GPU was admitted: $($busy.Text)"
+}
+
 Invoke-FixtureCase 'runner: a refused preflight waits and retries; a burst that passes does not end the study' {
     param($root)
     New-TimingRunnerFixture $root
@@ -655,6 +693,20 @@ Invoke-FixtureCase 'runner: completed sessions are checkpointed and the same com
     Assert-True (-not (Test-Path -LiteralPath $checkpoint[0].FullName)) 'the checkpoint is removed when the study completes'
     $other = Invoke-TimingRunner $root @{ Purpose = 'Calibration'; Sessions = 5; SkipBuild = $true; OutputDirectory = (Join-Path $root 'out2') }
     Assert-Equal 0 $other.Exit "an unrelated study failed: $($other.Text)"
+}
+
+Invoke-FixtureCase 'runner: a candidate environment change cannot reuse another comparison checkpoint' {
+    param($root)
+    New-TimingRunnerFixture $root
+    Set-FixtureFile $root 'mode.txt' 'fail-ninth'
+    $args = @{ Purpose = 'Comparison'; Sessions = 6; BaselineExecutable = 'baseline/DxUi.EmbeddedTests.exe'; SkipBuild = $true }
+    $first = Invoke-TimingRunner $root ($args + @{ CandidateEnvironment = 'DXUI_TEST_CANDIDATE_SETTING=0' })
+    Assert-True ($first.Exit -ne 0 -and $first.Text.Contains('exit code 9')) "expected the run to stop after checkpointing: $($first.Text)"
+    $second = Invoke-TimingRunner $root ($args + @{ CandidateEnvironment = 'DXUI_TEST_CANDIDATE_SETTING=1' })
+    Assert-True ($second.Exit -ne 0 -and $second.Text.Contains('checkpoint of a different study')) "different candidate setting resumed: $($second.Text)"
+    Assert-Equal 9 @(Get-Calls $root | Where-Object { $_ -like 'native:*' }).Count 'no timing runs reuse the old setting'
+    $calibration = Invoke-TimingRunner $root @{ Purpose = 'Calibration'; CandidateEnvironment = 'DXUI_TEST_CANDIDATE_SETTING=1'; SkipBuild = $true }
+    Assert-True ($calibration.Exit -ne 0 -and $calibration.Text.Contains('applies to -Purpose Comparison only')) "calibration accepted unequal roles: $($calibration.Text)"
 }
 
 Invoke-FixtureCase 'runner: a failed run still restores the scheme and stops the observer' {

@@ -3,6 +3,7 @@
 #include "DxUi.RichTextSourceInkRenderer.h"
 #include "DxUi.TextElements.h"
 #include "Support/CountedCreation.h"
+#include "Support/WorkCounters.h"
 #include <DxUi/Failure.h>
 #include <DxUi/RichTextLayout.h>
 #include <algorithm>
@@ -13,27 +14,16 @@
 #include <stdexcept>
 #include <wil/resource.h>
 #include <wil/result.h>
-// Windows SDK WRL owns its interlocked/volatile implementation and target semantics.
-// Scope is this system header only. Owner: DxUi maintainers; review: 2027-01-31.
-#pragma warning(push)
-#pragma warning(disable : 4746)
-#include <wrl/implements.h>
-#pragma warning(pop)
 namespace DxUi::RichText
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+namespace Detail
+{
+thread_local bool testRichForceVisibleRangeSearch{};
+} // namespace Detail
+#endif
 namespace
 {
-// Match DirectWrite's sequential single-precision document line accumulation.
-// Reassociating chunk-local sums changes geometry for pitches such as 16 * 1.65.
-// Stack-only rounding barrier. Owner: DxUi maintainers; review: 2027-01-31.
-#pragma warning(push)
-#pragma warning(disable : 4746)
-float AddLineCoordinate(float left, float right) noexcept
-{
-    volatile float result = left + right;
-    return result;
-}
-#pragma warning(pop)
 void Check(HRESULT result, const char*)
 {
     if (FAILED(result))
@@ -50,52 +40,8 @@ HRESULT NativeOverhangMetrics(IDWriteTextLayout* layout, DWRITE_OVERHANG_METRICS
 {
     return layout->GetOverhangMetrics(metrics);
 }
-// A positioning-only first line lets DirectWrite perform its own sequential
-// document-coordinate rounding, mixed-font caret math and color-font drawing.
-// Its two private text units never enter source/display ACP mappings.
-// Existing identity/RAII/reference traits intentionally delete these implicit operations.
-// Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
-#pragma warning(push)
-#pragma warning(disable : 4625 4626 5026 5027)
-class InvisibleLayoutOrigin final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDWriteInlineObject>
-{
-public:
-    explicit InvisibleLayoutOrigin(float height) noexcept : _height(height)
-    {
-    }
-    HRESULT STDMETHODCALLTYPE Draw(void*, IDWriteTextRenderer*, FLOAT, FLOAT, BOOL, BOOL, IUnknown*) noexcept override
-    {
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetMetrics(DWRITE_INLINE_OBJECT_METRICS* metrics) noexcept override
-    {
-        if (! metrics)
-            return E_POINTER;
-        *metrics = {0.0f, _height, _height * 0.5f, FALSE};
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetOverhangMetrics(DWRITE_OVERHANG_METRICS* metrics) noexcept override
-    {
-        if (! metrics)
-            return E_POINTER;
-        // No ink belongs to this zero-width object. Collapse its ink box at the
-        // synthetic line's end so it cannot expand viewport drawing bounds.
-        *metrics = {0.0f, -_height, 0.0f, 0.0f};
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetBreakConditions(DWRITE_BREAK_CONDITION* before, DWRITE_BREAK_CONDITION* after) noexcept override
-    {
-        if (! before || ! after)
-            return E_POINTER;
-        *before = *after = DWRITE_BREAK_CONDITION_NEUTRAL;
-        return S_OK;
-    }
-
-private:
-    float _height{};
-};
-#pragma warning(pop)
-
+// Layouts of more lines than this keep the sums of their line heights as the hint of where TryVisibleRange starts (W7.6).
+inline constexpr std::size_t kVisibleRangeHintLines = 16u;
 } // namespace
 struct PreparedLayout::State
 {
@@ -103,7 +49,8 @@ struct PreparedLayout::State
         : retirement{std::wstring(0u, L'\0'), std::wstring(0u, L'\0'), std::vector<std::size_t>(0u), std::vector<SourceUnit>(0u), std::vector<StyleRun>(0u)},
           clusters(0u),
           lines(0u),
-          lineMetrics(0u)
+          lineMetrics(0u),
+          lineTops(0u)
     {
     }
     Projection retirement;
@@ -115,11 +62,16 @@ struct PreparedLayout::State
     std::vector<DWRITE_LINE_METRICS> lineMetrics;
     float height{};
     float drawingTop{}, drawingBottom{};
+    // The tops of the lines as the sums of their heights, with the end of the last line: a hint, never an answer, for
+    // where TryVisibleRange starts looking (DirectWrite's caret tops differ from these sums, W7.6). Empty for a layout
+    // of few lines, which searches without it.
+    std::vector<float> lineTops;
+    // Whether the lines' caret boxes are known to be stacked, so that TryVisibleRange may search (see there).
+    bool stackedCaretBoxes{};
     float textLeft{}, textWidth{};
-    float verticalOrigin{};
-    float verticalTranslation{};
+    // Every layout starts at its own origin 0 (W7.3): the SDK buffer equals the projection, so this offset of the
+    // renderers' SDK positions stays 0 and no private positioning object exists.
     UINT32 textOffset{};
-    bool positionedExactly = true;
 };
 PreparedLayout::PreparedLayout()
     : _projection{std::wstring(0u, L'\0'), std::wstring(0u, L'\0'), std::vector<std::size_t>(0u), std::vector<SourceUnit>(0u), std::vector<StyleRun>(0u)}
@@ -189,7 +141,22 @@ HRESULT PreparedLayout::TryPrepare(IDWriteFactory* factory, Projection projectio
 }
 HRESULT PreparedLayout::PrepareOwned(IDWriteFactory* factory, Projection& projection, const LayoutOptions& options, float verticalOrigin)
 {
-    return Detail::PreparedLayoutAccess::Prepare(*this, factory, projection, options, verticalOrigin);
+    // Every layout is laid out at its own origin (W7.3); a document places its chunks.
+    if (verticalOrigin != 0.0f)
+        return E_INVALIDARG;
+    return Detail::PreparedLayoutAccess::Prepare(*this, factory, projection, options);
+}
+void Detail::PreparedLayoutAccess::AccumulateLineSpacing(DocumentLineSpacing& spacing, std::span<const StyleRun> runs, const LayoutOptions& options) noexcept
+{
+    for (const auto& run : runs)
+    {
+        auto runSize = (run.flags & Code) && options.codeFontSizeDip > 0.0f ? options.codeFontSizeDip : options.fontSizeDip;
+        if (run.heading)
+            runSize = options.headingFontSizeDip[run.heading - 1u] > 0.0f ? options.headingFontSizeDip[run.heading - 1u]
+                                                                          : runSize * (1.0f + options.headingScaleStep * static_cast<float>(7u - run.heading));
+        spacing.size    = std::max(spacing.size, runSize);
+        spacing.scripts = spacing.scripts || (run.flags & (Superscript | Subscript)) != 0u;
+    }
 }
 HRESULT Detail::PreparedLayoutAccess::PrepareSemantic(PreparedLayout& owner,
                                                       IDWriteFactory* factory,
@@ -204,19 +171,19 @@ HRESULT Detail::PreparedLayoutAccess::PrepareSemantic(PreparedLayout& owner,
     projection.text.swap(input.text);
     projection.runs.swap(input.runs);
     projection.revision = input.revision;
-    return Prepare(owner, factory, projection, options, 0.0f, true, marker, object, objectOffset, objects, input.padInlineCode);
+    return Prepare(owner, factory, projection, options, true, marker, object, objectOffset, objects, input.padInlineCode);
 }
 HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
                                               IDWriteFactory* factory,
                                               Projection& projection,
                                               const LayoutOptions& options,
-                                              float verticalOrigin,
                                               bool semanticDisplay,
                                               bool marker,
                                               IDWriteInlineObject* object,
                                               UINT32 objectOffset,
                                               std::span<const InlineObject> objects,
-                                              bool padInlineCode)
+                                              bool padInlineCode,
+                                              const DocumentLineSpacing* documentSpacing)
 {
     const Failure::Scope failureScope;
     const auto width = options.widthDip, fontSize = options.fontSizeDip;
@@ -238,9 +205,10 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
         (options.readingDirection != DWRITE_READING_DIRECTION_LEFT_TO_RIGHT && options.readingDirection != DWRITE_READING_DIRECTION_RIGHT_TO_LEFT) ||
         (options.textAlignment != DWRITE_TEXT_ALIGNMENT_LEADING && options.textAlignment != DWRITE_TEXT_ALIGNMENT_TRAILING &&
          options.textAlignment != DWRITE_TEXT_ALIGNMENT_CENTER) ||
-        ! std::isfinite(verticalOrigin) || verticalOrigin < 0.0f || ! std::ranges::all_of(options.headingFontSizeDip, validHeadingSize) ||
-        ! std::ranges::all_of(options.headingLineHeightMultiplier, validHeadingHeight) || ! validSpacing(options.paragraphSpacingAfterLines, 4.0f) ||
-        ! validSpacing(options.listItemSpacingDip, 256.0f) || (options.semanticSpacing && ! options.semanticSpacing->IsValid()) ||
+        (documentSpacing && (! std::isfinite(documentSpacing->size) || documentSpacing->size < fontSize)) ||
+        ! std::ranges::all_of(options.headingFontSizeDip, validHeadingSize) || ! std::ranges::all_of(options.headingLineHeightMultiplier, validHeadingHeight) ||
+        ! validSpacing(options.paragraphSpacingAfterLines, 4.0f) || ! validSpacing(options.listItemSpacingDip, 256.0f) ||
+        (options.semanticSpacing && ! options.semanticSpacing->IsValid()) ||
         (options.markdownPresentation != MarkdownPresentationStyle::Default && options.markdownPresentation != MarkdownPresentationStyle::Subtle))
         return E_INVALIDARG;
     const auto maximum = semanticDisplay ? Document::MaximumUnits * 2u : Document::MaximumUnits;
@@ -303,43 +271,21 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
     if (options.tabStopDip > 0.0f)
         RETURN_IF_FAILED(format->SetIncrementalTabStop(options.tabStopDip));
     wil::com_ptr<IDWriteTextLayout> layout;
-    std::wstring positionedText(0u, L'\0');
-    // Uniform Source spacing applies to every SDK line, including a private
-    // prefix. Position these unstyled chunks through their drawing/query origin
-    // instead; retain the exact-prefix path for natural and rich typography.
-    const bool translatedOrigin    = verticalOrigin > 0.0f && options.lineHeightMultiplier > 0.0f && projection.mode == ViewMode::Source;
-    const auto verticalTranslation = translatedOrigin ? verticalOrigin : 0.0f;
-    const UINT32 textOffset        = verticalOrigin > 0.0f && ! translatedOrigin ? 2u : 0u;
-    if (textOffset)
-    {
-        positionedText.assign(L"\ufffc\n");
-        positionedText.append(projection.text);
-    }
+    std::wstring objectText(0u, L'\0');
+    // Every layout is laid out at its own origin 0; a document places it (W7.3).
+    constexpr UINT32 textOffset = 0u;
     if (! objects.empty())
     {
-        if (! textOffset)
-            positionedText.assign(projection.text);
+        objectText.assign(projection.text);
         // The public display/source map retains the Unicode alternative. Only
         // the private SDK buffer uses neutral object code units of equal
         // length: otherwise script/font fallback can split a Han/emoji alt
         // into several inline-object runs and repeat the image metrics.
         for (const auto& inlineObject : objects)
-            std::fill_n(positionedText.begin() + inlineObject.first + textOffset, inlineObject.length, L'\ufffc');
+            std::fill_n(objectText.begin() + inlineObject.first, inlineObject.length, L'\ufffc');
     }
-    const auto text = textOffset || ! objects.empty() ? std::wstring_view(positionedText) : std::wstring_view(projection.text);
+    const auto text = ! objects.empty() ? std::wstring_view(objectText) : std::wstring_view(projection.text);
     RETURN_IF_FAILED(CountedCreateTextLayout(factory, text.data(), static_cast<UINT32>(text.size()), format.get(), width, 1000000.0f, layout.put()));
-    wil::com_ptr<IDWriteInlineObject> positioning;
-    if (textOffset)
-    {
-        // WRL allocates through Make's nothrow new. Translate only its null
-        // allocation result to the existing fallible staging contract.
-        auto origin = Microsoft::WRL::Make<InvisibleLayoutOrigin>(verticalOrigin);
-        if (origin.Get() == nullptr)
-            return E_OUTOFMEMORY;
-        positioning = origin.Get();
-        RETURN_IF_FAILED(layout->SetFontSize(0.01f, {0u, textOffset}));
-        RETURN_IF_FAILED(layout->SetInlineObject(positioning.get(), {0u, 1u}));
-    }
     float scriptTopOutset{}, scriptBottomOutset{};
     for (const auto& run : projection.runs)
     {
@@ -411,21 +357,18 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
     if (semanticDisplay && headingRun != projection.runs.end() && options.headingLineHeightMultiplier[headingRun->heading - 1u] > 0.0f)
         lineHeight = options.headingLineHeightMultiplier[headingRun->heading - 1u];
     const bool scripts = std::ranges::any_of(projection.runs, [](const auto& run) { return (run.flags & (Superscript | Subscript)) != 0u; });
-    if (lineHeight > 0.0f || scripts)
+    // A document chunk spaces its lines with the whole document's inputs, as one whole layout would.
+    DocumentLineSpacing spacing{fontSize, false};
+    if (documentSpacing)
+        spacing = *documentSpacing;
+    else
+        AccumulateLineSpacing(spacing, projection.runs, options);
+    if (lineHeight > 0.0f || spacing.scripts)
     {
-        auto size = fontSize;
-        for (const auto& run : projection.runs)
-        {
-            auto runSize = (run.flags & Code) && options.codeFontSizeDip > 0.0f ? options.codeFontSizeDip : fontSize;
-            if (run.heading)
-                runSize = options.headingFontSizeDip[run.heading - 1u] > 0.0f
-                              ? options.headingFontSizeDip[run.heading - 1u]
-                              : runSize * (1.0f + options.headingScaleStep * static_cast<float>(7u - run.heading));
-            size = std::max(size, runSize);
-        }
+        const auto size = spacing.size;
         // Font-relative line height matches a document's 16/1.65 typography.
         // Inline images/math must still reserve their complete ascent/descent.
-        auto ascent = size * (scripts ? 1.05f : .8f), descent = size * (scripts ? .4f : .2f);
+        auto ascent = size * (spacing.scripts ? 1.05f : .8f), descent = size * (spacing.scripts ? .4f : .2f);
         const auto accommodate = [&](IDWriteInlineObject* value) -> HRESULT
         {
             DWRITE_INLINE_OBJECT_METRICS extent{};
@@ -451,8 +394,8 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
     RETURN_IF_FAILED(Failure::InvokeNative(&NativeTextMetrics, layout.get(), &metrics));
     DWRITE_OVERHANG_METRICS overhang{};
     RETURN_IF_FAILED(Failure::InvokeNative(&NativeOverhangMetrics, layout.get(), &overhang));
-    const auto drawingTop    = std::min(verticalOrigin, verticalTranslation - overhang.top) - scriptTopOutset;
-    const auto drawingBottom = verticalTranslation + std::max(metrics.height, metrics.layoutHeight + overhang.bottom) + scriptBottomOutset;
+    const auto drawingTop    = std::min(0.0f, -overhang.top) - scriptTopOutset;
+    const auto drawingBottom = std::max(metrics.height, metrics.layoutHeight + overhang.bottom) + scriptBottomOutset;
     if (! std::isfinite(metrics.height) || ! std::isfinite(drawingTop) || ! std::isfinite(drawingBottom))
         return E_UNEXPECTED;
     std::vector<std::size_t> clusters{0};
@@ -465,34 +408,13 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
     std::vector<DWRITE_LINE_METRICS> lineMetrics(count);
     if (count)
         RETURN_IF_FAILED(layout->GetLineMetrics(lineMetrics.data(), count, &count));
-    // An empty suffix would inherit the tiny prefix LF's terminal font. Keep
-    // that uncommon case on canonical whole geometry instead.
-    const bool positionedExactly = ! textOffset || (! projection.text.empty() && ! lineMetrics.empty() && lineMetrics.front().length == textOffset &&
-                                                    lineMetrics.front().height == verticalOrigin);
-    if (textOffset && ! lineMetrics.empty())
-        lineMetrics.erase(lineMetrics.begin());
     std::vector<std::size_t> lines{0};
     for (const auto& line : lineMetrics)
         lines.push_back(lines.back() + line.length);
-    auto next            = std::make_unique<PreparedLayout::State>();
-    next->hasScripts     = scripts;
-    float documentHeight = verticalTranslation + metrics.height;
-    if (translatedOrigin)
-    {
-        auto localTop = 0.0f, documentTop = verticalOrigin;
-        std::size_t first = 0u;
-        next->scripts.uniformSourceLines.reserve(lineMetrics.size());
-        for (const auto& line : lineMetrics)
-        {
-            next->scripts.uniformSourceLines.push_back(
-                {first, localTop, documentTop, AddLineCoordinate(localTop, line.baseline), AddLineCoordinate(documentTop, line.baseline)});
-            first += line.length;
-            localTop    = AddLineCoordinate(localTop, line.height);
-            documentTop = AddLineCoordinate(documentTop, line.height);
-        }
-        documentHeight = documentTop;
-    }
-    if (scripts || translatedOrigin)
+    auto next                  = std::make_unique<PreparedLayout::State>();
+    next->hasScripts           = scripts;
+    const float documentHeight = metrics.height;
+    if (scripts)
     {
         Detail::ScriptTextRenderer collector(nullptr, nullptr, layout.get(), projection, textOffset, {}, next->scripts, true);
         RETURN_IF_FAILED(layout->Draw(nullptr, &collector, 0.f, 0.f));
@@ -506,21 +428,45 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
             return a.baseline < b.baseline || (a.baseline == b.baseline && a.left < b.left);
         });
     }
-    owner._projection         = std::move(projection);
-    next->layout              = std::move(layout);
-    next->positioning         = std::move(positioning);
-    next->clusters            = std::move(clusters);
-    next->lines               = std::move(lines);
-    next->lineMetrics         = std::move(lineMetrics);
-    next->height              = documentHeight;
-    next->drawingTop          = drawingTop;
-    next->drawingBottom       = std::max(drawingBottom, documentHeight + std::max(0.0f, overhang.bottom) + scriptBottomOutset);
-    next->textLeft            = metrics.left;
-    next->textWidth           = metrics.widthIncludingTrailingWhitespace;
-    next->verticalOrigin      = verticalOrigin;
-    next->verticalTranslation = verticalTranslation;
-    next->textOffset          = textOffset;
-    next->positionedExactly   = positionedExactly;
+    // Caret boxes stacked (W7.6, the argument at PreparedLayout::TryVisibleRange): one style throughout, no inline object
+    // and no script run; in uniform spacing also printable ASCII only, so that one font places every line's first glyph.
+    next->stackedCaretBoxes = ! object && objects.empty() && ! scripts;
+    if (next->stackedCaretBoxes && ! projection.runs.empty())
+    {
+        std::size_t covered = 0u;
+        for (const auto& run : projection.runs)
+        {
+            next->stackedCaretBoxes =
+                next->stackedCaretBoxes && run.start == covered && run.flags == projection.runs.front().flags && run.heading == projection.runs.front().heading;
+            covered += run.length;
+        }
+        next->stackedCaretBoxes = next->stackedCaretBoxes && covered == projection.text.size();
+    }
+    if (next->stackedCaretBoxes && (lineHeight > 0.0f || spacing.scripts))
+        next->stackedCaretBoxes = std::ranges::all_of(
+            projection.text, [](wchar_t unit) { return (unit >= L' ' && unit <= L'~') || unit == L'\n' || unit == L'\r' || unit == L'\t'; });
+    if (lineMetrics.size() > kVisibleRangeHintLines)
+    {
+        next->lineTops.reserve(lineMetrics.size() + 1u);
+        double top = 0.0;
+        for (const auto& line : lineMetrics)
+        {
+            next->lineTops.push_back(static_cast<float>(top));
+            top += line.height;
+        }
+        next->lineTops.push_back(static_cast<float>(top));
+    }
+    owner._projection   = std::move(projection);
+    next->layout        = std::move(layout);
+    next->clusters      = std::move(clusters);
+    next->lines         = std::move(lines);
+    next->lineMetrics   = std::move(lineMetrics);
+    next->height        = documentHeight;
+    next->drawingTop    = drawingTop;
+    next->drawingBottom = std::max(drawingBottom, documentHeight + std::max(0.0f, overhang.bottom) + scriptBottomOutset);
+    next->textLeft      = metrics.left;
+    next->textWidth     = metrics.widthIncludingTrailingWhitespace;
+    next->textOffset    = textOffset;
     owner._state.swap(next);
     ++owner._generation;
     return S_OK;
@@ -571,30 +517,13 @@ float Detail::PreparedLayoutAccess::MinimumTextWidth(const PreparedLayout& owner
         Failure::FailContract(E_INVALIDARG);
     return minimum;
 }
-float PreparedLayout::VerticalOrigin() const noexcept
-{
-    return _state ? _state->verticalOrigin : 0.0f;
-}
-bool PreparedLayout::PositionedExactly() const noexcept
-{
-    return _state && _state->positionedExactly;
-}
 HRESULT PreparedLayout::TryHitTest(float x, float y, Hit& output) const
 {
     if (! _state || ! std::isfinite(x) || ! std::isfinite(y))
         return E_INVALIDARG;
     BOOL trailing = FALSE, inside = FALSE;
     DWRITE_HIT_TEST_METRICS metrics{};
-    auto localY       = y - _state->verticalTranslation;
-    const auto& lines = _state->scripts.uniformSourceLines;
-    if (! lines.empty())
-    {
-        const auto after =
-            std::upper_bound(lines.begin(), lines.end(), y, [](float value, const Detail::UniformSourceLine& line) { return value < line.documentTop; });
-        const auto& line = after == lines.begin() ? lines.front() : *std::prev(after);
-        localY           = line.localTop + (y - line.documentTop);
-    }
-    const auto hr = _state->layout->HitTestPoint(x, localY, &trailing, &inside, &metrics);
+    const auto hr = _state->layout->HitTestPoint(x, y, &trailing, &inside, &metrics);
     if (FAILED(hr))
         return hr;
     const auto actual = static_cast<std::size_t>(metrics.textPosition) + (trailing ? metrics.length : 0u);
@@ -632,16 +561,10 @@ HRESULT PreparedLayout::TryCaret(std::size_t position, CaretAffinity affinity, C
     const auto anchor   = upstream ? position - 1u : position;
     float x = 0, y = 0;
     DWRITE_HIT_TEST_METRICS metrics{};
+    ++::DxUi::Detail::Work().rich.caretHitTests;
     const auto hr = _state->layout->HitTestTextPosition(static_cast<UINT32>(anchor) + _state->textOffset, upstream ? TRUE : FALSE, &x, &y, &metrics);
     if (FAILED(hr))
         return hr;
-    if (! _state->scripts.uniformSourceLines.empty())
-    {
-        const auto& line = Detail::UniformLineAt(_state->scripts.uniformSourceLines, anchor);
-        y                = line.documentBaseline - (line.localBaseline - y);
-    }
-    else
-        y += _state->verticalTranslation;
     output = {x, y, metrics.height};
     return S_OK;
 }
@@ -669,8 +592,8 @@ HRESULT PreparedLayout::TryRange(std::size_t first, std::size_t last, std::vecto
     std::vector<D2D1_RECT_F> rectangles(0u);
     if (first != last)
     {
-        const auto origin = _state->scripts.uniformSourceLines.empty() ? _state->verticalTranslation : 0.0f;
-        UINT32 count      = 0;
+        constexpr float origin = 0.0f;
+        UINT32 count           = 0;
         const auto query =
             _state->layout->HitTestTextRange(static_cast<UINT32>(first) + _state->textOffset, static_cast<UINT32>(last - first), 0, origin, nullptr, 0, &count);
         if (FAILED(query) && query != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER))
@@ -689,13 +612,7 @@ HRESULT PreparedLayout::TryRange(std::size_t first, std::size_t last, std::vecto
         for (UINT32 index = 0u; index < count; ++index)
         {
             const auto& item = metrics[index];
-            auto top         = item.top;
-            if (! _state->scripts.uniformSourceLines.empty())
-            {
-                const auto& line = Detail::UniformLineAt(_state->scripts.uniformSourceLines, item.textPosition);
-                top              = line.documentBaseline - (line.localBaseline - top);
-            }
-            rectangles.push_back({item.left, top, item.left + item.width, top + item.height});
+            rectangles.push_back({item.left, item.top, item.left + item.width, item.top + item.height});
         }
     }
     output.swap(rectangles);
@@ -786,25 +703,99 @@ HRESULT PreparedLayout::TryVisibleRange(float top, float bottom, std::pair<std::
 {
     if (! _state || ! std::isfinite(top) || ! std::isfinite(bottom) || bottom < top)
         return E_INVALIDARG;
-    std::optional<std::size_t> first;
-    std::size_t last = 0u;
-    for (std::size_t index = 0; index < _state->lines.size(); ++index)
+    const auto& lines = _state->lines;
+    const auto count  = lines.size();
+    HRESULT failure   = S_OK;
+    const auto box    = [&](std::size_t index) -> CaretGeometry
     {
         CaretGeometry caret{};
-        const auto hr = TryCaret(_state->lines[index], caret);
-        if (FAILED(hr))
-            return hr;
-        if (caret.y >= bottom)
-            break;
-        if (caret.y + caret.height > top)
+        if (const auto hr = TryCaret(lines[index], caret); FAILED(hr))
+            failure = hr;
+        return caret;
+    };
+    bool search = _state->stackedCaretBoxes;
+#if DXUI_ENABLE_DIAGNOSTICS
+    search = search || Detail::testRichForceVisibleRangeSearch;
+#endif
+    if (! search)
+    {
+        // Stepping from the first line, which reads a caret box per line up to the window: the layouts whose caret
+        // boxes are not known to be stacked (below) take it.
+        std::optional<std::size_t> first;
+        std::size_t last = 0u;
+        for (std::size_t index = 0; index < count; ++index)
         {
-            if (! first)
-                first = _state->lines[index];
-            last = index + 1u < _state->lines.size() ? _state->lines[index + 1u] : Content().text.size();
+            const auto caret = box(index);
+            if (FAILED(failure))
+                return failure;
+            if (caret.y >= bottom)
+                break;
+            if (caret.y + caret.height > top)
+            {
+                if (! first)
+                    first = lines[index];
+                last = index + 1u < count ? lines[index + 1u] : Content().text.size();
+            }
         }
+        output = {first.value_or(0u), last};
+        return S_OK;
     }
-    output = {first.value_or(0u), last};
+    // W7.6. The lines whose caret box (TryCaret at the line's first offset: DirectWrite's hit-test box) meets [top, bottom)
+    // are one run of line indexes if the caret boxes are stacked, that is, a box's top and its bottom never decrease
+    // from one line to the next. Preparation decides that (State::stackedCaretBoxes, set where the layout is built):
+    // every line's caret box comes from the same face, size and spacing, so its offset inside its line and its height
+    // are the same on every line; line tops strictly increase, and so do the boxes' tops and bottoms. That holds for text
+    // of one style (every style run alike, covering the text), with no inline object and no script run, in natural
+    // spacing (the box is then the line's own: the tests find its height equal to the line metrics' on every line) and in
+    // uniform spacing for printable ASCII (one font on every line; a fallback font on a line's first glyph moves its box
+    // inside the line, which a line-height multiplier below the font's height lets leave it). Other layouts step.
+    // The run then starts at the first line whose box bottom lies below the window's top and ends before the first line
+    // whose box top reaches the window's bottom: both are found by a search over the real caret boxes, which starts at the
+    // line the sums of the line heights name (a hint: DirectWrite's caret tops are not those sums) and widens from it by
+    // doubling steps, so the caret reads do not grow with the line number. The answer is the stepping scan's, which the
+    // tests keep as the reference.
+    const auto meetsTop = [&](std::size_t index)
+    {
+        const auto caret = box(index);
+        return caret.y + caret.height > top;
+    };
+    const auto reachesBottom = [&](std::size_t index) { return box(index).y >= bottom; };
+    const auto firstVisible  = Detail::PreparedLayoutAccess::FirstLineWhere(count, Detail::PreparedLayoutAccess::LineHint(*this, top), meetsTop, failure);
+    if (FAILED(failure))
+        return failure;
+    // `reachesBottom` holds from some line on, and that line is not before the first visible one.
+    const auto stop = std::max(
+        firstVisible, Detail::PreparedLayoutAccess::FirstLineWhere(count, Detail::PreparedLayoutAccess::LineHint(*this, bottom), reachesBottom, failure));
+    if (FAILED(failure))
+        return failure;
+    if (firstVisible >= stop)
+    {
+        output = {0u, 0u};
+        return S_OK;
+    }
+    output = {lines[firstVisible], stop < count ? lines[stop] : Content().text.size()};
     return S_OK;
+}
+bool Detail::PreparedLayoutAccess::CaretBoxesStacked(const PreparedLayout& owner) noexcept
+{
+    return owner._state && owner._state->stackedCaretBoxes;
+}
+std::span<const std::size_t> Detail::PreparedLayoutAccess::LineStarts(const PreparedLayout& owner)
+{
+    if (! owner._state)
+        Failure::FailContract(E_INVALIDARG);
+    return owner._state->lines;
+}
+std::size_t Detail::PreparedLayoutAccess::LineHint(const PreparedLayout& owner, float y) noexcept
+{
+    if (! owner._state)
+        return 0u;
+    const auto& tops = owner._state->lineTops;
+    if (tops.empty())
+        return owner._state->lines.size() / 2u;
+    // The line whose summed top is the last at or above y.
+    const auto found = std::upper_bound(tops.begin(), tops.end(), y);
+    return found == tops.begin() ? 0u : static_cast<std::size_t>(std::distance(tops.begin(), found)) - 1u;
 }
 std::pair<std::size_t, std::size_t> PreparedLayout::VisibleRange(float top, float bottom) const
 {
@@ -818,7 +809,7 @@ bool Detail::PreparedLayoutAccess::ScriptTargetSupported(const PreparedLayout& o
 {
     if (! owner._state)
         return false;
-    if (! owner._state->hasScripts && owner._state->scripts.uniformSourceLines.empty())
+    if (! owner._state->hasScripts)
         return true;
     if (owner._state->scripts.unsupported)
         return false;
@@ -837,10 +828,7 @@ HRESULT PreparedLayout::TryDraw(ID2D1RenderTarget* target, ID2D1Brush* brush, D2
     Failure::Scope failureScope;
     if (! target || ! brush || ! _state)
         return E_INVALIDARG;
-    const bool positionedSource = ! _state->scripts.uniformSourceLines.empty();
-    if (! positionedSource)
-        origin.y += _state->verticalTranslation;
-    const bool scripts = _state->hasScripts || positionedSource;
+    const bool scripts = _state->hasScripts;
     if (scripts && _state->scripts.unsupported)
         return DWRITE_E_UNSUPPORTEDOPERATION;
     if (scripts && _state->scripts.requiresColor)

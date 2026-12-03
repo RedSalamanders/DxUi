@@ -1,8 +1,12 @@
 #include "Controls.Tests.RichSemanticDocument.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MarkdownCorpus.h"
+#include "Controls.Tests.RichSemanticSeams.h"
+#include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.NativeFlowchart.h"
 #include "Controls/DxUi.PreparedMath.h"
+#include "Controls/DxUi.RichEditorLayout.h"
+#include "Controls/DxUi.TextElements.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.Footnotes.h"
 #include "Support.Tests.MathCorpus.h"
@@ -12,9 +16,12 @@
 #include "Support.Tests.SemanticProjection.h"
 #include "Support.Tests.SemanticSourceBlock.h"
 #include <DxUi/RichMath.h>
+#include <functional>
 #include <iterator>
+#include <set>
 #include <tuple>
 #include <type_traits>
+#include <wil/resource.h>
 
 namespace
 {
@@ -787,7 +794,8 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
             "rejected math retains exact editable notation and diagnostic");
     const auto oversizedSource = L"$" + std::wstring(MathMaximumSourceUnits + 1u, L'x') + L"_y_$ **literal tail**";
     const auto oversized       = RichSemanticDocumentTests::Build(oversizedSource, MarkdownProfile::RichMarkdown);
-    Require(! oversized->Diagnostics().empty() && oversized->Map().Display().starts_with(oversizedSource) && oversized->Map().Source() == oversizedSource,
+    Require(! oversized->Diagnostics().empty() && TextCopy(oversized->Map().Display()).starts_with(oversizedSource) &&
+                oversized->Syntax()->Source() == oversizedSource,
             "over-capacity notation retains the entire literal line without interpreting nested Markdown");
     using namespace DxUi::RichText::Detail;
     for (const auto body : {L"stateDiagram-v2\n[*] --> Ready\nReady --> Active : Begin\nActive --> [*]\n",
@@ -810,20 +818,20 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
         const auto sourceWithNote = L"```mermaid\n" + std::wstring(body) + L"```\n";
         const auto semantic       = RichSemanticDocumentTests::Build(sourceWithNote, MarkdownProfile::RichMarkdown);
         const auto diagram        = std::ranges::find(semantic->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-        Require(semantic->Map().Source() == sourceWithNote && diagram != semantic->Elements().end() && diagram->name.find(expected) != std::wstring::npos,
+        Require(semantic->Syntax()->Source() == sourceWithNote && diagram != semantic->Elements().end() && diagram->name.find(expected) != std::wstring::npos,
                 "class notes preserve exact source and expose their content in the diagram alternative");
     }
     const std::wstring namespaceSource = L"```mermaid\nclassDiagram\nnamespace Domain {\nclass A\nclass B\nA --> B\n}\n```\n";
     const auto namespaceDocument       = RichSemanticDocumentTests::Build(namespaceSource, MarkdownProfile::RichMarkdown);
     const auto namespaceDiagram        = std::ranges::find(namespaceDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(namespaceDocument->Map().Source() == namespaceSource && namespaceDiagram != namespaceDocument->Elements().end() &&
+    Require(namespaceDocument->Syntax()->Source() == namespaceSource && namespaceDiagram != namespaceDocument->Elements().end() &&
                 namespaceDiagram->name.find(L"Domain") != std::wstring::npos && namespaceDiagram->name.find(L"A") != std::wstring::npos &&
                 namespaceDiagram->name.find(L"B") != std::wstring::npos,
             "class namespace semantic alternative exposes the namespace and members while retaining exact source");
     const std::wstring genericSource = L"```mermaid\nclassDiagram\nclass Box {\n+List~int~ values\n}\n```\n";
     const auto genericDocument       = RichSemanticDocumentTests::Build(genericSource, MarkdownProfile::RichMarkdown);
     const auto genericDiagram        = std::ranges::find(genericDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(genericDocument->Map().Source() == genericSource && genericDiagram != genericDocument->Elements().end() &&
+    Require(genericDocument->Syntax()->Source() == genericSource && genericDiagram != genericDocument->Elements().end() &&
                 genericDiagram->name.find(L"List<int>") != std::wstring::npos,
             "class generic semantic alternative exposes the displayed type and preserves exact source");
     const std::wstring sequenceSource = L"**Before**\r\n\r\n```mermaid\r\nsequenceDiagram\r\nactor A as Alpha\r\nparticipant B as Beta\r\nautonumber\r\n"
@@ -831,7 +839,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
                                         L"Note right of B: final note\r\n```\r\n\r\n*After*\r\n";
     const auto sequenceDocument       = RichSemanticDocumentTests::Build(sequenceSource, MarkdownProfile::RichMarkdown);
     const auto sequenceDiagram        = std::ranges::find(sequenceDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(sequenceDocument->Map().Source() == sequenceSource && sequenceDiagram != sequenceDocument->Elements().end() &&
+    Require(sequenceDocument->Syntax()->Source() == sequenceSource && sequenceDiagram != sequenceDocument->Elements().end() &&
                 sequenceDiagram->name.starts_with(L"Sequence diagram") && sequenceDiagram->name.find(L"Alpha") != std::wstring::npos &&
                 sequenceDiagram->name.find(L"Beta") != std::wstring::npos && sequenceDiagram->name.find(L"hello") != std::wstring::npos &&
                 sequenceDiagram->name.find(L"1. hello") != std::wstring::npos && sequenceDiagram->name.find(L"2. reply") != std::wstring::npos &&
@@ -846,26 +854,27 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
     const std::wstring pieSource = L"```mermaid\npie showData title Inventory\n\"One\": 25\n\"Three\": 75\n```\n";
     const auto pieDocument       = RichSemanticDocumentTests::Build(pieSource, MarkdownProfile::RichMarkdown);
     const auto pieDiagram        = std::ranges::find(pieDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(pieDocument->Map().Source() == pieSource && pieDiagram != pieDocument->Elements().end() && pieDiagram->name.starts_with(L"Pie chart: Inventory") &&
-                pieDiagram->name.find(L"One: 25") != std::wstring::npos && pieDiagram->name.find(L"Three: 75") != std::wstring::npos,
+    Require(pieDocument->Syntax()->Source() == pieSource && pieDiagram != pieDocument->Elements().end() &&
+                pieDiagram->name.starts_with(L"Pie chart: Inventory") && pieDiagram->name.find(L"One: 25") != std::wstring::npos &&
+                pieDiagram->name.find(L"Three: 75") != std::wstring::npos,
             "pie semantic alternative preserves title, slice values, order and exact source");
     const std::wstring erSource = L"```mermaid\nerDiagram\nCUSTOMER ||--o{ ORDER : places\n```\n";
     const auto erDocument       = RichSemanticDocumentTests::Build(erSource, MarkdownProfile::RichMarkdown);
     const auto erDiagram        = std::ranges::find(erDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(erDocument->Map().Source() == erSource && erDiagram != erDocument->Elements().end() &&
+    Require(erDocument->Syntax()->Source() == erSource && erDiagram != erDocument->Elements().end() &&
                 erDiagram->name.starts_with(L"Entity relationship diagram") && erDiagram->name.find(L"CUSTOMER [1]") != std::wstring::npos &&
                 erDiagram->name.find(L"ORDER [0..*]") != std::wstring::npos,
             "ER semantic alternative exposes both multiplicities with exact source");
     const std::wstring ganttSource = L"```mermaid\ngantt\ntitle Release\nsection Build\nCompile : 2024-02-27, 3d\n```\n";
     const auto ganttDocument       = RichSemanticDocumentTests::Build(ganttSource, MarkdownProfile::RichMarkdown);
     const auto ganttDiagram        = std::ranges::find(ganttDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(ganttDocument->Map().Source() == ganttSource && ganttDiagram != ganttDocument->Elements().end() &&
+    Require(ganttDocument->Syntax()->Source() == ganttSource && ganttDiagram != ganttDocument->Elements().end() &&
                 ganttDiagram->name.starts_with(L"Gantt chart: Release") && ganttDiagram->name.find(L"Build / Compile: 2024-02-27, 3d") != std::wstring::npos,
             "Gantt semantic alternative preserves title, section, dates and exact source");
     const std::wstring mindSource = L"```mermaid\nmindmap\n  root((Central))\n    First\n      Leaf\n    Second\n```\n";
     const auto mindDocument       = RichSemanticDocumentTests::Build(mindSource, MarkdownProfile::RichMarkdown);
     const auto mindDiagram        = std::ranges::find(mindDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(mindDocument->Map().Source() == mindSource && mindDiagram != mindDocument->Elements().end() &&
+    Require(mindDocument->Syntax()->Source() == mindSource && mindDiagram != mindDocument->Elements().end() &&
                 mindDiagram->name.starts_with(L"Mind map. Nodes: ") && mindDiagram->name.find(L"Central") != std::wstring::npos &&
                 mindDiagram->name.find(L"First") != std::wstring::npos && mindDiagram->name.find(L"Leaf") != std::wstring::npos &&
                 mindDiagram->name.find(L"Second") != std::wstring::npos,
@@ -875,7 +884,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
         const auto fenceSource   = std::wstring(L"```") + info + L"\n\\frac{1}{2}\n```\n";
         const auto fenceDocument = RichSemanticDocumentTests::Build(fenceSource, MarkdownProfile::RichMarkdown);
         const auto formula       = std::ranges::find(fenceDocument->Elements(), SemanticRole::Math, &SemanticElement::role);
-        Require(fenceDocument->Map().Source() == fenceSource && formula != fenceDocument->Elements().end() &&
+        Require(fenceDocument->Syntax()->Source() == fenceSource && formula != fenceDocument->Elements().end() &&
                     fenceDocument->Map().Display().find(L'\ufffc') != std::wstring::npos && fenceDocument->Diagnostics().empty(),
                 "closed display math fence prepares a native object and preserves exact source");
         Require(std::ranges::any_of(fenceDocument->Runs(),
@@ -888,20 +897,20 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
     }
     const std::wstring unclosedMath = L"```math\nx + 1\n";
     const auto unclosedDocument     = RichSemanticDocumentTests::Build(unclosedMath, MarkdownProfile::RichMarkdown);
-    Require(unclosedDocument->Map().Source() == unclosedMath && unclosedDocument->Map().Display().find(unclosedMath) != std::wstring::npos &&
+    Require(unclosedDocument->Syntax()->Source() == unclosedMath && unclosedDocument->Map().Display().find(unclosedMath) != std::wstring::npos &&
                 std::ranges::any_of(unclosedDocument->Diagnostics(),
                                     [](const auto& diagnostic) { return diagnostic.kind == SemanticDiagnosticKind::UnsupportedMath; }),
             "unclosed math fence retains its exact source and diagnostic");
     const std::wstring rejectedMath = L"```latex\n\\input{secret}\n```\n";
     const auto rejectedDocument     = RichSemanticDocumentTests::Build(rejectedMath, MarkdownProfile::RichMarkdown);
-    Require(rejectedDocument->Map().Source() == rejectedMath && rejectedDocument->Map().Display().find(rejectedMath) != std::wstring::npos &&
+    Require(rejectedDocument->Syntax()->Source() == rejectedMath && rejectedDocument->Map().Display().find(rejectedMath) != std::wstring::npos &&
                 std::ranges::any_of(rejectedDocument->Diagnostics(),
                                     [](const auto& diagnostic) { return diagnostic.kind == SemanticDiagnosticKind::UnsupportedMath; }),
             "unsupported fenced math retains its exact source and diagnostic");
     for (const auto* displaySource : {L"$$\nx + 1\n$$\n", L"\\[\nx + 1\n\\]\n"})
     {
         const auto displayDocument = RichSemanticDocumentTests::Build(displaySource, MarkdownProfile::RichMarkdown);
-        Require(displayDocument->Map().Source() == displaySource && displayDocument->Diagnostics().empty() &&
+        Require(displayDocument->Syntax()->Source() == displaySource && displayDocument->Diagnostics().empty() &&
                     std::ranges::count(displayDocument->Elements(), SemanticRole::Math, &SemanticElement::role) == 1,
                 "own-line paired display delimiters create one source-backed formula");
     }
@@ -911,12 +920,12 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
             "display delimiters embedded in a sentence remain literal");
     const std::wstring missingDisplay = L"$$\nx\n\ny\n";
     const auto missingDocument        = RichSemanticDocumentTests::Build(missingDisplay, MarkdownProfile::RichMarkdown);
-    Require(missingDocument->Map().Source() == missingDisplay && missingDocument->Map().Display().find(missingDisplay) != std::wstring::npos &&
+    Require(missingDocument->Syntax()->Source() == missingDisplay && missingDocument->Map().Display().find(missingDisplay) != std::wstring::npos &&
                 ! missingDocument->Diagnostics().empty(),
             "unclosed display owns all remaining lines and reports a diagnostic");
     const std::wstring scopedDisplay = L"> $$\n> x\n\nafter\n";
     const auto scopedDocument        = RichSemanticDocumentTests::Build(scopedDisplay, MarkdownProfile::RichMarkdown);
-    Require(scopedDocument->Map().Source() == scopedDisplay && ! scopedDocument->Diagnostics().empty() &&
+    Require(scopedDocument->Syntax()->Source() == scopedDisplay && ! scopedDocument->Diagnostics().empty() &&
                 std::ranges::any_of(scopedDocument->Elements(),
                                     [](const auto& element) { return element.role == SemanticRole::Math && element.source == MarkdownRange{0u, 9u}; }) &&
                 std::ranges::any_of(scopedDocument->Elements(),
@@ -924,7 +933,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
             "unclosed nested display stops at its quote boundary and leaves the following paragraph independent");
     const std::wstring listDisplay = L"- $$\n  x\n\nafter\n";
     const auto listDocument        = RichSemanticDocumentTests::Build(listDisplay, MarkdownProfile::RichMarkdown);
-    Require(listDocument->Map().Source() == listDisplay && ! listDocument->Diagnostics().empty() &&
+    Require(listDocument->Syntax()->Source() == listDisplay && ! listDocument->Diagnostics().empty() &&
                 std::ranges::any_of(listDocument->Elements(),
                                     [](const auto& element) { return element.role == SemanticRole::Math && element.source == MarkdownRange{0u, 10u}; }) &&
                 std::ranges::any_of(listDocument->Elements(),
@@ -933,7 +942,7 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
     const std::wstring styledSource = L"```mermaid\nflowchart TD\nA[\"<b>Bold</b> <i>It</i>\"]-->|<u>go</u>|B\n```\n";
     const auto styledDocument       = RichSemanticDocumentTests::Build(styledSource, MarkdownProfile::RichMarkdown);
     const auto styledDiagram        = std::ranges::find(styledDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
-    Require(styledDocument->Map().Source() == styledSource && styledDiagram != styledDocument->Elements().end() &&
+    Require(styledDocument->Syntax()->Source() == styledSource && styledDiagram != styledDocument->Elements().end() &&
                 styledDiagram->name.find(L"Bold It") != std::wstring::npos && styledDiagram->name.find(L"go") != std::wstring::npos &&
                 styledDiagram->name.find(L"<b>") == std::wstring::npos,
             "styled diagram accessibility exposes label text and retains exact marked-up source");
@@ -947,14 +956,13 @@ void TestRichSemanticUnorderedTasksUseOneVisibleMarker()
     using namespace DxUi::RichText;
     const std::wstring source = L"- [x] done\n- [ ] todo\n- plain\n\n1. [x] numbered\n";
     const auto document       = RichSemanticDocumentTests::Build(source);
-    const auto display        = document->Map().Display();
-    Require(document->Map().Source() == source && display.starts_with(L"\u2611 done\n\u2610 todo\n\u2022 plain\n") &&
+    const auto display        = TextCopy(document->Map().Display());
+    Require(document->Syntax()->Source() == source && display.starts_with(L"\u2611 done\n\u2610 todo\n\u2022 plain\n") &&
                 display.find(L"1. \u2611 numbered") != std::wstring_view::npos,
             "unordered tasks use their checkbox alone while ordinary bullets and ordered task numbering remain visible");
     for (const auto& element : document->Elements())
         if (element.role == SemanticRole::Task)
-            Require(document->Map().Source().substr(element.taskMarker.first, element.taskMarker.last - element.taskMarker.first) ==
-                        (element.task == MarkdownTask::Checked ? L"[x]" : L"[ ]"),
+            Require(document->Syntax()->SliceInBlock(element.taskMarker) == (element.task == MarkdownTask::Checked ? L"[x]" : L"[ ]"),
                     "task accessibility and interactions retain the exact original checkbox source token");
 }
 void TestRichSemanticDocumentSourceFormatOwnership()
@@ -1055,7 +1063,7 @@ void TestRichSemanticDocumentPinnedSourceCases()
                 builder.Begin(syntax);
                 const auto document = RichSemanticDocumentTests::Complete(builder, *syntax);
                 RichSemanticDocumentTests::CheckGraph(*document);
-                Require(document->Map().Source() == cases[index], "pinned semantic source preserves every counted code unit including NUL");
+                Require(document->Syntax()->Source() == cases[index], "pinned semantic source preserves every counted code unit including NUL");
                 ++admitted;
             }
             catch (const std::exception& error)
@@ -1114,57 +1122,104 @@ void TestRichSemanticContainerPrefixOwnership()
 }
 // W7.1: seeded edit fuzz, incremental publication equal to a fresh build after every edit. DXUI_SEMANTIC_FUZZ_EDITS and
 // DXUI_SEMANTIC_FUZZ_SEED (decimal or 0x hex) run a longer or single-seed replay.
-void TestSemanticProjectionEditFuzzEqualsFreshBuild()
+// The projection fuzz, one test per seed and profile so that each stays well under the per-test deadline in Debug and ASan
+// (where it compares every edit's held publication too), with the step count of every configuration. Release adds more
+// seeds (DXUI_SEMANTIC_FUZZ_SEED replaces them, DXUI_SEMANTIC_FUZZ_EDITS sets the step count everywhere).
+namespace
 {
-    using namespace DxUi::RichText;
+struct SemanticFuzzProfile
+{
+    const char* name;
+    DxUi::RichText::MarkdownProfile profile;
+    std::optional<DxUi::RichText::MarkdownExtensions> extensions;
+    bool documentWide = true;
+    double minimumIncremental{}; // Share of publications that must reuse blocks.
+};
+// The local profile never inserts a construct with document-wide effect, so nearly every edit must be incremental; the others
+// insert footnotes and the like, which correctly turn later edits into counted full builds.
+const SemanticFuzzProfile kSemanticFuzzProfiles[] = {
+    {"rich", DxUi::RichText::MarkdownProfile::RichMarkdown, std::nullopt},
+    {"rich+definitions+abbreviations", DxUi::RichText::MarkdownProfile::RichMarkdown, DxUi::RichText::MarkdownExtensions::RichOptionalMask},
+    {"gfm", DxUi::RichText::MarkdownProfile::Gfm029, std::nullopt},
+    {"rich local", DxUi::RichText::MarkdownProfile::RichMarkdown, DxUi::RichText::MarkdownExtensions::RichOptionalMask, false, 0.9}};
+constexpr std::uint64_t kSemanticFuzzSeeds[] = {0x7E1A0001u, 0x7E1A0002u, 0x7E1A0003u, 0x7E1A0004u};
+// 0xA11C0000 found the Release-only stale block identity (gfm, edit 45) that Debug's pairing check used to hide.
+constexpr std::uint64_t kSemanticFuzzReleaseSeeds[] = {0xA11C0000u, 0xA11C0001u, 0xA11C0002u, 0xA11C0003u, 0x5EED7101u};
+std::size_t SemanticFuzzEdits()
+{
     std::size_t edits = 160u;
-    std::vector<std::uint64_t> seeds{0x7E1A0001u, 0x7E1A0002u, 0x7E1A0003u, 0x7E1A0004u};
-    char* value   = nullptr;
-    size_t length = 0u;
+    char* value       = nullptr;
+    size_t length     = 0u;
     if (_dupenv_s(&value, &length, "DXUI_SEMANTIC_FUZZ_EDITS") == 0 && value)
     {
         edits = static_cast<std::size_t>(std::strtoull(value, nullptr, 0));
         std::free(value);
     }
-    value = nullptr;
+    return edits;
+}
+void RunSemanticFuzzCase(std::uint64_t seed, const SemanticFuzzProfile& profile)
+{
+    const auto edits  = SemanticFuzzEdits();
+    const auto start  = std::chrono::steady_clock::now();
+    const auto result = SemanticProjectionTests::RunEditFuzz(seed, edits, profile.profile, profile.extensions, profile.documentWide);
+    const auto ms     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    Require(result.edits == edits + 1u, "every fuzz edit publishes and is compared");
+    Require(result.incremental > 0u && static_cast<double>(result.incremental) >= profile.minimumIncremental * static_cast<double>(result.edits),
+            "fuzz edits reuse blocks instead of rebuilding, at the profile's required share");
+    std::cout << std::format("  semantic fuzz seed 0x{:08X} {}: {} publications equal to fresh ({} incremental, {} full) in {} ms\n",
+                             seed,
+                             profile.name,
+                             result.edits,
+                             result.incremental,
+                             result.full,
+                             ms);
+}
+} // namespace
+#define DXUI_SEMANTIC_FUZZ_CASE(Seed, Profile, Name)                                                                                                           \
+    void TestSemanticProjectionEditFuzz##Name()                                                                                                                \
+    {                                                                                                                                                          \
+        RunSemanticFuzzCase(kSemanticFuzzSeeds[Seed], kSemanticFuzzProfiles[Profile]);                                                                         \
+    }
+DXUI_SEMANTIC_FUZZ_CASE(0, 0, Seed1Rich)
+DXUI_SEMANTIC_FUZZ_CASE(0, 1, Seed1RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(0, 2, Seed1Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(0, 3, Seed1RichLocal)
+DXUI_SEMANTIC_FUZZ_CASE(1, 0, Seed2Rich)
+DXUI_SEMANTIC_FUZZ_CASE(1, 1, Seed2RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(1, 2, Seed2Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(1, 3, Seed2RichLocal)
+DXUI_SEMANTIC_FUZZ_CASE(2, 0, Seed3Rich)
+DXUI_SEMANTIC_FUZZ_CASE(2, 1, Seed3RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(2, 2, Seed3Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(2, 3, Seed3RichLocal)
+DXUI_SEMANTIC_FUZZ_CASE(3, 0, Seed4Rich)
+DXUI_SEMANTIC_FUZZ_CASE(3, 1, Seed4RichOptional)
+DXUI_SEMANTIC_FUZZ_CASE(3, 2, Seed4Gfm)
+DXUI_SEMANTIC_FUZZ_CASE(3, 3, Seed4RichLocal)
+#undef DXUI_SEMANTIC_FUZZ_CASE
+// Release only: more seeds at the full step count, every profile (DXUI_SEMANTIC_FUZZ_SEED runs that one seed instead, in any
+// configuration).
+void TestSemanticProjectionEditFuzzMoreSeeds()
+{
+    std::vector<std::uint64_t> seeds(std::begin(kSemanticFuzzReleaseSeeds), std::end(kSemanticFuzzReleaseSeeds));
+    char* value   = nullptr;
+    size_t length = 0u;
     if (_dupenv_s(&value, &length, "DXUI_SEMANTIC_FUZZ_SEED") == 0 && value)
     {
         seeds = {std::strtoull(value, nullptr, 0)};
         std::free(value);
     }
-    struct Profile
+#ifdef _DEBUG
+    else
     {
-        const char* name;
-        MarkdownProfile profile;
-        std::optional<MarkdownExtensions> extensions;
-        bool documentWide = true;
-        double minimumIncremental{}; // Share of publications that must reuse blocks.
-    };
-    // The local profile never inserts a construct with document-wide effect, so nearly every edit must be incremental;
-    // the others insert footnotes and the like, which correctly turn later edits into counted full builds.
-    const Profile profiles[] = {{"rich", MarkdownProfile::RichMarkdown, std::nullopt},
-                                {"rich+definitions+abbreviations", MarkdownProfile::RichMarkdown, MarkdownExtensions::RichOptionalMask},
-                                {"gfm", MarkdownProfile::Gfm029, std::nullopt},
-                                {"rich local", MarkdownProfile::RichMarkdown, MarkdownExtensions::RichOptionalMask, false, 0.9}};
+        std::cout << "  more semantic fuzz seeds: Release only (Debug and ASan run the four seeds, one test per seed and profile)\n";
+        return;
+    }
+#endif
     for (const auto seed : seeds)
-        for (const auto& profile : profiles)
-        {
-            const auto start  = std::chrono::steady_clock::now();
-            const auto result = SemanticProjectionTests::RunEditFuzz(seed, edits, profile.profile, profile.extensions, profile.documentWide);
-            const auto ms     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-            Require(result.edits == edits + 1u, "every fuzz edit publishes and is compared");
-            Require(result.incremental > 0u && static_cast<double>(result.incremental) >= profile.minimumIncremental * static_cast<double>(result.edits),
-                    "fuzz edits reuse blocks instead of rebuilding, at the profile's required share");
-            std::cout << std::format("  semantic fuzz seed 0x{:08X} {}: {} publications equal to fresh ({} incremental, {} full) in {} ms\n",
-                                     seed,
-                                     profile.name,
-                                     result.edits,
-                                     result.incremental,
-                                     result.full,
-                                     ms);
-        }
-}
-// W7.1 gate on a 64 Ki-unit document: per one-character insert, elements built and display units written are at most
+        for (const auto& profile : kSemanticFuzzProfiles)
+            RunSemanticFuzzCase(seed, profile);
+} // W7.1 gate on a 64 Ki-unit document: per one-character insert, elements built and display units written are at most
 // those of the edited block, no identity map is built, and the map holds no more than its display text and spans.
 void TestSemanticProjectionPerInsertWorkAtCapacity()
 {
@@ -1202,19 +1257,21 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
         text.insert(editAt + static_cast<std::size_t>(insert), 1u, L'q');
         DxUi::Detail::WorkCounterScope parseScope;
         const auto syntax = parse();
-        parseMapNodes += parseScope.Delta().rich.identityMapNodes; // The parser's map remains until incremental parse reuse (W7.2).
+        parseMapNodes += parseScope.Delta().rich.identityMapNodes;
+        Require(parseScope.Delta().rich.identityMapNodes == 0u, "the parser pairs old and new nodes by block range, with no identity map (W7.1)");
         DxUi::Detail::WorkCounterScope scope;
         document         = SemanticProjectionTests::CompleteBuild(builder, syntax, 1u << 20u);
         const auto delta = scope.Delta().rich;
         Require(document != nullptr && delta.semanticIncrementalBuilds == 1u, "every insert reuses the unchanged blocks");
         // The edited block: the cut that contains the insert.
         const auto* index = DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document);
-        Require(index && index->blocks.size() >= 2u, "the publication records its block cuts");
+        Require(index && index->Blocks().size() >= 2u, "the publication records its block cuts");
+        const auto blocks = index->Blocks();
         std::size_t block = 0u;
-        while (block + 1u < index->blocks.size() && index->blocks[block + 1u].source.first <= editAt)
+        while (block + 1u < blocks.size() && blocks[block + 1u].source.first <= editAt)
             ++block;
-        const auto& cut  = index->blocks[block];
-        const auto& next = index->blocks[block + 1u];
+        const auto cut  = blocks[block];
+        const auto next = blocks[block + 1u];
         Require(cut.reusedFrom == MarkdownNoNode, "the edited block is the one rebuilt");
         if (delta.elementsBuilt > next.element - cut.element + 1u || delta.displayUnitsWritten > next.display - cut.display)
             std::cout << std::format("  insert {}: built {} written {} reused blocks {} of {}; edited block {} [{}, {}) elements {} units {}\n",
@@ -1222,7 +1279,7 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
                                      delta.elementsBuilt,
                                      delta.displayUnitsWritten,
                                      delta.semanticBlocksReused,
-                                     index->blocks.size() - 1u,
+                                     blocks.size() - 1u,
                                      block,
                                      cut.source.first,
                                      cut.source.last,
@@ -1230,7 +1287,7 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
                                      next.display - cut.display);
         Require(delta.elementsBuilt <= next.element - cut.element + 1u, "elements built per insert are the edited block's plus the document root");
         Require(delta.displayUnitsWritten <= next.display - cut.display, "display units written per insert are at most those of the edited block");
-        Require(delta.semanticBlocksReused + 1u == index->blocks.size() - 1u, "every other top-level block is reused");
+        Require(delta.semanticBlocksReused + 1u == blocks.size() - 1u, "every other top-level block is reused");
         Require(delta.identityMapNodes == 0u, "no identity map of old nodes is built");
         builtTotal += delta.elementsBuilt;
         writtenTotal += delta.displayUnitsWritten;
@@ -1248,17 +1305,17 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
         }
     }
     const auto& map         = document->Map();
-    const auto bytes        = DxUi::RichText::Detail::SourceDisplayMapAccess::Bytes(map);
-    const auto reserved     = DxUi::RichText::Detail::SourceDisplayMapAccess::ReservedBytes(map);
-    const auto displaySpans = map.Display().size() * sizeof(wchar_t) + map.Spans().size() * sizeof(DisplaySpan);
-    const auto formerBytes  = displaySpans + map.Source().size() * sizeof(wchar_t) + 2u * (map.Source().size() + 1u) * sizeof(std::size_t);
+    const auto bytes        = DxUi::RichText::Detail::SemanticDisplayMapAccess::Bytes(map);
+    const auto reserved     = DxUi::RichText::Detail::SemanticDisplayMapAccess::ReservedBytes(map);
+    const auto displaySpans = map.DisplayLength() * sizeof(wchar_t) + map.Spans().size() * sizeof(DisplaySpan);
+    const auto formerBytes  = displaySpans + map.SourceLength() * sizeof(wchar_t) + 2u * (map.SourceLength() + 1u) * sizeof(std::size_t);
     Require(bytes <= displaySpans, "map bytes at the cap are at most its display text plus spans");
     std::cout << std::format("  semantic capacity: source {} units, display {} units, {} spans, {} elements, {} top-level blocks\n",
-                             map.Source().size(),
-                             map.Display().size(),
+                             map.SourceLength(),
+                             map.DisplayLength(),
                              map.Spans().size(),
                              document->Elements().size(),
-                             DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document)->blocks.size() - 1u);
+                             DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document)->BlockCount());
     std::cout << std::format("  per insert (100): elements built {:.1f} (edited block {:.1f}; fresh build {:.1f}), display units written {:.1f} "
                              "(edited block {:.1f}; fresh build {:.1f}), identity map nodes {} (parse: {:.1f})\n",
                              static_cast<double>(builtTotal) / 100.0,
@@ -1270,6 +1327,46 @@ void TestSemanticProjectionPerInsertWorkAtCapacity()
                              mapNodes,
                              static_cast<double>(parseMapNodes) / 100.0);
     std::cout << std::format("  map bytes {} (reserved {}), display text plus spans {}, former dense map {}\n", bytes, reserved, displaySpans, formerBytes);
+    // What the map really holds beyond its display text and spans (plan item W7.1): every body's reserved display, span and
+    // primary-order storage, the index (root, leaves, entries, top-level node list) and the body objects themselves. Shared
+    // bodies are counted once.
+    {
+        const auto* index = DxUi::RichText::Detail::SemanticExtensionAccess::ProjectionIndex(*document);
+        std::size_t bodies{}, bodyObjects{}, entries{}, leaves{};
+        std::set<const void*> seen;
+        const auto body = [&](const DxUi::RichText::Detail::SemanticBlockEntry& entry)
+        {
+            if (! seen.insert(entry.body.get()).second)
+                return;
+            bodies += entry.body->display.capacity() * sizeof(wchar_t) + entry.body->spans.capacity() * sizeof(DisplaySpan) +
+                      entry.body->primaryOrder.capacity() * sizeof(std::uint32_t);
+            bodyObjects += sizeof(DxUi::RichText::Detail::SemanticBlockBody);
+        };
+        for (const auto& item : index->root)
+        {
+            leaves += sizeof(DxUi::RichText::Detail::SemanticLeaf);
+            entries += item.leaf->entries.capacity() * sizeof(DxUi::RichText::Detail::SemanticBlockEntry);
+            for (const auto& entry : item.leaf->entries)
+                body(entry);
+        }
+        body(index->tail);
+        const auto indexBytes = index->root.capacity() * sizeof(DxUi::RichText::Detail::SemanticRootEntry) + leaves + entries +
+                                index->topNodes.capacity() * sizeof(std::uint32_t) + sizeof(*index);
+        const auto mapBytes   = bodies + indexBytes;
+        std::cout << std::format("  map footprint: body display, spans and primary order (reserved) {} B, index {} B (root {} B, leaves {} B, entries {} B, "
+                                 "top-level nodes {} B), map total {} B against display text plus spans {} B: {:+.1f} %; body objects (they also hold "
+                                 "the publication's records) {} B\n",
+                                 bodies,
+                                 indexBytes,
+                                 index->root.capacity() * sizeof(DxUi::RichText::Detail::SemanticRootEntry),
+                                 leaves,
+                                 entries,
+                                 index->topNodes.capacity() * sizeof(std::uint32_t),
+                                 mapBytes,
+                                 displaySpans,
+                                 100.0 * (static_cast<double>(mapBytes) - static_cast<double>(displaySpans)) / static_cast<double>(displaySpans),
+                                 bodyObjects);
+    }
 }
 // W7.1: each cause of a full rebuild is counted, and the rebuilt publication still equals a fresh build.
 void TestSemanticProjectionFullRebuildCauses()
@@ -1396,8 +1493,10 @@ void TestSemanticProjectionFullRebuildCauses()
             builder.Advance(4096u);
         Require(builder.Published() && scope.Delta().rich.semanticFullBuildPresentation == 1u, "a scoped source block rebuilds fully");
     }
-    // Structure: identities that do not pair (a different parser numbered the new revision).
-    std::cout << "  cause case: Structure: identities th\n" << std::flush;
+    // Another parser numbered the new revision: its stored blocks are other objects, so no block is shared (a block is
+    // shared only when its node lies at the same place of the same stored parse block) and every block is built again,
+    // with the new identities; that is no full build of its own cause.
+    std::cout << "  cause case: another parser shares no block\n" << std::flush;
     {
         MarkdownParser first, second;
         SemanticBuilder builder;
@@ -1413,7 +1512,8 @@ void TestSemanticProjectionFullRebuildCauses()
             second.Advance(4096u);
         DxUi::Detail::WorkCounterScope scope;
         const auto document = SemanticProjectionTests::CompleteBuild(builder, second.Published(), 4096u);
-        Require(document && scope.Delta().rich.semanticFullBuildStructure == 1u, "unpaired identities rebuild fully and count structure");
+        Require(document && scope.Delta().rich.semanticBlocksReused == 0u && scope.Delta().rich.semanticFullBuildStructure == 0u,
+                "a parse from another parser shares no block of the previous publication");
         SemanticBuilder fresh;
         SemanticProjectionTests::CompareDocuments(*document, *SemanticProjectionTests::CompleteBuild(fresh, second.Published(), 4096u), "structure");
     }
@@ -1474,7 +1574,7 @@ void TestSemanticProjectionSparseMapMatchesDenseAnchors()
     for (const auto& source : {SemanticProjectionTests::RichBase(), std::wstring(L"Text[^a] and [^b].\n\n[^b]: B.\n[^a]: A *note*.\n")})
     {
         const auto document = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
-        SemanticProjectionTests::CheckSparseMapAgainstDense(document->Map(), "semantic publication");
+        SemanticProjectionTests::CheckSparseMapAgainstDense(*document, "semantic publication");
     }
     // Reordered primaries, repetitions, generated and atomic spans in a public map.
     const std::wstring source  = L"ab\U0001F600cd&amp;ef";
@@ -1500,7 +1600,7 @@ void TestRichSemanticCalloutBodyLiteralHtml()
     {
         const auto document = RichSemanticDocumentTests::Build(source, profile);
         RichSemanticDocumentTests::CheckGraph(*document);
-        SemanticProjectionTests::CheckSparseMapAgainstDense(document->Map(), "callout literal");
+        SemanticProjectionTests::CheckSparseMapAgainstDense(*document, "callout literal");
         static_cast<void>(CountWords(*document));
         return document;
     };
@@ -1519,10 +1619,10 @@ void TestRichSemanticCalloutBodyLiteralHtml()
     for (const auto profile : {MarkdownProfile::RichMarkdown, MarkdownProfile::Gfm029, MarkdownProfile::CommonMark0312})
         for (const auto& pair : pairs)
         {
-            const auto literal   = display(pair.literal, profile);
-            const auto reference = display(pair.reference, profile);
-            std::wstring expected(reference->Map().Display());
-            const auto at = expected.find(L"QQQ");
+            const auto literal    = display(pair.literal, profile);
+            const auto reference  = display(pair.reference, profile);
+            std::wstring expected = TextCopy(reference->Map().Display());
+            const auto at         = expected.find(L"QQQ");
             if (at == std::wstring::npos)
             {
                 // A collapsed callout shows neither body.
@@ -1556,7 +1656,7 @@ void TestRichSemanticCalloutBodyLiteralHtml()
         }
     // Valid native HTML in a callout body, and HTML in the header, keep their existing projections.
     Require(display(L">[!tip]\n<s>x</s>", MarkdownProfile::RichMarkdown)->Map().Display() ==
-                std::wstring(display(L">[!tip]\nx", MarkdownProfile::RichMarkdown)->Map().Display()),
+                TextCopy(display(L">[!tip]\nx", MarkdownProfile::RichMarkdown)->Map().Display()),
             "valid native HTML in a callout body projects its text");
     static_cast<void>(display(L"> <s>", MarkdownProfile::RichMarkdown));
     static_cast<void>(display(L">[!tip] <s>\n<s>", MarkdownProfile::RichMarkdown));
@@ -1596,15 +1696,965 @@ void TestSemanticProjectionMalformedMapIsFatal()
     Require(DxUiFailureTests::ExpectFatalChild(L"semantic-map-defect"),
             "a malformed incremental semantic map is a fatal contract failure in every configuration");
 }
+namespace
+{
+// W7.1 (API revision 6): reading a parse's records or source out of range, and slicing across top-level blocks with
+// SliceInBlock, are contract failures (E_BOUNDS) in every configuration.
+std::shared_ptr<const DxUi::RichText::MarkdownSyntax> ParseForRecordBounds(std::wstring_view text)
+{
+    using namespace DxUi::RichText;
+    MarkdownParser parser;
+    parser.Begin(text, 1u, MarkdownProfile::RichMarkdown);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    return parser.Published();
+}
+__declspec(noinline) void RecordSequencePastEndOrigin()
+{
+    const auto syntax = ParseForRecordBounds(L"a\n\nb\n");
+    const auto nodes  = syntax->Nodes();
+    static_cast<void>(nodes[nodes.size()].block.kind);
+    std::exit(9);
+}
+__declspec(noinline) void TextSequencePastEndOrigin()
+{
+    const auto syntax = ParseForRecordBounds(L"a\n\nb\n");
+    const auto source = syntax->Source();
+    static_cast<void>(source[source.size()]);
+    std::exit(9);
+}
+__declspec(noinline) void SliceInBlockAcrossBlocksOrigin()
+{
+    const auto syntax = ParseForRecordBounds(L"a\n\nb\n");
+    static_cast<void>(syntax->SliceInBlock({0u, syntax->Source().size()}));
+    std::exit(9);
+}
+[[maybe_unused]] const bool registeredRecordSequencePastEnd    = DxUiFailureTests::RegisterFatalChildCase({L"record-sequence-past-end",
+                                                                                                           "RecordSequencePastEndOrigin",
+                                                                                                           RecordSequencePastEndOrigin,
+                                                                                                           DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                           true,
+                                                                                                           static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredTextSequencePastEnd      = DxUiFailureTests::RegisterFatalChildCase({L"text-sequence-past-end",
+                                                                                                           "TextSequencePastEndOrigin",
+                                                                                                           TextSequencePastEndOrigin,
+                                                                                                           DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                           true,
+                                                                                                           static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredSliceInBlockAcrossBlocks = DxUiFailureTests::RegisterFatalChildCase({L"slice-in-block-across-blocks",
+                                                                                                           "SliceInBlockAcrossBlocksOrigin",
+                                                                                                           SliceInBlockAcrossBlocksOrigin,
+                                                                                                           DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                           true,
+                                                                                                           static_cast<std::uint32_t>(E_BOUNDS)});
+} // namespace
+void TestMarkdownRecordReadsOutOfRangeAreFatal()
+{
+    Require(DxUiFailureTests::ExpectFatalChild(L"record-sequence-past-end"), "a record read at size() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"text-sequence-past-end"), "a source unit read at size() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"slice-in-block-across-blocks"), "SliceInBlock across top-level blocks is a fatal contract failure");
+}
+// W7.1: a sequence returns each record as a plain T by value. Taking the address of an element read by index does not
+// compile (it is a prvalue), and the element type is exactly T: this compiler (MSVC 14.52) does not extend the lifetime of a
+// temporary when a reference binds to a member that lives in a base class subobject, so a derived element type (a wrapper
+// refusing operator&, tried and rejected in W7.1) makes `const auto& block = nodes[i].block;` dangle.
+namespace RecordValueChecks
+{
+using namespace DxUi::RichText;
+template <class Sequence>
+concept ElementAddressTakeable = requires(const Sequence& records) { &records[0u]; } || requires(const Sequence& records) { &records.front(); };
+template <class T> constexpr bool Checked()
+{
+    using Sequence = RecordSequence<T>;
+    // Exactly T from operator[], front, back, the iterator's operator* and operator[], and so for a range-for element.
+    static_assert(std::is_same_v<decltype(std::declval<const Sequence&>()[0u]), T> && std::is_same_v<decltype(std::declval<const Sequence&>().front()), T> &&
+                  std::is_same_v<decltype(std::declval<const Sequence&>().back()), T>);
+    static_assert(std::is_same_v<decltype(*std::declval<typename Sequence::iterator>()), T> &&
+                  std::is_same_v<decltype(std::declval<typename Sequence::iterator>()[0]), T>);
+    static_assert(std::is_same_v<std::ranges::range_reference_t<Sequence>, T> && std::is_same_v<std::ranges::range_value_t<Sequence>, T>);
+    // The address of an element read by index does not compile. This compiler (MSVC 14.52) accepts &*iterator on a
+    // prvalue as a nonstandard extension, so that form is not asserted: like a range-for element's address, it dangles.
+    static_assert(! ElementAddressTakeable<Sequence>);
+    return true;
+}
+static_assert(Checked<MarkdownBlock>() && Checked<MarkdownDiagnostic>() && Checked<MarkdownInline>() && Checked<MarkdownFootnoteReference>() &&
+              Checked<MarkdownFootnote>() && Checked<MarkdownContentLine>() && Checked<MarkdownEmptyLine>() && Checked<MarkdownNode>() &&
+              Checked<MarkdownLexeme>() && Checked<std::size_t>());
+// The semantic publication's sequences (commit 4): the same checks, and each accessor returns the checked sequence.
+static_assert(Checked<SemanticElement>() && Checked<SemanticParagraph>() && Checked<SemanticHeading>() && Checked<SemanticNavigation>() &&
+              Checked<SemanticDiagnostic>() && Checked<StyleRun>() && Checked<DisplaySpan>());
+static_assert(std::is_same_v<decltype(std::declval<const SemanticDocument&>().Elements()), RecordSequence<SemanticElement>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Paragraphs()), RecordSequence<SemanticParagraph>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Headings()), RecordSequence<SemanticHeading>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Navigation()), RecordSequence<SemanticNavigation>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Diagnostics()), RecordSequence<SemanticDiagnostic>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().Runs()), RecordSequence<StyleRun>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDocument&>().SourceRuns()), RecordSequence<StyleRun>> &&
+              std::is_same_v<decltype(std::declval<const SemanticDisplayMap&>().Spans()), RecordSequence<DisplaySpan>>);
+} // namespace RecordValueChecks
+// W7.1: the ways a consumer binds references to members of returned records keep working, read after the full expression
+// that produced the record has ended. Under ASan a change of the element type that ends the temporary early fails here
+// (stack-use-after-scope); without ASan the values are still compared with copies.
+void TestMarkdownRecordMemberReferencesOutliveTheExpression()
+{
+    using namespace DxUi::RichText;
+    const auto syntax = ParseForRecordBounds(L"# Title\n\n- one\n- two\n\n```\ncode\nmore\n```\n\nsome *text*\n");
+    const auto nodes  = syntax->Nodes();
+    std::size_t fence = MarkdownNoNode;
+    for (std::size_t index = 0u; index < nodes.size(); ++index)
+        if (nodes[index].block.kind == MarkdownBlockKind::FencedCode)
+            fence = index;
+    Require(fence != MarkdownNoNode, "the document has a fence");
+    const MarkdownNode copy = nodes[fence];
+    // A reference to a member, and to a nested member, of an indexed element.
+    const auto& block   = nodes[fence].block;
+    const auto& content = nodes[fence].block.content;
+    const auto& lines   = nodes[fence].lines;
+    // Through an iterator: a member of the dereferenced element.
+    const auto at       = nodes.begin() + static_cast<std::ptrdiff_t>(fence);
+    const auto& through = (*at).block.source;
+    Require(block.kind == copy.block.kind && block.source == copy.block.source && content == copy.block.content && through == copy.block.source &&
+                lines.size() == copy.lines.size(),
+            "references to members of returned records read the record after its full expression");
+    // A range-for over a member sequence of a temporary element.
+    std::size_t count{}, units{};
+    for (const auto& line : nodes[fence].lines)
+    {
+        Require(line.source == copy.lines[count].source, "a range-for over a temporary element's line sequence reads its lines");
+        units += line.source.last - line.source.first;
+        ++count;
+    }
+    Require(count == copy.lines.size() && count == 2u && units > 0u, "the loop visits every line of the fence");
+    // The same for an inline's view: it borrows from the parse, not from the record.
+    const auto inlines = syntax->Inlines();
+    for (std::size_t index = 0u; index < inlines.size(); ++index)
+        if (inlines[index].kind == MarkdownInlineKind::Text)
+        {
+            const auto& value = inlines[index].value;
+            Require(value == std::wstring(inlines[index].value), "an inline's value view outlives its record");
+        }
+}
+namespace
+{
+// W7.1 (commit 4): a semantic publication's records, display units, display ranges and spans read out of range are
+// contract failures (E_BOUNDS) in every configuration.
+std::shared_ptr<const DxUi::RichText::SemanticDocument> BuildForRecordBounds(std::wstring_view text)
+{
+    DxUi::RichText::SemanticBuilder builder;
+    return SemanticProjectionTests::CompleteBuild(builder, ParseForRecordBounds(text), 4096u);
+}
+__declspec(noinline) void SemanticElementPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb [c](/d)\n");
+    const auto elements = document->Elements();
+    static_cast<void>(elements[elements.size()].role);
+    std::exit(9);
+}
+__declspec(noinline) void DisplayUnitPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb\n");
+    static_cast<void>(document->Map().DisplayUnitAt(document->Map().DisplayLength()));
+    std::exit(9);
+}
+__declspec(noinline) void DisplayTextPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb\n");
+    std::wstring buffer(0u, L' ');
+    static_cast<void>(document->Map().DisplayText({0u, document->Map().DisplayLength() + 1u}, buffer));
+    std::exit(9);
+}
+__declspec(noinline) void DisplaySpanPastEndOrigin()
+{
+    const auto document = BuildForRecordBounds(L"# a\n\nb\n");
+    const auto spans    = document->Map().Spans();
+    static_cast<void>(spans[spans.size()].kind);
+    std::exit(9);
+}
+[[maybe_unused]] const bool registeredSemanticElementPastEnd = DxUiFailureTests::RegisterFatalChildCase({L"semantic-element-past-end",
+                                                                                                         "SemanticElementPastEndOrigin",
+                                                                                                         SemanticElementPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredDisplayUnitPastEnd     = DxUiFailureTests::RegisterFatalChildCase({L"display-unit-past-end",
+                                                                                                         "DisplayUnitPastEndOrigin",
+                                                                                                         DisplayUnitPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredDisplayTextPastEnd     = DxUiFailureTests::RegisterFatalChildCase({L"display-text-past-end",
+                                                                                                         "DisplayTextPastEndOrigin",
+                                                                                                         DisplayTextPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+[[maybe_unused]] const bool registeredDisplaySpanPastEnd     = DxUiFailureTests::RegisterFatalChildCase({L"display-span-past-end",
+                                                                                                         "DisplaySpanPastEndOrigin",
+                                                                                                         DisplaySpanPastEndOrigin,
+                                                                                                         DxUiFailureTests::FatalFaultClass::ContractViolation,
+                                                                                                         true,
+                                                                                                         static_cast<std::uint32_t>(E_BOUNDS)});
+} // namespace
+void TestSemanticRecordReadsOutOfRangeAreFatal()
+{
+    Require(DxUiFailureTests::ExpectFatalChild(L"semantic-element-past-end"), "an element read at size() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"display-unit-past-end"), "a display unit read at DisplayLength() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"display-text-past-end"), "a display range past DisplayLength() is a fatal contract failure");
+    Require(DxUiFailureTests::ExpectFatalChild(L"display-span-past-end"), "a span read at size() is a fatal contract failure");
+}
+// W7.1 (commit 4): references bound to members of a semantic publication's records, and the views they carry, are read
+// after the full expression that produced the record; under ASan an element type that ends the temporary early fails here.
+// A semantic record has no member sequence, so there is no range-for over one.
+void TestSemanticRecordMemberReferencesOutliveTheExpression()
+{
+    using namespace DxUi::RichText;
+    const auto document = BuildForRecordBounds(L"# Title\n\nsome [link](/target \"hint\") text\n\n## Second\n");
+    Require(document != nullptr, "the document builds");
+    const auto elements = document->Elements();
+    std::size_t link    = MarkdownNoNode;
+    for (std::size_t index = 0u; index < elements.size(); ++index)
+        if (elements[index].role == SemanticRole::Link)
+            link = index;
+    Require(link != MarkdownNoNode, "the document has a link");
+    const SemanticElement copy = elements[link];
+    const auto& display        = elements[link].display;
+    const auto& destination    = elements[link].destination;
+    const auto& title          = elements[link].title;
+    const auto at              = elements.begin() + static_cast<std::ptrdiff_t>(link);
+    const auto& through        = (*at).source;
+    Require(display == copy.display && destination == copy.destination && destination == L"/target" && title == L"hint" && through == copy.source,
+            "references to members of returned elements read the element after its full expression");
+    const auto headings = document->Headings();
+    Require(headings.size() == 2u, "the document has two headings");
+    const auto& slug = headings[1u].slug;
+    const auto& name = headings[1u].name;
+    Require(slug == std::wstring(headings[1u].slug) && name == L"Second", "a heading's views outlive its record");
+    const auto spans  = document->Map().Spans();
+    const auto& first = spans[0u].display;
+    Require(first == spans.front().display && first.first == 0u, "a reference to a span member outlives the span");
+    const auto runs = document->Runs();
+    const auto& run = runs[0u].length;
+    Require(run == runs.front().length && run > 0u, "a reference to a run member outlives the run");
+    std::wstring buffer(0u, L' ');
+    const auto text = document->Map().DisplayText(copy.display, buffer);
+    Require(text == L"link" && document->Map().DisplayUnitAt(copy.display.first) == L'l', "a copied element's display range reads its text");
+}
+// W7.1: every range a parse publishes as a node's (other than the document's), an inline's, a content line's or a lexeme's
+// own lies inside one top-level block, so SliceInBlock reads it, and gives what Slice(range, buffer) gives; an empty range is
+// accepted at every offset. The documents cover the constructs whose ranges are widest: loose lists with blank lines, quotes
+// with lazy continuation, fences with blank lines, tables, footnote and reference definitions, front matter, HTML blocks, and
+// a source-region parse whose region node spans what would otherwise be several blocks.
+void TestMarkdownSliceInBlockCoversEveryOwnRange()
+{
+    using namespace DxUi::RichText;
+    const auto check = [](const MarkdownSyntax& syntax)
+    {
+        const auto source = syntax.Source();
+        std::wstring buffer(0u, L' ');
+        for (std::size_t at = 0u; at <= source.size(); ++at)
+            Require(syntax.SliceInBlock({at, at}).empty(), "an empty range is accepted at every offset");
+        const auto same  = [&](MarkdownRange range) { return syntax.SliceInBlock(range) == syntax.Slice(range, buffer); };
+        const auto nodes = syntax.Nodes();
+        for (std::size_t index = 1u; index < nodes.size(); ++index)
+        {
+            const auto& node = nodes[index];
+            Require(same(node.block.source) && same(node.block.content) && same(node.block.info) && same(node.label) && same(node.destination) &&
+                        same(node.title),
+                    "a node's own ranges lie in one top-level block");
+            for (const auto& line : node.lines)
+                Require(same(line.source), "a content line lies in one top-level block");
+        }
+        for (const auto& item : syntax.Inlines())
+            Require(same(item.source), "an inline lies in one top-level block");
+        for (const auto& lexeme : syntax.Lexemes())
+            Require(same(lexeme.source), "a lexeme lies in one top-level block");
+        // The root partition covers every unit once, in order.
+        std::size_t covered{};
+        for (const auto& block : syntax.Blocks())
+        {
+            Require(block.source.first == covered && block.source.last >= block.source.first, "root blocks partition the source");
+            covered = block.source.last;
+        }
+        Require(covered == source.size(), "root blocks cover the source");
+    };
+    constexpr std::wstring_view documents[] = {
+        L"- a\n\n- b\n\n  c\n\n  - d\n\n    e\n\nafter\n",
+        L"> quote\nlazy continuation\n> more\n\n> second\n",
+        L"```\ncode\n\n\nmore code\n```\n\ntext\n",
+        L"| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\ntext\n",
+        L"Text[^n] and [link][r].\n\n[^n]: note\n\n    continued note\n\n[r]: /url \"title\"\n",
+        L"---\ntitle: x\n---\n\n# Heading\n\n<div>\nhtml\n\n</div>\n\nend\n",
+        L"1. one\n2. two\n\n   para\n\n3. three\n",
+    };
+    for (const auto text : documents)
+    {
+        const auto syntax = ParseForRecordBounds(text);
+        Require(syntax != nullptr, "the document parses");
+        check(*syntax);
+    }
+    // A source region spanning what would otherwise be several top-level blocks is one root block.
+    const std::wstring text = L"before\n\n> quote\n\n- item\n\n  more\n\nafter\n";
+    Document model{text};
+    MarkdownParser parser;
+    const auto regionFirst = text.find(L"> quote"), regionLast = text.find(L"after");
+    parser.BeginSourceRegion(model.Snapshot(), model.Revision(), MarkdownSourceRegion{{regionFirst, regionLast}, 7u}, MarkdownProfile::RichMarkdown);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    const auto region = parser.Published();
+    Require(region != nullptr && region->SourceRegionNode() != MarkdownNoNode, "the source region parses");
+    const auto regionNode = region->Nodes()[region->SourceRegionNode()];
+    Require(regionNode.block.kind == MarkdownBlockKind::SourceEditor &&
+                regionNode.block.source.last - regionNode.block.source.first >= regionLast - regionFirst,
+            "the region node holds the whole region");
+    check(*region);
+}
+// W7.1: the revision-5 shapes the equality oracles compare read every value a parse and a semantic publication publish.
+// Field by field, each flattened twin holds the revision-5 form of its public field: the same type, an owned string for a
+// string view, a vector for a record sequence. A public record that is an aggregate also has exactly as many fields as its
+// twin, so a field added without a twin fails to compile here; the values are compared one by one besides.
+namespace Revision5FieldChecks
+{
+using namespace DxUi::RichText;
+template <class Shape, class Record> inline constexpr bool Twin                  = std::is_same_v<Shape, Record>;
+template <class T> inline constexpr bool Twin<std::vector<T>, RecordSequence<T>> = true;
+template <> inline constexpr bool Twin<std::wstring, std::wstring_view>          = true;
+// Converts to any field type, for counting an aggregate's fields by brace initialization.
+struct AnyField
+{
+    template <class T> operator T() const;
+};
+template <class T, class... Fields> consteval std::size_t FieldCount()
+{
+    if constexpr (requires { T{Fields{}..., AnyField{}}; })
+        return FieldCount<T, Fields..., AnyField>();
+    else
+        return sizeof...(Fields);
+}
+using N = Revision5Shapes::Node;
+using I = Revision5Shapes::Inline;
+using F = Revision5Shapes::Footnote;
+using E = Revision5Shapes::Element;
+using H = Revision5Shapes::Heading;
+static_assert(Twin<decltype(N::block), decltype(MarkdownNode::block)> && Twin<decltype(N::identity), decltype(MarkdownNode::identity)> &&
+                  Twin<decltype(N::parent), decltype(MarkdownNode::parent)> && Twin<decltype(N::firstChild), decltype(MarkdownNode::firstChild)> &&
+                  Twin<decltype(N::nextSibling), decltype(MarkdownNode::nextSibling)> && Twin<decltype(N::lines), decltype(MarkdownNode::lines)> &&
+                  Twin<decltype(N::label), decltype(MarkdownNode::label)> && Twin<decltype(N::destination), decltype(MarkdownNode::destination)> &&
+                  Twin<decltype(N::title), decltype(MarkdownNode::title)> && Twin<decltype(N::listStart), decltype(MarkdownNode::listStart)> &&
+                  Twin<decltype(N::contentIndent), decltype(MarkdownNode::contentIndent)> && Twin<decltype(N::htmlType), decltype(MarkdownNode::htmlType)> &&
+                  Twin<decltype(N::listMarker), decltype(MarkdownNode::listMarker)> && Twin<decltype(N::tight), decltype(MarkdownNode::tight)> &&
+                  Twin<decltype(N::firstInline), decltype(MarkdownNode::firstInline)> && Twin<decltype(N::alignment), decltype(MarkdownNode::alignment)> &&
+                  Twin<decltype(N::task), decltype(MarkdownNode::task)> && Twin<decltype(N::tableHeader), decltype(MarkdownNode::tableHeader)> &&
+                  Twin<decltype(N::frontMatterKind), decltype(MarkdownNode::frontMatterKind)>,
+              "every MarkdownNode field has its revision-5 twin");
+static_assert(FieldCount<MarkdownNode>() == 19u && FieldCount<N>() == 19u, "MarkdownNode has no field without a twin");
+static_assert(Twin<decltype(I::kind), decltype(MarkdownInline::kind)> && Twin<decltype(I::source), decltype(MarkdownInline::source)> &&
+                  Twin<decltype(I::firstChild), decltype(MarkdownInline::firstChild)> &&
+                  Twin<decltype(I::nextSibling), decltype(MarkdownInline::nextSibling)> && Twin<decltype(I::value), decltype(MarkdownInline::value)> &&
+                  Twin<decltype(I::destination), decltype(MarkdownInline::destination)> && Twin<decltype(I::title), decltype(MarkdownInline::title)> &&
+                  Twin<decltype(I::filteredHtmlOpeners), decltype(MarkdownInline::filteredHtmlOpeners)> &&
+                  Twin<decltype(I::wiki), decltype(MarkdownInline::wiki)>,
+              "every MarkdownInline field has its revision-5 twin");
+static_assert(FieldCount<MarkdownInline>() == 9u && FieldCount<I>() == 9u, "MarkdownInline has no field without a twin");
+static_assert(Twin<decltype(F::label), decltype(MarkdownFootnote::label)> && Twin<decltype(F::definition), decltype(MarkdownFootnote::definition)> &&
+                  Twin<decltype(F::ordinal), decltype(MarkdownFootnote::ordinal)> && Twin<decltype(F::references), decltype(MarkdownFootnote::references)>,
+              "every MarkdownFootnote field has its revision-5 twin");
+static_assert(FieldCount<MarkdownFootnote>() == 4u && FieldCount<F>() == 4u, "MarkdownFootnote has no field without a twin");
+static_assert(Twin<decltype(E::role), decltype(SemanticElement::role)> && Twin<decltype(E::source), decltype(SemanticElement::source)> &&
+                  Twin<decltype(E::display), decltype(SemanticElement::display)> && Twin<decltype(E::taskMarker), decltype(SemanticElement::taskMarker)> &&
+                  Twin<decltype(E::parent), decltype(SemanticElement::parent)> && Twin<decltype(E::firstChild), decltype(SemanticElement::firstChild)> &&
+                  Twin<decltype(E::nextSibling), decltype(SemanticElement::nextSibling)> &&
+                  Twin<decltype(E::blockIdentity), decltype(SemanticElement::blockIdentity)> &&
+                  Twin<decltype(E::syntaxNode), decltype(SemanticElement::syntaxNode)> && Twin<decltype(E::heading), decltype(SemanticElement::heading)> &&
+                  Twin<decltype(E::task), decltype(SemanticElement::task)> && Twin<decltype(E::alignment), decltype(SemanticElement::alignment)> &&
+                  Twin<decltype(E::tableHeader), decltype(SemanticElement::tableHeader)> &&
+                  Twin<decltype(E::nativeHtml), decltype(SemanticElement::nativeHtml)> && Twin<decltype(E::wiki), decltype(SemanticElement::wiki)> &&
+                  Twin<decltype(E::disclosureExpanded), decltype(SemanticElement::disclosureExpanded)> &&
+                  Twin<decltype(E::rows), decltype(SemanticElement::rows)> && Twin<decltype(E::columns), decltype(SemanticElement::columns)> &&
+                  Twin<decltype(E::imageWidth), decltype(SemanticElement::imageWidth)> &&
+                  Twin<decltype(E::imageHeight), decltype(SemanticElement::imageHeight)> && Twin<decltype(E::name), decltype(SemanticElement::name)> &&
+                  Twin<decltype(E::destination), decltype(SemanticElement::destination)> && Twin<decltype(E::title), decltype(SemanticElement::title)>,
+              "every SemanticElement field has its revision-5 twin");
+static_assert(Twin<decltype(H::element), decltype(SemanticHeading::element)> && Twin<decltype(H::level), decltype(SemanticHeading::level)> &&
+                  Twin<decltype(H::source), decltype(SemanticHeading::source)> && Twin<decltype(H::target), decltype(SemanticHeading::target)> &&
+                  Twin<decltype(H::name), decltype(SemanticHeading::name)> && Twin<decltype(H::slug), decltype(SemanticHeading::slug)>,
+              "every SemanticHeading field has its revision-5 twin");
+static_assert(FieldCount<SemanticElement>() == 23u && FieldCount<E>() == 23u, "SemanticElement has no field without a twin");
+static_assert(FieldCount<SemanticHeading>() == 6u && FieldCount<H>() == 6u, "SemanticHeading has no field without a twin");
+} // namespace Revision5FieldChecks
+void TestRevision5ShapesReadEveryPublishedValue()
+{
+    using namespace DxUi::RichText;
+    MarkdownParser parser;
+    parser.Begin(SemanticProjectionTests::RichBase() + L"\n[^n]: note with [^n] reference\n\nText[^n] and <b>html</b>.\n", 1u, MarkdownProfile::RichMarkdown);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    const auto syntax = parser.Published();
+    Require(syntax != nullptr, "the shape document parses");
+    const auto flat = Revision5Shapes::Flatten(*syntax);
+    Require(syntax->Source().Equals(flat.source) && flat.nodes.size() == syntax->Nodes().size() && flat.inlines.size() == syntax->Inlines().size() &&
+                flat.lexemes.size() == syntax->Lexemes().size() && flat.blocks.size() == syntax->Blocks().size() &&
+                flat.emptyLines.size() == syntax->EmptyLines().size() && flat.diagnostics.size() == syntax->Diagnostics().size() &&
+                flat.footnotes.size() == syntax->Footnotes().size() && flat.footnoteReferences.size() == syntax->FootnoteReferences().size(),
+            "the flattened syntax holds every record");
+    Require(! syntax->Footnotes().empty(), "the shape document has footnotes");
+    for (std::size_t index = 0u; index < flat.nodes.size(); ++index)
+    {
+        const auto& a = flat.nodes[index];
+        const auto& b = syntax->Nodes()[index];
+        Require(a.block.source == b.block.source && a.block.kind == b.block.kind && a.identity == b.identity && a.parent == b.parent &&
+                    a.firstChild == b.firstChild && a.nextSibling == b.nextSibling && a.lines.size() == b.lines.size() && a.firstInline == b.firstInline &&
+                    a.label == b.label && a.destination == b.destination && a.title == b.title,
+                "a flattened node reads its node");
+    }
+    for (std::size_t index = 0u; index < flat.inlines.size(); ++index)
+    {
+        const auto& a = flat.inlines[index];
+        const auto& b = syntax->Inlines()[index];
+        Require(a.kind == b.kind && a.source == b.source && a.value == b.value && a.destination == b.destination && a.title == b.title &&
+                    std::ranges::equal(a.filteredHtmlOpeners, b.filteredHtmlOpeners) && a.firstChild == b.firstChild && a.nextSibling == b.nextSibling &&
+                    a.wiki == b.wiki,
+                "a flattened inline reads its inline");
+    }
+    for (std::size_t index = 0u; index < flat.lexemes.size(); ++index)
+        Require(flat.lexemeValues[index] == syntax->LexemeValue(index), "a flattened lexeme carries its value");
+    SemanticBuilder builder;
+    const auto document = SemanticProjectionTests::CompleteBuild(builder, syntax, 4096u);
+    Require(document != nullptr, "the shape document builds");
+    const auto shape = Revision5Shapes::Flatten(*document);
+    Require(shape.display == document->Map().Display() && shape.spans.size() == document->Map().Spans().size() &&
+                shape.runs.size() == document->Runs().size() && shape.sourceRuns.size() == document->SourceRuns().size() &&
+                shape.elements.size() == document->Elements().size() && shape.paragraphs.size() == document->Paragraphs().size() &&
+                shape.headings.size() == document->Headings().size() && shape.navigation.size() == document->Navigation().size() &&
+                shape.diagnostics.size() == document->Diagnostics().size(),
+            "the flattened publication holds every record");
+    for (std::size_t index = 0u; index < shape.elements.size(); ++index)
+    {
+        const auto& a = shape.elements[index];
+        const auto& b = document->Elements()[index];
+        Require(a.role == b.role && a.source == b.source && a.display == b.display && a.parent == b.parent && a.firstChild == b.firstChild &&
+                    a.nextSibling == b.nextSibling && a.syntaxNode == b.syntaxNode && a.blockIdentity == b.blockIdentity && a.name == b.name &&
+                    a.destination == b.destination && a.title == b.title && a.rows == b.rows && a.columns == b.columns,
+                "a flattened element reads its element");
+    }
+    // The digest sees a change of one unit of one string.
+    auto changed = shape;
+    Require(! changed.elements.empty(), "the shape document has elements");
+    changed.elements.back().name += L'x';
+    Require(Revision5Shapes::Hash(changed) != Revision5Shapes::Hash(shape) && Revision5Shapes::Hash(*document) == Revision5Shapes::Hash(shape),
+            "the digest covers element names and reproduces itself");
+}
+namespace
+{
+// One editor-like pair: a persistent parser and a persistent builder, so each publication reuses the previous one.
+struct BlockSharingProbe
+{
+    BlockSharingProbe()                                    = default;
+    BlockSharingProbe(const BlockSharingProbe&)            = delete;
+    BlockSharingProbe& operator=(const BlockSharingProbe&) = delete;
+    BlockSharingProbe(BlockSharingProbe&&)                 = delete;
+    BlockSharingProbe& operator=(BlockSharingProbe&&)      = delete;
+    DxUi::RichText::MarkdownParser parser;
+    DxUi::RichText::SemanticBuilder builder;
+    std::uint64_t revision = 1u;
+    std::shared_ptr<const DxUi::RichText::SemanticDocument> Build(const std::wstring& text)
+    {
+        using namespace DxUi::RichText;
+        parser.Begin(text, revision++, MarkdownProfile::RichMarkdown);
+        while (parser.HasPendingPreparation())
+            parser.Advance(1u << 20u);
+        return SemanticProjectionTests::CompleteBuild(builder, parser.Published(), 1u << 20u);
+    }
+};
+struct BlockSharing
+{
+    std::size_t blocks{}, shared{}, rebuilt{}, newSlugs{}, leaves{}, sharedLeaves{};
+};
+// Identity, not equality: every block the new publication took from the old one IS the old one's body (and slug table
+// unless a renumbering replaced it); every other block is a body the old publication does not hold.
+BlockSharing CountBlockSharing(const DxUi::RichText::SemanticDocument& before, const DxUi::RichText::SemanticDocument& after)
+{
+    using namespace DxUi::RichText;
+    const auto* a = Detail::SemanticExtensionAccess::ProjectionIndex(before);
+    const auto* b = Detail::SemanticExtensionAccess::ProjectionIndex(after);
+    Require(a && b && b->previousIdentity == before.Identity(), "the publication names the one it took blocks from");
+    std::set<const Detail::SemanticBlockBody*> old;
+    for (std::size_t block = 0u; block <= a->BlockCount(); ++block)
+        old.insert(a->Body(block));
+    BlockSharing result;
+    result.blocks     = b->BlockCount();
+    const auto blocks = b->Blocks();
+    for (std::size_t block = 0u; block < b->BlockCount(); ++block)
+    {
+        const auto from = blocks[block].reusedFrom;
+        if (from != MarkdownNoNode)
+        {
+            Require(b->Body(block) == a->Body(from), "a block reused from the previous publication is that publication's body");
+            ++result.shared;
+            if (b->Slugs(block) != a->Slugs(from))
+                ++result.newSlugs;
+        }
+        else
+        {
+            Require(! old.contains(b->Body(block)), "a rebuilt block is a new body");
+            ++result.rebuilt;
+        }
+    }
+    Require(b->Body(b->BlockCount()) != a->Body(a->BlockCount()), "the tail is rebuilt");
+    std::set<const Detail::SemanticLeaf*> oldLeaves;
+    for (std::size_t leaf = 0u; leaf < a->LeafCount(); ++leaf)
+        oldLeaves.insert(a->Leaf(leaf));
+    result.leaves = b->LeafCount();
+    for (std::size_t leaf = 0u; leaf < b->LeafCount(); ++leaf)
+        result.sharedLeaves += oldLeaves.contains(b->Leaf(leaf)) ? 1u : 0u;
+    return result;
+}
+} // namespace
+// W7.1 commit 6: after an edit, the unedited blocks of the new publication ARE the previous publication's blocks, for an
+// edit in the first, a middle and the last block, a split, a merge, a deletion of whole blocks and a heading whose slug
+// renumbers later headings; a held old publication still reads its old values; every publication equals a fresh build.
+void TestSemanticBlocksAreSharedAcrossEdits()
+{
+    using namespace DxUi::RichText;
+    std::wstring text;
+    for (int block = 0; block < 300; ++block)
+    {
+        if (block == 5)
+            text += L"## Intro\n\n";
+        else if (block == 100 || block == 200)
+            text += L"## Setup\n\n";
+        else if (block % 10 == 0)
+            text += std::format(L"# Part {}\n\n", block);
+        else
+            text += std::format(L"Paragraph {} with *some* text.\n\n", block);
+    }
+    BlockSharingProbe probe;
+    auto previous = probe.Build(text);
+    Require(previous != nullptr, "the first publication builds");
+    struct Edit
+    {
+        const char* name;
+        std::size_t maximumRebuilt, slugTables;
+        std::function<void(std::wstring&)> apply;
+    };
+    const auto at = [](const std::wstring& value, std::wstring_view needle)
+    {
+        const auto found = value.find(needle);
+        Require(found != std::wstring::npos, "the edit site exists");
+        return found;
+    };
+    const Edit edits[] = {
+        {"first block", 1u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Part 0") + 4u, L"x"); }},
+        {"middle block", 1u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Paragraph 151 ") + 9u, L"y"); }},
+        {"last block", 1u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Paragraph 299 ") + 9u, L"z"); }},
+        {"split a block", 2u, 0u, [&](std::wstring& value) { value.insert(at(value, L"Paragraph 152 with") + 13u, L"\n\nSplit "); }},
+        {"merge two blocks", 1u, 0u, [&](std::wstring& value) { value.erase(at(value, L"text.\n\nParagraph 154 ") + 5u, 2u); }},
+        {"delete whole blocks",
+         1u,
+         0u,
+         [&](std::wstring& value)
+    {
+        const auto first = at(value, L"Paragraph 161 ");
+        value.erase(first, at(value, L"Paragraph 164 ") - first);
+    }},
+        // Intro becomes a second "setup": the later two headings renumber (setup-1, setup-2). Only the edited block is
+        // rebuilt; the two blocks whose slugs change keep their bodies and take new slug tables.
+        {"slug renumbering", 1u, 2u, [&](std::wstring& value) { value.replace(at(value, L"## Intro"), 8u, L"## Setup"); }},
+    };
+    for (const auto& edit : edits)
+    {
+        edit.apply(text);
+        const auto digest = Revision5Shapes::Hash(*previous);
+        const auto held   = previous;
+        const auto next   = probe.Build(text);
+        Require(next != nullptr, "the edited publication builds");
+        RichSemanticDocumentTests::CheckGraph(*next);
+        const auto sharing = CountBlockSharing(*held, *next);
+        std::cout << std::format("  sharing after {}: {} blocks, {} shared, {} rebuilt, {} new slug tables, {} of {} leaves shared\n",
+                                 edit.name,
+                                 sharing.blocks,
+                                 sharing.shared,
+                                 sharing.rebuilt,
+                                 sharing.newSlugs,
+                                 sharing.sharedLeaves,
+                                 sharing.leaves);
+        Require(sharing.shared + sharing.rebuilt == sharing.blocks && sharing.rebuilt <= edit.maximumRebuilt, "every unedited block is shared");
+        Require(sharing.newSlugs == edit.slugTables, "only the blocks whose slugs change take new slug tables");
+        // A leaf holding a block whose slug table was replaced is copied too (its entries point to the new table).
+        Require(sharing.leaves - sharing.sharedLeaves <= 2u + sharing.newSlugs,
+                "at most the edited leaf and one more are rebuilt, plus leaves of renumbered slugs");
+        Require(Revision5Shapes::Hash(*held) == digest, "the held old publication still reads its old values");
+        SemanticBuilder fresh;
+        SemanticProjectionTests::CompareDocuments(*next, *SemanticProjectionTests::CompleteBuild(fresh, next->Syntax(), 1u << 20u), edit.name);
+        previous = next;
+    }
+    // The old publications released, the last one stands alone.
+    const auto last = previous;
+    previous.reset();
+    probe.builder.Clear();
+    Require(Revision5Shapes::Hash(*last) == Revision5Shapes::Hash(*last), "a publication outlives the builder and the publications before it");
+}
+// W7.1 commit 6: the index stays two-level and bounded through a long session of block insertions and deletions. Every
+// leaf holds at least 16 blocks unless it is the only one, so leaves <= max(1, blocks / 16) and the root rewritten per
+// publication is bounded by that many entries.
+void TestSemanticIndexLeavesStayBounded()
+{
+    using namespace DxUi::RichText;
+    std::vector<std::wstring> blocks;
+    for (int block = 0; block < 400; ++block)
+        blocks.push_back(std::format(L"Block {} text.\n\n", block));
+    SemanticProjectionTests::Random random{0x1EAF0001u};
+    BlockSharingProbe probe;
+    const auto join = [&]
+    {
+        std::wstring text;
+        for (const auto& block : blocks)
+            text += block;
+        return text;
+    };
+    std::size_t maximumLeaves = 0u, maximumRoot = 0u, next = 400u;
+    for (std::size_t edit = 0u; edit < 600u; ++edit)
+    {
+        // Phase one deletes most blocks of every leaf, phase two grows the document again, phase three mixes.
+        const bool remove = edit < 200u ? random.Below(10u) < 9u : edit < 400u ? random.Below(10u) == 0u : random.Below(2u) == 0u;
+        if (remove && blocks.size() > 1u)
+            blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(random.Below(blocks.size())));
+        else
+            blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(random.Below(blocks.size() + 1u)), std::format(L"Inserted {} text.\n\n", next++));
+        const auto document = probe.Build(join());
+        Require(document != nullptr, "every session edit publishes");
+        const auto* index = Detail::SemanticExtensionAccess::ProjectionIndex(*document);
+        const auto count  = index->BlockCount();
+        Require(index->LeafCount() <= std::max<std::size_t>(1u, count / 16u), "leaves are at most max(1, blocks / 16)");
+        for (std::size_t leaf = 0u; leaf < index->LeafCount(); ++leaf)
+            Require((index->LeafCount() == 1u || index->Leaf(leaf)->entries.size() >= 16u) && index->Leaf(leaf)->entries.size() <= 64u,
+                    "every leaf holds 16 to 64 blocks unless it is the only one");
+        const auto rootBytes = index->LeafCount() * sizeof(Detail::SemanticRootEntry);
+        Require(rootBytes <= std::max<std::size_t>(1u, count / 16u) * sizeof(Detail::SemanticRootEntry), "the root is bounded by the leaf bound");
+        maximumLeaves = std::max(maximumLeaves, index->LeafCount());
+        maximumRoot   = std::max(maximumRoot, rootBytes);
+        if (edit % 50u == 0u || edit == 599u)
+        {
+            SemanticBuilder fresh;
+            SemanticProjectionTests::CompareDocuments(
+                *document, *SemanticProjectionTests::CompleteBuild(fresh, document->Syntax(), 1u << 20u), std::format("leaf session edit {}", edit));
+        }
+    }
+    std::cout << std::format("  leaf session: 600 edits, at most {} leaves, root at most {} bytes ({} bytes per root entry), {} blocks at the end\n",
+                             maximumLeaves,
+                             maximumRoot,
+                             sizeof(Detail::SemanticRootEntry),
+                             blocks.size());
+}
+// W7.1 commit 6: the rendered view's collapsed erase reads a window of the display text, never the whole document; its
+// word and text-element results equal the same rules over the whole display text at every probed caret: both edges of
+// every block, an empty block, surrogate pairs, long words and clusters past the window, and the document's ends.
+void TestSemanticEraseBoundedEqualsWholeText()
+{
+    using namespace DxUi::RichText;
+    std::wstring longWord(300u, L'w');
+    std::wstring cjk;
+    for (int unit = 0; unit < 300; ++unit)
+        cjk += static_cast<wchar_t>(0x4E00 + unit);
+    std::wstring flags;
+    for (int pair = 0; pair < 80; ++pair)
+        flags += L"\U0001F1EB\U0001F1F7";
+    const std::wstring documents[] = {
+        L"First \U0001F600 block.\n\n- \n\n\U0001F600\U0001F600 second\n\n# Heading \U0001F468\u200D\U0001F469\u200D\U0001F467\n\nlast",
+        L"alpha beta\n\n" + longWord + L"\n\n" + cjk + L"\n\nend " + flags + L"\n\n" + longWord + L"x",
+        L"> quote one\n> two\n\n| a | b |\n| --- | --- |\n| \U0001F600 | e\u0301 |\n\n```\ncode line\n```\n\nTail."};
+    std::size_t probes = 0u;
+    for (const auto& source : documents)
+    {
+        BlockSharingProbe probe;
+        const auto document = probe.Build(source);
+        Require(document != nullptr, "the erase document publishes");
+        const auto display = document->Map().Display();
+        const auto whole   = TextCopy(display);
+        std::wstring_view piece;
+        Require(! Detail::TextWindow::Piece(display, 0u, display.size(), piece), "the display text is stored in several pieces");
+        std::set<std::size_t> carets{0u, display.size()};
+        for (const auto& cut : Detail::SemanticExtensionAccess::ProjectionIndex(*document)->Blocks())
+            for (const auto offset : {cut.display, cut.display + 1u, cut.display ? cut.display - 1u : 0u})
+                carets.insert(std::min(offset, display.size()));
+        for (std::size_t offset = 0u; offset <= display.size(); offset += 7u)
+            carets.insert(offset);
+        for (std::size_t offset = 0u; offset < display.size(); ++offset)
+            if (DxUi::IsUtf16LeadSurrogate(whole[offset]) || DxUi::IsUtf16TrailSurrogate(whole[offset]))
+                carets.insert(offset);
+        for (const auto caret : carets)
+            for (const bool byWord : {false, true})
+                for (const bool backwards : {false, true})
+                {
+                    std::pair<std::size_t, std::size_t> expected;
+                    if (byWord)
+                        expected = backwards ? std::pair{DxUi::FindPreviousWordBoundary(whole, caret), caret}
+                                             : std::pair{caret, DxUi::FindNextWordBoundary(whole, caret)};
+                    else
+                    {
+                        const auto element = DxUi::GetTextElementDeletionRange(whole, caret, backwards);
+                        expected           = {element.first, element.last};
+                    }
+                    const auto bounded = Detail::SemanticEraseRange(display, caret, byWord, backwards);
+                    if (bounded != expected)
+                        std::cout << std::format("  erase differs at {} (word {}, backwards {}): [{}, {}) vs [{}, {})\n",
+                                                 caret,
+                                                 byWord,
+                                                 backwards,
+                                                 bounded.first,
+                                                 bounded.second,
+                                                 expected.first,
+                                                 expected.second);
+                    Require(bounded == expected, "the bounded erase equals the whole-text rule");
+                    ++probes;
+                }
+    }
+    std::cout << std::format("  bounded erase: {} probes equal to the whole-text rules\n", probes);
+}
+// W7.1, negative control: a shared block paired with the wrong top-level node. Debug's pairing check counts it (and would
+// fail the test under way through the test program's observer) but decides nothing, so both configurations publish the same
+// wrong values, which the incremental-against-fresh comparison sees.
+void TestSemanticSharedBlockPairingNegativeControl()
+{
+    using namespace DxUi::RichText;
+    const std::wstring before = L"# A\n\n- item one\n- item two\n\nB para\n\nC para\n";
+    const std::wstring after  = L"# A\n\n- item one\n- item two\n\nB para\n\nC parax\n";
+    const auto differs        = [](const SemanticDocument& a, const SemanticDocument& b)
+    {
+        const auto x = Revision5Shapes::Flatten(a), y = Revision5Shapes::Flatten(b);
+        return ! SemanticProjectionTests::SameRange<Revision5Shapes::Element>(x.elements, y.elements, SemanticProjectionTests::SameElement) ||
+               ! SemanticProjectionTests::SameRange<SemanticParagraph>(x.paragraphs, y.paragraphs, SemanticProjectionTests::SameParagraph);
+    };
+    {
+        BlockSharingProbe probe;
+        Require(probe.Build(before) != nullptr, "the first publication builds");
+        // The pairing check reports to nobody here: this failure is made on purpose and taken back below.
+        const auto observer                    = Detail::SetSemanticPairingObserverForTest(nullptr);
+        Detail::testSemanticMisPairSharedBlock = 1u;
+        const auto restore                     = wil::scope_exit([observer]() noexcept
+        {
+            Detail::testSemanticMisPairSharedBlock = 0u;
+            static_cast<void>(Detail::SetSemanticPairingObserverForTest(observer));
+        });
+        const auto totals                      = Detail::ReadSemanticPairingTotals();
+        const auto document                    = probe.Build(after);
+        const auto checked                     = Detail::ReadSemanticPairingTotals();
+        Require(document != nullptr, "the wrongly paired publication builds");
+#ifdef _DEBUG
+        // Debug decides nothing: it counts the failure and publishes what Release publishes.
+        Require(checked.checked == totals.checked + 1u && checked.failed == totals.failed + 1u, "Debug's pairing check counts the wrong pairing");
+        Detail::ForgetSemanticPairingFailuresForTest(1u);
+#else
+        Require(checked.checked == totals.checked && checked.failed == totals.failed, "Release checks no pairing");
+#endif
+        SemanticBuilder fresh;
+        Require(differs(*document, *SemanticProjectionTests::CompleteBuild(fresh, document->Syntax(), 4096u)),
+                "the incremental-against-fresh comparison sees the wrong pairing, in every configuration");
+    }
+}
+// W7.1: an exact-source leaf (presented as its raw source) whose last line ends with a lone CR. The block-close separator
+// used to add a generated LF after that CR, forming one CRLF across two spans; no map admits a span edge inside CRLF, so
+// the builder failed its contract (E_UNEXPECTED) and the process ended. Each case is built in its three line-ending forms
+// (LF, CR LF, lone CR): every form publishes, with the same structure: the same display text once line ends are counted
+// as one break, the same spans, and the block's end in source mapping to the display offset just after its line break.
+void TestSemanticExactSourceLeafEndingInLoneCr()
+{
+    using namespace DxUi::RichText;
+    struct Case
+    {
+        const char* name;
+        std::wstring_view text; // \n marks every line end; the forms replace it.
+        enum class Mode
+        {
+            Rendered,
+            SourceBlock,
+            NativeFallback
+        } mode                       = Mode::Rendered;
+        MarkdownBlockKind sourceKind = MarkdownBlockKind::FencedCode;
+        bool raw                     = true; // Presented as exact source (normalized leaves turn CR LF into one transformed unit).
+        bool checkLinkName           = false;
+    };
+    const Case cases[] = {
+        {"unclosed math fence at the end", L"Before\n\n$$\nx = \\frac{1\n"},
+        {"unsupported math fence, closed", L"Before\n\n$$\n\\unsupportedcommand{x}\n$$\n\nAfter\n"},
+        {"unsupported math fence at the end", L"Before\n\n$$\n\\unsupportedcommand{x}\n$$\n"},
+        {"unclosed math fence, no final line end", L"Before\n\n$$\nx"},
+        {"link ending in a normalized carriage return",
+         L"Before\n\n[label&#13;](https://example.invalid)",
+         Case::Mode::Rendered,
+         MarkdownBlockKind::FencedCode,
+         false,
+         true},
+        {"source-editing fenced code", L"Before\n\n```\ncode\n```\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::FencedCode},
+        {"source-editing fenced code at the end", L"Before\n\n```\ncode\n```\n", Case::Mode::SourceBlock, MarkdownBlockKind::FencedCode},
+        {"source-editing indented code", L"Before\n\n    code\n    more\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::IndentedCode},
+        {"source-editing HTML block", L"Before\n\n<div>\nhtml\n</div>\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::HtmlBlock},
+        {"source-editing front matter", L"---\ntitle: x\n---\n\nAfter\n", Case::Mode::SourceBlock, MarkdownBlockKind::FrontMatter},
+        {"native diagram fallback", L"Before\n\n```mermaid\nflowchart TD\nA-->B\n```\n\nAfter\n", Case::Mode::NativeFallback, MarkdownBlockKind::FencedCode},
+        {"native diagram fallback at the end", L"Before\n\n```mermaid\nflowchart TD\nA-->B\n```\n", Case::Mode::NativeFallback, MarkdownBlockKind::FencedCode},
+        {"rendered fenced code (normalized, never raw)", L"Before\n\n```\ncode\n```\n\nAfter\n", Case::Mode::Rendered, MarkdownBlockKind::FencedCode, false},
+        {"rendered HTML block (normalized)", L"Before\n\n<div>\nhtml\n</div>\n\nAfter\n", Case::Mode::Rendered, MarkdownBlockKind::FencedCode, false},
+        {"rendered front matter (normalized)", L"---\ntitle: x\n---\n\nAfter\n", Case::Mode::Rendered, MarkdownBlockKind::FencedCode, false},
+    };
+    constexpr std::wstring_view endings[] = {L"\n", L"\r\n", L"\r"};
+    constexpr const char* endingNames[]   = {"LF", "CRLF", "CR"};
+    // The display text with each line end (CRLF, CR or LF) written as one LF.
+    const auto breaks = [](const std::wstring& text)
+    {
+        std::wstring result;
+        for (std::size_t at = 0u; at < text.size(); ++at)
+        {
+            if (text[at] == L'\r')
+            {
+                result.push_back(L'\n');
+                if (at + 1u < text.size() && text[at + 1u] == L'\n')
+                    ++at;
+            }
+            else
+                result.push_back(text[at]);
+        }
+        return result;
+    };
+    const auto lineBreak = [](wchar_t unit) noexcept { return unit == L'\n' || unit == L'\r'; };
+    for (const auto& item : cases)
+    {
+        std::wstring reference;
+        std::size_t referenceSpans = 0u;
+        for (std::size_t form = 0u; form < std::size(endings); ++form)
+        {
+            std::wstring text;
+            for (const auto unit : item.text)
+                if (unit == L'\n')
+                    text += endings[form];
+                else
+                    text.push_back(unit);
+            MarkdownParser parser;
+            parser.Begin(text, 1u, MarkdownProfile::RichMarkdown);
+            while (parser.HasPendingPreparation())
+                parser.Advance(4096u);
+            const auto syntax = parser.Published();
+            Require(syntax != nullptr, "the lone-CR case parses");
+            std::size_t leaf = MarkdownNoNode;
+            for (std::size_t node = 0u; node < syntax->Nodes().size(); ++node)
+            {
+                const auto kind = syntax->Nodes()[node].block.kind;
+                if (item.mode == Case::Mode::Rendered ? kind == MarkdownBlockKind::FencedCode : kind == item.sourceKind)
+                {
+                    leaf = node;
+                    break;
+                }
+            }
+            SemanticBuilder builder;
+            if (item.mode == Case::Mode::SourceBlock)
+            {
+                Require(leaf != MarkdownNoNode, "the source-editing leaf exists");
+                builder.Begin(syntax, leaf);
+            }
+            else if (item.mode == Case::Mode::NativeFallback)
+            {
+                Require(leaf != MarkdownNoNode, "the diagram leaf exists");
+                const MarkdownRange fallback[] = {syntax->Nodes()[leaf].block.source};
+                Detail::SemanticExtensionAccess::BeginWithNativeFallbacks(builder, syntax, fallback);
+            }
+            else
+                builder.Begin(syntax);
+            while (builder.HasPendingPreparation())
+                builder.Advance(4096u);
+            const auto document = builder.Published();
+            Require(document != nullptr, "every line-ending form publishes");
+            const auto display = TextCopy(document->Map().Display());
+            const auto spans   = document->Map().Spans();
+            if (item.checkLinkName)
+            {
+                const auto elements = document->Elements();
+                const auto link     = std::find_if(elements.begin(), elements.end(), [](const auto& element) { return element.role == SemanticRole::Link; });
+                Require(link != elements.end(), "the link fixture publishes a semantic link");
+                Require(link->name == L"label\n" &&
+                            std::wstring_view(display).substr(link->display.first, link->display.last - link->display.first) == L"label\n",
+                        "the display-derived link name and its published range both contain the normalized line ending");
+            }
+            // The block's end: its leaf when it is one, else the document's last line break.
+            std::size_t end = text.size();
+            if (leaf != MarkdownNoNode && item.mode != Case::Mode::Rendered)
+                end = syntax->Nodes()[leaf].block.source.last;
+            const auto mapped = document->Map().ToDisplay(end, MappingAffinity::Leading);
+            std::string around;
+            for (auto at = mapped > 6u ? mapped - 6u : 0u; at < std::min(display.size(), mapped + 3u); ++at)
+                around += display[at] == L'\r'   ? std::string("\\r")
+                          : display[at] == L'\n' ? std::string("\\n")
+                                                 : std::string(1u, display[at] < 0x80 ? static_cast<char>(display[at]) : '?');
+            std::cout << std::format("  lone CR {} [{}]: display {} units, {} spans; block end {} -> display {} ({})\n",
+                                     item.name,
+                                     endingNames[form],
+                                     display.size(),
+                                     spans.size(),
+                                     end,
+                                     mapped,
+                                     around);
+            if (end < text.size() && end && lineBreak(text[end - 1u]))
+                Require(mapped && lineBreak(display[mapped - 1u]), "the block's end maps just after its line break");
+            if (! form)
+            {
+                reference      = breaks(display);
+                referenceSpans = spans.size();
+            }
+            else if (form == 1u)
+                Require(breaks(display) == reference && (! item.raw || spans.size() == referenceSpans),
+                        "every line-ending form has the same display structure (line breaks, text and spans)");
+            else
+            {
+                // A run of lone CRs that ends a block, or that meets an LF of another span, is shown as transformed LFs (W7.1): the
+                // same lines and no final CR; those line ends are spans of their own, so the span count is not the LF form's.
+                Require(breaks(display) == reference && display.back() != L'\r', "the lone-CR form has the same lines and no final CR");
+            }
+        }
+    }
+}
 void RunRichSemanticDocumentTests()
 {
+    DXUI_RUN_TEST(TestSemanticExactSourceLeafEndingInLoneCr);
+    DXUI_RUN_TEST(TestSemanticBlocksAreSharedAcrossEdits);
+    DXUI_RUN_TEST(TestSemanticIndexLeavesStayBounded);
+    DXUI_RUN_TEST(TestSemanticEraseBoundedEqualsWholeText);
+    DXUI_RUN_TEST(TestSemanticSharedBlockPairingNegativeControl);
     DXUI_RUN_TEST(TestSemanticProjectionMalformedMapIsFatal);
+    DXUI_RUN_TEST(TestMarkdownRecordReadsOutOfRangeAreFatal);
+    DXUI_RUN_TEST(TestMarkdownRecordMemberReferencesOutliveTheExpression);
+    DXUI_RUN_TEST(TestSemanticRecordReadsOutOfRangeAreFatal);
+    DXUI_RUN_TEST(TestSemanticRecordMemberReferencesOutliveTheExpression);
+    DXUI_RUN_TEST(TestMarkdownSliceInBlockCoversEveryOwnRange);
+    DXUI_RUN_TEST(TestRevision5ShapesReadEveryPublishedValue);
     DXUI_RUN_TEST(TestRichSemanticCalloutBodyLiteralHtml);
-    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzEqualsFreshBuild);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed2RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed3RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4Rich);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4RichOptional);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4Gfm);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed4RichLocal);
+    DXUI_RUN_TEST(TestSemanticProjectionEditFuzzMoreSeeds);
     DXUI_RUN_TEST(TestSemanticProjectionPerInsertWorkAtCapacity);
     DXUI_RUN_TEST(TestSemanticProjectionFullRebuildCauses);
     DXUI_RUN_TEST(TestSemanticProjectionCapacityEdges);
     DXUI_RUN_TEST(TestSemanticProjectionSparseMapMatchesDenseAnchors);
+    DXUI_RUN_TEST(TestSemanticSeamFuzzEqualsFreshBuild);
+    DXUI_RUN_TEST(TestSemanticSeamReplayFromFile);
+    DXUI_RUN_TEST(TestSemanticSeamEmptyTaskItemHoldingATable);
+    DXUI_RUN_TEST(TestSemanticSeamTableThenBlankLineEdit);
+    DXUI_RUN_TEST(TestSemanticSeamPublishedMapPassesPublicAdmission);
+    DXUI_RUN_TEST(TestSemanticSeamFuzzTiming);
+    DXUI_RUN_TEST(TestSemanticSeamBuilderAcrossParsers);
+    DXUI_RUN_TEST(TestSemanticSeamIndexAtTheCap);
+    DXUI_RUN_TEST(TestSemanticSeamWindowedEraseEqualsWholeText);
+    DXUI_RUN_TEST(TestSemanticSeamConcurrentReadsWhileEditing);
     DXUI_RUN_TEST(TestRichSemanticSupplementaryWordStarts);
     DXUI_RUN_TEST(TestRichSemanticSupplementaryWordNavigation);
     DXUI_RUN_TEST(TestRichSemanticContainerPrefixOwnership);

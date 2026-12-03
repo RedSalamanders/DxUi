@@ -21,7 +21,9 @@
 //   void Key(UINT virtualKey);                       void Character(wchar_t);
 //   void SetDpi(UINT dpi);                           void Advance(uint64_t milliseconds);   // the frozen clock
 //   ParityFrame Capture(bool fresh);
+#include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.RetainedCaches.h"
+#include "Support.Tests.FailureReports.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 #include <DxUi/DxUi.h>
 #include <DxUi/RichImage.h>
@@ -55,7 +57,7 @@ inline constexpr size_t kUiaNodeLimit = 4096u;
 [[noreturn]] inline void Fail(const std::string& message)
 {
     std::cerr << "FAILED: " << message << '\n' << std::flush;
-    std::exit(1);
+    DxUiTestFailureReports::EndRunAfterFailedCheck();
 }
 
 // splitmix64: the same seed gives the same steps in both scenes, in every build and on every machine.
@@ -249,18 +251,9 @@ inline void RequireRetainedCachesEmpty(std::span<const DxUi::RetainedCacheCount>
 enum ParityKnownDifference : uint32_t
 {
     kNoKnownDifference = 0u,
-    // Native window host: Control::SetBounds refreshes no UI Automation snapshot, so a client keeps reading a moved or
-    // resized control's previous bounding rectangle until another accessibility mutation republishes. Only the bounding
-    // rectangle field of an element may differ; every other property, the element count and all pixels still must match.
-    // Found by this oracle (W0.5); left for the accessibility items of the performance and motion plan.
-    kNativeUiaBoundsAfterSetBounds = 1u,
+    // None today. The native window host's stale bounding rectangles after Control::SetBounds, found by this oracle (W0.5),
+    // were exempted here until W8.2 published geometry incrementally.
 };
-
-[[nodiscard]] inline std::wstring_view WithoutBounds(std::wstring_view line) noexcept
-{
-    const size_t bar = line.rfind(L'|');
-    return bar == std::wstring_view::npos ? line : line.substr(0u, bar);
-}
 
 // Empty when the frames agree; otherwise the first difference, pixels first. channelTolerance stays 0 except for an item
 // whose gate declares one (an effect rasterized differently on purpose). An exempted known difference is appended to
@@ -268,6 +261,9 @@ enum ParityKnownDifference : uint32_t
 [[nodiscard]] inline std::string FirstDifference(
     const ParityFrame& incremental, const ParityFrame& fresh, uint8_t channelTolerance = 0u, uint32_t knownDifferences = 0u, std::string* known = nullptr)
 {
+    // No difference is exempted today (ParityKnownDifference); the parameters stay for the next one a scene declares.
+    static_cast<void>(knownDifferences);
+    static_cast<void>(known);
     if (incremental.widthPx != fresh.widthPx || incremental.heightPx != fresh.heightPx || incremental.bgra.size() != fresh.bgra.size())
         return std::format("frame size {}x{} incremental, {}x{} fresh", incremental.widthPx, incremental.heightPx, fresh.widthPx, fresh.heightPx);
     if (fresh.bgra.empty())
@@ -342,18 +338,7 @@ enum ParityKnownDifference : uint32_t
     const size_t nodes = (std::min)(incremental.uia.size(), fresh.uia.size());
     for (size_t index = 0u; index < nodes; ++index)
         if (incremental.uia[index] != fresh.uia[index])
-        {
-            if ((knownDifferences & kNativeUiaBoundsAfterSetBounds) != 0u && WithoutBounds(incremental.uia[index]) == WithoutBounds(fresh.uia[index]))
-            {
-                if (known && known->empty())
-                    *known = std::format("UI Automation element {} bounding rectangle: incremental [{}] fresh [{}]",
-                                         index,
-                                         Narrow(incremental.uia[index]),
-                                         Narrow(fresh.uia[index]));
-                continue;
-            }
             return std::format("UI Automation element {}: incremental [{}] fresh [{}]", index, Narrow(incremental.uia[index]), Narrow(fresh.uia[index]));
-        }
     if (incremental.uia.size() != fresh.uia.size())
         return std::format("{} UI Automation elements incremental, {} fresh", incremental.uia.size(), fresh.uia.size());
     return {};
@@ -391,12 +376,21 @@ template <typename Scene, typename Make>
     std::unique_ptr<Scene> fresh       = make();
     // The fresh scene also prepares without reusing a previous publication (W7.1: the semantic builder's unchanged
     // blocks), which the cache drop alone cannot reach.
+    // It paints with paint regions and culling off (W4.10): a cull that is wrong even in a whole frame then differs from it.
     const auto freshly = [](auto&& operation)
     {
+        const bool regions = DxUi::Detail::PaintRegionsEnabled();
         DxUi::Detail::SetFreshPreparationForTest(true);
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
         operation();
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
         DxUi::Detail::SetFreshPreparationForTest(false);
     };
+    // Every incremental UI Automation publication of either scene is also checked against a whole build of the same tree (W8.2).
+    const bool wasVerifying = DxUi::DebugGetAccessibilityIncrementalVerificationForTest();
+    DxUi::DebugResetAccessibilityIncrementalVerificationForTest();
+    DxUi::DebugSetAccessibilityIncrementalVerificationForTest(true);
+    const auto stopVerifying = wil::scope_exit([wasVerifying] { DxUi::DebugSetAccessibilityIncrementalVerificationForTest(wasVerifying); });
     script.build(*incremental);
     freshly([&] { script.build(*fresh); });
     Rng incrementalRng{seed};
@@ -415,6 +409,11 @@ template <typename Scene, typename Make>
         std::string exempted;
         if (std::string difference = FirstDifference(a, b, channelTolerance, Scene::kKnownDifferences, &exempted); ! difference.empty())
             return std::format("step {} ({}): {}", step, step == 0u ? std::string_view("initial frame") : g_lastStep, difference);
+        if (DxUi::DebugGetAccessibilityIncrementalMismatchCountForTest() != 0u)
+            return std::format("step {} ({}): an incremental UI Automation publication differs from a whole build: {}",
+                               step,
+                               g_lastStep,
+                               Narrow(DxUi::DebugGetAccessibilityFirstIncrementalMismatchForTest()));
         if (known && known->empty() && ! exempted.empty())
             *known = std::format("step {} ({}): {}", step, g_lastStep, exempted);
     }
@@ -437,7 +436,7 @@ void RunParityScript(const ParityScript<Scene>& script, const Make& make, std::s
                              replay));
         std::cout << "  parity " << host << ' ' << script.name << std::format(" seed 0x{:016X}", seed) << ": " << script.steps << " steps, 0 differences\n";
         if (! known.empty())
-            std::cout << "    KNOWN DIFFERENCE (exempted by name: native UIA bounds after SetBounds), first at " << known << '\n';
+            std::cout << "    KNOWN DIFFERENCE (exempted by name), first at " << known << '\n';
     }
 }
 
@@ -1096,14 +1095,277 @@ template <typename Scene> [[nodiscard]] ParityScript<Scene> RichObjectsScript() 
     return {"richObjects", kRichObjectsSeeds, 18u, &BuildRichObjectsScene<Scene>, &StepRichObjects<Scene>};
 }
 
+// Scripts "richChunks" and "richChunksMultiplier" (W7.3): the v0 document layout's position-independent chunks in a
+// rich editor, Source mode and Rich mode without Markdown rendering at line height 1.5, with a fractional font size and a
+// document of many chunks: typing, Enter and Backspace above later chunks (which move without being laid again), width
+// changes (viewport-first preparation with previous chunks shown meanwhile) and scrolling far down (large origins). The
+// fresh scene prepares with the incremental scene's chunk starts (Detail::testRichRecordChunkPlan, set by the test that
+// runs the script), so the comparison is "a fresh preparation with the same chunking".
+template <typename Scene> void BuildRichChunksSceneWith(Scene& scene, bool multiplier)
+{
+    scene.Host().SetTheme(ParityTheme(false));
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto& slots  = scene.slots;
+    slots[kRoot] = root.get();
+    auto* editor = root->AddChild<DxUi::RichTextEditor>();
+    editor->SetBounds(D2D1::RectF(12, 12, 560, 420));
+    std::wstring text;
+    for (size_t line = 0u; text.size() < 9000u; ++line)
+        text += std::format(L"Line {} carries ordinary words, **bold** marks and \u05d0\u05d1\u05d2 so that it wraps at narrow widths.\r\n", line);
+    editor->SetText(text);
+    auto appearance            = editor->GetAppearance();
+    appearance.bodyFontSizeDip = 15.25f;
+    appearance.codeFontSizeDip = 14.75f;
+    if (multiplier)
+    {
+        appearance.lineHeightMultiplier = 1.5f;
+        editor->SetMarkdownRenderingEnabled(false);
+    }
+    else
+        editor->SetViewMode(DxUi::RichText::ViewMode::Source);
+    editor->SetAppearance(appearance);
+    editor->SetSelection({200u, 200u});
+    slots[1] = editor;
+    scene.SetRoot(std::move(root));
+    scene.Host().SetFocusControl(editor, false);
+}
+template <typename Scene> void BuildRichChunksScene(Scene& scene)
+{
+    BuildRichChunksSceneWith(scene, false);
+}
+template <typename Scene> void BuildRichChunksMultiplierScene(Scene& scene)
+{
+    BuildRichChunksSceneWith(scene, true);
+}
+template <typename Scene> void StepRichChunks(Scene& scene, Rng& rng, size_t /*step*/)
+{
+    auto* editor = static_cast<DxUi::RichTextEditor*>(scene.slots[1]);
+    switch (rng.Below(6u))
+    {
+        case 0u:
+        case 1u:
+            NoteStep("chunk character");
+            scene.Character(L"ab\u05d3 "[rng.Below(4u)]);
+            break;
+        case 2u:
+            NoteStep("chunk enter");
+            scene.Key(VK_RETURN);
+            break;
+        case 3u:
+            NoteStep("chunk backspace");
+            scene.Key(VK_BACK);
+            break;
+        case 4u:
+        {
+            NoteStep("chunk width");
+            D2D1_RECT_F bounds = editor->GetBounds();
+            bounds.right       = 300.0f + 260.0f * rng.Unit();
+            editor->SetBounds(bounds);
+            break;
+        }
+        default:
+            NoteStep("chunk scroll");
+            static_cast<void>(editor->SetScrollOffsetDip(rng.Unit() * 40000.0f));
+            break;
+    }
+}
+inline constexpr std::array<uint64_t, 2u> kRichChunksSeeds{0x5EED00F1u, 0x5EED00F2u};
+template <typename Scene> [[nodiscard]] ParityScript<Scene> RichChunksScript() noexcept
+{
+    return {"richChunks", kRichChunksSeeds, 20u, &BuildRichChunksScene<Scene>, &StepRichChunks<Scene>};
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> RichChunksMultiplierScript() noexcept
+{
+    return {"richChunksMultiplier", kRichChunksSeeds, 20u, &BuildRichChunksMultiplierScene<Scene>, &StepRichChunks<Scene>};
+}
+// Script "richCodeBlocks" (W7.6): numbered code fences (the Subtle presentation) in a rich editor, two of one language, with
+// typing in prose and in a fence, Enter and Backspace in a fence (a new line number, and one fewer), width changes, DPI
+// changes, theme changes and a changed code font size (the gutter's format). The incremental scene carries the line number
+// and badge layouts of the previous publication; the fresh scene builds every layout again.
+inline constexpr std::array<uint64_t, 2u> kRichCodeBlocksSeeds{0x5EED0111u, 0x5EED0112u};
+template <typename Scene> void BuildRichCodeBlocksScene(Scene& scene)
+{
+    BuildRichScene(scene);
+    auto* editor      = static_cast<DxUi::RichTextEditor*>(scene.slots[1]);
+    std::wstring text = L"# Code blocks\r\n\r\nProse before the fences.\r\n\r\n```cpp\r\n";
+    for (size_t line = 0u; line < 64u; ++line)
+        text += std::format(L"int v{} = {};\r\n", line, line * 7u);
+    text += L"```\r\n\r\nBetween the fences.\r\n\r\n```python\r\n";
+    for (size_t line = 0u; line < 12u; ++line)
+        text += std::format(L"value_{} = {}\r\n", line, line);
+    text += L"```\r\n\r\n```cpp\r\nint last = 0;\r\nreturn last;\r\n```\r\n\r\nLast paragraph.\r\n";
+    editor->SetText(text);
+    auto appearance                 = editor->GetAppearance();
+    appearance.markdownPresentation = DxUi::RichText::MarkdownPresentationStyle::Subtle;
+    editor->SetAppearance(appearance);
+    editor->SetBounds(D2D1::RectF(12, 12, 620, 440));
+}
+template <typename Scene> void StepRichCodeBlocks(Scene& scene, Rng& rng, size_t /*step*/)
+{
+    auto* editor     = static_cast<DxUi::RichTextEditor*>(scene.slots[1]);
+    const auto place = [&](std::wstring_view marker, size_t after)
+    {
+        const std::wstring text = editor->GetText();
+        const size_t at         = text.find(marker);
+        if (at != std::wstring::npos)
+            editor->SetSelection({at + after, at + after});
+    };
+    switch (rng.Below(10u))
+    {
+        case 0u:
+            NoteStep("code prose character");
+            place(L"Prose before the fences.", 5u);
+            scene.Character(L"abc"[rng.Below(3u)]);
+            break;
+        case 1u:
+        case 2u:
+            NoteStep("code fence character");
+            place(L"int v30 =", 7u);
+            scene.Character(L"xyz"[rng.Below(3u)]);
+            break;
+        case 3u:
+            NoteStep("code fence enter");
+            place(L"int v40 =", 3u);
+            scene.Key(VK_RETURN);
+            break;
+        case 4u:
+            NoteStep("code fence backspace");
+            place(L"int v50 =", 0u);
+            scene.Key(VK_BACK);
+            break;
+        case 5u:
+        {
+            NoteStep("code width");
+            D2D1_RECT_F bounds = editor->GetBounds();
+            bounds.right       = 380.0f + 240.0f * rng.Unit();
+            editor->SetBounds(bounds);
+            break;
+        }
+        case 6u:
+        {
+            NoteStep("code dpi");
+            constexpr std::array<UINT, 3u> dpis{96u, 120u, 144u};
+            scene.SetDpi(dpis[rng.Below(3u)]);
+            break;
+        }
+        case 7u:
+            NoteStep("code theme");
+            scene.Host().SetTheme(ParityTheme(! scene.Host().GetTheme().dark));
+            break;
+        case 8u:
+        {
+            NoteStep("code font size");
+            auto appearance            = editor->GetAppearance();
+            appearance.codeFontSizeDip = 12.0f + 4.0f * rng.Unit();
+            editor->SetAppearance(appearance);
+            break;
+        }
+        default:
+            NoteStep("code scroll");
+            static_cast<void>(editor->SetScrollOffsetDip(rng.Unit() * 600.0f));
+            break;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> RichCodeBlocksScript() noexcept
+{
+    return {"richCodeBlocks", kRichCodeBlocksSeeds, 28u, &BuildRichCodeBlocksScene<Scene>, &StepRichCodeBlocks<Scene>};
+}
+// Script "richTables" (W7.5): measured tables (the Subtle presentation) in a rich editor, a wide one and a narrow one, with
+// typing in prose and in a cell, Enter in prose, width changes (the measurements carry, the cells are laid again), DPI
+// changes, zoom (font size) changes and theme changes. The incremental scene carries the previous publication's column
+// measurements; the fresh scene measures every cell again.
+inline constexpr std::array<uint64_t, 2u> kRichTablesSeeds{0x5EED0121u, 0x5EED0122u};
+template <typename Scene> void BuildRichTablesScene(Scene& scene)
+{
+    BuildRichScene(scene);
+    auto* editor      = static_cast<DxUi::RichTextEditor*>(scene.slots[1]);
+    std::wstring text = L"# Tables\r\n\r\nProse before the tables.\r\n\r\n| Name | Kind | Note |\r\n| --- | :-: | --: |\r\n";
+    for (size_t row = 0u; row < 24u; ++row)
+        text +=
+            std::format(L"| item{} | k{} | {} |\r\n", row, row % 3u, row % 5u == 2u ? std::wstring(L"a longer note that wraps") : std::to_wstring(row * 7u));
+    text += L"\r\nBetween the tables.\r\n\r\n| x | y |\r\n| - | - |\r\n| short | a much longer cell of several words that wraps when narrow |\r\n"
+            L"| **bold** `code` | [link](https://example.test/) |\r\n\r\nLast paragraph.\r\n";
+    editor->SetText(text);
+    auto appearance                 = editor->GetAppearance();
+    appearance.markdownPresentation = DxUi::RichText::MarkdownPresentationStyle::Subtle;
+    editor->SetAppearance(appearance);
+    editor->SetBounds(D2D1::RectF(12, 12, 620, 440));
+}
+template <typename Scene> void StepRichTables(Scene& scene, Rng& rng, size_t /*step*/)
+{
+    auto* editor     = static_cast<DxUi::RichTextEditor*>(scene.slots[1]);
+    const auto place = [&](std::wstring_view marker, size_t after)
+    {
+        const std::wstring text = editor->GetText();
+        const size_t at         = text.find(marker);
+        if (at != std::wstring::npos)
+            editor->SetSelection({at + after, at + after});
+    };
+    switch (rng.Below(9u))
+    {
+        case 0u:
+        case 1u:
+            NoteStep("table prose character");
+            place(L"Prose before the tables.", 5u);
+            scene.Character(L"abc"[rng.Below(3u)]);
+            break;
+        case 2u:
+            NoteStep("table cell character");
+            place(L"| item7 |", 6u);
+            scene.Character(L"xyz"[rng.Below(3u)]);
+            break;
+        case 3u:
+            NoteStep("table prose enter");
+            place(L"Between the tables.", 7u);
+            scene.Key(VK_RETURN);
+            break;
+        case 4u:
+        case 5u:
+        {
+            NoteStep("table width");
+            D2D1_RECT_F bounds = editor->GetBounds();
+            bounds.right       = 200.0f + 420.0f * rng.Unit();
+            editor->SetBounds(bounds);
+            break;
+        }
+        case 6u:
+        {
+            NoteStep("table dpi");
+            constexpr std::array<UINT, 3u> dpis{96u, 120u, 144u};
+            scene.SetDpi(dpis[rng.Below(3u)]);
+            break;
+        }
+        case 7u:
+        {
+            NoteStep("table zoom");
+            auto appearance = editor->GetAppearance();
+            appearance.zoom = 0.85f + 0.4f * rng.Unit();
+            editor->SetAppearance(appearance);
+            break;
+        }
+        default:
+            NoteStep("table theme");
+            scene.Host().SetTheme(ParityTheme(! scene.Host().GetTheme().dark));
+            break;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> RichTablesScript() noexcept
+{
+    return {"richTables", kRichTablesSeeds, 28u, &BuildRichTablesScene<Scene>, &StepRichTables<Scene>};
+}
+
 // The registry's rows read populated before the drop on the controls and rich scenes together, except those the scenes
 // cannot populate (listed with the reason). A row that reads 0 on a scene that exercises it is not counting what it drops.
-inline constexpr std::array<std::string_view, 6u> kRowsNotPopulatedByScenes{
+inline constexpr std::array<std::string_view, 10u> kRowsNotPopulatedByScenes{
     "ComboBox._popupBackdropBitmap",    // Solid overlay material: no backdrop is captured.
+    "ComboBox._popupSurfaceCache",      // No popup is open before the drop (Embedded.Tests.PopupSurfaces.h counts and drops it).
+    "MenuPopup.surfaceCache",           // No native menu popup in the scenes (Embedded.Tests.PopupSurfaces.h covers the surface).
+    "SharedDeviceStack.retained",       // No native popup closes under an EmbeddedHost in the scenes (Controls.Tests.SharedDeviceStack.cpp).
     "ComboBox._popupItemWidthCache",    // Measured only for an open popup; the combo-popup and interaction scripts open it.
     "ComboBox._popupLayoutCache",       // A bounds change drops the placement and a closed popup is not placed again (same scripts).
     "ColorPicker._saturationBrush",     // No ColorPicker in the scenes (its own suite covers its brushes).
     "TooltipLayer._layoutCache",        // No tooltip is shown before the drop.
     "ControlHost._richTitleHoverCache", // No pointer hovers a rich editor before the drop (W7.9 tests cover it).
+    "RichText.mathFontData", // Thread state: the drop of any scene empties it and a carried formula reads no font again (W7.7 tests fill and drop it).
 };
 } // namespace IncrementalParity

@@ -1119,8 +1119,206 @@ __declspec(noinline) static void TestEmbeddedRangeMetadataChangesWakeAndReachSub
     expect(UIA_RangeValueLargeChangePropertyId, 15.0);
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
+// A tree model whose next count query runs the application callback a test armed. Every whole accessibility build reads the
+// count of a tree's rows, so the callback runs inside the publication of an UpdateAccessibility.
+class EmbeddedCallbackTreeModel final : public DxUi::ITreeModel
+{
+public:
+    mutable std::function<void()> onCount; // One shot.
+
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        if (onCount)
+            std::exchange(onCount, nullptr)();
+        return 3u;
+    }
+
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        item.id   = visibleIndex + 1u;
+        item.text = L"Row " + std::to_wstring(visibleIndex + 1u);
+    }
+};
+
+class EmbeddedNullSite final : public DxUi::EmbeddedAccessibilitySite
+{
+public:
+    HRESULT Navigate(NavigateDirection, IRawElementProviderFragment** result) noexcept override
+    {
+        *result = nullptr;
+        return S_OK;
+    }
+    HRESULT FragmentRoot(IRawElementProviderFragmentRoot** result) noexcept override
+    {
+        *result = nullptr;
+        return UIA_E_ELEMENTNOTAVAILABLE;
+    }
+    HRESULT RequestFocus() noexcept override
+    {
+        return S_OK;
+    }
+};
+
+// A view whose root panel holds a tree of EmbeddedCallbackTreeModel, published whole while a client is taken to listen, so
+// every changed update builds and reads the model.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+struct EmbeddedCallbackTreeView final
+{
+    explicit EmbeddedCallbackTreeView(GraphicsFixture& gpu)
+    {
+        DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+        DxUi::DebugSetAccessibilityWholePublicationForTest(true);
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), pool), "pool for the callback tree view");
+        Hr(view.Attach(pool, StoppedTestClock()), "callback tree view");
+        auto root = std::make_unique<DxUi::Panel>();
+        tree      = root->AddChild<DxUi::Tree>();
+        tree->SetBounds(D2D1::RectF(0, 0, 240, 96));
+        tree->SetModel(&model);
+        tree->SetAccessibleName(L"Callback tree");
+        view.Controls().SetRoot(std::move(root));
+        Hr(view.Prepare(320, 160, 96), "prepare the callback tree view");
+    }
+    ~EmbeddedCallbackTreeView()
+    {
+        model.onCount = nullptr;
+        view.DisconnectAccessibility();
+        view.Detach();
+        DxUi::DebugSetAccessibilityWholePublicationForTest(false);
+        DxUi::DebugSetAccessibilitySystemListenersForTest(outerListeners);
+    }
+
+    [[nodiscard]] HRESULT Attach(uint64_t runtimeId, const DxUi::EmbeddedAccessibilityPlacement& placement) noexcept
+    {
+        return view.AttachAccessibility(site, runtimeId, placement);
+    }
+    [[nodiscard]] bool HasProvider()
+    {
+        wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> provider;
+        return view.GetAccessibilityProvider(provider.put()) == S_OK && provider;
+    }
+
+    const std::optional<bool> outerListeners = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    std::shared_ptr<DxUi::GraphicsDevice> pool;
+    std::shared_ptr<EmbeddedNullSite> site = std::make_shared<EmbeddedNullSite>();
+    EmbeddedCallbackTreeModel model;
+    DxUi::Tree* tree = nullptr;
+    DxUi::EmbeddedHost view;
+};
+#pragma warning(pop)
+
+constexpr DxUi::EmbeddedAccessibilityPlacement kEmbeddedCallbackPlacement{{0.0, 0.0, 320.0, 160.0}, true};
+constexpr DxUi::EmbeddedAccessibilityPlacement kEmbeddedCallbackUnfocused{{0.0, 0.0, 320.0, 160.0}, false};
+
+// A model callback disconnects the view while an update publishes. No provider holds the attachment, so the disconnect releases
+// its last outside reference: the update keeps its own, writes nothing to the detached target and reports that nothing was
+// published. Attached again with the same placement, the view publishes.
+__declspec(noinline) static void TestEmbeddedUpdateDisconnectedByAModelCallback(GraphicsFixture& gpu)
+{
+    EmbeddedCallbackTreeView test(gpu);
+    Hr(test.Attach(0x5E4D6001ull, kEmbeddedCallbackPlacement), "attach the callback tree view");
+    test.model.onCount  = [&] { test.view.DisconnectAccessibility(); };
+    const HRESULT moved = test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused);
+    std::cerr << "    [W8.2] update disconnected by a model callback: 0x" << std::hex << static_cast<uint32_t>(moved) << std::dec << '\n';
+    Check(! test.model.onCount, "the update's publication reads the model");
+    Check(moved == S_FALSE, "an update whose attachment a model callback disconnected publishes nothing and says so");
+    Check(! test.HasProvider(), "the disconnected view has no provider");
+    Check(test.Attach(0x5E4D6002ull, kEmbeddedCallbackUnfocused) == S_OK && test.HasProvider(), "attached again at the same placement, the view publishes");
+}
+
+// A model callback replaces the view's root while an update publishes: the build is superseded and nothing is published. The
+// attachment belonged to the old root, so it publishes no more; attached again with the same placement, the view publishes
+// the new root.
+__declspec(noinline) static void TestEmbeddedUpdateSupersededByARootReplacement(GraphicsFixture& gpu)
+{
+    EmbeddedCallbackTreeView test(gpu);
+    Hr(test.Attach(0x5E4D6003ull, kEmbeddedCallbackPlacement), "attach the callback tree view");
+    Check(test.HasProvider(), "the attached view has a provider");
+    test.model.onCount = [&]
+    {
+        auto replacement = std::make_unique<DxUi::Panel>();
+        replacement->AddChild<DxUi::Label>(L"Replacement")->SetBounds(D2D1::RectF(0, 0, 200, 24));
+        test.view.Controls().SetRoot(std::move(replacement));
+        test.tree = nullptr;
+    };
+    const HRESULT superseded = test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused);
+    std::cerr << "    [W8.2] update superseded by a root replacement: 0x" << std::hex << static_cast<uint32_t>(superseded) << std::dec << '\n';
+    Check(! test.model.onCount, "the update's publication reads the model");
+    Check(superseded == S_FALSE, "an update a model callback superseded publishes nothing and says so");
+    Hr(test.view.Prepare(320, 160, 96), "prepare the replacement root");
+    Check(test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused) == S_FALSE, "the old root's attachment publishes no more");
+    test.view.DisconnectAccessibility();
+    Check(test.Attach(0x5E4D6004ull, kEmbeddedCallbackUnfocused) == S_OK && test.HasProvider(), "attached again at the same placement, the view publishes");
+}
+
+// A model callback disconnects and attaches the view again while an update publishes: the update reports that it published
+// nothing and leaves the new attachment as that attachment made it, with its own placement and preparation.
+__declspec(noinline) static void TestEmbeddedUpdateReattachedByAModelCallback(GraphicsFixture& gpu)
+{
+    EmbeddedCallbackTreeView test(gpu);
+    Hr(test.Attach(0x5E4D6005ull, kEmbeddedCallbackPlacement), "attach the callback tree view");
+    HRESULT nested     = E_FAIL;
+    test.model.onCount = [&]
+    {
+        test.view.DisconnectAccessibility();
+        nested = test.Attach(0x5E4D6006ull, kEmbeddedCallbackPlacement);
+    };
+    const HRESULT moved = test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused);
+    std::cerr << "    [W8.2] update reattached by a model callback: 0x" << std::hex << static_cast<uint32_t>(moved) << ", nested attach 0x"
+              << static_cast<uint32_t>(nested) << std::dec << '\n';
+    Check(nested == S_OK, "the callback's attachment publishes");
+    Check(moved == S_FALSE, "the update whose attachment was replaced publishes nothing and says so");
+    Check(test.HasProvider(), "the callback's attachment stays");
+    Check(test.view.UpdateAccessibility(kEmbeddedCallbackPlacement) == S_FALSE, "the new attachment keeps its own placement and preparation");
+    Check(test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused) == S_OK, "the new attachment publishes the next change");
+}
+
+// A model callback disconnects and attaches the view again during attach's first update. The first attachment published
+// nothing and says so, and its failure disconnects only itself: the callback's attachment survives.
+__declspec(noinline) static void TestEmbeddedAttachReplacedByAModelCallback(GraphicsFixture& gpu)
+{
+    EmbeddedCallbackTreeView test(gpu);
+    HRESULT nested     = E_FAIL;
+    test.model.onCount = [&]
+    {
+        test.view.DisconnectAccessibility();
+        nested = test.Attach(0x5E4D6008ull, kEmbeddedCallbackPlacement);
+    };
+    const HRESULT attached = test.Attach(0x5E4D6007ull, kEmbeddedCallbackPlacement);
+    std::cerr << "    [W8.2] attach replaced by a model callback: 0x" << std::hex << static_cast<uint32_t>(attached) << ", nested attach 0x"
+              << static_cast<uint32_t>(nested) << std::dec << '\n';
+    Check(nested == S_OK, "the callback's attachment publishes");
+    Check(attached == S_FALSE, "the replaced attachment published nothing and says so");
+    Check(test.HasProvider(), "the callback's attachment survives the replaced attachment's failure");
+    Check(test.view.UpdateAccessibility(kEmbeddedCallbackPlacement) == S_FALSE, "the surviving attachment keeps its own placement and preparation");
+}
+
+__declspec(noinline) static void TestEmbeddedUpdateRefusesSameTargetPublicationDuringAModelCallback(GraphicsFixture& gpu)
+{
+    EmbeddedCallbackTreeView test(gpu);
+    Hr(test.Attach(0x5E4D6009ull, kEmbeddedCallbackPlacement), "attach a tree for the recursive update");
+    constexpr DxUi::EmbeddedAccessibilityPlacement moved{{40.0, 56.0, 320.0, 160.0}, true};
+    HRESULT nested              = E_FAIL;
+    test.model.onCount          = [&] { nested = test.view.UpdateAccessibility(moved); };
+    const uint64_t publications = DxUi::DebugGetAccessibilityPublicationCountForTest();
+    const HRESULT outer         = test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused);
+    Check(nested == S_FALSE, "a model callback cannot publish recursively on the same target");
+    Check(outer == S_OK && DxUi::DebugGetAccessibilityPublicationCountForTest() == publications + 1u, "the outer update publishes exactly once");
+    Check(test.view.UpdateAccessibility(kEmbeddedCallbackUnfocused) == S_FALSE, "the outer placement is current");
+    Check(test.view.UpdateAccessibility(moved) == S_OK, "a later independent update can publish the other placement");
+}
+#endif
+
 __declspec(noinline) static void TestEmbeddedUiaEventHarness(GraphicsFixture& gpu)
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    TestEmbeddedUpdateDisconnectedByAModelCallback(gpu);
+    TestEmbeddedUpdateSupersededByARootReplacement(gpu);
+    TestEmbeddedUpdateReattachedByAModelCallback(gpu);
+    TestEmbeddedAttachReplacedByAModelCallback(gpu);
+    TestEmbeddedUpdateRefusesSameTargetPublicationDuringAModelCallback(gpu);
+#endif
     TestEmbeddedSingleTreeIsNavigableFromTheApplicationsElement(gpu);
     TestEmbeddedSingleGridIsNavigableFromTheApplicationsElement(gpu);
     TestEmbeddedSingleTreeEventsReachAClientSubscribedToTheApplicationsWindow(gpu);

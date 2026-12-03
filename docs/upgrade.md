@@ -2,15 +2,56 @@
 
 ## API 6
 
-API revision 6 is unreleased and still collecting changes: each change below is a compile break by design, so revision-5
-code that used a changed call stops compiling instead of running with a changed meaning. No API 6 commit has a consumer
-qualification record yet: pin a reviewed exact commit with `"apiRevision": 6` and qualify it as described below. The
-revision-6 compile fixture is [`ConsumerApi.Tests.Revision6.cpp`](../Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp).
+API revision 6 is unreleased. The migration includes source changes, changed object layouts and runtime contracts.
+Select a qualified exact commit before changing a product's pin. The revision-6 compile fixture is
+[`ConsumerApi.Tests.Revision6.cpp`](../Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp).
 
 Changes in API 6:
 
 1. [Embedded animation request](#embedded-animation-request)
 2. [One user-settings call](#one-user-settings-call)
+3. [Markdown syntax records read on demand](#markdown-syntax-records-read-on-demand)
+4. [Semantic document records and display map read on demand](#semantic-document-records-and-display-map-read-on-demand)
+
+Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
+layout differs from revision 5's; rebuild every module that includes DxUi headers against the same headers and library.
+A native host now presents a frame only when the previous one has left the swap chain's queue, so `UpdateWindow` on its
+window no longer guarantees a presented frame when it returns (see [hosting](hosting.md#native-hwnd-host)),
+and its paced frames arrive as a registered message on its window: forward every message to `HandleMessage`, as hosting
+already requires, and keep dispatching messages. It also presents only the rectangles that changed (partial present, see
+[hosting](hosting.md#native-hwnd-host)): an application that drew into the host's swap chain itself no longer has that drawing
+painted over at every frame, only at the host's next whole frame (`Invalidate`).
+
+UI Automation reads the kind each library control class records when it is constructed. `RadioButtons`, `ProgressBar`,
+`ThroughputGraph`, `ScrollPanel` and `RichTextEditor` record it through a member whose initializer runs where the code that
+constructs them is compiled, so a module compiled against revision-5 headers makes these controls with no kind: the radio
+group, the progress bar and the graph publish no UI Automation element, a `ScrollPanel` is no scroll scope (its scrolls then
+build the whole window), and a `RichTextEditor` is not published as a rich text editor. Rebuilding against the revision-6 headers, which every
+module needs anyway, gives every control its kind.
+
+A `PageIndicator` enters the default tab order once it has at least two pages. Set its page count before restoring focus to it.
+
+Not compile breaks either (additive, W2.4): a blurred popup (`ComboBox` list or menu popup with `OverlayMaterial::Mica`,
+`MicaAlt` or `Acrylic`) keeps its backdrop blur as a bitmap made when it opens, so its pixels may differ by one level on
+some pixels from earlier builds (`Solid` popups are unchanged), and the backdrop does not follow content that changes behind
+an open popup (see [popup backdrops](controls.md#popup-backdrops)). While an `EmbeddedHost` is attached on a thread, the
+native device stack of that thread's popups is kept between menus, and released 30 seconds after the thread's last native
+popup or window host closed (on a thread that dispatches messages); `DxUi::ReleaseRetainedNativeDeviceStack()` gives the
+memory back earlier (see [hosting](hosting.md#device-recovery-and-ownership)). `TransientSurfaceBackdrop` gains retained members
+and `ReleaseRetainedBlur`, so its layout differs too.
+
+Not a compile break either (additive, W9.4): `EmbeddedStatistics` gains `retainedGlyphRunCells`
+(`DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), the `Grid` cells drawn from the glyph runs captured from their layouts. Such a
+cell keeps no layout, so `retainedTextLayouts` falls by the same number. The struct's layout and `Grid`'s private members
+change, so rebuild every module against the same headers. A single-line `Grid` cell draws the same pixels as before
+(see [Grid cell glyph runs](../Specs/Core/Core_PerformanceAndResources.md#grid-cell-glyph-runs)).
+
+Additive too (W9.2): a native window host releases its swap chain when its window is minimized
+or hidden, and trims DxUi's own native device once no window or popup on the thread presents; the restore paints one
+whole frame. A composition-mode chain is shown only after its first frame is presented. New:
+`GraphicsDevice::ClearCachedResources()`, a hint an embedded application calls before it trims its own device;
+`DxUi::QueryNativeVideoMemory` and `DxUi::NativeVideoMemory` (see [hosting](hosting.md#video-memory)). `ControlHost`
+gains one data member, so rebuild against the same headers and library.
 
 ### Embedded animation request
 
@@ -27,6 +68,7 @@ change.
 | a timer or frame loop running while `NeedsAnimation()` | sleep until the request: `None` sleeps, `Continuous` advances every frame, `Deadline` advances once at `dueTickMs` on your own clock |
 | "call only while `NeedsAnimation()`" | an `AdvanceAnimation` with nothing requested does nothing and returns `None` |
 | `view.Attach(pool, {context, requestPreparation})` | `view.Attach(pool, {context, requestPreparation, nowTickMs})`: your clock is required; `Attach` returns `E_INVALIDARG` without it |
+| `view.Attach(graphics)` | `view.Attach(graphics, {context, requestPreparation, nowTickMs})`. The one-argument call still matches the signature and returns `E_INVALIDARG` at runtime. |
 
 `AdvanceAnimation` still takes your application's milliseconds and the clock rules are unchanged: the first advance after
 a pause only sets the baseline, a tick that goes back adds nothing, and the clock saturates. `EmbeddedCallbacks::nowTickMs`
@@ -40,12 +82,138 @@ blinking view stop waking the application. The view remembers the request it las
 `requestPreparation` when it needs you sooner, so sleeping until the last request you read is safe; read the request
 after that callback. `DXUI_HAS_EMBEDDED_APPLICATION_CLOCK` marks headers that require the clock.
 
+Behavior changes with unseen motion (no code change needed): library motion scrolled out of view or hidden is held, so
+a view whose only motion is unseen reports `None`; the preparation that shows it again catches it up and calls
+`requestPreparation` when it needs frames again. A `Button` disclosure chevron now follows your clock from the state
+change like every other transition: after a hidden period or a pause in advances it shows where the clock puts it (it no
+longer resumes where it stopped), and a long delta you pass while it is seen moves it by the whole delta. If you want
+hitch protection, clamp the deltas you pass to `AdvanceAnimation`. See [hosting](hosting.md#input-dpi-and-animation).
+
 ### One user-settings call
 
 When your window receives `WM_SETTINGCHANGE`, call `view.Controls().RefreshUserSettings()` for each embedded view, and
 for each native host attached to a child window (Windows sends the message to top-level windows only; forwarding it to
 the child host's `HandleMessage` works too). It re-reads every user setting a host keeps: caret blink time, caret
 timeout, tooltip hover time. Earlier development builds had a separate call per setting; no released revision did.
+
+### Markdown syntax records read on demand
+
+A `MarkdownSyntax` publication shares the storage of every unchanged top-level block with the parse before it, so its
+source and its records are no longer contiguous arrays: they are read through sequences that compute each record, with
+the same absolute offsets and indices as revision 5, when it is read. Revision-5 code that binds the accessors to vectors or
+spans, takes the source as a `std::wstring_view`, or slices with one argument fails with errors such as `cannot convert
+from 'DxUi::RichText::RecordSequence<DxUi::RichText::MarkdownNode>' to 'const std::vector<...> &'`, `'substr': is not a
+member of 'DxUi::RichText::TextSequence'` and `'DxUi::RichText::MarkdownSyntax::Slice': function does not take 1 arguments`. `DXUI_HAS_BLOCK_SHARED_SEMANTICS`
+(from `<DxUi/RichRecords.h>`, which `<DxUi/MarkdownSyntax.h>` includes) marks headers that have the new surface. In the
+order code usually meets them:
+
+| Revision 5 | Revision 6 |
+| --- | --- |
+| `std::wstring_view source = syntax.Source();` | `DxUi::RichText::TextSequence source = syntax.Source();`: `source[i]`, `size()`, `empty()`, `front()`, `back()`, `find`, `find_first_of`, `find_last_of` keep their meaning; `source.Slice(first, last, buffer)` for a range, `source.Equals(text)` to compare, `source.CopyTo(text)` for the whole text (a copy the size of the document); there is no `data()`, `substr` or conversion to a view |
+| `snapshot.MatchesText(syntax.Source())` | unchanged: `SourceSnapshot::MatchesText` has an overload taking the `TextSequence` |
+| `const std::vector<MarkdownNode>& nodes = syntax.Nodes();` (also `Blocks`, `Lexemes`, `Inlines`) and `std::span<const ...>` from `EmptyLines`, `Diagnostics`, `Footnotes`, `FootnoteReferences` | `auto nodes = syntax.Nodes();`: a `DxUi::RichText::RecordSequence<MarkdownNode>` with `size()`, `empty()`, `[i]`, `front()`, `back()` and random-access iterators; hold it by value, never as a reference member |
+| `const MarkdownNode& node = nodes[i];`, `&nodes[i]`, a pointer into the vector | records are returned by value, as a plain `MarkdownNode`: `const auto& node = nodes[i];` and `const auto& block = nodes[i].block;` still work (the temporary lives as long as the reference); `&nodes[i]` does not compile; `&node` for a range-for element compiles but is valid only inside that iteration. Keep the index, or a copy: `MarkdownNode copy = nodes[i];` |
+| `node.lines` as a `std::vector<MarkdownContentLine>` | a `RecordSequence<MarkdownContentLine>`: loop over it or index it; `std::span(node.lines)` does not compile |
+| `inline.value`, `inline.destination`, `inline.title`, `footnote.label` as `std::wstring` | `std::wstring_view` borrowed from the parse; `std::wstring copy(inline.value)` where an owned string is needed |
+| `inline.filteredHtmlOpeners`, `footnote.references` as `std::vector<std::size_t>` | `RecordSequence<std::size_t>` |
+| `const MarkdownFootnoteReference* reference = syntax.FootnoteReferenceFor(i);` | `std::optional<MarkdownFootnoteReference> reference = syntax.FootnoteReferenceFor(i);` |
+| `syntax.Slice(range)` | `syntax.SliceInBlock(range)` for the own range of a node other than the document, an inline, a content line or a lexeme; `syntax.Slice(range, buffer)` for anything else (a selection, the document node, a range you compute from two records) |
+| `syntax.TrySlice(range, view)` | `syntax.TrySlice(range, buffer, view)` |
+
+`SliceInBlock` reads a range inside one top-level block without copying; a range that crosses top-level blocks is a contract
+failure (fatal, `E_BOUNDS`) in every configuration, so a revision-5 one-argument `Slice` of a selection must become the
+buffered `Slice`, which returns a view of the parse when the range lies in one stored block and assembles it into `buffer`
+otherwise. An empty range is accepted by `SliceInBlock` at every offset. A record index at or past `size()`, and a source
+unit at or past `size()`, are the same contract failure.
+
+A default-constructed `TextSequence` is empty. Its `Slice(0, 0, buffer)` returns an empty view and leaves the buffer
+untouched. `CopyTo(output)` clears the output.
+
+Records returned by value: in revision 5, `&syntax.Nodes()[i]` and `for (const auto& node : syntax.Nodes())
+keep.push_back(&node);` kept a pointer into the parse. In revision 6 each element is a temporary: `&syntax.Nodes()[i]` no
+longer compiles, but the address of a range-for element (`&node`) still compiles and is valid only inside that iteration,
+and the compiler does not catch it. Nor does it catch the address of a member of an element (`&node.block`), or a lambda
+that captures a loop element by reference and runs after the iteration. To keep a record, copy it (`MarkdownNode copy =
+node;`, `std::optional<MarkdownNode>`, a `std::vector<MarkdownNode>`) or keep its index.
+
+What silently goes wrong otherwise: while the library itself moved to revision 6, a command kept `enclosing = &node` from
+a range-for over `Inlines()` and later skipped that inline with `&node != enclosing`. Every loop element is a temporary at
+the same address, so the test was false for every inline and a check meant for the others never ran, with no warning.
+
+```cpp
+// Revision 5
+const MarkdownNode* fence = nullptr;
+for (const auto& node : syntax.Nodes())
+    if (node.block.kind == MarkdownBlockKind::FencedCode)
+        fence = &node;                       // revision 6: compiles, and dangles after the iteration
+// Revision 6
+std::optional<MarkdownNode> fence;           // or: std::size_t fenceIndex
+for (const auto& node : syntax.Nodes())
+    if (node.block.kind == MarkdownBlockKind::FencedCode)
+        fence = node;
+```
+
+Binding references to members of an element keeps working, because the element is exactly the record type:
+`const auto& block = nodes[i].block;` and `for (const auto& line : nodes[i].lines)` keep the element alive as long as
+the reference or the loop.
+
+Lifetime: every view and sequence a record carries borrows from the parse. Keep the `std::shared_ptr<const MarkdownSyntax>`
+alive while you use them; a view kept after the last reference to its parse is released dangles, as a view into a
+destroyed string would, and no compile error warns of it. A sequence object, and a `TextSequence`, remember the block they
+last read to make reading in order cheap: use each one from one thread (make one per thread; the publication itself may be
+read from any thread).
+
+### Semantic document records and display map read on demand
+
+A `SemanticDocument` publication, like the parse it presents, is no longer stored as contiguous arrays: its records, its
+display text and its spans are read through the same sequences, computed when read with the absolute offsets and indices
+revision 5 stored. Revision-5 code that binds the accessors to spans, takes `Map()` as a `SourceDisplayMap` or its display
+text as a `std::wstring_view`, or reads the accessors as contiguous arrays fails with errors such as `cannot convert
+argument 1 from 'const DxUi::RichText::SemanticDisplayMap' to 'const DxUi::RichText::SourceDisplayMap &'`, `'Source': is not a
+member of 'DxUi::RichText::SemanticDisplayMap'`, `'substr': is not a member of 'DxUi::RichText::TextSequence'`,
+`'<function-style-cast>': cannot convert from 'DxUi::RichText::TextSequence' to 'std::wstring'` and `'data': is not a member
+of 'DxUi::RichText::RecordSequence<DxUi::RichText::SemanticElement>'`. The
+same `DXUI_HAS_BLOCK_SHARED_SEMANTICS` marks headers that have this surface. The standalone `SourceDisplayMap`
+(`TryBuild`/`Build`) is unchanged, and so are the element-index calls of `RichTextEditor`. In the order code usually meets
+them:
+
+| Revision 5 | Revision 6 |
+| --- | --- |
+| `const SourceDisplayMap& map = document.Map();` | `const DxUi::RichText::SemanticDisplayMap& map = document.Map();` (or `const auto&`). `ToDisplay`, `ToSource`, `TryToDisplay`, `TryToSource`, `DisplayRanges`, `SourceRanges`, their `Try` forms, `SnapDisplayBoundary` and `TrySnapDisplayBoundary` keep their signatures and meaning; a function taking `const SourceDisplayMap&` must take the semantic map instead |
+| `map.Source()` | `document.Syntax()->Source()` (a `TextSequence`, see above); `map.SourceLength()` for its length |
+| `std::wstring_view display = map.Display();` | `DxUi::RichText::TextSequence display = map.Display();` with the members listed above for the source; `map.DisplayLength()` for its length, `map.DisplayUnitAt(i)` for one unit, `map.DisplayText(range, buffer)` for a range (a view of the publication when the range lies in one stored block, assembled into `buffer` otherwise), `map.TryDisplayText(range, buffer, view)` to have a bad range reported instead |
+| `map.Display().substr(first, count)`, `.starts_with`, `.ends_with` | `map.DisplayText({first, first + count}, buffer)`, then the view's own members |
+| `std::span<const DisplaySpan> spans = map.Spans();` | `auto spans = map.Spans();`: a `RecordSequence<DisplaySpan>` |
+| `std::span<const SemanticElement> elements = document.Elements();` (also `Paragraphs`, `Headings`, `Navigation`, `Diagnostics`, `Runs`, `SourceRuns`) | `auto elements = document.Elements();`: a `RecordSequence` of the same record; hold it by value |
+| `const SemanticElement& element = elements[i];`, `&elements[i]`, a pointer into the span | records are returned by value, exactly as for the parse: `const auto& element = elements[i];` works, `&elements[i]` does not compile, `&element` for a range-for element compiles and is valid only inside that iteration; keep the index or a copy |
+| `element.name`, `element.destination`, `element.title`, `heading.name`, `heading.slug` as `std::wstring` | `std::wstring_view` borrowed from the publication; `std::wstring copy(element.name)` where an owned string is needed. `SemanticElement` and `SemanticHeading` are now aggregates (no user-declared constructor) |
+
+The same contract failure (fatal, `E_BOUNDS`, every configuration) applies to a record index at or past `size()`, a
+display unit at or past `DisplayLength()`, and a reversed or out-of-range range given to `DisplayText`.
+
+Records returned by value, as for the parse: an element is a temporary, so a pointer kept from a loop dangles without
+any compile error. In the library's own export, five lists kept `&heading` or `&element` from loops over `Headings()` and
+`Elements()` (links, objects, abbreviations, blocked fragments, headings by slug); they now keep indices. Nor do
+addresses identify elements: in a test, `&other != &element` inside a count over `Elements()` compared two live
+temporaries, which never share an address, so every element counted itself; compare indices instead.
+
+```cpp
+// Revision 5
+const SemanticElement* link = nullptr;
+for (const auto& element : document.Elements())
+    if (element.role == SemanticRole::Link)
+        link = &element;                      // revision 6: compiles, and dangles after the iteration
+// Revision 6
+std::optional<SemanticElement> link;          // or: std::size_t linkIndex
+for (const auto& element : document.Elements())
+    if (element.role == SemanticRole::Link)
+        link = element;                        // its name, destination and title still borrow from document
+```
+
+Lifetime: an element's or heading's views, and the display text and spans, borrow from the `SemanticDocument`. Keep the
+`std::shared_ptr<const SemanticDocument>` alive while you use them: a copied `SemanticElement` is a set of views, not an
+owned copy, so it dangles as soon as its publication is released, with no compile error. A sequence and a `TextSequence`
+belong to one thread, as above.
 
 ## API 5
 
@@ -189,7 +357,7 @@ depend on it. This boundary does not remove existing declarations or change thei
 
 | Current consumer | Work to do |
 | --- | --- |
-| Already on API 5 | Port embedded animation to the API 6 request and forward `WM_SETTINGCHANGE` to `RefreshUserSettings` (above); select a reviewed exact API 6 pin and qualify the consumer. |
+| Already on API 5 | Supply an embedded clock and port the animation request where used. Forward `WM_SETTINGCHANGE` to `RefreshUserSettings` where required. Port Markdown and semantic consumers to the sequence and lifetime contracts, verify native presentation, then rebuild and qualify at an exact API 6 pin. |
 | Already on API 4 | Implement the API 5 host, checked-result and rebuild work above; select a reviewed exact API 5 pin and qualify the consumer. Then the API 6 port. |
 | Still on API 3 | Also port the historical revision-4 Grid/Tree focus and selection, child/tab transfer and menu contracts below. Update the consumer's expected-revision guard together with its adapters and lock. |
 | API 2 or older | First apply the earlier interface/script renames in the [compatibility contract](../Specs/Build/Build_ToolchainAndConsumption.md#compatibility-and-the-consumer-interface), then the revision-4 and API 5 migrations. |
@@ -204,7 +372,19 @@ or another application's successful build do not identify or qualify this applic
    [getting started](getting-started.md#consume-the-library) and the
    [consumption contract](../Specs/Build/Build_ToolchainAndConsumption.md).
 2. Use the consumer's existing update workflow, or edit its exact lock in that reviewed change. Preserve any
-   additional consumer-owned fields. The tested API 5 library lock is:
+   additional consumer-owned fields. An API 6 lock uses this shape. Replace the placeholder with the qualified
+   40-character commit before restoring.
+
+   ```json
+   {
+     "repository": "https://github.com/RedSalamanders/DxUi",
+     "commit": "<qualified API 6 commit>",
+     "apiRevision": 6,
+     "targets": ["DxUi"]
+   }
+   ```
+
+   The earlier tested API 5 library lock was:
 
    ```json
    {
@@ -215,8 +395,8 @@ or another application's successful build do not identify or qualify this applic
    }
    ```
 
-   A consumer that explicitly expects API 3 or 4 must port its adapters and advance that guard in the same
-   change. Changing the lock alone will correctly fail restore. Pin the complete commit, rather than `main`.
+   Port the adapters and update the consumer's expected-revision guard in the same change as the lock.
+   The restore validates the full producer commit and the declared API revision.
 3. Run the consumer's restore entrypoint for each target architecture. It resolves a clean, isolated source
    checkout and fingerprinted outputs; it must leave any developer sibling checkout alone. Its resolved
    `DxUiRoot`, lock and output root must agree. The public

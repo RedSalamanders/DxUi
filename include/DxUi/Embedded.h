@@ -15,6 +15,12 @@ public:
     GraphicsDevice(const GraphicsDevice&)            = delete;
     GraphicsDevice& operator=(const GraphicsDevice&) = delete;
     [[nodiscard]] ID3D11Device* GetDevice() const noexcept;
+    // A hint for an application that trims its own device (a minimized or hidden window, low memory): releases the cached
+    // rendering resources of DxUi's own Direct2D device on this pool (ID2D1Device::ClearResources), so the application's
+    // IDXGIDevice3::Trim that follows can return them. Never calls Trim, ClearState or Flush on the application's device or
+    // context; the views keep their surfaces and caches, and the next preparation that needs a released resource recreates it.
+    // RPC_E_WRONG_THREAD from another thread than the pool's.
+    HRESULT ClearCachedResources() noexcept;
 
 private:
     GraphicsDevice();
@@ -127,6 +133,9 @@ struct EmbeddedStatistics
     // privately, so layout bytes are not observable: the UTF-16 units the layouts shape are the size that drives it.
     uint64_t retainedTextLayouts     = 0;
     uint64_t retainedTextLayoutUnits = 0;
+    // Single-line Grid cells drawn from the glyph runs captured from their layout, which they no longer hold (not counted
+    // in retainedTextLayouts); their run storage is in retainedCacheBytes.
+    uint64_t retainedGlyphRunCells = 0;
     // Retained Direct2D bitmaps and decoded images, the cached surface excluded, and their pixel bytes.
     uint64_t retainedBitmaps     = 0;
     uint64_t retainedBitmapBytes = 0;
@@ -144,6 +153,8 @@ struct EmbeddedStatistics
 #define DXUI_HAS_RETAINED_RESOURCE_STATISTICS 1
 // Header capability: EmbeddedStatistics reports retained cache entries and bytes and the largest text history.
 #define DXUI_HAS_RETAINED_CACHE_STATISTICS 1
+// Header capability: EmbeddedStatistics reports the Grid cells drawn from captured glyph runs.
+#define DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS 1
 
 // When the view next needs the application's clock (API revision 6). DxUi owns no timer and no worker: the application
 // reads the request, decides when to call AdvanceAnimation, and calls it then (docs/hosting.md, "Input, DPI and animation").
@@ -269,6 +280,7 @@ public:
     // Lazy UIA attachment on the caller's COM STA, after preparation. runtimeId is nonzero and process-unique
     // for this attachment. Uses the existing control patterns; no HWND, worker, timer or graphics work is created.
     HRESULT AttachAccessibility(std::shared_ptr<EmbeddedAccessibilitySite> site, uint64_t runtimeId, const EmbeddedAccessibilityPlacement& placement) noexcept;
+    // S_FALSE means the update had no effect, including a nested update during the target's build or a superseded build.
     HRESULT UpdateAccessibility(const EmbeddedAccessibilityPlacement& placement) noexcept;
     HRESULT GetAccessibilityProvider(IRawElementProviderFragmentRoot** result) noexcept;
     // Required before unloading a provider's module. Detach, hide and device replacement call this automatically.

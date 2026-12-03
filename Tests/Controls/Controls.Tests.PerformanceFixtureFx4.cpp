@@ -7,8 +7,22 @@
 // brings up, and its close tears down, the thread's shared native device stack (G10).
 //
 // A step is one action and then a pump of this thread's queue: every posted and sent message other than timers is
-// dispatched, so the popup's WM_PAINT renders it, exactly once per invalidation. Timers stay queued (they depend on the
-// real clock). The counters of a step are those of the action and its pump, after a ResourceLifetimeTracker sweep.
+// dispatched. Timers stay queued (they depend on the real clock). The counters of a step are those of the action and its
+// pump, after a ResourceLifetimeTracker sweep.
+//
+// Frame pacing (W3.6): a popup is a paced native host. Its WM_PAINT renders and presents only while the host holds a
+// frame-latency credit; without one the paint is validated, deferred and rendered at the popup's paced frame, which comes
+// when the compositor retires the previous frame, so in whichever later pump that message happens to arrive. A step that
+// renders the popup therefore holds the credit when it starts:
+// - an open (warm, open, cycle and each session) creates a new popup whose swap chain starts with its credit, so its render
+//   presents within the step;
+// - before each keyboard step, and outside its counters, the runner takes the open popup's credit
+//   (DebugWaitForContextMenuPopupFrameCreditForTest, the AwaitFrameCreditForTest of the window harnesses), so the key's
+//   WM_PAINT renders and presents in the step's own pump, exactly once;
+// - a close renders nothing.
+// No step leaves a paint deferred, so no wait is armed and no paced-frame message is queued between steps, and two runs
+// count the same work in every step whatever the display's timing. A run in which any step deferred a paint
+// (frame.pacerDeferredPaints) or a keyboard step did not render the popup measured nothing and fails.
 //
 // Independent of the real pointer:
 // - every menu opens with its first row selected (ContextMenuSessionCallbacks::focusFirstNavigableItem), so the popup
@@ -28,6 +42,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "GraphicsFixture.h"
+#include "Support.Tests.DxgiAdapter.h"
 #include "Support/AnimationDispatcher.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // definitions are never copied
@@ -81,7 +96,7 @@ constexpr int kWorkAreaMarginPx     = 32;
     record.description += " (popup windows: the thread's shared native device stack, hardware first, WARP fallback)";
     record.vendorId   = description.VendorId;
     record.deviceId   = description.DeviceId;
-    record.software   = (description.Flags & static_cast<UINT>(DXGI_ADAPTER_FLAG_SOFTWARE)) != 0u;
+    record.software   = DxUi::TestSupport::IsSoftwareAdapter(description);
     record.videoBytes = description.DedicatedVideoMemory;
     LARGE_INTEGER driver{};
     if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver)))
@@ -207,6 +222,30 @@ public:
                 return failure.empty() ? Close() : failure;
             }
             default: return "the step names no FX4 phase";
+        }
+    }
+
+    // Before a step's counters start: a keyboard step renders the open popup, so the popup's host takes its frame-latency
+    // credit first. The credit comes back when the compositor retires the popup's previous frame, which under load can take
+    // far longer than a frame, so the wait has no wall-time bound of its own (the test watchdog bounds the phase); every 5 s
+    // of waiting is printed. Nothing here pumps messages or renders.
+    [[nodiscard]] std::string BeforeStep(size_t phase)
+    {
+        if (phase != Fx4::kKeyboard)
+            return {};
+        const ULONGLONG started = GetTickCount64();
+        ULONGLONG reported      = started;
+        for (;;)
+        {
+            if (! _popup || _closed || IsWindow(_popup) == FALSE)
+                return "the menu was dismissed during the keyboard steps: another window took the foreground";
+            if (DxUi::DebugWaitForContextMenuPopupFrameCreditForTest(_popup, 250u))
+                return {};
+            if (const ULONGLONG now = GetTickCount64(); now - reported >= 5'000u)
+            {
+                reported = now;
+                std::cerr << "    [W3.6] FX4: still waiting for the popup's frame credit after " << now - started << " ms\n" << std::flush;
+            }
         }
     }
 
@@ -432,6 +471,11 @@ Fx4Run RunFx4(const Definition& definition, const Variant& variant)
             NoteDxUiTestProgress(); // the watchdog bounds a phase, not both runs of the gate
             for (size_t step = 0u; step < definition.phases[phase].steps; ++step)
             {
+                if (std::string failure = application.BeforeStep(phase); ! failure.empty())
+                {
+                    result.failure = std::format("phase {} step {}: {}", definition.phases[phase].name, step, failure);
+                    break;
+                }
                 const DxUi::Detail::WorkCounterScope scope;
                 std::string failure = application.Step(phase, step);
                 static_cast<void>(tracker.Sweep());
@@ -483,11 +527,14 @@ void PrintFx4Summary(const Fx4Run& result)
     std::cout << line;
 }
 
-// A run measured something only if every keyboard step rendered the popup.
+// A run measured something only if no step deferred a popup paint to a paced frame and every keyboard step rendered the popup.
 [[nodiscard]] std::string CheckFx4Measured(const Fx4Run& result)
 {
     if (result.run.trackerOverflow != 0u)
         return "the tracker did not observe every resource FX4 created";
+    for (const auto& phase : result.run.definition->phases)
+        if (const uint64_t deferred = Summarize(result.run.Phase(phase.name), "frame.pacerDeferredPaints").total; deferred != 0u)
+            return std::format("phase {} deferred {} popup paint(s) to a paced frame: a step rendered without the popup's frame credit", phase.name, deferred);
     if (Summarize(result.run.Phase("keyboard"), "popups.menuPopupPaints").minimum == 0u)
         return "a keyboard step did not render the popup";
     return {};

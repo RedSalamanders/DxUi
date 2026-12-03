@@ -15,6 +15,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -440,16 +441,19 @@ inline void HoverIndexMatchesFullScan(IDWriteFactory* factory)
                     ++titled;
                     excluded += prepared.IsSourceEditingElement(index) ? 1u : 0u;
                     empty += element.display.first == element.display.last ? 1u : 0u;
-                    nested += std::ranges::count_if(prepared.Elements(),
-                                                    [&](const auto& other)
+                    // By index: records are returned by value (API revision 6), so two elements' addresses never identify them.
+                    const auto others = prepared.Elements();
+                    nested += std::ranges::count_if(std::views::iota(std::size_t{0u}, others.size()),
+                                                    [&](std::size_t otherIndex)
                     {
-                        return &other != &element && ! other.title.empty() && other.display.first <= element.display.first &&
+                        const auto other = others[otherIndex];
+                        return otherIndex != index && ! other.title.empty() && other.display.first <= element.display.first &&
                                element.display.last <= other.display.last && element.display.first < element.display.last;
                     }) > 0
                                   ? 1u
                                   : 0u;
                 }
-                const auto size = prepared.Map().Display().size();
+                const auto size = prepared.Map().DisplayLength();
                 for (std::size_t display = 0u; display <= size + 1u; ++display, ++offsets)
                 {
                     Check(geometry.HoverTitleElement(display) == ScanHoverTitle(prepared, display), "the hover title index matches the full scan");

@@ -523,17 +523,34 @@ fixtures compile for every exact-pin consumer profile. The sample host is an app
 crash-infrastructure qualification. Each consumer's native, dump-context and product-specific adoption checks
 remain with its owner; the recorded x64 library evidence does not qualify a consumer product.
 
-Revision 6 is unreleased and still collecting source breaks; each is listed here, in the
-[upgrade guide](../../docs/upgrade.md#api-6) and in the
-[revision-6 fixture](../../Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp). Revision-5 code that uses a changed call
-fails to compile instead of running with a changed meaning. Consumer adoption of revision 6 is a pending gate of each
-consumer, never closed by a library change.
+Revision 6 is unreleased. The source and runtime changes are listed here and in the
+[upgrade guide](../../docs/upgrade.md#api-6). The [revision-6 fixture](../../Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp)
+checks the public declarations. Each consumer qualifies its own adoption of revision 6.
 
 1. Embedded animation request (`W3.5`): `EmbeddedHost::NeedsAnimation()` and the `bool` result of `AdvanceAnimation` are
    replaced by the [animation request](../Rendering/Rendering_EmbeddedD3D11.md) (`GetAnimationRequest`,
-   `AdvanceAnimation` returning `EmbeddedAnimationRequest`). Native hosting is unchanged.
+   `AdvanceAnimation` returning `EmbeddedAnimationRequest`). Both embedded attachment overloads require
+   `EmbeddedCallbacks::nowTickMs` and return `E_INVALIDARG` when it is missing.
 2. One user-settings call (`W3.5`): `ControlHost::RefreshUserSettings()` re-reads every user setting a host keeps; an
    application calls it for embedded views and for native hosts on child windows.
+3. Markdown syntax records read on demand (`W7.1`): `MarkdownSyntax::Source()` returns a `TextSequence` and the record
+   accessors (`Blocks`, `Nodes`, `EmptyLines`, `Lexemes`, `Inlines`, `Diagnostics`, `Footnotes`, `FootnoteReferences`) return
+   `RecordSequence` values computed on read with revision 5's absolute values, each record returned by value as
+   exactly its record type; inline and footnote strings are views borrowed from the parse, `FootnoteReferenceFor`
+   returns an optional, and the one-argument `Slice` is replaced by
+   `SliceInBlock(range)` and `Slice(range, buffer)`. A `RecordSequence` may be made with its reader's initial state
+   (`RecordSequence(owner, size, reader, hint)`), which a nested sequence of block-shared storage uses as its block's
+   absolute base. A default `TextSequence` is empty and supports an empty slice and copy.
+4. Semantic document records and display map read on demand (`W7.1`): `SemanticDocument::Elements`, `Paragraphs`,
+   `Headings`, `Navigation`, `Diagnostics`, `Runs` and `SourceRuns` return `RecordSequence` values of exactly their
+   record types; element and heading strings are views borrowed from the publication; `Map()` returns a
+   `SemanticDisplayMap` (SourceDisplayMap's coordinate queries, `SourceLength`, `DisplayLength`, `Display()` as a
+   `TextSequence`, `DisplayUnitAt`, `DisplayText(range, buffer)`, `Spans()` as a sequence, and no `Source()`). The
+   standalone `SourceDisplayMap` is unchanged.
+
+Native frame pacing (`W3.6`) breaks no source but changes `ControlHost`'s object layout (new data members) and what
+`UpdateWindow` guarantees on a native host's window; the [upgrade guide](../../docs/upgrade.md#api-6) says what a consumer
+must know.
 
 The revision increments when a consumer built against the previous one could stop compiling, linking or behaving as before
 without a change of its own:

@@ -6,6 +6,8 @@ Review the exact performance branch before implementation. The audit used `d7c18
 
 Use this plan for exact audit fixes and characterization. Update the linked Remaining Work, Performance and Motion, and explicit-state-machine items when a shared slice advances. Start with DX-02 and DX-09 on the performance branch and DX-07 on main. [Remaining work](RemainingWork_2026-11-04.md) · [Performance and Motion](PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](ExplicitStateMachines_2026-11-10.md) · [Hosted main pass](https://github.com/RedSalamanders/DxUi/actions/runs/46645402750)
 
+The [PR #374 review and closeout](PR374Closeout_2026-12-03.md) records the current candidate, the 22 delivered items, the review findings, and the pre-merge and post-merge gates.
+
 ## 1. Paint and host lifetime
 
 ### DX-01 Scope DXGI association to the actual factory owner

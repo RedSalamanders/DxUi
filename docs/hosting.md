@@ -48,7 +48,7 @@ clock, `ControlHost::GetAnimationTickMs()`, advances by the difference between c
 the view is idle, hidden or zero-sized: the first tick after such a pause, or after a new attachment, only sets the
 baseline. Every control stamps its transitions with that clock and `Tick` receives it, so no
 application epoch, zero or near the top of the range, changes what a transition shows. Natively the clock is the UI
-thread's animation dispatcher timeline. A custom control stamps its own transitions with `host.GetAnimationTickMs()`;
+thread's animation dispatcher timeline, which a paced frame advances to its predicted present time. A custom control stamps its own transitions with `host.GetAnimationTickMs()`;
 input timing such as double clicks uses real time, never this clock.
 
 A control asks for its own ticks, and the host ticks only the controls that asked: call `host.RequestAnimation(*this)`
@@ -102,6 +102,14 @@ device; the application owns immediate-context scheduling and presentation.
    without presenting from that process, or that wants the memory back as soon as it goes idle, calls
    [`IDXGIDevice3::Trim`](https://learn.microsoft.com/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim) on its
    own device at that moment; the first frames afterwards pay a brief cost. DxUi never trims your device.
+
+The view's surface persists between preparations, so a preparation repaints only what changed since the last one: the
+painted extent of each control that was invalidated, moved or changed hover, in at most eight rectangles; a host-level
+change (`ControlHost::Invalidate`, theme, DPI, size, tree changes, a device replacement) repaints the whole surface
+([paint region](../Specs/Core/Core_PerformanceAndResources.md#paint-region)). `Composite` still draws the whole surface.
+A trace session's prepare-end event reports the pixels that preparation repainted, no longer always the whole surface.
+Controls you derive declare how far they paint outside their bounds ([controls](controls.md)); until they do, their
+changes repaint the whole surface as before.
 
 Clean `Composite` does no allocation, layout, shaping or readback. DPI must be 48..768; the per-view surface limit
 is 64 MiB, and because a resize allocates the replacement before releasing the old surface the replacement peak is
@@ -193,6 +201,16 @@ can wake you early. Read the request after that callback; reading costs nothing 
 can only make your request later or `None` (hiding the view, a cancel) needs no callback: sleeping on the old request
 then costs at most one wake that ticks nothing, which reading the request after your own call avoids. Inside an
 advance, a callback that advance raises sees the due requests being ticked: use the request `AdvanceAnimation` returns.
+
+Motion nobody can see costs you nothing: a library control scrolled out of every viewport, or hidden, holds its motion. A
+transition then asks for one deadline, when it settles; an indeterminate progress bar asks for nothing, so a view whose
+only motion is unseen reports `None` and you sleep. When it is seen again (a scroll, a tab selected again), `Prepare`
+ticks it to the view's time before painting it and calls `requestPreparation` if it needs frames again, so the first frame
+that shows it is never late and you never poll for it. That time is your clock's at that preparation: a progress bar that
+was your view's only motion shows the phase your clock gives then, not the one it left with ([unseen motion](../Specs/Rendering/Rendering_Win32Host.md#unseen-motion)).
+Your clock is the motion clock, hitches included: a long gap between two advances moves every transition by the whole gap.
+To protect your users from a jump after a stall, clamp the delta you pass (for example to 50 ms, as the native host does).
+
 Three loops are enough, with `now` your clock in milliseconds:
 
 ```cpp
@@ -235,7 +253,9 @@ two preparations used). `retainedTextLayouts` and `retainedTextLayoutUnits` repo
 frames and the UTF-16 units they shape; `retainedBitmaps` and `retainedBitmapBytes` report kept bitmaps and decoded
 images other than the surface. These are counted when you call `GetStatistics`, so query them outside your frame
 loop's hot path; hiding a view returns a Grid's layouts and the surface. `DXUI_HAS_RETAINED_RESOURCE_STATISTICS` marks
-headers that have these fields. `retainedCacheEntries` and `retainedCacheBytes` total every cache DxUi keeps for the
+headers that have these fields. A Grid's single-line cells draw from the glyph runs captured from their layouts and keep
+no layout, so `retainedTextLayouts` does not count them; `retainedGlyphRunCells` does (`DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`
+marks headers that have it), and their storage is in `retainedCacheBytes`. `retainedCacheEntries` and `retainedCacheBytes` total every cache DxUi keeps for the
 view and its controls (bytes are the storage DxUi itself holds; DirectWrite and Direct2D objects are not included), and
 `largestTextHistoryBytes` reports the undo and redo history of the TextField or editable ComboBox that holds the most
 (each keeps at most 4 MiB, unless a single edit of a text over 2 Mi units needs more on its own); `DXUI_HAS_RETAINED_CACHE_STATISTICS`
@@ -275,6 +295,26 @@ timer on the attached HWND (its timer procedure runs from your message loop's `D
 procedure) that repaints after one frame, doubling the wait on each further failure up to one second, and a successful
 present resets it. Keep dispatching messages; nothing else is required. An embedded view keeps no timer: its failed
 `Prepare` returns the HRESULT and you schedule the next one.
+
+The host paces its frames to the display ([frame pacing](../Specs/Rendering/Rendering_Win32Host.md#frame-pacing)): its swap
+chain has a frame-latency waitable object at latency 1, and a frame is presented only when the previous one has left the
+queue. So `UpdateWindow` or `RedrawWindow(RDW_UPDATENOW)` on the host window no longer guarantees a presented frame when it
+returns: when the chain cannot take a frame yet, the paint is validated and rendered by the host's next paced frame, at most
+one refresh interval later while the desktop composes, together with anything invalidated meanwhile, in order. The first
+frame of a window is never deferred, and `RenderInitialFrameForShow` waits briefly for the chain instead of deferring, so a
+window shown after it shows its content. The paced frame is a message the host posts to its own window from a thread-pool
+wait; keep dispatching messages, as for every other host timer. Animations on the host advance to the compositor's
+predicted present time. An embedded view is unchanged: you decide when to advance, prepare and present.
+
+The host repaints and presents only what changed ([partial present](../Specs/Rendering/Rendering_Win32Host.md#partial-present)):
+an invalidation of a control puts its painted extent into the window's update region, and the frame clears and repaints
+those rectangles, together with anything Windows itself invalidated, and passes exactly them to `Present1`. Pixels outside
+the rectangles are never read or drawn, so do not draw into the host's swap chain yourself: only a whole frame
+(`ControlHost::Invalidate`) repaints over such drawing. `RedrawWindow` and `InvalidateRect` work as usual (the rectangles you
+name are repainted, the whole window for a null rectangle). The host presents a whole frame by itself whenever the swap
+chain's buffers may not hold the previous frame: the first frame, a resize, a device loss, a DPI change, a show or restore, a
+present that did not return `S_OK`, and a render that drew without presenting (a capture paints a whole frame of its own). Work counters and trace present events
+report which presents were partial.
 
 When the attached HWND is a child window, forward top-level ancestor movement
 (for example, from the owner's `WM_WINDOWPOSCHANGED` handler) with
@@ -347,7 +387,7 @@ reason, when a window UI Automation has seen is activated again (Alt+Tab back to
 that activation restored or focused once that turn ends, unless it announced a click of the turn already. Forward
 every message, not only input, to `HandleMessage`, including registered messages (0xC000–0xFFFF): the host posts and
 sends its own messages to its window (accessibility actions, root-provider creation for another thread, the
-process-exit detach, and the message that ends that turn). DxUi registers each of them by name with
+process-exit detach, the paced frame, and the message that ends that turn). DxUi registers each of them by name with
 `RegisterWindowMessageW` (`RedSalamanders.DxUi.<Component>.<Purpose>.v1`) and reserves no `WM_USER` or `WM_APP`
 value: the application's own messages in those ranges reach its window procedure, and `HandleMessage` neither
 consumes nor acts on them. A window procedure that never passes the turn's message on leaves a click to the system's
@@ -362,6 +402,24 @@ keeps the first worker-thread `GetFocus` answer current and records who reports 
 while text, selection and other ordinary state changes remain coalesced. Detaching retires the snapshot and attachment
 cookie; an old queued flush cannot publish into a later host attached to the same HWND. Embedded accessibility follows
 its explicit `UpdateAccessibility` timing after coherent preparation, placement or focus changes.
+
+A publication shares with the one before it everything that did not change: a slider step, a field's text set by `SetText`, a focus
+move or a moved control re-reads only the records it touched (and, for a move, every bounding rectangle), so it costs the
+change, not the window, and a client hears what a whole rebuild would raise. Moving or resizing a control (`SetBounds`), a
+scroll offset or a splitter's separator republishes its bounding rectangles without a refresh call. A layout that moves
+many controls (a pane laid out during a splitter drag) is published as one move of their common parent, and publications
+that only move controls are published at most once per 100 ms and once when the layout settles. While such a publication
+waits, an embedded view's `GetAnimationRequest` stays due at once and clients read the bounds of its last publication:
+prepare and call `UpdateAccessibility` on the next frame, as for any due request, and that update publishes the settled
+bounds (or defers once more if the layout moved again). Whatever that update does, it ends the wait, so the request never
+stays due with nothing to publish. A window host does this itself through its frame schedule. Structure, state and
+model changes, and changes the host cannot account for (a hover or animation of another control between publications),
+still rebuild the whole window. The [input and accessibility contract](../Specs/UI/UI_InputAndAccessibility.md#incremental-publication)
+lists what each change republishes. Bounding rectangles are kept relative to the `ScrollPanel` around them, so scrolling a
+panel (by wheel, scrollbar or `SetScrollOffset`) republishes no record and no rectangle, and a `Grid` or `Tree` wheel scroll
+re-reads that control's record alone. A whole build reads each control once: labels come from an index built while the
+tree is counted, and a field's text is shared with the field, not copied
+([record build cost](../Specs/UI/UI_InputAndAccessibility.md#record-build-cost)).
 
 Without a requested provider or UIA listener, native mutations retain dirty state without walking focus paths or
 posting new publication work. The next owner-thread provider query sees the latest state, and a flush already
@@ -402,6 +460,46 @@ Release all references to the old generation. Check every HRESULT at these bound
 Use WIL for owned COM/Windows resources and `unique_ptr` for the control tree. Do not pass DxUi objects or STL
 ownership through a plugin ABI: source, archive, toolchain and runtime must match within the consuming module.
 The [sample host](../Samples/EmbeddedControls/Main.cpp) demonstrates application-owned device/window lifetime.
+
+A native popup you open from an embedded application (a `ContextMenu` on your own window) is a native host and renders with
+its thread's own native device stack, never with your device. While an `EmbeddedHost` is attached on that thread, DxUi
+keeps that stack after the menu closes, so each later menu opens without creating a device (about 100 ms saved per menu on
+the hardware measured). After a menu the thread therefore holds it: on that hardware, measured in DxUi, about 40 to 43 MiB
+of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video memory
+([measurement](../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)). DxUi releases it 30 seconds after the last
+native menu, popup or window host of the thread closed (the thread's message loop runs that deadline; a thread that
+dispatches no messages keeps the stack), so menus opened closer together than that create no device and the first menu
+after a release creates the stack again (its first frame then takes about 105 ms on that hardware instead of about
+1.5 ms). It is also released when your last view on the thread detaches and when the thread exits. A kept stack whose
+device was removed is released at that idle deadline at the latest, and the next menu replaces it. A thread that never
+opens a native popup never has one. To give the memory back earlier, call `DxUi::ReleaseRetainedNativeDeviceStack()` on
+that thread while no native window host or popup is open there (it returns false and does nothing otherwise); the next menu
+creates the stack again. The views' `ReplaceDevice` does not affect it, and nothing of it touches your device or immediate context
+([contract](../Specs/Rendering/Rendering_Win32Host.md#shared-device-stack)).
+
+### Video memory
+
+A native window host gives its video memory back when its own window is minimized or hidden (`ShowWindow(SW_HIDE)` or
+`SWP_HIDEWINDOW`). It releases its swap chain, and a `Flush` of DxUi's own immediate context straight after the release is
+what returns the chain's memory to the system, whether or not other windows of the thread are still shown. When no other
+native window or popup on the thread still presents, it also trims DxUi's own device (`ClearResources`, `ClearState` and
+`Flush`, `Trim`), or later, once, when the last such window closes; a window that has released does nothing more until it
+has a swap chain again. A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
+of its own window waits for the frame being drawn to end: that frame presents nothing, and the release follows it. The restore or show
+(`WM_SIZE`, `WM_SHOWWINDOW`, or `SetWindowPos(SWP_SHOWWINDOW)`, which sends no `WM_SHOWWINDOW`) paints one whole frame,
+which creates the chain again. A hidden window used to keep its chain, so a show after a hide cost nothing; now each show
+creates a chain and paints a whole frame, and an application that hides and shows a window often pays that on every show.
+Nothing is armed while the window is minimized.
+`WM_SETREDRAW FALSE` is not a hide, and a child host whose top-level window is minimized keeps its chain: it gets no message
+at the restore. Direct2D's caches on a thread's native device are capped at 32 MiB, shared by every window and popup of
+that thread. `DxUi::QueryNativeVideoMemory(memory)` reads what the process uses on the adapter of the calling thread's
+native device (WARP reports zero) ([contract](../Specs/Rendering/Rendering_Win32Host.md#video-memory),
+[measurement](../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md)).
+
+An embedded view never trims your device: you own it. When your window is minimized, call
+`pool->ClearCachedResources()` on each `GraphicsDevice` pool, then `ClearState` and `IDXGIDevice3::Trim` on your own
+device. The hint releases what DxUi's Direct2D device caches; it calls nothing on your device or context
+([contract](../Specs/Rendering/Rendering_EmbeddedD3D11.md#video-memory)).
 
 ### Embedded text-state transport
 

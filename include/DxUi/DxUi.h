@@ -544,6 +544,11 @@ void DebugSetContextMenuModalLoopPeekHookForTest(ContextMenuModalLoopPeekHook ho
 // Discards the popup host's graphics device as a lost device would, so its next paint recreates the device resources. The
 // popup must belong to the calling thread.
 [[nodiscard]] bool DebugSimulateContextMenuPopupDeviceLoss(HWND hwnd) noexcept;
+// Tests only (W3.6). The popup host's ControlHost::DebugWaitForFrameCreditForTest: takes a frame-latency credit, waiting at
+// most timeoutMs, so the popup's next WM_PAINT renders at once instead of deferring to its paced frame. The popup must belong
+// to the calling thread. True when the popup's host holds a credit or is unpaced; false when the window is not a menu popup
+// of this thread or no credit came within timeoutMs.
+[[nodiscard]] bool DebugWaitForContextMenuPopupFrameCreditForTest(HWND hwnd, DWORD timeoutMs) noexcept;
 [[nodiscard]] bool DebugFireContextMenuPopupHoverTimer(HWND hwnd) noexcept;
 [[nodiscard]] bool DebugComputeContextMenuPopupPosition(POINT screenPoint,
                                                         float widthDip,
@@ -1433,6 +1438,16 @@ public:
 class Grid;
 class Tree;
 class NativeTextStoreTarget;
+namespace Detail
+{
+// A single-line Grid cell's captured glyph runs (src/Controls/DxUi.GridGlyphRuns.h, plan item W9.4); the Grid holds them
+// through this deleter, so the type stays private to the library.
+struct CellGlyphRuns;
+struct CellGlyphRunsDeleter
+{
+    void operator()(CellGlyphRuns* runs) const noexcept;
+};
+} // namespace Detail
 
 class IGridDelegate
 {
@@ -1743,6 +1758,18 @@ template <typename A, typename B> constexpr bool Same(const A& a, const B& b) no
 }
 } // namespace AssignEquality
 
+// How far a control's Paint draws outside its bounds, in DIPs on each side (Control::GetPaintOverhang; UI_ControlsAndLayout.md,
+// "Painted extent"). Every side is zero or more; an infinite side declares the reach unbounded.
+struct PaintOverhang final
+{
+    float left   = 0.0f;
+    float top    = 0.0f;
+    float right  = 0.0f;
+    float bottom = 0.0f;
+};
+// Header capability: Control::GetPaintOverhang and Control::DeclarePaintOverhang (paint regions, W4.10).
+#define DXUI_HAS_PAINT_OVERHANG 1
+
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -1920,6 +1947,19 @@ protected:
     // declares for itself. A host never reuses a hit result while an undeclared control outside the library (a subclass
     // of a library control or of a declaring class included) is attached.
     void DeclareHitTestReported() noexcept;
+    // The farthest this control's Paint draws outside GetBounds(), in DIPs, in any state it can reach with its current content
+    // and configuration: focus rings, elevation, glow and the sampling reach of a blur or shadow (UI_ControlsAndLayout.md,
+    // "Painted extent"). A host repaints and culls a control by its bounds plus this reach. The default is the reach of the
+    // library class the control derives from (zero for a direct Control subclass); a class that paints farther overrides it.
+    // An infinite side makes the reach unbounded: every invalidation repaints the whole view. When the value changes, the
+    // control invalidates while the larger value is returned.
+    [[nodiscard]] virtual PaintOverhang GetPaintOverhang(const ControlHost& host) const noexcept;
+    // Declares, from the constructor of a control class outside the library, that its Paint, apart from the children it
+    // paints through Panel::Paint, draws only within its bounds plus GetPaintOverhang, applies no transform to those children
+    // and changes its pixels only through its own invalidation. As DeclareHitTestReported, the declaration covers exactly the
+    // class whose constructor makes it. A host repaints the whole view for any invalidation of an undeclared control outside
+    // the library, or of a control below one, and never culls it.
+    void DeclarePaintOverhang() noexcept;
 
     [[nodiscard]] ControlHost* GetHost() const noexcept;
     void Invalidate(ControlHost& host) const;
@@ -2051,6 +2091,17 @@ private:
     std::unique_ptr<AccessibleFormProperties> _accessibleFormProperties;
     std::wstring _accessibleAutomationId = std::wstring(0u, L' ');
     AccessibilityRole _accessibilityRole = AccessibilityRole::Default;
+    // Painted extent (W4.10), resolved when the control joins a host: the library class it derives from (PaintKind in
+    // DxUi.Internal.h), whether its painted extent is declared, and whether its last paint drew text beyond its bounds plus
+    // reach. Both bytes sit in the padding after the one-byte role, so sizeof(Control) does not grow.
+    uint8_t _paintKind          = 0u;
+    mutable uint8_t _paintFlags = 0u;
+    // Library-internal (ControlModelQueryAccess): the library control class this object is or derives from, set by that
+    // class's constructor, which UI Automation reads in place of type tests. Fills padding: the object does not grow.
+    uint8_t _accessibilityKind = 0u;
+    // Layout invalidation scopes (W6.3, LayoutScopeAccess in DxUi.Internal.h): whether this control or one below it holds
+    // preparation work, and whether a measure invalidation of it waits in its host's queue. Fills padding as well.
+    mutable uint8_t _layoutFlags = 0u;
     std::shared_ptr<const std::function<HRESULT(ControlHost&)>> _onAccessibleInvoke;
     std::shared_ptr<const std::function<void(POINT screenPoint, bool keyboardInvocation)>> _onContextMenu;
     std::shared_ptr<int> _lifetimeToken = std::make_shared<int>(0);
@@ -2084,6 +2135,9 @@ private:
     // kHitTestCounted: _host counts this control as unreported (its hit testing the host cannot see).
     static constexpr uint8_t kHitTestCounted = 1u;
     uint8_t _hitTestReporting                = 0u;
+    friend struct PaintExtentAccess;
+    friend struct LayoutScopeAccess;
+    friend struct MotionScheduleAccess;
     [[nodiscard]] bool IsHitTestReported() const noexcept;
     // A plain Label (no mnemonic, no typography override, exactly class Label) has no visual preparation; anything else
     // derived from Label keeps it. Called when a mnemonic or override changes and when the control attaches.
@@ -2098,6 +2152,42 @@ private:
 {
     return control.Measure(context, constraints, result);
 }
+
+namespace Detail
+{
+// Library-internal, not API: the library control class an object is or derives from (Control::_accessibilityKind), which UI
+// Automation reads in place of type tests. A class's family is contiguous: Button covers Button to RadioButton, Toggle covers
+// Toggle and Checkbox. Other means no class UI Automation tells apart.
+enum class AccessibilityControlKind : uint8_t
+{
+    Other,
+    Label,
+    Button,
+    Toggle,
+    Checkbox,
+    RadioButton,
+    RadioButtons,
+    ProgressBar,
+    PageIndicator,
+    ThroughputGraph,
+    Slider,
+    TabControl,
+    ColorSwatch,
+    RichTextEditor,
+    TextField,
+    ComboBox,
+    ScrollPanel,
+    Tree,
+    Grid,
+    Splitter,
+};
+// A storage-free member of a library control class whose constructor is defaulted or defined elsewhere, which records that
+// class's kind when the object is built (after its bases, so a derived class's kind wins).
+struct AccessibilityKindTag final
+{
+    AccessibilityKindTag(Control& owner, AccessibilityControlKind kind) noexcept;
+};
+} // namespace Detail
 
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
@@ -2197,6 +2287,19 @@ protected:
 
 private:
     std::vector<std::unique_ptr<Control>> _children;
+    // The painted extent of this panel and its visible descendants (W4.10, DxUi.RetainedCaches.cpp), in this panel's
+    // coordinates; valid while the host's paint topology revision matches. Unbounded when any of them is undeclared or
+    // unbounded. A ScrollPanel's own extent stands for its content, which its Paint clips.
+    struct PaintExtent final
+    {
+        D2D1_RECT_F rect  = D2D1::RectF();
+        uint32_t topology = 0u;
+        bool valid        = false;
+        bool unbounded    = false;
+        bool overlay      = false; // the subtree holds overlay content (a PopupLayer), drawn through no ScrollPanel viewport
+    };
+    mutable PaintExtent _paintExtent;
+    friend struct PaintExtentAccess;
 };
 #pragma warning(pop)
 
@@ -2506,19 +2609,20 @@ private:
 
     struct DisclosureTransitionState final
     {
-        float progress      = 0.0f;
-        float startProgress = 0.0f;
-        float target        = 0.0f;
-        uint64_t elapsedMs  = 0u; // Animated time: a gap between ticks counts for one bounded step (see the tick).
-        uint64_t lastTickMs = 0u;
-        bool anchored       = false; // The first tick anchors the clock, so the rotation starts when it can show.
-        bool initialized    = false;
-        bool active         = false;
+        float progress       = 0.0f;
+        float startProgress  = 0.0f;
+        float target         = 0.0f;
+        uint64_t startTickMs = 0u; // The rotation runs on the host's animation clock from here (W3.4).
+        bool initialized     = false;
+        bool active          = false;
     };
 
     void UpdateInteractionTransition(ControlHost& host, InteractionTransitionState& transition, float target) noexcept;
     [[nodiscard]] bool AdvanceInteractionTransition(const ControlHost& host, InteractionTransitionState& transition, uint64_t nowTickMs) noexcept;
     [[nodiscard]] bool AdvanceDisclosureTransition(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // Unseen motion (W3.4): hover, focus and chevron transitions, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
     [[nodiscard]] bool IsDropDownInvocationPoint(D2D1_POINT_2F point) const noexcept;
     [[nodiscard]] bool InvokeDropDown(ControlHost& host);
     [[nodiscard]] IDWriteTextFormat* ResolveContentTextFormat(const ControlHost& host, FontRole role, bool wrap = false) const noexcept;
@@ -2716,6 +2820,7 @@ private:
     std::shared_ptr<const std::function<void(int)>> _onSelectionChanged;
     std::wstring _header;
     int _selectedIndex = -1;
+    [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::RadioButtons};
 };
 #pragma warning(pop)
 
@@ -2765,7 +2870,19 @@ private:
     bool _animationPaused               = false;
     float _trackHeightDip               = 0.0f;
     mutable float _animationPhase       = 0.0f;
-    uint64_t _lastTickMs                = 0;
+    // The loop's phase is computed from the clock (W3.4): it runs from _phaseStartMs at offset _phaseOffsetMs, while seeded.
+    // Mutable: the first paint of a running loop seeds it, so its phase never depends on when its first tick came.
+    mutable uint64_t _phaseStartMs  = 0u;
+    mutable uint64_t _phaseOffsetMs = 0u;
+    mutable bool _phaseSeeded       = false;
+    void SeedPhase(uint64_t nowTickMs) const noexcept;
+    [[nodiscard]] float PhaseAt(uint64_t nowTickMs) const noexcept;
+    void FreezePhase(uint64_t nowTickMs) noexcept;
+    void OnEnabledChanged(bool enabled) noexcept override;
+    // Unseen motion (W3.4): what this bar's motion is now, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
+    [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::ProgressBar};
 };
 #pragma warning(pop)
 
@@ -2798,6 +2915,10 @@ public:
     bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
     void OnCaptureLost(ControlHost& host) override;
+
+protected:
+    // More dots than the bounds hold are drawn centred on them, beyond both ends: the reach covers that row.
+    [[nodiscard]] PaintOverhang GetPaintOverhang(const ControlHost& host) const noexcept override;
 
 private:
     friend struct ControlModelQueryAccess;
@@ -2939,13 +3060,19 @@ private:
     uint64_t _transitionStartTickMs             = 0u;
     uint64_t _currentValueTransitionStartTickMs = 0u;
     uint64_t _transitionDurationMs              = 160u;
-    bool _rainbowMode                           = false;
-    bool _perStreamBands                        = false;
-    bool _transitionActive                      = false;
-    bool _currentValueTransitionActive          = false;
-    mutable bool _lastReducedMotion             = false;
-    mutable bool _lastHighContrast              = false;
+    // The value a transition shows at `nowTickMs` on the host's clock (W3.4); `displayed` when none runs.
+    [[nodiscard]] double ResolveTransitionValueAt(
+        double startValue, double targetValue, uint64_t startTickMs, double displayed, bool active, uint64_t nowTickMs) const noexcept;
+    bool _rainbowMode                  = false;
+    bool _perStreamBands               = false;
+    bool _transitionActive             = false;
+    bool _currentValueTransitionActive = false;
+    mutable bool _lastReducedMotion    = false;
+    mutable bool _lastHighContrast     = false;
     mutable ThroughputGraphBandPaintMetrics _lastBandPaintMetrics{};
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
+    [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::ThroughputGraph};
 };
 #pragma warning(pop)
 
@@ -3007,6 +3134,11 @@ public:
     void OnCaptureLost(ControlHost& host) override;
     [[nodiscard]] D2D1_RECT_F GetHitBounds() const noexcept override;
 
+protected:
+    // The hovered thumb (20 DIP) and the tick marks are not bounded by the cross size: on a short slider they pass its edges.
+    [[nodiscard]] PaintOverhang GetPaintOverhang(const ControlHost& host) const noexcept override;
+
+public:
 #if DXUI_ENABLE_DIAGNOSTICS
     [[nodiscard]] D2D1_RECT_F DebugGetTrackRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetThumbRect() const noexcept;
@@ -3081,6 +3213,9 @@ private:
     float _dragThumbPointerOffsetDip                          = 0.0f;
     static constexpr uint64_t _interactionAnimationDurationMs = 100u;
     static constexpr uint64_t _valueAnimationDurationMs       = 167u;
+    // Unseen motion (W3.4): its transitions' settle time, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
 };
 #pragma warning(pop)
 
@@ -4016,6 +4151,7 @@ private:
     void RetireSemanticAccessibility() const noexcept;
     struct State;
     std::unique_ptr<State> _state;
+    [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::RichTextEditor};
     [[nodiscard]] D2D1_RECT_F TextViewport() const noexcept;
     [[nodiscard]] bool LayoutIsCurrent(const ControlHost& host) const noexcept;
     [[nodiscard]] RichText::SourceResult TryBuildCurrentMarkdownCommand(const RichText::MarkdownCommandRequest& request,
@@ -4024,6 +4160,9 @@ private:
     void RequireCurrentLayout(const ControlHost& host) const;
     HRESULT UpdateCaretScroll() const;
     void RetireLayout(bool retainGeometry = false) const noexcept;
+    // The layout cache of line numbers and language badges of numbered code fences (W7.6): what it holds, and its release.
+    void RetainedCodeLayouts(size_t& entries, uint64_t& bytes) const noexcept;
+    void ReleaseCodeLayouts() const noexcept;
     friend struct RetainedCacheAccess;
     void ResetDocumentBinding();
     void UpdateSemanticSourceRegion() noexcept;
@@ -4271,6 +4410,10 @@ private:
     std::optional<size_t> _selectionAnchorIndex;
     std::optional<float> _preferredMultilineXOffsetDip;
     mutable float _horizontalScrollDip = 0.0f;
+    // The ink the last Paint drew for the caret, or would draw while it is hidden (control coordinates). Unknown until a Paint
+    // computes it and after one that does not (unfocused): a blink flip then repaints the whole control (W4.7).
+    mutable D2D1_RECT_F _caretInkDip = {};
+    mutable bool _caretInkKnown      = false;
     friend struct RetainedCacheAccess;
     mutable SingleLineTextLayoutCache _singleLineLayoutCache;
     // True once the single-line cache took text while the field was masked: its next drop wipes it even if unmasked since.
@@ -4328,6 +4471,17 @@ private:
     static constexpr size_t kMaxEditHistoryEntries = 64u;
 };
 #pragma warning(pop)
+
+// A popup's retained surface objects (W2.4; src/Controls/DxUi.Internal.h): private to the library.
+struct PopupSurfaceCache;
+namespace Detail
+{
+// Not final: an empty deleter that is not final keeps the owning pointer one pointer wide.
+struct PopupSurfaceCacheDeleter
+{
+    void operator()(PopupSurfaceCache* cache) const noexcept;
+};
+} // namespace Detail
 
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
@@ -4537,6 +4691,9 @@ private:
     size_t _popupScrollIndex                   = 0u;
     uint64_t _lastTypeaheadTickMs              = 0u;
     mutable float _editableHorizontalScrollDip = 0.0f;
+    // As TextField::_caretInkDip (W4.7).
+    mutable D2D1_RECT_F _caretInkDip = {};
+    mutable bool _caretInkKnown      = false;
     friend struct RetainedCacheAccess;
     mutable SingleLineTextLayoutCache _singleLineLayoutCache;
     mutable D2D1_RECT_F _popupBounds      = D2D1::RectF();
@@ -4572,6 +4729,9 @@ private:
     mutable WindowHostBitmapCapture _popupBackdropCapture{};
     mutable wil::com_ptr<ID2D1Bitmap1> _popupBackdropBitmap;
     mutable wil::com_ptr<ID2D1Device> _popupBackdropDevice;
+    // The open popup's retained surface (W2.4): shadow passes, backdrop blur effect, clip geometry and gradients. Made at the
+    // first paint of an open popup, released when it closes.
+    mutable std::unique_ptr<PopupSurfaceCache, Detail::PopupSurfaceCacheDeleter> _popupSurfaceCache;
     bool _dragPopupScrollbar    = false;
     bool _dragSelecting         = false;
     bool _popupUsesBackdropBlur = false;
@@ -4910,6 +5070,7 @@ private:
                         std::array<PartLayout, 4>& staged) const noexcept;
     bool ArePartsCurrent(const std::array<PartLayout, 4>& parts, size_t completed) const noexcept;
     HRESULT ApplyLayoutFor(const ControlHost& host, LabelPlacement placement, float labelWidthDip, const std::array<PartLayout, 4>* staged = nullptr) noexcept;
+    friend struct LayoutScopeAccess; // the Debug layout verification keeps its measure count (W6.3)
     // The editor's last measured width (before the preferred size applies), which FormPanel reads to bound a shared label.
     mutable float _editorMeasuredWidthDip = 0.0f;
     mutable uint64_t _measureCount        = 0;
@@ -4970,6 +5131,7 @@ private:
     };
     HRESULT BuildLayout(
         const MeasureContext& context, float widthDip, D2D1_POINT_2F origin, D2D1_SIZE_F& content, float& labelWidthDip, bool& overflow) const noexcept;
+    friend struct LayoutScopeAccess; // the Debug layout verification sets the column memo aside for its fresh pass (W6.3)
     size_t _columns                = 1;
     LabelPlacement _labelPlacement = LabelPlacement::Above;
     float _horizontalGapDip        = 12.0f;
@@ -5046,6 +5208,7 @@ protected:
     void PropagateHost(ControlHost* host) noexcept override;
 
 private:
+    friend struct LayoutScopeAccess; // reads whether a child is arranged at a declared size (W6.3)
     struct ChildRecord
     {
         const Control* child = nullptr;
@@ -5225,6 +5388,7 @@ private:
     void UpdateInnerHover(ControlHost& host, D2D1_POINT_2F viewportPoint);
 
     std::shared_ptr<const std::function<void(float)>> _onScrollChanged;
+    [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::ScrollPanel};
 };
 #pragma warning(pop)
 
@@ -5547,6 +5711,8 @@ private:
     [[nodiscard]] D2D1_RECT_F GetVerticalScrollbarRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbHitRect() const noexcept;
+    // A declared scrollbar repaint, marking the scroll when the offset moved (W8.3).
+    void InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept;
     void InvalidateTreeTextMeasurementCaches() const noexcept;
     [[nodiscard]] float MeasureCachedBadgeTextWidthDip(const ControlHost& host, std::wstring_view badgeText) const noexcept;
     [[nodiscard]] std::wstring ResolveCachedTreeTooltipText(const ControlHost& host,
@@ -5555,6 +5721,10 @@ private:
                                                             const TreeItemLayoutMetrics& layout) const;
     [[nodiscard]] TreeItemLayoutMetrics ComputeItemLayoutMetrics(const ControlHost& host, size_t visibleIndex, const TreeItemData& item) const noexcept;
     [[nodiscard]] TreeItemLayoutMetrics ComputeItemLayoutMetrics(const ControlHost& host, float rowTopDip, const TreeItemData& item) const noexcept;
+    [[nodiscard]] TreeItemLayoutMetrics ComputeItemLayoutMetrics(const ControlHost& host,
+                                                                 const D2D1_RECT_F& contentRect,
+                                                                 float rowTopDip,
+                                                                 const TreeItemData& item) const noexcept;
     void ClampScrollOffset() noexcept;
     void UpdateScrollbarHotState(const HitInfo& hit) noexcept;
     void SyncScrollbarAnimation(ControlHost& host) noexcept;
@@ -5672,6 +5842,13 @@ private:
     };
     std::vector<ExpanderAnimationState> _expanderAnimations{};
     std::optional<TreeExpansionAnimationState> _treeExpansionAnimation;
+    // Unseen motion inside the Tree (W3.4): whether the last paint drew a row whose chevron still turns. A chevron of a row
+    // collapsed away or scrolled out of the Tree's viewport asks for no frames; the paint that shows it again asks for them.
+    mutable bool _paintedTurningChevron = false;
+    // The ticks of the Tree's motion: chevrons, the rows' expansion slide and the scrollbar, landing when the last settles.
+    void RequestMotionTicks(ControlHost& host) const noexcept;
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
     friend struct RetainedCacheAccess;
     mutable std::vector<TreeBadgeWidthCacheEntry> _badgeWidthCache;
     mutable TreeTooltipOverflowCache _tooltipOverflowCache;
@@ -5877,10 +6054,18 @@ public:
         size_t displayLayouts    = 0u; // The same for the omitted-tail table: the value entries share its layouts and it lets go at the next paint that hits.
         size_t displayCapacity   = 0u;
         size_t textUnits         = 0u;    // UTF-16 units of heap storage the two tables' key strings and the scratch string hold.
-        size_t tableBytes        = 0u;    // Bytes of the two tables' entries.
+        size_t tableBytes        = 0u;    // Storage for both layout tables and the spare glyph-run pointers.
         bool ellipsis            = false; // The ellipsis trimming sign of the omitted tails, or its text format, is held.
+        size_t glyphRunCells     = 0u;    // Single-line entries drawn from captured glyph runs, their layouts released (W9.4).
+        size_t glyphRunRefusals  = 0u;    // Single-line entries whose layout could not be captured and is kept.
+        uint64_t glyphRunBytes   = 0u;    // Heap bytes of the captured runs and the spares, by capacity.
+        size_t glyphRunSpares    = 0u;    // Cleared run storage kept for the next captures (at most 64).
     };
     [[nodiscard]] GridDebugTextLayoutStatistics DebugGetTextLayoutStatistics() const noexcept;
+    // Test seam for this thread's grids (W9.4): false draws single-line cells from their retained layouts, as before the
+    // glyph-run cells, so a test compares both draws in one binary. Set it before the grids paint; true by default.
+    static void DebugSetGlyphRunCellsEnabled(bool enabled) noexcept;
+    [[nodiscard]] static bool DebugGlyphRunCellsEnabled() noexcept;
     // The entry ceiling of the layout tables: 16,384 by default, which no test window holds enough distinct cells to
     // reach. A smaller one (rounded down to a power of two of at least 32, the sizes the tables take) lets a few hundred
     // cells reach it; 0 restores the default. Tables already larger than the new ceiling keep their size until they halve.
@@ -5982,6 +6167,8 @@ private:
     [[nodiscard]] HitInfo HitTestPoint(PointDip pointDip) const noexcept;
     [[nodiscard]] static bool IsSameHitTarget(const HitInfo& before, const HitInfo& after) noexcept;
     void ClampScrollOffsets(bool normalizeVertical = true) noexcept;
+    // A declared scrollbar repaint, marking the scroll when an offset moved (W8.3).
+    void InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept;
     void EnsureColumnWidths() const;
     // False when the selection's delegate, or the accessibility publish that follows it, destroyed this grid, which its
     // caller then leaves alone.
@@ -6050,15 +6237,28 @@ private:
         std::wstring text;
         wil::com_ptr<IDWriteTextFormat> format;
         wil::com_ptr<IDWriteTextLayout> layout;
-        uint64_t keyHash   = 0u;
-        uint64_t lastUse   = 0u; // Paint generation of the latest paint or hover that used the entry.
-        float width        = 0.0f;
-        float height       = 0.0f;
-        float paintHeight  = 0.0f;
-        uint32_t lineClamp = 0u;
-        bool truncated     = false; // Paint cannot show the whole value; hover offers it in full.
-        bool prefixOnly    = false; // text is the shaped prefix of a longer value.
-        uint8_t breakShape = 0u;    // With prefixOnly: how that value continues (none, a line break, a CR LF pair).
+        // A single-line entry's glyph runs (W9.4): captured from its layout at its first paint, which then releases the
+        // layout. A released or re-keyed entry clears them and keeps their storage.
+        std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> glyphRuns;
+        uint64_t keyHash       = 0u;
+        uint64_t lastUse       = 0u; // Paint generation of the latest paint or hover that used the entry.
+        float width            = 0.0f;
+        float height           = 0.0f;
+        float paintHeight      = 0.0f;
+        uint32_t lineClamp     = 0u;
+        uint32_t shapedUnits   = 0u;    // Single-line entry may shape only the part that can show.
+        bool truncated         = false; // Paint cannot show the whole value; hover offers it in full.
+        bool prefixOnly        = false; // text is the shaped prefix of a longer value.
+        uint8_t breakShape     = 0u;    // With prefixOnly: how that value continues (none, a line break, a CR LF pair).
+        bool glyphRunsCaptured = false; // glyphRuns draw the cell; layout is released.
+        // The layout is not plain glyph runs (a colour font, an inline object, an underline, a drawing effect, sideways
+        // text): the entry keeps its layout and DrawTextLayout until it is released or re-keyed.
+        bool glyphRunsRefused = false;
+        // Live: the entry draws its cell, from its layout or from its captured runs. A moved-from entry has no runs.
+        [[nodiscard]] bool IsLive() const noexcept
+        {
+            return layout != nullptr || (glyphRunsCaptured && glyphRuns != nullptr);
+        }
     };
     // The layout of an omitted tail (the visible lines and the omission marker), shared by the values whose visible
     // text is the same.
@@ -6082,11 +6282,17 @@ private:
                                                   const D2D1_RECT_F& textRect,
                                                   const D2D1_RECT_F& viewportRect) const;
     // A single-line cell's caption layout, as DrawCenteredText lays it out, kept between paints in the same table as
-    // multiline layouts; paint and the hover check share it. Returns the retained or temporary entry, or nullptr.
-    [[nodiscard]] const CellTextLayoutCache* PrepareSingleLineCellLayout(const ControlHost& host,
-                                                                         const GridCellData& cellData,
-                                                                         const D2D1_RECT_F& textRect,
-                                                                         std::optional<CellTextLayoutCache>& temporary) const;
+    // multiline layouts; paint and the hover check share it. Returns the retained or temporary entry, or nullptr. A
+    // retained entry that paint drew from its glyph runs holds no layout (W9.4): the runs and the width they record.
+    [[nodiscard]] CellTextLayoutCache* PrepareSingleLineCellLayout(const ControlHost& host,
+                                                                   const GridCellData& cellData,
+                                                                   const D2D1_RECT_F& textRect,
+                                                                   std::optional<CellTextLayoutCache>& temporary) const;
+    // The layout of a cell drawn from glyph runs, rebuilt on demand for a draw the runs cannot make (a transform that is
+    // not axis-aligned); never retained.
+    [[nodiscard]] wil::com_ptr<IDWriteTextLayout> RebuildSingleLineCellLayout(const ControlHost& host, const CellTextLayoutCache& entry) const;
+    // An entry's runs no longer draw it: they are cleared, and returned to _cellGlyphRunSpares (or freed when it is full).
+    void RecycleCellGlyphRuns(CellTextLayoutCache& entry) const noexcept;
     [[nodiscard]] bool IsSingleLineCellTextClipped(const ControlHost& host,
                                                    const GridCellData& cellData,
                                                    const D2D1_RECT_F& textRect,
@@ -6099,6 +6305,9 @@ private:
     friend struct RetainedCacheAccess;
     mutable std::vector<CellTextLayoutCache> _cellTextLayouts;
     mutable std::vector<CellDisplayLayoutCache> _cellDisplayLayouts;
+    // Cleared run storage of released entries, at most kCellGlyphRunSpareLimit (W9.4): a newly shown cell captures into
+    // one without allocating, and a released entry keeps none of its own.
+    mutable std::vector<std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter>> _cellGlyphRunSpares;
     mutable std::wstring _cellVisibleText; // Scratch for an omitted tail's visible text.
     mutable uint64_t _cellTextPaintGeneration = 1u;
     mutable wil::com_ptr<IDWriteTextFormat> _cellEllipsisFormat;
@@ -6210,6 +6419,10 @@ private:
     bool _headerBusy                               = false;
     mutable bool _lastPaintHadAnimatedVisibleCells = false;
     mutable bool _animatedVisibleCellStateValid    = false;
+    // What the last Tick found looping (spinners, busy headers, the sort glyph), stated to the frame schedule (W3.4).
+    bool _motionLooping = false;
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
     std::wstring _emptyStateText;
     // Keep test counters in the layout for all builds so ENABLE_TESTS only
     // affects helper APIs, not the object ABI across project boundaries.
@@ -6637,6 +6850,8 @@ public:
     [[nodiscard]] D2D1_RECT_F GetHueStripRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetNewSwatchRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetCurrentSwatchRect() const noexcept;
+    // Its field, strip and swatches keep their sizes in a smaller box and are drawn past it: the reach covers them.
+    [[nodiscard]] PaintOverhang GetPaintOverhang(const ControlHost& host) const noexcept override;
     [[nodiscard]] NumericStepper& RedField() noexcept;
     [[nodiscard]] NumericStepper& GreenField() noexcept;
     [[nodiscard]] NumericStepper& BlueField() noexcept;
@@ -6706,6 +6921,24 @@ private:
     mutable wil::com_ptr<ID2D1LinearGradientBrush> _hueBrush;
 };
 #pragma warning(pop)
+
+namespace Detail
+{
+// The record marks of incremental UI Automation publication, private to the library (DxUi.Internal.h).
+struct AccessibilityRecordMarks;
+// Not final: an empty deleter that is not final keeps the owning pointer one pointer wide.
+struct AccessibilityRecordMarksDeleter
+{
+    void operator()(AccessibilityRecordMarks* marks) const noexcept;
+};
+// A native host's frame pacer (W3.6; src/Controls/DxUi.FramePacer.h): private to the library.
+class FramePacer;
+// Not final, as above: the owning pointer stays one pointer wide.
+struct FramePacerDeleter
+{
+    void operator()(FramePacer* pacer) const noexcept;
+};
+} // namespace Detail
 
 class ControlHost final
 {
@@ -6983,6 +7216,45 @@ public:
     // basic-plane text (no colour glyph from a supplementary-plane emoji).
     [[nodiscard]] size_t DebugCountGlyphRunEligibleTextLayouts() const noexcept;
     [[nodiscard]] bool DebugHasActiveAnimationSubscription() const noexcept;
+    // Tests only (W3.6, native frame pacing). The pacer's state: whether the swap chain is paced, holds a credit, has its
+    // wait armed, serves every-frame requests, holds a deferred paint and has its skip timer armed.
+    struct DebugFramePacerState final
+    {
+        bool paced              = false;
+        bool credit             = false;
+        bool waitArmed          = false;
+        bool continuous         = false;
+        bool deferred           = false;
+        bool skipTimerArmed     = false;
+        uint64_t armedRequest   = 0u;
+        bool pointerMovePending = false; // W3.7: a pointer move waits for the next paced frame
+    };
+    [[nodiscard]] DebugFramePacerState DebugGetFramePacerStateForTest() const noexcept;
+    // Tests only (W2.4): the frame RenderInitialFrameForShow presented is still current, so the next show renders nothing.
+    [[nodiscard]] bool DebugIsFrameReadyForShowForTest() const noexcept;
+    // Tests only. Replaces the frame-latency object the pacer waits on with a test-owned one (duplicated; nullptr makes the
+    // chain unpaced) and the wait's timeout (0: the default). The real chain keeps presenting.
+    void DebugSetFramePacerWaitableForTest(HANDLE waitable, DWORD waitTimeoutMs = 0u) noexcept;
+    // Tests only. Replaces the compositor statistics a paced frame samples (nullopt reads DCompositionGetStatistics again):
+    // a target time and refresh period in QueryPerformanceCounter ticks, or a failure.
+    struct CompositorStatsForTest final
+    {
+        uint64_t targetQpc = 0u;
+        uint64_t periodQpc = 0u;
+        HRESULT result     = S_OK;
+    };
+    void DebugSetCompositorStatsForTest(std::optional<CompositorStatsForTest> stats) noexcept;
+    // Tests only. Posts a paced-frame message with the given request identity, as a late or foreign pool callback would.
+    void DebugPostPacedFrameForTest(uint64_t request) noexcept;
+    // Tests only. Takes a frame-latency credit, waiting at most timeoutMs, so the next WM_PAINT renders at once instead of
+    // deferring: a harness that paints with UpdateWindow and counts one render per step stays deterministic. True when the
+    // host holds a credit or is unpaced.
+    [[nodiscard]] bool DebugWaitForFrameCreditForTest(DWORD timeoutMs) noexcept;
+    // Tests only. The swap chain's buffer size in device pixels (0 x 0 without a chain).
+    [[nodiscard]] SIZE DebugGetSwapChainSizeForTest() const noexcept;
+    // Tests only. The count of the chain's last present and the statistics of the last present it displayed (DXGI); false
+    // without a chain or statistics.
+    [[nodiscard]] bool DebugGetPresentStatisticsForTest(UINT& lastPresentCount, DXGI_FRAME_STATISTICS& displayed) const noexcept;
     // Tests only. Runs one frame-schedule wake at nowTickMs as the dispatcher would; true while the schedule still waits
     // for something (and the host is not hidden).
     [[nodiscard]] bool DebugAnimationTickForTest(uint64_t nowTickMs) noexcept;
@@ -7005,6 +7277,9 @@ public:
     // Tests only. A native host's animation clock reads nowTickMs until reset with nullopt, while ticks still carry the time a
     // test passes; an embedded host's clock jumps to nowTickMs and its next ticks continue from there.
     void DebugSetAnimationClockForTest(std::optional<uint64_t> nowTickMs) noexcept;
+    // Tests only. While true, a native host with a test clock is ticked by its dispatcher's wakes at that clock too, never at
+    // the dispatcher's real time: pumping messages then advances nothing (the incremental-versus-fresh oracle with motion on).
+    void DebugSetAnimationClockOwnsWakesForTest(bool owns) noexcept;
     [[nodiscard]] IRawElementProviderFragmentRoot* DebugCreateAccessibilityProvider() const noexcept;
     void DebugSimulateDeviceLoss() noexcept;
     // Stage 1 = swap-chain creation, 2 = back buffer, 3 = target bitmap, 4 = ResizeBuffers. An embedded host applies stage 3
@@ -7098,9 +7373,11 @@ private:
     void FlushInitialRootChildBatch(const Panel& root) noexcept;
     void NotifyRetainedTreeMutation() noexcept;
     void* _embeddedAccessibilityTarget = nullptr;
-    bool _gainingWindowFocus           = false; // In OnSetFocus: the system's focus event reports the element.
-    bool _resettingInteractionState    = false;
-    bool _replacingRoot                = false;
+    // Incremental UI Automation publication (W8.2): made on the owner thread by the first publication of a snapshot.
+    mutable std::unique_ptr<Detail::AccessibilityRecordMarks, Detail::AccessibilityRecordMarksDeleter> _accessibilityMarks;
+    bool _gainingWindowFocus        = false; // In OnSetFocus: the system's focus event reports the element.
+    bool _resettingInteractionState = false;
+    bool _replacingRoot             = false;
     struct KeyCharacterDispatch final
     {
         KeyCharacterDispatch* previous = nullptr;
@@ -7168,6 +7445,18 @@ private:
     const Control* _reportedLayoutFailureControl = nullptr;
     HRESULT _reportedLayoutFailure               = S_OK;
     uint64_t _intrinsicLayoutFailureCount        = 0u;
+    // Layout invalidation scopes (W6.3, LayoutScopeAccess): measure invalidations of an assignment waiting for their cutoff
+    // check, resolved before the next preparation pass and before any measure is read.
+    struct DeferredMeasure
+    {
+        Control* control = nullptr;
+        std::weak_ptr<int> lifetime;
+    };
+    std::vector<DeferredMeasure> _deferredMeasures;
+    bool _resolvingDeferredMeasures = false;
+    friend struct LayoutScopeAccess;
+    // Debug builds: the whole-layout comparison Detail::SetLayoutScopeVerificationForTest enables.
+    void VerifyLayoutScopesForTest(Control& root) noexcept;
     void BeginIntrinsicArrange(const Control& owner) noexcept;
     // Prepares pending intrinsic layout before a frame. A control whose layout fails keeps its previous geometry, which
     // the frame paints, and is reported once; false only when a callback changed the tree mid-pass, whose geometry the
@@ -7189,17 +7478,87 @@ private:
     [[nodiscard]] bool EnsureSizeDependentResources(bool allowHidden = false) noexcept;
     void PrepareForSwapChainResize() noexcept;
     void DiscardSizeDependentResources(std::wstring_view reason = {}) noexcept;
-    void DiscardDeviceResources() noexcept;
+    // W9.2: a native host whose own window was minimized or hidden releases its swap chain, then trims the thread's shared
+    // device stack once no native host of the thread holds a swap chain (Rendering_Win32Host.md, "Video memory").
+    void ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexcept;
+    void CommitPendingCompositionContent() noexcept;
+    // True when it trimmed (no native host of the thread held a swap chain).
+    static bool TrimSharedDeviceStackWhileUnseen() noexcept;
+    // W9.2: the trim a release skipped beside another chain, given once no native host of the thread holds a chain.
+    static void GiveOwedUnseenTrim() noexcept;
+    // W9.2: the frame in flight has ended: what a message delivered during it asked to release, discard or resize is done now.
+    void EndFrameInFlight() noexcept;
+    void DiscardDeviceResources(bool cancelPrepared = true) noexcept;
     void RecreateBrushCache() const;
-    void TrimCaches() noexcept;
+    // A frame that paints only a region (W4.10) passes false: it neither starts a new cache frame nor trims, so the entries
+    // of the controls outside the region stay.
+    void TrimCaches(bool fullFrame = true) noexcept;
     // The next transition brush of this frame set to color (see _transitionBrushes); nullptr when none can be made, or with
     // orFallback the fallback brush set to color.
     [[nodiscard]] ID2D1SolidColorBrush* GetTransitionBrush(const D2D1_COLOR_F& color, bool orFallback) const;
     // Releases every keyed and transition brush and the fallback brush's warnings record (device or theme replacement).
     void ReleaseBrushes() const noexcept;
     void Render(const RECT* dirtyRectPx = nullptr, bool allowHidden = false) noexcept;
-    // Invalidate, naming why the frame is requested for the trace provider (src/Support/Trace.h, FrameReason).
+    // Invalidate, naming why the frame is requested for the trace provider (src/Support/Trace.h, FrameReason). The next frame
+    // repaints the whole view.
     void InvalidateFor(uint8_t traceFrameReason) const noexcept;
+    // W4.9 (Rendering_Win32Host.md, "Partial present"): the window's update region becomes the paint region's rectangles (the
+    // whole client area when it is full or empty); WM_PAINT reads the update region before BeginPaint and folds its rectangles
+    // into the paint region; RequireWholeFrame makes the next presented frame whole for `reason` (WindowHost.cpp, WholeFrame).
+    void InvalidatePaintRegion() const noexcept;
+    [[nodiscard]] int ReadUpdateRegion(HWND hwnd) noexcept;
+    void FoldUpdateRegion(int updateRegionType) noexcept;
+    void RequireWholeFrame(uint8_t reason) noexcept;
+    // Paint region (W4.10; Core_PerformanceAndResources.md, "Paint region"): at most kPaintRegionRects rectangles in device
+    // pixels of the view, snapped outward, that the next frame repaints; `full` repaints everything. Fixed storage: adding,
+    // merging and clearing do no heap work. An embedded preparation paints only the region; a native render paints and
+    // presents it (W4.9).
+    static constexpr size_t kPaintRegionRects = 8u;
+    struct PaintRegion final
+    {
+        std::array<RECT, kPaintRegionRects> rects{};
+        uint8_t count = 0u;
+        bool full     = true;
+    };
+    mutable PaintRegion _paintRegion;
+    // W4.9: drawings whose pixels depend on the paint clip (an effect drawn for each paint: a popup's shadow passes, a per-paint
+    // blur), recorded in device pixels of the view where they last drew. A region rectangle that meets one grows to it before a
+    // frame paints, so the clip never cuts such a drawing. Past kClipDependentExtents a drawing is merged into the extent whose
+    // union with it is the smallest: a union encloses both, so a rectangle that meets it grows to it and cuts neither, and
+    // rectangles that meet none stay a region frame however many drawings there are. A whole frame records them afresh. While a
+    // region rectangle paints, `_paintAreaPx` is it; a clip-dependent drawing it does not enclose sets `_paintClipDependentCut`,
+    // and the frame repaints whole.
+    static constexpr size_t kClipDependentExtents = 16u;
+    struct ClipDependentExtents final
+    {
+        std::array<RECT, kClipDependentExtents> rects{};
+        uint8_t count = 0u;
+    };
+    ClipDependentExtents _clipDependentExtents;
+    RECT _paintAreaPx{};
+    bool _paintAreaBounded      = false;
+    bool _paintClipDependentCut = false;
+    // The paint clip in DIPs of the target (before the world transform), bounded only while a frame paints; Panel::Paint culls
+    // children whose painted extent misses it. The control whose own Paint runs and its bounds plus reach, for text that
+    // escapes it (ink escape, DxUi.Internal.h).
+    D2D1_RECT_F _paintClipDip       = D2D1::RectF();
+    bool _paintClipBounded          = false;
+    bool _paintInkEscapedNew        = false;
+    bool _paintingInkEscaped        = false;
+    bool _paintingLimitBounded      = false;
+    const Control* _paintingControl = nullptr;
+    D2D1_RECT_F _paintingLimitDip   = D2D1::RectF();
+    // Where a region paint that meets text drawn now makes the control drawing it paint again (W9.5), in device pixels of the
+    // view: the ScrollPanel viewports and the clipping controls (kClipsText) the paint is inside, unbounded outside them. A
+    // retained text layout's place on screen never reaches beyond it (TextLayoutCacheAccess).
+    RECT _paintTextBoundPx{LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX};
+    uint32_t _paintTopologyRevision = 1u;
+    // The DPI the paint region and the cull snap to device pixels with: an embedded view's own float DPI (its integer _dpi
+    // rounds 150.5 down), 0 on a window host, whose DPI is an integer.
+    float _paintDpi = 0.0f;
+    friend struct PaintExtentAccess;
+    // Requests a frame for the region alone (the region was added to first); InvalidateFor marks it full.
+    void RequestRegionFrame() const noexcept;
     // Trace provider correlation (src/Support/Trace.h): read and written only while a trace session or test sink listens.
     struct TraceCorrelation final
     {
@@ -7216,9 +7575,38 @@ private:
     void CancelRecoveryRetry() noexcept;
     void OnRecoveryRetryDue() noexcept;
     static void CALLBACK RecoveryRetryTimerProc(HWND hwnd, UINT message, UINT_PTR timerId, DWORD tickMs) noexcept;
+    // Native frame pacing (W3.6; Specs/Rendering/Rendering_Win32Host.md, "Frame pacing").
+    void BindFramePacer() noexcept;
+    void ReleaseFramePacerChain() noexcept;
+    [[nodiscard]] bool PacedPaintMayRender(const RECT& paintRectPx) noexcept;
+    [[nodiscard]] bool AcquirePresentCredit(const RECT* dirtyRectPx) noexcept;
+    void OnPacedFrameMessage(WPARAM request) noexcept;
+    void RunPacedFrame() noexcept;
+    [[nodiscard]] uint64_t SamplePacedFrameTime() noexcept;
+    void StartPacedContinuous() noexcept;
+    void StopPacedContinuous(bool hidden) noexcept;
+    void AfterPacedPresent() noexcept;
+    void ArmPacedSkipTimer() noexcept;
+    void KillPacedSkipTimer() noexcept;
+    static void CALLBACK PacedSkipTimerProc(HWND hwnd, UINT message, UINT_PTR timerId, DWORD tickMs) noexcept;
 #if DXUI_ENABLE_DIAGNOSTICS
     void Render(const RECT* dirtyRectPx, WindowHostBitmapCapture* capture, bool allowHidden = false) noexcept;
     [[nodiscard]] bool CaptureCurrentBackBuffer(WindowHostBitmapCapture& out) noexcept;
+    // The window host's frame verifier (W4.9; RetainedCaches.Tests.Hooks.h): after a region frame drew and before it presents,
+    // the scene painted whole (`paintWhole`) with regions and culling off into a scratch target equals the back buffer inside
+    // `rects`; the back buffer outside them equals `before` (nothing outside was touched); and outside them the image the frame
+    // will present equals it too, where the verifier knows the previous presented image (else a visible change had no
+    // invalidation). A frame that differs is painted again (`paintRegion`, its rectangles) and checked once more first.
+    // `drawn` receives the image the frame will present, empty where it is not known.
+    void VerifyRegionFrame(const WindowHostBitmapCapture& before,
+                           std::span<const RECT> rects,
+                           bool (*paintWhole)(void*),
+                           bool (*paintRegion)(void*),
+                           void* context,
+                           WindowHostBitmapCapture& drawn) noexcept;
+    // The verifier's record of what the window presents, after a frame that called Present: `drawn` is the image it presents
+    // (a whole frame's back buffer, or a region frame's prediction from VerifyRegionFrame), empty when it is not known.
+    void NotePresentedForVerifier(bool presentedOk, bool whole, std::span<const RECT> rects, WindowHostBitmapCapture& drawn) noexcept;
 #endif
     void OnDpiChanged(HWND hwnd, UINT newDpi, const RECT* suggestedRect) noexcept;
     // Text antialiasing and rendering parameters (theme and typography contract): applied to the device context before a
@@ -7316,6 +7704,17 @@ private:
     [[nodiscard]] WindowHostCursorKind ResolveCursorKindForPoint(D2D1_POINT_2F pointDip) noexcept;
     [[nodiscard]] HCURSOR ResolveCursorHandle(WindowHostCursorKind cursorKind) const noexcept;
     void UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
+    // Pointer-move pacing (W3.7; Specs/Rendering/Rendering_Win32Host.md, "Pointer-move pacing"): a paced native host keeps
+    // the latest move that arrived while no frame-latency credit was free and dispatches it at the next paced frame, or
+    // first, when any other input, a tick or a synchronous render comes before that frame.
+    [[nodiscard]] bool DeferPointerMove(WPARAM wParam, LPARAM lParam) noexcept;
+    void DispatchPointerMove(
+        WPARAM wParam, LPARAM lParam, uint64_t firstInput, uint64_t lastInput, uint64_t firstArrivalQpc, uint64_t lastArrivalQpc, uint32_t moves) noexcept;
+    void FlushPendingPointerMove() noexcept;
+    void DropPendingPointerMove() noexcept;
+    void EnsurePendingPointerMoveWake() noexcept;
+    void PostPointerMoveFlush() noexcept;
+    [[nodiscard]] bool MayRenderOwedFrameForPointerMove() const noexcept;
     void ClearPendingPointerDoubleClick() noexcept;
     [[nodiscard]] bool ShouldTreatButtonDownAsDoubleClick(Control* target, UINT buttonDownMessage, LPARAM lp) const noexcept;
     [[nodiscard]] bool ShouldTreatPointerDownAsDoubleClick(Control* target, D2D1_POINT_2F pointDip) const noexcept;
@@ -7348,6 +7747,14 @@ private:
         std::weak_ptr<int> lifetime;
         uint64_t dueTickMs   = 0u;
         TickRequestKind kind = TickRequestKind::Deadline;
+        // Unseen motion (W3.4; Specs/Rendering/Rendering_Win32Host.md, "Unseen motion"): a library control's pure visual
+        // motion: a transition in flight settles at motionSettleTickMs (0: none), and motionLoop says whether it also loops, two
+        // separate facts. While its control is unseen or hidden (motionHeld) it costs no frame: a transition is ticked once at
+        // its settle time, loop or not; a loop, or the residue of a landed transition, not at all.
+        uint64_t motionSettleTickMs = 0u;
+        bool motion                 = false;
+        bool motionLoop             = false;
+        bool motionHeld             = false;
     };
     struct TickWakeFrame final
     {
@@ -7367,6 +7774,54 @@ private:
         uint64_t dueTickMs = 0u;
     };
     void AddTickRequest(const Control& control, TickRequestKind kind, uint64_t dueTickMs) noexcept;
+    // Adds or merges a request; `motion` tags it as pure visual motion that loops (`motionLoop`) and/or has a transition settling
+    // at `motionSettleTickMs` (0: none) (W3.4).
+    void AddScheduleRequest(const Control& control,
+                            TickRequestKind kind,
+                            uint64_t dueTickMs,
+                            bool motion,
+                            bool motionLoop,
+                            uint64_t motionSettleTickMs,
+                            const bool* knownHeld = nullptr) noexcept;
+    // Puts back the request of a control whose Tick asked for more: a library control states its motion
+    // (MotionScheduleAccess::State) and stays tagged; anything else is a plain request (W3.4).
+    void RequestAfterTick(const Control& control, uint64_t nowTickMs, const bool* knownHeld) noexcept;
+    // Puts back a request a wake took but did not tick, keeping its motion tag.
+    void RestoreTickRequest(const TickRequest& request) noexcept;
+    // Unseen motion (W3.4): whether the control's pixels can reach the view (MotionScheduleAccess::IsSeen), tested again for
+    // every motion request only when something that can change it moved (MotionSeenSignature). Returns whether it tested.
+    // `hostShown`: the native host is presenting again after it could not be seen, so every due motion request it shows is
+    // collected too, as a request held by its own control would be.
+    bool RefreshMotionSeen(bool collectShown, bool hostShown = false) noexcept;
+    // Ticks, before a frame paints, every motion request that RefreshMotionSeen found shown again; false when the host was
+    // destroyed or detached meanwhile. `ticked` reports whether any Tick ran.
+    [[nodiscard]] bool CatchUpShownMotion(bool* ticked) noexcept;
+    enum class DueTicksOutcome : uint8_t
+    {
+        Done,
+        Interrupted, // the host was hidden or its presentation changed: what is left waits, held
+        Abandoned,   // the host was destroyed or detached
+    };
+    // Ticks the snapshot in _tickDue (a wake's due requests, or the catch-up's shown motion).
+    [[nodiscard]] DueTicksOutcome TickDueSnapshot(uint64_t nowTickMs, const TickWakeFrame& frame, uint64_t presentationRevision) noexcept;
+    struct MotionSeenSignature final
+    {
+        uint64_t interactionRevision = 0u;
+        uint64_t hitRevision         = 0u;
+        uint64_t topologyRevision    = 0u;
+        UINT widthPx                 = 0u;
+        UINT heightPx                = 0u;
+        bool valid                   = false;
+    };
+    MotionSeenSignature _motionSeenSignature;
+    // A native host that stopped presenting (minimized, hidden, hidden through an ancestor, its presentation off) holds its
+    // motion as a control outside every viewport does: nothing ticks it, and the first frame after the show catches it up
+    // (W3.4). Set where the host is found unable to present; cleared by that frame's catch-up or by a wake that runs.
+    bool _motionHostUnseen = false;
+    // Test seam: a host whose root the oracle's fresh scene installed (SetRoot under IsFreshPreparationForTest) holds no motion for its life,
+    // even when another window's pump renders it while the seam is off.
+    mutable bool _motionHoldOffForTest = false;
+    friend struct MotionScheduleAccess;
     // One tick on the next frame (the rich editor restarting its caret blink).
     void RequestAnimationOnce(const Control& control) noexcept;
     // Removes the control's request; true when it held one (a request or an entry of the wake in progress).
@@ -7537,12 +7992,33 @@ private:
         uint64_t lastUse = 0u; // the paint generation that last drew the entry
         float width      = 0.0f;
         float height     = 0.0f;
+        // How far the layout's ink reaches beyond its box (IDWriteTextLayout::GetOverhangMetrics), read once when it is made.
+        DWRITE_OVERHANG_METRICS overhang{};
+        // Where the entry's string is on screen (W9.5): up to two places, each the device pixels of its ink in the host's view,
+        // and the host paint that last drew it. A place is the union of several when the string was drawn at more than two since
+        // its place was last renewed (drawnTwice, or a flag of placeFlags for the second place). A region paint
+        // drops a place it painted over twice in a row without drawing the string there, and releases the entry when it has no
+        // place left (TextLayoutCacheAccess).
+        RECT drawnPx{};
+        RECT secondPx{}; // the second place, empty when the string is at one place only
+        uint32_t lastPaint     = 0u;
+        bool drawnTwice        = false; // drawnPx is a union of places, or unknown: only a rectangle enclosing it paints it over
+        bool releasedByRegion  = false; // released by a region paint, its key and place kept: a later miss there is counted
+        uint8_t regionAbsences = 0u;    // region paints in a row that painted over drawnPx without drawing it there (dropped at 2)
+        // Which places the last paint drew it at, whether its last draw showed no ink, whether secondPx is a union, and the region
+        // paints in a row that painted over secondPx without drawing it there (TextLayoutCacheAccess, DxUi.WindowHost.cpp).
+        uint8_t placeFlags = 0u;
     };
     friend struct TextLayoutCacheAccess;
     mutable std::vector<RetainedTextLayout> _textLayoutCache;
-    uint64_t _textLayoutPaintGeneration             = 1u;
-    uint64_t _textLayoutCacheTypography             = 0u; // the typography revision the table's layouts were made under
-    uint32_t _textLayoutPaintDepth                  = 0u; // host paints in progress; the table serves only inside one
+    uint64_t _textLayoutPaintGeneration = 1u;
+    uint64_t _textLayoutCacheTypography = 0u;    // the typography revision the table's layouts were made under
+    uint32_t _textLayoutPaintDepth      = 0u;    // host paints in progress; the table serves only inside one
+    uint32_t _textLayoutPaintSerial     = 0u;    // every outermost host paint, whole or region (W9.5)
+    bool _textLayoutPaintPartial        = false; // the outermost paint covers only a region: no new generation
+    bool _textLayoutRegionCompleted     = false; // that region paint painted every rectangle of its region
+    uint8_t _textLayoutRegionCount      = 0u;    // the rectangles it paints, in device pixels of the view
+    std::array<RECT, kPaintRegionRects> _textLayoutRegionRects{};
     size_t _debugTextLayoutCacheLimit               = 0u; // 0: the bound of DxUi.Internal.h
     bool _debugTextLayoutCacheDisabled              = false;
     mutable bool _fluentIconFontAvailabilityChecked = false;
@@ -7563,6 +8039,26 @@ private:
     bool _textRenderingApplied                         = false;
     bool _textRenderingParamsStale                     = true;
     wil::com_ptr_nothrow<IDXGISwapChain1> _swapChain;
+    // The flags the swap chain was created with; ResizeBuffers passes the same (DXGI rejects a changed waitable flag).
+    UINT _swapChainFlags = 0u;
+    // Native frame pacing (W3.6): declared after the chain, so it is destroyed first (its wait drained, its handle closed)
+    // on every path, a destructor on a foreign thread included.
+    std::unique_ptr<Detail::FramePacer, Detail::FramePacerDeleter> _framePacer;
+    // How the render in progress may present: as the pacer allows (a paint), after a bounded wait for a credit (a caller
+    // that reads the presented result) or not at all (a capture).
+    enum class RenderPresentMode : uint8_t
+    {
+        Paced,
+        WaitForCredit,
+        CaptureOnly,
+    };
+    RenderPresentMode _renderPresentMode = RenderPresentMode::Paced;
+    // Test-only compositor statistics (DebugSetCompositorStatsForTest), unconditional so the layout is the same in every
+    // configuration.
+    bool _debugCompositorStatsSet       = false;
+    HRESULT _debugCompositorStatsResult = S_OK;
+    uint64_t _debugCompositorTargetQpc  = 0u;
+    uint64_t _debugCompositorPeriodQpc  = 0u;
     wil::com_ptr_nothrow<IDCompositionDesktopDevice> _dcompDevice;
     wil::com_ptr_nothrow<IDCompositionTarget> _dcompTarget;
     wil::com_ptr_nothrow<IDCompositionVisual2> _dcompVisual;
@@ -7575,10 +8071,32 @@ private:
     uint64_t _sharedGraphicsGeneration     = 0u;
     uint64_t _resourceGeneration           = 1u;
     bool _forceFullPresentAfterBufferReset = false;
+    uint8_t _wholeFrameReason              = 0u; // W4.9: the first reason the next frame is whole (WindowHost.cpp, WholeFrame)
     bool _initialRootChildBatchPending     = false;
+    // W9.2: a new composition chain becomes its visual's content (and is committed) only after its first presented frame.
+    enum class CompositionContent : uint8_t
+    {
+        None,
+        AwaitingPresent,
+        AwaitingCommit,
+    };
+    CompositionContent _compositionContent = CompositionContent::None;
+    // W9.2: the host released its swap chain (and trimmed once) for being minimized or hidden and has had no chain since.
+    bool _releasedWhileUnseen = false;
+    // W9.2: that release skipped the trim (another host of the thread held a chain); the trim is given once, when the last
+    // window of the thread holding a chain closes.
+    bool _unseenTrimOwed = false;
+    // W9.2: the host is inside its frame (Render, from its resources being ensured to its end). A release, discard or resize a
+    // message delivered meanwhile asks for is recorded in _frameEndWork and carried out when the frame has ended.
+    bool _frameInFlight   = false;
+    uint8_t _frameEndWork = 0u;
+    // W9.2: a root detached while the frame painting it was in flight, destroyed when that frame has ended.
+    std::unique_ptr<Control> _rootDetachedInFrame;
+    wil::unique_hrgn _updateRegion; // W4.9: WM_PAINT reads the window's update region into it (made once)
     // The delay of the next recovery retry (0 = the first, one frame) and whether one is armed.
     uint32_t _recoveryRetryNextDelayMs  = 0u;
     uint32_t _recoveryRetryArmedDelayMs = 0u;
+    UINT_PTR _recoveryRetryTimerId      = 0u;
 
     // A color key (8 bits per channel), the exact color it was first asked for with, which every later request of the key
     // draws, its keyed brush (none while only transitions drew the color) and the frame that last asked for it. A keyed
@@ -7702,7 +8220,8 @@ private:
     // The hit result of the current pointer event (UI_InputAndAccessibility.md, "Pointer hit result"): the control a hit
     // test found at one client point, kept for the cursor query, hover and dispatch of that event while the root, the
     // interaction revision and the hit revision hold. A native WM_SETCURSOR opens the event and the mouse message it
-    // announces ends it; an embedded DispatchPointer is one event. Never kept while an unreported control is attached.
+    // announces ends it; a move a paced host holds (W3.7) carries its event's result to its dispatch; an embedded
+    // DispatchPointer is one event. Never kept while an unreported control is attached.
     struct PointerHitCache
     {
         Control* root   = nullptr;
@@ -7750,6 +8269,29 @@ private:
     Button* _defaultButton = nullptr;
     Button* _cancelButton  = nullptr;
     PointerDoubleClickCandidate _pendingPointerDoubleClick;
+    // W3.7: the latest client pointer move a paced native host has not dispatched yet (pending while the frame pacer's
+    // pointerMovePending is set), and what the trace reports of the moves it stands for.
+    struct PendingPointerMove final
+    {
+        WPARAM wParam         = 0u;
+        LPARAM lParam         = 0;
+        PointerDevice device  = PointerDevice::Mouse;
+        uint64_t firstInput   = 0u; // trace input numbers of the first and the latest move it absorbed (0: nothing listened)
+        uint64_t lastInput    = 0u;
+        uint64_t firstArrival = 0u; // and their arrival times, QueryPerformanceCounter ticks (0: nothing listened)
+        uint64_t lastArrival  = 0u;
+        uint32_t moves        = 0u;
+        uint64_t flushRequest = 0u; // identity of the posted WindowHost.PointerMoveFlush message; 0 when none is posted
+        // W2.9: the hit result of the latest move's pointer event (its cursor query's walk), which the dispatch reuses while
+        // its key holds; not valid when that move had no cursor query.
+        PointerHitCache hit;
+    };
+    PendingPointerMove _pendingPointerMove;
+    uint64_t _pointerMoveRevision{};
+    // A dispatched move left a frame owed since the last present: a second move before that frame renders it first.
+    bool _pointerMoveOwesFrame = false;
+    // HandleMessage frames of this host on the stack: above 1, a handler of this host is pumping messages.
+    uint32_t _messageDepth = 0u;
     std::shared_ptr<const std::function<bool(bool reverse)>> _onTabBoundary;
     std::shared_ptr<const std::function<bool()>> _onEscape;
     std::shared_ptr<const std::function<void(Control* control)>> _onFocusChanged;
@@ -7765,7 +8307,7 @@ private:
     // The embedded animation clock: AdvanceAnimation adds the difference between consecutive supplied ticks, except that the
     // first tick after a pause in ticking (idle, hidden, zero-sized, a new attachment) only sets the baseline. Between
     // advances a stamp reads the application's clock (_embeddedNowTickMs) and moves the timeline forward the same way, never
-    // back and never across a pending baseline (W3.5 review F1); mutable because GetAnimationTickMs is const.
+    // back and never across a pending baseline (W3.5 finding F1); mutable because GetAnimationTickMs is const.
     mutable uint64_t _animationTimelineMs          = 0;
     mutable uint64_t _lastSuppliedAnimationTickMs  = 0;
     bool _animationTimelineRebase                  = true;
@@ -7774,12 +8316,33 @@ private:
     // Moves the embedded timeline to the application's current time, as an advance at that tick would, ticking nothing.
     void FollowEmbeddedApplicationClock() const noexcept;
     std::optional<uint64_t> _animationClockForTest;
-    bool _animationSuspendedWhileHidden = false;
+    bool _animationClockOwnsWakesForTest = false;
+    bool _animationSuspendedWhileHidden  = false;
     // Seen hidden only through an ancestor at a wake (W3.2 review): the first wake that finds the window visible again resumes
     // as a show does (the caret restarts, held deadlines are counted).
     bool _hiddenThroughAncestor     = false;
     bool _nativePresentationVisible = true;
     uint64_t _nativePresentationRevision{};
+    uint64_t _nativeAttachmentRevision{};
+    bool _nativeRedrawSuppressed                    = false;
+    ID2D1DeviceContext* _embeddedActivePaintContext = nullptr;
+    // W2.4: the frame RenderInitialFrameForShow presented, while it is still what the window would show: no invalidation since
+    // (_frameInvalidationEpoch, advanced by every host invalidation), the same chain, size and DPI. The window's first show then
+    // raises no visibility invalidation and its first WM_PAINT validates without rendering; any later paint clears it.
+    struct FrameReadyForShow
+    {
+        bool valid                 = false;
+        uint64_t invalidationEpoch = 0u;
+        const void* swapChain      = nullptr;
+        UINT widthPx               = 0u;
+        UINT heightPx              = 0u;
+        UINT dpi                   = 0u;
+    };
+    FrameReadyForShow _frameReadyForShow{};
+    mutable uint64_t _frameInvalidationEpoch = 0u;
+    uint64_t _presentsSucceeded              = 0u; // presents that returned S_OK
+    [[nodiscard]] bool IsFrameReadyForShowCurrent() const noexcept;
+    friend struct PresentedFrameAccess; // library-internal (DxUi.Internal.h): an invalidation made outside the host; not API
     // Logical input ownership, unlike a focus-request revision, survives idempotent focus refreshes.
     uint64_t _keyboardOwnerEpoch                = 0u;
     KeyCharacterDispatch* _keyCharacterDispatch = nullptr; // Synchronous borrowed stack frame only.
@@ -7791,9 +8354,19 @@ struct TransientSurfaceBackdrop final
     void Reset() noexcept;
     [[nodiscard]] bool HasCapture() const noexcept;
 
+    // Drops the retained blur below (PaintTransientSurface makes it again at its next paint). SetCapture and Reset call it.
+    void ReleaseRetainedBlur() noexcept;
+
     WindowHostBitmapCapture capture;
     mutable wil::com_ptr<ID2D1Bitmap1> cachedBitmap;
     mutable wil::com_ptr<ID2D1Device> cachedDevice;
+    // Retained by PaintTransientSurface (W2.4): the clip of the backdrop's layer, and the capture blurred once with cachedBlurDip,
+    // both made from cachedBlurSource. A new capture or device releases them; a new shape, blur or DPI replaces what it changes.
+    mutable wil::com_ptr<ID2D1RoundedRectangleGeometry> cachedClipGeometry;
+    mutable D2D1_ROUNDED_RECT cachedClipShape{};
+    mutable wil::com_ptr<ID2D1Bitmap1> cachedBlurredBitmap;
+    mutable wil::com_ptr<ID2D1Bitmap1> cachedBlurSource;
+    mutable float cachedBlurDip = 0.0f;
 };
 
 struct TransientSurfaceOptions final
@@ -7812,6 +8385,27 @@ struct TransientSurfaceOptions final
                                                    TransientSurfaceBackdrop& outBackdrop,
                                                    std::wstring_view componentName) noexcept;
 void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, const TransientSurfaceOptions& options = {}) noexcept;
+
+// Releases the calling thread's native device stack that DxUi keeps between native popups while an EmbeddedHost is attached
+// on the thread (Specs/Rendering/Rendering_Win32Host.md, "Shared device stack"). Does nothing, and returns false, while a
+// native host or popup is attached on the thread or when none is kept. The next native popup creates a stack again. DxUi also
+// releases a kept stack by itself 30 seconds after the thread's last native host or popup detached, on a thread that
+// dispatches messages; this call releases it earlier.
+bool ReleaseRetainedNativeDeviceStack() noexcept;
+
+// The video memory the process uses on the adapter of the calling thread's native device stack, as
+// IDXGIAdapter3::QueryVideoMemoryInfo reports it (Specs/Rendering/Rendering_Win32Host.md, "Video memory"). Local is the
+// adapter's dedicated memory, non-local the shared system memory it uses. A software adapter (WARP) reports zero usage.
+struct NativeVideoMemory
+{
+    bool softwareAdapter         = false;
+    uint64_t localUsageBytes     = 0u;
+    uint64_t localBudgetBytes    = 0u;
+    uint64_t nonLocalUsageBytes  = 0u;
+    uint64_t nonLocalBudgetBytes = 0u;
+};
+// False, leaving memory unchanged, when the thread has no native device stack or the adapter cannot report.
+[[nodiscard]] bool QueryNativeVideoMemory(NativeVideoMemory& memory) noexcept;
 
 // Acquires the canonical native root for an attached HWND in this process. The returned COM reference
 // belongs to the caller (adopt with wil::com_ptr::attach). Returns null for an invalid/unattached HWND.

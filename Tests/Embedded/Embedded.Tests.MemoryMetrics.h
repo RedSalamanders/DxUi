@@ -2,6 +2,8 @@
 // Memory metrics (performance and motion plan W0.3): control size probes, the retained-resource statistics of
 // EmbeddedStatistics, and the teardown accounting of the ComplexUi fixture (FX5). Included once, from
 // Embedded.Tests.Embedded.cpp, after the benchmark instrument whose counting operator new it reads.
+#include "Support.Tests.DxgiAdapter.h"
+
 #include <d3d11sdklayers.h>
 #include <dxgi1_4.h>
 
@@ -10,9 +12,9 @@ namespace MemoryMetricsTests
 // Size probes (W0.3, extended by W9.1): object sizes measured on 2026-11-14 by compiling x64 and ARM64 Release, Debug and
 // ASan Debug, which agree per configuration. A probe is a ratchet, not a budget: it fails when a type grows; lower it when
 // one shrinks. Debug STL containers carry a proxy pointer, so Debug and ASan Debug measure separately from Release.
-// The controls serve the G13 line "<= 256 B per simple control all-in" (plan section 1), which today's sizes already
-// exceed: W9.6 lowers them. ThroughputGraphSample is the graph's per-sample record (180 per graph), held at its size by
-// the same line; no plan item lowers it yet. The accessibility snapshot record is probed beside its private definition
+// The controls serve the G13 line "<= 912 B per control all-in on the FX12 10,000-control form" (plan section 1, restated
+// on 24 November 2026 from 256 B per simple control); W9.6 lowered them. ThroughputGraphSample is the graph's per-sample record (180 per graph), held at its
+// size by the same line; no plan item lowers it yet. The accessibility snapshot record is probed beside its private definition
 // (src/Controls/DxUi.Accessibility.cpp) and W9.7 lowers it.
 // W6.2 (2026-11-14) raised every control probe by 8 bytes: Control::_measureCache, the pointer to the out-of-line measure
 // cache that replaced the per-parent FlexPanel and FormField measurement records; a control never measured pays only it.
@@ -198,13 +200,13 @@ __declspec(noinline) inline void TestRetainedResourceStatistics()
     countAllocations       = false;
     Check(queryAllocs == 0u, "a statistics query allocates nothing");
     const auto grid = scene.grid->DebugGetTextLayoutStatistics();
-    // In FX5 only the Grid keeps layouts: its single-line cells, which share no omitted tails. Plain Labels draw
-    // without a retained layout, and Toggle, Slider, ProgressBar and Tree keep none.
-    std::cout << "FX5 retained: " << prepared.retainedTextLayouts << " text layouts of " << prepared.retainedTextLayoutUnits << " units ("
-              << grid.retainedLayouts << " Grid cells), " << prepared.retainedBitmaps << " bitmaps\n";
-    Check(grid.retainedLayouts > 0u && grid.displayLayouts == 0u, "FX5 grid retains single-line cell layouts");
-    Check(prepared.retainedTextLayouts == grid.retainedLayouts, "retained layouts count every Grid cell layout");
-    Check(prepared.retainedTextLayoutUnits >= prepared.retainedTextLayouts * std::wstring_view(L"Item 0").size(), "retained layout units cover the cell text");
+    // In FX5 only the Grid keeps cell text: its single-line cells, drawn from the glyph runs captured from their layouts,
+    // which they no longer hold (W9.4). Plain Labels draw without a retained layout, and Toggle, Slider, ProgressBar and
+    // Tree keep none.
+    std::cout << "FX5 retained: " << prepared.retainedTextLayouts << " text layouts of " << prepared.retainedTextLayoutUnits << " units, "
+              << prepared.retainedGlyphRunCells << " Grid cells from glyph runs (" << grid.glyphRunBytes << " B), " << prepared.retainedBitmaps << " bitmaps\n";
+    Check(grid.glyphRunCells > 0u && grid.retainedLayouts == 0u && grid.displayLayouts == 0u, "FX5 grid draws its single-line cells from glyph runs");
+    Check(prepared.retainedTextLayouts == 0u && prepared.retainedGlyphRunCells == grid.glyphRunCells, "the statistics count every Grid cell drawn from runs");
     Check(prepared.retainedBitmaps == 0u && prepared.retainedBitmapBytes == 0u, "FX5 retains no bitmaps besides its surface");
     gpu.Bind();
     Hr(scene.view.Composite(gpu.context.get(), gpu.Viewport()), "retained statistics composition");
@@ -213,11 +215,11 @@ __declspec(noinline) inline void TestRetainedResourceStatistics()
           "composition changes no retained resource");
     scene.view.SetVisible(false);
     const auto hidden = scene.view.GetStatistics();
-    Check(hidden.surfaceBytes == 0u && hidden.retainedTextLayouts == 0u && hidden.retainedTextLayoutUnits == 0u,
-          "hiding releases the surface and the Grid's layouts");
+    Check(hidden.surfaceBytes == 0u && hidden.retainedTextLayouts == 0u && hidden.retainedTextLayoutUnits == 0u && hidden.retainedGlyphRunCells == 0u,
+          "hiding releases the surface and the Grid's cells");
     scene.view.SetVisible(true);
     Hr(scene.view.Prepare(1280, 720), "retained statistics preparation after show");
-    Check(scene.view.GetStatistics().retainedTextLayouts == prepared.retainedTextLayouts, "showing rebuilds the same retained layouts");
+    Check(scene.view.GetStatistics().retainedGlyphRunCells == prepared.retainedGlyphRunCells, "showing rebuilds the same cells");
 
     // Controls outside FX5: a TextField keeps its single-line layout, a Label with a typography override keeps one and a
     // plain Label keeps none.
@@ -321,7 +323,7 @@ inline VideoMemory QueryVideoMemory(IDXGIAdapter3* adapter)
     VideoMemory memory{};
     DXGI_ADAPTER_DESC1 desc{};
     Hr(adapter->GetDesc1(&desc), "memory receipt adapter description");
-    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+    if (DxUi::TestSupport::IsSoftwareAdapter(desc))
         return memory;
     memory.applicable = true;
     Hr(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory.local), "memory receipt local video memory");

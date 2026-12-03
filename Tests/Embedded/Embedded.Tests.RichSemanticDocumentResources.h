@@ -50,7 +50,7 @@ static void TestRichSemanticDocumentFailureAndStorageBudgets(bool trace = false)
     builder.Begin(syntax);
     Check(builder.TryBegin(nullptr) == SourceResult::InvalidSource && builder.Published() == old && builder.HasPendingPreparation(),
           "invalid semantic request preserves old publication and staged work");
-    Check(finish(builder, *syntax)->Map().Source() == syntax->Source() && old->Map().Display() == L"previous\n",
+    Check(finish(builder, *syntax)->Syntax()->Source() == syntax->Source() && old->Map().Display() == L"previous\n",
           "valid pending semantic preparation retains the held publication");
     if (trace)
         std::fprintf(stderr, "semantic preparation measured %zu allocations; fatal allocation uses isolated children\n", requests);

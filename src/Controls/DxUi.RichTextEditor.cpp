@@ -477,6 +477,10 @@ struct RichTextEditor::State
     }
     D2D1_COLOR_F calloutAccentColor{}, propertiesInkColor{};
     uint64_t calloutAccentResources{}, calloutAccentBinding{}, propertiesInkResources{}, propertiesInkBinding{};
+    // Whether the publication taskScanDocument holds a task element: every preparation turn asks, and the answer is a fact of
+    // the immutable publication, so its elements are scanned once per publication, not once per turn (plan item W7.1).
+    std::weak_ptr<const RichText::SemanticDocument> taskScanDocument;
+    bool taskScanFound{};
     std::shared_ptr<const RichText::MarkdownSyntax> disclosureSyntax;
     std::optional<RichText::SourceSnapshot> disclosureSource;
     RichText::Detail::RichSourceInk sourceInk;
@@ -622,7 +626,11 @@ struct RichTextEditor::State
     size_t lastAdvanceImageWork{};
     float layoutWidth = 0;
     float scrollDip   = 0;
-    bool revealCaret  = true;
+    // The ink the last Paint drew for the caret, or would draw while it is hidden (control coordinates); unknown until a Paint
+    // computes it and after one that does not (W4.7).
+    D2D1_RECT_F caretInkDip{};
+    bool caretInkKnown = false;
+    bool revealCaret   = true;
     struct ViewportAnchor
     {
         RichText::SourceSnapshot source;
@@ -631,6 +639,23 @@ struct RichTextEditor::State
         uint64_t binding{};
     };
     std::optional<ViewportAnchor> viewportAnchor;
+    void CaptureV0ViewportAnchor(uint64_t revision)
+    {
+        if (layout.Semantic() || ! layout.Ready() || layout.Revision() != revision || revealCaret || viewportAnchor || scrollDip <= 0.0f)
+            return;
+        RichText::Detail::SourceCaretHit hit{};
+        RichText::CaretGeometry caret{};
+        if (layout.TryHitTestSource(0.f, scrollDip, hit) == S_OK && layout.TrySourceCaret(hit.position, hit.site, caret) == S_OK)
+            viewportAnchor.emplace(ViewportAnchor{document.Snapshot(), hit.position, caret.y - scrollDip, bindingRevision});
+    }
+    // A partial (viewport-first, W7.3) v0 publication being shown: only Paint reads it, at this scroll offset, while the
+    // layout is not current for anything else.
+    struct PartialView
+    {
+        uint64_t revision{}, binding{}, typography{}, resources{};
+        float width{}, scrollDip{};
+    };
+    std::optional<PartialView> partialView;
     bool readOnly                             = false;
     RichTextTaskTogglePolicy taskTogglePolicy = RichTextTaskTogglePolicy::EditableOnly;
     bool suppressTaskSpace                    = false;
@@ -1187,12 +1212,16 @@ bool RichTextEditor::TryPrepareFileReferencesAt(const TextClipboardContent& cont
     const bool references = CanPasteMarkdownFileReferences(selection);
     const auto syntax     = GetMarkdownSyntax();
     std::wstring_view eol = L"\r\n";
-    std::wstring sourceStorage(0u, L' ');
-    if (! syntax)
-        sourceStorage = Snapshot().Text();
-    const std::wstring_view source = syntax ? syntax->Source() : std::wstring_view(sourceStorage);
-    if (const auto at = source.find_first_of(L"\r\n"); at != source.npos)
-        eol = source.substr(at, source[at] == L'\r' && at + 1u < source.size() && source[at + 1u] == L'\n' ? 2u : 1u);
+    // The document's first line break, read in place from the parse (or from a copy of the text without one).
+    const auto firstLineBreak = [&](const auto& source)
+    {
+        if (const auto at = source.find_first_of(L"\r\n"); at != source.npos)
+            eol = source[at] == L'\n' ? L"\n" : at + 1u < source.size() && source[at + 1u] == L'\n' ? L"\r\n" : L"\r";
+    };
+    if (syntax)
+        firstLineBreak(syntax->Source());
+    else
+        firstLineBreak(std::wstring_view(Snapshot().Text()));
     std::optional<RichText::Detail::FileReferenceContext> context;
     if (content.filePaths.size() > 1u && syntax && ! syntax->SourceRegion() && _state->markdownRendering && _state->mode == RichText::ViewMode::Rich &&
         ! _state->sourceEditing)
@@ -1706,7 +1735,7 @@ bool RichTextEditor::IsLinkUnderlineVisible(size_t sourceOffset) const noexcept
 {
     const auto* host    = GetHost();
     const auto document = host ? GetAcknowledgedSemanticDocument(*host) : nullptr;
-    if (! document || sourceOffset >= document->Map().Source().size())
+    if (! document || sourceOffset >= document->Map().SourceLength())
         return false;
     const auto runs = document->SourceRuns();
     const auto run =
@@ -3255,6 +3284,9 @@ bool RichText::TokenizeBuiltinCode(std::wstring_view language, std::wstring_view
 void RichTextEditor::SetCodeTokenizer(RichText::CodeTokenizer tokenizer)
 {
     const Failure::Scope failureScope;
+    if (! tokenizer && ! _state->codeTokenizer)
+        return;
+    // Reinstalling a callback lets its owner refresh colouring after its token rules change.
     auto next = tokenizer ? std::make_shared<const RichText::CodeTokenizer>(std::move(tokenizer)) : nullptr;
     _state->codeTokenizer.swap(next);
     _state->codeInkDocument.reset();
@@ -3263,6 +3295,8 @@ void RichTextEditor::SetCodeTokenizer(RichText::CodeTokenizer tokenizer)
     _state->codeInkCursor   = 0u;
     _state->codeInkComplete = false;
     RequestVisualContentPreparation(false);
+    // The code colouring cleared above shows at the next paint, and that paint prepares the new one: ask for it.
+    RequestInvalidate();
 }
 void RichTextEditor::SetHtmlPasteConverter(std::function<std::optional<std::wstring>(std::wstring_view)> converter)
 {
@@ -3758,6 +3792,15 @@ D2D1_RECT_F RichTextEditor::ScrollbarTrack() const noexcept
     const float left    = IsRightToLeft() ? bounds.left + padding : bounds.right - padding - kScrollbarThicknessDip;
     return D2D1::RectF(std::max(bounds.left, left), viewport.top, std::min(bounds.right, left + kScrollbarThicknessDip), viewport.bottom);
 }
+void RichTextEditor::RetainedCodeLayouts(size_t& entries, uint64_t& bytes) const noexcept
+{
+    entries = _state->layout.CodeLayoutCacheEntries();
+    bytes   = _state->layout.CodeLayoutCacheBytes();
+}
+void RichTextEditor::ReleaseCodeLayouts() const noexcept
+{
+    _state->layout.ReleaseCodeLayoutCache();
+}
 void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
 {
     _state->calloutAccent.reset();
@@ -4241,8 +4284,13 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 resources = host.GetResourceGeneration();
                 binding   = state.bindingRevision;
             };
-            if (document->HasCallouts() ||
-                std::ranges::any_of(document->Elements(), [](const auto& element) { return element.role == RichText::SemanticRole::Task; }))
+            if (state.taskScanDocument.owner_before(document) || document.owner_before(state.taskScanDocument) || state.taskScanDocument.expired())
+            {
+                state.taskScanFound =
+                    std::ranges::any_of(document->Elements(), [](const auto& element) { return element.role == RichText::SemanticRole::Task; });
+                state.taskScanDocument = document;
+            }
+            if (document->HasCallouts() || state.taskScanFound)
                 prepare(host.GetTheme().accent, state.calloutAccent, state.calloutAccentColor, state.calloutAccentResources, state.calloutAccentBinding);
             if (document->HasPropertiesBody())
                 prepare(host.GetTheme().subduedText, state.propertiesInk, state.propertiesInkColor, state.propertiesInkResources, state.propertiesInkBinding);
@@ -4308,6 +4356,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             state.layout.Invalidate();
             state.requestActive = false;
         }
+        // A viewport-first publication (W7.3) is current while the rest of its preparation continues below.
         if (LayoutIsCurrent(host))
         {
             prepareSemanticBrushes();
@@ -4423,7 +4472,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                         {
                             const auto oldBlock = oldNodes[oldLeaf].block.source;
                             const auto newBlock = newNodes[newLeaf].block.source;
-                            math                = rejected.syntax->Slice(oldBlock) == currentSyntax->Slice(newBlock);
+                            math                = rejected.syntax->SliceInBlock(oldBlock) == currentSyntax->SliceInBlock(newBlock);
                         }
                     }
                     const auto oldDiagram = std::ranges::find_if(oldNodes, [&](const auto& item) {
@@ -4434,7 +4483,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                     bool diagram = oldDiagram != oldNodes.end() && newDiagram != newNodes.end();
                     if (diagram)
                     {
-                        const auto info = currentSyntax->Slice(newDiagram->block.info);
+                        const auto info = currentSyntax->SliceInBlock(newDiagram->block.info);
                         diagram         = info.starts_with(L"mermaid") && (info.size() == 7u || info[7u] == L' ' || info[7u] == L'\t');
                         diagram         = diagram && sameContext(oldDiagram->parent, newDiagram->parent);
                     }
@@ -4541,6 +4590,10 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
         {
             if (state.layout.HasPendingPreparation())
                 ++state.cancelledPreparations;
+            // A v0 reflow of the same source (width, typography): keep the first visible source line where it is, in the
+            // partial publication and at completion (W7.3).
+            state.CaptureV0ViewportAnchor(revision);
+            state.partialView.reset();
             state.layout.Invalidate();
             state.requestActive = false;
             auto* format        = host.GetTextFormat(FontRole::Body);
@@ -4638,7 +4691,19 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 NativeGeometryDiagnosticThrowOrigin(failure);
             }
 #endif
-            const auto advance = state.layout.AdvancePreparation();
+            const auto shown           = TextViewport();
+            const float viewportHeight = std::max(0.0f, shown.bottom - shown.top);
+            // The next view follows a pending reveal or reflow anchor, so prepare that source location first (W7.3).
+            const auto anchor          = ! state.revealCaret && state.viewportAnchor && state.viewportAnchor->binding == binding &&
+                                                 state.viewportAnchor->source.IsSameRevision(state.document.Snapshot())
+                                             ? &state.viewportAnchor.value()
+                                             : nullptr;
+            const auto anchorViewportY = anchor ? std::optional(anchor->viewportY) : std::nullopt;
+            const auto focus           = state.revealCaret ? state.document.GetSelection().caret
+                                         : anchor          ? anchor->position
+                                                           : RichText::Detail::DocumentViewport::NoFocus;
+            const auto advance =
+                state.layout.AdvancePreparation({}, RichText::Detail::DocumentViewport::Of(state.scrollDip, state.scrollDip + viewportHeight, focus));
             if (const auto rejected = state.layout.RejectedNativeObjects(); ! rejected.empty())
                 return rejectNativeObjects(rejected);
             state.lastAdvanceLayouts     = advance.layoutsPrepared;
@@ -4647,6 +4712,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             if (advance.status == RichText::LayoutPreparationStatus::Failed)
             {
                 state.requestActive = false;
+                state.partialView.reset();
                 if (advance.result == E_BOUNDS && semanticDocument && state.semanticRejected != GetMarkdownSyntax())
                 {
                     state.semanticRejected = GetMarkdownSyntax();
@@ -4657,7 +4723,39 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 return FAILED(advance.result) ? advance.result : E_FAIL;
             }
             if (advance.status == RichText::LayoutPreparationStatus::Pending)
+            {
+                // Viewport first (W7.3): the v0 layout published the viewport's chunks (laid chunks only; the rest are
+                // stand-ins or estimated placeholders). Paint draws it; the layout stays not current, so input, caret,
+                // selection, scrolling, find, UI Automation and text services wait for completion as for any pending
+                // preparation. A pending reveal and an anchored reflow each use their own viewport origin.
+                if (state.layout.TakeViewportPublication() && GetHost() == &host && Revision() == revision && state.bindingRevision == binding &&
+                    std::max(1.0f, TextViewport().right - TextViewport().left) == width && host.GetResourceGeneration() == resources &&
+                    host.GetTypographyRevision() == typography)
+                {
+                    auto scroll = state.scrollDip;
+                    if (focus != RichText::Detail::DocumentViewport::NoFocus)
+                    {
+                        float caretTop{}, caretHeight{};
+                        if (state.layout.PartialSourceTop(focus, caretTop, &caretHeight) != S_OK)
+                        {
+                            state.partialView.reset();
+                            return S_FALSE;
+                        }
+                        if (anchorViewportY)
+                            scroll = caretTop - *anchorViewportY;
+                        else
+                        {
+                            if (caretTop < scroll)
+                                scroll = caretTop;
+                            if (caretTop + caretHeight > scroll + viewportHeight)
+                                scroll = caretTop + caretHeight - viewportHeight;
+                        }
+                    }
+                    state.partialView = State::PartialView{revision, binding, typography, resources, width, std::max(0.0f, scroll)};
+                    Invalidate(host);
+                }
                 return S_FALSE;
+            }
         }
         // No application callback crosses staging. Recheck the complete key
         // before acknowledging geometry; host publication follows rasterization.
@@ -5279,6 +5377,7 @@ bool RichTextEditor::ImportTextInputView(ControlHost& host, std::wstring_view te
 }
 void RichTextEditor::Paint(ControlHost& host) const
 {
+    _state->caretInkKnown = false; // known again only where this paint works the caret's ink out
     // Hosts can paint a concrete control directly as their root. A hidden root
     // must not recreate the layout retired by OnHidden or expose its text.
     if (! IsVisible())
@@ -5292,24 +5391,49 @@ void RichTextEditor::Paint(ControlHost& host) const
         style.fill = host.GetTheme().windowBackground;
     if (appearance.drawBorder)
         DrawRoundedRect(host, GetBounds(), style.fill, style.border, 4.0f);
-    else
-        context->FillRectangle(GetBounds(), host.GetSolidBrush(style.fill));
+    else if (auto* const fill = host.GetSolidBrush(style.fill))
+        context->FillRectangle(GetBounds(), fill);
     const bool showFocusIndicator = appearance.drawFocusIndicator || host.GetTheme().highContrast;
     if (showFocusIndicator && ! appearance.drawBorder && (style.showFocus || (host.GetTheme().highContrast && HasFocus())))
     {
-        const auto bounds = GetBounds();
-        context->DrawRectangle(D2D1::RectF(bounds.left + 1.0f, bounds.top + 1.0f, bounds.right - 1.0f, bounds.bottom - 1.0f),
-                               host.GetSolidBrush(host.GetTheme().focusStroke),
-                               1.0f);
+        if (auto* const focusStroke = host.GetSolidBrush(host.GetTheme().focusStroke))
+        {
+            const auto bounds = GetBounds();
+            context->DrawRectangle(D2D1::RectF(bounds.left + 1.0f, bounds.top + 1.0f, bounds.right - 1.0f, bounds.bottom - 1.0f), focusStroke, 1.0f);
+        }
     }
     if (showFocusIndicator && style.showFocus && appearance.drawBorder)
-        context->DrawLine(D2D1::Point2F(GetBounds().left + 4, GetBounds().bottom - 1),
-                          D2D1::Point2F(GetBounds().right - 4, GetBounds().bottom - 1),
-                          host.GetSolidBrush(host.GetTheme().accent),
-                          2.0f);
+    {
+        if (auto* const accent = host.GetSolidBrush(host.GetTheme().accent))
+        {
+            const auto bounds = GetBounds();
+            context->DrawLine(D2D1::Point2F(bounds.left + 4, bounds.bottom - 1), D2D1::Point2F(bounds.right - 4, bounds.bottom - 1), accent, 2.0f);
+        }
+    }
     const auto viewport = TextViewport();
-    if (viewport.right <= viewport.left || viewport.bottom <= viewport.top || ! LayoutIsCurrent(host))
+    if (viewport.right <= viewport.left || viewport.bottom <= viewport.top)
         return;
+    if (! LayoutIsCurrent(host))
+    {
+        // A partial (viewport-first) publication: its laid chunks' text only, at the anchored scroll offset (W7.3).
+        const auto& partial = _state->partialView;
+        if (partial && _state->layout.Partial() && GetHost() == &host && Revision() == partial->revision && _state->bindingRevision == partial->binding &&
+            host.GetTypographyRevision() == partial->typography && host.GetResourceGeneration() == partial->resources &&
+            std::max(1.0f, viewport.right - viewport.left) == partial->width)
+        {
+            auto* const textBrush = host.GetSolidBrush(style.text);
+            if (! textBrush)
+                return;
+            context->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            const auto restoreClip = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });
+            const auto origin      = D2D1::Point2F(viewport.left + HorizontalTranslation(), viewport.top - partial->scrollDip);
+            if (const auto status =
+                    _state->layout.DrawPartial(context, textBrush, origin, partial->scrollDip, partial->scrollDip + viewport.bottom - viewport.top);
+                FAILED(status))
+                Failure::FailContract(status);
+        }
+        return;
+    }
     auto& state               = *_state;
     auto* textBrush           = host.GetSolidBrush(style.text);
     auto* selectedTextBrush   = host.GetSolidBrush(style.selectionText);
@@ -5585,14 +5709,26 @@ void RichTextEditor::Paint(ControlHost& host) const
         }
         if (HasFocus() && IsEnabled() && state.keyboardNavigationElement != RichText::MarkdownNoNode &&
             state.keyboardNavigationDocument.lock() == GetAcknowledgedSemanticDocument(host))
-            if (const auto bounds = GetSemanticElementBounds(host, state.keyboardNavigationElement))
-                context->DrawRectangle(*bounds, host.GetSolidBrush(host.GetTheme().focusStroke), 1.0f);
-        if (HasFocus() && IsEnabled() && CaretClockAccess::Shown(host, *this) && state.keyboardNavigationElement == RichText::MarkdownNoNode)
+        {
+            if (auto* const focusStroke = host.GetSolidBrush(host.GetTheme().focusStroke))
+                if (const auto bounds = GetSemanticElementBounds(host, state.keyboardNavigationElement))
+                    context->DrawRectangle(*bounds, focusStroke, 1.0f);
+        }
+        if (HasFocus() && IsEnabled() && state.keyboardNavigationElement == RichText::MarkdownNoNode)
         {
             const auto caret =
                 state.layout.SourceCaret(selection.caret, state.sourceCaretSite, state.CaretAffinityAt(selection.caret, state.document._selectionEpoch));
             const float x = std::clamp(origin.x + caret.x, viewport.left, std::max(viewport.left, viewport.right - 1.0f));
-            context->DrawLine(D2D1::Point2F(x, origin.y + caret.y), D2D1::Point2F(x, origin.y + caret.y + caret.height), caretBrush, 1.0f);
+            // A 1 DIP line centred on x with flat caps, under the viewport clip; worked out while the caret is hidden too (W4.7).
+            state.caretInkDip = D2D1::RectF(std::max(x - 0.5f, viewport.left),
+                                            std::max(std::min(origin.y + caret.y, origin.y + caret.y + caret.height), viewport.top),
+                                            std::min(x + 0.5f, viewport.right),
+                                            std::min(std::max(origin.y + caret.y, origin.y + caret.y + caret.height), viewport.bottom));
+            if (state.caretInkDip.right <= state.caretInkDip.left || state.caretInkDip.bottom <= state.caretInkDip.top)
+                state.caretInkDip = {};
+            state.caretInkKnown = true;
+            if (CaretClockAccess::Shown(host, *this))
+                context->DrawLine(D2D1::Point2F(x, origin.y + caret.y), D2D1::Point2F(x, origin.y + caret.y + caret.height), caretBrush, 1.0f);
         }
     }
     if (state.mode == RichText::ViewMode::Source && appearance.sourceLineNumbers &&
@@ -5649,7 +5785,7 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
     // The host's caret clock flips the phase on the host's (or the application's) clock and arms the next flip. No uptime,
     // private timer or thread is introduced by this control.
     if (HasFocus() && IsVisible() && CaretClockAccess::Tick(host, *this, nowTickMs))
-        RequestInvalidate();
+        InvalidateCaretFlip(host, *this, state.caretInkKnown ? &state.caretInkDip : nullptr); // only the caret's ink changed (W4.7)
     return false;
 }
 size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
@@ -5896,17 +6032,13 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
         {
             const auto& map     = document->Map();
             const auto position = map.ToDisplay(selection.caret);
+            // The word and text-element rules read a window of the display text around the position (the stored pieces
+            // there), never the whole document: the results equal the same rules over the whole text (W7.1).
             std::pair<size_t, size_t> range;
-            if (byWord)
-                range = backwards ? std::pair{FindPreviousWordBoundary(map.Display(), position), position}
-                                  : std::pair{position, FindNextWordBoundary(map.Display(), position)};
-            else if (LayoutIsCurrent(host) && _state->layout.Semantic())
+            if (! byWord && LayoutIsCurrent(host) && _state->layout.Semantic())
                 range = _state->layout.DeletionRange(position, backwards);
             else
-            {
-                const auto element = GetTextElementDeletionRange(map.Display(), position, backwards);
-                range              = {element.first, element.last};
-            }
+                range = RichText::Detail::SemanticEraseRange(map.Display(), position, byWord, backwards);
             // A raw source client may place its caret inside an entity/object.
             // Visual delete owns that complete token, in either direction.
             for (const auto& span : map.Spans())
@@ -6128,7 +6260,8 @@ bool RichTextEditor::OnChar(ControlHost& host, wchar_t character, UINT modifiers
                                     auto line      = selection.caret;
                                     while (line && raw[line - 1u] != L'\r' && raw[line - 1u] != L'\n')
                                         --line;
-                                    auto prefix = std::make_shared<std::wstring>(raw.substr(line, selection.caret - line));
+                                    std::wstring piece(0u, L' ');
+                                    auto prefix = std::make_shared<std::wstring>(syntax->Slice({line, selection.caret}, piece));
                                     for (auto owner = empty.owner; owner != RichText::MarkdownNoNode; owner = syntax->Nodes()[owner].parent)
                                     {
                                         const auto& item = syntax->Nodes()[owner];
@@ -6890,8 +7023,8 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                     const auto text      = snapshot.Text();
                     RichText::MarkdownRange scope{0u, text.size()};
                     std::shared_ptr<const RichText::MarkdownSyntax> codeSyntax;
-                    const RichText::MarkdownNode* codeNode = nullptr;
-                    bool eligible                          = _state->mode == RichText::ViewMode::Source;
+                    std::optional<RichText::MarkdownNode> codeNode; // A copy: the sequence returns each record by value.
+                    bool eligible = _state->mode == RichText::ViewMode::Source;
                     if (_state->sourceEditing)
                     {
                         scope    = _state->sourceEditing->region.source;
@@ -6907,7 +7040,7 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                                     selection.Start() >= node.block.content.first && selection.End() <= node.block.content.last)
                                 {
                                     scope    = node.block.content;
-                                    codeNode = &node;
+                                    codeNode = node;
                                     eligible = true;
                                     break;
                                 }
@@ -7615,14 +7748,14 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
             ++state.codeInkCursor;
             continue;
         }
-        const auto display = document->Map().Display();
+        const RichText::Detail::TextWindow display(document->Map().Display());
         if (element.display.last > display.size() || element.display.first > element.display.last)
         {
             ++state.codeInkCursor;
             continue;
         }
         const auto code = display.substr(element.display.first, element.display.last - element.display.first);
-        auto language   = document->Syntax()->Slice(node.block.info);
+        auto language   = document->Syntax()->SliceInBlock(node.block.info);
         while (! language.empty() && (language.front() == L' ' || language.front() == L'\t'))
             language.remove_prefix(1u);
         const auto end = language.find_first_of(L" \t\r\n");
@@ -8059,7 +8192,10 @@ void RichTextEditor::OnBoundsChanged() noexcept
     _state->overlaySelectionDirty = true;
     const auto viewport           = TextViewport();
     if (_state->layoutWidth != std::max(1.0f, viewport.right - viewport.left))
+    {
+        _state->CaptureV0ViewportAnchor(Revision());
         RetireLayout(true);
+    }
     else
     {
         _state->revealCaret = true;

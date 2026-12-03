@@ -10,6 +10,7 @@ $script:FrameworkInputs = @(
     'Tests/Embedded/Embedded.Tests.PerformanceFixtureCatalog.h',
     'Tests/Embedded/Embedded.Tests.PerformanceFixtures.h',
     'Tests/Embedded/Embedded.Tests.BenchmarkInstrument.h',
+    'Tests/Support/Support.Tests.HeapWalk.h',
     'Tests/Controls/Controls.Tests.PerformanceFixtures.cpp',
     'Samples/EmbeddedControls/GraphicsFixture.h',
     'performance-fixtures.ps1',
@@ -126,6 +127,9 @@ function New-PerformanceFixtureReadme {
         $memory = $receipt['memory']
         $tracked = @($memory['samples'] | Where-Object { $_.Contains('trackedLiveBytes') } | ForEach-Object { "$($_['at'])$(if ($_.Contains('phase')) { " $($_['phase'])" }) $(Format-PerformanceFixtureNumber $_['trackedLiveBytes'])" })
         if ($tracked.Count) { $lines.Add("Tracked live C++ bytes: $($tracked -join '; ').") }
+        # W9.5: the heap walk of each sample, advisory like private bytes (never compared by the determinism gate).
+        $heap = @($memory['samples'] | Where-Object { $_.Contains('heap') } | ForEach-Object { "$($_['at'])$(if ($_.Contains('phase')) { " $($_['phase'])" }) $(Format-PerformanceFixtureNumber $_['heap']['total']['freeCommittedBytes'])" })
+        if ($heap.Count) { $lines.Add("Heap free-but-committed bytes (advisory): $($heap -join '; ').") }
         $lines.Add("Video memory: $(if ($memory['videoMemory']['applicable']) { 'reported per sample' } else { $memory['videoMemory']['reason'] }). Every counter per step is in the receipt's ``series``.")
         $lines.Add('')
         if ($receipt.Contains('budgetLines') -and $receipt['budgetLines'].Contains('G13')) {

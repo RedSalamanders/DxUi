@@ -1,0 +1,2 @@
+before: --test-performance-fixtures exit 0 549,3 s
+after: --test-performance-fixtures exit 0 559,7 s

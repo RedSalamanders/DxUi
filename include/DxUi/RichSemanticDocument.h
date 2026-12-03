@@ -49,13 +49,11 @@ enum class SemanticRole
     DefinitionDescription,
     Abbreviation
 };
+// A record read from SemanticDocument::Elements() (API revision 6): a value with absolute positions and indices, whose
+// name, destination and title are views borrowed from the publication (keep the SemanticDocument alive while you use
+// them; copy into a std::wstring to keep one longer).
 struct SemanticElement
 {
-    SemanticElement() : name(0u, L' '), destination(0u, L' '), title(0u, L' ')
-    {
-    }
-    SemanticElement(const SemanticElement&)            = default;
-    SemanticElement& operator=(const SemanticElement&) = default;
     SemanticRole role{};
     MarkdownRange source, display, taskMarker;
     std::size_t parent = MarkdownNoNode, firstChild = MarkdownNoNode, nextSibling = MarkdownNoNode;
@@ -67,7 +65,7 @@ struct SemanticElement
     bool tableHeader{}, nativeHtml{}, wiki{}, disclosureExpanded{};
     std::size_t rows{}, columns{};
     unsigned imageWidth{}, imageHeight{}; // Authored DIP size; zero means intrinsic.
-    std::wstring name, destination, title;
+    std::wstring_view name, destination, title;
 };
 struct SemanticParagraph
 {
@@ -82,18 +80,18 @@ struct SemanticParagraph
 };
 // Immutable source-ordered heading index. `source` is the whole authored
 // owner, `target` is the same source range used by fragment navigation.
+// A record read from SemanticDocument::Headings(): name and slug are views borrowed from the publication.
 struct SemanticHeading
 {
-    SemanticHeading() : name(0u, L' '), slug(0u, L' ')
-    {
-    }
-    SemanticHeading(const SemanticHeading&)            = default;
-    SemanticHeading& operator=(const SemanticHeading&) = default;
     std::size_t element{};
     unsigned level{};
     MarkdownRange source, target;
-    std::wstring name, slug;
+    std::wstring_view name, slug;
 };
+namespace Detail
+{
+struct SemanticDisplayMapAccess;
+} // namespace Detail
 // Internal navigation never changes source. Generated backlinks own an empty
 // source range; their target points to the complete original reference marker.
 struct SemanticNavigation
@@ -117,6 +115,46 @@ struct SemanticDiagnostic
     SemanticDiagnosticKind kind{};
     MarkdownRange source;
     std::size_t element{};
+};
+// A semantic publication's map between source and display coordinates (API revision 6). Its display text and spans are
+// part of the publication and, like its records, are not one contiguous array: read the display text by unit, through
+// Display() or by range with DisplayText(range, buffer), and the spans through a sequence. The coordinate queries have
+// SourceDisplayMap's signatures and meaning. The source is the publication's Syntax()->Source(). An offset or index at or
+// past the end, and a reversed or out-of-range display range given to DisplayText, is a contract failure in every
+// configuration (E_BOUNDS); TryDisplayText reports it instead.
+class SemanticDisplayMap
+{
+public:
+    SemanticDisplayMap(const SemanticDisplayMap&)            = delete;
+    SemanticDisplayMap& operator=(const SemanticDisplayMap&) = delete;
+    std::size_t SourceLength() const noexcept;
+    std::size_t DisplayLength() const noexcept;
+    // The display text, read by unit or by range; not one contiguous string.
+    TextSequence Display() const noexcept;
+    wchar_t DisplayUnitAt(std::size_t displayOffset) const noexcept;
+    // [range.first, range.last) of the display text: a view of the publication when it lies in one stored piece,
+    // otherwise assembled in buffer; valid while the publication and buffer are.
+    std::wstring_view DisplayText(MarkdownRange range, std::wstring& buffer) const;
+    [[nodiscard]] SourceResult TryDisplayText(MarkdownRange range, std::wstring& buffer, std::wstring_view& output) const;
+    RecordSequence<DisplaySpan> Spans() const noexcept;
+    std::size_t ToDisplay(std::size_t sourceOffset, MappingAffinity affinity = MappingAffinity::Leading) const;
+    std::size_t ToSource(std::size_t displayOffset, MappingAffinity affinity = MappingAffinity::Leading) const;
+    [[nodiscard]] SourceResult TryToDisplay(std::size_t sourceOffset, MappingAffinity affinity, std::size_t& output) const noexcept;
+    [[nodiscard]] SourceResult TryToSource(std::size_t displayOffset, MappingAffinity affinity, std::size_t& output) const noexcept;
+    std::vector<MarkdownRange> DisplayRanges(MarkdownRange source) const;
+    std::vector<MarkdownRange> SourceRanges(MarkdownRange display) const;
+    [[nodiscard]] SourceResult TryDisplayRanges(MarkdownRange source, std::vector<MarkdownRange>& output) const;
+    [[nodiscard]] SourceResult TrySourceRanges(MarkdownRange display, std::vector<MarkdownRange>& output) const;
+    std::size_t SnapDisplayBoundary(std::size_t displayOffset, MappingAffinity affinity) const;
+    [[nodiscard]] SourceResult TrySnapDisplayBoundary(std::size_t displayOffset, MappingAffinity affinity, std::size_t& output) const noexcept;
+
+private:
+    SemanticDisplayMap() noexcept = default;
+    // The publication's block storage (library-private): one display piece and its spans per top-level block.
+    const Detail::SemanticProjectionIndex* _index{};
+    friend class SemanticDocument;
+    friend class SemanticBuilder;
+    friend struct Detail::SemanticDisplayMapAccess;
 };
 // One immutable semantic publication. Raw source remains in Syntax(); rendered
 // values never replace source ACPs. Only the documented balanced native HTML
@@ -143,9 +181,9 @@ public:
     {
         return _identity;
     }
-    const SourceDisplayMap& Map() const noexcept
+    const SemanticDisplayMap& Map() const noexcept
     {
-        return *_map;
+        return _map;
     }
     bool HasCallouts() const noexcept
     {
@@ -155,24 +193,13 @@ public:
     {
         return _hasPropertiesBody;
     }
-    std::span<const SemanticElement> Elements() const noexcept
-    {
-        return _elements;
-    }
-    std::span<const SemanticParagraph> Paragraphs() const noexcept
-    {
-        return _paragraphs;
-    }
-    std::span<const SemanticHeading> Headings() const noexcept
-    {
-        return _headings;
-    }
+    // Records are read by value (RichRecords.h): see the lifetime note there.
+    RecordSequence<SemanticElement> Elements() const noexcept;
+    RecordSequence<SemanticParagraph> Paragraphs() const noexcept;
+    RecordSequence<SemanticHeading> Headings() const noexcept;
     // Accepts a leading # and percent-encoded UTF-8; # alone addresses document start.
     std::optional<MarkdownRange> ResolveHeadingFragment(std::wstring_view fragment) const;
-    std::span<const SemanticNavigation> Navigation() const noexcept
-    {
-        return _navigation;
-    }
+    RecordSequence<SemanticNavigation> Navigation() const noexcept;
     std::optional<MarkdownRange> NavigationTarget(std::size_t element) const noexcept;
     // Visible source-bearing code/HTML/metadata leaf, or the active opaque
     // editor. Revision-local eligibility only; the retained owner guards actions.
@@ -181,7 +208,7 @@ public:
     bool IsSourceEditingElement(std::size_t element) const noexcept;
     // Native extension diagnostics own exact raw source ranges. Human-readable
     // explanations live in the named element's title; Syntax() remains immutable.
-    std::span<const SemanticDiagnostic> Diagnostics() const noexcept;
+    RecordSequence<SemanticDiagnostic> Diagnostics() const noexcept;
     // Revision-local syntax index of the code/HTML/metadata leaf presented as
     // exact source, including fences/prefixes/EOLs. Other leaves keep semantics.
     // MarkdownNoNode denotes the ordinary semantic presentation.
@@ -189,17 +216,11 @@ public:
     {
         return _sourceBlock;
     }
-    std::span<const StyleRun> Runs() const noexcept
-    {
-        return _runs;
-    }
+    RecordSequence<StyleRun> Runs() const noexcept;
     // Complete source partition for accessibility Format units. Hidden syntax
     // has Regular style; transformed values retain their complete raw owner.
     // Generated/repeated display text never invents another source interval.
-    std::span<const StyleRun> SourceRuns() const noexcept
-    {
-        return _sourceRuns;
-    }
+    RecordSequence<StyleRun> SourceRuns() const noexcept;
 
 private:
     explicit SemanticDocument(std::shared_ptr<const MarkdownSyntax> syntax);
@@ -207,17 +228,12 @@ private:
     std::shared_ptr<const AccessibilityLabels> _labels;
     std::uint64_t _identity{};
     bool _hasCallouts{}, _hasPropertiesBody{};
-    std::shared_ptr<const SourceDisplayMap> _map;
-    std::vector<SemanticElement> _elements;
-    std::vector<SemanticParagraph> _paragraphs;
-    std::vector<SemanticNavigation> _navigation;
-    std::vector<SemanticHeading> _headings;
-    std::vector<StyleRun> _runs, _sourceRuns;
+    SemanticDisplayMap _map;
     // Optional document-level state keeps native graphs out of ordinary inline
     // values and unrelated controls. No SDK/host resource belongs to semantics.
     std::shared_ptr<Detail::SemanticExtensions> _extensions;
-    // Where each top-level block's output starts, so the next revision can
-    // reuse unchanged blocks. Library-private; never part of the published values.
+    // The records, display text and spans: one immutable body per top-level block, shared with the publications before
+    // and after this one, behind a two-level index (library-private; DxUi.SemanticExtensions.h).
     std::shared_ptr<const Detail::SemanticProjectionIndex> _projection;
     std::size_t _sourceBlock = MarkdownNoNode;
     friend class SemanticBuilder;

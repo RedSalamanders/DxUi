@@ -11,5 +11,6 @@ void TestPointerHitWindowResultNeverOutlivesItsControl();
 void TestPointerHitWindowUnreportedControlIsNeverReused();
 void TestPointerHitPlainLabelsAreNotPrepared();
 void TestPointerHitWindowCursorQueryUsesTheDeliveredPoint();
+void TestPointerHitHeldMoveReusesItsCursorQuery();
 void TestPointerHitWindowReportsWhyReuseIsOff();
 void TestPointerHitLabelSubclassAndReplainedLabel();

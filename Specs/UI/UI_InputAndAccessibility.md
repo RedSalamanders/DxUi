@@ -795,6 +795,254 @@ that control's own items (a tree's items by id, a grid's rows and cells), and a 
 rectangles in paint order. A diagnostics counter of what resolutions examine, and a check of the tables against a scan
 of the records, back the tests.
 
+#### Incremental publication
+
+A published snapshot never changes: UI Automation threads read it through a `shared_ptr<const>` without a lock, and every
+later publication is a new generation. A generation may share with the one before it everything its changes did not touch
+(performance plan `W8.2`). Its records are reached through a chunked spine: a vector of pointers to chunks of 32 pointers to
+records. A whole build moves its record vector into one shared block and points the spine into it; a successor copies the
+spine (one pointer per 32 records), clones the chunk of each record it replaces, allocates only the replaced records and
+shares the structure tables (paths, addresses, the path index) and, when no geometry moved, the bounding rectangles and their
+index. Nothing reachable from a published generation is written again. A provider that holds an old generation reads that
+generation exactly as it was published, whatever the owner publishes after it; a record, chunk or table lives as long as any
+generation holding it does: the published one, the event baseline, a root-swap stand-in, a queued notification or a client's
+provider or text range. A block of records from a whole build stays alive while any of its records is still shared, so
+replacing records one by one holds at most one older copy of each until the next whole build; a record that owns heavy
+storage (a text, grid, tree or tab part, a shared text buffer, a string of more than 256 units) is therefore allocated on
+its own at the whole build and is not part of the block, so a replaced field record goes, with the text it owns, with the
+last generation that reads it (performance plan `W9.7`).
+
+What the library holds, and until when (performance plan `W9.7`). Beside the published generation, which UI Automation
+threads read through the atomic pointer, the library holds the event baseline (the generation the next raise diffs against),
+a root-swap stand-in until the publication after the swap, and a window host's queued notification until it is delivered; a
+client holds a generation through each embedded provider and text range it keeps (they pin the generation they were created
+from; a window host's providers pin none). In steady state the event baseline is the published generation itself: an embedded
+view makes it so at every `UpdateAccessibility`, a window host when its queued publication drains. UI Automation announces no
+listener leaving, so an embedded view reads it where it next acts, at a provider call or at `UpdateAccessibility`: when no
+client of the desktop listens (the client gate's answer), the owed delta from the baseline to the published generation, which
+belonged to a listener that is gone, is dropped, and the baseline becomes the published generation, so the older generation
+is held by no more than the clients that kept a provider or range of it. A listener that returns reads the state through its
+queries and hears what changes after it, once; what changed while nobody listened, and what was owed to the listener that
+left, is not raised. This runs on the owner thread, which owns the baseline; it never touches the published pointer, so a
+read on another thread keeps the generation it loaded, and a provider or text range handed out earlier keeps answering
+from the generation it pinned or from the current one, as before. A window host does not collapse its baseline this way:
+its drain raises from it and advances it (`W8.1`'s older case, a lost event after another process listened and stopped, is
+unchanged). With one client, after one value change on `FX12`'s 10,000-control form, all generations held together are
+1.001 times one generation (6,588,281 B; the generation before adds 6,055 B if a client holds it), and a 64 Ki-unit text
+field whose text is in the whole build and then changes leaves no copy of the old text in the published generation.
+
+What a change marks for the next publication of its host (owner thread):
+
+| Mark | Raised by | Next publication |
+|---|---|---|
+| Name | `Control::Assign` with `SemanticName` (accessible name, help text, automation id, a label's text, a button's text) | Re-reads that control's record, and a label's mnemonic target's |
+| Value | `SemanticValue` (a slider's, progress bar's or splitter's value and range, a field's text) and the library's own value paths (`Slider` steps, a `Splitter` preview, `TextField::SetText`) | Re-reads that control's record |
+| Focus | `ControlHost::SetFocusControl` moving the keyboard focus | Re-reads the records that lost and gained focus, and the focused element |
+| Geometry | `Control::SetBounds`, every library hit-test change of a control (`Affects::Hit`, a splitter's separator) and a painted assignment that declares no semantic aspect | Re-reads the records in the control's subtree whose content follows bounds through the library's geometry (text-capable controls, rich text, grids, trees and a field's reveal button: selection rectangles, visible ranges and rows), the marked tab control's own record (its header offset follows its width), and rebuilds every bounding rectangle and scroll scope once |
+| Scroll | A `ScrollPanel`'s scroll offset, a `Grid`'s or `Tree`'s wheel scroll, and the scrollbar gestures of all three: a page step, a thumb drag, their press and release (`W8.3`) | For a `ScrollPanel` that is a scroll scope of the published generation: recomputes the scroll scopes' translations and clips, re-reads no record and shares every rectangle. On any other control, or together with a geometry mark, it is that control's geometry (a `Grid`'s or `Tree`'s record, whose rows follow its scroll, and every rectangle). Never coalesced: published at the next flush or update. A scrollbar's own hot, pressed and dragging state is not published: its repaint declares nothing, and a press on the control that already has the focus marks that record's focus. Left out: a `Grid`'s or `Tree`'s keyboard navigation, which moves the focus or the selection and scrolls it into view, publishes as that focus and selection change |
+
+What a resize changes in a library control reaches the snapshot through a re-read record of that list, through the
+children the control lays out with `SetBounds`, or through a mark the control makes itself: a `Splitter`'s range follows its
+extent and its `OnBoundsChanged` clamps its position, so it marks its value there. A slider's or progress bar's record does
+not follow its bounds, so a moved pane of sliders re-reads none (`TestAccessibilityIncrementalPaneOfSliders`: 8, 40 and 200
+sliders, every move incremental). The repaint a model owner makes for its own geometry (a `Grid` or `Tree` clamping its
+scroll to new bounds) is a marked geometry move of that owner, a layout request (`FlexPanel`, `FormField`, `FormPanel`)
+reaches the snapshot through its children's `SetBounds`, and a `TabControl`'s resize changes no tab, title or selection: all
+are declared, so a resize of any of them is incremental. Every `OnBoundsChanged` override of the library, and a `Grid` and
+a `Tree` with rows, is resized narrower and wider with a client interested: two incremental publications each, no whole
+build, each equal to a whole build (`TestAccessibilityIncrementalResizeOfEveryBoundsOverride`). A control of an application
+whose `OnBoundsChanged` changes what its record publishes (a name, a value, a state) declares it through `Control::Assign`
+with the semantic aspect, as any other change of its record.
+
+A control that lays out elements of its own inside its bounds (a `TabControl`'s headers, a `Grid`'s cells, a `Tree`'s rows,
+a `ComboBox`'s popup, a masked field's reveal button) moves them when its name or value changes: a retitled tab moves the
+headers after it. A name, value or focus mark on such a control also rebuilds every bounding rectangle
+(`TestAccessibilityIncrementalTabTitleMovesHeaderRectangles`). Composites of child controls (`StatusStrip`, `RadioButtons`,
+`ColorPicker`, `NumericStepper`) position their children with `SetBounds`, which marks each child's geometry, and a
+`PageIndicator` publishes one record with its own bounds; a `Menu` is its own popup host.
+
+A host keeps at most 32 marks. A geometry mark that finds them full collapses every geometry mark into one on the deepest
+common ancestor of the marked controls (a layout that moves a pane of 40 controls marks their parent once), counted in
+`accessibility.geometryMarksCollapsed`; the publication then re-reads the follow-bounds records of that ancestor's subtree and
+rebuilds every rectangle. Only marks that still overflow after collapsing (more than 32 controls marked for name, value or
+focus) make the publication whole.
+
+A native window that no client is interested in is dirtied once: the first mark refreshes it, finds nobody, and later marks
+are recorded without taking the window's target again until a client listens or queries (`accessibility.marksWhileDormant`).
+A client that arrives then reads the current values and bounds, built from the recorded marks or whole
+(`TestAccessibilityIncrementalMarksWithoutClientStayCurrent`). Marks belong to one attachment: registering or unregistering
+a window host's target, attaching or disconnecting an embedded view's accessibility and dropping the retained snapshot (a
+hidden host, a device loss that retires it) clear them and owe the next publication a whole build, so a flush requested
+before a detach never silences the next attachment (`TestAccessibilityIncrementalFlushRequestAcrossReattach`).
+
+Geometry-only publications are coalesced in time. A publication that follows from marks (a window host's posted flush, an
+embedded `UpdateAccessibility`), would be incremental, and whose marks are all geometry is published at most once per 100 ms
+of the host's clock (the dispatcher's on a window host, the application's on an embedded view), plus once when the layout
+settles; the others are deferred (`accessibility.geometryPublicationsDeferred`). A name, value, focus, state or structure
+change publishes at once and carries the deferred geometry with it, as does a client's request (a root provider request, a
+query on the owner thread, a query from another thread that asked the owner to publish): it is answered from current state, never deferred, and counted apart
+(`accessibility.queryPublications`). One that carried a geometry change counts as the host's last geometry publication (the
+100 ms run from it) and spends the deferral it published
+(`TestAccessibilityIncrementalClientRequestAnchorsTheInterval`). No timer is added: a deferral asks the host's existing
+frame schedule for a wake.
+
+A provider query that publishes only geometry preserves the semantic event state of its predecessor. When a publication
+has already exposed a semantic change or queued text notifications are pending, the host drains those events before it
+defers later geometry. A geometry publication made during that drain still starts the coalescing interval.
+
+- A window host defers only while it presents frames, by the frame schedule's own predicate (`HostPresentsNoFrame`: no
+  window, presentation turned off with `SetNativePresentationVisible`, the window hidden or minimized, hidden through an
+  ancestor, no dispatcher). A host that presents no frame publishes every move at once, and one that stops presenting with
+  a deferral pending publishes it then: every way of holding the schedule ends in its dispatcher subscription, which
+  publishes a pending deferral whenever the schedule is held, and the hide, minimize and presentation-off paths publish it
+  explicitly; no wake is held for it (`TestAccessibilityIncrementalNoFrameHoldsNoDeferral`,
+  `TestAccessibilityIncrementalNativeGeometryCoalescing`). A presenting host wakes at the earlier of 32 ms after its last
+  deferral (its flushes follow every frame of marks, so 32 ms without one is a settled layout) and 100 ms after its last
+  geometry publication, and posts its flush then. A deferral is dated by the host's clock when it is made, except that a
+  clock still reading the time of the host's last wake or of the dispatcher's last periodic tick (between periodic ticks every
+  reading is the earlier tick's) dates it at the host's next wake with a later clock: the deferral happened after that
+  reading, so a tick gap of 32 ms or more never settles a layout that moved in it. Such a settle comes up to one wake
+  interval later than 32 ms after the deferral (a frame on a paced host, a periodic tick on an unpaced one), never later than
+  the 100 ms interval's wake (`TestAccessibilityIncrementalPacedAnimationCoalescesGeometry`). A hidden window with a listening
+  client therefore pays a publication for every move the application makes (about 11 ms each at 2,000 controls with one
+  client): it presents no frame to coalesce
+  against and its schedule does not wake, and a deferral it held would leave a client reading stale bounds for as long as
+  it stays hidden, which can be indefinitely. Moves an application makes while its window is hidden are rare (a layout
+  before the first show, a restore), so correctness wins there.
+- A client's query on the owner thread (a provider call the window's own thread answers) publishes a pending deferral
+  first and reads the current bounds. A UI Automation client's calls to a native window run off the owner thread and read
+  the published snapshot: during a deferral a query reads the bounds of the last publication, and it posts the window's
+  flush to the owner thread (once for a burst of queries, dropped after a detach by the flush's attachment cookie), which
+  publishes the deferred geometry at the owner's next message turn. A client therefore reads bounds at most 100 ms behind a
+  moving layout, and current once the owner has run one message turn after its query
+  (`TestAccessibilityIncrementalClientQueryDuringDeferral`).
+- An embedded view reports an animation request due at once while a deferral waits: the published deadline of the
+  embedding contract. Its next `UpdateAccessibility` with no geometry mark since the deferral publishes, as does one 100 ms
+  after the last geometry publication. Every other outcome of an update ends the wait: an update that publishes, or that
+  returns without publishing for any reason (nobody listens and no client asked, accessibility disconnected, the view hidden
+  or detached, input not yet coherent, a failure), leaves the request as the rest of the schedule makes it, so no state
+  keeps a request due with nothing to publish (`TestDeferredRequestEnds`). The marks stay, and the next update that
+  publishes carries them; until an application calls `UpdateAccessibility` again, the view keeps the bounds of its last
+  publication, as for any change it has not updated.
+
+So bounds a client reads while a layout moves are at most 100 ms old, and current once the layout settles: on a presenting
+window host at its next wake, on one that presents no frame at once, and on an embedded view at the application's next
+`UpdateAccessibility` while a client listens or has asked (with no client, a view publishes nothing until one asks, which
+then reads the current tree) (`TestGeometryPublicationsCoalesce`). On FX12's form shape
+with one client, a frame moving every control publishes in about 11 ms at 2,000 controls and 280 to 540 ms at 10,000
+(Release, WARP; a whole build costs about three times as much), and a deferred frame in under 0.01 ms with no allocation,
+which is why only a settled or 100 ms-old layout is published
+([W8.2 receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W8.2/README.md)).
+
+Geometry is published through the host's geometry path, not through `Control::Affects`: what moves a bounding rectangle
+the snapshot reads is either a bounds change or a move of the host's interaction or hit revision, and each library site
+that moves them for one control marks that control's geometry. A state (`SemanticState`: a role, focusability, a toggle,
+masking), every whole-window mutation (`RefreshWindowHostAccessibilitySnapshot` without a mark, `RefreshAccessibilitySnapshot`,
+visibility, enabled state, the tree's structure, a model change) and a mnemonic target change build the whole window. So
+does a publication whose marks cannot be followed: more than 32 marks or than a quarter of the records, a marked control no
+longer at its path, a grid that carries rows a client requested, a changed scale or embedded placement, and any change the
+host cannot account for. The host accounts for a change when every move of its interaction and hit revisions since the last
+publication was a marked one, it can see every attached control's hit testing (no control outside the library that does not
+report its hit changes), and every invalidation since was a declared one: an assignment's paint or layout route, a bounds
+change, a focus-ring change, or the repaint of a control that reports all of its own record changes (exact `Slider`,
+`Splitter` and `ProgressBar`; a class derived from them is not one). A handled key or pointer release on such a control
+raises no whole-window republish on a window host, since the control marked what it changed; on any other control it still
+does. Any other invalidation, for example a hover or an animation of another control, makes the next publication whole, as
+every embedded preparation made it before. A whole build is what an incremental publication must equal: every incremental
+publication of the parity scripts, of FX6 and of the item's tests is compared field by field with a whole build of the same
+tree at the same moment (`DebugSetAccessibilityIncrementalVerificationForTest`), with no difference allowed. In Debug the
+Accessibility, Control and Embedded test programs turn that verification on for every test they run and fail on any
+difference, printing the publications verified per suite (`[W8.2-VERIFY]`).
+
+Events compare generations. Two generations that share their structure hold the same controls at the same ordinals, so the
+event diff, the structure check and the selection diff skip every record and every chunk both hold, and compare the others
+in the order a whole build's diff compares them: a successor raises exactly the events a whole build of the same frame
+raises, in the same order, for the same clients, with the same senders and old and new values, focus and structure events
+included (`TestAccessibilityIncrementalEventsEqualWholeBuilds`).
+
+A `Splitter` drag previews without a whole build: each preview marks the splitter's value and geometry, so a client reading
+mid-drag reads the separator's current position and rectangle, and the frame raises at most the RangeValue change. This holds
+when the application lays a pane out from the splitter's change: the pane's moved controls collapse into one geometry mark. The
+coalescing is the host's own: an embedded view publishes once per `UpdateAccessibility`, a window host once per posted flush,
+whatever number of moves came between. The release (the commit), a keyboard step and a cancellation build the whole window once,
+after the application laid its panes out for the final position.
+
+The event baseline of a window host: a publication made by a query (not by the queued drain) that only unheard changes led
+to, changes made while no client was requested and none listened, becomes the event baseline itself. Nobody is owed their
+events, and a client that starts and queries reads them; left in place, the baseline would hold a state no client saw last,
+and a change back to it would raise nothing (`TestAccessibilityIncrementalLostEventAfterListenerLeft`). A batch that mixes
+heard and unheard changes keeps the baseline, and the drain raises both, the unheard ones redundantly.
+
+A composition previewed in a field publishes the previewed text: the composition string is part of the field's document
+and value while it is composed, as in a Windows edit control, and the active composition range reads its span of that
+text; the commit publishes the committed text (`TestCompositionPreviewPublishesThePreviewText`).
+
+#### Record build cost
+
+What a build reads per control is bounded by that control (performance plan `W8.3`):
+
+- Labels. The walk that counts a build's records also indexes every `Label` with a mnemonic target among the controls it
+  enters, by target, in tree order. It does not enter a hidden control, nor a child whose path is too wide for a record: such
+  a subtree less than 16 levels below the root is kept with its place in tree order, and its labels join the index the first
+  time a record's name looks a label up in that build. A whole build therefore reads below a hidden control only when some
+  record's name lookup would have searched there, and then each such subtree once (`accessibility.hiddenLabelReads`); a build
+  whose names need no label reads nothing below one. The name a lookup finds is the one the label walk found: the first label
+  with text, in tree order, from the root to 16 levels below it, hidden labels included; no build walks the tree per control.
+  A successor uses the index of the generation it shares its structure with, and builds whole when a name it reads looks a
+  label up in an index without the hidden labels. A label's new target is a whole-window change, and a label's text change
+  re-reads its target's record, which reads the label's current text.
+- Control types. Each library control class records its kind when it is constructed (a class derived outside the library
+  carries the kind of the library class it derives from), and UI Automation tests that kind where it used `dynamic_cast`.
+- Text. A record publishes a text control's own immutable buffer (the shared text of the IME copies item, `W8.5`): a
+  `TextField`'s and an editable `ComboBox`'s value and TextPattern text, and the focused control's native text-input cache,
+  are borrowed, never copied. Only a `RichTextEditor`'s source, which lives in its piece tree, is flattened into a copy.
+- Record parts. A record is a hot core (identity, path, names, states and flags) plus a part for each kind of content its
+  control has: text and selection, range values, a grid's rows and cells, a tree's rows, a tab control's tabs. A label, a
+  button or a check box carries no part. Parts are written only while their record is built and shared with it afterwards.
+  A record without a part reads an empty part made when the program starts, so a read, on any thread, allocates nothing.
+- Memory. `accessibility.snapshotBytes` (per whole build) and the retained-cache row `Accessibility.snapshot` (per published
+  generation) count everything a generation holds on the heap, each block once: the snapshot, its records (the whole build's
+  block, each record a successor allocated on its own, the chunks and their spine) with the strings and parts each owns and
+  the parts' own storage, the rectangles, the scope table, the label index, the paths and the address and ordinal tables. A
+  text buffer counts where the generation alone holds it (one its control still shows is the control's), a buffer two fields
+  of a record share once; a rich editor's semantic document and a tree's prepared rows are their controls'. On x64 Release the
+  count equals the bytes the heap frees when the generation goes; Debug containers add their proxies, which it leaves out.
+  Two figures per control, never one: a non-text record's own bytes, its hot core and the parts it holds (none), are 376 B
+  (gate `W9.7`: at most 512 B); what a non-text control costs in a generation all-in is 574 B on `FX12`'s form (658 B averaged
+  over the whole form, whose text fields add about 994 B each): the record 376 B and the rest of its share of the record
+  block, spine and chunks, the name strings, the bounding rectangles and scroll scopes, the path index and the address,
+  ordinal and fragment tables, which the receipt lists per control. The 376 B is not what a control costs.
+- Container-relative bounds. A fragment's rectangle is kept in the content coordinates of its scroll scope, the content of
+  the nearest `ScrollPanel` around it (scope 0 is the window), as its control reports it. Each scope holds the translation from
+  its content to the window and the clip of every viewport it is drawn through, as the build met them. A `PopupLayer`'s
+  content is overlay content: the overlay pass draws it with the offsets of the `ScrollPanel`s around it but through none of
+  their viewports, so its scope translates by those offsets, clips by none and shows while the layer is drawn. An open
+  `ComboBox`'s popup is not such a scope: it is part of the combo box's own rectangle, which the viewport around the box
+  clips with it, so the part of an open popup past that viewport is published clipped (open). A client's bounding rectangle,
+  hit test and offscreen state resolve the rectangle through its scope when they are read; a scope scrolled or clipped out of
+  view resolves to none, exactly as the build left such a rectangle out before. A scroll marks its panel's scroll (see the
+  table above): the next publication recomputes the scopes from the panels' current offsets and viewports and shares every
+  record and rectangle. A scroll is published at once, never held by the coalescing of geometry-only publications: it costs
+  the scope table alone, and a `Grid`'s or `Tree`'s wheel scroll one record and the rectangles.
+- Paths. A successor reaches each control it re-reads down that record's path by child index, as a whole build reaches
+  it, and finds a marked control that holds a record by its address in the previous generation, then down its path; only a
+  marked control without a record (a plain panel) is found by searching upward. It reads the depth of each control it
+  resolves, not its siblings, so an incremental publication never reads more of the tree than a whole build of it
+  (`accessibility.pathChildReads`): on `FX12`'s form shape a layout moving every control reads 831 children at 2,000
+  controls and 4,031 at 10,000, where the upward search before it read 430,911 and 10,154,911.
+
+The verification of every incremental publication compares the record parts, the label index, the scopes and every
+rectangle both as stored and as resolved. On `FX12`'s 10,000-control form with one client a build makes no label walk, no
+`dynamic_cast` and no text copy (work counters `accessibility.labelLookupWalks`, `dynamicCasts`, `textCopies`), where the reads
+before `W8.3` (`DebugSetAccessibilityLegacyRecordReadsForTest`) make 6,000 walks of the 10,000 controls, about 6 x 10^7 casts
+and 4,000 copies; a wheel notch over the form publishes with no whole build and re-reads no record
+(`accessibility.scrollScopeUpdates`). `FX3`'s 100 wheel notches over its `Grid` publish incrementally, re-reading the grid's
+record alone (`TestFx3WheelBuildCost`, `TestFx12FormBuildCost`, `TestLayoutSuccessorPathReads`, `TestHiddenSubtreeReadOnlyForALabel`,
+`TestScrollbarGesturesPublishAsScrolls`, `TestOverlayContentInsideAScrollPanel`, `TestSnapshotBytesMatchTheHeap`,
+`TestEmptyPartReadAllocatesNothing`, `TestAccessibilityRecordSweepEveryControl`;
+[receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W8.3/README.md)). A window host still builds the whole window
+after a handled wheel message.
+
 Buttons with acknowledged disclosure state expose ExpandCollapse, consistent state properties and
 state-change notifications. Expand/Collapse requests are idempotent against current acknowledged state,
 reject disabled controls and invoke caller behavior only when a change is requested. Caller callbacks
@@ -971,7 +1219,11 @@ child) stays inside that control and is not cached.
   such as the recovery retry, a message to another window of the thread, a non-client `WM_SETCURSOR`, which returns
   before touching the event) does not end it; that is safe only because every change a hit test reads moves the
   interaction or hit revision, which the key compares. A mouse message without a cursor query before it (a captured
-  pointer, a synthesized move) is an event of its own. `WM_MOUSEWHEEL` and the file-drop and diagnostic hit tests always
+  pointer, a synthesized move) is an event of its own. A move that a paced window host holds for the next presented frame
+  ([pointer-move pacing](../Rendering/Rendering_Win32Host.md#pointer-move-pacing), W3.7) keeps its event's result until it
+  is dispatched: the owed frame the move renders first, and the paced frame or flush message that dispatches it, do not
+  drop it; merged moves keep the latest move's result. The key decides as for any reuse, so a change in between costs one
+  more walk. `WM_MOUSEWHEEL` and the file-drop and diagnostic hit tests always
   walk the tree. An `EmbeddedHost::DispatchPointer` call is one event: the hover update and the dispatch share its result.
   No result survives its event.
 - **One key.** The result is reused only for the same client point (in DIPs, exactly), the same root, the same interaction
@@ -1407,7 +1659,10 @@ proxies marshal actions to the owning STA. Raw foreign-thread actions fail inste
 Windows [provider threading contract](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/ne-uiautomationcore-provideroptions).
 
 Call UpdateAccessibility after changed preparation, placement or OS focus. Unchanged updates reuse the snapshot
-without allocation. Until a provider call first reaches the view during this attachment, and while the system reports no
+without allocation. A nested update on the same target during a snapshot build returns `S_FALSE`. If a model callback supersedes a build,
+the previous snapshot keeps its placement and preparation. The update raises no events for the incomplete build and
+returns `S_FALSE` unless it has a failure to report. Cleanup from a disconnected target leaves a replacement attachment's state intact.
+Until a provider call first reaches the view during this attachment, and while the system reports no
 listening client, a changed update after the first (attaching) one only records its preparation and placement and returns
 `S_OK`: it builds nothing, however often the application calls it. Handing out the root (GetAccessibilityProvider) is not a
 request, since an application's bridge does that at attachment; a call of one of its methods is. The first request builds

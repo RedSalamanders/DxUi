@@ -113,18 +113,35 @@ units), one staged result and one published result per parser. Advance has an
 operation budget; source validation/copy/comparison and allocator work are not
 hard wall-clock bounds. Block transitions inspect one bounded physical line;
 reference finalization, block-tree compaction, construct lookahead, emphasis resolution and sorting are
-indivisible bounded work. An incremental revision (plan item W7.2, rules in [controls and
-layout](../UI/UI_ControlsAndLayout.md)) scans block lines, lexemes and inline leaves only from the enclosing top-level
-block to the next stable cut, imports unchanged top-level subtrees and their inline forests, and validates front matter
-only when its envelope may have changed. Imports are copies with shifted absolute ranges, so node, inline, lexeme,
-root and identity passes still visit every published record once per revision, and the owned source is one complete
-copy (prefix and suffix from the previous publication, the edit window from the piece tree). Work counters
-`rich.markdownBlockUnitsScanned`, `rich.markdownLexicalUnitsScanned`, `rich.markdownInlineUnitsScanned`,
-`rich.markdownFrontMatterValidations`, `rich.markdownRootTriviaUnitsScanned` (trivia lines of the root partition;
-unchanged ones are copied), `rich.markdownReferenceUnitsRead` and their copy counterparts record it; on `FX8` each of
-these source reads of a one-character insert stays within the enclosing block plus the next. Link reference
-definitions are the remaining whole-document source read: a top-level block holding one is scanned, and every
-definition is collected, on every edit. Lexical reference recognition examines at most
+indivisible bounded work. A parse keeps its source and records as one immutable block per root partition entry behind a
+two-level index (plan item W7.1, rules in [controls and layout](../UI/UI_ControlsAndLayout.md)), and an incremental
+revision (plan items W7.2 and W7.1) parses a window of top-level blocks: from the enclosing block back to one the
+recognizer began with nothing open, on to the first old block where it again has nothing open. It scans block lines,
+lexemes and inline leaves only there, shares every other block with the previous parse by pointer (no node, inline,
+lexeme or source unit of it is copied or visited), rewrites only the index leaves holding the window and the root, and
+validates front matter only when its envelope may have changed. Work counters `rich.markdownBlockUnitsScanned`,
+`rich.markdownLexicalUnitsScanned`, `rich.markdownInlineUnitsScanned`, `rich.markdownFrontMatterValidations`,
+`rich.markdownRootTriviaUnitsScanned` (trivia lines of the root partition; shared ones add none) and
+`rich.markdownReferenceUnitsRead` record the scans; on `FX8` each of these source reads of a one-character insert stays
+within the enclosing block plus the next. Two counters record what a parse copies. `rich.markdownSourceUnitsCopied` is
+the UTF-16 units it writes into its own text: its window, and each small block's own copy (a block keeps its parse's
+buffer only if it uses at least half of it); on `FX8` at most the enclosing top-level block plus the next.
+`rich.markdownBytesCopied` is the bytes it writes into its publication beyond the blocks it rebuilt (index
+leaves, root, the storage object and the document-wide tables): on `FX8` at most 24 KiB per insert, measured at most
+3,624 bytes. That 24 KiB is committed for `FX8`; the index root grows with the number of blocks, and a document at the
+editor's cap made of the smallest blocks (about 65,500 blank lines, one block each, 1,024 leaves) writes 68,584 to
+71,288 bytes per insert, mostly its 64 KiB root (the most where an insert rebuilds two index leaves: at the document's
+end or on the last block of a leaf), a limit the developer accepted on 30 November 2026. No node, inline or lexeme of a block outside the window is copied: by construction
+the parse shares the previous parse's block objects, and the tests compare them by pointer (each block of the previous
+parse outside the window is the block at the same place of the new one); there is no counter of copied nodes or leaves.
+The identity pairing of a window's old and new nodes reads old nodes, counted as `rich.markdownPairingOldNodesRead`,
+and a gap whose old nodes are not in source order (a link reference definition followed by text in the same paragraph
+puts them out of order) is first indexed by source start, counted as `rich.identityMapNodes`: the pairing reads at most
+2 * old + 2 * new * (ceil(log2(old + 1)) + 4) old nodes per parse and at most 2 * (ceil(log2(old + 1)) + 4) + 16 in one
+unit of work, in any order of the old nodes. An edit that changes a link reference definition, a footnote label or the
+spelling of a footnote reference parses the whole text again, counted as `rich.markdownInlineFullReparses`; an edit of a
+footnote definition's body that keeps its label is a window parse. Link reference definitions and footnotes are the
+remaining document-wide effect of an edit, and the first parse of a document is always whole. Lexical reference recognition examines at most
 33 source units per candidate and uses a fixed sorted standard-data table.
 Native tests bound scanner/root/index/reconciliation steps by
 16 * (current source units + previous source units) + 32. M3 adds global-reference,
@@ -244,7 +261,7 @@ the record; its cost is an increment, with no allocation, lock, I/O, worker or t
 frames keep their contracts. A reading is per thread: work another thread does is in that thread's record. Counters only
 grow; a test measures an action as the difference of two readings (`WorkCounterScope::Delta`). Counters are grouped by
 subsystem, each group a list kept in alphabetical order: frame, wakes, resources, text, popups, lists, rich,
-accessibility and layout, and a reserved memory group. A new counter is one line in its group's list and is then present in every
+accessibility, layout and memory. A new counter is one line in its group's list and is then present in every
 snapshot, delta and receipt.
 
 - **Frame and walks.** `paintExecutions` counts each control whose `Paint` a host, `Panel` or `PageHost` dispatched;
@@ -256,7 +273,12 @@ snapshot, delta and receipt.
   of a `Label` with neither a mnemonic nor a typography override; both are 0 since W2.9.
   `preparations` and `composites` count embedded preparations that painted and compositions; `renders` and `presents`
   count native render passes and swap-chain presents; `pixelsPainted` adds the device pixels a preparation or render
-  cleared and repainted (the dirty rectangle of a partial native frame). `drawCalls` counts Direct2D draw calls (every
+  cleared and repainted (the dirty rectangle of a partial native frame, the area of an embedded preparation's paint
+  region). `paintRegionRects` counts the region rectangles embedded preparations repainted alone and `paintRegionFull`
+  the embedded preparations that repainted the whole view; `paintCulled` counts visible children a panel did not paint
+  because their painted extent missed the paint clip, `clipPushesSkipped` the viewport clips a `ScrollPanel` did not push
+  because the paint clip already lay inside its viewport, and `inkEscapes` the controls whose paint first drew text
+  beyond their bounds plus reach ([paint region](#paint-region)). `drawCalls` counts Direct2D draw calls (every
   `Draw…`, `Fill…`, `Clear` and `BlendImage` call DxUi makes on a device context). Only the counting wrappers below
   increment it, so it is populated only where a test executable installs them and is 0 everywhere else, shipping builds
   included. `shadowPasses` counts shadow effect passes drawn for elevated surfaces (popups, cards, dialogs).
@@ -273,11 +295,37 @@ snapshot, delta and receipt.
   `RequestAnimation()` asked for, which the library's own controls never make, and `tickDiscoveryWalks` those an embedded
   root installation asked for; `tickHeldWhileHidden` counts requests that came due while their native host was hidden
   and fired once on its show; `tooltipTargetValidations` counts the wakes that resolved a tooltip's target again (a
-  hit-test walk and a title lookup, not a `Tick`).
+  hit-test walk and a title lookup, not a `Tick`). [Unseen motion](../Rendering/Rendering_Win32Host.md#unseen-motion):
+  `tickHeldUnseen` counts motion requests found outside every viewport and held, `tickCatchUps` the `Tick` calls a frame
+  made before painting for motion shown again (each also counted in `tickRequesters` and `tickCalls`), `motionSeenRefreshes` the tests of every motion request after a revision
+  that can show or hide a control moved (none while nothing such moved), and `catchUpLayoutRepeats` the layout passes a
+  catch-up `Tick` made a frame repeat (0 for the library's motion).
+- **Frame pacing** ([window hosting](../Rendering/Rendering_Win32Host.md#frame-pacing)). `pacedFrames` counts native paced
+  frames that sampled the compositor clock and ran the schedule; `presentsWithoutCredit` counts presents made without a
+  frame-latency credit (0 on every path); `pacerDeferredPaints` counts `WM_PAINT` deferred to the next credit;
+  `pacerExcessUnits` units absorbed because a credit was kept for a present that returned a status other than `S_OK` whose
+  frame had queued after all; `presentStatuses` presents that returned a success status other than `S_OK` (the credit is
+  kept);
+  `pacerStaleFrames` paced-frame messages ignored because their request was cancelled or belongs to an earlier chain or
+  attachment; `pacerWaitTimeouts` waits that saw no retired frame within their timeout (a stalled compositor);
+  `pacerSynchronousTimeouts` synchronous renders that found no credit within their bound and did not present;
+  `pacerStatsFallbacks` frames sampled at the current time for want of compositor statistics; `pacerTargetsOutOfRange`
+  frames sampled at the current time because the compositor's target lay more than three periods ahead (or its period was
+  implausible); `pacerInvariantViolations` (Debug) pacer transitions that left a deferred paint with no wake (0 on every
+  path); `pacerUnavailable` chains
+  without a waitable object; `pacerTeardownOrderViolations` chains released while their pacer still held its wait or
+  handle (0 on every path).
+- **Pointer-move pacing** ([window hosting](../Rendering/Rendering_Win32Host.md#pointer-move-pacing)).
+  `pointerMoveDispatches` counts native client pointer moves dispatched to the controls, at once or after waiting;
+  `pointerMovesNoFrame` those that left no frame owed; `pointerMovesCoalesced` moves a paced host kept pending
+  or merged into the pending one; `pointerMoveOwedRenders` renders a second move brought forward (the frame the previous
+  move owed); `pointerFlushesStale` posted pointer-move flushes ignored by their identity. `pacerInvariantViolations` also
+  counts a pending move left without a wake.
 - **Wakes by source.** `animationTimer` (the animation dispatcher's periodic `WM_TIMER`), `deadlineTimer` (its one-shot
   wake for the earliest deadline), `menuHoverTimer`, `paintMessage`
-  (`WM_PAINT`) and `embeddedAdvance` (each `EmbeddedHost::AdvanceAnimation` the application made while animation was
-  requested).
+  (`WM_PAINT`), `pacedFrame` (a paced-frame message from the pacer's thread-pool wait, stale ones included), `pacerTimer`
+  (the paced skip timer) and `embeddedAdvance` (each `EmbeddedHost::AdvanceAnimation` the application made while animation
+  was requested).
 - **Text.** `setTextRenderingParams` counts each `SetTextRenderingParams` call a host makes to bind or clear rendering
   parameters ([theme and typography](../UI/UI_ThemeAndTypography.md#text-antialiasing-and-rendering-parameters)).
 - **Resources.** Library code creates text layouts and formats, DirectWrite rendering parameters, geometries, stroke styles, brushes, gradient stop
@@ -299,8 +347,12 @@ snapshot, delta and receipt.
   retained layout (`text.textLayoutCacheHits`), each layout the table created and kept (`text.textLayoutCacheMisses`; also
   a `resources.textLayout` creation), each string drawn through `DrawText` because the table could not serve it
   (`text.textLayoutCacheBypasses`) and each one drawn through `DrawText` at the table's bound
-  (`text.textLayoutCacheOverflows`). `text.lineMetricsHeapFallbacks` counts text measurements with more lines than the
-  16-line stack buffer of line metrics.
+  (`text.textLayoutCacheOverflows`); each layout a region paint released (`text.textLayoutCacheRegionReleases`) and each
+  string laid out again at the very place a region paint released it from (`text.textLayoutCacheRegionRemisses`).
+  `text.lineMetricsHeapFallbacks` counts text measurements with more lines than the
+  16-line stack buffer of line metrics. A `Grid`'s [single-line cells](#grid-cell-glyph-runs) count each capture of a
+  layout's glyph runs tried (`text.gridCellGlyphRunCaptures`, refusals included), each `DrawGlyphRun` that draws a cell from
+  its runs (`text.gridCellGlyphRunDraws`) and each cell drawn with `DrawTextLayout` (`text.gridCellLayoutDraws`).
 - **Lists.** A `Tree` counts each model row it reads outside `Paint` (`treeItemReads`; `ITreeModel`'s default
   `FindVisibleItemById` scan counts its reads too), each `FindVisibleItemById` it asks of its model (`treeModelLookups`),
   each build of its [id index](../UI/UI_ControlsAndLayout.md#tree-item-lookup-and-model-notifications)
@@ -317,8 +369,8 @@ snapshot, delta and receipt.
   its whole non-empty source or display. The editor marks its `Document` (and every lineage that document later takes,
   through a reset, an adopted snapshot or an exchanged document), so copies out of any other `RichText::Document` count
   apart, as `otherDocumentBytesCopied` and `otherDocumentFlattens`: the small documents preparation builds for labels,
-  such as each line number of a numbered code fence in the Subtle presentation (one whole-document copy of a few units per
-  numbered line, per preparation of that fence; plan item `W7.6`). With no UI Automation client listening (with one, the
+  such as a line number or language badge of a numbered code fence in the Subtle presentation (one whole-document copy of a few
+  units per layout built, which is only a number or a language not built before; plan item `W7.6`, below). With no UI Automation client listening (with one, the
   accessibility event and snapshot still copy the document; see "Rich text-input snapshots" in the input contract), per
   input event in a 64 Ki-unit `RichTextEditor` (the event itself and both text-input synchronizations, not the
   preparation that follows), a one-character insert and an arrow key copy at most 1 KiB and no gated event (insert,
@@ -330,19 +382,41 @@ snapshot, delta and receipt.
   object it begins rather than carries (`diagramPreparations`), each prepared formula (`mathPreparations`, beside the
   `testRichMathPreparations` seam), each rasterized SVG strip (`svgRasterizations`, beside `testRichSvgRasterizations`) and
   the pixel bytes it uploads into image bitmaps, at creation with pixels or by `CopyFromMemory` (`imageUploadBytes`).
+  Math and diagram painting counts each relative-luminance evaluation its contrast decisions run (`luminanceEvaluations`), each
+  flowchart edge whose connector a paint drew (`edgesDrawn`) and each draw call that stroked one (`edgeConnectorDraws`), and
+  each math font read from DirectWrite (`mathFontReads`; plan item `W7.7`).
+  It counts each line number layout (`codeNumberLayouts`) and language badge layout (`codeBadgeLayouts`) of a numbered code
+  fence that it builds rather than takes from the layout cache; a prepared text layout counts each DirectWrite
+  `HitTestTextPosition` call that reads a caret box (`caretHitTests`). For tables (plan item `W7.5`) it counts each
+  width-independent cell measurement of the Subtle column sizing it prepares rather than carries (`tableProbeLayouts`),
+  each table cell layout it prepares for drawing rather than reuses or carries (`tableCellLayouts`), and the source units
+  it compares to decide whether a table's cells may be reused or its sizing carried (`tableReuseUnitsCompared`).
   Document layout counts each text chunk it lays out rather than reuses (`chunksLaid`) and each whole-document layout it builds (`wholeLayoutsLaid`). Each owner turn of a
   `RichTextEditor`'s cooperative content preparation counts `preparationTurns`.
-  A semantic build also counts the top-level blocks it reuses (`semanticBlocksReused`) and what it copies from the
-  previous publication for them: elements (`semanticElementsCopied`), display units (`semanticDisplayUnitsCopied`) and
-  all bytes copied, strings, spans, runs, records and source formats included (`semanticBytesCopied`). A build that reused blocks counts
+  A publication stores one immutable block per top-level block behind a two-level index, and a semantic build shares every
+  unchanged block (and index leaf) with the publication it was built from. It counts the top-level blocks it takes from
+  that publication instead of building (`semanticBlocksReused`) and the bytes it copies from the previous publication
+  (`semanticBytesCopied`): the index entries of the shared blocks in the leaves it re-chunks, the index root, the
+  shifted document-level math, image and diagram records and replaced heading slug tables. That no element or display
+  unit is copied is checked by pointer: the `FX8` gate requires every block outside the edit to be the previous
+  publication's own body, and its negative control (a builder that publishes a copy of each body it would share) fails it.
+  On `FX8` an insert copies at most 24 KiB there (about 12 KB measured on FX8 full), a figure committed for `FX8`: the
+  index root grows with the number of leaves. Measured at the editor's cap: a document with paragraphs publishes at most
+  about 4,080 top-level blocks (64 leaves, a 5,632 to 5,720-byte root, at most 12,688 bytes copied per insert); link
+  reference definitions publish 9,362 (147 leaves, a 12,936-byte root, every edit a whole build). A build that reused blocks counts
   `semanticIncrementalBuilds`; every other build counts exactly one cause: `semanticFullBuildNoPrevious`, `Presentation`,
-  `Footnotes`, `References`, `FrontMatter`, `Abbreviations`, `Capacity` or `Structure`. `identityMapNodes` counts nodes or
-  boxes inserted into an identity map to pair one revision with the next: the parser's old-node map (until incremental
-  parse reuse replaces it); semantic projection and semantic geometry pair by block range and order and add none.
+  `Footnotes`, `References`, `FrontMatter`, `Abbreviations`, `Capacity` or `Structure`. `identityMapNodes` counts the old Markdown
+  nodes the parser puts into the pairing index of a gap whose old nodes are not in source order: a gap in order is
+  searched by bisection in place and adds none, as on every `FX8` insert. Semantic projection and semantic geometry
+  pair by block range and order and build no identity map at all: by construction no such container exists there, and
+  they add nothing.
 - **UI Automation.** Each whole-window snapshot build counts `snapshotBuilds`, its control records (`snapshotNodes`) and
-  the bytes its per-control record arrays reserve (`snapshotBytes`, owned strings excluded). It counts the same builds as
+  the heap bytes the snapshot holds (`snapshotBytes`: everything a generation holds, each block once, as UI_InputAndAccessibility's
+  record build cost describes; the retained-cache row `Accessibility.snapshot` counts the same). It counts the same builds as
   the diagnostic `DebugGetAccessibilitySnapshotBuildCountForTest`, which remains. Text-range movement by word counts the
-  UTF-16 units it steps over (`wordUnitsVisited`), the enclosing-word search's walk from offset 0 included.
+  UTF-16 units it steps over (`wordUnitsVisited`), the enclosing-word search's walk from offset 0 included. A publication
+  a client's request forces (a root provider request, a query on the owner thread, a query from another thread that asked the owner to publish) counts `queryPublications`;
+  it is never coalesced.
 - **Layout.** Each `Control::Measure` with valid input counts a `measureCacheHits` (answered from the control's
   [measure cache](../UI/UI_ControlsAndLayout.md#measure-cache)) or a `measureCacheMisses`; each miss counts one
   `measureOverrideExecutions`. `measureCacheEvictions` counts misses that displaced a slot still valid for the control's
@@ -351,11 +425,24 @@ snapshot, delta and receipt.
   disagreements (a hit whose re-run measurement differed), which reveal a control that skipped `InvalidateMeasure`.
   `arrangedChildren` counts each child `SetBounds` an intrinsic owner's arrangement (`FlexPanel`, `FormPanel`,
   `FormField`) makes.
+- **Memory.** `controlHeapSizeReads` counts the `HeapSize` calls control object allocation makes, one for each block
+  allocated while an allocation sink is set and none otherwise
+  ([control object allocation](#control-object-allocation)). The [video memory](#video-memory) counters (`W9.2`):
+  `swapChainsReleasedUnseen` counts the native swap chains released because their window was minimized or hidden;
+  `deviceTrims` counts `IDXGIDevice3::Trim` calls on DxUi's own native device stack; `direct2dClears` counts
+  `ID2D1Device::ClearResources` calls (the native stack's trim and `GraphicsDevice::ClearCachedResources`);
+  `immediateContextFlushes` counts each `Flush` DxUi issues on a D3D11 immediate context it owns (a `ClearState` goes with it,
+  except for the `Flush` that submits a released chain's destruction where the trim is skipped). An
+  embedded view never adds to `deviceTrims` or `immediateContextFlushes`.
 
 Destruction is observed only by a test-owned `ResourceLifetimeTracker`, in storage the test supplies: while installed on
 a thread it holds one extra reference to each resource the helpers create there, and `Sweep` counts and releases those
 whose owners released them. Destruction therefore happens at the sweep instead of at the owner's release; nothing else
-changes. Objects beyond the storage are counted as overflow. Per-interval churn is `min(created, destroyed)` per resource
+changes. One creation is counted but never held: a native host's target bitmap over its swap chain's back buffer
+(`CountedCreateSwapChainTargetBitmap`), because `ResizeBuffers` refuses (`DXGI_ERROR_INVALID_CALL`) while any reference
+to a buffer remains. Before W3.6 the held reference made every tracked window-host resize fail and recreate the chain
+(the retained `FX10` window receipt shows one chain created per resize step); its destruction is not observed. Objects
+beyond the storage are counted as overflow. Per-interval churn is `min(created, destroyed)` per resource
 kind, summed over kinds, and is meaningful only under a tracker.
 
 Enforcement: `Tools/tests/Test-CountedCreation.ps1` (run by the tooling tests) fails on any occurrence under `src` of a
@@ -447,9 +534,13 @@ private.
 - **Events.** Input received (a `WindowHost` mouse, wheel, key or character message; an `EmbeddedHost` pointer, key or
   character dispatch), frame requested with its reason (the first request after each preparation begins), prepare begin
   and end (a native render pass; an embedded preparation that paints), present (a native swap-chain present) or composite
-  (an embedded composition), wake by source, and hit reuse off (a host stops reusing pointer hit results because a control
-  whose hit testing it cannot see attached). Each event site sits beside the work counter of the same moment where one
-  exists: renders and preparations, presents, composites and every wake source.
+  (an embedded composition), wake by source, hit reuse off (a host stops reusing pointer hit results because a control
+  whose hit testing it cannot see attached), and frame paced (a native paced frame's animation sample against the
+  compositor's target time, its refresh period and whether the hitch clamp applied;
+  [frame pacing](../Rendering/Rendering_Win32Host.md#frame-pacing)), and input dispatched (a native pointer-move dispatch
+  with the first and the latest move it absorbed, their arrival times, the number of moves and whether it left a frame owed;
+  [pointer-move pacing](../Rendering/Rendering_Win32Host.md#pointer-move-pacing)). Each event site sits beside the work counter of the
+  same moment where one exists: renders and preparations, presents, composites, paced frames and every wake source.
 - **Correlation and clock.** Every event carries a process-unique host number and a `QueryPerformanceCounter` timestamp.
   Each host numbers its inputs and its preparations; a preparation records the newest input received before it began, and
   its end, present or composite carry that number, so input-to-present for input *N* is the first present (composite) on
@@ -465,7 +556,9 @@ present exactly one present event (equal to the present counter), and each notch
 frame request and present (`TestTraceProviderPairsEveryGridScrollInputWithItsPresent`, Rendering suite). Where the desktop
 session may start a real-time ETW session, the same scenario's events read back through ETW equal the sink's records
 field for field (`TestTraceProviderEventsReadBackThroughEtw`); where it may not, that test records a capability skip.
-Input-to-present timing on hardware against `G8` is a separate, hardware-gated measurement.
+Input-to-present timing on hardware against `G8` is a separate, hardware-gated measurement
+(`TestPointerPacingInputToPresentOnHardware`, `DXUI_W37_HARDWARE_GATE=1`), judged for pointer moves from the first move a
+dispatch absorbed.
 
 ## Mandatory performance policy
 
@@ -784,8 +877,10 @@ paired sets above, their judges, bands and exact budgets, nor the ComplexUi benc
   processor's busy share (`NtQuerySystemInformation`); this process's own processor use; hence the busiest sibling of
   the measuring processor, other work on the measuring processor itself, and other processes' load in logical
   processors. Per-processor busy shares are not attributed to processes: without isolation the sibling's figure also
-  holds this process's own helper threads. Around each session the runner reads the `GPU Engine` running-time counters
-  and records the busiest engine of the measured adapter (by LUID) occupied by other processes, from per-instance deltas.
+  holds this process's own helper threads. Around each session of every purpose, load sensitivity included, the runner reads the `GPU Engine`
+  running-time counters and records the busiest engine of the measured adapter (by LUID) occupied by other processes,
+  from per-instance deltas; the study's own children (timing runs, synthetic load) start and end inside the window, so
+  an instance present in only one snapshot is left out. A load-sensitivity session's quiet runs are judged on that figure.
 - **Admission rule.** Receipts name the rule they were admitted under. `interference-interim-v2` (default, provisional):
   the preflight refuses a session when other processes keep more than a quarter of the logical processors busy (at least
   one; 8 on the 32-thread reference machine), leaving out the study's own processes (observer, runner, load children);
@@ -856,6 +951,73 @@ frames past the end of the list is not retained.
 | Median submission time | 3% | 1.69% | 0.83% | judged |
 | Median GPU frame time | 5% | 5.64% | 2.66% | advisory |
 | p95 GPU frame time | 5% | 9.05% | 6.90% | advisory |
+
+### Hardware attribution method
+
+Where a frame's time goes on a hardware adapter is recorded by the hardware attribution method
+(`performance-attribution.ps1`, `Tools/FrameAttribution.psm1`, native `DxUi.EmbeddedTests.exe --frame-attribution` and
+`DxUi.ControlTests.exe --present-attribution`). It is the `W0.7` receipt of the performance and motion plan and the input to
+the choice between retained painting (`W4`) and a DxUi-owned GPU backend (`W10.4`). It needs no kernel-trace rights.
+
+- **Matrix.** `FX5`, `FX3` and `FX12` at 1920x1080 and 3840x2160 (`FX5@fhd-144dpi` and `@uhd-192dpi`; `FX3@fhd` and
+  `@uhd-192dpi`; `FX12`'s dense screen, default and `@uhd-192dpi`, and its library-laid-out `@form-layout-10k` and
+  `@form-layout-10k-uhd`), each with a full frame (`ControlHost::Invalidate` with nothing changed) and a typical dirty
+  frame (the timed phase of `FX5` and `FX3`, one hover change on `FX12`), on the embedded host; and `FX12`'s dense screen
+  at both sizes on the window host.
+- **Passes.** Each case runs three fresh processes on the frame timing method's loop, each at least 10 s for a receipt.
+  *Timing* is that method unchanged: the frame's UI-thread CPU (preparation plus composition thread cycles, converted at the
+  time-stamp counter rate, which `QueryThreadCycleTime` counts in on x64; the report checks thread cycles per tick), the GPU
+  timeline from timestamps around preparation and composition, and the GPU's busy time: the per-process "GPU Engine"
+  performance counters' running time over the measured frames, readable without elevation. The timeline of a CPU-bound
+  frame includes the GPU waiting for the CPU's next submission, so GPU time is compared with CPU time through the busy time
+  wherever the counters exist. *Phases* installs the counting COM wrappers with a test-only
+  call-time record: the time inside `BeginDraw`, `EndDraw`, `Flush`, every Direct2D draw call and DirectWrite text layout
+  and format creation, per frame, with the `W0.1` counters (Direct2D draw calls, `Paint` executions, pixels painted,
+  preparations, layouts created). Preparation minus every wrapped call is DxUi's own code, with the C++ runtime and system
+  calls it makes. The pass is instrumented; its overhead against the timing pass is recorded, and its shares, not its
+  absolute times, are its result. *Sampling* runs a sampler thread of the test process that suspends the measuring thread
+  about every millisecond while it is inside preparation or composition, reads its instruction pointer and attributes the
+  sample to the module holding it: DxUi (the executable), `d2d1`, `dwrite` (with `textshaping`), `d3d11` with `dxgi` and the
+  user-mode driver (every module under the driver store), the C++ runtime, system (`ntdll`, `kernelbase`, `kernel32`,
+  `win32u`) and other. It is leaf-module, user-mode sampling: a sample in a system call lands in its user-mode stub, callee
+  time is never credited to a caller, and a blocked thread's samples are counted apart as waiting.
+- **Present.** On the window host the pass draws full frames of the non-activating test window, which sits off every
+  monitor, through the host's own `WM_PAINT`, and reads its render and `Present` wall times from the public frame metrics
+  (`SetFrameMetricSink`). `DwmFlush` after each frame lets the compositor take the frame first, so `Present` measures its
+  own cost, not a wait for a free buffer. The embedded host has no `Present`: its composition is the equivalent.
+- **Kernel sampling.** Each run probes the documented unelevated route once (`wpr.exe -start CPU`, cancelled at once if
+  accepted) and records the result with the command an administrator would run. Without kernel-trace rights the module
+  attribution is the in-process sampling above; no number is invented for what it cannot see.
+- **Machine state.** The power scheme is read, never switched: a receipt refuses unless High performance is already
+  active. A receipt also requires a hardware adapter, Release, x64, 10 s passes and a `Tools/Watch-BenchmarkHost.ps1`
+  preflight that the frame timing method's admission rule admits; the observer keeps running and each pass records the
+  host's load beside its own. Nothing takes focus. A smoke run relaxes these and says so.
+- **Clean passes, retries and resumption.** A pass is clean when at least 95% of its frames did work and the frame timing
+  method's admission rule (interference with the measuring thread, `interference-interim-v2` by default; earlier rules
+  selectable) admits it. Every embedded pass pins its measuring thread with the method's isolating form, which keeps the
+  measured process's other threads off the measuring core; the pass records whether isolation took effect. Admission is
+  judged on the interference the timing child recorded during the pass and on other processes' busy time on the measured
+  adapter. The sampling pass is judged on every indicator but the measuring thread's running share,
+  which its own sampler lowers by design; the window-host present pass, whose thread is not pinned, on other processes' load
+  from the observer against the rule's cap. Each pass records its indicators and admission, and the receipt names the rule.
+  In a receipt run an unclean pass is measured again once the host is quiet,
+  within a bound per pass and in all; every attempt and its load is recorded, and only clean attempts enter the run. After
+  every pass the run writes a checkpoint beside its raw reports; a later run may resume from it, reusing clean passes of the
+  same commit, build attestation, executables, adapter and driver, power scheme and run length, within a maximum age, and
+  records which run measured each pass. The receipt is published only when every case of the matrix has every pass clean; a
+  run of part of the matrix (the two decision cases alone, for example) writes a partial record, never the receipt.
+- **Decision reading.** For `FX12@uhd-192dpi` (the 2,000-control screen at 4K of budget `G5`) and
+  `FX12@form-layout-10k-uhd`, the receipt reads `W0.7`'s rule on the full frame: at most 4 ms of UI-thread CPU with GPU time
+  below it, more than 8.33 ms with `d2d1`, `d3d11` and driver submission dominating, or between. Dominance is read
+  inclusively, as the phases pass's share of the frame spent inside Direct2D calls (which contains DirectWrite rendering,
+  the runtime and the driver work those calls do) reaching half; the sampled leaf shares are recorded beside it. The two
+  regions the rule leaves open are reported as outside the rule. The decision is the developer's.
+- **Receipt.** `attribution.json` is a library measurement (`workloadOwner` `DxUi`, fixture `dxui-frame-attribution-v1`) with the
+  SHA-256 of every input source in `benchmarkInputs`, checked unchanged at the end of the run. It holds summaries only
+  (medians, means, shares, counters, adapter and driver, source commit, build profile and executables' hashes, power scheme
+  as read, idle preflight and host load); every raw per-frame
+  report stays in the build tree, named in the receipt with its SHA-256. Fixture code, the wrappers, the sampler thread and
+  the timers are test-only: no library path gains a timer, thread or query.
 
 ### Native accessibility scheduling and synchronization
 
@@ -1077,6 +1239,70 @@ another model, it keeps none. Layouts beyond the cells of the last paint, any la
 painting, and any rise in the painting path's allocations remain regressions that need developer advice. The
 accepted retention is bounded by the cells on screen, not by the model's size.
 
+Plan item `W9.4` ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)) restates that envelope for
+single-line cells. While it paints, a Grid keeps at most one entry per distinct value its last paint drew (keyed by value,
+format and box, as before). A single-line plain cell draws from the glyph runs captured from its layout and keeps no
+layout ([Grid cell glyph runs](#grid-cell-glyph-runs)). On `FX9` that is 575 B per visible single-line cell at 1280×720
+and 471 B at 1080p and 4K, against 13,091 B and 12,363 B when every cell kept its layout. A cell keeps its layout,
+about 18 KB, when its capture is refused, when its value is multiline, or when its caption is longer than 4,096 units.
+No layout is kept for hit testing. When the grid is hidden, detached or given another model, it keeps none of these.
+The released entries' run storage goes back to at most 64 spare run objects per Grid, which later captures reuse, so
+the storage the table keeps is bounded by the cells of the last paint plus those 64.
+
+### Grid cell glyph runs
+
+Plan item `W9.4`. The first paint of a retained single-line cell entry captures its layout's glyph runs through a private
+`IDWriteTextRenderer` (`src/Controls/DxUi.GridGlyphRuns.h`) and releases the layout. That paint and every later one
+draw the runs with `DrawGlyphRun` and the cell's solid brush, so colour stays bound at paint and a theme colour change
+recaptures nothing.
+
+What a capture stores:
+- per run: the font face (one reference per run; a Grid's runs share a handful of face objects), the em size, the baseline
+  relative to the layout's origin (unsnapped, in DIPs), the bidi level and the measuring mode;
+- per glyph: its index and advance, plus its offset only when an offset is not zero;
+- per cell: the layout's `widthIncludingTrailingWhitespace` and its box.
+
+Cell layouts are created in natural measuring mode with no pixels-per-DIP argument (`CreateTextLayout`, never a
+GDI-compatible layout). So advances and offsets are true DIPs, and no DPI, device or text-rendering-parameter change
+invalidates a capture. A font, typography or theme change that changes the text format re-keys the entry, as it re-keyed
+the layout.
+
+Each draw reproduces `DrawTextLayout` with the options the cell used (`D2D1_DRAW_TEXT_OPTIONS_CLIP | ENABLE_COLOR_FONT`):
+- the baseline's y is rounded to whole device pixels through the current transform and DPI, and x is not snapped, as
+  DirectWrite's draw of a layout does;
+- each run is drawn with the measuring mode the layout gave it;
+- the layout's box is clipped with a per-primitive axis-aligned clip, which is what the CLIP option does.
+
+On WARP this draws the same pixels as `DrawTextLayout` in Latin, right-to-left, CJK, combining-mark and fallback-font
+text at 96, 144 and 192 DPI, with ClearType on an opaque target and grayscale on a premultiplied one (0 differing
+pixels). A transform that is not axis-aligned rebuilds the layout for that one draw.
+
+A capture is refused when the layout draws anything but plain outline glyph runs:
+- more than one line (a single-line cell whose value holds a line break);
+- an underline or a strikethrough;
+- an inline object, a trimming sign included;
+- a drawing effect or a sideways run;
+- a colour font, or a face with bitmap or SVG glyph images.
+
+The refusal is part of the entry's state: the entry keeps today's layout and `DrawTextLayout` until it is released or
+re-keyed, and a capture is not tried again before then.
+
+The overflow check (the hover tooltip and `IsFocusedCellClipped`) reads the recorded width, so no layout is rebuilt for
+it. A Grid has no in-cell caret or selection.
+
+The runs belong to the `Grid._cellTextLayouts` registry row. That row counts the live entries and the spares, frees both
+on the registry's drop, and reports their bytes. `EmbeddedStatistics::retainedGlyphRunCells` counts the cells drawn
+from runs (`retainedTextLayouts` no longer counts them).
+
+The work counters are:
+- `text.gridCellGlyphRunCaptures`: captures tried;
+- `text.gridCellGlyphRunDraws`: `DrawGlyphRun` calls;
+- `text.gridCellLayoutDraws`: single-line cells drawn with `DrawTextLayout`.
+
+On the `FX9` scroll, a frame creates the same layouts as before (one per newly shown value) and makes the same draw
+calls. While the spares first fill, the scroll allocates a few C++ blocks more: 54 over 1,200 frames (119,368 against
+119,314). After that it allocates none more per frame.
+
 ### Retained text layouts
 
 Plain text that a control draws through its host (`DrawCenteredText` and the host-aware replacements of `DrawText`:
@@ -1087,15 +1313,74 @@ keeps one table (`ControlHost::_textLayoutCache`, a registered retained cache) i
 cell tables above (32 ways a set; 32 entries growing to 2,048, `kTextLayoutCacheMaxEntries`). An entry is keyed by the whole string (hashed to choose
 its set, compared in full on a hit, which allocates nothing), its text format (held by the entry, so a released format's
 address can never match) and the exact width and height of the box. Its layout is created with that format at that size
-and drawn at the box's origin with the caller's draw options; that draws exactly what `DrawText` draws. A host text
+and drawn at the box's origin with the caller's draw options; that draws exactly what `DrawText` draws. A box given as a
+rectangle has the size `right - left` by `bottom - top`. A box that moves over fractional positions would get, from those
+two subtractions, a size that lands on neighbouring floats from frame to frame (28 and 27.9999962), each a new key; such a
+caller gives its box as an origin and a size instead (an internal `DrawHostText` overload), the size being its nominal one,
+the same at rest and in motion. A `Tree` row does so: a row that only slides hits its one entry in every frame, so an expand
+creates layouts for its new rows only and a collapse only for the strings that come into view (`FX11`, plan item `W6.3`). A host text
 format is immutable once created: the key holds a format by identity and hashes only its size, weight, style, stretch,
 alignments, wrapping and reading direction, so a format changed afterwards would be drawn with layouts made before the
 change. Debug builds compare, on every hit, the format's trimming, line spacing, flow direction, tab stop, locale and
 family with those its layout was made with and report a difference.
 
-Each host paint (a native render, an embedded preparation) is one generation. When it ends, every entry it did not draw
+Each whole host paint (a native render, an embedded preparation) is one generation. When it ends, every entry it did not draw
 releases its layout and format and keeps only its string storage for later keys, so the table holds the strings of the
-last paint and never more. A paint that meets a full set at the bound draws the string through `DrawText` rather than
+last paint and never more. A paint of a region only ([paint region](#paint-region)) starts no generation, so it evicts
+nothing that its view still shows outside the region, and ends one for the strings inside the region (plan item `W9.5`):
+every entry records where its string is on screen: the device pixels of its ink (its box and overhang through the target's
+transform, snapped outward, clamped to the view), cut to the text bound of the draw, and joined with its earlier place when
+the same entry is drawn at more than one place. The text bound is where a region paint makes the drawing control paint: the
+intersection of the `ScrollPanel` viewports and the own extents of the clipping controls (`Tree`, `Grid`, `TextField`,
+`ComboBox`, `RichTextEditor`, `TabControl`) the draw is inside, each the same box under the same world transform as the
+cull compares with the region, rounded inward to whole device pixels. The other clips narrow neither the cull nor the place,
+and need not: the ink they cut lies inside the extent the cull compares the drawing control by (a clip inside a clipping
+control, such as a `Tree`'s content rectangle or a `TabControl`'s header strip; a `PageHost` slide layer, under the same
+transform as the cull; any other control's ink, since ink that leaves its extent makes that extent unbounded), or the
+drawing control is never culled (the menu popup's content control, which declares no extent, inside its item viewport), or
+the text is not in the table (the text a tooltip clips is drawn from a layout of its own); and overlay content (a `PopupLayer`'s children) is
+drawn through no viewport, its ink on screen where it is drawn. A place therefore lies where the cull paints the control that drew the string, so a region
+rectangle that meets it makes that control paint, and the control draws the string again if it still shows it; the ink a
+clipping control or a viewport cuts off is not on screen and is in no place, so a neighbour that repaints there (a blinking
+caret beside a `Tree` whose labels are longer than it is wide) releases nothing. A draw whose ink the bound cuts off
+entirely (a row a control draws in an overscan beyond a viewport or its own edge, a label leaving a viewport by less than a
+pixel) shows nothing and so says nothing about where the string is, and never moves a place: (a) an entry that has a place
+keeps it, the place where its ink was last on screen, and its absences start again; (b) an entry that has none (a string
+first drawn that way) takes the visible part of the control drawing it, the box the cull compares it by (its extent mapped
+through its ancestors and their viewports), each edge rounded outward when the box covers more than 1/64 of that pixel and
+clamped to the view, so a sliver of a control under one pixel still has a place; a region that meets it paints the control,
+and a string the control then does not draw is absent like any other, while a region elsewhere (a neighbour outside the
+viewport, a caret beside it in the same viewport) neither counts nor resets it; (c) when that box cannot be computed (no
+painting control, an undeclared control or ancestor, a `PageHost` in a transition) or covers no pixel by that much, the
+entry is placed nowhere, and every completed region paint that does not draw it counts an absence. The box is computed only
+for (b), by a walk up from the drawing control. So no draw leaves an entry that only a whole paint can release. The cost of
+(c) is that an entry placed nowhere and drawn in some frames only can be laid out again; the cost of (a) is that a string
+that left the screen through a draw that showed nothing is released only once a region repaints where it was last seen. An
+entry keeps up to two places. The first draw of a paint renews its places (one place, this draw's) when the paint is whole or
+every place is gone; otherwise a draw at one of its places is drawn there, a draw elsewhere takes the second place when it has
+none, and a third place joins the place it enlarges least, which becomes a union. When a region paint has painted all its
+rectangles and its drawing ended well, each place of an entry that the region paint painted over without drawing the string
+there counts an absence, a place is dropped at its second absence in a row (the other place stays), and an entry with no
+place left is released (`text.textLayoutCacheRegionReleases`), so a string missing from one frame only (a row sliding out
+and back, a value changed and changed back) keeps its layout, and a string drawn by two controls far apart leaves each place
+through region paints of that place, without a whole paint. A place is gone when one of the region's rectangles encloses it,
+or, for a place that is not a union, when a rectangle meets it, since the region was cleared there and the control showing
+the string would have drawn it again. A region paint that does not paint over a place neither counts nor resets its
+absences, a draw at a place resets them, and a whole paint releases what it does not draw as before. A region paint that
+paints nothing (no rectangle), stops early or whose `EndDraw` fails, and on a window host one whose present does not return
+`S_OK` or that finds no present credit (a frame never shown), counts nothing; one that turns whole (newly escaping ink, a cut
+clip-dependent drawing) becomes a whole paint from there, with its generation. A string drawn into a target other than the
+host's own context has the whole view as a union place. What still waits for a whole paint is a union
+place that no single rectangle of a region encloses (a string drawn at three places or more since its places were renewed,
+each repainted apart, or one drawn into another target); that costs a later miss and never a pixel. A miss at the very place
+a region released a string from is counted (`text.textLayoutCacheRegionRemisses`). The frame verifier's reference paint
+works on a table of its own and changes none of this. Each entry holds 40 bytes of fields for it (its two places, 16 each;
+the paint that last drew it, 4; its first place's absences, its flags with the second place's absences, and two flags, 1
+each), which grow it from 88 to 128 bytes in Release; each draw through the table reads the target's transform once and cuts
+its place to the bound (one rectangle intersection), a draw with no visible ink and no place also maps its control's extent up
+through its ancestors, each painted clipping control reads the transform once to narrow the bound, and a completed region frame
+walks the table once. The work counters `text.textLayoutCachePlaceKept`, `text.textLayoutCachePlacedByControl` and
+`text.textLayoutCachePlacedNowhere` count the draws that showed no ink by branch (a), (b) and (c). A paint that meets a full set at the bound draws the string through `DrawText` rather than
 evict a layout the same paint drew (`text.textLayoutCacheOverflows`), so no paint creates a layout twice. Not retained,
 and drawn through `DrawText` as before (`text.textLayoutCacheBypasses`): a draw outside a host paint, a box whose width or
 height is not positive and finite, and a string over 4,096 UTF-16 units; an empty string draws nothing. A single-line
@@ -1159,14 +1444,104 @@ slower with every leaf kind retained. On the opaque window-host target `DrawImag
 grayscale; streaming the list's commands back into the context (`ID2D1CommandList::Stream`) keeps ClearType exactly but
 costs 1.07 to 1.19 of painting. What does remove the Direct2D cost of an unchanged control is not drawing it (0.04 to 0.09
 of painting) or drawing a bitmap tile of it (0.24 to 0.53 of painting, about 36 KB per 90×24 DIP control at 192 DPI). The
-replacement, plan item `W4.10`, is not implemented yet: region invalidation with overhang each control declares per state,
-culling of children outside the paint clip, and raster tiles for effect-heavy content only, under the surface budgets
-this contract states.
+replacement, plan item `W4.10`, is the [paint region](#paint-region) below: invalidation attributed to the changed control
+by its painted extent, and culling of children outside the paint clip. No raster tile is built: every shadow and blur
+effect in the library is drawn by popups (`ComboBox` and `Menu`, plan item `W2.4`), and no control in a tree draws one.
 
 Facts the spike established for any later design: a command list keeps brushes by value (a brush changed after
 recording does not change the list), and it holds text as glyph runs, not as the `IDWriteTextLayout` that drew them, so a
 recorded list replays identically after the layout is released; a list translated by whole device pixels draws text at
 exactly the positions `DrawTextLayout` draws at the translated origin.
+
+### Paint region
+
+Plan item `W4.10` ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W4.10/README.md)). A host keeps a paint
+region: at most eight rectangles in device pixels of its view, each snapped outward to the whole pixels its extent touches
+(antialiased coverage never leaves the pixels a shape's geometry touches) at the scale the view is painted at (an embedded
+view's own DPI, fractional ones included), in fixed storage, so adding, merging and clearing do no heap work. A rectangle that
+touches or overlaps another merges with it; a ninth merges with the stored one whose union grows least; above half the
+view, or on any invalidation it cannot attribute, the region is the whole view. What enters it:
+
+- an attributed invalidation (`Assign` with `Affects::Paint`, `Control::Invalidate`, `RequestInvalidate`,
+  `InvalidateMeasure`) adds the control's [painted extent](../UI/UI_ControlsAndLayout.md#painted-extent), a panel's with its
+  descendants, mapped through its ancestors to the view: translated by each `ScrollPanel`'s offset and clipped to its
+  viewport (not for overlay content, a `PopupLayer`'s children or a panel that holds some, which no viewport clips), then
+  clipped to the view, so an invalidation of a control scrolled out of view adds nothing;
+- a caret blink flip (plan item `W4.7`) of a focused `TextField`, editable `ComboBox` or `RichTextEditor` adds only the ink of
+  the caret: each `Paint` of such an exact library editor records the rectangle the control draws for its caret (the
+  one-DIP line at its snapped position, inside the clip it is drawn under), in the control's coordinates and also while the
+  caret is hidden, and the blink tick adds it through the same mapping as an extent. A known fully clipped caret adds
+  no damage. It is the whole control's extent when no
+  paint has recorded it (the paint did not run since focus, the rich editor shows a focused rendered element instead of
+  the caret, its layout is not current), when the extent is unbounded (an open `ComboBox` popup), and for a control derived
+  from a library editor. A flip changes nothing else the editor draws; everything that moves or resizes the caret (typing,
+  selection, scroll, layout, focus) invalidates the control as before. Both hosts take the rectangle, and both paint it (the
+  window host presents it, `W4.9`);
+- `SetBounds` adds the control's extent at its old bounds and at its new ones; a hover change adds the old and the new
+  hovered control (the host's, and a `ScrollPanel`'s inner hover), which no control invalidates for, and every ancestor of
+  them whose `Paint` draws a hover below it (`TagPicker`, from its inner `ComboBox`); a `ScrollPanel`'s offset change adds
+  its overlay content at the old and the new offset;
+- the whole view: `ControlHost::Invalidate` (an application's, and every host-level change: theme, DPI, typography, text
+  rendering, focus visibility, tooltip, default button), a tree change (a control joins, leaves or moves), an undeclared or
+  unbounded extent anywhere on the control's ancestor chain, a `ComboBox` popup closing and a page transition ending.
+
+An embedded preparation repaints only the region when its surface still holds the previous coherent frame at the same
+size, DPI, text rendering and device: for each rectangle, an aliased axis-aligned clip, a clear to premultiplied
+`(0, 0, 0, 0)`, and the tree, its overlays and the tooltip painted under that clip (the root and every panel run their
+`Paint`; panels skip the children that miss the clip). Anything else, and a preparation in which text newly escaped its
+control, repaints the whole surface in that same preparation. `Composite` is unchanged: it draws the whole surface and
+does no heap work. The `frame.pixelsPainted` counter and the trace provider's prepare-end pixel count report the region's
+area, so they no longer equal the surface for a partial preparation. A preparation that does not complete leaves the next
+one the whole view.
+
+The window host paints the region in the same way and presents exactly its rectangles (plan item `W4.9`,
+[partial present](../Rendering/Rendering_Win32Host.md#partial-present)); the window's update region (what Windows itself
+damaged) joins the region first, and the whole-frame triggers of the swap chain are listed there.
+
+A drawing whose pixels depend on the paint clip declares it as it draws (plan item `W4.9`): Direct2D effects drawn into the
+frame for each paint, which are the shadow passes of `DrawDropShadow` and of a `Solid` popup drawn over content, and a backdrop
+blur drawn per paint (the code before `W2.4`, kept for the oracle). Kept backdrop and shadow bitmaps, layers, gradients, geometry
+and text do not depend on the clip. Each declaration records the drawing's output bounds, in device pixels of the view, in
+fixed storage of sixteen per host; past sixteen a drawing is merged into the recorded extent whose union with it is the
+smallest (`frame.clipDependentMerges`). A union encloses both drawings, so a rectangle that meets it grows to all of it and cuts
+neither: merging keeps every frame's image right, at the cost of repainting more around those drawings. That cost can make
+frames whole: a rectangle grown to a union of distant drawings can take the region past half the view. Measured on 30 November
+2026 (x64 Debug, WARP, an 800 x 480 view, popup shadows scattered at random, 40 seeded steps of a small move or one to four marker
+repaints; `TestPartialPresentScatteredClipDependentDrawingsMatchWholeFrames...`, the same in both presentation modes):
+
+| Drawings | Whole frames of 40 | of which a cut drawing | of which a region over half the view |
+| ---: | ---: | ---: | ---: |
+| 17 | 8 | 8 | 0 |
+| 24 | 4 | 4 | 0 |
+| 48 | 36 | 2 | 34 |
+| 100 | 40 | 0 | 40 |
+| 200 | 40 | 0 | 40 |
+
+Every frame equalled the whole frame (no verifier report, the presented image equal to a whole draw). A change that meets no
+recorded extent stays a region frame whatever their number. A whole frame records them afresh. Before a frame takes its region, a rectangle that meets a recorded drawing and does not enclose it grows to
+it (and merges as any rectangle does), so the clip never cuts such a drawing; a region frame in which a rectangle still cuts one
+(it draws there for the first time) repaints whole at once. Both hosts apply it.
+
+A region frame on either host starts no new generation of the text layout table. It releases only text layouts whose
+strings it painted over without drawing them ([retained text layouts](#retained-text-layouts), `W9.5`). It also keeps the
+brush and format cache frame while both maps are within their soft limits. Under pressure it ages those maps before
+borrowing from them. An eviction from the brush map repaints the whole frame so all users of a recreated color key draw
+together. A whole frame releases the text layouts it did not draw, a control culled by a viewport included. The cached painted extent of a panel
+(`Panel._paintExtent`) is a registered retained cache; a tree change invalidates every one of a host's at once, and a change
+of a control's bounds, visibility or reach those of the panels above it. A `Paint` that asks for its next animation frame
+or resumes a transition (`Button`'s disclosure, `ProgressBar`'s indeterminate sweep, `Grid`'s animated cells, `PageHost`)
+does so only as a resume after a hidden period: a request held by a visible control keeps ticking whether or not the
+control is painted, its ticks invalidate it, and those invalidations bring it into the next region. No library `Paint`
+stores geometry that hit testing or accessibility reads.
+
+The definition of correct is a frame painted whole with regions and culling off: a frame painted with them equals it, pixel
+for pixel on WARP. The Debug test programs check every embedded region or culled frame against that reference as it is
+made (the frame verifier, [Testing_Validation.md](../Testing/Testing_Validation.md#frame-verifier)), and the
+incremental-versus-fresh oracle paints its fresh scene with regions and culling off on both hosts.
+
+The switch `DxUi::Detail::SetPaintRegionsEnabledForTest` (private, present in every configuration; `DxUi.EmbeddedTests.exe`
+reads `DXUI_PAINT_REGIONS=0`, which `performance-timing.ps1 -CandidateEnvironment` sets for one role) turns regions and culling off, which repaints whole frames as before, for same-binary
+comparisons.
 
 ### I19 accepted resource trade-off
 
@@ -1440,10 +1815,10 @@ records the implemented opt-in diagnostics and their unresolved conclusions.
 ### Format and brush caches
 
 Each host keeps a map of configured text formats (role, size, weight, alignment, wrapping and reading direction) and a
-map of solid brushes keyed by exact color. Every entry carries the host frame that last asked for it. A frame is one
-`TrimCaches` call: one native render pass (`Render`, which also serves `DebugCaptureBitmap`) or one embedded preparation
-that paints; a host that paints twice in one message has two frames, and a hidden host, which neither renders nor
-prepares, has none, so its stamps stand still and nothing is trimmed until it paints again. A request between frames
+map of solid brushes keyed by 8-bit color. Every entry carries the cache frame that last asked for it. `TrimCaches`
+advances the cache frame before a native render or embedded preparation that paints the whole surface or starts above
+either map's soft limit. A hidden host neither renders nor prepares, so its stamps stand still and nothing is trimmed
+until it paints again. A request between frames
 (measurement, hit testing) counts as a use by the latest frame. At the start of a frame a map above its bound (256
 formats, 256 brushes) releases only the entries neither of the last two frames used, as `FindTextLayoutEntry` treats
 text layouts. The bound is soft for entries in use: they stay, so a working set above the bound creates nothing after
@@ -1477,6 +1852,104 @@ Both maps are dropped exactly where they were before: a detached host keeps neit
 generation change, a theme change and an embedded device replacement release every brush (keyed and transition); DPI
 and text rendering parameter changes keep both, because formats are device-independent and brushes do not depend on
 DPI. The incremental-versus-fresh oracle drops both maps.
+
+### Popup surfaces
+
+The material surface of a popup (the `ComboBox` list, a native menu popup) is one function,
+`PaintPopupMaterialSurface`: two drop-shadow passes, the blurred backdrop in a rounded layer for the translucent materials,
+the base fill, a glaze and a bottom-shade gradient, the rim and two borders. Each popup retains what it draws with
+(`PopupSurfaceCache`, plan item `W2.4`). The code before W2.4 stays callable as the oracle (`SetPopupSurfacesUncachedForTest`).
+
+- Blurred backdrop: the capture is blurred once into a bitmap of the capture's size, before the surface draws, and every
+  paint, the first included, draws that bitmap in the rounded layer (Direct2D's pooled one, `PushLayer(..., nullptr)`). The
+  bitmap is made again only when its inputs change: a new capture (a popup opened, and a menu popup moved or resized, which
+  captures again in `RefreshMenuPopupBackdrop`), the blur radius (material or theme), the DPI, and a device or
+  device-context change (device loss, an embedded `ReplaceDevice`). Reason: Direct2D's blur result depends on the paint
+  clip, so a blur drawn for each paint is not exact under region painting (W4.10): a frame that repaints a region over a
+  blurred popup differed from the whole frame by one level in a column of pixels. A kept result draws the same pixels in
+  every frame, whole or region. The kept form differs from the per-paint blur of a whole frame by at most one level on some
+  pixels of a blurred popup (developer's decision of 25 November 2026).
+- The backdrop does not follow content: a popup's blurred backdrop is the content captured when the popup opened (and when a
+  menu popup is moved or resized), kept as that bitmap; content that changes behind an open popup is neither captured nor
+  blurred again, and the popup keeps showing the captured picture until it closes. Plan item `W5.12` replaces the capture.
+- Shadow passes: each pass keeps its mask command list and shadow effect while its shape and the transform it was recorded
+  under stay the same; a blur or opacity change only sets the effect's property, and each pass drawn is preceded by a flush,
+  as the per-paint pass's target switch to record its mask flushed the batch. Both passes are rendered once into a bitmap
+  starting at the target's device pixel (0,0) under the same transform and drawn back unscaled, then flushed, when the
+  popup is blurred, or is a menu popup window on its composition swap chain (cleared to transparent, the shadow the first
+  thing it draws). Over transparent pixels that gives the per-paint pixels exactly; over content it differs by at most one
+  level, which a blurred popup's accepted change covers. A `Solid` popup over content (the `ComboBox` list in a view) runs
+  its two passes every paint from the retained objects: no retained form gives its per-paint pixels exactly (a bitmap,
+  `D2D1_PROPERTY_CACHED` or a 16- or 32-bit float intermediate holds the effect's output quantized before the blend), and the
+  passes cannot be skipped where the body covers them, since no material's body is opaque.
+- Gradients: each keeps its stop collection while its three colors stay the same, and its brush, moved to the popup's
+  rectangle with `SetStartPoint`/`SetEndPoint`. They are visible on `Solid` too, so they are retained, never skipped.
+- Making objects: every retained object a paint needs is made (or kept) before the surface draws anything. A `Solid` popup's
+  paint that had to make any of them draws the per-paint way, since making objects records masks and switches targets and
+  changes how Direct2D batches and blends the draws around them by a level on a few pixels; a `Solid` popup therefore draws
+  exactly its pixels before W2.4 in every frame. A blurred popup draws from what it keeps in every paint.
+- The paint-region verifier's reference paint (W4.10) draws a popup from what the frame kept, read-only: it makes, replaces
+  or ages nothing retained (nor the native device stack), so a region frame over a blurred popup equals the whole frame.
+
+Every object is keyed by every input it was made from and is replaced, never reused stale. A popup's cache is released when
+the popup closes (`ComboBox` with its layout, a `MenuPopup` with its window). It is bounded: two passes, one shadow bitmap no
+larger than its target, one blurred bitmap of the capture's size, one geometry and two gradients per open popup. Registry
+rows `ComboBox._popupSurfaceCache` and `MenuPopup.surfaceCache` count it and its bitmaps' bytes, and drop it.
+`PaintTransientSurface` keeps its backdrop's clip and blurred capture in the caller's `TransientSurfaceBackdrop` by the same
+rules, released by `ReleaseRetainedBlur`, `SetCapture` and `Reset`. A steady popup frame creates no effect, command list,
+layer, geometry, gradient stop collection, brush or bitmap and runs no blur pass (`popups.backdropBlurPasses`);
+`frame.shadowPasses` counts the two passes a `Solid` popup over content still runs.
+
+### Retained native device stack
+
+A thread's shared native device stack (D3D11 device and context, DXGI factory, Direct2D device, DirectComposition device)
+is a bounded retained resource while an `EmbeddedHost` is attached on the thread and no native host uses it: at most one per
+thread, kept so that each native menu an embedded-only application opens creates no device (`G10`: 0 `D3D11CreateDevice`
+calls per menu session after the first). Its lifetime rule is in the
+[Win32 host contract](../Rendering/Rendering_Win32Host.md#shared-device-stack). Registry row `SharedDeviceStack.retained`
+counts it and its drop releases it, so an application can give the memory back; the next popup creates a stack again. The row
+has no byte count: the memory belongs to the devices and is not readable. Measured in DxUi on 1 December 2026 (Windows 11,
+x64 Release, the default adapter an NVIDIA GeForce RTX 5080, three runs each of two measurements), the kept stack with no
+popup shown, after a popup that was shown and hidden, holds about 40 to 43 MiB of private bytes (41 to 43 MiB, and 40.1 to
+40.9 MiB as the bytes its release returns), 8.7 MiB of dedicated and 1.6 to 1.8 MiB of non-local video memory (W9.2
+measured the device's dedicated floor once a popup has presented at 8,921,088 B; 0 before any present). A standalone probe
+of the creation sequence alone, outside DxUi, measured about 15 to 19 MiB of private bytes and 7.5 to 8.5 MiB of dedicated
+video memory (about 1.7 MiB of private bytes on WARP): that is the probe's cost, not what DxUi holds.
+Keeping it saves about 100 ms per menu open on hardware (about 105 ms from attach to the first presented frame with no
+stack, about 1.5 ms with one, in the probe; in DxUi about 101 ms against 5 to 6 ms from the attach, window creation
+included, to the first frame rendered for the show; about 5 ms and 0.7 ms on WARP)
+([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)).
+
+The kept stack is released after it has been idle (developer's decision of 1 December 2026): 30 seconds after the last
+native attachment of the thread went, by one one-shot deadline that is cancelled by the next native attachment and never
+periodic ([Win32 host contract](../Rendering/Rendering_Win32Host.md#shared-device-stack)). The memory above is therefore
+held only between native popups closer together than the idle time and for the idle time after the last one; `G10` (0
+devices per menu session after the first) holds for sessions closer together than the idle time, and the first popup after
+an idle release creates one stack and pays the first-frame cost above. `TestSharedDeviceStackIdleReleaseMemoryOnHardware`
+(WindowHost suite) prints the kept and released figures and checks that the release returns them.
+
+### Video memory
+
+What is released when, and what coming back costs (plan item `W9.2`; behaviour in the
+[Win32 host contract](../Rendering/Rendering_Win32Host.md#video-memory) and the
+[embedded contract](../Rendering/Rendering_EmbeddedD3D11.md#video-memory)):
+
+| Moment | Released | Coming back |
+| --- | --- | --- |
+| A native window minimized or hidden | its swap chain (2 x 4 bytes per client pixel: 16,588,800 B at 1080p) and its composition visual's content; the chain's destruction is submitted by a `Flush` of DxUi's own immediate context straight after the release | at the restore or show: one swap-chain creation and a whole frame. A hidden window kept its chain before W9.2, so an application that hides and shows a window often now pays that creation and frame on every show (measured in the receipt) |
+| The last native host of the thread minimized or hidden, or the last one holding a chain closed while another is minimized or hidden | Direct2D's unreferenced cached resources and the driver's trimmable allocations on DxUi's own stack (`ClearResources`, `Trim`) | the Direct2D resources the next frame needs, created again |
+| A hidden or zero-extent embedded view | its surface (`surfaceBytes` 0) | at the next visible preparation |
+| `GraphicsDevice::ClearCachedResources()` | Direct2D's unreferenced cached resources on DxUi's Direct2D device of the pool | at the next preparation that needs them |
+
+Never touched: the application's device and immediate context (no `Trim`, `ClearState` or `Flush`), a visible native host's
+caches, and what a popup retains (W2.4). A shown idle window is not trimmed: the receipt measures what an idle trim would
+return and what the next frame would then cost. Direct2D's texture caches on a thread's native stack are capped at
+32 MiB, shared by every native host and popup of that thread. The `G13` minimized line (`<= 8 MiB` local video memory)
+is judged on a native window on hardware, and is not met there: a D3D11 device that has presented keeps a driver-dependent
+floor of local video memory while it lives (on the hardware measured above the line on its own), so a minimized window
+reads above the line although its chain is returned; the numbers are in the receipt. An embedded view's process usage includes the application's own device and
+target, which the line's recorded exceptions name with their numbers
+([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md)).
 
 ### Text field layouts
 
@@ -1560,23 +2033,157 @@ and their counters:
 
 | Line | Budget | Counter |
 | --- | --- | --- |
-| `idle-private` | idle native window 8 MB private above process entry at 1080p | private bytes after the last phase minus at process entry; advisory |
+| `idle-private` | idle native window 10 MB private above its device stack at 1080p (the developer's restatement of 2 December 2026, 9 MB from 30 November until then, of the plan's 8 MB above process entry; judged by the `W9.5` window gate on hardware) | private bytes after the last phase minus at process entry, the device stack included; advisory |
 | `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only) |
-| `per-control` | 256 B per simple control all-in | tracked live bytes after the build per control of the built tree |
-| `per-grid-cell` | 1 KB per visible single-line `Grid` cell | live heap bytes that rebuilding the cell layouts adds after hiding every `Grid` released them, per layout |
+| `per-control` | 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control) | tracked live bytes after the build per control of the built tree |
+| `per-grid-cell` | 1 KB per visible single-line `Grid` cell | steady-state retained bytes per visible cell after the last phase: the `Grid._cellTextLayouts` registry row plus the layouts the Grids keep times DirectWrite's bytes per layout measured in the same process |
 | `text-history` | 4 MiB text history per editor | `largestTextHistoryBytes` after the last phase (TextField and ComboBox; a fixture whose only editors are RichTextEditors reports "not measured", their piece-shared history having no byte count yet) |
 
-The cell line is measured by the receipt's Grid cell probe: the busy blocks of every process heap before and after
-hiding each visible `Grid`, and again after showing and rendering it, which rebuilds the cell layouts. The rebuild is
-the counter, the one line that includes DirectWrite's own layout storage; hiding returns far less (both are recorded
-under `gridCellRelease`), because the released storage stays busy in the process heaps. The line is judged on hardware
-receipts only: on a software adapter (WARP) the rasterizer's threads allocate in the same heaps while the cells are
-rebuilt, so the line reports "not measured" there, as it does when the process heaps do not grow (AddressSanitizer). Private bytes and working set stay advisory, compared as paired bands (same-binary drift is about 0.3 MB),
+The `per-control` line has one limit, 912 B, and every fixture is judged against it, not only `FX12`. A fixture over it
+holds few controls, so the host attachment and data that is no control's own state (documents, item lists, models)
+divide over few; each such fixture records an exception whose finding gives its measured bytes per control and what is
+shared. A fixture that meets the line carries no exception.
+
+The cell line is measured by the receipt's Grid cell probe (plan item `W9.4`; the reading of "per visible single-line
+cell" was made during the implementation, not by the developer). It is sampled after a sweep of the run's
+`ResourceLifetimeTracker`, which otherwise keeps every layout created since its last sweep alive, in the steady state the
+last phase left. The counter adds two parts and divides them by the visible cells (visible rows times visible columns):
+- the library's own bytes for the Grids' cell entries: the `Grid._cellTextLayouts` registry row, which counts the
+  entries, key strings, captured glyph runs and spare run storage;
+- DirectWrite's bytes for the layouts the Grids still keep (refused, multiline and over-long cells), at the per-layout
+  cost the probe measures in the same process from 64 short layouts.
+
+It does not count process-wide DirectWrite and Direct2D caches. A refused cell keeps its layout and is counted at that
+cost; the receipt reports the refusals beside the line (`gridCellRelease.refusedCells`). It reads "not measured" only when
+the Grids keep layouts and the per-layout cost cannot be measured, because the process heaps do not grow
+(AddressSanitizer).
+
+The probe then hides and shows every visible `Grid` twice, a frame and a sweep before each sample, and records the bytes
+the first hide returned and the bytes the second show added (`gridCellRelease`). These cross-check the line, and are
+flat from the second cycle on. The probe before `W9.4` sampled the heap without a sweep, so it counted released layouts. Private bytes and working set stay advisory, compared as paired bands (same-binary drift is about 0.3 MB),
 never judged. A counted line over its budget MUST be a recorded exception that names the item closing it
 (`kG13Exceptions` in `Tests/Embedded/Embedded.Tests.PerformanceFixture.h`); an exception on a line within budget fails as
 well, so the item that closes a line deletes its exception and the gate then enforces the budget. The FX5 receipt and the
 Embedded suite apply this gate; the current exceptions and measurements are in
 [the W9.1 receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.1/README.md).
+
+#### Heap retention
+
+DxUi sets no heap policy: the process heap's policy (its front end, decommit thresholds, a private heap, `HeapCompact`)
+is the application's, and no product code calls `HeapSetInformation`, `HeapCompact` or `HeapCreate`. Retention is removed
+at its source instead: retained layouts (`W2.1`), bounded caches (`W2.8`) and released Grid cell layouts (`W9.4`).
+
+Every memory sample of a fixture receipt carries `heap`, a walk of the process heaps by the test probe
+`Tests/Support/Support.Tests.HeapWalk.h` (plan item `W9.5`), and every phase sample `heapUnswept`, the same walk taken before
+the sweep of the phase's last step. The probe locks one heap at a time and allocates nothing between the lock and the unlock.
+It counts, as HeapWalk reports them:
+
+- live bytes and blocks: busy entries at the size their caller asked for; the low-fragmentation heap reports its blocks one by
+  one, and a block too large for a segment (VirtualAlloc'd) is a live "large" block outside every region;
+- listed free bytes: free entries, free low-fragmentation slots of a subsegment in use among them;
+- committed bytes: the regions' committed size plus the large blocks; reserved bytes add the regions' uncommitted size;
+- free-but-committed bytes: committed bytes minus live blocks and their headers. Besides the listed free blocks this holds
+  committed pages that no entry lists, such as an emptied low-fragmentation subsegment the heap keeps.
+
+Ordinary samples lock and walk the process heap. A test may also supply the handle of a live private heap it created with
+serialization enabled and whose callers serialize their accesses. The ARM64 replay reported low-fragmentation compatibility
+for a heap created with `HEAP_NO_SERIALIZE`. The probe records compatibility for admitted heaps and establishes admission
+from ownership. [Windows heap-lock contract](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heaplock).
+The probe lists every other heap as skipped and reads no figures from it. `TestHeapWalkNamesEveryHeapItSkips` demonstrates
+that a serialized heap outside the sampled set can hold 8 MB. Every sample, and every walk taken between two samples,
+states the heaps listed, walked, skipped, faulted,
+bounded and failed, whether a debugger was attached, and the identity of the skipped heaps (each sample lists their
+handles); a heap skipped for a whole run shows only in private bytes, sampled beside. A run is not a valid measurement, and
+its gate check and the command that writes its receipt fail without judging any figure, when any of its walks faulted, was
+bounded or failed, the process had more heaps than the probe lists, a debugger was attached (`IsDebuggerPresent`), or the set
+of skipped heaps changed between two of its walks (for the native window children, from the device stack on: the device
+stack loads drivers that may create heaps of their own). A heap
+whose query, lock or walk faults (one destroyed under the walk) or whose walk does not end within its bound is caught,
+counted (faulted, bounded), its lock released and its figures dropped, and the other heaps are still walked; the probe's
+test raises such a fault in the walk of a locked heap of its own, between two calls of `HeapWalk`. A fault raised inside a
+call of `HeapWalk` itself is not covered: the handler then releases the lock, but no test shows that heap is left usable. A heap the system itself reports corrupt ends the process,
+and a heap destroyed while it is walked may be read without a fault; the probe cannot prevent either. The heaps are walked one after another, so a sample is not one instant of the process. Under AddressSanitizer the C++ allocator and `HeapAlloc` are served by ASan's own allocator, not a
+process heap, so the probe sees only what system code allocates there and no ASan figure is judged.
+Heap figures are advisory, like private bytes and working set: the determinism gate never compares them and no counted
+field depends on them.
+
+Earlier receipts retain the heap population of their source revision. A paired memory comparison samples the same heap
+population policy on both sides.
+
+The gate of `W9.5` has three clauses; [the W9.5 receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.5/README.md)
+records each figure with its verdict. The developer decided on 29 November 2026 that a native host keeps its device while
+its window is hidden, as while it is minimized (`W9.2`): the Direct3D device's own cost is the adapter driver's and stays for
+as long as the device does, so the last two clauses are stated above the device, and the device stack's cost is recorded per
+adapter and not bounded. On 30 November 2026 the developer decided that the gate is judged on the hardware adapter, that the
+idle line is at most 9 MB (9,000,000 B) private above the device stack at 1080p, and that WARP's figures are printed and
+recorded with the words "recorded, not judged" and carry no verdict. On 2 December 2026 the developer restated the idle line to
+at most 10 MB (10,000,000 B) private above the device stack at 1080p, still judged on the hardware adapter, on three sets of
+five fresh processes on the RTX 5080: 7.10 to 8.92 MB (30 November), 6.99 to 9.21 MB (1 December, a busy machine) and 7.99 to
+9.38 MB (2 December), 12 of 15 under 9,000,000 B, the highest 9,379,840 B. The three memory figures (the first clause, the
+second hide, the idle line) are printed verdicts, met or NOT MET, and fail no suite test: on a shared machine their margins
+are 1 % to 25 % of the bounds. A measurement that is not valid (above) fails.
+
+| Clause | Measured as |
+| --- | --- |
+| hardware `FX9` (10 s of scrolling) and `FX3`: free-but-committed growth after warm-up at most 2 MB | the largest free-but-committed figure after the warm-up phase (each measured phase's end and a walk every 20 steps) minus the figure after warm-up, embedded host |
+| hardware `FX13`: after the second hide, private bytes within 1 MB of after the first hide | a fresh process: private bytes 2 s after the second `SW_HIDE` minus private bytes 2 s after the first (a show-and-hide cycle is flat; the first show's cost stays) |
+| hardware: idle native window at most 10 MB (10,000,000 B) private above its device stack at 1080p (`G13`) | a fresh process: private bytes after an idle wait of the shown 1920x1080 `FX13` window minus private bytes once the host's device stack exists and before any swap chain or frame (the thread's shared Direct3D 11 device and immediate context, Direct2D factory and device and DirectWrite factory, the host's Direct2D device context) |
+| the device stack's own cost, recorded per adapter | private bytes at that sample minus private bytes with the application built and its window sized, not shown |
+
+As first worded, the last two clauses read "after hide, private bytes within 1 MB of pre-show" and "at most 8 MB private
+above process entry" (process entry: the first statement of the test runner's `wmain`); the receipt keeps their figures.
+
+The fixture receipts' `idle-private` line stays the advisory figure above the runner's own entry (now worded with the 10 MB
+line); the native window clause is the fresh-process measurement.
+
+The figures below were measured before the corrections of 1 December 2026 (two places per entry, no empty place a region
+paint cannot release, a window region frame counted only once presented, the probe's validity) and against the earlier
+8 MB idle bound; the receipts that hold them are measured again once the round's corrections are on the tip.
+
+Measured on 29 November 2026 (RTX 5080, x64 Release, five fresh processes each), and not met except on `FX3`:
+- Before the correction below: `FX3` grew 0.14 to 0.42 MB after warm-up: met. `FX9` grew 12.0 to 17.4 MB: its 10 s
+  `Tree` scroll paints regions only, and a region paint then released nothing from the host text-layout table
+  ([retained text layouts](#retained-text-layouts), `W2.1`), so the table filled to its 2,048 entries (about 33 MB of
+  DirectWrite layouts) until the next whole paint released them and the heap kept their pages committed. With the table's
+  test seam at 64 entries, or off, the same scene met the clause. The `Grid` scroll itself adds none.
+- After it (30 November 2026: a region paint ends a generation for the strings inside its region): `FX9` -0.12 MB,
+  `FX3` 0.16 to 1.53 MB on hardware, met in 5 of 5 each; the scroll draws no string through `DrawText` (13,068 before) and
+  creates 4,800 layouts (3,220 before), the strings it scrolls back into view. On WARP both fixtures still grow more than
+  2 MB (`FX9` 8.2 to 11.5 MB, `FX3` 4.9 to 5.9 MB): the table's counts and the C++ bytes DxUi and the test allocate are the
+  same as on hardware, and the heap's live bytes grow only on the software adapter. `FX11`'s `Tree` animations still create
+  more layouts than before (for example 101 against 38 at 240 Hz): a sliding row's box height lands on neighbouring floats
+  (27.9999962, 28, 28.0000038 DIP), each a key of its own, which the receipt shows and this item does not correct.
+- The original clauses: after a hide a 1080p `FX13` window holds 64.6 to 66.1 MB above pre-show, and idle 65.6 to 67.0 MB
+  above process entry (WARP: 6.9 to 7.7 MB and 12.8 to 14.1 MB), not met. Creating the hardware Direct3D 11 device alone,
+  without DxUi, costs 54.3 to 55.8 MB on that driver; DxUi's tree and window before any device cost about 160 KB.
+- The restated clauses (30 November 2026): a second hide ends 626,688 to 643,072 B above the first on hardware, met in 5 of
+  5 (WARP 4 of 5); idle above the device stack is 7.2 to 8.8 MB on hardware, met in 3 of 5, all of it the first frame (the
+  chain itself adds no private bytes there), and 10.7 to 11.6 MB on WARP, met in 0 of 5. The device stack costs 57.6 to
+  58.2 MB on the RTX 5080 and 2.1 to 2.4 MB on WARP.
+- Hiding a `Grid` returns what its cells cost: on `FX5` 217,472 B against 217,248 B rebuilt with layout cells, 7,536 B
+  with glyph-run cells. The earlier "about 3 KB" came from a probe that did not sweep the resource tracker.
+
+#### Control object allocation
+
+`Control::operator new` and `operator delete` (`src/Foundation/ControlAllocation.cpp`) take every control object's storage
+from the process heap. A block belongs to the overload pair that allocated it, so `delete` needs no tag:
+
+- Default alignment (`new` and `new (std::nothrow)`): one `HeapAlloc` of the object size plus a 16-byte prefix
+  `{requested, accounted}` immediately below the returned pointer. `HeapAlloc` returns blocks aligned to
+  `MEMORY_ALLOCATION_ALIGNMENT` (16 bytes on x64 and ARM64), so the object keeps `__STDCPP_DEFAULT_NEW_ALIGNMENT__` with no
+  back-pointer and no alignment slack; both are checked at compile time, and a Debug build stops on a misaligned block. The
+  per-allocation overhead is 16 bytes. Sized, array and other `operator delete` forms are not declared: a control is
+  never deleted through them.
+- Over-aligned (`new (std::align_val_t)` and its `nothrow` form, used for any control type with a larger alignment): the
+  24-byte header `{storage, requested, accounted}` below an address rounded up inside a block with the alignment's slack.
+  Its `delete (void*, std::align_val_t)` forms read that header.
+- `HeapSize` is read only when `Diagnostics::nativeAllocationSink` is set on the allocating thread: `accounted` is then the
+  heap's block size, which includes the prefix, and the sink receives `{allocating, requested, accounted}`. With no sink the
+  prefix records `accounted` as 0: the block was not reported. `delete` reports a block (the same `requested` and
+  `accounted`, `allocating` false) only when `accounted` is not 0 and a sink is set on the freeing thread, so a block
+  allocated before the sink was installed and freed after is never reported as a free without its allocation, and the totals
+  a sink keeps (live bytes and live count) stay exact whenever the sink is installed at both ends of a block's life. The
+  counter `memory.controlHeapSizeReads` counts the `HeapSize` calls.
 
 #### Single-line text history
 
@@ -1737,16 +2344,172 @@ receipts separately; they are not acceptance of this failure policy.
 
 Guarded rich document geometry retains at most 127 chunk layouts plus one optional
 whole-layout compatibility resource, with old/staged replacement bounded together.
-The qualified positioned-line implementation preserves DirectWrite's global coordinate math with
-private invisible origin lines. Reuse additionally requires an identical document
-origin; height-changing edits may rebuild the entire suffix and must report every
-prepared source unit. Inexact origins and empty displayed suffixes fall back
-explicitly. Uniform Source line spacing uses unprefixed chunks with prepared per-line
-document baselines and the same origin-reuse/bounded layout limits. Font/color
+Position-independent chunks (W7.3): every v0 chunk is laid out at its own origin 0 with no
+private text, and the document places it at the double-precision sum of the line heights
+of the chunks before it (a nonfinal chunk contributes its lines without the phantom line
+after its final line feed; the final chunk all its lines), rounded once to single precision.
+Caret, hit-test, range, visible-range and drawing coordinates add that placement; a
+placement is recomputed for every chunk of a publication, at most 127 additions. Reuse requires only
+the chunk's unchanged blocks and compatible options, never its old position: an edit
+re-lays the chunk that contains it, which grows up to 2,048 source units to the next unchanged
+chunk instead of splitting when other chunks are reused (one chunk per insert and per Enter on
+`FX8`, at most two by contract); when nothing is reusable chunks keep the 1,024-unit target. It moves every
+later chunk, whatever the height change, and reports the prepared source units. An
+explicit line-height multiplier or any script run spaces every chunk with the whole
+document's largest run size and script flag, as one whole layout would; a change of those
+inputs re-lays every chunk. An empty displayed suffix after other chunks falls back
+explicitly to the whole layout. A chunk's placement is the exact sum of the line heights
+before it, rounded once (at most 1/256 DIP below 2^17 DIP, one single-precision unit
+above). Within a chunk DirectWrite places lines by its own single-precision sums from the
+chunk's top. Guarantee: below 2^17 DIP every chunk's first line, and every line of a chunk of
+ordinary text lines, lies within 1/64 DIP of the exact line sum (one single-precision unit more
+above 2^17 DIP). The one exception is a chunk of about a thousand short lines (runs of empty
+lines fill a 1,024-unit chunk with up to 1,024 lines): there DirectWrite's in-chunk
+accumulation adds at most half a unit of the chunk-local coordinate per line before it in the
+chunk, measured up to 0.39 DIP (a 1.6 line-height Source document with 1,000 leading empty
+lines, 40,313 DIP tall) against at most 0.0013 DIP at its chunks' first lines. One whole
+DirectWrite layout accumulates its line tops in single precision from the document start
+and drifts from the exact sum as the document grows (measured: 0.02 DIP at 7,000 DIP for
+1,000 lines, more than 1,000 DIP at 1.57 million DIP for 65,536 lines); position-independent
+chunks cannot reproduce that drift, so a chunked coordinate differs from one whole layout by
+at most 1/64 DIP plus the whole layout's own drift at that line, and the bound is stated
+against the exact sum. The `TestRichDocumentLayout*` geometry oracles check every line top,
+caret, selection rectangle, visible range and hit test against the exact sums and record the
+whole layout's largest drift. Pixels therefore may differ from one whole layout where its drift
+moved a glyph baseline across a device-pixel rounding boundary (measured: 6 of 36 viewport
+pairs of the raster profiles, 116 to 56,096 differing bytes, at drifts up to 0.046 DIP); line
+pitch and heights are unchanged, and documents short enough for that drift to stay far below
+a pixel draw exactly the whole layout's pixels (`TestRichDocumentLayoutChunkPixelsMatchShortWholeLayout`).
+Each chunk's ink is its own layout's ink at its exact line top
+(`TestRichDocumentLayoutChunkInkAtPlacement`). An
+incremental preparation equals a fresh preparation with the same chunking exactly: carets
+bit-identical and WARP BGRA pixels identical for fractional fonts, RTL, scaled and skewed
+transforms and large origins, with a wrong-offset negative control. Direct2D snaps glyph
+baselines in device space from the final drawing origin, so a chunk draws the same pixels
+wherever it is placed for a given document origin. Font/color
 capabilities and coordinate maps are prepared once; drawing borrows them without
 layout, font queries or allocation. Changed-source units, reused chunks
-and any whole-layout work remain separately reported. Geometry and actual WARP
-pixel comparisons cover fractional fonts, RTL, transformed drawing and large origins.
+and any whole-layout work remain separately reported.
+
+Viewport-first preparation (W7.3): an owner gives its current viewport to every advance
+(a library-internal argument; the public `AdvancePreparation` takes none and publishes only
+complete results). On each advance the chunks whose estimated placement meets the viewport
+window (the viewport with one viewport height of overscan above and below, centred on the
+caret the owner will reveal after an edit) are laid before any other chunk; once none is left
+unlaid, the document publishes a partial publication, lays the rest and publishes again when
+complete. A partial publication is made only when a chunk meeting the window was laid since
+the last one: an edit outside the window whose window chunks are all reused publishes nothing
+partial. The advance that publishes goes on laying within its budget, so a document whose
+rest fits that advance completes in it; an advance publishes at most one partial
+publication. Every chunk not yet laid has a stand-in: in order, the previous chunk of the
+same unchanged blocks (laid with other options or before an edit), a stale chunk of an
+earlier partial publication (it stands in again but is never reused), or an estimated
+placeholder with no geometry. Estimate rule: a placeholder is as tall as its source units
+times the height per unit of the plan's chunks whose heights are known (laid, reused or
+stand-in); before any is known, the previous publication's height per unit; without one (a
+first load, or after `Clear`) and with the viewport away from the document's top, one sample
+layout of the document's first blocks (at least one, about 512 display units, never above
+4,096) measures the average line height and the units a wrapped line holds, and each chunk is
+its physical lines, each wrapped at that capacity, times that line height (counted as
+`rich.estimateSampleLayouts`; a first block above 4,096 units uses the uniform line height,
+or 1.25 em, and half an em per unit instead). At the top no sample is needed: the first chunk
+meets the window. `rich.offscreenChunksLaidFirst` counts, against the window as estimated when
+each chunk is laid and independently of how the chunk was chosen, every chunk laid outside
+the window while a chunk meeting it is still not laid; viewport-first preparation keeps it 0.
+A partial publication is not `Ready()`: every query refuses it as a pending preparation
+would, and the editor treats its layout as not current, so input that needs geometry, caret
+and selection rectangles, scrolling and reveal, find, UI Automation and text-service
+rectangles wait for completion or answer pending; only painting draws the laid chunks, never
+a stale chunk or a placeholder. Both hosts still withhold every frame while any control's
+content preparation is pending (no partial surface is composed), so no host frame shows a
+partial publication yet: the gain is the order of the work, and the drawing path waits for a
+host policy that presents one. The owner anchors a reflow on its first visible source line so
+that the partial and the complete publication show it at the same place. Work units are the
+existing layout and block-step budgets; no time budget exists; the viewport is read on every
+advance, so a scroll during preparation moves the window. A partial publication keeps the
+last complete publication alive until a newer complete one replaces it: a preparation whose
+inputs (factory, mode, options, source) equal that publication's restores it at once and
+lays nothing, as a width step and back during a live resize does. Retention bound: each graph
+holds at most 127 chunks plus one whole layout; during a preparation at most four graphs are
+alive (the publication, the last complete publication a partial one keeps, the partial
+publication the preparation began from, and the staged graph, whose laid chunks an interim
+publication shares), and they hold at most 3 x 127 distinct chunk layouts and 2 whole
+layouts. Old and staged graphs together can therefore exceed 127 chunks: a width step of a
+90-chunk document keeps the 90 old chunks while it lays up to 90 new ones.
+Code blocks (W7.6). `PreparedLayout::TryVisibleRange` answers a window without reading a caret box per line where it can
+show that the caret boxes are stacked: a box's top and its bottom never decrease from one line to the next. Preparation
+decides that once per layout (`PreparedLayoutAccess::CaretBoxesStacked`): the text has one style (every style run alike and
+covering it), no inline object and no script run, and, in uniform spacing (a line-height multiplier or script spacing), is
+printable ASCII. Then every line's caret box comes from one face at one size: in natural spacing it is the line's own box
+(its height equals the line metrics' on every line of every fixture), and in uniform spacing every line has the same height
+and the box has the same offset and height inside it, so tops and bottoms are the line tops plus a constant. A layout of
+mixed run sizes, of inline objects or scripts, or of uniform spacing with a font fallback is not decided stacked and is
+stepped from the first line, as the query always was: there a caret box can leave its line (a glyph box taller than a line
+of a multiplier below the font's height, a large run starting a line after a small one), and a search over boxes that go
+back would be wrong. A stacked layout of more than 16 lines keeps the sums of its line heights as a hint of the line to look
+at first; the first visible line and the first line starting at or below the window are found by doubling steps from the hint
+and a halving over the real caret boxes (`HitTestTextPosition` at each line's first offset). The answer is the stepping
+scan's: the tests keep that scan as the reference and compare it at every line boundary and one single-precision unit either
+side, with windows of 0, one unit, one line and two and a half lines, for wrapped Latin at multipliers 0, 1.0, 1.15 and 1.65 (preparation refuses one below 1),
+right-to-left, mixed bidirectional, empty-line and trailing-newline text, layouts of mixed run sizes (a heading line after a
+body line and the reverse) and layouts of 65,536 and 131,072 units (the source and semantic display maxima), and find no
+difference (`Controls.Tests.RichCodeBlocks.cpp`). The gate rests on the argument above, not on a failing fixture: with the
+search forced by a test switch on the mixed-size and fallback-font layouts the sweep is run too and its result is in the
+receipt. The sums are a hint and not the answer because DirectWrite's caret tops are not
+those sums: with a line-height multiplier the caret box is the glyph box inside the line (on every line its height differs
+from the line's and its top is offset, by 0.63 DIP on the first line at 13.7 DIP), and without one DirectWrite's own
+single-precision accumulation differs from a float sum of the line metrics on 231 of 1,201 lines. A query therefore reads a
+bounded number of caret boxes instead of one per line before the window; the plan item's clause of 0 `HitTestTextPosition`
+calls per visible-range query is not met, and cannot be with this data. The document-level
+`PreparedDocumentLayout::TryVisibleRange` does the same per chunk, with the placed top of a line (the chunk's top added in
+double precision and rounded once) in the same two predicates: a chunk of stacked boxes is searched, any other stepped, and
+`PreparedDocumentLayoutAccess::VisibleRange` with `stepping` is its reference. The visible-range queries of the semantic
+geometry (`TryVisibleRange` and `TryVisibleSourceRange`) visit the boxes the paint index returns for the window, in box
+order, instead of every box; the index's leaves are each box's frame and ink, a superset of the boxes the same frame test
+selects, so the answers are the full scan's (`TryVisibleRangeByFullScan` and `TryVisibleSourceRangeByFullScan` keep it as
+the reference: 10,824 windows over a document of paragraphs, a list, a table, a quote, an image and three fences, in both
+presentations and both reading directions, no difference).
+
+The line numbers and language badges of numbered code fences are layouts shared through one cache per semantic geometry
+(`CodeLayoutCache`, registered as `RichTextEditor.codeLayoutCache`). A number layout is keyed by its digits, the gutter format
+(width, code font family and size, line height, tab stop, locale, alignment, wrap), the reading direction and the DPI;
+a badge layout by its language and the same fields, and its width follows the document's, so a width step builds one badge
+per language. The cache holds the one factory its layouts were made by and drops every entry when a preparation begins with
+another, so an address a released factory had can never name one of its layouts (`TestRichCodeBlockCacheFollowsItsFactory`).
+A cache hit spends no layout of a turn's budget; a turn is still bounded by its block steps, one for each number placed, hit
+or built, so on a 2,000-line fence a turn of 64 steps places at most 64 numbers
+(`TestRichCodeBlockTurnsAreBoundedWhenEveryNumberHits`). An insert that cannot allocate is not caught: the owner turn's
+`catch (const std::bad_alloc&)` enters the fatal allocation path. The published geometry and the one in preparation share the cache; a cached layout is immutable
+(`shared_ptr<const PreparedLayout>`) and is never prepared again. A publication drops the entries its generation did not use,
+so after it the cache holds what that geometry draws, and during a preparation that plus what the preparation adds. Bound: 4,096
+number entries (the most numbers one geometry draws) and 256 badge entries; when a table is full, the entries the preparation
+in progress has not used are dropped first, and a layout that still does not fit is used and not kept. Resident bytes are the
+tables, the keys' strings and options, about 560 bytes an entry (2,501 entries measured 1.4 MB; at most about 2.5 MB at the
+bound); a layout's DirectWrite storage is not counted. A theme changes only colors, which no layout holds. A change of font,
+size, DPI, gutter width, reading direction, locale or line height is another key and builds new layouts, each tested against a
+geometry with no cache (`TestRichCodeBlockLayoutsAreNeverStale`). On `FX8`, number and badge layouts built per one-character
+prose insert, Enter, arrow key and insert next to the table are 0, and 0 per character typed inside the numbered fence (it adds
+no new distinct number; a line added builds exactly the numbers no fence has yet,
+`TestRichCodeBlockLayoutsAreSharedAcrossEdits`); a width step builds no number layout and at most one badge layout per
+language (`Embedded.Tests.CodeBlocksFx8.h`).
+A table's cells are reused by a check that compares the table's source with the previous generation's once per preparation,
+not once per cell: the result is recorded for the table and every cell's check reads it, so a preparation compares at most
+the table's source length per table (`rich.tableReuseUnitsCompared`; on `FX8`'s 200x5 table 6,523 units per keystroke, where
+each of its 1,000 cells compared the whole table before, 6.5 million units). A Subtle table's column measurements (each
+column's natural and minimum width, measured unwrapped at 1,048,576 DIP, and the widest leading-aligned cell's layout, its
+probe) carry from the published generation into the next one, as prepared objects do: the published geometry keeps them
+(per column four widths and at most one probe layout, for its own generation only), the oracle's fresh scene carries
+nothing, and a carry needs the same DirectWrite factory and typography generation, layout options equal apart from the width
+while both widths stay below the measuring width, a table whose top-level block the semantic builder reused from the previous
+publication (so its display text, spans, runs and enclosing task state are unchanged), the same recorded table source, and no
+image, formula or diagram inside the table. Otherwise the table is measured again (`rich.tableProbeLayouts`). A width step
+therefore measures no cell and lays only the drawn cells again (`rich.tableCellLayouts`; changing a layout's width costs as
+much as creating it on this Windows build, `W6.1`). Each change of an input is tested against a geometry prepared with no previous
+generation (`TestRichTableMeasurementsAreNeverStale`). A carried table's cells still take one block step each, so a turn
+stays bounded by its block steps (`TestRichTableTurnsAreBoundedWhenCarried`). On `FX8`, table layouts created per
+one-character insert or Enter outside the table are 0 in the Subtle presentation (1,005 measurements before), units
+compared are at most the table's length in Subtle and Default, and a width step measures nothing (1,005 before)
+(`Embedded.Tests.TablesFx8.h`).
 Count whole-layout work separately from chunk reuse. Owner preparation may construct that cache; cached
 embedded composition must allocate and prepare nothing. `PreparedDocumentLayout::Draw`
 uses only published reference/chunk layouts and never creates a compatibility layout,
@@ -1804,10 +2567,11 @@ semantic events (default 4,096), SDK layout calls (4) and geometry metadata even
 elements, plus the source/display/map bounds. One SDK layout, leaf tokenization
 or final map construction remains indivisible. It retains at most a published
 and staged native geometry graph. A source edit builds only the top-level semantic
-blocks between the unchanged leading and trailing blocks, which it copies from the
+blocks between the unchanged leading and trailing blocks, which it shares with the
 previous publication in one indivisible event each (block-incremental projection in
 [controls and layout](../UI/UI_ControlsAndLayout.md#block-incremental-semantic-projection));
-this is not v0 chunk reuse. The copy itself remains proportional to the document. Immutable CPU syntax/document ownership can
+this is not v0 chunk reuse. Nothing is copied per unchanged block: what an edit copies is the index entries of the
+leaves it re-chunks and the index root, which grows with the number of blocks. Immutable CPU syntax/document ownership can
 outlive native geometry when clients hold it. Raster preparation may allocate;
 composition must not call the builder/layout backend or allocate.
 Prepared formulas, diagrams, SVG rasters and image bitmaps carry from the published generation into the next by exact
@@ -1857,4 +2621,6 @@ Native swap-chain creation, resizing, back-buffer retrieval, and target-bitmap c
 
 Single-line reverse grapheme movement and unindexed deletion search backwards to a boundary proved by the shared Unicode 17 properties, then use the canonical forward walker from that boundary. Adjacent ordinary non-Indic characters, including ordinary CJK, require constant local property work per movement. Regional-indicator runs, combining sequences, Indic linkers and pictographic ZWJ context may require scanning an entire contextual run; no arbitrary cutoff changes their boundaries. CRLF remains one element. Native text-input synchronization transfers the exported text buffer into its snapshot instead of copying it again; this does not change ownership, notifications, or secure cache retirement.
 
-Prepared math shares a generation-scoped immutable OpenType MATH snapshot, capped at 4 MiB, and bounded glyph-indexed correction and variant-offset arrays across formula preparations and width reflows. Preparation may query glyph metrics; painting performs no table parsing, allocations or font discovery. Malformed or unavailable data uses deterministic fallback and does not suppress the rest of the document.
+Prepared math shares an immutable OpenType MATH snapshot, capped at 4 MiB, and bounded glyph-indexed correction and variant-offset arrays across formula preparations, geometry generations and width reflows (plan item `W7.7`). The snapshot is shared per font face through the owner thread's `MathFontDataCache`: fixed storage for eight entries (the oldest displaced first), one per DirectWrite factory and math family, registered in the retained-cache registry as `RichText.mathFontData`. The cache owns nothing: an entry is the factory's identity, the family and a weak reference to the snapshot that the prepared formulas hold (the published geometry generation and the one being prepared), so no factory, font collection or font face is kept alive by the thread; when the last formula that uses a snapshot is released, the snapshot and the references it holds are released with it, and a thread that has prepared no formula holds nothing. A factory's address cannot be reused while an entry still finds data, because that data is held by a formula that holds the factory. The snapshot keeps the system font collection it was read from; a formula that finds another collection (the system fonts changed, so `Typography::IsFontFamilyAvailable` asked DirectWrite for an updated one) erases the entry and reads the font again, and so does a drop of the registry. Reading, counting and dropping the entries allocate nothing, whichever thread asks. A formula served from an entry makes one query of the factory's current collection and reads no font, so on `FX8` an edit that prepares a formula again, in the first formula or anywhere, counts no font read (`rich.mathFontReads` counts the reads: family, face and MATH table copied and parsed). A family without a usable table is not remembered. Preparation may query glyph metrics; painting performs no table parsing, allocations or font discovery. Malformed or unavailable data uses deterministic fallback and does not suppress the rest of the document.
+
+A colored formula and a diagram with authored colors decide which authored color reads on the page colors it is painted on once per pair of page colors (text and fill; a diagram's stroke too), not at every paint: the decisions (each a contrast of relative luminances, up to three `std::pow` per color) are written into storage made when the object is prepared (a diagram without authored colors has none), at the first paint under each pair, and two pairs are kept (a light and a dark page, the older displaced). A paint allocates nothing, on a first, a second or a third pair of page colors; an object without the storage decides nothing and draws with the caller's brushes. A steady paint evaluates no luminance (`rich.luminanceEvaluations` stays 0 on `FX8` outside the steps that prepare the colored object again), and a theme change still carries every prepared object, since no page color is bound at preparation. The decisions belong to the prepared object and go with it (they are covered by the `RichTextEditor.layout` row). A flowchart edge's connector is one prepared `ID2D1PathGeometry` through every point of its route, a hollow marker's end already shortened in it, drawn with one `DrawGeometry` (`rich.edgeConnectorDraws` equals `rich.edgesDrawn`), so a dash pattern runs on across the bends and a thick edge has a join at each. Solid and dashed connectors use flat caps and a bevel join (`CreateEdgeConnectorStrokeStyle`), a dotted one the round caps and join of its dots: a bevel join fills only the wedge between the two segments' own outer corners, so a connector's ink lies inside the convex hull of the ink its segments draw apart at any angle of a bend, where Direct2D's default miter join would reach `1 / sin(angle / 2)` line widths beyond an acute corner. An SVG raster is drawn in strips of a bounded cost each, a few per owner turn; the strip's size is planned at every turn from the picture's pixel count, an estimate of its elements and that turn's whole upload budget (`PlanSvgStrips`: 254 rows of 4,096 pixels for a 16-megapixel picture of 100 elements at the default 4 MiB budget), so a strip never exceeds the budget of the turn that draws it, whatever the turns before it had; a strip that fits the turn's budget but not what the turn has left waits for the next turn, and one private device context serves every SVG picture of a preparation (`resources.deviceContext.created` at most 1 per preparation on `FX8`, whose document holds two pictures).

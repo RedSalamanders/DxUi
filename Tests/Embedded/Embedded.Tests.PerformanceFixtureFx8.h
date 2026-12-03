@@ -1,9 +1,9 @@
 #pragma once
 // FX8 Rich typing (plan W0.4; proves G12): a RichTextEditor holding a Markdown document near the 64 Ki-unit cap with 3 math
-// blocks, 2 Mermaid diagrams, 2 raster images, 1 SVG, a 200x5 table and a numbered 2,000-line code fence, edited by 100
+// blocks, 2 Mermaid diagrams, 2 raster images, 2 SVGs, a 200x5 table and a numbered 2,000-line code fence, edited by 100
 // one-character inserts (in prose, inside the fence and next to the table), 10 Enter presses, 50 arrow keys and a 30-step
-// width resize. Embedded host only: G12 is content work, the same on both hosts, and the embedded runner adds the C++
-// allocation sink.
+// width resize, then 10 inserts inside the first formula (W7.7; the first formula is colored and the first diagram styled). Embedded host only: G12 is content
+// work, the same on both hosts, and the embedded runner adds the C++ allocation sink.
 //
 // Cooperative preparation: the editor prepares a change over many owner turns, and paints nothing until it is done. The
 // definition sets settlePreparation, so the embedded runner repeats a step's frame until the host needs no further
@@ -23,24 +23,27 @@ namespace PerformanceFixtures::Fx8
 {
 inline constexpr std::array kBudgets{std::string_view("G12")};
 
-inline constexpr size_t kWarmSteps    = 4u;
-inline constexpr size_t kProseInserts = 40u;
-inline constexpr size_t kEnters       = 10u;
-inline constexpr size_t kArrows       = 50u;
-inline constexpr size_t kFenceInserts = 30u;
-inline constexpr size_t kTableInserts = 30u;
-inline constexpr size_t kResizeSteps  = 30u;
+inline constexpr size_t kWarmSteps      = 4u;
+inline constexpr size_t kProseInserts   = 40u;
+inline constexpr size_t kEnters         = 10u;
+inline constexpr size_t kArrows         = 50u;
+inline constexpr size_t kFenceInserts   = 30u;
+inline constexpr size_t kTableInserts   = 30u;
+inline constexpr size_t kResizeSteps    = 30u;
+inline constexpr size_t kFormulaInserts = 10u;
 
 // Phase indices, in kPhases order.
-inline constexpr size_t kWarm        = 0u;
-inline constexpr size_t kProseInsert = 1u;
-inline constexpr size_t kEnter       = 2u;
-inline constexpr size_t kArrow       = 3u;
-inline constexpr size_t kSeekFence   = 4u;
-inline constexpr size_t kFenceInsert = 5u;
-inline constexpr size_t kSeekTable   = 6u;
-inline constexpr size_t kTableInsert = 7u;
-inline constexpr size_t kResize      = 8u;
+inline constexpr size_t kWarm          = 0u;
+inline constexpr size_t kProseInsert   = 1u;
+inline constexpr size_t kEnter         = 2u;
+inline constexpr size_t kArrow         = 3u;
+inline constexpr size_t kSeekFence     = 4u;
+inline constexpr size_t kFenceInsert   = 5u;
+inline constexpr size_t kSeekTable     = 6u;
+inline constexpr size_t kTableInsert   = 7u;
+inline constexpr size_t kResize        = 8u;
+inline constexpr size_t kSeekFormula   = 9u;
+inline constexpr size_t kFormulaInsert = 10u;
 
 inline constexpr std::array kPhases{
     Phase{"warm", kWarmSteps, PhaseKind::Warmup, "initial preparation of the whole document; image requests completed from the decoded fixtures"},
@@ -52,6 +55,8 @@ inline constexpr std::array kPhases{
     Phase{"seek-table", 1u, PhaseKind::Measured, "the caret moves to the start of the paragraph right after the table (SetSelection)"},
     Phase{"table-insert", kTableInserts, PhaseKind::Measured, "30 one-character inserts in the paragraph next to the table"},
     Phase{"resize", kResizeSteps, PhaseKind::Measured, "30 width steps, each 1/64 of the variant width narrower"},
+    Phase{"seek-formula", 1u, PhaseKind::Measured, "the caret moves inside the first formula's source (SetSelection)"},
+    Phase{"formula-insert", kFormulaInserts, PhaseKind::Measured, "10 one-character inserts inside the first formula, which prepare that formula again (W7.7)"},
 };
 
 // The document's scale. "full" is the plan's document; "default", run by the ordinary suites, keeps every object and every
@@ -67,14 +72,17 @@ inline constexpr DocumentShape kSmallShape{8192u - 256u, 250u, 25u};
 
 // How the editor lays the document out. "default" and "full" are the rendered semantic view (Rich mode, Markdown
 // rendering, Subtle presentation): semantic geometry, no v0 chunks. W7.3 is about the v0 document layout, which runs only
-// without a semantic document: "source" is Source mode, laid out in v0 chunks of about 1,024 units with absolute origins;
-// "multiplier" is Rich mode without Markdown rendering and a line-height multiplier of 1.5, where the v0 layout skips
-// chunks and builds one whole-document layout (rich.wholeLayoutsLaid). Each comes suite-sized and full-sized.
+// without a semantic document: "source" is Source mode, laid out in v0 chunks of about 1,024 units at their own origins;
+// "multiplier" is Rich mode without Markdown rendering and a line-height multiplier of 1.5, laid out in the same v0
+// chunks, spaced uniformly with the whole document's inputs (no whole-document layout since W7.3). "plain" is the rendered
+// semantic view in the Default Markdown presentation (W7.5: its tables are not measured, columns share the width equally,
+// and fences are not numbered). Each comes suite-sized and full-sized.
 enum class Presentation : uint8_t
 {
     Semantic,
     Source,
     Multiplier,
+    Plain,
 };
 
 inline constexpr std::array kVariants{
@@ -84,6 +92,8 @@ inline constexpr std::array kVariants{
     Variant{"source-full", 1280u, 720u, 96.0f, false, true},
     Variant{"multiplier", 800u, 600u, 96.0f, false},
     Variant{"multiplier-full", 1280u, 720u, 96.0f, false, true},
+    Variant{"plain", 800u, 600u, 96.0f, false},
+    Variant{"plain-full", 1280u, 720u, 96.0f, false, true},
 };
 
 [[nodiscard]] inline const DocumentShape& ShapeOf(const Variant& variant) noexcept
@@ -94,11 +104,13 @@ inline constexpr std::array kVariants{
 {
     return variant.name.starts_with("source")       ? Presentation::Source
            : variant.name.starts_with("multiplier") ? Presentation::Multiplier
+           : variant.name.starts_with("plain")      ? Presentation::Plain
                                                     : Presentation::Semantic;
 }
 
 // Markers the seeks look for; each occurs once in the document.
 inline constexpr std::wstring_view kAfterTableMarker = L"After the table";
+inline constexpr std::wstring_view kFormulaMarker    = L"+b}";
 
 // The fixture's Markdown source for a shape: deterministic, exactly shape.units UTF-16 units.
 [[nodiscard]] inline std::wstring BuildSource(const DocumentShape& shape)
@@ -117,8 +129,11 @@ inline constexpr std::wstring_view kAfterTableMarker = L"After the table";
     };
     for (size_t index = 0u; index < 4u; ++index)
         prose(index);
-    source += L"$$\n\\frac{a+b}{c^2} + \\sqrt{x_1^2 + x_2^2}\n$$\n\n";
-    source += L"```mermaid\nflowchart TD\nA[Draft]-->B[Review]\nB-->C[Ready]\nB-->A\n```\n\n";
+    // The first formula carries an authored color and the first diagram authored styles (W7.7): a colored formula and a styled
+    // diagram decide their contrast at paint; the edge styles are a 3 px colored edge and a dashed back edge with a bend.
+    source += L"$$\n\\frac{a+b}{c^2} + \\textcolor{red}{\\sqrt{x_1^2 + x_2^2}}\n$$\n\n";
+    source += L"```mermaid\nflowchart TD\nA[Draft]-->B[Review]\nB-->C[Ready]\nB-->A\nstyle A fill:#204080,color:#ffffff\n";
+    source += L"linkStyle 0 stroke:#c04040,stroke-width:3px\nlinkStyle 2 stroke-dasharray:5 5\n```\n\n";
     source += L"![first raster](first.png)\n\n";
     source += L"$$\n\\sum_{k=1}^{n} k^2 = \\frac{n(n+1)(2n+1)}{6}\n$$\n\n";
     source += L"| Name | Kind | Size | Owner | State |\n| --- | --- | --- | --- | --- |\n";
@@ -135,6 +150,7 @@ inline constexpr std::wstring_view kAfterTableMarker = L"After the table";
     source += L"![second raster](second.jpg)\n\n";
     source += L"$$\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n$$\n\n";
     source += L"![vector](shape.svg)\n\n";
+    source += L"![second vector](shape2.svg)\n\n";
     source += L"```cpp\n";
     for (size_t line = 0u; line < shape.fenceLines; ++line)
         source += L"v" + std::to_wstring(line) + L";\n";
@@ -165,9 +181,11 @@ public:
         _editor                    = owned.get();
         _editor->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::RichMarkdown);
         const Presentation presentation = PresentationOf(context.variant);
-        _editor->SetMarkdownRenderingEnabled(presentation == Presentation::Semantic);
+        _editor->SetMarkdownRenderingEnabled(presentation == Presentation::Semantic || presentation == Presentation::Plain);
         auto appearance                 = _editor->GetAppearance();
-        appearance.markdownPresentation = DxUi::RichText::MarkdownPresentationStyle::Subtle; // numbered fences, measured tables
+        appearance.markdownPresentation = presentation == Presentation::Plain
+                                              ? DxUi::RichText::MarkdownPresentationStyle::Default
+                                              : DxUi::RichText::MarkdownPresentationStyle::Subtle; // numbered fences, measured tables
         if (presentation == Presentation::Multiplier)
             appearance.lineHeightMultiplier = 1.5f;
         _editor->SetAppearance(appearance);
@@ -195,6 +213,7 @@ public:
         {
             case kProseInsert:
             case kFenceInsert:
+            case kFormulaInsert:
             case kTableInsert: static_cast<void>(context.port.Character(static_cast<wchar_t>(L'a' + action % 26u))); break;
             case kEnter:
                 static_cast<void>(context.port.Key(VK_RETURN, true));
@@ -210,6 +229,7 @@ public:
             }
             case kSeekFence: Seek(_fenceLine, _fenceLine.size() - 1u); break; // before the line's ';'
             case kSeekTable: Seek(kAfterTableMarker, 0u); break;
+            case kSeekFormula: Seek(kFormulaMarker, 2u); break; // before the closing brace of the numerator
             case kResize:
             {
                 const UINT narrower = static_cast<UINT>(((action % kResizeSteps) + 1u) * (_width / 64u));
@@ -243,7 +263,11 @@ private:
         RETURN_IF_FAILED(RichImageTests::Decode(factory.get(), scenarios.at(1u).encoded, _jpeg));
         constexpr std::string_view svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 30'><rect width='40' height='30' fill='#2060c0'/>"
                                          "<circle cx='20' cy='15' r='9' fill='#f0c020'/></svg>";
-        return DxUi::RichText::RichImage::CreateSvg(80u, 60u, std::as_bytes(std::span(svg)), _svg);
+        RETURN_IF_FAILED(DxUi::RichText::RichImage::CreateSvg(80u, 60u, std::as_bytes(std::span(svg)), _svg));
+        // A second vector picture, a different image: its own placement, so the preparation rasterizes two SVGs (W7.7).
+        constexpr std::string_view second = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 30'><rect width='40' height='30' fill='#c04040'/>"
+                                            "<path d='M4 26 L20 4 L36 26 Z' fill='#ffffff'/></svg>";
+        return DxUi::RichText::RichImage::CreateSvg(80u, 60u, std::as_bytes(std::span(second)), _svg2);
     }
     CATCH_RETURN();
 
@@ -255,7 +279,7 @@ private:
         for (const DxUi::RichText::RichImageRequest& request : _requests)
         {
             const std::wstring_view source = request.Source();
-            const auto image               = source.ends_with(L"first.png") ? _png : source.ends_with(L"second.jpg") ? _jpeg : _svg;
+            const auto image = source.ends_with(L"first.png") ? _png : source.ends_with(L"second.jpg") ? _jpeg : source.ends_with(L"shape2.svg") ? _svg2 : _svg;
             static_cast<void>(_editor->CompleteImageRequest(request, image));
         }
     }
@@ -270,7 +294,7 @@ private:
     }
 
     DxUi::RichTextEditor* _editor = nullptr;
-    std::shared_ptr<const DxUi::RichText::RichImage> _png, _jpeg, _svg;
+    std::shared_ptr<const DxUi::RichText::RichImage> _png, _jpeg, _svg, _svg2;
     std::vector<DxUi::RichText::RichImageRequest> _requests;
     std::wstring _fenceLine;
     UINT _width  = 0u;
@@ -283,12 +307,14 @@ inline constexpr std::array kSources{std::string_view("Tests/Embedded/Embedded.T
 inline constexpr Definition kDefinition{
     .id         = "FX8",
     .title      = "Rich typing",
-    .scenario   = "A 64 Ki-unit document with 3 math blocks, 2 diagrams, 2 raster images, 1 SVG, a 200x5 table and a numbered code fence of 2,000 lines; 100 "
-                  "one-character inserts, 10 Enter presses, 50 arrow keys, a 30-step width resize. Proves G12. RichTextEditor, RichMarkdown profile, Subtle "
+    .scenario   = "A 64 Ki-unit document with 3 math blocks, 2 diagrams, 2 raster images, 2 SVGs, a 200x5 table and a numbered code fence of 2,000 lines; 100 "
+                  "one-character inserts, 10 Enter presses, 50 arrow keys, a 30-step width resize and 10 inserts inside the first (colored) formula. Proves G12. "
+                  "RichTextEditor, RichMarkdown profile, Subtle "
                   "presentation, embedded host; each step is one action settled through every owner turn of its preparation. Variant full is the plan's document "
                   "(65,280 units); default keeps every object and action at 7,936 units, a 250-line fence and a 25-row table. Variants source and "
                   "multiplier (each with a -full form) lay the same document out through the v0 document layout: Source mode in chunks, and Rich mode "
-                  "without Markdown rendering at line height 1.5 as one whole layout.",
+                  "without Markdown rendering at line height 1.5, also in chunks. Variants plain and plain-full render the document in the Default "
+                  "Markdown presentation (W7.5: tables not measured, fences not numbered).",
     .budgets    = kBudgets,
     .hosts      = kEmbedded,
     .variants   = kVariants,

@@ -6,7 +6,9 @@
 // change (--tree-motion-frames). Included once from Embedded.Tests.Embedded.cpp after Embedded.Tests.PerformanceFixtures.h;
 // uses Check and Hr from there.
 #include "Embedded.Tests.PerformanceFixtures.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -433,10 +435,103 @@ inline void TestTreeMotionCasesAreDeterministic()
     }
 }
 
+// ---- W6.3's stable layout box on the embedded host -------------------------------------------------------------------------
+// FX11 on the embedded host, W9.5's region release on and off: over every Tree expand window an expand creates layouts for its 6
+// new rows only, and a collapse only for the strings that come into view and were not still retained: the rows that slide up
+// into the removed rows' 6 places and the chevron's other glyph (a sliding row hits its one layout in every frame: it draws at
+// its nominal box size).
+inline void TestFx11TreeSlideCreatesLayoutsOnlyForNewRowsEmbedded()
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    for (const bool regionRelease : {true, false})
+    {
+        DxUi::Detail::SetTextLayoutRegionReleaseForTest(regionRelease);
+        const PerformanceFixtures::RunRecord run = PerformanceFixtures::RunEmbedded(Fx11::kDefinition, Fx11::kVariants[0]);
+        DxUi::Detail::SetTextLayoutRegionReleaseForTest(true);
+        for (size_t rate = 0u; rate < Fx11::kRates.size(); ++rate)
+            for (const Fx11::Transition transition : {Fx11::Transition::TreeExpand, Fx11::Transition::TreeCollapse})
+            {
+                const size_t phase   = Fx11::PhaseIndex(rate, transition);
+                const auto& record   = run.phases[phase];
+                const uint64_t made  = PerformanceFixtures::Summarize(record, "resources.textLayout.created").total;
+                const uint64_t hits  = PerformanceFixtures::Summarize(record, "text.textLayoutCacheHits").total;
+                const uint64_t miss  = PerformanceFixtures::Summarize(record, "text.textLayoutCacheMisses").total;
+                const uint64_t drawn = PerformanceFixtures::Summarize(record, "resources.implicitTextLayout.created").total;
+                std::cout << "FX11 " << Fx11::kPhases[phase].name << " (embedded, region release " << (regionRelease ? "on" : "off")
+                          << "): text layouts created " << made << ", table hits " << hits << ", misses " << miss << ", implicit " << drawn << '\n';
+                Check(drawn == 0u, "W6.3 FX11: the Tree transitions draw no text through DrawText (embedded)");
+                if (transition == Fx11::Transition::TreeExpand)
+                    Check(made == Fx11::MotionTreeModel::kChildren, "W6.3 FX11: a Tree expand creates layouts for its new rows only (embedded)");
+                else
+                    Check(made <= Fx11::MotionTreeModel::kChildren + 1u,
+                          "W6.3 FX11: a Tree collapse creates layouts only for the strings that come into view (embedded)");
+            }
+    }
+}
+
+// FX11's warm-up, then its 60 Hz Tree expand and collapse windows (held fixture clock), at `dpi`: the full frame after every step
+// of the two Tree windows, drawn with the nominal box (on) or the old rectangle (off).
+inline std::vector<std::vector<uint8_t>> Fx11TreeEmbeddedFrames(float dpi, bool nominalBox)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    DxUi::Detail::SetTreeNominalTextBoxForTest(nominalBox);
+    const PerformanceFixtures::Variant variant{"scaled", static_cast<UINT>(480.0f * dpi / 96.0f), static_cast<UINT>(360.0f * dpi / 96.0f), dpi, false};
+    std::vector<std::vector<uint8_t>> frames;
+    {
+        LiveFixture live(Fx11::kDefinition, variant);
+        for (size_t step = 0u; step < Fx11::kPhases[Fx11::kWarm].steps; ++step)
+            static_cast<void>(live.Step(Fx11::kWarm, step));
+        for (const Fx11::Transition transition : {Fx11::Transition::TreeExpand, Fx11::Transition::TreeCollapse})
+        {
+            const size_t phase = Fx11::PhaseIndex(1u, transition); // 60 Hz
+            for (size_t step = 0u; step < Fx11::kPhases[phase].steps; ++step)
+            {
+                static_cast<void>(live.Step(phase, step));
+                std::vector<uint8_t> pixels;
+                Hr(live.gpu.Read(pixels), "FX11 Tree frame readback");
+                frames.push_back(std::move(pixels));
+            }
+        }
+    }
+    DxUi::Detail::SetTreeNominalTextBoxForTest(true);
+    return frames;
+}
+
+// The pixel proof on the embedded host: the nominal box draws exactly what the old rectangle drew in every sampled frame of an
+// expand and a collapse (25 fixture-clock times each over a 320 ms slide) at 100, 125, 150 and 200 %.
+inline void TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded()
+{
+    for (const float dpi : {96.0f, 120.0f, 144.0f, 192.0f})
+    {
+        const auto derived = Fx11TreeEmbeddedFrames(dpi, false);
+        const auto nominal = Fx11TreeEmbeddedFrames(dpi, true);
+        Check(derived.size() == nominal.size() && derived.size() >= 16u, "both FX11 Tree plays capture every step");
+        size_t differingPixels = 0u, differingFrames = 0u, movingFrames = 0u;
+        for (size_t frame = 0u; frame < derived.size(); ++frame)
+        {
+            Check(derived[frame].size() == nominal[frame].size(), "FX11 Tree frames have one size");
+            size_t pixels = 0u;
+            for (size_t offset = 0u; offset + 4u <= derived[frame].size(); offset += 4u)
+                pixels += std::memcmp(derived[frame].data() + offset, nominal[frame].data() + offset, 4u) != 0 ? 1u : 0u;
+            differingPixels += pixels;
+            differingFrames += pixels != 0u ? 1u : 0u;
+            movingFrames += frame > 0u && derived[frame] != derived[frame - 1u] ? 1u : 0u;
+            if (pixels != 0u)
+                std::cout << "FX11 Tree (embedded, " << dpi << " DPI) frame " << frame << ": " << pixels << " pixels differ\n";
+        }
+        std::cout << "FX11 Tree expand and collapse (embedded, " << dpi << " DPI): " << derived.size() << " frames, " << movingFrames << " moving, "
+                  << differingFrames << " differing, " << differingPixels << " pixels differ\n";
+        Check(movingFrames >= 16u, "the sampled FX11 Tree frames show the rows moving");
+        Check(differingPixels == 0u, "W6.3: a Tree row drawn with its nominal box draws the same pixels as the old rectangle (embedded)");
+    }
+}
+
 inline void Run()
 {
     TestFx9TreeKeysReadOnlyTheFocusedRow();
     TestFx11TreeTransitionsCopyNoRecords();
+    TestFx11TreeSlideCreatesLayoutsOnlyForNewRowsEmbedded();
+    TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded();
     TestTreeIdIndexBytesPerVisibleRow();
     TestTreeMotionCasesAreDeterministic();
 }

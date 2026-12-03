@@ -234,6 +234,16 @@ function Resolve-ScopedBuildProjects {
     return @($catalog.Keys | Where-Object { $_ -ceq 'DxUi' -or $_ -cin $Projects })
 }
 
+function Get-ScopedMSBuildTargetArgument {
+    param([string[]] $Projects, [string] $Target)
+    # A solution metaproject names the build target of a project after the project alone and every other target
+    # "<project>:<target>"; MSBuild replaces % $ @ ; . ( ) and ' in the project name with an underscore (no catalog
+    # project sits in a solution folder, which would prefix the folder path).
+    $names=@($Projects | ForEach-Object { [regex]::Replace($_, "[%`$@;.()']", '_') })
+    $targets=if ($Target -ceq 'Build') { $names } else { @($names | ForEach-Object { "${_}:$Target" }) }
+    return '/t:' + ($targets -join ';')
+}
+
 function Get-ScopedRequiredBuildProjects {
     param([string[]] $Suites, [string] $Configuration, [switch] $Full)
     if ($Full) { return @((Get-ScopedBuildProjectCatalog).Keys) }
@@ -477,6 +487,7 @@ Export-ModuleMember -Function Get-ScopedSourceIdentity,
     Invoke-ScopedHarnessPreflight,
     Get-ScopedBuildProjectCatalog,
     Resolve-ScopedBuildProjects,
+    Get-ScopedMSBuildTargetArgument,
     Get-ScopedSuiteProjectAliases,
     Get-ScopedRequiredBuildProjects,
     Assert-ScopedSelectedBuildGraph,

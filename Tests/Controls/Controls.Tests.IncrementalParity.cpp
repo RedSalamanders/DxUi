@@ -3,10 +3,15 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.DxUiTestMovedControls.h"
 #include "Controls/DxUi.RetainedCaches.h"
+#include "Controls/DxUi.RichLayoutOptions.h"
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Support.Tests.ComboBoxPopupLayout.h"
 #include "Support.Tests.IncrementalParity.h"
+#include "Support.Tests.LayoutScopes.h"
+#include "Support.Tests.PaintRegions.h"
 #include "Support.Tests.TextFieldPaint.h"
+#include "Support.Tests.UnseenMotion.h"
+#include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 // Scenarios are never copied. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -41,7 +46,7 @@ constexpr uint64_t kClockStartMs = 1'000'000u;
 
 struct NativeParityScene final
 {
-    static constexpr uint32_t kKnownDifferences = kNativeUiaBoundsAfterSetBounds;
+    static constexpr uint32_t kKnownDifferences = kNoKnownDifference;
     static constexpr bool kCrossStepCapture     = false;
     AttachedHostWindow window{WindowHost::PresentationMode::HwndSwapChain, true};
     std::array<Control*, kParitySlots> slots{};
@@ -53,9 +58,13 @@ struct NativeParityScene final
     {
         DxUiTestMoved::ConfigureHostPlace(window, 96u, false, Density::Standard, kSceneDip);
         Host().DebugSetAnimationClockForTest(clock);
+        // A capture pumps both scenes' windows: their dispatcher wakes must tick at the scene's clock, never at real time, or a
+        // script with motion on (unseen-motion) would see each scene advanced by whatever the pumps happened to deliver.
+        Host().DebugSetAnimationClockOwnsWakesForTest(true);
     }
     ~NativeParityScene()
     {
+        Host().DebugSetAnimationClockOwnsWakesForTest(false);
         Host().DebugSetAnimationClockForTest(std::nullopt);
     }
     NativeParityScene(const NativeParityScene&)            = delete;
@@ -90,6 +99,16 @@ struct NativeParityScene final
                 break;
             case ParityPointer::Leave: SendMessageW(hwnd, WM_MOUSELEAVE, 0u, 0); break;
         }
+        DispatchSystemLeave();
+    }
+    // A move makes the host call TrackMouseEvent; the real cursor is never over this off-screen window, so Windows posts a
+    // WM_MOUSELEAVE. It belongs to the step that moved: dispatched now, not by whichever later pump reaches it first (a
+    // capture's pump stops at its time bound, so under load one scene would show a hover the other had lost).
+    void DispatchSystemLeave()
+    {
+        MSG leave{};
+        while (PeekMessageW(&leave, window.Hwnd(), WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE) != FALSE)
+            static_cast<void>(DispatchQueuedMessageForTest(leave));
     }
     void Key(UINT virtualKey)
     {
@@ -106,6 +125,12 @@ struct NativeParityScene final
         // ConfigureHostPlace applies its own theme; restore the scene's pinned one.
         Host().SetTheme(ParityTheme(Host().GetTheme().dark));
     }
+    // W3.4's script ticks motion, which a hidden host holds: its window is shown, off screen and without activation.
+    void ShowWithoutActivation()
+    {
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages(50u);
+    }
     void Advance(uint64_t milliseconds)
     {
         clock += milliseconds;
@@ -121,7 +146,10 @@ struct NativeParityScene final
             RetainedCacheAccess::Count(Host(), counts);
             RequireRetainedCachesEmpty(counts, "native drop");
         }
-        window.PumpMessages(50u);
+        // The pump delivers the host's own wake, which ticks motion that became seen: a negative control without the catch-up
+        // before paint (W3.4) reads the frame without it, or the wake would stand in for the catch-up.
+        if (! Detail::IsMotionCatchUpDisabledForTest())
+            window.PumpMessages(50u);
         WindowHostBitmapCapture capture;
         bool read = false;
         for (int attempt = 0; attempt < 64 && ! read; ++attempt)
@@ -172,7 +200,45 @@ void TestNativeIncrementalParityRichBlocks()
     RunParityScript(RichBlocksScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
 }
 
+// W7.6: line number and badge layouts carried across edits against a fresh preparation that builds every layout: pixels equal
+// at 96, 120 and 144 DPI, with theme, font size, width and scroll steps.
+void TestNativeIncrementalParityRichCodeBlocks()
+{
+    RunParityScript(RichCodeBlocksScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
+// W7.5: Subtle table measurements carried across edits and width steps against a fresh preparation that measures every
+// cell: pixels equal at 96, 120 and 144 DPI, with theme, zoom, width, prose and cell steps.
+void TestNativeIncrementalParityRichTables()
+{
+    RunParityScript(RichTablesScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
 // W2.3: formulas, diagrams, raster images and SVG rasters carried across edits against a fresh preparation of every object.
+// W7.3: position-independent v0 chunks against a fresh preparation with the same chunking, Source and multiplier.
+void TestNativeIncrementalParityRichChunks()
+{
+    DxUi::RichText::Detail::testRichRecordChunkPlan = true;
+    const auto stopRecording                        = wil::scope_exit([]() noexcept { DxUi::RichText::Detail::testRichRecordChunkPlan = false; });
+    RunParityScript(RichChunksScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    RunParityScript(RichChunksMultiplierScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
+// W7.3 negative control: every chunk after the first placed one DIP off in the incremental scene must differ.
+void TestNativeIncrementalParityRichChunksDetectsAWrongOffset()
+{
+    DxUi::RichText::Detail::testRichRecordChunkPlan  = true;
+    DxUi::RichText::Detail::testRichChunkOffsetError = 1.0f;
+    const auto restore                               = wil::scope_exit([]() noexcept
+    {
+        DxUi::RichText::Detail::testRichRecordChunkPlan  = false;
+        DxUi::RichText::Detail::testRichChunkOffsetError = 0.0f;
+    });
+    const std::string difference                     = RunParityScriptOnce(RichChunksScript<NativeParityScene>(), kRichChunksSeeds[0], MakeNativeScene);
+    std::cout << "  native wrong-offset negative control: " << difference << '\n';
+    Require(difference.find("pixels differ") != std::string::npos, "a chunk placed one DIP off differs from a fresh preparation of the same chunking");
+}
+
 void TestNativeIncrementalParityRichObjects()
 {
     RunParityScript(RichObjectsScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
@@ -202,6 +268,120 @@ void TestNativeIncrementalParityComboPopup()
 void TestNativeIncrementalParityTextField()
 {
     RunParityScript(TextFieldPaintTests::TextFieldScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
+// W4.10: the regions scripts on the window host, which still paints whole frames but culls children outside the window and
+// the ScrollPanel viewports; a frame of the system's damage alone (DebugRenderDirtyRectForTest) culls against it.
+void TestNativeIncrementalParityPaintRegions()
+{
+    const DxUi::Detail::WorkCounterScope scope;
+    RunParityScript(PaintRegionScript::RegionScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    RunParityScript(PaintRegionScript::RegionDpiScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    // W4.7: blink flips between edits (the window host's flips still paint whole frames until W4.9 presents the region).
+    RunParityScript(PaintRegionScript::CaretFlipScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    const DxUi::Detail::WorkCounters work = scope.Delta();
+    std::cout << "  native regions oracle: " << work.frame.paintCulled << " children culled, " << work.frame.inkEscapes << " ink escapes\n";
+    Require(work.frame.paintCulled > 0u, "W4.10: the native regions oracle compares frames that culled children");
+}
+
+// W6.3: layout invalidation scopes on the window host. The negative control stops every queued measure invalidation at its
+// control unchecked, as a wrong cutoff would: a Label that grew must then differ from the fresh layout.
+void TestNativeIncrementalParityLayoutScopes()
+{
+    // Debug builds also compare every pruned preparation pass of both scenes with a whole layout.
+    const bool previous  = DxUi::Detail::LayoutScopeVerificationEnabled();
+    const bool verifying = DxUi::Detail::SetLayoutScopeVerificationForTest(true);
+    const auto restore   = wil::scope_exit([previous] { static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(previous)); });
+    const DxUi::Detail::WorkCounterScope scope;
+    RunParityScript(LayoutScopes::LayoutScopesScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    const auto work = scope.Delta();
+    std::cout << "  native layout-scopes verification " << (verifying ? "on" : "not in this build") << ": " << work.layout.scopeVerifyMismatches
+              << " mismatches\n";
+    Require(work.layout.scopeVerifyMismatches == 0u, "W6.3: every pruned pass of the script equals a whole layout");
+    std::cout << "  native layout-scopes: " << work.layout.measureCutoffs << " cutoffs, " << work.frame.treeVisitsPreparation << " preparation visits\n";
+    Require(work.layout.measureCutoffs > 0u, "W6.3: the layout-scopes script compares frames after a cutoff");
+}
+
+void TestNativeIncrementalParityLayoutScopesDetectsAWrongCutoff()
+{
+    constexpr std::array<uint64_t, 1u> seed{0x06030F01u};
+    const ParityScript<NativeParityScene> script{"wrong-cutoff",
+                                                 seed,
+                                                 1u,
+                                                 &LayoutScopes::BuildLayoutScopesScene<NativeParityScene>,
+                                                 [](NativeParityScene& scene, Rng&, size_t)
+    {
+        static_cast<Label*>(scene.slots[LayoutScopes::kLabelFirst + 1u])
+            ->SetText(L"Row 1 with a caption long enough to push the button and the field to the trailing side");
+    }};
+    Require(RunParityScriptOnce(script, seed[0], MakeNativeScene).empty(), "W6.3: without the injection the growing Label renders identically");
+    // The verification would lay the stale bound out again before the oracle reads it: off for the injected run.
+    const bool verifying = DxUi::Detail::LayoutScopeVerificationEnabled();
+    static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(false));
+    DxUi::Detail::SetLayoutCutoffUncheckedForTest(true);
+    const auto restore           = wil::scope_exit([verifying]
+    {
+        DxUi::Detail::SetLayoutCutoffUncheckedForTest(false);
+        static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(verifying));
+    });
+    const std::string difference = RunParityScriptOnce(script, seed[0], MakeNativeScene);
+    std::cout << "  native wrong-cutoff negative control: " << difference << '\n';
+    Require(difference.starts_with("step 1 ") && ! difference.empty(), "W6.3: an unchecked cutoff leaves a stale bound the oracle sees");
+}
+
+// W4.10 round 3 (X1): a PageHost's pages follow the culling rules of a panel's children on the window host, whose whole frames
+// cull against the window: nothing below an undeclared page is culled, a declared page's child whose reach meets the window is
+// painted, and a page transition in flight stays right. The fresh scene paints with culling off.
+void TestNativeIncrementalParityPageHostCulling()
+{
+    const DxUi::Detail::WorkCounterScope scope;
+    RunParityScript(PaintRegionScript::PageHostCullingScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    Require(scope.Delta().frame.paintCulled > 0u, "W4.10: the native page-host script compares frames that culled a child");
+}
+
+// W3.4: motion held while unseen (scrolled out, an unselected tab) against a fresh scene that ticked it every frame on the same
+// clock: the first frame that shows it again is at its clock-correct state. Negative control: without the catch-up before
+// paint, the incremental scene shows it one frame late and the oracle must see a difference.
+void TestNativeIncrementalParityUnseenMotion()
+{
+    const DxUi::Detail::WorkCounterScope scope;
+    const uint64_t cutsBefore = AttachedHostWindow::PacedWaitsCutForTest();
+    RunParityScript(UnseenMotionScript::UnseenMotionScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    const DxUi::Detail::WorkCounters work = scope.Delta();
+    // Both scenes animate on every frame (the ProgressBars), so a pump returns at its bound, not on an empty queue, whenever a
+    // frame takes longer than a refresh interval (the frame verifier in x64 ASan Debug): printed, not failed.
+    std::cout << "  native unseen-motion oracle: " << work.frame.tickHeldUnseen << " held, " << work.frame.tickCatchUps << " caught up, "
+              << (AttachedHostWindow::PacedWaitsCutForTest() - cutsBefore) << " paced waits stopped on their bound\n";
+    Require(work.frame.tickHeldUnseen > 0u && work.frame.tickCatchUps > 0u, "W3.4: the native oracle compares frames that held and caught up motion");
+    DxUi::Detail::SetMotionCatchUpDisabledForTest(true);
+    const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetMotionCatchUpDisabledForTest(false); });
+    const std::string difference =
+        RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<NativeParityScene>(), UnseenMotionScript::kUnseenMotionSeeds[0], MakeNativeScene);
+    std::cout << "  native unseen-motion negative control: " << difference << '\n';
+    Require(difference.find("pixels differ") != std::string::npos, "W3.4: motion shown one frame late differs from a scene that ticked it all along");
+}
+// The scene's pointer input is complete when Pointer returns. A synthesized WM_MOUSEMOVE makes the host call TrackMouseEvent
+// (TME_LEAVE); the real cursor is never over the off-screen parity window, so Windows posts WM_MOUSELEAVE to the thread's
+// queue. Left there, it was dispatched by whichever capture pumped first, and under load a capture's pump can stop at its
+// 50 ms bound before reaching it: one scene then showed the hover the other had already lost (the interaction script, seed
+// 0x5EED00B1, step 28, a Tree row on an 87 % loaded machine). After Pointer, no leave of the window may still be queued.
+void TestNativeParityPointerInputCompletesInItsStep()
+{
+    NativeParityScene scene;
+    scene.Host().SetTheme(ParityTheme(false));
+    auto root   = std::make_unique<Panel>();
+    auto* field = root->AddChild<Button>(L"Hover target");
+    field->SetBounds(D2D1::RectF(20, 20, 200, 52));
+    scene.SetRoot(std::move(root));
+    static_cast<void>(scene.Capture(false));
+    const HWND hwnd = scene.window.Hwnd();
+    scene.Pointer(ParityPointer::Move, CenterOf(*field));
+    MSG pending{};
+    const bool leaveQueued = PeekMessageW(&pending, hwnd, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_NOREMOVE) != FALSE;
+    std::cout << "  pointer move: WM_MOUSELEAVE " << (leaveQueued ? "still queued" : "dispatched") << " when Pointer returns, hovered "
+              << (scene.Host().DebugGetHoveredControl() != nullptr) << '\n';
+    Require(! leaveQueued, "W4.10 round 3: a parity scene's pointer input, the system's leave included, is dispatched within its step");
+    scene.window.PumpMessages(50u);
 }
 
 // The gate's negative control: a cache that forgets one invalidation must show as a difference, at that control.
@@ -278,6 +458,7 @@ public:
                 break;
             }
         }
+        _scene.DispatchSystemLeave();
         return true;
     }
     bool Key(UINT virtualKey, bool down, UINT) override
@@ -403,7 +584,7 @@ void TestNativeIncrementalParityFx12DenseScreen()
 void TestNativeRetainedCachesDropToZero()
 {
     std::vector<RetainedCacheCount> populated;
-    for (auto build : {&BuildControlsScene<NativeParityScene>, &BuildRichScene<NativeParityScene>})
+    for (auto build : {&BuildControlsScene<NativeParityScene>, &BuildRichScene<NativeParityScene>, &BuildRichCodeBlocksScene<NativeParityScene>})
     {
         NativeParityScene scene;
         build(scene);
@@ -444,11 +625,21 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityInteraction);
     DXUI_RUN_TEST(TestNativeIncrementalParityRich);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichBlocks);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRichCodeBlocks);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRichTables);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichObjects);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichObjectsDetectsAWrongCarry);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRichChunks);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRichChunksDetectsAWrongOffset);
     DXUI_RUN_TEST(TestNativeIncrementalParityComboPopup);
     DXUI_RUN_TEST(TestFx10LiveResizeArrangesEveryBodyChild);
     DXUI_RUN_TEST(TestNativeIncrementalParityFx10LiveResize);
     DXUI_RUN_TEST(TestNativeIncrementalParityFx12DenseScreen);
     DXUI_RUN_TEST(TestNativeIncrementalParityTextField);
+    DXUI_RUN_TEST(TestNativeIncrementalParityPaintRegions);
+    DXUI_RUN_TEST(TestNativeIncrementalParityPageHostCulling);
+    DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopes);
+    DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopesDetectsAWrongCutoff);
+    DXUI_RUN_TEST(TestNativeIncrementalParityUnseenMotion);
+    DXUI_RUN_TEST(TestNativeParityPointerInputCompletesInItsStep);
 }

@@ -1,6 +1,8 @@
 #include "DxUi.RetainedCaches.h"
 
+#include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
+#include "DxUi.PreparedMath.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <algorithm>
@@ -14,8 +16,9 @@ namespace DxUi
 {
 namespace
 {
-thread_local bool g_staleLabelLayoutForTest = false;
-thread_local bool g_freshPreparationForTest = false;
+thread_local bool g_staleLabelLayoutForTest      = false;
+thread_local bool g_freshPreparationForTest      = false;
+thread_local bool g_popupSurfacesUncachedForTest = false;
 
 template <typename Visit> void VisitTree(Control& control, const Visit& visit) noexcept
 {
@@ -64,7 +67,7 @@ template <typename Map> [[nodiscard]] uint64_t UnorderedMapBytes(const Map& map)
 std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
 {
     {
-        static constexpr std::array<RetainedHostCacheRow, 6u> rows{{
+        static constexpr std::array<RetainedHostCacheRow, 8u> rows{{
             // ControlHost::_brushCache, its _transitionBrushes (W2.8) and _brushFailureLogKeys, the warnings already written.
             {"ControlHost._brushCache",
              [](const ControlHost& host) noexcept { return host._brushCache.size() + host._transitionBrushes.size(); },
@@ -106,11 +109,33 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
             host._richTitleHoverCache.title = std::wstring(0u, L' ');
         },
              [](const ControlHost& host) noexcept { return StringBytes(host._richTitleHoverCache.title); }},
+            // The shared native device stack of the host's thread, kept past its last native host or popup while an EmbeddedHost
+            // is attached on the thread (W2.4; DxUi.WindowHost.cpp, SharedWindowHostGraphicsResources): at most one per thread,
+            // counted only while no native host uses it. Its memory belongs to the D3D11, Direct2D and DirectComposition
+            // devices and is not readable (about 40 to 43 MiB of private bytes, 8.7 MiB of dedicated and 1.6 to 1.8 MiB of
+            // non-local video memory on hardware, W2.4 receipt), so the row has no byte count. Its drop releases it when no
+            // native host is attached.
+            {"SharedDeviceStack.retained",
+             [](const ControlHost& host) noexcept { return RetainedSharedDeviceStacks(host._attachmentOwnerThreadId); },
+             [](ControlHost& host) noexcept { DropRetainedSharedDeviceStack(host._attachmentOwnerThreadId); }},
             // The published UI Automation snapshot (WindowHostAccessibilityTarget::snapshot, native or embedded).
             {"Accessibility.snapshot",
              [](const ControlHost& host) noexcept { return CountRetainedAccessibilitySnapshotRecords(host); },
              [](ControlHost& host) noexcept { DropRetainedAccessibilitySnapshot(host); },
              [](const ControlHost& host) noexcept { return RetainedAccessibilitySnapshotBytes(host); }},
+            // The math font data of the host's thread (W7.7): which MATH table data of a font face exists, so that a formula
+            // prepared again shares it (PreparedMath::MathFontDataCache). It owns nothing: fixed storage for eight entries, each a
+            // factory identity, a family hash and a weak reference to data that prepared formulas hold, so the entries count only
+            // data a live formula holds, and no factory, collection or font face is kept by the thread (a thread that prepared no
+            // formula holds nothing, and reading or dropping the row allocates nothing). An entry is replaced when the system
+            // font collection is another one than the data was read from; the drop forgets the entries, and the next formula
+            // reads the font again. It is thread state, so every host of the thread reports and drops the same entries. The
+            // per-palette color decisions of prepared formulas and diagrams (W7.7) belong to the prepared objects:
+            // RichTextEditor.layout covers them.
+            {"RichText.mathFontData",
+             [](const ControlHost&) noexcept { return RichText::Detail::PreparedMath::FontCacheEntries(); },
+             [](ControlHost&) noexcept { RichText::Detail::PreparedMath::DropFontCache(); },
+             [](const ControlHost&) noexcept { return RichText::Detail::PreparedMath::FontCacheBytes(); }},
         }};
         return rows;
     }
@@ -120,7 +145,12 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
 std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noexcept
 {
     {
-        static constexpr std::array<RetainedControlCacheRow, 21u> rows{{
+        static constexpr std::array<RetainedControlCacheRow, 25u> rows{{
+            // Panel::_paintExtent, the painted extent of a panel and its visible descendants (W4.10): recomputed on demand.
+            {"Panel._paintExtent",
+             [](const Control& control) noexcept { return PaintExtentAccess::CachedExtents(control); },
+             [](Control& control) noexcept { PaintExtentAccess::DropCachedExtent(control); },
+             [](const Control&) noexcept { return uint64_t{0u}; }}, // a rectangle inside the panel
             // Label::_typographyLayout, the retained layout of a label with a mnemonic or a typography override.
             {"Label._typographyLayout",
              [](const Control& control) noexcept
@@ -296,6 +326,45 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
             const auto* combo = dynamic_cast<const ComboBox*>(&control);
             return combo ? BitmapBytes(combo->_popupBackdropBitmap.get()) : 0u;
         }},
+            // ComboBox::_popupSurfaceCache, the open list's retained surface (W2.4): shadow pass masks and effects, the shadow
+            // bitmap, the blurred backdrop as a bitmap (no blur effect is kept) and its layer clip, the glaze and shade
+            // gradients. Bounded per popup (DxUi.Internal.h,
+            // PopupSurfaceCache); keyed by device, DPI, shape, transform, colors and capture; released when the popup closes.
+            {"ComboBox._popupSurfaceCache",
+             [](const Control& control) noexcept
+        {
+            const auto* combo = dynamic_cast<const ComboBox*>(&control);
+            return combo && combo->_popupSurfaceCache ? combo->_popupSurfaceCache->Entries() : 0u;
+        },
+             [](Control& control) noexcept
+        {
+            if (auto* combo = dynamic_cast<ComboBox*>(&control); combo && combo->_popupSurfaceCache)
+                combo->_popupSurfaceCache->Release();
+        },
+             [](const Control& control) noexcept
+        {
+            const auto* combo = dynamic_cast<const ComboBox*>(&control);
+            return combo && combo->_popupSurfaceCache ? combo->_popupSurfaceCache->ResidentBytes() : uint64_t{0u};
+        }},
+            // MenuPopup::surfaceCache, a native menu popup's retained surface (W2.4), reached through the popup host's
+            // MenuContentControl root: as the ComboBox row, plus the shadow bitmap both passes were rendered into once.
+            // Released with the popup.
+            {"MenuPopup.surfaceCache",
+             [](const Control& control) noexcept
+        {
+            const PopupSurfaceCache* const cache = FindMenuPopupSurfaceCache(control);
+            return cache ? cache->Entries() : 0u;
+        },
+             [](Control& control) noexcept
+        {
+            if (PopupSurfaceCache* const cache = FindMenuPopupSurfaceCache(control))
+                cache->Release();
+        },
+             [](const Control& control) noexcept
+        {
+            const PopupSurfaceCache* const cache = FindMenuPopupSurfaceCache(control);
+            return cache ? cache->ResidentBytes() : uint64_t{0u};
+        }},
             // MenuBar::_menuBarLayoutCache.
             {"MenuBar._menuBarLayoutCache",
              [](const Control& control) noexcept
@@ -405,16 +474,17 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
             const auto* tree = dynamic_cast<const Tree*>(&control);
             return tree ? VectorBytes(tree->_visibleIdIndexCache.ids) + VectorBytes(tree->_visibleIdIndexCache.rows) : 0u;
         }},
-            // Grid::_cellTextLayouts, _cellDisplayLayouts, _cellEllipsisFormat and _cellEllipsis.
+            // Grid::_cellTextLayouts (with the glyph runs single-line entries capture, W9.4), _cellGlyphRunSpares,
+            // _cellDisplayLayouts, _cellEllipsisFormat and _cellEllipsis.
             {"Grid._cellTextLayouts",
              [](const Control& control) noexcept
         {
             const auto* grid = dynamic_cast<const Grid*>(&control);
             if (! grid)
                 return size_t{0u};
-            const auto live = [](const auto& entry) { return entry.layout != nullptr; };
+            const auto live = [](const auto& entry) { return IsTextLayoutEntryLive(entry); };
             return static_cast<size_t>(std::ranges::count_if(grid->_cellTextLayouts, live) + std::ranges::count_if(grid->_cellDisplayLayouts, live)) +
-                   Present(grid->_cellEllipsis || grid->_cellEllipsisFormat);
+                   grid->_cellGlyphRunSpares.size() + Present(grid->_cellEllipsis || grid->_cellEllipsisFormat);
         },
              [](Control& control) noexcept
         {
@@ -428,9 +498,12 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
                 return uint64_t{0u};
             uint64_t bytes = VectorBytes(grid->_cellTextLayouts) + VectorBytes(grid->_cellDisplayLayouts);
             for (const auto& entry : grid->_cellTextLayouts)
-                bytes += StringBytes(entry.text);
+                bytes += StringBytes(entry.text) + (entry.glyphRuns ? entry.glyphRuns->ResidentBytes() : 0u);
             for (const auto& entry : grid->_cellDisplayLayouts)
                 bytes += StringBytes(entry.text);
+            bytes += VectorBytes(grid->_cellGlyphRunSpares);
+            for (const auto& spare : grid->_cellGlyphRunSpares)
+                bytes += spare->ResidentBytes();
             return bytes;
         }},
             // Grid::_groupLayoutCache (the model's groups and their collapsed-row prefix) and _columnDescCache (its column
@@ -489,6 +562,33 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
             if (auto* editor = dynamic_cast<RichTextEditor*>(&control))
                 editor->RetireLayout(false);
         }}, // No byte count: the prepared document layout keeps no running total of its storage.
+            // RichTextEditor's semantic geometry's CodeLayoutCache (_codeLayouts, W7.6): the line number and language badge layouts of
+            // numbered code fences, shared by the published geometry and the one in preparation, at most 4,096 numbers and 256 badges
+            // (the layouts themselves are DirectWrite's and are not in the bytes). Rebuilt on the next preparation.
+            {"RichTextEditor.codeLayoutCache",
+             [](const Control& control) noexcept
+        {
+            const auto* editor = dynamic_cast<const RichTextEditor*>(&control);
+            size_t entries     = 0u;
+            uint64_t bytes     = 0u;
+            if (editor)
+                editor->RetainedCodeLayouts(entries, bytes);
+            return entries;
+        },
+             [](Control& control) noexcept
+        {
+            if (auto* editor = dynamic_cast<RichTextEditor*>(&control))
+                editor->ReleaseCodeLayouts();
+        },
+             [](const Control& control) noexcept
+        {
+            const auto* editor = dynamic_cast<const RichTextEditor*>(&control);
+            size_t entries     = 0u;
+            uint64_t bytes     = 0u;
+            if (editor)
+                editor->RetainedCodeLayouts(entries, bytes);
+            return bytes;
+        }},
         }};
         return rows;
     }
@@ -590,10 +690,11 @@ std::span<const std::string_view> RetainedCacheAccess::Names() noexcept
 
 std::span<const RetainedCacheExemption> RetainedCacheAccess::Exemptions() noexcept
 {
-    static constexpr std::array<RetainedCacheExemption, 15u> exemptions{{
+    static constexpr std::array<RetainedCacheExemption, 16u> exemptions{{
         {"ControlHost._pointerHitCache",
-         "The hit result of one pointer event (W2.9): kept from a cursor query to the mouse message it announces, or within one "
-         "embedded DispatchPointer, and dropped when that event ends; no frame reads it and none outlives the event."},
+         "The hit result of one pointer event (W2.9): kept from a cursor query to the mouse message it announces (a move a paced "
+         "host holds carries it to its dispatch, W3.7), or within one embedded DispatchPointer, and dropped when that event ends; "
+         "no frame reads it and none outlives the event."},
         {"ControlHost._bodyTextFormat",
          "The fourteen role formats (_bodyTextFormat .. _monoTextFormat) are built once per DirectWrite factory from fixed role specs; "
          "no theme, DPI or model input keys them, and an embedded Prepare has no path that would rebuild them."},
@@ -622,6 +723,10 @@ std::span<const RetainedCacheExemption> RetainedCacheAccess::Exemptions() noexce
         {"MenuPopup.descriptionLayouts",
          "Native menu popups (descriptionLayouts, liveRowLayouts, backdropSnapshot, the popup host) run only in the focus-taking "
          "Menu suites; their resources are reported by DebugGetContextMenuResources."},
+        {"TransientSurfaceBackdrop.cachedClipGeometry",
+         "A public struct the application owns and passes to PaintTransientSurface; no host reaches it. Its retained "
+         "clip and blurred capture (cachedClipGeometry, cachedBlurredBitmap with cachedBlurDip, made from cachedBlurSource; W2.4) are "
+         "released by its own ReleaseRetainedBlur, SetCapture and Reset, and replaced when the device, DPI, blur or shape changes."},
         {"MenuFlyoutItem.BitmapIcon.cachedBitmap", "Bitmap made from an application HBITMAP for a native menu popup; see MenuPopup."},
     }};
     return exemptions;
@@ -646,6 +751,14 @@ void SetStaleLabelLayoutInjectionForTest(bool enabled) noexcept
 void SetFreshPreparationForTest(bool enabled) noexcept
 {
     g_freshPreparationForTest = enabled;
+}
+void SetPopupSurfacesUncachedForTest(bool enabled) noexcept
+{
+    g_popupSurfacesUncachedForTest = enabled;
+}
+bool ArePopupSurfacesUncachedForTest() noexcept
+{
+    return g_popupSurfacesUncachedForTest;
 }
 } // namespace Detail
 

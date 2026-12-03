@@ -1,0 +1,111 @@
+[W4.9] adapter "Microsoft Basic Render Driver" vendor 0x1414
+[W4.9] warp hwnd: InvalidateRect(56,8,96,40) off-screen: GetUpdateRgn type 2 box (56,8,96,40); GetUpdateRect 1 (56,8,96,40)
+[W4.9] warp hwnd: frame 1 (rectangle 0): back buffer before Present shows generations 1 -1 -1 -1; presented image: 0 differences
+[W4.9] warp hwnd: frame 2 (rectangle 1): back buffer before Present shows generations 0 1 0 0; presented image: 0 differences
+[W4.9] warp hwnd: frame 3 (rectangle 2): back buffer before Present shows generations 1 0 1 0; presented image: 0 differences
+[W4.9] warp hwnd: frame 4 (rectangle 3): back buffer before Present shows generations 1 1 0 1; presented image: 0 differences
+[W4.9] adapter "Microsoft Basic Render Driver" vendor 0x1414
+[W4.9] warp composition: InvalidateRect(56,8,96,40) off-screen: GetUpdateRgn type 2 box (56,8,96,40); GetUpdateRect 1 (56,8,96,40)
+[W4.9] warp composition: frame 1 (rectangle 0): back buffer before Present shows generations 1 -1 -1 -1; presented image: 0 differences
+[W4.9] warp composition: frame 2 (rectangle 1): back buffer before Present shows generations 0 1 0 0; presented image: 0 differences
+[W4.9] warp composition: frame 3 (rectangle 2): back buffer before Present shows generations 1 0 1 0; presented image: 0 differences
+[W4.9] warp composition: frame 4 (rectangle 3): back buffer before Present shows generations 1 1 0 1; presented image: 0 differences
+[W4.9] adapter "NVIDIA GeForce RTX 5080" vendor 0x10DE
+[W4.9] hardware hwnd: InvalidateRect(56,8,96,40) off-screen: GetUpdateRgn type 2 box (56,8,96,40); GetUpdateRect 1 (56,8,96,40)
+[W4.9] hardware hwnd: frame 1 (rectangle 0): back buffer before Present shows generations 1 -1 -1 -1; presented image: 0 differences
+[W4.9] hardware hwnd: frame 2 (rectangle 1): back buffer before Present shows generations 0 1 0 0; presented image: 0 differences
+[W4.9] hardware hwnd: frame 3 (rectangle 2): back buffer before Present shows generations 1 0 1 0; presented image: 0 differences
+[W4.9] hardware hwnd: frame 4 (rectangle 3): back buffer before Present shows generations 1 1 0 1; presented image: 0 differences
+[W4.9] adapter "NVIDIA GeForce RTX 5080" vendor 0x10DE
+[W4.9] hardware composition: InvalidateRect(56,8,96,40) off-screen: GetUpdateRgn type 2 box (56,8,96,40); GetUpdateRect 1 (56,8,96,40)
+[W4.9] hardware composition: frame 1 (rectangle 0): back buffer before Present shows generations 1 -1 -1 -1; presented image: 0 differences
+[W4.9] hardware composition: frame 2 (rectangle 1): back buffer before Present shows generations 0 1 0 0; presented image: 0 differences
+[W4.9] hardware composition: frame 3 (rectangle 2): back buffer before Present shows generations 1 0 1 0; presented image: 0 differences
+[W4.9] hardware composition: frame 4 (rectangle 3): back buffer before Present shows generations 1 1 0 1; presented image: 0 differences
+[W4.9] adapter "Microsoft Basic Render Driver" vendor 0x1414
+[W4.9] warp hwnd FX1 editable flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp hwnd FX1 editable flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp hwnd FX1 editable flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp hwnd FX1 editable flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp hwnd FX1 editable flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp hwnd FX1 editable flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp hwnd FX1 multiline flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp hwnd FX1 multiline flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp hwnd FX1 multiline flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp hwnd FX1 multiline flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp hwnd FX1 multiline flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp hwnd FX1 multiline flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+W4.9 FX1 WARP hwnd: 12 caret flips, all partial presents; 516 pixels presented against a bound of 1272; 12 partial presents read back, 0 differences
+[W4.9] adapter "Microsoft Basic Render Driver" vendor 0x1414
+[W4.9] warp composition FX1 editable flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp composition FX1 editable flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp composition FX1 editable flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp composition FX1 editable flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp composition FX1 editable flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp composition FX1 editable flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] warp composition FX1 multiline flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp composition FX1 multiline flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp composition FX1 multiline flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp composition FX1 multiline flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp composition FX1 multiline flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] warp composition FX1 multiline flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+W4.9 FX1 WARP composition: 12 caret flips, all partial presents; 516 pixels presented against a bound of 1272; 12 partial presents read back, 0 differences
+[W4.9] adapter "NVIDIA GeForce RTX 5080" vendor 0x10DE
+[W4.9] hardware hwnd FX1 editable flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware hwnd FX1 editable flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware hwnd FX1 editable flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware hwnd FX1 editable flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware hwnd FX1 editable flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware hwnd FX1 editable flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware hwnd FX1 multiline flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware hwnd FX1 multiline flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware hwnd FX1 multiline flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware hwnd FX1 multiline flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware hwnd FX1 multiline flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware hwnd FX1 multiline flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+W4.9 FX1 hardware hwnd: 12 caret flips, all partial presents; 516 pixels presented against a bound of 1272; 12 partial presents read back, 0 differences
+[W4.9] adapter "NVIDIA GeForce RTX 5080" vendor 0x10DE
+[W4.9] hardware composition FX1 editable flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware composition FX1 editable flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware composition FX1 editable flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware composition FX1 editable flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware composition FX1 editable flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware composition FX1 editable flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 60 pixels presented, ink 2x30 px at (35,33), bound 128 px
+[W4.9] hardware composition FX1 multiline flip 0: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware composition FX1 multiline flip 1: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware composition FX1 multiline flip 2: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware composition FX1 multiline flip 3: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware composition FX1 multiline flip 4: caret hidden, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+[W4.9] hardware composition FX1 multiline flip 5: caret shown, 1 present(s), 1 partial, 1 rectangle(s), 26 pixels presented, ink 1x26 px at (36,174), bound 84 px
+W4.9 FX1 hardware composition: 12 caret flips, all partial presents; 516 pixels presented against a bound of 1272; 12 partial presents read back, 0 differences
+[W4.9] clip at 120 DPI (hwnd): 5 region frames verified, 0 differ
+[W4.9] clip at 144 DPI (hwnd): 5 region frames verified, 0 differ
+[W4.9] clip at 168 DPI (hwnd): 5 region frames verified, 0 differ
+[W4.9] clip at 120 DPI (composition): 5 region frames verified, 0 differ
+[W4.9] clip at 144 DPI (composition): 5 region frames verified, 0 differ
+[W4.9] clip at 168 DPI (composition): 5 region frames verified, 0 differ
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, hwnd at 96 DPI, region (260,210)-(300,250) DIP: 1 partial present(s), 73836 pixels presented (marker about 1681), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, hwnd at 96 DPI, region (230,20)-(270,60) DIP: 1 partial present(s), 73836 pixels presented (marker about 1681), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, hwnd at 144 DPI, region (260,210)-(300,250) DIP: 1 partial present(s), 167698 pixels presented (marker about 3721), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, hwnd at 144 DPI, region (230,20)-(270,60) DIP: 1 partial present(s), 167698 pixels presented (marker about 3721), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, composition at 96 DPI, region (260,210)-(300,250) DIP: 1 partial present(s), 73836 pixels presented (marker about 1681), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, composition at 96 DPI, region (230,20)-(270,60) DIP: 1 partial present(s), 73836 pixels presented (marker about 1681), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, composition at 144 DPI, region (260,210)-(300,250) DIP: 1 partial present(s), 167698 pixels presented (marker about 3721), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] Solid shadow: the region became the whole view 0 time(s) at the invalidation, 0 in the frame
+[W4.9] Solid shadow, composition at 144 DPI, region (230,20)-(270,60) DIP: 1 partial present(s), 167698 pixels presented (marker about 3721), verified 1, differ 0; whole frames: region 0, clip-dependent 0, ink escape 0, reset 0, shown 0, target read 0, unpresented 0, present failed 0
+[W4.9] chevron at 82.5361023 degrees: 24 partial presents, 24 region frames verified, 0 differ
+[MODES] FX5 warp: 24324 of 921600 pixels differ between the modes (max channel 142); composition presents 85636 transparent and 16412 partial pixels; 0 counters differ
+[READS] FX5 warp: hwnd-first Hwnd 1/1/1 Composition 1/1/2; composition-first Hwnd 1/1/1 Composition 1/1/1
+[MODES] FX1 warp: 54462 of 480000 pixels differ between the modes (max channel 158); composition presents 96976 transparent and 3920 partial pixels; 0 counters differ
+[READS] FX1 warp: hwnd-first Hwnd 1/1/1 Composition 1/1/1; composition-first Hwnd 1/1/1 Composition 1/1/1
+[MODES] FX5 hardware: 110334 of 921600 pixels differ between the modes (max channel 142); composition presents 85636 transparent and 16412 partial pixels; 0 counters differ
+[READS] FX5 hardware: hwnd-first Hwnd 1/1/1 Composition 1/1/1; composition-first Hwnd 1/1/1 Composition 1/1/1
+[MODES] FX1 hardware: 151525 of 480000 pixels differ between the modes (max channel 158); composition presents 96976 transparent and 3920 partial pixels; 0 counters differ
+[READS] FX1 hardware: hwnd-first Hwnd 1/1/1 Composition 1/1/1; composition-first Hwnd 1/1/1 Composition 1/1/1

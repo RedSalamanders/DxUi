@@ -121,9 +121,9 @@ function Get-RunnerLeasePresentation($Result, $Warnings = $null) {
 
 Invoke-TestCase 'the interactive suites are the suites DxUi.ControlTests.exe runs with real focus' {
     $runner = [IO.File]::ReadAllText((Join-Path $repository 'Tests/Controls/DxUi.Tests.Runner.cpp'))
-    $lambda = [regex]::Match($runner, '(?s)suiteCanActivate\s*=\s*\[\]\(const char\* name\) noexcept\s*\{(.*?)\};')
-    Assert-True $lambda.Success 'the runner decides which suites may activate windows'
-    $activating = Get-NamesIn $lambda.Groups[1].Value '_stricmp\(name, "(\w+)"\)'
+    $rule = [regex]::Match($runner, '(?s)\bbool SuiteCanActivate\(const char\* name\) noexcept\s*\{(.*?)\}')
+    Assert-True $rule.Success 'the runner decides which suites may activate windows'
+    $activating = Get-NamesIn $rule.Groups[1].Value '_stricmp\(name, "(\w+)"\)'
     $selected = Get-NamesIn ([regex]::Match($runner, '(?s)selectedSuiteCanActivate\s*=(.*?);').Groups[1].Value) 'L"(\w+)"'
     Assert-Equal (($activating) -join ',') ((Get-DxUiInteractiveSuiteNames -IncludeOptIn | Sort-Object) -join ',') 'the module lists exactly the suites the runner lets activate'
     Assert-Equal ($activating -join ',') ($selected -join ',') 'and the runner decides the same for a selected suite'

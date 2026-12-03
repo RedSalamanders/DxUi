@@ -1,5 +1,6 @@
 #pragma once
 #include "Support.Tests.SemanticDiagrams.h"
+#include "Support.Tests.TextCopy.h"
 
 namespace SemanticSourceBlockTests
 {
@@ -33,12 +34,18 @@ inline std::size_t SourceBlock(const MarkdownSyntax& syntax)
     }
     throw std::runtime_error("source-block test fixture has no target");
 }
-inline const SemanticElement& Element(const SemanticDocument& doc, std::size_t node)
+// Records are returned by value (API revision 6): the helpers give the element's index, or a copy of it.
+inline std::size_t ElementIndex(const SemanticDocument& doc, std::size_t node)
 {
-    const auto found = std::ranges::find(doc.Elements(), node, &SemanticElement::syntaxNode);
-    if (found == doc.Elements().end())
+    const auto elements = doc.Elements();
+    const auto found    = std::ranges::find(elements, node, &SemanticElement::syntaxNode);
+    if (found == elements.end())
         throw std::runtime_error("source-block semantic element missing");
-    return *found;
+    return found.Index();
+}
+inline SemanticElement Element(const SemanticDocument& doc, std::size_t node)
+{
+    return doc.Elements()[ElementIndex(doc, node)];
 }
 template <typename Check> inline void Admission(Check&& check)
 {
@@ -73,7 +80,7 @@ template <typename Check> inline void Core(Check&& check)
         const auto syntax = RichSemanticDocumentTests::Parse(source, MarkdownProfile::RichMarkdown);
         const auto node   = SourceBlock(*syntax);
         const auto range  = syntax->Nodes()[node].block.source;
-        const auto raw    = syntax->Slice(range);
+        const auto raw    = syntax->SliceInBlock(range);
         SemanticBuilder builder;
         builder.Begin(syntax);
         const auto normal = SemanticDiagramTests::Complete(builder, check);
@@ -86,10 +93,10 @@ template <typename Check> inline void Core(Check&& check)
         builder.Begin(syntax, node);
         const auto doc      = SemanticDiagramTests::Complete(builder, check);
         const auto& element = Element(*doc, node);
-        check(doc->Syntax() == syntax && doc->Map().Source() == source && doc->SourceBlock() == node && doc->Identity() != normal->Identity(),
+        check(doc->Syntax() == syntax && doc->Syntax()->Source() == source && doc->SourceBlock() == node && doc->Identity() != normal->Identity(),
               "scoped presentation changes neither immutable syntax nor exact source");
         check(element.role == SemanticRole::Code && element.name == raw &&
-                  doc->Map().Display().substr(element.display.first, element.display.last - element.display.first) == raw,
+                  TextCopy(doc->Map().Display()).substr(element.display.first, element.display.last - element.display.first) == raw,
               "source presentation includes every raw fence/container prefix/Unicode unit/EOL without generated marker duplication");
         for (auto at = range.first; at < range.last; ++at)
             if (IsEditBoundary(source, at))
@@ -104,7 +111,7 @@ template <typename Check> inline void Core(Check&& check)
         check(std::ranges::none_of(doc->Diagnostics(), [&](const auto& diagnostic) { return doc->Elements()[diagnostic.element].syntaxNode == node; }),
               "literal source mode bypasses the selected graph parser and its preview diagnostics");
         if (source.find(L"before **bold**") != std::wstring_view::npos)
-            check(doc->Map().Display().starts_with(L"before bold\n") && doc->Map().Display().find(L"after italic\n") != std::wstring_view::npos,
+            check(TextCopy(doc->Map().Display()).starts_with(L"before bold\n") && doc->Map().Display().find(L"after italic\n") != std::wstring_view::npos,
                   "unrelated paragraphs retain their semantic rendering during local source presentation");
         builder.Begin(syntax, node);
         check(! builder.HasPendingPreparation() && builder.Published() == doc, "identical scoped requests coalesce without a new publication");
@@ -147,7 +154,7 @@ template <typename Check> inline void Geometry(Check&& check)
                       "scoped raw text and remaining rich objects share bounded actual SDK preparation");
             }
             const auto& element = Element(*doc, node);
-            const auto index    = static_cast<std::size_t>(&element - doc->Elements().data());
+            const auto index    = ElementIndex(*doc, node);
             check(geometry.Ready() && geometry.ElementBounds(index) && ! geometry.SourceRange(element.source).empty(),
                   "scoped raw source exposes real native geometry and selectable fences");
             for (auto at = element.source.first; at < element.source.last; ++at)
@@ -227,12 +234,13 @@ template <typename Check> inline void SourceRegions(Check&& check)
               "typed definitions and references inside raw source cannot register live footnote actions");
         SemanticBuilder builder;
         builder.Begin(syntax);
-        const auto semantic  = SemanticDiagramTests::Complete(builder, check);
-        const auto& element  = Element(*semantic, node);
-        const auto raw       = syntax->Slice(scenario.effective);
+        const auto semantic = SemanticDiagramTests::Complete(builder, check);
+        const auto& element = Element(*semantic, node);
+        std::wstring effective(0u, L' ');
+        const auto raw       = syntax->Slice(scenario.effective, effective);
         const auto displayed = raw.empty() ? std::wstring_view(L" ") : raw;
         check(semantic->SourceBlock() == node && element.role == SemanticRole::Code && element.name == displayed &&
-                  semantic->Map().Display().substr(element.display.first, element.display.last - element.display.first) == displayed,
+                  TextCopy(semantic->Map().Display()).substr(element.display.first, element.display.last - element.display.first) == displayed,
               "hinted syntax automatically selects exact raw semantic presentation without a second source document");
         PreparedSemanticGeometry geometry;
         LayoutOptions options;
@@ -331,10 +339,9 @@ template <typename Prepare, typename Check> inline void Retained(SourceEditingEd
         prepare();
         const auto normal = editor.GetAcknowledgedSemanticDocument(host);
         check(normal != nullptr, "source entry starts only from acknowledged native geometry");
-        const auto node     = SourceBlock(*normal->Syntax());
-        const auto& element = Element(*normal, node);
-        const auto index    = static_cast<std::size_t>(&element - normal->Elements().data());
-        const auto block    = normal->Syntax()->Nodes()[node].block;
+        const auto node  = SourceBlock(*normal->Syntax());
+        const auto index = ElementIndex(*normal, node);
+        const auto block = normal->Syntax()->Nodes()[node].block;
         editor.SetSelection({block.content.first, block.content.first});
         const auto revision = editor.Revision();
         const auto before   = notifications;
@@ -421,7 +428,7 @@ template <typename Prepare, typename Check> inline void Retained(SourceEditingEd
     prepare();
     const auto document = editor.GetAcknowledgedSemanticDocument(host);
     const auto node     = SourceBlock(*document->Syntax());
-    const auto index    = static_cast<std::size_t>(&Element(*document, node) - document->Elements().data());
+    const auto index    = ElementIndex(*document, node);
     check(editor.BeginSemanticSourceEdit(host, document, index), "enabled read-only objects permit exact source inspection");
     prepare();
     check(! editor.OnChar(host, L'x', 0u) && editor.EndSemanticSourceEdit(host), "read-only raw text rejects character edits");
@@ -511,8 +518,7 @@ template <typename Prepare, typename Check> inline void Retained(SourceEditingEd
     prepare();
     enter(cases[0u]);
     const auto raw      = editor.GetAcknowledgedSemanticDocument(host);
-    const auto& element = Element(*raw, raw->SourceBlock());
-    const auto rawIndex = static_cast<std::size_t>(&element - raw->Elements().data());
+    const auto rawIndex = ElementIndex(*raw, raw->SourceBlock());
     const auto bounds   = editor.GetSemanticElementBounds(host, rawIndex);
     check(bounds.has_value(), "raw source gesture has acknowledged native hit geometry");
     check(editor.OnMouseDown(host, {bounds->left + 2.f, bounds->top + 2.f}, false, 0u) && host.GetCapturedControl() == &editor,

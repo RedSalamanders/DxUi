@@ -4048,12 +4048,15 @@ void RunMenuBarHoverMessageSwitchesRootWhilePopupOverlapsMenuBar(bool keepPaintP
     };
 
     ContextMenuSessionCallbacks sessionCallbacks{};
+    POINT pointerProbeScreenPoint{};
     std::atomic_bool pointerRootSwitchArmed{false};
+    std::atomic_bool pointerRootSwitchObserved{false};
     std::atomic<int> pendingMenuBarHoverRootSwitch{-1};
     std::atomic<std::uintptr_t> pendingMenuBarHoverSequence{0u};
     sessionCallbacks.switchRootFromPointer = [&](POINT screenPoint) -> std::optional<ContextMenuRootSwitchRequest>
     {
-        if (! pointerRootSwitchArmed.load(std::memory_order_acquire))
+        if (! pointerRootSwitchArmed.load(std::memory_order_acquire) || screenPoint.x != pointerProbeScreenPoint.x ||
+            screenPoint.y != pointerProbeScreenPoint.y)
         {
             return std::nullopt;
         }
@@ -4072,6 +4075,7 @@ void RunMenuBarHoverMessageSwitchesRootWhilePopupOverlapsMenuBar(bool keepPaintP
         }
 
         trace->Ui("pointer.accepted");
+        pointerRootSwitchObserved.store(true, std::memory_order_release);
         activeRootIndex = 1u;
         return buildRequest(activeRootIndex);
     };
@@ -4200,25 +4204,26 @@ void RunMenuBarHoverMessageSwitchesRootWhilePopupOverlapsMenuBar(bool keepPaintP
             return;
         }
 
+        // Only this delivered point tests the popup route. Desktop moves can arrive independently.
+        pointerProbeScreenPoint = popupItemScreenPoint;
         pointerRootSwitchArmed.store(true, std::memory_order_release);
         trace->Driver("pointer.armed");
         if (keepPaintPending)
             pendingPaint.armed.store(true, std::memory_order_release);
-        if (PostMessageW(
-                viewPopupHwnd, WM_MOUSEMOVE, 0, MAKELPARAM(popupItemScreenPoint.x - popupWindowRect.left, popupItemScreenPoint.y - popupWindowRect.top)) ==
-            FALSE)
+        const LPARAM popupPoint     = MAKELPARAM(popupItemScreenPoint.x - popupWindowRect.left, popupItemScreenPoint.y - popupWindowRect.top);
+        DWORD_PTR moveResult        = 0u;
+        const LRESULT moveDelivered = SendMessageTimeoutW(viewPopupHwnd, WM_MOUSEMOVE, 0u, popupPoint, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000u, &moveResult);
+        pointerRootSwitchArmed.store(false, std::memory_order_release);
+        if (moveDelivered == 0)
         {
-            driverFailure = "posting the pointer-only probe to the frontmost popup succeeds";
+            driverFailure = "delivering the pointer-only probe to the frontmost popup succeeds";
             return;
         }
 
-        trace->Driver("pointer-only.guard.begin");
-        const HWND pluginsPopupHwnd =
-            WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Plugins one", std::chrono::milliseconds(180), trace.get());
-        trace->Driver("pointer-only.guard.end", pluginsPopupHwnd != nullptr);
-        if (pluginsPopupHwnd)
+        // The sent move returned. The callback witnesses a root switch even while the test holds popup paint pending.
+        if (pointerRootSwitchObserved.load(std::memory_order_acquire) || IsWindow(viewPopupHwnd) == FALSE)
         {
-            driverFailure = "moving inside a frontmost popup must not switch the root menu underneath it";
+            driverFailure = "the delivered move stays in the View popup";
             return;
         }
 
@@ -4236,9 +4241,9 @@ void RunMenuBarHoverMessageSwitchesRootWhilePopupOverlapsMenuBar(bool keepPaintP
         const HWND pluginsPopupFromHoverHwnd =
             WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Plugins one", std::chrono::milliseconds(900), trace.get());
         trace->Driver("hover.guard.end", pluginsPopupFromHoverHwnd != nullptr, IsWindow(viewPopupHwnd) != FALSE);
-        if (! pluginsPopupFromHoverHwnd)
+        if (! pluginsPopupFromHoverHwnd || pendingMenuBarHoverRootSwitch.load(std::memory_order_acquire) != -1)
         {
-            driverFailure = "an explicit menu-bar hover message must switch root while a frontmost popup overlaps the menu strip";
+            driverFailure = "the explicit menu-bar hover callback switches the root under the overlapping popup";
             return;
         }
 
@@ -5045,6 +5050,9 @@ ForegroundAttempt RunMenuStationaryCursorInitialSubmenuHover(std::string& failur
         DrainPendingMouseMessagesForMenuSuite();
         if (! pointerFixture.AlignCursor(rowCentersScreen[rowIndex]))
         {
+            POINT actual{};
+            const bool readable = GetPhysicalCursorPos(&actual) != FALSE;
+            pointerFixture.PrintAlignmentDiagnostics("stationary submenu row before Show", rowCentersScreen[rowIndex], readable, actual);
             failure = std::format("the owned pointer parks over menu row {} before Show", rowIndex);
             return false;
         }
@@ -11405,9 +11413,6 @@ public:
             const HANDLE permits[]{_stop.get(), _activate.get()};
             if (WaitForMultipleObjects(2u, permits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1u)
             {
-                _stage.store(Stage::Activating);
-                _activationCalls.fetch_add(1u);
-                _activationAccepted.store(SetForegroundWindow(hwnd.get()) != FALSE);
                 _stage.store(Stage::Pumping);
                 const HANDLE stop = _stop.get();
                 while (MsgWaitForMultipleObjects(1u, &stop, FALSE, 30000u, QS_ALLINPUT) == WAIT_OBJECT_0 + 1u)
@@ -11446,9 +11451,13 @@ public:
         _wait = WaitForDxUiEventWithSentMessagesUntil(_ready.get(), GetTickCount64() + 5000u, &_waitError);
         return _wait == WAIT_OBJECT_0 && _foreground.load() != nullptr;
     }
-    void Activate() noexcept
+    void ActivateFromForegroundOwner() noexcept
     {
+        // The current foreground owner requests the transfer. The witness pumps its own queue.
+        _stage.store(Stage::Activating);
         static_cast<void>(SetEvent(_activate.get()));
+        _activationCalls.fetch_add(1u);
+        _activationAccepted.store(SetForegroundWindow(Window()) != FALSE);
     }
     [[nodiscard]] HWND Window() const noexcept
     {
@@ -11644,7 +11653,7 @@ bool VerifyForegroundAnnouncementsAfterPreparedWitness(bool withdrawSetupFocus)
                 result = {true, thread, true};
             return result;
         };
-        foreground.Activate();
+        foreground.ActivateFromForegroundOwner();
         // Preserve the existing no-pump cross-queue foreground observation and its two-second bound.
         const ULONGLONG deadline = GetTickCount64() + 2000u;
         while (GetForegroundWindow() != foreground.Window() && GetTickCount64() < deadline)
@@ -12605,6 +12614,68 @@ void TestDescribedMenuDrawsItsDescriptionAgainAfterDeviceLoss()
     Require(closed && WaitForWindowDestroyed(popup), "device loss menu closes");
 }
 
+// W3.6: a menu popup is a paced native host. With its frame-latency credit taken first through the diagnostics seam (as the
+// FX4 runner does before each keyboard step), the WM_PAINT a key causes renders and presents in the pump that follows,
+// exactly once, and never defers to a paced frame. The seam refuses a window that is not a menu popup.
+void TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce()
+{
+    using namespace DxUi;
+    AttachedHostWindow owner;
+    Require(! DebugWaitForContextMenuPopupFrameCreditForTest(nullptr, 0u) && ! DebugWaitForContextMenuPopupFrameCreditForTest(owner.Hwnd(), 0u),
+            "the popup credit seam refuses a window that is not a menu popup");
+    std::vector<MenuFlyoutItem> items;
+    for (int index = 0; index < 8; ++index)
+        items.push_back(MenuFlyoutItem{.text = std::format(L"Credit row {}", index + 1), .commandId = 9701 + index});
+    ContextMenuSessionCallbacks callbacks{};
+    callbacks.focusFirstNavigableItem = true;
+    bool closed                       = false;
+    const POINT anchor                = ClientScreenPointForTest(owner.Hwnd(), 20, 20, "credit seam menu anchor maps to screen");
+    Require(ContextMenu::ShowAsync(owner.Hwnd(), anchor, items, owner.Host().GetTheme(), [&](std::optional<int>) noexcept { closed = true; }, callbacks),
+            "credit seam menu opens");
+    const HWND popup = WaitForOwnedContextMenuPopupWindowByFirstItemText(owner.Hwnd(), items.front().text);
+    Require(popup != nullptr, "credit seam menu appears");
+    const auto dismiss = wil::scope_exit([&]() noexcept
+    {
+        if (IsWindow(popup) != FALSE)
+            SendMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0);
+    });
+    // Every posted and sent message but timers (they depend on the real clock), as the FX4 runner pumps a step.
+    const auto pump = []() noexcept
+    {
+        constexpr UINT kSystemTimer = 0x0118u;
+        MSG message{};
+        for (size_t count = 0u; count < 4096u; ++count)
+        {
+            if (! PeekMessageW(&message, nullptr, 0u, WM_TIMER - 1u, PM_REMOVE) && ! PeekMessageW(&message, nullptr, kSystemTimer + 1u, 0xFFFFu, PM_REMOVE))
+                break;
+            static_cast<void>(DispatchQueuedMessageForTest(message));
+        }
+    };
+    pump();
+    for (size_t step = 0u; step < 6u; ++step)
+    {
+        // The owner is a paced host too: it holds its credit, so any paint of its own in the step renders and defers nothing.
+        Require(AwaitFrameCreditForTest(owner.Host()), "the owner host takes a frame credit");
+        while (! DebugWaitForContextMenuPopupFrameCreditForTest(popup, 250u))
+            Require(IsWindow(popup) != FALSE && ! closed, "the popup stays open while its credit comes back");
+        const Detail::WorkCounterScope counters;
+        SendMessageW(popup, WM_KEYDOWN, VK_DOWN, 1);
+        pump();
+        const auto work = counters.Delta();
+        Require(work.popups.menuPopupPaints == 1u && work.frame.pacerDeferredPaints == 0u && work.frame.presentsWithoutCredit == 0u,
+                std::format("key step {} renders the popup once within its pump ({} paints, {} deferred)",
+                            step,
+                            work.popups.menuPopupPaints,
+                            work.frame.pacerDeferredPaints)
+                    .c_str());
+        ContextMenuPopupDebugState state{};
+        Require(DebugGetContextMenuPopupState(popup, state) && state.keyboardIndex == std::optional<size_t>(step + 1u), "each key moves the keyboard row");
+    }
+    SendMessageW(popup, WM_KEYDOWN, VK_ESCAPE, 0);
+    owner.PumpMessages();
+    Require(closed && WaitForWindowDestroyed(popup), "credit seam menu closes");
+}
+
 void TestDescribedMenuChoosesContentWidthBelowItsMaximum()
 {
     using namespace DxUi;
@@ -12725,6 +12796,9 @@ void TestPointerHitRealInputReusesTheCursorQuery()
     window.Host().SetRoot(std::move(root));
     Require(RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW) != FALSE, "the window paints now");
     window.PumpMessages(50u);
+    // W2.9 counts a dispatch for every delivered pair. The W3.7 tests exercise paced coalescing separately.
+    window.Host().DebugSetFramePacerWaitableForTest(nullptr);
+    Require(! window.Host().DebugGetFramePacerStateForTest().paced, "the real-input cursor-reuse fixture is unpaced");
     ScopedMenuPointerFixture pointer(window.Hwnd());
     size_t steps = 0u;
     for (int step = 0; step < 12; ++step)
@@ -12736,12 +12810,20 @@ void TestPointerHitRealInputReusesTheCursorQuery()
             Require(ClientToScreen(window.Hwnd(), &screen) != FALSE, "client to screen");
             messages.counts = {};
             const Detail::WorkCounterScope counters;
-            Require(pointer.AlignCursor(screen, window.Hwnd()), "the real pointer reaches the point");
+            if (! pointer.AlignCursor(screen, window.Hwnd()))
+            {
+                POINT actual{};
+                const bool readable = GetPhysicalCursorPos(&actual) != FALSE;
+                pointer.PrintAlignmentDiagnostics("W2.9 real move", screen, readable, actual);
+                window.PumpMessages(100u);
+                continue;
+            }
             window.PumpMessages(100u);
             const auto work      = counters.Delta().frame;
             const auto& observed = messages.counts;
             std::printf("W2.9 real move %d attempt %d: mouseMoves=%zu setCursors=%zu nonClientHitTests=%zu clientCursorQueries=%zu pairedMoves=%zu "
-                        "differentPoint=%zu differentRevision=%zu hitTests=%llu hitTestReuses=%llu\n",
+                        "differentPoint=%zu differentRevision=%zu hitTests=%llu hitTestReuses=%llu moveDispatches=%llu movesHeld=%llu "
+                        "owedRenders=%llu\n",
                         step,
                         attempt + 1,
                         observed.mouseMoves,
@@ -12752,8 +12834,12 @@ void TestPointerHitRealInputReusesTheCursorQuery()
                         observed.differentPoint,
                         observed.differentRevision,
                         static_cast<unsigned long long>(work.hitTests),
-                        static_cast<unsigned long long>(work.hitTestReuses));
+                        static_cast<unsigned long long>(work.hitTestReuses),
+                        static_cast<unsigned long long>(work.pointerMoveDispatches),
+                        static_cast<unsigned long long>(work.pointerMovesCoalesced),
+                        static_cast<unsigned long long>(work.pointerMoveOwedRenders));
             Require(! observed.pointConversionFailed, "the cursor query maps its screen point to the host client");
+            Require(work.pointerMovesCoalesced == 0u, "every delivered move can consume its own cursor query");
             Require(work.hitTests == observed.clientCursorQueries + observed.mouseMoves - observed.pairedMoves && work.hitTestReuses == observed.pairedMoves,
                     "the same-point stable pairs reuse the cursor walk and the remaining mouse moves each walk once");
             if (observed.pairedMoves == 0u)
@@ -12811,6 +12897,7 @@ void RunMenuDescriptionTests()
     DXUI_RUN_TEST(TestDescribedRowDescriptionKeepsTheSmallFontTabStops);
     DXUI_RUN_TEST(TestBodyAndSmallFormatsAgreeOnWhatOneRowLayoutHoldsForAllItsText);
     DXUI_RUN_TEST(TestDescribedMenuDrawsItsDescriptionAgainAfterDeviceLoss);
+    DXUI_RUN_TEST(TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce);
     DXUI_RUN_TEST(TestDescribedMenuChoosesContentWidthBelowItsMaximum);
     DXUI_RUN_TEST(TestModalMenuDispatchesUnrelatedTimerWithSubmenuId);
     DXUI_RUN_TEST(TestMenuDriverThatFailsBeforeItsPopupComesUpStillClosesTheMenu);

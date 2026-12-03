@@ -9,11 +9,13 @@
 #include <DxUi/DxUi.h>
 #include <DxUi/Embedded.h>
 
+#include "Support.Tests.HeapWalk.h"
 #include "Support/WorkCounters.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -245,6 +247,23 @@ struct MemorySample
     uint64_t localVideoBudgetBytes    = 0u;
     uint64_t nonLocalVideoUsageBytes  = 0u;
     uint64_t nonLocalVideoBudgetBytes = 0u;
+    // W9.5: the heap walk of the process heaps (Support.Tests.HeapWalk.h), taken after the run's resource tracker was swept
+    // (a "phase" sample follows the sweep of the phase's last step; "built" and the hidden samples have no tracker). Like
+    // private bytes and working set, advisory: never compared by the determinism gate. heapUnswept is the same walk taken
+    // before that last sweep, while the tracker still held every layout created in the step (phase samples only).
+    std::optional<DxUi::TestSupport::HeapWalkSample> heap;
+    std::optional<DxUi::TestSupport::HeapWalkFigures> heapUnswept;
+};
+
+// W9.5: a heap walk inside a phase, after the sweep of `step` (RunOptions::heapTraceEverySteps). Advisory, as above.
+// Each point keeps what became of the heaps of its walk: a point feeds the peak of gate clause 1, so its validity counts as
+// a sample's does.
+struct HeapTracePoint
+{
+    std::string_view phase;
+    size_t step = 0u;
+    DxUi::TestSupport::HeapWalkFigures figures;
+    DxUi::TestSupport::HeapWalkCounts counts;
 };
 
 struct PhaseRecord
@@ -273,14 +292,33 @@ struct CacheRecord
     uint64_t bytes    = 0u;
 };
 
-// The Grid cell probe after the last phase (W9.1): every visible Grid is hidden, which releases its cell layouts, then
-// shown and rendered again, which rebuilds them. Recorded: the layouts released, the live heap bytes that fell on hiding
-// and those that rebuilding added. The rebuild is what the cells hold (DirectWrite's layout storage with DxUi's entries
-// and strings); hiding returns far less, because the released storage stays busy in the process heaps. Live heap bytes are
-// the busy blocks of every process heap: exact at the moment, but they include any concurrent allocation of another thread.
+// The Grid cell probe after the last phase (W9.1, restated by W9.4): first the G13 per-cell counter below, then every
+// visible Grid hidden and shown twice, a frame each time, each heap sample after a sweep of the run's resource tracker
+// (which otherwise keeps every layout created since its last sweep alive, so an unswept sample counts released layouts).
+// Recorded: the cell entries released (those holding a layout and the single-line cells drawn from captured glyph runs),
+// the live heap bytes the first hide returned and the bytes the second show added over the second hide (the cells' own
+// rebuild: their layouts or runs, entries and strings, after the first cycle filled what process-wide caches it fills).
+// Live heap bytes are the busy blocks of every process heap: exact at the moment, but they include any concurrent
+// allocation of another thread.
 struct GridCellRelease
 {
-    uint64_t layouts          = 0u;
+    uint64_t cells         = 0u; // layouts + glyphRunCells
+    uint64_t layouts       = 0u;
+    uint64_t glyphRunCells = 0u;
+    // The G13 per-cell counter (W9.4), sampled before the hide after a sweep of the run's resource tracker: the Grids'
+    // registry row bytes (entries, key strings, captured runs, spares), the value layouts they keep (refused and multiline
+    // cells) times DirectWrite's bytes per layout measured in this process, over the visible cells (rows times columns).
+    uint64_t visibleCells  = 0u;
+    uint64_t rowBytes      = 0u;
+    uint64_t keptLayouts   = 0u;
+    uint64_t refusedCells  = 0u;
+    int64_t bytesPerLayout = 0; // 0: not measurable here (the process heaps did not grow: AddressSanitizer)
+    [[nodiscard]] std::optional<uint64_t> RetainedBytesPerVisibleCell() const noexcept
+    {
+        if (visibleCells == 0u || (keptLayouts != 0u && bytesPerLayout <= 0))
+            return std::nullopt;
+        return (rowBytes + keptLayouts * static_cast<uint64_t>((std::max)(bytesPerLayout, int64_t{0}))) / visibleCells;
+    }
     int64_t releasedHeapBytes = 0;
     int64_t rebuiltHeapBytes  = 0;
 };
@@ -306,6 +344,7 @@ struct RunRecord
     std::optional<uint64_t> richEditors; // RichTextEditor controls: their history is not in largestTextHistoryBytes
     std::vector<CacheRecord> caches;
     std::optional<GridCellRelease> gridCells;
+    std::vector<HeapTracePoint> heapTrace; // W9.5, empty unless the runner was asked for it
 
     [[nodiscard]] const PhaseRecord& Phase(std::string_view name) const
     {
@@ -437,22 +476,27 @@ struct BudgetLine
     bool advisory  = false;
 };
 inline constexpr std::array kG13Lines{
+    // The plan's line said 8 MB above process entry; the developer's decision of 2 December 2026 (9 MB from 30 November until
+    // then) restated it as below, judged on the hardware adapter by W9.5's native window gate (Controls.Tests.HeapRetention.cpp).
+    // A fixture counts from process entry, its device stack included, so here the line stays an advisory band, never a verdict.
     BudgetLine{"idle-private",
-               "idle native window <= 8 MB private above process entry at 1080p",
-               "private bytes after the last phase, shown, minus private bytes at process entry",
-               8'000'000u,
+               "idle native window <= 10 MB private above its device stack at 1080p (judged by the W9.5 window gate on hardware)",
+               "private bytes after the last phase, shown, minus private bytes at process entry (device stack included)",
+               10'000'000u,
                true},
     BudgetLine{"minimized-video",
                "<= 8 MiB video memory when minimized",
                "local video memory usage of the process, hidden (a hidden embedded view is its minimized state)",
                8u * 1024u * 1024u},
     BudgetLine{"per-control",
-               "<= 256 B per simple control all-in",
+               "<= 912 B per control all-in on the FX12 10,000-control form",
                "tracked live C++ bytes after the build divided by the controls of the built tree (host attachment included)",
-               256u},
+               912u},
     BudgetLine{"per-grid-cell",
                "<= 1 KB per visible single-line Grid cell",
-               "live heap bytes that rebuilding every Grid's cell layouts adds after hiding released them, per cell layout",
+               "steady-state retained bytes per visible Grid cell after a tracker sweep: the registry row of the Grids' cell entries plus the "
+               "layouts they keep times DirectWrite's bytes per layout measured in this process (process-wide DirectWrite and Direct2D caches "
+               "not counted)",
                1'000u},
     BudgetLine{"text-history",
                "<= 4 MiB text history per editor",
@@ -468,11 +512,63 @@ struct BudgetException
     std::string_view finding;
 };
 inline constexpr std::array kG13Exceptions{
-    BudgetException{"FX5", "per-control", "W9.6", "Label alone is 448 B in Release; FX5 holds about 640 tracked bytes per control"},
-    BudgetException{"FX5", "per-grid-cell", "W9.4", "a single-line cell keeps a whole DirectWrite layout between paints"},
-    BudgetException{"FX5", "minimized-video", "W9.2", "hiding releases the surface, yet the process's local video usage does not fall"},
-    BudgetException{"FX13", "per-control", "W9.6", "35 controls share the host attachment; the controls alone exceed 256 B each"},
-    BudgetException{"FX13", "minimized-video", "W9.2", "the hidden 1080p view keeps the process's local video usage"},
+    // The per-control line is judged on every fixture at the one limit of the FX12 form (W9.6, 24 November 2026). A fixture over it
+    // holds few controls, so what is shared divides over few: the host attachment (at most 7,488 tracked bytes, the whole two-control
+    // tree of FX14) and data that is no control's own state (documents, item lists, models). Measured on WARP, x64 Release.
+    // Only the fixtures whose gate calls G13Failures (FX5, FX13) enforce a row; the others report it in their receipts.
+    BudgetException{"FX1",
+                    "per-control",
+                    "W9.6",
+                    "4 controls, 35,277 B each (141,111 B in all): the host attachment and a 64 Ki-unit multiline document are shared by 4 controls"},
+    BudgetException{"FX2",
+                    "per-control",
+                    "W9.6",
+                    "3 controls, 26,028 B each (78,086 B in all, draw calls counted): the host attachment and the ComboBox lists of 500 and 100 items are "
+                    "shared by 3 controls"},
+    BudgetException{
+        "FX3",
+        "per-control",
+        "W9.6",
+        "2 controls, 4,240 B each (8,480 B in all, draw calls counted): the host attachment is shared by 2 controls and the Grid's model is synthetic"},
+    BudgetException{"FX6",
+                    "per-control",
+                    "W9.6",
+                    "6 controls, 22,686 B each (136,119 B in all): the host attachment and a hidden 64 Ki-unit multiline document are shared by 6 controls"},
+    BudgetException{
+        "FX7", "per-control", "W9.6", "3 controls, 90,470 B each (271,410 B in all): the host attachment and a 65,472-unit document are shared by 3 controls"},
+    BudgetException{"FX8",
+                    "per-control",
+                    "W9.6",
+                    "1 control, 67,922 B (default variant, draw calls counted): one RichTextEditor holds the whole document, so the host attachment and the "
+                    "document are that control's"},
+    BudgetException{
+        "FX9", "per-control", "W9.6", "3 controls, 3,158 B each (9,476 B in all): the host attachment is shared by 3 controls; the models are synthetic"},
+    BudgetException{"FX10",
+                    "per-control",
+                    "W9.6",
+                    "54 controls, 999 B each (53,994 B in all): the host attachment, the Grid's 500-row model, the editors' text and a RichTextEditor document "
+                    "are shared by 54 controls"},
+    BudgetException{"FX11",
+                    "per-control",
+                    "W9.6",
+                    "12 controls, 1,324 B each (15,888 B in all, draw calls counted): the host attachment, at most 7,488 B, is shared by 12 controls"},
+    BudgetException{
+        "FX14", "per-control", "W9.6", "2 controls, 3,744 B each (7,488 B in all, draw calls counted): the host attachment is shared by 2 controls"},
+    BudgetException{"FX5",
+                    "minimized-video",
+                    "the developer's decision on the G13 minimized line (W9.2)",
+                    "hidden 24,940,544 B (the view's 3,686,400 B surface released, its destruction not yet submitted); FX5 attaches its own host, so no "
+                    "hint is sampled; after the application's own ClearState and Trim 13,082,624 B, all of it on the application's device (its 720p "
+                    "target and the device's floor once it has rendered)"},
+    BudgetException{"FX13", "per-control", "W9.6", "35 controls (971 B each, 34,008 B in all): the host attachment, at most 7,488 B, is shared by 35 controls"},
+    // W9.2: an embedded view's process usage is mostly the application's: the line is judged on a native window
+    // (Controls.Tests.VideoMemory.cpp), where it is not met either (the device's floor). Measured on the RTX 5080, Debug.
+    BudgetException{"FX13",
+                    "minimized-video",
+                    "the developer's decision on the G13 minimized line (W9.2)",
+                    "hidden 26,906,624 B; after DxUi's ClearCachedResources hint 26,906,624 B (DxUi's Direct2D caches held nothing measurable); after "
+                    "the application's own ClearState and Trim 17,997,824 B: the view's 8,294,400 B surface is returned, the rest is the application's "
+                    "(its 1080p target and its device's floor)"},
 };
 
 enum class BudgetVerdict : uint8_t
@@ -542,15 +638,12 @@ struct BudgetResult
         }
         else if (id == "per-grid-cell")
         {
-            if (run.gridCells && run.gridCells->layouts && run.adapter.software)
-                result.reason = "software adapter: WARP's rasterizer threads allocate in the same heaps while the cells are rebuilt (hardware receipts "
-                                "measure this line)";
-            else if (run.gridCells && run.gridCells->layouts && run.gridCells->rebuiltHeapBytes > 0)
-                result.value = static_cast<uint64_t>(run.gridCells->rebuiltHeapBytes) / run.gridCells->layouts;
-            else if (run.gridCells && run.gridCells->layouts)
-                result.reason = "the process heaps did not grow when the cells were rebuilt (AddressSanitizer allocates outside them)";
+            if (run.gridCells && run.gridCells->visibleCells && run.gridCells->RetainedBytesPerVisibleCell())
+                result.value = run.gridCells->RetainedBytesPerVisibleCell();
+            else if (run.gridCells && run.gridCells->visibleCells)
+                result.reason = "a layout's DirectWrite bytes could not be measured: the process heaps did not grow (AddressSanitizer allocates outside them)";
             else
-                result.reason = run.gridCells ? "the fixture keeps no Grid cell layout" : "the run did not probe Grid cell release";
+                result.reason = run.gridCells ? "the fixture shows no Grid cell" : "the run did not probe Grid cell release";
         }
         else if (id == "text-history")
         {
@@ -585,6 +678,115 @@ struct BudgetResult
                                std::string(result.exception->closingItem));
     }
     return failures;
+}
+
+// ---- Heap retention (W9.5) -------------------------------------------------------------------------------------------
+// Gate clause 1 of W9.5: on FX9 (10 s of scrolling) and FX3, the growth of free-but-committed heap bytes after warm-up is at
+// most 2 MB (2,000,000 B, the plan's MB as in G13). The baseline is the swept heap walk after the last warm-up phase; the
+// growth is the largest free-but-committed figure of every later measured point (each measured phase's end sample and the
+// in-phase trace) minus the baseline. Hidden samples are not in it (clause 2 judges a hide). Advisory like every heap figure:
+// the determinism gate never compares it. Judged on the hardware adapter, as a printed verdict that fails no test; what fails
+// is a run that is not a valid measurement (HeapRetention::Valid).
+inline constexpr uint64_t kHeapRetentionGrowthLimitBytes = 2'000'000u;
+struct HeapRetention
+{
+    bool measured = false;
+    std::string_view baselinePhase;
+    uint64_t baselineFreeCommittedBytes = 0u;
+    uint64_t baselineCommittedBytes     = 0u;
+    uint64_t baselineLiveBytes          = 0u;
+    int64_t peakGrowthBytes             = 0;
+    std::string_view peakPhase;
+    std::optional<size_t> peakStep;      // nullopt: the phase's end sample
+    int64_t endGrowthBytes          = 0; // the last measured phase's end sample
+    int64_t endCommittedGrowthBytes = 0;
+    int64_t endLiveGrowthBytes      = 0;
+    size_t points                   = 0u;
+    // Whether the run is a valid measurement: every walk of the run (each memory sample and each trace point between them)
+    // valid (HeapWalkInvalidReason) and the same set of skipped heaps in all of them. Empty when valid; a gate fails otherwise
+    // and judges no figure. The counts beside the baseline and the peak are those of their walks.
+    std::string invalidReason;
+    size_t walks = 0u;
+    DxUi::TestSupport::HeapWalkCounts baselineCounts;
+    DxUi::TestSupport::HeapWalkCounts peakCounts;
+    [[nodiscard]] bool Valid() const noexcept
+    {
+        return measured && invalidReason.empty();
+    }
+};
+
+[[nodiscard]] inline HeapRetention EvaluateHeapRetention(const RunRecord& run)
+{
+    HeapRetention result;
+    const auto kindOf = [&](std::string_view phase) -> std::optional<PhaseKind>
+    {
+        if (const std::optional<size_t> index = run.definition->FindPhase(phase))
+            return run.definition->phases[*index].kind;
+        return std::nullopt;
+    };
+    // The validity of the run: every walk, in samples and between them, and one set of skipped heaps throughout.
+    std::optional<uint64_t> skippedSet;
+    const auto check = [&](const DxUi::TestSupport::HeapWalkCounts& counts, std::string_view where)
+    {
+        ++result.walks;
+        if (! result.invalidReason.empty())
+            return;
+        if (const char* const reason = DxUi::TestSupport::HeapWalkInvalidReason(counts))
+            result.invalidReason = std::string(reason) + " (" + std::string(where) + ")";
+        else if (skippedSet && *skippedSet != counts.skippedSet)
+            result.invalidReason = "the set of skipped heaps changed during the run (" + std::string(where) + ")";
+        skippedSet = counts.skippedSet;
+    };
+    for (const MemorySample& sample : run.memory)
+        if (sample.heap)
+            check(DxUi::TestSupport::CountsOf(*sample.heap), std::string(sample.at) + " " + std::string(sample.phase));
+    for (const HeapTracePoint& point : run.heapTrace)
+        check(point.counts, std::string(point.phase) + " step " + std::to_string(point.step));
+    const MemorySample* baseline = nullptr;
+    for (const MemorySample& sample : run.memory)
+        if (sample.at == "phase" && sample.heap && kindOf(sample.phase) == PhaseKind::Warmup)
+            baseline = &sample;
+    if (! baseline)
+        return result;
+    result.baselineCounts                          = DxUi::TestSupport::CountsOf(*baseline->heap);
+    const auto growth                              = [](uint64_t after, uint64_t before) { return static_cast<int64_t>(after) - static_cast<int64_t>(before); };
+    const DxUi::TestSupport::HeapWalkFigures& base = baseline->heap->total;
+    result.measured                                = true;
+    result.baselinePhase                           = baseline->phase;
+    result.baselineFreeCommittedBytes              = base.FreeCommittedBytes();
+    result.baselineCommittedBytes                  = base.committedBytes;
+    result.baselineLiveBytes                       = base.liveBytes;
+    bool first                                     = true;
+    const auto consider                            = [&](const DxUi::TestSupport::HeapWalkFigures& figures,
+                                                         const DxUi::TestSupport::HeapWalkCounts& counts,
+                                                         std::string_view phase,
+                                                         std::optional<size_t> step)
+    {
+        const int64_t value = growth(figures.FreeCommittedBytes(), result.baselineFreeCommittedBytes);
+        ++result.points;
+        if (first || value > result.peakGrowthBytes)
+        {
+            result.peakGrowthBytes = value;
+            result.peakPhase       = phase;
+            result.peakStep        = step;
+            result.peakCounts      = counts;
+        }
+        first = false;
+    };
+    for (const HeapTracePoint& point : run.heapTrace)
+        if (kindOf(point.phase) == PhaseKind::Measured)
+            consider(point.figures, point.counts, point.phase, point.step);
+    for (const MemorySample& sample : run.memory)
+        if (sample.at == "phase" && sample.heap && kindOf(sample.phase) == PhaseKind::Measured)
+        {
+            consider(sample.heap->total, DxUi::TestSupport::CountsOf(*sample.heap), sample.phase, std::nullopt);
+            result.endGrowthBytes          = growth(sample.heap->total.FreeCommittedBytes(), result.baselineFreeCommittedBytes);
+            result.endCommittedGrowthBytes = growth(sample.heap->total.committedBytes, result.baselineCommittedBytes);
+            result.endLiveGrowthBytes      = growth(sample.heap->total.liveBytes, result.baselineLiveBytes);
+        }
+    if (result.points == 0u)
+        result.measured = false;
+    return result;
 }
 
 // ---- Receipt JSON ----------------------------------------------------------------------------------------------------
@@ -678,10 +880,65 @@ inline void WriteCachesJson(std::ostream& output, const RunRecord& run)
     output << ']';
 }
 
+inline void WriteHeapFiguresJson(std::ostream& output, const DxUi::TestSupport::HeapWalkFigures& figures)
+{
+    output << "{\"liveBytes\":" << figures.liveBytes << ",\"liveBlocks\":" << figures.liveBlocks << ",\"freeCommittedBytes\":" << figures.FreeCommittedBytes()
+           << ",\"freeListedBytes\":" << figures.freeListedBytes << ",\"freeListedBlocks\":" << figures.freeListedBlocks
+           << ",\"unlistedCommittedBytes\":" << figures.UnlistedCommittedBytes() << ",\"committedBytes\":" << figures.committedBytes
+           << ",\"reservedBytes\":" << figures.reservedBytes << ",\"largeBytes\":" << figures.largeBytes << ",\"largeBlocks\":" << figures.largeBlocks
+           << ",\"overheadBytes\":" << figures.liveOverheadBytes + figures.freeOverheadBytes << '}';
+}
+
+// What became of the heaps of one walk, written beside its figures (members of the enclosing object).
+inline void WriteHeapCountsJson(std::ostream& output, const DxUi::TestSupport::HeapWalkCounts& counts)
+{
+    output << "\"heaps\":" << counts.heaps << ",\"walked\":" << counts.walked << ",\"skipped\":" << counts.skipped << ",\"faulted\":" << counts.faulted
+           << ",\"bounded\":" << counts.bounded << ",\"failed\":" << counts.failed << ",\"truncated\":" << (counts.truncated ? "true" : "false")
+           << ",\"debuggerPresent\":" << (counts.debuggerPresent ? "true" : "false") << ",\"skippedSet\":\"" << std::format("{:016x}", counts.skippedSet)
+           << '"';
+}
+
+// The heap walk of one sample: the totals, the walk's own counts, the skipped heaps' handles, and the live and listed free
+// bytes by size class.
+inline void WriteHeapSampleJson(std::ostream& output, const DxUi::TestSupport::HeapWalkSample& heap)
+{
+    output << "{\"total\":";
+    WriteHeapFiguresJson(output, heap.total);
+    output << ',';
+    WriteHeapCountsJson(output, DxUi::TestSupport::CountsOf(heap));
+    output << ",\"skippedHeaps\":[";
+    bool firstSkipped = true;
+    for (const DxUi::TestSupport::HeapWalkHeap& entry : heap.perHeap)
+        if (entry.outcome == DxUi::TestSupport::HeapWalkOutcome::Skipped)
+        {
+            output << (firstSkipped ? "" : ",") << '"' << std::format("{:#x}", entry.handle) << '"';
+            firstSkipped = false;
+        }
+    output << "],\"lowFragmentationHeaps\":" << DxUi::TestSupport::LowFragmentationHeaps(heap);
+    for (const auto& [name, classes] :
+         {std::pair{"liveBytesBySizeClass", &heap.liveBytesByClass}, std::pair{"freeListedBytesBySizeClass", &heap.freeListedBytesByClass}})
+    {
+        output << ",\"" << name << "\":[";
+        for (size_t index = 0u; index < classes->size(); ++index)
+            output << (index ? "," : "") << (*classes)[index];
+        output << ']';
+    }
+    output << '}';
+}
+
 inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
 {
     const auto delta = [](uint64_t after, uint64_t before) { return static_cast<int64_t>(after) - static_cast<int64_t>(before); };
-    output << "{\"entryPrivateBytes\":" << run.entryPrivateBytes << ",\"videoMemory\":{\"applicable\":" << (run.adapter.software ? "false" : "true");
+    output << "{\"entryPrivateBytes\":" << run.entryPrivateBytes << ",\"heapWalk\":{\"status\":\"advisory: not compared by the determinism gate\","
+           << "\"systemHeap\":" << (DxUi::TestSupport::HeapWalkUsesSystemHeap() ? "true" : "false")
+           << ",\"method\":\"the process heap and every heap with its low-fragmentation front end on walked under its own lock, every other heap "
+              "listed and skipped, nothing read from it and its bytes in no figure (Tests/Support/Support.Tests.HeapWalk.h); heaps, walked, "
+              "skipped, faulted, bounded and failed count them in each sample and each trace point, with skippedSet naming the skipped heaps "
+              "(their handles in each sample); a run whose walks are not all valid or whose skipped set changes is not a valid measurement; after a sweep of "
+              "the run's resource tracker; freeCommittedBytes is committed bytes minus live blocks and their "
+              "headers; size class n holds blocks of (8 << n, 16 << n] "
+              "bytes\"},\"videoMemory\":{\"applicable\":"
+           << (run.adapter.software ? "false" : "true");
     if (run.adapter.software)
         output << ",\"reason\":\"software adapter: rendering uses system memory, which privateBytes counts\"";
     output << "},\"trackedLiveBytes\":";
@@ -711,14 +968,69 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
             output << ",\"retained\":";
             WriteRetainedJson(output, *sample.retained);
         }
+        if (sample.heap)
+        {
+            output << ",\"heap\":";
+            WriteHeapSampleJson(output, *sample.heap);
+        }
+        if (sample.heapUnswept)
+        {
+            output << ",\"heapUnswept\":";
+            WriteHeapFiguresJson(output, *sample.heapUnswept);
+        }
         output << '}';
     }
     output << ']';
-    // Hiding is how an embedded view is minimized: the last sample is "hidden" and the one before it is the shown state.
-    if (run.memory.size() >= 2u && run.memory.back().at == "hidden")
+    if (! run.heapTrace.empty())
     {
-        const MemorySample& shown  = run.memory[run.memory.size() - 2u];
-        const MemorySample& hidden = run.memory.back();
+        output << ",\"heapTrace\":[";
+        for (size_t index = 0u; index < run.heapTrace.size(); ++index)
+        {
+            const HeapTracePoint& point = run.heapTrace[index];
+            output << (index ? "," : "") << "{\"phase\":";
+            WriteJsonString(output, point.phase);
+            output << ",\"step\":" << point.step << ",\"heap\":";
+            WriteHeapFiguresJson(output, point.figures);
+            output << ',';
+            WriteHeapCountsJson(output, point.counts);
+            output << '}';
+        }
+        output << ']';
+    }
+    if (const HeapRetention retention = EvaluateHeapRetention(run); retention.measured)
+    {
+        output << ",\"heapRetention\":{\"status\":\"advisory\",\"baselinePhase\":";
+        WriteJsonString(output, retention.baselinePhase);
+        output << ",\"baselineFreeCommittedBytes\":" << retention.baselineFreeCommittedBytes
+               << ",\"peakFreeCommittedGrowthBytes\":" << retention.peakGrowthBytes << ",\"peakPhase\":";
+        WriteJsonString(output, retention.peakPhase);
+        output << ",\"peakStep\":";
+        if (retention.peakStep)
+            output << *retention.peakStep;
+        else
+            output << "\"phase end\"";
+        output << ",\"endFreeCommittedGrowthBytes\":" << retention.endGrowthBytes << ",\"endCommittedGrowthBytes\":" << retention.endCommittedGrowthBytes
+               << ",\"endLiveGrowthBytes\":" << retention.endLiveGrowthBytes << ",\"points\":" << retention.points
+               << ",\"limitBytes\":" << kHeapRetentionGrowthLimitBytes << ",\"walks\":" << retention.walks
+               << ",\"valid\":" << (retention.Valid() ? "true" : "false");
+        if (! retention.invalidReason.empty())
+        {
+            output << ",\"invalidReason\":";
+            WriteJsonString(output, retention.invalidReason);
+        }
+        output << ",\"baselineHeaps\":{";
+        WriteHeapCountsJson(output, retention.baselineCounts);
+        output << "},\"peakHeaps\":{";
+        WriteHeapCountsJson(output, retention.peakCounts);
+        output << "}}";
+    }
+    // Hiding is how an embedded view is minimized: the "hidden" sample, and the one before it is the shown state (W9.2's
+    // samples of the application's hint and trim follow it).
+    const auto hiddenSample = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
+    if (hiddenSample != run.memory.end() && hiddenSample != run.memory.begin())
+    {
+        const MemorySample& shown  = *(hiddenSample - 1);
+        const MemorySample& hidden = *hiddenSample;
         output << ",\"hiddenResidencyDelta\":{\"privateBytes\":" << delta(hidden.privateBytes, shown.privateBytes)
                << ",\"workingSetBytes\":" << delta(hidden.workingSetBytes, shown.workingSetBytes);
         if (shown.retained && hidden.retained)
@@ -736,8 +1048,11 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
     if (run.controls)
         output << ",\"controls\":" << *run.controls;
     if (run.gridCells)
-        output << ",\"gridCellRelease\":{\"layouts\":" << run.gridCells->layouts << ",\"releasedHeapBytes\":" << run.gridCells->releasedHeapBytes
-               << ",\"rebuiltHeapBytes\":" << run.gridCells->rebuiltHeapBytes << '}';
+        output << ",\"gridCellRelease\":{\"cells\":" << run.gridCells->cells << ",\"layouts\":" << run.gridCells->layouts
+               << ",\"glyphRunCells\":" << run.gridCells->glyphRunCells << ",\"releasedHeapBytes\":" << run.gridCells->releasedHeapBytes
+               << ",\"rebuiltHeapBytes\":" << run.gridCells->rebuiltHeapBytes << ",\"visibleCells\":" << run.gridCells->visibleCells
+               << ",\"rowBytes\":" << run.gridCells->rowBytes << ",\"keptLayouts\":" << run.gridCells->keptLayouts
+               << ",\"refusedCells\":" << run.gridCells->refusedCells << ",\"bytesPerLayout\":" << run.gridCells->bytesPerLayout << '}';
     output << ",\"retainedCaches\":";
     WriteCachesJson(output, run);
     output << '}';

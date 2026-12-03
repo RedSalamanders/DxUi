@@ -4,8 +4,12 @@
 // Embedded preparation clears and repaints the whole surface today, and the surface persists between preparations, so a
 // later partial preparation (W4.7) is compared here against a dropped surface, with no extra reader needed.
 #include "Controls/DxUi.RetainedCaches.h"
+#include "Controls/DxUi.RichLayoutOptions.h"
 #include "Support.Tests.IncrementalParity.h"
+#include "Support.Tests.LayoutScopes.h"
+#include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/WorkCounters.h"
 
 namespace EmbeddedParity
 {
@@ -146,7 +150,13 @@ struct EmbeddedParityScene final
             site->root = provider.get();
         }
         else
+        {
             Check(SUCCEEDED(view.UpdateAccessibility(placement)), "parity accessibility publication");
+            // A geometry-only publication within 100 ms of the last one waits for the next frame, which the view's animation
+            // request asks the application for (W8.2 coalescing): the step is read once that frame's update has published.
+            if (view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::None)
+                Check(SUCCEEDED(view.UpdateAccessibility(placement)), "parity accessibility publication on the next frame");
+        }
         DxUi::WindowHostBitmapCapture surface;
         Hr(view.DebugReadSurfaceForTest(surface), "parity surface read");
         ParityFrame frame;
@@ -165,7 +175,7 @@ constexpr std::string_view kReplay = "DxUi.EmbeddedTests.exe --test-incremental-
 inline void TestEmbeddedRetainedCachesDropToZero(GraphicsFixture& gpu)
 {
     std::vector<DxUi::RetainedCacheCount> populated;
-    for (auto build : {&BuildControlsScene<EmbeddedParityScene>, &BuildRichScene<EmbeddedParityScene>})
+    for (auto build : {&BuildControlsScene<EmbeddedParityScene>, &BuildRichScene<EmbeddedParityScene>, &BuildRichCodeBlocksScene<EmbeddedParityScene>})
     {
         EmbeddedParityScene scene(gpu.device.get());
         build(scene);
@@ -224,7 +234,23 @@ inline void TestEmbeddedIncrementalParityScripts(GraphicsFixture& gpu)
     RunParityScript(InteractionScript<EmbeddedParityScene>(), make, "embedded", kReplay);
     RunParityScript(RichScript<EmbeddedParityScene>(), make, "embedded", kReplay);
     RunParityScript(RichBlocksScript<EmbeddedParityScene>(), make, "embedded", kReplay);
+    RunParityScript(RichCodeBlocksScript<EmbeddedParityScene>(), make, "embedded", kReplay); // W7.6
+    RunParityScript(RichTablesScript<EmbeddedParityScene>(), make, "embedded", kReplay);     // W7.5
     RunParityScript(RichObjectsScript<EmbeddedParityScene>(), make, "embedded", kReplay);
+    {
+        // W6.3; Debug builds also compare every pruned preparation pass of both scenes with a whole layout.
+        const bool previous = DxUi::Detail::LayoutScopeVerificationEnabled();
+        static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(true));
+        const auto restore = wil::scope_exit([previous] { static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(previous)); });
+        const DxUi::Detail::WorkCounterScope scope;
+        RunParityScript(LayoutScopes::LayoutScopesScript<EmbeddedParityScene>(), make, "embedded", kReplay);
+        Check(scope.Delta().layout.scopeVerifyMismatches == 0u, "W6.3: every pruned pass of the layout-scopes script equals a whole layout");
+    }
+    // W7.3: the fresh scene prepares with the incremental scene's chunk starts.
+    DxUi::RichText::Detail::testRichRecordChunkPlan = true;
+    const auto stopRecording                        = wil::scope_exit([]() noexcept { DxUi::RichText::Detail::testRichRecordChunkPlan = false; });
+    RunParityScript(RichChunksScript<EmbeddedParityScene>(), make, "embedded", kReplay);
+    RunParityScript(RichChunksMultiplierScript<EmbeddedParityScene>(), make, "embedded", kReplay);
 }
 
 inline void TestEmbeddedIncrementalParity(GraphicsFixture& gpu)

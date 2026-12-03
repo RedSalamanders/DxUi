@@ -22,6 +22,18 @@ inline std::optional<D2D1_RECT_F> CodeCopyBounds(D2D1_RECT_F frame, bool rtl) no
     return D2D1_RECT_F{left, frame.top + 3.0f, left + 18.0f, frame.top + 21.0f};
 }
 struct RichImageResourceSet;
+// The strips an SVG raster is drawn in, a few at each owner turn (W7.7). Each strip walks the whole document tree and draws
+// the pixels of its clip, so the count follows from an estimate of both: a strip holds at most what one turn's upload budget
+// holds (its bytes at four per pixel), less what walking the document's elements costs (taken as 64 pixels an element), and
+// never less than half of that budget. Full-width rows of at least one, or columns of one row when a row is wider than a
+// strip. `elements` is SvgElementEstimate of the document. Pure and deterministic.
+struct SvgStripPlan
+{
+    std::uint32_t columns{}, rows{};
+};
+[[nodiscard]] SvgStripPlan PlanSvgStrips(std::uint32_t width, std::uint32_t height, std::size_t elements, std::size_t turnBytes) noexcept;
+// The elements of an SVG document, counted without parsing it: each `<` that opens a name.
+[[nodiscard]] std::size_t SvgElementEstimate(std::span<const std::byte> document) noexcept;
 struct NativeObjectRejection
 {
     std::size_t element{};
@@ -50,6 +62,9 @@ extern thread_local std::size_t testRichPreparationFailureAttempts;
 // W2.3 negative control: while set, a formula carries without comparing its source (a deliberately wrong key), so the
 // incremental-versus-fresh oracle and the geometry tests must report a difference after an edit inside a formula.
 extern thread_local bool testRichMathCarryIgnoresSource;
+// W7.5 negative control: while set, a table's sizing carries whatever the layout options (a deliberately wrong key), so
+// the never-stale test must find a geometry that differs from a fresh one.
+extern thread_local bool testRichTableCarryIgnoresOptions;
 #endif
 struct SourceCaretHit
 {
@@ -85,6 +100,7 @@ private:
 // prepared layouts and indexes; it creates no device/context/HWND/worker/timer.
 // Composition never calls it. Source glyph fragments remain distinct from
 // explicit source caret sites and structural editing operations.
+class CodeLayoutCache;
 class PreparedSemanticGeometry
 {
 public:
@@ -167,6 +183,18 @@ public:
     [[nodiscard]] HRESULT TryLineBoundary(std::size_t offset, bool end, std::size_t& output) const;
     std::pair<std::size_t, std::size_t> VisibleRange(float top, float bottom) const;
     [[nodiscard]] HRESULT TryVisibleRange(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const;
+    // The two visible-range queries above find the boxes meeting the window through the paint index (W7.6). These two
+    // visit every box in order instead, as the queries did before: the reference the tests compare them with.
+    [[nodiscard]] HRESULT TryVisibleRangeByFullScan(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const;
+    [[nodiscard]] HRESULT TryVisibleSourceRangeByFullScan(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const;
+    // The line number layouts of the published geometry's numbered code fences, for tests: how many, the layout and the
+    // origin each is drawn at (W7.6), and what the layout cache of line numbers and badges holds (W7.6).
+    std::size_t CodeNumberCount() const noexcept;
+    const PreparedLayout& CodeNumberLayout(std::size_t index) const;
+    D2D1_POINT_2F CodeNumberOrigin(std::size_t index) const;
+    std::size_t CodeLayoutCacheEntries() const noexcept;
+    std::uint64_t CodeLayoutCacheBytes() const noexcept;
+    void ReleaseCodeLayoutCache() noexcept;
     // The retained editor opts into per-box content ink for diagram structure;
     // explicit snapshot/export callers retain their decoration/stroke contract.
     void Draw(ID2D1RenderTarget* target,
@@ -204,7 +232,10 @@ private:
     struct State;
     struct Preparation;
     std::unique_ptr<State> _state;
-    std::unique_ptr<Preparation> _next;
+    std::unique_ptr<CodeLayoutCache> _codeLayouts; // W7.6; registered as a retained cache (DxUi.RetainedCaches.cpp)
+    std::unique_ptr<Preparation> _next;            // Cancels through _codeLayouts during destruction.
+    [[nodiscard]] HRESULT VisibleRangeOf(float top, float bottom, std::pair<std::size_t, std::size_t>& output, bool fullScan) const;
+    [[nodiscard]] HRESULT VisibleSourceRangeOf(float top, float bottom, std::pair<std::size_t, std::size_t>& output, bool fullScan) const;
     std::vector<NativeObjectRejection> _rejectedNativeObjects;
     std::uint64_t _generation{};
     bool _valid{};

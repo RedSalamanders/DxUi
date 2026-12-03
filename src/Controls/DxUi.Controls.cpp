@@ -13,6 +13,9 @@
 #include <utility>
 
 #include "Support/Diagnostics.h"
+#include "Support/LayoutScopes.Tests.Hooks.h"
+#include "Support/MeasureCache.Tests.Hooks.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
 namespace DxUi
 {
@@ -261,20 +264,21 @@ bool DrawShadowEffectPass(ControlHost& host, const D2D1_RECT_F& targetRect, floa
         return false;
     }
 
-    dc->SetTarget(mask.get());
-    const auto restoreTarget = wil::scope_exit([&]() noexcept { dc->SetTarget(previousTarget.get()); });
-
-    dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    if (auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)))
     {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(targetRect, cornerRadiusDip, cornerRadiusDip), maskBrush);
-    }
-    else
-    {
-        return false;
+        dc->SetTarget(mask.get());
+        const auto restoreTarget = wil::scope_exit([&]() noexcept { dc->SetTarget(previousTarget.get()); });
+
+        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        if (auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)))
+        {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(targetRect, cornerRadiusDip, cornerRadiusDip), maskBrush);
+        }
+        else
+        {
+            return false;
+        }
     }
 
-    dc->SetTarget(previousTarget.get());
     if (FAILED(mask->Close()))
     {
         return false;
@@ -292,15 +296,15 @@ bool DrawShadowEffectPass(ControlHost& host, const D2D1_RECT_F& targetRect, floa
     shadowEffect->SetValue(D2D1_SHADOW_PROP_OPTIMIZATION, D2D1_SHADOW_OPTIMIZATION_QUALITY);
 
     const D2D1_POINT_2F shadowOffset = D2D1::Point2F(0.0f, yOffsetDip);
+    // A shadow drawn for each paint depends on the paint clip (W4.9): the region grows to it.
+    NoteClipDependentEffectDraw(host, *dc, *shadowEffect.get(), shadowOffset);
     dc->DrawImage(shadowEffect.get(), &shadowOffset, nullptr, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
     ++Detail::Work().frame.shadowPasses;
     return true;
 }
 
-constexpr std::wstring_view kFluentCheckGlyph   = L"\uE73E";
-constexpr std::wstring_view kFallbackCheckGlyph = L"\u2713";
-// The most one tick advances a disclosure rotation: a longer gap means the ticks stopped, and pauses it.
-constexpr uint64_t kDisclosureMaxTickStepMs      = 100u;
+constexpr std::wstring_view kFluentCheckGlyph    = L"\uE73E";
+constexpr std::wstring_view kFallbackCheckGlyph  = L"\u2713";
 constexpr float kTooltipOffsetXDip               = 14.0f;
 constexpr float kTooltipOffsetYDip               = 18.0f;
 constexpr float kTooltipViewportMarginDip        = 8.0f;
@@ -1128,9 +1132,38 @@ void DrawCenteredText(ControlHost& host,
     }
 }
 
-void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirection direction, const D2D1_COLOR_F& color) noexcept
+void DrawCenteredTextBox(ControlHost& host,
+                         std::wstring_view text,
+                         D2D1_POINT_2F origin,
+                         D2D1_SIZE_F size,
+                         FontRole fontRole,
+                         const D2D1_COLOR_F& color,
+                         DWRITE_TEXT_ALIGNMENT alignment,
+                         DWRITE_PARAGRAPH_ALIGNMENT paragraphAlignment,
+                         bool wrap,
+                         FlowDirection flowDirection) noexcept
 {
-    if (! host.GetDeviceContext() || rect.right <= rect.left || rect.bottom <= rect.top)
+    auto* dc     = host.GetDeviceContext();
+    auto* format = host.GetTextFormat(fontRole, alignment, paragraphAlignment, wrap, ResolveReadingDirection(flowDirection));
+    if (! dc || ! format)
+        return;
+    if (auto* brush = host.GetSolidBrush(color))
+        DrawHostText(host, dc, text, format, origin, size, brush, kTextDrawOptions);
+}
+
+namespace
+{
+// The chevron glyph centered in `rect`, drawn with `options` (DrawCenteredText's format and options when they are kTextDrawOptions);
+// with `glyphBox`, its layout box has that size at `rect`'s origin instead of `rect`'s own size.
+void DrawChevronGlyphWithOptions(ControlHost& host,
+                                 const D2D1_RECT_F& rect,
+                                 ChevronDirection direction,
+                                 const D2D1_COLOR_F& color,
+                                 D2D1_DRAW_TEXT_OPTIONS options,
+                                 const D2D1_SIZE_F* glyphBox = nullptr) noexcept
+{
+    auto* dc = host.GetDeviceContext();
+    if (! dc || rect.right <= rect.left || rect.bottom <= rect.top)
     {
         return;
     }
@@ -1155,11 +1188,61 @@ void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirecti
         default: break;
     }
 
-    DrawCenteredText(host, std::wstring_view(&glyph, 1u), rect, useFluent ? FontRole::Icon : FontRole::Small, color);
+    auto* format = host.GetTextFormat(useFluent ? FontRole::Icon : FontRole::Small,
+                                      DWRITE_TEXT_ALIGNMENT_CENTER,
+                                      DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                      false,
+                                      ResolveReadingDirection(FlowDirection::LeftToRight));
+    if (! format)
+    {
+        return;
+    }
+    if (auto* brush = host.GetSolidBrush(color))
+    {
+        if (glyphBox)
+            DrawHostText(host, dc, std::wstring_view(&glyph, 1u), format, D2D1::Point2F(rect.left, rect.top), *glyphBox, brush, options);
+        else
+            DrawHostText(host, dc, std::wstring_view(&glyph, 1u), format, rect, brush, options);
+    }
+}
+
+void DrawDisclosureChevronBox(ControlHost& host,
+                              const D2D1_RECT_F& rect,
+                              const D2D1_SIZE_F* glyphBox,
+                              float expandedProgress,
+                              const D2D1_COLOR_F& color,
+                              ChevronDirection collapsedDirection) noexcept;
+} // namespace
+
+void DrawChevronGlyph(ControlHost& host, const D2D1_RECT_F& rect, ChevronDirection direction, const D2D1_COLOR_F& color) noexcept
+{
+    DrawChevronGlyphWithOptions(host, rect, direction, color, kTextDrawOptions);
 }
 
 void DrawDisclosureChevron(
     ControlHost& host, const D2D1_RECT_F& rect, float expandedProgress, const D2D1_COLOR_F& color, ChevronDirection collapsedDirection) noexcept
+{
+    DrawDisclosureChevronBox(host, rect, nullptr, expandedProgress, color, collapsedDirection);
+}
+
+void DrawDisclosureChevron(ControlHost& host,
+                           const D2D1_RECT_F& rect,
+                           D2D1_SIZE_F glyphBox,
+                           float expandedProgress,
+                           const D2D1_COLOR_F& color,
+                           ChevronDirection collapsedDirection) noexcept
+{
+    DrawDisclosureChevronBox(host, rect, &glyphBox, expandedProgress, color, collapsedDirection);
+}
+
+namespace
+{
+void DrawDisclosureChevronBox(ControlHost& host,
+                              const D2D1_RECT_F& rect,
+                              const D2D1_SIZE_F* glyphBox,
+                              float expandedProgress,
+                              const D2D1_COLOR_F& color,
+                              ChevronDirection collapsedDirection) noexcept
 {
     auto* context = host.GetDeviceContext();
     if (! context || rect.right <= rect.left || rect.bottom <= rect.top)
@@ -1170,7 +1253,7 @@ void DrawDisclosureChevron(
     const DisclosureChevronVisualState visual = ResolveDisclosureChevronVisualState(expandedProgress, collapsedDirection);
     if (visual.rotationDegrees == 0.0f)
     {
-        DrawChevronGlyph(host, rect, visual.direction, color);
+        DrawChevronGlyphWithOptions(host, rect, visual.direction, color, kTextDrawOptions, glyphBox);
         return;
     }
 
@@ -1180,8 +1263,14 @@ void DrawDisclosureChevron(
     context->SetTransform(D2D1::Matrix3x2F::Rotation(visual.rotationDegrees, center) * previousTransform);
     auto restoreTransform = wil::scope_exit([&] { context->SetTransform(previousTransform); });
 
-    DrawChevronGlyph(host, rect, visual.direction, color);
+    // Drawn without the clip option: a text draw clipped to its box under a rotation changes pixels the glyph does not ink, by
+    // one level, anywhere in the rotated box (TestDirect2DRotatedClippedTextChangesPixelsItDoesNotInk shows it), and a rotated
+    // box reaches outside `rect` (a 180 x 32 Button's by up to 91 DIP from its center), outside the control's declared reach.
+    // The glyph's ink is centered and small, so without the clip only its ink is drawn, where it was.
+    DrawChevronGlyphWithOptions(
+        host, rect, visual.direction, color, static_cast<D2D1_DRAW_TEXT_OPTIONS>(kTextDrawOptions & ~D2D1_DRAW_TEXT_OPTIONS_CLIP), glyphBox);
 }
+} // namespace
 
 DisclosureChevronVisualState ResolveDisclosureChevronVisualState(float expandedProgress, ChevronDirection collapsedDirection) noexcept
 {
@@ -1242,6 +1331,7 @@ void DrawTextWithMnemonic(ControlHost& host,
 
     const DWRITE_TEXT_RANGE range{static_cast<UINT32>(*mnemonicIndex), 1u};
     static_cast<void>(layout->SetUnderline(TRUE, range));
+    PaintExtentAccess::NoteTextInk(host, layout.get(), D2D1::Point2F(rect.left, rect.top));
     dc->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.get(), brush, kTextDrawOptions);
 }
 
@@ -1566,12 +1656,31 @@ void Panel::OnHostDpiChanged(ControlHost& host) noexcept
 
 void Panel::Paint(ControlHost& host) const
 {
-    const auto paintChild = [&host](const Control& child)
+    // Culling (W4.10): a visible child whose painted extent (bounds plus reach, a panel's with its descendants) misses the paint
+    // clip is not painted. The extent maps through the world transform as drawn, so a transform set by any ancestor counts.
+    D2D1_MATRIX_3X2_F transform = D2D1::Matrix3x2F::Identity();
+    const bool cull             = host._paintClipBounded;
+    if (cull)
+    {
+        if (auto* dc = host.GetDeviceContext())
+            dc->GetTransform(&transform);
+    }
+    const auto paintChild = [&host, cull, &transform](const Control& child)
     {
         ++Detail::Work().frame.treeVisitsPaint;
         if (child.IsVisible())
         {
+            D2D1_RECT_F extent{};
+            if (cull && PaintExtentAccess::Extent(host, child, extent) && PaintExtentAccess::MissesClip(host, transform, extent))
+            {
+                ++Detail::Work().frame.paintCulled;
+                return;
+            }
             ++Detail::Work().frame.paintExecutions;
+            void* observerContext = nullptr;
+            if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
+                observer(child, observerContext);
+            const PaintExtentAccess::PaintingScope painting(host, child);
             child.Paint(host);
         }
     };
@@ -1599,6 +1708,8 @@ void Panel::PaintOverlay(ControlHost& host) const
     {
         if (child.IsVisible())
         {
+            // W4.10: below an undeclared control the overlay pass culls nothing either (it may draw its overlay anywhere).
+            const PaintExtentAccess::OverlayScope overlay(host, child);
             child.PaintOverlay(host);
         }
     });
@@ -1684,6 +1795,7 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         {
             // The next explicit preparation applies the new page bounds; paint never performs layout.
             _childBoundsPending = true;
+            LayoutScopeAccess::MarkPending(*this);
             if (auto* const host = GetHost())
                 host->_pendingPageLayout = true;
         }
@@ -1851,6 +1963,7 @@ void PageHost::PaintPage(ControlHost& host, const Control* page, float opacity, 
     {
         dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
         Detail::NotePaintDispatch();
+        const PaintExtentAccess::PaintingScope painting(host, *page);
         page->Paint(host);
         return;
     }
@@ -1862,6 +1975,7 @@ void PageHost::PaintPage(ControlHost& host, const Control* page, float opacity, 
     dc->PushLayer(layerParameters, layer.get());
     auto restoreLayer = wil::scope_exit([dc] { dc->PopLayer(); });
     Detail::NotePaintDispatch();
+    const PaintExtentAccess::PaintingScope painting(host, *page);
     page->Paint(host);
 }
 
@@ -1907,6 +2021,8 @@ void PageHost::Paint(ControlHost& host) const
     if (! state.active)
     {
         Detail::NotePaintDispatch();
+        // W4.10: a page paints under its own painting scope, as a panel's child does: below an undeclared page nothing is culled.
+        const PaintExtentAccess::PaintingScope painting(host, *current);
         current->Paint(host);
         return;
     }
@@ -1955,6 +2071,7 @@ void PageHost::PaintOverlay(ControlHost& host) const
     auto* dc         = host.GetDeviceContext();
     if (! state.active)
     {
+        const PaintExtentAccess::OverlayScope overlay(host, *current);
         current->PaintOverlay(host);
         return;
     }
@@ -1986,6 +2103,7 @@ void PageHost::PaintOverlay(ControlHost& host) const
         if (FAILED(CountedCreateLayer(dc, layer.addressof())) || ! layer)
         {
             dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
+            const PaintExtentAccess::OverlayScope overlay(host, *page);
             page->PaintOverlay(host);
             static_cast<void>(validatePages());
             return;
@@ -1996,6 +2114,7 @@ void PageHost::PaintOverlay(ControlHost& host) const
         dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
         dc->PushLayer(layerParameters, layer.get());
         auto restoreLayer = wil::scope_exit([dc] { dc->PopLayer(); });
+        const PaintExtentAccess::OverlayScope overlay(host, *page);
         page->PaintOverlay(host);
         static_cast<void>(validatePages());
     };
@@ -2266,7 +2385,10 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
     }
 
     if (host && _childBoundsPending)
+    {
         host->_pendingPageLayout = true;
+        LayoutScopeAccess::MarkPending(*this);
+    }
 
     Control* const current                    = _currentPage.get();
     Control* const outgoing                   = _outgoingPage.get();
@@ -2418,6 +2540,22 @@ void PageHost::SyncChildBounds() noexcept
     }
 }
 
+namespace
+{
+#if defined(_DEBUG)
+// W6.3: set on this thread while the Debug verification's whole layout runs (ControlHost::VerifyLayoutScopesForTest).
+thread_local bool g_verifyingLayoutScopes = false;
+#endif
+[[nodiscard]] bool VerifyingLayoutScopes() noexcept
+{
+#if defined(_DEBUG)
+    return g_verifyingLayoutScopes;
+#else
+    return false;
+#endif
+}
+} // namespace
+
 bool ControlHost::PreparePendingPageLayout() noexcept
 {
     // Embedded Prepare owns the checked HRESULT contract. A native frame can
@@ -2429,6 +2567,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     const bool prepareAllVisual  = _preparedVisualResources != GetResourceGeneration() || _preparedVisualTypography != GetTypographyRevision();
     _contentPreparationContinues = false;
     _contentPreparationFailure   = S_OK;
+    // W6.3: queued measure invalidations reach the ancestors they concern, or stop where a size held, before the pass.
+    LayoutScopeAccess::Resolve(*this);
     if (! _pendingPageLayout && ! _pendingIntrinsicLayout && ! _pendingContentPreparation && ! prepareAllContent && ! _pendingVisualPreparation &&
         ! prepareAllVisual)
         return true;
@@ -2449,12 +2589,21 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     Control* const root     = _root.get();
     const auto rootLifetime = root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{};
     const auto rootCurrent  = [&]() noexcept { return root && ! rootLifetime.expired() && _root.get() == root; };
-    const auto prepare      = [&](auto&& self, Control& control, bool ancestorsVisible) noexcept -> void
+    // A resource or typography broadcast prepares every visible control: the walk enters every child.
+    const bool wholeTree = prepareAllContent || prepareAllVisual || ! Detail::LayoutScopePruningEnabled();
+    const auto prepare   = [&](auto&& self, Control& control, bool ancestorsVisible) noexcept -> void
     {
+        ++Detail::Work().frame.treeVisitsPreparation;
         const auto lifetime = GetControlLifetimeToken(control);
-        const bool visible  = ancestorsVisible && control.IsVisible();
+        // W6.3: every call below that can run application code (an owner's layout, a content or visual preparation, a page's
+        // bounds, the resolution of deferred assignments, a child's visit) may destroy this control, its children or the root,
+        // or move them: after each one the lifetime is checked first, then the root and the host, and only then is anything
+        // of the control read again. No child pointer is kept across such a call.
+        const auto current = [&]() noexcept { return ! lifetime.expired() && rootCurrent() && control.GetHost() == this; };
+        const bool visible = ancestorsVisible && control.IsVisible();
         if (visible && control._intrinsicLayoutEnabled && control._intrinsicLayoutPending)
         {
+            ++Detail::Work().layout.intrinsicArrangements;
             preparedIntrinsic               = true;
             control._intrinsicLayoutPending = false;
             const HRESULT hr                = control.PrepareIntrinsicLayout({*this});
@@ -2463,6 +2612,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                 complete = false;
                 return;
             }
+            // W6.3: nothing below an owner whose layout did not succeed is a cutoff point until one does (LayoutScopeAccess).
+            LayoutScopeAccess::SetArrangementIncomplete(control, FAILED(hr));
             if (FAILED(hr))
             {
                 // Layout fails before it commits geometry: the control keeps what it last arranged, this frame paints
@@ -2476,7 +2627,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                     control._intrinsicLayoutPending       = true;
                 }
                 ++_intrinsicLayoutFailureCount;
-                if (_reportedLayoutFailureControl != &control || _reportedLayoutFailure != hr)
+                if (! VerifyingLayoutScopes() && (_reportedLayoutFailureControl != &control || _reportedLayoutFailure != hr))
                 {
                     _reportedLayoutFailureControl = &control;
                     _reportedLayoutFailure        = hr;
@@ -2484,11 +2635,13 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                 }
             }
         }
-        if (auto* const page = dynamic_cast<PageHost*>(&control); page && page->_childBoundsPending)
+        // The paint kind (W4.10) tells a PageHost apart: no type test per visit (W6.3).
+        if (auto* const page = PaintExtentAccess::Kind(control) == PaintKind::PageHost ? static_cast<PageHost*>(&control) : nullptr;
+            page && page->_childBoundsPending)
         {
             page->_childBoundsPending = false;
             page->SyncChildBounds();
-            if (lifetime.expired() || ! rootCurrent())
+            if (! current())
                 return;
         }
         // Resource/typography retirement rearms through CancelPreparedContent,
@@ -2518,8 +2671,9 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                     // change; an error never schedules its own retry.
                     if (control._contentPreparationState != Control::ContentPreparationState::Pending)
                         control._contentPreparationState = Control::ContentPreparationState::Failed;
-                    Debug::Warning(L"DxUi: native control content preparation failed ({:08X}); healthy siblings remain available",
-                                   static_cast<uint32_t>(content));
+                    if (! VerifyingLayoutScopes())
+                        Debug::Warning(L"DxUi: native control content preparation failed ({:08X}); healthy siblings remain available",
+                                       static_cast<uint32_t>(content));
                 }
                 else
                 {
@@ -2528,7 +2682,12 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                 }
             }
             if (content == S_OK)
+            {
                 _contentGeometryChanged = true;
+                // W4.10: prepared content is what the control paints next (an adopted rich document, a parsed snapshot): its
+                // painted extent joins the region, which an embedded preparation takes after this pass.
+                PaintExtentAccess::AddToRegion(*this, control, true);
+            }
         }
         if (visible && control._visualPreparationEnabled && (prepareAllVisual || control._visualPreparationPending))
         {
@@ -2537,46 +2696,76 @@ bool ControlHost::PreparePendingPageLayout() noexcept
             // Visual preparation is optional and cannot reject the current geometry or input pass.
             if (lifetime.expired() || ! rootCurrent() || control.GetHost() != this)
                 return;
+            // W4.10: so is what it prepares to paint.
+            PaintExtentAccess::AddToRegion(*this, control, true);
         }
-        const size_t visitBudget = control.GetLogicalChildCount();
-        if (lifetime.expired() || ! rootCurrent())
+        if (! current())
             return;
+        const size_t visitBudget = control.GetLogicalChildCount();
         // Reacquire each child after virtual callbacks. New additions wait for the next real preparation.
         size_t index = 0u;
         for (size_t visits = 0u; visits < visitBudget; ++visits)
         {
+            // W6.3: an assignment a callback of this pass queued reaches the owners it concerns before the walk decides where
+            // to go, so a branch not yet visited is laid out in this pass, as the eager invalidation's mark would have it. The
+            // checks run application code: the lifetime is checked before the control is read again.
+            if (! wholeTree && LayoutScopeAccess::HasQueued(*this))
+            {
+                LayoutScopeAccess::Resolve(*this);
+                if (! current())
+                    return;
+            }
             const size_t count = control.GetLogicalChildCount();
-            if (lifetime.expired() || ! rootCurrent() || index >= count)
+            if (index >= count)
                 return;
             Control* const child = control.GetLogicalChild(index);
-            if (lifetime.expired() || ! rootCurrent())
-                return;
+            // W6.3: a child with no work marked in or below it is not entered (every child under a whole-tree broadcast).
+            if (child && ! wholeTree && ! LayoutScopeAccess::IsPending(*child))
+            {
+                ++index;
+                continue;
+            }
             const auto childLifetime = child ? GetControlLifetimeToken(*child) : std::weak_ptr<int>{};
             if (child)
                 self(self, *child, visible);
-            if (lifetime.expired() || ! rootCurrent())
+            if (! current())
                 return;
-            Control* const current = control.GetLogicalChild(index);
-            if (lifetime.expired() || ! rootCurrent())
-                return;
-            if (! child || (! childLifetime.expired() && current == child))
+            // The child pointer is only compared, and only while its lifetime holds.
+            Control* const now = control.GetLogicalChild(index);
+            if (! child || (! childLifetime.expired() && now == child))
                 ++index;
         }
         const size_t remaining = control.GetLogicalChildCount();
-        if (lifetime.expired() || ! rootCurrent())
-            return;
         if (index < remaining)
         {
             _pendingPageLayout = true;
             intrinsicPending   = true;
         }
         // Transition pages still paint even though only the current page belongs to logical navigation.
-        if (auto* const page = dynamic_cast<PageHost*>(&control); page && page->_outgoingPage && page->_outgoingPage != page->_currentPage)
+        auto* const pageHost = PaintExtentAccess::Kind(control) == PaintKind::PageHost ? static_cast<PageHost*>(&control) : nullptr;
+        if (pageHost && pageHost->_outgoingPage && pageHost->_outgoingPage != pageHost->_currentPage &&
+            (wholeTree || LayoutScopeAccess::IsPending(*pageHost->_outgoingPage)))
         {
-            self(self, *page->_outgoingPage, visible);
+            self(self, *pageHost->_outgoingPage, visible);
         }
+        if (! current())
+            return;
+        // W6.3: the mark stays while the control or one below it still holds work (hidden, unfinished, or added during the
+        // pass); a pass that ended early above keeps it as it was. A control whose content preparation failed keeps it too:
+        // every pass visits it until it succeeds, as every pass did before the walk was pruned, so a gesture under it is still
+        // cancelled while its content is not ready (pendingOnPath below).
+        bool below = index < remaining || (pageHost && pageHost->_childBoundsPending) || (control._intrinsicLayoutEnabled && control._intrinsicLayoutPending) ||
+                     (control._contentPreparationEnabled && control._contentPreparationState != Control::ContentPreparationState::Ready) ||
+                     (control._visualPreparationEnabled && control._visualPreparationPending);
+        for (size_t child = 0u, children = control.GetLogicalChildCount(); child < children && ! below; ++child)
+            if (const Control* const logical = control.GetLogicalChild(child))
+                below = LayoutScopeAccess::IsPending(*logical);
+        if (! below && pageHost && pageHost->_outgoingPage)
+            below = LayoutScopeAccess::IsPending(*pageHost->_outgoingPage);
         if (lifetime.expired() || ! rootCurrent())
             return;
+        if (! below)
+            LayoutScopeAccess::ClearPending(control);
         intrinsicPending = intrinsicPending || (visible && control._intrinsicLayoutEnabled && control._intrinsicLayoutPending);
         contentPending =
             contentPending || (visible && control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Pending);
@@ -2586,6 +2775,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     };
     if (root)
         prepare(prepare, *root, true);
+    // W6.3: assignments still queued when the walk ends (made after its last resolution) are resolved now, before the walk's
+    // record replaces the request: an owner they leave pending is found below, a hidden one asks for nothing. The checks run
+    // application code; nothing is held across them.
+    if (root && rootCurrent() && LayoutScopeAccess::HasQueued(*this))
+        LayoutScopeAccess::Resolve(*this);
     if (! root || rootCurrent())
     {
         _pendingIntrinsicLayout = intrinsicPending;
@@ -2594,7 +2788,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         _pendingContentPreparation = _pendingContentPreparation || contentPending;
         _pendingVisualPreparation  = _pendingVisualPreparation || visualPending;
     }
-    if (complete && preparedIntrinsic && rootCurrent() && _capturedControl)
+    // The Debug verification's whole layout (VerifyLayoutScopesForTest) is not input: the pass it checks already compared and
+    // kept or cancelled the capture, as a pass without the verification does, and as every pass did before W6.3 (a pass that
+    // arranged no intrinsic owner never compared the captured bounds).
+    const bool verifying = VerifyingLayoutScopes();
+    if (! verifying && complete && preparedIntrinsic && rootCurrent() && _capturedControl)
     {
         Control* const captured     = _capturedControl;
         const auto capturedLifetime = GetControlLifetimeToken(*captured);
@@ -2612,7 +2810,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         }
     }
     // Reentrant replacement requests another preparation; never publish its deferred geometry as complete.
-    Control* const pendingCapture     = (contentPending || contentFailed) && rootCurrent() ? _capturedControl : nullptr;
+    Control* const pendingCapture     = ! verifying && (contentPending || contentFailed) && rootCurrent() ? _capturedControl : nullptr;
     Control* const pendingGesture     = pendingCapture ? ControlCaptureAccess::GestureOwner(*this) : nullptr;
     const auto pendingCaptureLifetime = pendingCapture ? GetControlLifetimeToken(*pendingCapture) : std::weak_ptr<int>{};
     const auto pendingGestureLifetime = pendingGesture ? GetControlLifetimeToken(*pendingGesture) : std::weak_ptr<int>{};
@@ -2646,6 +2844,36 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         CancelCapturedControlInteraction();
         ClearPendingPointerDoubleClick();
     }
+    // A measure invalidation raised during this pass is never lost, with layout scopes on or off. The walk's own record above
+    // (intrinsicPending) sees only owners still pending when it leaves them; a callback of the pass (a content preparation, a
+    // size or layout callback, a measurement, a capture check above) may invalidate an owner in a branch the walk had already
+    // left, below a root that is no intrinsic owner (a plain Panel). The marked branches are searched for a visible intrinsic
+    // owner still pending: if one is left, the pass ends not prepared and the host takes another turn, which lays it out. An
+    // owner the walk reached after the invalidation was laid out by it, and one in a hidden branch needs no layout: neither adds
+    // a turn. Nothing here runs application code.
+    if (root && rootCurrent())
+    {
+        if (LayoutScopeAccess::IsPending(*root))
+        {
+            const auto leftPending = [](auto&& self, const Control& control) noexcept -> bool
+            {
+                if (! control.IsVisible())
+                    return false;
+                if (control._intrinsicLayoutEnabled && control._intrinsicLayoutPending)
+                    return true;
+                for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
+                    if (const Control* const child = control.GetLogicalChild(index); child && LayoutScopeAccess::IsPending(*child) && self(self, *child))
+                        return true;
+                if (PaintExtentAccess::Kind(control) == PaintKind::PageHost)
+                    if (const auto& page = static_cast<const PageHost&>(control);
+                        page._outgoingPage && page._outgoingPage != page._currentPage && LayoutScopeAccess::IsPending(*page._outgoingPage))
+                        return self(self, *page._outgoingPage);
+                return false;
+            };
+            if (leftPending(leftPending, *root))
+                _pendingIntrinsicLayout = true;
+        }
+    }
     const bool layoutComplete    = complete && (! root || rootCurrent()) && ! _pendingPageLayout && ! _pendingIntrinsicLayout;
     _contentPreparationContinues = _pendingIntrinsicLayout || (layoutComplete && _pendingContentPreparation);
     if (layoutComplete)
@@ -2657,8 +2885,271 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     }
     if (layoutComplete && preparedIntrinsic)
         _contentGeometryChanged = true; // Publish deferred geometry only after the frame completes.
-    return layoutComplete && ! _pendingContentPreparation;
+    const bool prepared = layoutComplete && ! _pendingContentPreparation;
+#if defined(_DEBUG)
+    if (prepared && g_hostPreparationDepth == 1u && root && rootCurrent() && Detail::LayoutScopeVerificationEnabled())
+        VerifyLayoutScopesForTest(*root);
+#endif
+    return prepared;
 }
+
+#if defined(_DEBUG)
+// W6.3 verification (Detail::SetLayoutScopeVerificationForTest): the pass just prepared only the marked subtrees. Lay the
+// whole tree out again from empty measure caches, with every owner's derived layout memo set aside (FormPanel's column width),
+// and compare every control's bounds, every FlexPanel's content size and overflow, and every measure-cache slot the pruned
+// pass left servable (a slot nobody re-verified must not answer: it is measured again against the fresh caches). Then the
+// pruned pass's caches, memos, counters, probe observer and geometry flag are restored, and a control whose bounds differ is
+// put back at the pruned pass's bounds, so the staleness stays visible to the test (a pixel oracle) instead of being repaired.
+// Not neutral, by construction: the fresh pass runs every MeasureOverride and PrepareIntrinsicLayout again, so an application
+// callback a measurement makes (a tokenizer, an allocation-failure injection) runs a second time in that preparation turn.
+// A test that counts such calls turns the verification off for itself (Specs/UI/UI_ControlsAndLayout.md lists them).
+// The whole layout is not input and not a layout the host reports: it compares no captured bounds and cancels no gesture,
+// and its failures add nothing to the host's layout-failure count and emit no diagnostic of their own. An owner whose layout
+// failed, in the checked pass or in the whole layout, excludes what it places (its descendants and its own derived layout)
+// from the comparison, and so does a control whose servable slot cannot be measured again; the rest of the tree is compared.
+// When the whole layout does not complete, or nothing is left to compare, the pass counts as not verified (a total of its
+// own), never as one without mismatches. The pending flags it changes, of the host and of every control, are put back.
+void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
+{
+    try
+    {
+        // Holds a moved-out cache: moved, never copied. Owner: DxUi maintainers; review: 2027-01-31.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626)
+        struct Saved
+        {
+            Control* control = nullptr;
+            std::weak_ptr<int> lifetime;
+            D2D1_RECT_F bounds{};
+            decltype(Control::_measureCache) cache;
+            uint64_t* measureCount = nullptr;
+            uint64_t measures      = 0u;
+            LayoutScopeAccess::DebugDerivedLayout derived;
+            uint8_t layoutFlags                      = 0u;
+            bool intrinsicPending                    = false;
+            bool allocationRetryUsed                 = false;
+            Control::ContentPreparationState content = Control::ContentPreparationState::Ready;
+            bool visualPending                       = false;
+            size_t subtreeEnd                        = 0u; // one past the control's last descendant (collection order)
+        };
+#pragma warning(pop)
+        std::vector<Saved> saved;
+        const auto collect = [&](const auto& self, Control& control) -> void
+        {
+            uint64_t* const measureCount = LayoutScopeAccess::DebugMeasureCount(control);
+            const size_t at              = saved.size();
+            saved.push_back({&control,
+                             GetControlLifetimeToken(control),
+                             control.GetBounds(),
+                             std::move(control._measureCache),
+                             measureCount,
+                             measureCount ? *measureCount : 0u,
+                             {},
+                             control._layoutFlags,
+                             control._intrinsicLayoutPending,
+                             control._intrinsicAllocationRetryUsed,
+                             control._contentPreparationState,
+                             control._visualPreparationPending});
+            LayoutScopeAccess::DebugSetDerivedLayoutAside(control, saved.back().derived);
+            if (control._intrinsicLayoutEnabled)
+            {
+                control._intrinsicLayoutPending = true;
+                LayoutScopeAccess::MarkPending(control);
+            }
+            for (size_t index = 0u; index < control.GetLogicalChildCount(); ++index)
+                if (Control* const child = control.GetLogicalChild(index))
+                    self(self, *child);
+            if (PaintExtentAccess::Kind(control) == PaintKind::PageHost)
+                if (auto& page = static_cast<PageHost&>(control); page._outgoingPage && page._outgoingPage != page._currentPage)
+                    self(self, *page._outgoingPage);
+            saved[at].subtreeEnd = saved.size();
+        };
+        collect(collect, root);
+        const Detail::WorkCounters work = Detail::Work();
+        void* observerContext           = nullptr;
+        const auto observer             = Detail::SetMeasureProbeObserverForTest(nullptr, nullptr, &observerContext);
+        const bool geometryChanged      = _contentGeometryChanged;
+        // The host's own state the whole layout may change: put back below, so the next pass sees what the checked pass left.
+        const bool pendingPage          = _pendingPageLayout;
+        const bool pendingIntrinsic     = _pendingIntrinsicLayout;
+        const bool pendingContent       = _pendingContentPreparation;
+        const bool pendingVisual        = _pendingVisualPreparation;
+        const bool contentContinues     = _contentPreparationContinues;
+        const HRESULT contentFailure    = _contentPreparationFailure;
+        const uint64_t contentResources = _preparedContentResources;
+        const uint64_t contentType      = _preparedContentTypography;
+        const uint64_t visualResources  = _preparedVisualResources;
+        const uint64_t visualType       = _preparedVisualTypography;
+        const uint64_t failures         = _intrinsicLayoutFailureCount;
+        const Control* reportedControl  = _reportedLayoutFailureControl;
+        const HRESULT reportedFailure   = _reportedLayoutFailure;
+        _pendingIntrinsicLayout         = true;
+        g_verifyingLayoutScopes         = true;
+        const bool completed            = PreparePendingPageLayout();
+        g_verifyingLayoutScopes         = false;
+        // A whole layout that did not complete is no reference for the pruned pass: not verified.
+        bool verified = completed;
+        // An owner whose layout failed, in the pruned pass (it keeps its previous geometry until a change reaches it, as the
+        // contract says) or in the whole layout (which then kept the pruned pass's geometry), is no reference for what it
+        // places: its descendants' bounds, slots and its own derived layout are not compared. Its own bounds are: its parent
+        // placed it, and that parent's layout succeeded in both, from the failed owner's measured size like any child's (a
+        // measurement that failed fails the parent's layout too, which then is the excluded owner). A control whose servable slot
+        // cannot be measured again is excluded the same way. Everything else is compared; with nothing left to compare the pass
+        // is not verified. 0: compared; 1: inside an excluded subtree; 2: an excluded owner.
+        std::vector<uint8_t> exclusion(saved.size(), uint8_t{0u});
+        uint64_t excludedOwners = 0u;
+        const auto exclude      = [&](size_t index) noexcept
+        {
+            if (exclusion[index] != 0u)
+                return;
+            exclusion[index] = 2u;
+            ++excludedOwners;
+            for (size_t below = index + 1u; below < saved[index].subtreeEnd; ++below)
+                exclusion[below] = 1u;
+        };
+        // Inside an excluded subtree, an intrinsic owner whose own layout succeeded in both passes and whose bounds the whole
+        // layout left where the pruned pass had them (its failed ancestor placed nothing new) is a reference again for what it
+        // places: the whole layout arranged it from the same bounds with fresh caches. Its own bounds stay excluded; what it places
+        // is compared, down to the next failed owner. What a failed owner places itself (and a control below it that is no such
+        // owner) has no reference: the randomized twin scenes, which compare with the eager pass, are the check there.
+        const auto failedOwner = [&](size_t index) noexcept
+        {
+            return ! saved[index].lifetime.expired() && ((saved[index].layoutFlags & LayoutScopeAccess::kArrangementIncomplete) != 0u ||
+                                                         LayoutScopeAccess::IsArrangementIncomplete(*saved[index].control));
+        };
+        const auto placesAgain = [&](size_t index) noexcept
+        {
+            if (saved[index].lifetime.expired() || ! saved[index].control->_intrinsicLayoutEnabled)
+                return false;
+            const D2D1_RECT_F now = saved[index].control->GetBounds();
+            const D2D1_RECT_F was = saved[index].bounds;
+            return now.left == was.left && now.top == was.top && now.right == was.right && now.bottom == was.bottom;
+        };
+        const auto assign = [&](const auto& self, size_t index, bool inside) -> void
+        {
+            const bool failed = failedOwner(index);
+            if (failed && ! inside)
+            {
+                exclusion[index] = 2u;
+                ++excludedOwners;
+            }
+            else
+                exclusion[index] = inside ? uint8_t{1u} : uint8_t{0u};
+            const bool below = failed || (inside && ! placesAgain(index));
+            for (size_t child = index + 1u; child < saved[index].subtreeEnd; child = saved[child].subtreeEnd)
+                self(self, child, below);
+        };
+        if (! saved.empty())
+            assign(assign, 0u, false);
+        uint64_t mismatches = 0u;
+        // The servable slots first, quietly; then the differences are measured again (cache hits now) to report them.
+        if (verified)
+        {
+            uint64_t stale = 0u;
+            for (size_t index = 0u; index < saved.size(); ++index)
+            {
+                if (saved[index].lifetime.expired() || exclusion[index] == 1u)
+                    continue;
+                bool unmeasurable = false;
+                stale += LayoutScopeAccess::DebugStaleSlots(*saved[index].control, saved[index].cache.get(), *this, false, unmeasurable);
+                if (unmeasurable)
+                    exclude(index);
+            }
+            if (stale != 0u)
+                for (size_t index = 0u; index < saved.size(); ++index)
+                    if (! saved[index].lifetime.expired() && exclusion[index] != 1u)
+                    {
+                        bool unmeasurable = false;
+                        static_cast<void>(LayoutScopeAccess::DebugStaleSlots(*saved[index].control, saved[index].cache.get(), *this, true, unmeasurable));
+                    }
+            mismatches = stale;
+        }
+        verified = verified && std::ranges::count(exclusion, uint8_t{0u}) != 0;
+        if (! verified)
+            mismatches = 0u;
+        std::vector<size_t> moved;
+        for (size_t index = 0u; index < saved.size(); ++index)
+        {
+            Saved& entry = saved[index];
+            if (entry.lifetime.expired())
+                continue;
+            const D2D1_RECT_F now = entry.control->GetBounds();
+            if (now.left != entry.bounds.left || now.top != entry.bounds.top || now.right != entry.bounds.right || now.bottom != entry.bounds.bottom)
+            {
+                moved.push_back(index);
+                if (verified && exclusion[index] != 1u)
+                {
+                    ++mismatches;
+                    Debug::Warning(L"DxUi: layout scope verification: a control's bounds differ from a whole layout ({}, {}, {}, {} against {}, {}, {}, {})",
+                                   entry.bounds.left,
+                                   entry.bounds.top,
+                                   entry.bounds.right,
+                                   entry.bounds.bottom,
+                                   now.left,
+                                   now.top,
+                                   now.right,
+                                   now.bottom);
+                }
+            }
+        }
+        for (size_t index = 0u; index < saved.size(); ++index)
+        {
+            Saved& entry = saved[index];
+            if (entry.lifetime.expired())
+                continue;
+            if (LayoutScopeAccess::DebugRestoreDerivedLayout(*entry.control, entry.derived) && verified && exclusion[index] == 0u)
+            {
+                ++mismatches;
+                Debug::Warning(L"DxUi: layout scope verification: a FlexPanel's content size or overflow differs from a whole layout");
+            }
+            entry.control->_measureCache = std::move(entry.cache);
+            if (entry.measureCount)
+                *entry.measureCount = entry.measures;
+        }
+        // Parents first (collection order): the pruned pass's geometry, stale or not, is what the test goes on to see.
+        for (const size_t index : moved)
+            if (! saved[index].lifetime.expired())
+                saved[index].control->SetBounds(saved[index].bounds);
+        // Then every pending flag as the checked pass left it (including the requests those SetBounds calls made).
+        constexpr uint8_t kRestoredFlags = LayoutScopeAccess::kSubtreePending | LayoutScopeAccess::kArrangementIncomplete;
+        for (Saved& entry : saved)
+        {
+            if (entry.lifetime.expired())
+                continue;
+            Control& control                      = *entry.control;
+            control._layoutFlags                  = static_cast<uint8_t>((control._layoutFlags & ~kRestoredFlags) | (entry.layoutFlags & kRestoredFlags));
+            control._intrinsicLayoutPending       = entry.intrinsicPending;
+            control._intrinsicAllocationRetryUsed = entry.allocationRetryUsed;
+            control._contentPreparationState      = entry.content;
+            control._visualPreparationPending     = entry.visualPending;
+        }
+        _pendingPageLayout            = pendingPage;
+        _pendingIntrinsicLayout       = pendingIntrinsic;
+        _pendingContentPreparation    = pendingContent;
+        _pendingVisualPreparation     = pendingVisual;
+        _contentPreparationContinues  = contentContinues;
+        _contentPreparationFailure    = contentFailure;
+        _preparedContentResources     = contentResources;
+        _preparedContentTypography    = contentType;
+        _preparedVisualResources      = visualResources;
+        _preparedVisualTypography     = visualType;
+        _intrinsicLayoutFailureCount  = failures;
+        _reportedLayoutFailureControl = reportedControl;
+        _reportedLayoutFailure        = reportedFailure;
+        static_cast<void>(Detail::SetMeasureProbeObserverForTest(observer, observerContext, nullptr));
+        _contentGeometryChanged = geometryChanged;
+        Detail::Work()          = work;
+        Detail::Work().layout.scopeVerifyMismatches += mismatches;
+        // A negative control's intended mismatches stay out of the program's totals.
+        if (! Detail::LayoutCutoffUncheckedForTest())
+            Detail::NoteLayoutScopeVerification(verified, mismatches, excludedOwners);
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+}
+#endif
 
 void ControlHost::CancelPreparedVisualContent(Control* subtree) noexcept
 {
@@ -2679,6 +3170,7 @@ void ControlHost::CancelPreparedVisualContent(Control* subtree) noexcept
             if (lifetime.expired() || ! rootCurrent() || control.GetHost() != this)
                 return;
             control._visualPreparationPending = true;
+            LayoutScopeAccess::MarkPending(control);
         }
         const size_t budget = control.GetLogicalChildCount();
         if (lifetime.expired() || ! rootCurrent())
@@ -2726,6 +3218,7 @@ void ControlHost::CancelPreparedContent() noexcept
             if (lifetime.expired() || ! current() || control.GetHost() != this)
                 return;
             control._contentPreparationState = Control::ContentPreparationState::Pending;
+            LayoutScopeAccess::MarkPending(control);
         }
         const auto budget = control.GetLogicalChildCount();
         if (lifetime.expired() || ! current())
@@ -2772,7 +3265,12 @@ void ControlHost::PublishPreparedContent() noexcept
 bool PageHost::FinishTransition() noexcept
 {
     if (_transition.active)
+    {
         NoteHitTestChange(*this, HitRevisionSite::PageTransitionEnd); // the current page is hit again
+        // W4.10: the translated, faded pages leave pixels that the pages at rest do not cover: the whole view repaints.
+        if (ControlHost* const host = GetHost())
+            PaintExtentAccess::MarkFull(*host);
+    }
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     _transition.active                     = false;
     _transition.hasConnectedAnimation      = false;
@@ -2862,6 +3360,7 @@ const Control* Separator::HitTest(D2D1_POINT_2F /*point*/) const
 // non-plain and disable it when it is plain again; a subclass keeps it from attachment (RefreshLabelVisualPreparation).
 Label::Label(std::wstring text) : _text(std::move(text))
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Label);
 }
 void Label::InvalidateTypographyPreparation() noexcept
 {
@@ -2875,7 +3374,12 @@ void Label::CancelVisualContentPreparation() noexcept
 }
 void Label::OnBoundsChanged() noexcept
 {
-    InvalidateTypographyPreparation();
+    // A move keeps the prepared layout, which is drawn at the bounds' origin (UI_ThemeAndTypography.md: position-only movement
+    // does not rebuild); only a size other than the prepared one prepares again (W6.3).
+    const auto bounds = GetBounds();
+    if (! _typographyLayout || _typographyLayoutSize.width != (std::max)(1.0f, bounds.right - bounds.left) ||
+        _typographyLayoutSize.height != (std::max)(1.0f, bounds.bottom - bounds.top))
+        InvalidateTypographyPreparation();
     Control::OnBoundsChanged();
 }
 void Label::OnFlowDirectionChanged() noexcept
@@ -2969,7 +3473,15 @@ std::optional<LabelTypography> Label::GetTypographyOverride() const noexcept
 void Label::SetMnemonicTarget(Control* target) noexcept
 {
     // The label's text names its target (UI Automation): nothing of the label itself is painted differently.
-    Assign(_mnemonicTarget, target, Affects::SemanticName);
+    // The old target loses the name and the new one gains it: a whole-window publication, since a mark names only this label.
+    Assign(_mnemonicTarget,
+           target,
+           Affects::SemanticName,
+           [this]() noexcept
+    {
+        if (ControlHost* const host = GetHost())
+            NoteAccessibilityWholeChange(*host);
+    });
 }
 
 void Label::PrepareVisualContent(ControlHost& host) noexcept
@@ -3069,7 +3581,10 @@ void Label::Paint(ControlHost& host) const
         {
             if (auto* dc = host.GetDeviceContext())
                 if (auto* brush = host.GetSolidBrush(style.text))
+                {
+                    PaintExtentAccess::NoteTextInk(host, _typographyLayout.get(), D2D1::Point2F(bounds.left, bounds.top));
                     dc->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), _typographyLayout.get(), brush, kTextDrawOptions);
+                }
             return;
         }
         // An unavailable optional prepared layout uses ordinary text without
@@ -3102,6 +3617,7 @@ bool Label::OnMnemonic(ControlHost& host)
 
 Button::Button(std::wstring text) : _text(std::move(text))
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Button);
     SetFocusable(true);
 }
 
@@ -3531,6 +4047,12 @@ std::optional<bool> Button::GetToggleState() const noexcept
 
 void Button::SetVariant(ButtonVariant variant) noexcept
 {
+    // W4.10: a Selector's focus ring reaches farther (GetPaintOverhang); the button as drawn now leaves the view with the change.
+    if (ControlHost* const host = GetHost(); host && variant != _variant)
+    {
+        PaintExtentAccess::AddToRegion(*host, *this, false);
+        PaintExtentAccess::ExtentChanged(*this);
+    }
     Assign(_variant,
            variant,
            Affects::Layout | Affects::Paint,
@@ -3601,8 +4123,7 @@ void Button::SetDisclosureExpanded(bool expanded) noexcept
         _disclosureTransition.progress      = target;
         _disclosureTransition.startProgress = target;
         _disclosureTransition.target        = target;
-        _disclosureTransition.elapsedMs     = 0u;
-        _disclosureTransition.anchored      = false;
+        _disclosureTransition.startTickMs   = 0u;
         _disclosureTransition.initialized   = true;
         _disclosureTransition.active        = false;
         const auto lifetime                 = GetLifetimeToken();
@@ -3630,18 +4151,30 @@ void Button::SetDisclosureExpanded(bool expanded) noexcept
 
     const auto lifetime     = GetLifetimeToken();
     ControlHost* const host = GetHost();
-    // The rotation runs on its own ticks: it starts at the first one, so a button hidden now (it gets none until it
-    // paints again) rotates when it shows, and a pause in them pauses it instead of skipping to the end.
+    // The rotation runs on the host's animation clock from now (W3.4): hidden, unseen or not ticked meanwhile, it shows where
+    // the clock puts it when it is seen again. The clock, not the rotation, absorbs a hitch (the native timeline's clamp; an
+    // embedded application's clock is the motion clock).
+    // A rotation still running (held while unseen, or not yet ticked) is reversed from where the clock puts it.
+    if (_disclosureTransition.active && host && ! host->GetTheme().reducedMotion)
+    {
+        const uint64_t nowTickMs = host->GetAnimationTickMs();
+        if (nowTickMs >= _disclosureTransition.startTickMs)
+        {
+            const uint64_t elapsedMs = nowTickMs - _disclosureTransition.startTickMs;
+            const float linear       = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_disclosureAnimationDurationMs), 0.0f, 1.0f);
+            _disclosureTransition.progress =
+                std::lerp(_disclosureTransition.startProgress, _disclosureTransition.target, EvaluateEasing(EasingCurve::PointToPoint, linear));
+        }
+    }
     _disclosureExpanded                 = expanded;
     _disclosureTransition.startProgress = _disclosureTransition.progress;
     _disclosureTransition.target        = target;
-    _disclosureTransition.elapsedMs     = 0u;
-    _disclosureTransition.anchored      = false;
     _disclosureTransition.initialized   = true;
     _disclosureTransition.active        = host && ! host->GetTheme().reducedMotion;
     if (_disclosureTransition.active)
     {
-        host->RequestAnimation(*this);
+        _disclosureTransition.startTickMs = host->GetAnimationTickMs();
+        MotionScheduleAccess::Request(*host, *this, _disclosureTransition.startTickMs + _disclosureAnimationDurationMs);
         if (lifetime.expired() || GetHost() != host)
             return;
     }
@@ -3742,10 +4275,10 @@ void Button::Paint(ControlHost& host) const
     // A hover or focus blend in progress draws its colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(
         host, IsColorTransitionProgress(ResolveHoverAnimationProgress(host)) || IsColorTransitionProgress(ResolveFocusAnimationProgress(host)));
-    // A disclosure rotation left pending while the button was hidden resumes ticking when it paints again.
+    // A disclosure rotation still running when it paints keeps its ticks (a request lost with a move between hosts).
     if (_disclosureTransition.active)
     {
-        host.RequestAnimation(*this);
+        MotionScheduleAccess::Request(host, *this, _disclosureTransition.startTickMs + _disclosureAnimationDurationMs);
     }
     const FlowDirection flowDirection = GetFlowDirection();
     const bool caption                = _appearance == ButtonAppearance::Caption || _appearance == ButtonAppearance::CaptionClose;
@@ -3963,6 +4496,7 @@ void Button::Paint(ControlHost& host) const
             {
                 if (auto* const brush = host.GetSolidBrush(style.text))
                 {
+                    PaintExtentAccess::NoteTextInk(host, _preparedIconTextLayout.get(), D2D1::Point2F(bounds.left, bounds.top));
                     dc->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), _preparedIconTextLayout.get(), brush, kTextDrawOptions);
 #if DXUI_ENABLE_DIAGNOSTICS
                     ++_debugPreparedIconTextLayoutPaintCount;
@@ -4194,6 +4728,26 @@ bool Button::Tick(ControlHost& host, uint64_t nowTickMs)
     return hoverAnimating || focusAnimating || disclosureAnimating;
 }
 
+void Button::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Transitions only (W3.4): hover and focus run linearly from their last tick, the chevron from its start on the clock.
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    for (const InteractionTransitionState* transition : {&_hoverTransition, &_focusTransition})
+    {
+        if (! transition->active)
+            continue;
+        const uint64_t fromMs = transition->anchored ? transition->lastTickMs : host.GetAnimationTickMs();
+        const auto remainingMs =
+            static_cast<uint64_t>(std::ceil(std::fabs(transition->target - transition->progress) * static_cast<float>(_interactionAnimationDurationMs))) + 1u;
+        settleTickMs = (std::max)(settleTickMs, fromMs + remainingMs);
+    }
+    if (_disclosureTransition.active)
+        settleTickMs = (std::max)(settleTickMs, _disclosureTransition.startTickMs + _disclosureAnimationDurationMs);
+}
+
 bool Button::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
     const std::wstring_view tooltipText = GetTooltipText();
@@ -4380,6 +4934,9 @@ void Button::OnHoverChanged(ControlHost& host, bool hovered)
 
 void Button::UpdateInteractionTransition(ControlHost& host, InteractionTransitionState& transition, float target) noexcept
 {
+    // A transition held while unseen is retargeted from where the clock puts it (W3.4).
+    if (transition.active && transition.anchored && ! host.GetTheme().reducedMotion)
+        static_cast<void>(AdvanceInteractionTransition(host, transition, host.GetAnimationTickMs()));
     const float clampedTarget = std::clamp(target, 0.0f, 1.0f);
     transition.target         = clampedTarget;
 
@@ -4400,7 +4957,11 @@ void Button::UpdateInteractionTransition(ControlHost& host, InteractionTransitio
     transition.active               = true;
     const auto lifetime             = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
-    host.RequestAnimation(*this);
+    // Linear at one full span per duration: it reaches its target when the distance left has run (W3.4), a millisecond later
+    // for rounding.
+    const auto remainingMs =
+        static_cast<uint64_t>(std::ceil(std::fabs(clampedTarget - transition.progress) * static_cast<float>(_interactionAnimationDurationMs))) + 1u;
+    MotionScheduleAccess::Request(host, *this, transition.lastTickMs + remainingMs);
     if (! lifetime.expired() && GetHost() == originalHost)
         Invalidate(host);
 }
@@ -4465,21 +5026,15 @@ bool Button::AdvanceDisclosureTransition(ControlHost& host, uint64_t nowTickMs) 
     {
         return false;
     }
-    if (! _disclosureTransition.anchored)
+    // A transfer can carry a stamp from a later host clock. Continue on this clock from the last displayed position.
+    if (nowTickMs < _disclosureTransition.startTickMs)
     {
-        // The first frame shows where the rotation starts; time runs from here.
-        _disclosureTransition.anchored   = true;
-        _disclosureTransition.lastTickMs = nowTickMs;
-        Invalidate(host);
-        return true;
+        _disclosureTransition.startTickMs   = nowTickMs;
+        _disclosureTransition.startProgress = _disclosureTransition.progress;
     }
-    // A longer gap than kDisclosureMaxTickStepMs means the ticks stopped (the button was hidden, or the thread
-    // stalled): it advances the rotation by one such step, so the chevron resumes where it was.
-    const uint64_t stepMs            = nowTickMs > _disclosureTransition.lastTickMs ? nowTickMs - _disclosureTransition.lastTickMs : 0u;
-    _disclosureTransition.lastTickMs = nowTickMs;
-    _disclosureTransition.elapsedMs += (std::min)(stepMs, kDisclosureMaxTickStepMs);
-    const float linearProgress =
-        std::clamp(static_cast<float>(_disclosureTransition.elapsedMs) / static_cast<float>(_disclosureAnimationDurationMs), 0.0f, 1.0f);
+    // Where the clock puts the rotation (W3.4): a hidden or unseen period, or a pause in ticking, does not hold it back.
+    const uint64_t elapsedMs       = ElapsedTickMs(_disclosureTransition.startTickMs, nowTickMs);
+    const float linearProgress     = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_disclosureAnimationDurationMs), 0.0f, 1.0f);
     const float easedProgress      = EvaluateEasing(EasingCurve::PointToPoint, linearProgress);
     _disclosureTransition.progress = std::lerp(_disclosureTransition.startProgress, _disclosureTransition.target, easedProgress);
     if (linearProgress >= 1.0f)
@@ -4503,6 +5058,7 @@ float Button::ResolveFocusAnimationProgress(const ControlHost& host) const noexc
 
 Toggle::Toggle(std::wstring text) : Button(std::move(text))
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Toggle);
 }
 
 void Toggle::SetChecked(bool checked) noexcept
@@ -4679,6 +5235,7 @@ void Toggle::ApplyCheckedState(ControlHost& host, bool checked, bool notify)
 
 Checkbox::Checkbox(std::wstring text) : Toggle(std::move(text))
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Checkbox);
 }
 
 bool Checkbox::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
@@ -4800,6 +5357,7 @@ void Checkbox::Paint(ControlHost& host) const
 
 RadioButton::RadioButton(std::wstring text) : Button(std::move(text))
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::RadioButton);
 }
 
 bool RadioButton::AssignChecked(bool checked) noexcept
@@ -5182,13 +5740,61 @@ void ProgressBar::SetIndeterminate(bool indeterminate) noexcept
            [this, indeterminate]() noexcept
     {
         _animationPhase = 0.0f;
-        _lastTickMs     = 0u;
+        _phaseSeeded    = false;
         if (indeterminate && ! _animationPaused && IsEnabled() && IsVisible())
         {
             if (ControlHost* host = GetHost(); host && ! host->GetTheme().reducedMotion)
-                host->RequestAnimation(*this);
+            {
+                // The loop starts now on the host's clock, seen or not (W3.4).
+                SeedPhase(host->GetAnimationTickMs());
+                MotionScheduleAccess::Request(*host, *this, kMotionLoop);
+            }
         }
     });
+}
+
+void ProgressBar::SeedPhase(uint64_t nowTickMs) const noexcept
+{
+    // The loop runs from now, starting at the phase it shows: a start and an offset, so a clock earlier than the offset keeps
+    // the phase (W3.4).
+    _phaseOffsetMs =
+        static_cast<uint64_t>(std::lround(std::clamp(_animationPhase, 0.0f, 1.0f) * static_cast<float>(kIndeterminateLoopMs))) % kIndeterminateLoopMs;
+    _phaseStartMs = nowTickMs;
+    _phaseSeeded  = true;
+}
+
+float ProgressBar::PhaseAt(uint64_t nowTickMs) const noexcept
+{
+    // Whole loops are dropped before converting, so any elapsed time advances the phase by less than one loop.
+    const uint64_t elapsedMs = nowTickMs >= _phaseStartMs ? nowTickMs - _phaseStartMs : 0u;
+    return static_cast<float>((elapsedMs % kIndeterminateLoopMs + _phaseOffsetMs) % kIndeterminateLoopMs) / static_cast<float>(kIndeterminateLoopMs);
+}
+
+void ProgressBar::FreezePhase(uint64_t nowTickMs) noexcept
+{
+    // A loop that stops (paused, disabled, hidden or out of motion) keeps the phase the clock gives it now, not the one its last
+    // tick left: a loop held while unseen was not ticked (W3.4).
+    if (_phaseSeeded && nowTickMs >= _phaseStartMs)
+        _animationPhase = PhaseAt(nowTickMs);
+    _phaseSeeded = false;
+}
+
+void ProgressBar::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    const D2D1_RECT_F bounds = GetBounds();
+    loop         = _indeterminate && ! _animationPaused && IsEnabled() && IsVisible() && ! host.GetTheme().reducedMotion && bounds.right > bounds.left &&
+                   bounds.bottom > bounds.top;
+    settleTickMs = 0u;
+}
+
+void ProgressBar::OnEnabledChanged(bool enabled) noexcept
+{
+    if (! enabled)
+    {
+        if (const ControlHost* host = GetHost())
+            FreezePhase(host->GetAnimationTickMs());
+    }
+    Control::OnEnabledChanged(enabled);
 }
 
 bool ProgressBar::IsIndeterminate() const noexcept
@@ -5203,11 +5809,17 @@ void ProgressBar::SetAnimationPaused(bool paused) noexcept
            Affects::Paint,
            [this, paused]() noexcept
     {
-        _lastTickMs = 0u;
+        // A pause keeps the phase the clock gives it at the pause; the loop resumes from it.
+        if (const ControlHost* pausingHost = GetHost(); paused && pausingHost)
+            FreezePhase(pausingHost->GetAnimationTickMs());
+        _phaseSeeded = false;
         if (! paused && _indeterminate && IsEnabled() && IsVisible())
         {
             if (ControlHost* host = GetHost(); host && ! host->GetTheme().reducedMotion)
-                host->RequestAnimation(*this);
+            {
+                SeedPhase(host->GetAnimationTickMs());
+                MotionScheduleAccess::Request(*host, *this, kMotionLoop);
+            }
         }
     });
 }
@@ -5268,7 +5880,11 @@ void ProgressBar::Paint(ControlHost& host) const
     // Reduced motion paints a resting segment and requests no ticks.
     if (_indeterminate && ! _animationPaused && IsEnabled() && IsVisible() && ! theme.reducedMotion && bounds.right > bounds.left && bounds.bottom > bounds.top)
     {
-        host.RequestAnimation(*this);
+        MotionScheduleAccess::Request(host, *this, kMotionLoop);
+        // A loop started before the bar had a host starts when it is first painted, on the host's clock (W3.4): its phase
+        // never depends on when its first tick happens to come.
+        if (! _phaseSeeded)
+            SeedPhase(host.GetAnimationTickMs());
     }
 
     const ProgressTrack progressTrack = ComputeProgressTrack(bounds, _indeterminate, _trackHeightDip);
@@ -5346,24 +5962,17 @@ bool ProgressBar::Tick(ControlHost& host, uint64_t nowTickMs)
     if (! _indeterminate || _animationPaused || ! IsEnabled() || ! IsVisible() || host.GetTheme().reducedMotion || ! (bounds.right > bounds.left) ||
         ! (bounds.bottom > bounds.top))
     {
-        _lastTickMs = 0u;
+        // A stopped loop keeps the phase the clock gives it now and resumes from it.
+        FreezePhase(nowTickMs);
         return false;
     }
 
-    // The first tick seeds the loop. A clock that moves backwards re-seeds it instead of wrapping the elapsed time.
-    if (_lastTickMs == 0 || nowTickMs < _lastTickMs)
-    {
-        _lastTickMs = nowTickMs;
-    }
-    const uint64_t elapsed = nowTickMs - _lastTickMs;
-    _lastTickMs            = nowTickMs;
-
-    // Whole loops are dropped before converting, so any elapsed time advances the phase by less than one loop.
-    _animationPhase += static_cast<float>(elapsed % kIndeterminateLoopMs) / static_cast<float>(kIndeterminateLoopMs);
-    if (_animationPhase >= 1.0f)
-    {
-        _animationPhase -= 1.0f;
-    }
+    // The phase comes from the clock, not from the ticks it received (W3.4): a loop held while unseen resumes in phase. A loop
+    // not yet seeded (no host when it started, or a pause) starts from the phase it shows; a clock that moves backwards
+    // re-seeds it at the phase it shows instead of wrapping the elapsed time.
+    if (! _phaseSeeded || nowTickMs < _phaseStartMs)
+        SeedPhase(nowTickMs);
+    _animationPhase = PhaseAt(nowTickMs);
     Invalidate(host);
     return true;
 }
@@ -5386,11 +5995,18 @@ D2D1_RECT_F ProgressBar::DebugGetIndeterminateSegmentRect(const ThemePalette& th
 
 PageIndicator::PageIndicator()
 {
-    SetFocusable(true);
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::PageIndicator);
+    SetFocusable(false);
 }
 
 void PageIndicator::SetPageCount(uint32_t count) noexcept
 {
+    // W4.10: the reach follows the count (GetPaintOverhang); the row as drawn now leaves the view with the change.
+    if (ControlHost* const host = GetHost(); host && (std::min)(count, kMaximumPages) != _pageCount)
+    {
+        PaintExtentAccess::AddToRegion(*host, *this, false);
+        PaintExtentAccess::ExtentChanged(*this);
+    }
     // Fewer than two pages leave no hit bounds (GetHitBounds); the count is the range maximum UI Automation reads.
     AssignAccess::Assign(*this,
                          HitRevisionSite::PageIndicatorCount,
@@ -5468,6 +6084,27 @@ D2D1_POINT_2F PageIndicator::DotCenter(uint32_t index) const noexcept
     const float originX      = bounds.left + (width - total) * 0.5f;
     const float originY      = (bounds.top + bounds.bottom) * 0.5f;
     return D2D1::Point2F(originX + kDotGapDip * static_cast<float>(index), originY);
+}
+
+PaintOverhang PageIndicator::GetPaintOverhang(const ControlHost& host) const noexcept
+{
+    PaintOverhang reach = Control::GetPaintOverhang(host);
+    if (_pageCount < 2)
+        return reach;
+    // The row of dots is centred on the bounds whatever their width (DotCenter); the selected dot's focus ring is a square
+    // `pad` from its centre, its stroke reaching kLibraryPaintReachDip beyond that.
+    const D2D1_RECT_F bounds = GetBounds();
+    const float width        = (std::max)(0.0f, bounds.right - bounds.left);
+    const float total        = kDotGapDip * static_cast<float>(_pageCount - 1u);
+    const float half         = kSelectedDotRadiusDip + 3.0f + kLibraryPaintReachDip;
+    const float rowLeft      = bounds.left + (width - total) * 0.5f - half;
+    const float rowRight     = bounds.left + (width + total) * 0.5f + half;
+    const float centerY      = (bounds.top + bounds.bottom) * 0.5f;
+    reach.left               = (std::max)(reach.left, bounds.left - rowLeft);
+    reach.right              = (std::max)(reach.right, rowRight - bounds.right);
+    reach.top                = (std::max)(reach.top, bounds.top - (centerY - half));
+    reach.bottom             = (std::max)(reach.bottom, (centerY + half) - bounds.bottom);
+    return reach;
 }
 
 D2D1_RECT_F PageIndicator::GetHitBounds() const noexcept
@@ -5608,6 +6245,7 @@ void PageIndicator::PublishAccessibility() const noexcept
 
 Slider::Slider()
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Slider);
     SetFocusable(true);
 }
 
@@ -5989,10 +6627,14 @@ void ThroughputGraph::SetSamples(std::span<const ThroughputGraphSample> samples)
         const bool targetChanged = previousTarget != _targetLatestValue;
         if (host && ! host->GetTheme().reducedMotion && ! _samples.empty() && targetChanged)
         {
-            _transitionStartValue  = _displayedLatestValue;
-            _transitionStartTickMs = 0u;
+            // Stamped now on the host's clock, so a transition that starts unseen lands where the clock says, and retargeted from
+            // where the clock puts the one still running, held while unseen or not (W3.4).
+            const uint64_t nowTickMs = host->GetAnimationTickMs();
+            _transitionStartValue =
+                ResolveTransitionValueAt(_transitionStartValue, previousTarget, _transitionStartTickMs, _displayedLatestValue, _transitionActive, nowTickMs);
+            _transitionStartTickMs = nowTickMs;
             _transitionActive      = true;
-            host->RequestAnimation(*this);
+            MotionScheduleAccess::Request(*host, *this, _transitionStartTickMs + _transitionDurationMs);
         }
         else if (! _transitionActive || ! host || host->GetTheme().reducedMotion || _samples.empty())
         {
@@ -6030,10 +6672,16 @@ void ThroughputGraph::SetCurrentValueMarker(double value, std::wstring label, st
         const bool targetChanged = previousTarget != _targetCurrentValue;
         if (host && ! host->GetTheme().reducedMotion && targetChanged)
         {
-            _currentValueTransitionStart       = _displayedCurrentValue;
-            _currentValueTransitionStartTickMs = 0u;
+            const uint64_t nowTickMs           = host->GetAnimationTickMs();
+            _currentValueTransitionStart       = ResolveTransitionValueAt(_currentValueTransitionStart,
+                                                                          previousTarget,
+                                                                          _currentValueTransitionStartTickMs,
+                                                                          _displayedCurrentValue,
+                                                                          _currentValueTransitionActive,
+                                                                          nowTickMs);
+            _currentValueTransitionStartTickMs = nowTickMs;
             _currentValueTransitionActive      = true;
-            host->RequestAnimation(*this);
+            MotionScheduleAccess::Request(*host, *this, _currentValueTransitionStartTickMs + _transitionDurationMs);
         }
         else if (! _currentValueTransitionActive || ! host || host->GetTheme().reducedMotion)
         {
@@ -6265,6 +6913,32 @@ void ThroughputGraph::Paint(ControlHost& host) const
     }
 }
 
+double ThroughputGraph::ResolveTransitionValueAt(
+    double startValue, double targetValue, uint64_t startTickMs, double displayed, bool active, uint64_t nowTickMs) const noexcept
+{
+    if (! active || nowTickMs < startTickMs)
+        return displayed;
+    const uint64_t elapsed = nowTickMs - startTickMs;
+    const double linear    = std::clamp(static_cast<double>(elapsed) / static_cast<double>(_transitionDurationMs), 0.0, 1.0);
+    return startValue + (targetValue - startValue) * (1.0 - std::pow(1.0 - linear, 3.0));
+}
+
+void ThroughputGraph::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Two value transitions, each from its start on the clock (W3.4).
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    const auto settle = [&](bool active, uint64_t startTickMs) noexcept
+    {
+        if (active)
+            settleTickMs = (std::max)(settleTickMs, startTickMs + _transitionDurationMs);
+    };
+    settle(_transitionActive, _transitionStartTickMs);
+    settle(_currentValueTransitionActive, _currentValueTransitionStartTickMs);
+}
+
 bool ThroughputGraph::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     if (! _transitionActive && ! _currentValueTransitionActive)
@@ -6282,17 +6956,19 @@ bool ThroughputGraph::Tick(ControlHost& host, uint64_t nowTickMs)
     }
 
     const auto advanceTransition =
-        [nowTickMs, this](double startValue, double targetValue, uint64_t& startTickMs, double& displayedValue, bool& active) noexcept
+        [nowTickMs, this](double& startValue, double targetValue, uint64_t& startTickMs, double& displayedValue, bool& active) noexcept
     {
         if (! active)
         {
             return;
         }
-        if (startTickMs == 0u)
+        // A lower clock belongs to another host (or a reset). Keep the last displayed value on its first tick.
+        if (nowTickMs < startTickMs)
         {
+            startValue  = displayedValue;
             startTickMs = nowTickMs;
         }
-        const uint64_t elapsed = nowTickMs >= startTickMs ? nowTickMs - startTickMs : 0u;
+        const uint64_t elapsed = nowTickMs - startTickMs;
         const double linear    = std::clamp(static_cast<double>(elapsed) / static_cast<double>(_transitionDurationMs), 0.0, 1.0);
         const double eased     = 1.0 - std::pow(1.0 - linear, 3.0);
         displayedValue         = startValue + (targetValue - startValue) * eased;
@@ -6308,6 +6984,12 @@ bool ThroughputGraph::Tick(ControlHost& host, uint64_t nowTickMs)
 
 void Slider::SetOrientation(SliderOrientation orientation) noexcept
 {
+    // W4.10: the reach follows the orientation (GetPaintOverhang); the slider as drawn now leaves the view with the change.
+    if (ControlHost* const host = GetHost(); host && orientation != _orientation)
+    {
+        PaintExtentAccess::AddToRegion(*host, *this, false);
+        PaintExtentAccess::ExtentChanged(*this);
+    }
     // The hit band follows the orientation (GetHitBounds).
     AssignAccess::Assign(*this, HitRevisionSite::SliderOrientation, _orientation, orientation, Affects::Paint | Affects::Hit, []() noexcept {});
 }
@@ -6432,8 +7114,7 @@ void Slider::PublishRangeState() noexcept
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RequestInvalidate();
     if (! lifetime.expired())
-        if (ControlHost* const host = GetHost())
-            RefreshWindowHostAccessibilitySnapshot(host->GetHwnd(), host);
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Value);
 }
 
 void Slider::SetTickMarks(std::vector<double> tickMarks)
@@ -6474,9 +7155,9 @@ void Slider::NotifyChange(SliderChangePhase phase, bool notifyLegacy) noexcept
     {
         Failure::FailUnexpected();
     }
+    // The value is the slider's own record (W8.2): a mark, not a whole-window build.
     if (! lifetime.expired())
-        if (ControlHost* const host = GetHost())
-            RefreshWindowHostAccessibilitySnapshot(host->GetHwnd(), host);
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Value);
 }
 
 void Slider::SetOnValueChanged(std::function<void(double)> onValueChanged)
@@ -6529,7 +7210,8 @@ void Slider::BeginValueAnimation(ControlHost& host, double fromValue, double toV
     _valueAnimationActive           = true;
     const auto lifetime             = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
-    host.RequestAnimation(*this);
+    // Pure visual motion (W3.4): the committed value and its notifications happened before; the display lands when it settles.
+    MotionScheduleAccess::Request(host, *this, _valueAnimationStartTickMs + _valueAnimationDurationMs);
     if (! lifetime.expired() && GetHost() == originalHost)
         Invalidate(host);
 }
@@ -6566,6 +7248,9 @@ bool Slider::AdvanceValueAnimation(ControlHost& host, uint64_t nowTickMs) noexce
 
 void Slider::BeginVisualTransition(ControlHost& host, VisualTransitionState& transition, float target) noexcept
 {
+    // A transition held while unseen is retargeted from where the clock puts it (W3.4).
+    if (transition.active && ! host.GetTheme().reducedMotion)
+        static_cast<void>(AdvanceVisualTransition(transition, host.GetAnimationTickMs(), EasingCurve::FastDecelerate));
     const float clampedTarget = std::clamp(target, 0.0f, 1.0f);
     if (host.GetTheme().reducedMotion || ! IsEnabled() || ! IsVisible() || std::fabs(transition.progress - clampedTarget) <= 0.0001f)
     {
@@ -6584,7 +7269,7 @@ void Slider::BeginVisualTransition(ControlHost& host, VisualTransitionState& tra
     transition.active               = true;
     const auto lifetime             = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
-    host.RequestAnimation(*this);
+    MotionScheduleAccess::Request(host, *this, transition.startTickMs + _interactionAnimationDurationMs);
     if (! lifetime.expired() && GetHost() == originalHost)
         Invalidate(host);
 }
@@ -6670,8 +7355,17 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
     }
 
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const double previousDisplayed    = _displayedValue;
-    _value                            = clamped;
+    // Where the thumb is now on the clock, not where its last tick left it: a transition held while unseen (W3.4) is
+    // retargeted from its clock-correct place.
+    double previousDisplayed = _displayedValue;
+    if (_valueAnimationActive && host && ! host->GetTheme().reducedMotion)
+    {
+        const uint64_t elapsedMs   = ElapsedTickMs(_valueAnimationStartTickMs, host->GetAnimationTickMs());
+        const float linearProgress = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_valueAnimationDurationMs), 0.0f, 1.0f);
+        previousDisplayed =
+            std::lerp(_valueAnimationStart, _valueAnimationTarget, static_cast<double>(EvaluateEasing(EasingCurve::PointToPoint, linearProgress)));
+    }
+    _value = clamped;
     if (_dragging || ! animatePosition || ! host || host->GetTheme().reducedMotion)
     {
         SnapDisplayedValue();
@@ -6694,8 +7388,7 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
     if (notifyChanged)
         NotifyChange(_dragging ? SliderChangePhase::Preview : SliderChangePhase::Commit, true);
     if (! notifyChanged && ! lifetime.expired())
-        if (ControlHost* const currentHost = GetHost())
-            RefreshWindowHostAccessibilitySnapshot(currentHost->GetHwnd(), currentHost);
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Value);
 }
 
 D2D1_POINT_2F Slider::GetThumbCenter() const noexcept
@@ -6788,6 +7481,34 @@ D2D1_RECT_F Slider::GetTouchHaloRect() const noexcept
     const float diameter       = std::lerp(ResolveHaloDiameter(GetBounds()), kSliderTouchHaloDiameterDip, _touchTransition.progress);
     const float radius         = diameter * 0.5f;
     return D2D1::RectF(center.x - radius, center.y - radius, center.x + radius, center.y + radius);
+}
+
+PaintOverhang Slider::GetPaintOverhang(const ControlHost& host) const noexcept
+{
+    // On a very short axis the inset track endpoints can cross. Include both endpoints and the largest thumb or focus ring.
+    // The touch halo is clipped to the bounds, and the cross-axis bound also includes the stroked ticks.
+    PaintOverhang reach      = Control::GetPaintOverhang(host);
+    const D2D1_RECT_F bounds = GetBounds();
+    const D2D1_RECT_F track  = GetTrackRect();
+    const float radius       = (std::max)(kSliderThumbHoverDiameterDip * 0.5f, ResolveHaloDiameter(bounds) * 0.5f + 3.0f);
+    const float crossRadius  = (std::max)(radius, kSliderTrackThicknessDip * 0.5f + kSliderTickLengthDip + 0.5f);
+    if (_orientation == SliderOrientation::Vertical)
+    {
+        const float crossOverhang = crossRadius - (bounds.right - bounds.left) * 0.5f;
+        reach.left                = (std::max)(reach.left, crossOverhang);
+        reach.right               = (std::max)(reach.right, crossOverhang);
+        reach.top                 = (std::max)(reach.top, bounds.top - (std::min)(track.top, track.bottom) + radius);
+        reach.bottom              = (std::max)(reach.bottom, (std::max)(track.top, track.bottom) - bounds.bottom + radius);
+    }
+    else
+    {
+        const float crossOverhang = crossRadius - (bounds.bottom - bounds.top) * 0.5f;
+        reach.top                 = (std::max)(reach.top, crossOverhang);
+        reach.bottom              = (std::max)(reach.bottom, crossOverhang);
+        reach.left                = (std::max)(reach.left, bounds.left - (std::min)(track.left, track.right) + radius);
+        reach.right               = (std::max)(reach.right, (std::max)(track.left, track.right) - bounds.right + radius);
+    }
+    return reach;
 }
 
 D2D1_RECT_F Slider::GetHitBounds() const noexcept
@@ -6937,6 +7658,22 @@ void Slider::Paint(ControlHost& host) const
     {
         PaintFocusRing(host, chrome, chromeRadius);
     }
+}
+
+void Slider::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Transitions only, each from its start on the clock (W3.4).
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    for (const VisualTransitionState* transition : {&_hoverTransition, &_pressTransition, &_touchTransition})
+    {
+        if (transition->active)
+            settleTickMs = (std::max)(settleTickMs, transition->startTickMs + _interactionAnimationDurationMs);
+    }
+    if (_valueAnimationActive)
+        settleTickMs = (std::max)(settleTickMs, _valueAnimationStartTickMs + _valueAnimationDurationMs);
 }
 
 bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -8618,6 +9355,7 @@ void MenuBar::InvalidateIfInteractive(ControlHost& host) noexcept
 
 TabControl::TabControl()
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::TabControl);
     EnableVisualContentPreparation();
     SetFocusable(true);
 }
@@ -9343,7 +10081,10 @@ void TabControl::ScrollHeaderBy(float deltaDip) noexcept
     if (_headerScrollOffsetDip != oldOffset)
     {
         InvalidateTabHeaderLayoutCache();
+        // The headers' rectangles moved: a geometry change of this tab control's record, marked for UI Automation (W8.2).
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Geometry);
     }
+    const AttestedInvalidation header(GetHost());
     RequestInvalidate();
 }
 
@@ -9882,7 +10623,21 @@ void TabControl::Paint(ControlHost& host) const
 
     if (HasFocus() && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
     {
-        PaintFocusRing(host, GetTabRect(_selectedIndex.value()), 6.0f);
+        // W4.10: a selected tab can lie outside the control (one long title, or more tabs than fit); its ring is clipped to the
+        // control's painted extent (its bounds plus the library's 3 DIP reach, snapped outward to whole device pixels, so a ring
+        // inside it keeps every pixel), instead of declaring a reach of hundreds of DIP. A pixel change, named in the changelog.
+        const D2D1_RECT_F tab     = GetTabRect(_selectedIndex.value());
+        const D2D1_RECT_F control = GetBounds();
+        D2D1_MATRIX_3X2_F transform{};
+        dc->GetTransform(&transform);
+        const bool outside = tab.left < control.left || tab.top < control.top || tab.right > control.right || tab.bottom > control.bottom;
+        const bool clip    = outside && transform._12 == 0.0f && transform._21 == 0.0f;
+        if (clip)
+            dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host, transform, InflateRect(control, kLibraryPaintReachDip, kLibraryPaintReachDip)),
+                                    D2D1_ANTIALIAS_MODE_ALIASED);
+        PaintFocusRing(host, tab, 6.0f);
+        if (clip)
+            dc->PopAxisAlignedClip();
     }
 
     Panel::Paint(host);
@@ -10214,7 +10969,9 @@ void TabControl::PropagateHost(ControlHost* host) noexcept
 void TabControl::OnBoundsChanged() noexcept
 {
     InvalidateTabHeaderLayoutCache();
-    static_cast<void>(SyncLayout());
+    // Not routed: a resize changes no tab, title or selection. The page's bounds are marked by its own SetBounds, the headers'
+    // rectangles and offset by the geometry mark SetBounds made for this control (W8.2), and SetBounds repaints.
+    static_cast<void>(SyncLayout(false));
 }
 
 void TabControl::OnFlowDirectionChanged() noexcept
@@ -10570,6 +11327,7 @@ void StatusStrip::Paint(ControlHost& host) const
 
 ColorSwatch::ColorSwatch(std::optional<uint32_t> swatchArgb) : _swatchArgb(swatchArgb)
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::ColorSwatch);
 }
 
 void ColorSwatch::SetOnClick(std::function<void()> onClick)
@@ -10968,6 +11726,15 @@ HRESULT ArrangeMeasuredActions(std::span<const D2D1_SIZE_F> sizes,
 
 void ScrollPanel::SetInnerHovered(Control* child) noexcept
 {
+    // W4.10: inner hover is painted state no control invalidates for: the old and the new hovered child join the paint region.
+    if (ControlHost* const host = GetHost(); host && child != _innerHoveredChild)
+    {
+        // Only a child that is still alive and in this panel (LiveInnerHovered's test, which itself clears through here).
+        if (_innerHoveredChild && ! _innerHoveredLifetime.expired() && IsControlInTree(this, _innerHoveredChild))
+            PaintExtentAccess::AddHoverChange(*host, *_innerHoveredChild);
+        if (child)
+            PaintExtentAccess::AddHoverChange(*host, *child);
+    }
     _innerHoveredChild    = child;
     _innerHoveredLifetime = child ? child->GetLifetimeToken() : std::weak_ptr<int>{};
 }
@@ -11255,7 +12022,11 @@ bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip) noexcept
 {
     // Every offset change comes here: content moved under a still pointer (an open popup of a scrolled child included).
     if (_scrollOffsetDip != previousOffsetDip)
+    {
         NoteHitTestChange(*this, HitRevisionSite::ScrollOffset);
+        // W4.10: overlay content below it (a PopupLayer's children) is drawn through no viewport and moved with the offset.
+        PaintExtentAccess::ScrollMoved(*this, previousOffsetDip);
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (_scrollOffsetDip != previousOffsetDip && _onScrollChanged)
     {
@@ -11351,28 +12122,34 @@ void ScrollPanel::Paint(ControlHost& host) const
     const auto ownerLifetime   = GetLifetimeToken();
     const D2D1_RECT_F viewport = GetViewportRect();
 
-    // Clip to viewport
-    dc->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-
-    // Apply scroll transform
     D2D1_MATRIX_3X2_F oldTransform;
     dc->GetTransform(&oldTransform);
+    // Clip to viewport, unless every pixel of the paint clip already lies inside it (W4.10): the clip would change nothing.
+    // The children are culled against the clip narrowed to the viewport either way.
+    const bool pushClip = ! PaintExtentAccess::ClipEnclosedBy(host, oldTransform, viewport);
+    const PaintExtentAccess::ClipScope paintClip(host);
+    if (pushClip)
+        dc->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    else
+        ++Detail::Work().frame.clipPushesSkipped;
+    PaintExtentAccess::IntersectClip(host, oldTransform, viewport);
+
+    // Apply scroll transform
     auto scrollTransform = oldTransform;
     scrollTransform._32 -= _scrollOffsetDip;
     dc->SetTransform(scrollTransform);
-    auto restoreDrawingState = wil::scope_exit([dc, oldTransform]
+    auto restoreDrawingState = wil::scope_exit([dc, oldTransform, pushClip]
     {
         dc->SetTransform(oldTransform);
-        dc->PopAxisAlignedClip();
+        if (pushClip)
+            dc->PopAxisAlignedClip();
     });
 
     // Paint children in content space
     Panel::Paint(host);
 
     // Restore
-    dc->SetTransform(oldTransform);
-    dc->PopAxisAlignedClip();
-    restoreDrawingState.release();
+    restoreDrawingState.reset();
     if (ownerLifetime.expired())
         return;
 
@@ -11603,6 +12380,9 @@ bool ScrollPanel::DispatchPress(ControlHost& host, D2D1_POINT_2F point, bool rig
                     return true;
                 }
             }
+            // A page step marked its scroll (NotifyScrollChanged); a thumb press changes the scrollbar alone, which UI Automation
+            // does not publish: either repaint is declared (W8.3).
+            const AttestedInvalidation declared(GetHost());
             RequestInvalidate();
             return true;
         }
@@ -11665,17 +12445,21 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
         const D2D1_RECT_F thumb = GetScrollbarThumbHitRect();
         const float thumbHeight = thumb.bottom - thumb.top;
         const float available   = (std::max)(0.0f, (track.bottom - track.top) - thumbHeight);
+        bool scrolled           = false;
         if (available > 0.0f)
         {
             const float previousOffset = _scrollOffsetDip;
             const float thumbTop       = (std::clamp)(point.y - _dragThumbOffsetDip, track.top, track.bottom - thumbHeight);
             _scrollOffsetDip           = ((thumbTop - track.top) / available) * GetScrollableExtent();
             ClampScrollOffset();
+            scrolled = _scrollOffsetDip != previousOffset;
             if (! NotifyScrollChanged(previousOffset))
             {
                 return true;
             }
         }
+        // A thumb that moved the content repaints what its scroll mark declared (W8.3); one that did not is undeclared, as before.
+        const AttestedInvalidation declared(GetHost(), scrolled);
         RequestInvalidate();
         return true;
     }
@@ -11811,6 +12595,8 @@ bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
         {
             _scrollbarHotPart = HotPart::None;
         }
+        // The end of a thumb drag repaints the scrollbar alone: declared (W8.3).
+        const AttestedInvalidation declared(GetHost());
         RequestInvalidate();
         return true;
     }
@@ -11910,7 +12696,11 @@ bool ScrollPanel::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whe
         // At the bound nothing moves: repaint nothing and leave the wheel to an enclosing scroller.
         return false;
     }
-    RequestInvalidate();
+    {
+        // A declared repaint: the scroll is marked for UI Automation as this panel's scroll scope moving (W8.3).
+        const AttestedInvalidation declared(GetHost());
+        RequestInvalidate();
+    }
     static_cast<void>(NotifyScrollChanged(previousOffset));
     return true;
 }
@@ -11983,6 +12773,14 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
         return false;
     }
 
+    // Placed in a control tree (a host's own layer has no host and is repainted by it), the tooltip it showed and the one it
+    // shows now repaint: while it has text its extent is unbounded (Control::GetPaintOverhang), so each is a whole frame. A
+    // call that only withdraws a pending hide draws nothing new and asks for no frame.
+    const bool drawnChanges       = _text != text || ! TooltipPointsMatch(_originDip, originDip) || IsVisible() != nextVisible;
+    ControlHost* const treeHost   = GetHost();
+    const std::weak_ptr<int> life = GetLifetimeToken();
+    if (drawnChanges && treeHost)
+        PaintExtentAccess::AddToRegion(*treeHost, *this, false);
     _text      = std::move(text);
     _originDip = originDip;
     _pendingText.clear();
@@ -11991,19 +12789,32 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     _hideScheduled = false;
     _hideTickMs    = 0u;
     InvalidateLayoutCache();
+    PaintExtentAccess::ExtentChanged(*this);
     SetVisible(nextVisible);
+    if (life.expired() || GetHost() != treeHost)
+        return true;
+    if (drawnChanges)
+        RequestInvalidate();
     return true;
 }
 
 bool TooltipLayer::Inspect(std::wstring text, const D2D1_POINT_2F& originDip)
 {
-    // Replacing an inspection starts at the first line, even for the same value.
-    _inspecting = false;
-    static_cast<void>(SetTooltip(std::move(text), originDip));
+    // Replacing an inspection starts at the first line, even for the same value (in a control tree, a scrolled one repaints).
+    const std::weak_ptr<int> life = GetLifetimeToken();
+    ControlHost* const treeHost   = GetHost();
+    _inspecting                   = false;
+    const bool shownAndScrolled   = HasTooltip() && _scrollOffsetDip != 0.0f;
+    const bool changed            = SetTooltip(std::move(text), originDip);
+    if (life.expired() || GetHost() != treeHost)
+        return false;
+
     _scrollOffsetDip    = 0.0f;
     _inspectionDragging = false;
     _inspecting         = HasTooltip();
-    return _inspecting;
+    if (shownAndScrolled && ! changed)
+        RequestInvalidate();
+    return ! life.expired() && GetHost() == treeHost && _inspecting;
 }
 
 bool TooltipLayer::IsInspecting() const noexcept
@@ -12021,8 +12832,11 @@ void TooltipLayer::ScrollInspection(ControlHost& host, float offsetDip) noexcept
     static_cast<void>(EnsureLayoutCache(host));
     const float viewportHeight = (std::max)(0.0f, _layoutCache.bounds.bottom - _layoutCache.bounds.top - 2.0f * kTooltipPaddingYDip);
     const float maximum        = (std::max)(0.0f, _layoutCache.textHeightDip - viewportHeight);
+    const float previous       = _scrollOffsetDip;
     _scrollOffsetDip           = std::clamp(offsetDip, 0.0f, maximum);
-    host.Invalidate();
+    // A scroll that moves nothing (at either end) asks for no frame.
+    if (_scrollOffsetDip != previous)
+        host.Invalidate();
 }
 
 bool TooltipLayer::HandleInspectionKey(ControlHost& host, UINT virtualKey) noexcept
@@ -12035,9 +12849,14 @@ bool TooltipLayer::HandleInspectionKey(ControlHost& host, UINT virtualKey) noexc
     {
         case VK_ESCAPE:
         case VK_F1:
+        {
+            const std::weak_ptr<int> life = GetLifetimeToken();
+            ControlHost* const treeHost   = GetHost();
             static_cast<void>(Clear());
-            host.Invalidate();
+            if (! life.expired() && GetHost() == treeHost)
+                host.Invalidate();
             return true;
+        }
         case VK_UP: ScrollInspection(host, _scrollOffsetDip - kTooltipFallbackLineHeightDip); return true;
         case VK_DOWN: ScrollInspection(host, _scrollOffsetDip + kTooltipFallbackLineHeightDip); return true;
         case VK_PRIOR: ScrollInspection(host, _scrollOffsetDip - page); return true;
@@ -12086,7 +12905,11 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
     {
         if (! PointInRect(bounds, point))
         {
+            const std::weak_ptr<int> life = GetLifetimeToken();
+            ControlHost* const treeHost   = GetHost();
             static_cast<void>(Clear());
+            if (life.expired() || GetHost() != treeHost)
+                return true;
             _dismissGestureActive    = true;
             _dismissGestureUpMessage = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK ? WM_RBUTTONUP : WM_LBUTTONUP;
             host.Invalidate();
@@ -12099,8 +12922,9 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
     }
     else if (message == WM_MOUSEMOVE && _inspectionDragging)
     {
-        ScrollInspection(host, _scrollOffsetDip + _inspectionDragY - point.y);
-        _inspectionDragY = point.y;
+        const float offset = _scrollOffsetDip + _inspectionDragY - point.y;
+        _inspectionDragY   = point.y;
+        ScrollInspection(host, offset);
     }
     else if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_MOUSELEAVE)
         _inspectionDragging = false;
@@ -12125,8 +12949,13 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
         {
             return false;
         }
+        // The shown tooltip moves: in a control tree it repaints where it was and where it is (see SetTooltip).
+        if (ControlHost* const treeHost = GetHost())
+            PaintExtentAccess::AddToRegion(*treeHost, *this, false);
         _originDip = originDip;
         InvalidateLayoutCache();
+        PaintExtentAccess::ExtentChanged(*this);
+        RequestInvalidate();
         return true;
     }
 
@@ -12146,15 +12975,40 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
     _hideScheduled    = false;
     _hideTickMs       = 0u;
 
-    bool changed = true;
-    if (IsVisible() || ! _text.empty())
+    // A layer placed in a control tree (it has a host; the host's own layer has none and the host repaints and ticks it).
+    ControlHost* const treeHost            = GetHost();
+    const std::weak_ptr<int> layerLifetime = GetLifetimeToken();
+    if (! _text.empty())
     {
+        // The tooltip it showed goes now, before its text does: while it has text its reach is unbounded (see SetTooltip).
+        if (treeHost)
+            PaintExtentAccess::AddToRegion(*treeHost, *this, false);
         _text.clear();
         InvalidateLayoutCache();
-        SetVisible(false);
+        PaintExtentAccess::ExtentChanged(*this);
+        RequestInvalidate();
+        if (layerLifetime.expired() || GetHost() != treeHost)
+            return true;
     }
-
-    return changed;
+    if (! treeHost)
+    {
+        if (IsVisible())
+            SetVisible(false);
+        return true;
+    }
+    // In a tree the layer stays visible while its show waits, painting nothing, since the host holds a hidden control's request
+    // without ticking it; a hidden one is shown for it (a frame of its own bounds, which paints nothing). It then asks its host
+    // for the show deadline itself, as its Tick asks for the next one.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (! IsVisible())
+    {
+        SetVisible(true);
+        if (lifetime.expired() || GetHost() != treeHost)
+            return true;
+    }
+    if (_showScheduled)
+        treeHost->RequestAnimationAt(*this, _showTickMs);
+    return true;
 }
 
 bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
@@ -12166,6 +13020,9 @@ bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
         _pendingText.clear();
         _showScheduled = false;
         _showTickMs    = 0u;
+        // In a control tree the layer was visible only for its show (see SetTooltipDelayed): it hides again, as one outside.
+        if (GetHost() && _text.empty() && IsVisible())
+            SetVisible(false);
         return true;
     }
 
@@ -12182,6 +13039,9 @@ bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
 
     _hideScheduled = true;
     _hideTickMs    = nextHideTickMs;
+    // A layer in a control tree asks its host for the hide deadline itself (the host's own layer is read by its host).
+    if (ControlHost* const treeHost = GetHost())
+        treeHost->RequestAnimationAt(*this, _hideTickMs);
     return true;
 }
 
@@ -12209,14 +13069,21 @@ bool TooltipLayer::Clear() noexcept
         return false;
     }
 
+    ControlHost* const treeHost   = GetHost();
+    const std::weak_ptr<int> life = GetLifetimeToken();
+    if (! _text.empty() && treeHost)
+        PaintExtentAccess::AddToRegion(*treeHost, *this, false); // the tooltip it showed; a pending one painted nothing
     _text.clear();
     _pendingText.clear();
     InvalidateLayoutCache();
-    SetVisible(false);
     _showScheduled = false;
     _showTickMs    = 0u;
     _hideScheduled = false;
     _hideTickMs    = 0u;
+    PaintExtentAccess::ExtentChanged(*this);
+    SetVisible(false);
+    if (! life.expired() && treeHost && GetHost() == treeHost)
+        RequestInvalidate();
     return true;
 }
 
@@ -12248,11 +13115,13 @@ std::optional<TooltipLayer::PendingDeadline> TooltipLayer::GetPendingDeadline() 
 
 // Show and hide are deadlines (W3.3): Tick does something only when one is reached and asks for no next frame, since
 // nothing about a tooltip moves between them. The owning host ticks its layer at the deadline GetPendingDeadline names.
-// A layer placed in a control tree instead names its next deadline to its host's frame schedule itself.
+// A layer placed in a control tree instead names its deadlines to its host's frame schedule itself: SetTooltipDelayed and
+// BeginHideDelay the one they set, Tick the next one.
 bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     // Invalidate may run application code (an embedded view's callback) that destroys a layer placed in a tree.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    ControlHost* const attachedHost   = GetHost();
     const auto armNext                = wil::scope_exit([this, &host, &lifetime]() noexcept
     {
         if (! lifetime.expired() && GetHost() == &host)
@@ -12268,16 +13137,26 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
         }
 
-        std::wstring text             = std::move(_pendingText);
-        const D2D1_POINT_2F originDip = _pendingOriginDip;
-        _pendingText.clear();
-        _showScheduled                               = false;
-        _showTickMs                                  = 0u;
-        const bool changed                           = SetTooltip(std::move(text), originDip);
+        std::wstring text                            = std::move(_pendingText);
+        const D2D1_POINT_2F originDip                = _pendingOriginDip;
         constexpr uint64_t kTooltipDisplayDurationMs = 5000u;
-        _hideScheduled                               = true;
-        _hideTickMs = kTooltipDisplayDurationMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)()
-                                                                                                     : nowTickMs + kTooltipDisplayDurationMs;
+        const bool nextVisible                       = ! text.empty();
+        const bool changed                           = _text != text || ! TooltipPointsMatch(_originDip, originDip) || IsVisible() != nextVisible;
+        if (changed)
+            PaintExtentAccess::AddToRegion(host, *this, false);
+        _text      = std::move(text);
+        _originDip = originDip;
+        _pendingText.clear();
+        _showScheduled = false;
+        _showTickMs    = 0u;
+        _hideScheduled = true;
+        _hideTickMs    = kTooltipDisplayDurationMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)()
+                                                                                                        : nowTickMs + kTooltipDisplayDurationMs;
+        InvalidateLayoutCache();
+        PaintExtentAccess::ExtentChanged(*this);
+        SetVisible(nextVisible);
+        if (lifetime.expired() || GetHost() != attachedHost)
+            return false;
         if (changed)
         {
             Invalidate(host);
@@ -12297,7 +13176,7 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
 
     _hideScheduled = false;
     _hideTickMs    = 0u;
-    if (Clear())
+    if (Clear() && ! lifetime.expired() && GetHost() == attachedHost)
     {
         Invalidate(host);
     }

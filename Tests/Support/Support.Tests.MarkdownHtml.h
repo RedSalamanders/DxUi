@@ -96,7 +96,7 @@ inline std::wstring Inline(const MarkdownSyntax& syntax, std::size_t first, bool
     {
         const auto visit = pending.back();
         pending.pop_back();
-        const auto& node = syntax.Inlines().at(visit.index);
+        const auto& node = syntax.Inlines()[visit.index];
         if (! visit.close && node.nextSibling != MarkdownNoNode)
             pending.push_back({node.nextSibling, false, visit.plain, visit.strong});
         std::wstring_view tag;
@@ -184,7 +184,7 @@ inline std::wstring Lines(const MarkdownSyntax& syntax, const MarkdownNode& node
     for (const auto& line : node.lines)
     {
         result.append(line.leadingSpaces, L' ');
-        const auto text = syntax.Slice(line.source);
+        const auto text = syntax.SliceInBlock(line.source);
         for (std::size_t i = 0; i < text.size(); ++i)
         {
             if (text[i] == L'\r')
@@ -203,14 +203,14 @@ inline std::wstring Lines(const MarkdownSyntax& syntax, const MarkdownNode& node
 }
 inline std::wstring Info(const MarkdownSyntax& syntax, MarkdownRange range)
 {
-    std::wstring result;
+    std::wstring result, buffer;
     for (std::size_t i = 0; i < syntax.Lexemes().size(); ++i)
     {
         const auto& token = syntax.Lexemes()[i];
         const auto first = std::max(range.first, token.source.first), last = std::min(range.last, token.source.last);
         if (first >= last)
             continue;
-        result += first == token.source.first && last == token.source.last ? syntax.LexemeValue(i) : syntax.Slice({first, last});
+        result += first == token.source.first && last == token.source.last ? syntax.LexemeValue(i) : syntax.Slice({first, last}, buffer);
     }
     return result;
 }
@@ -229,7 +229,7 @@ inline std::wstring Html(const MarkdownSyntax& syntax)
     {
         const auto visit = pending.back();
         pending.pop_back();
-        const auto& node   = nodes.at(visit.index);
+        const auto& node   = nodes[visit.index];
         const auto kind    = node.block.kind;
         const bool tight   = kind == Kind::Paragraph && node.parent != MarkdownNoNode && nodes[node.parent].block.kind == Kind::ListItem &&
                              nodes[nodes[node.parent].parent].tight;

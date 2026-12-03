@@ -2,12 +2,14 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MarkdownCorpus.h"
 #include "Controls.Tests.MetadataCorpus.h"
+#include "Controls/DxUi.MarkdownSyntaxAccess.h"
 #pragma warning(push)
 #pragma warning(disable : 4464)
 #include "../../src/Controls/DxUi.MarkdownMetadata.h"
 #pragma warning(pop)
 #include "Support.Tests.FlowchartLayout.h"
 #include "Support.Tests.Footnotes.h"
+#include "Support.Tests.MarkdownBlockStorage.h"
 #include "Support.Tests.MarkdownBlocks.h"
 #include "Support.Tests.MarkdownCapacity.h"
 #include "Support.Tests.MarkdownHtml.h"
@@ -196,7 +198,7 @@ void CheckMarkdownPartitions(const MarkdownSyntax& syntax, std::wstring_view ori
         Require(block.source.first == end && block.source.last > end && block.source.last <= original.size(), "root blocks partition exact source");
         Require(block.content.first >= block.source.first && block.content.first <= block.content.last && block.content.last <= block.source.last,
                 "content is a bounded original source range");
-        static_cast<void>(syntax.Slice(block.info));
+        static_cast<void>(syntax.SliceInBlock(block.info));
         end = block.source.last;
     }
     Require(end == original.size(), "no gaps at block/EOF boundaries");
@@ -267,7 +269,7 @@ void TestLosslessMarkdownIndependentBlockCorpus()
                     for (const auto& line : node.lines)
                     {
                         raw.append(line.leadingSpaces, L' ');
-                        raw += syntax->Slice(line.source);
+                        raw += syntax->SliceInBlock(line.source);
                     }
                     if (! raw.empty() && raw.back() != L'\n')
                         raw += L'\n';
@@ -671,14 +673,14 @@ void TestLosslessMarkdownContentSpansAndDependencies()
     auto syntax      = CompleteMarkdown(parser, 1u);
     const auto& code = syntax->Nodes()[2u];
     Require(code.block.kind == MarkdownBlockKind::IndentedCode && code.lines.size() == 1u && code.lines[0].leadingSpaces == 2u &&
-                syntax->Slice(code.lines[0].source) == L"code\r\n",
+                syntax->SliceInBlock(code.lines[0].source) == L"code\r\n",
             "a partially consumed tab retains exact raw spelling and its remaining code columns");
     parser.Begin(L"> [a\n> b]:\n>  <dest>\n>  'title'\n> rest\n", 2u);
     syntax                = CompleteMarkdown(parser, 1u);
     const auto& quote     = syntax->Nodes()[syntax->Nodes()[0u].firstChild];
     const auto& reference = syntax->Nodes()[quote.firstChild];
-    Require(reference.block.kind == MarkdownBlockKind::ReferenceDefinition && syntax->Slice(reference.destination) == L"dest" &&
-                syntax->Slice(reference.title) == L"title" && reference.lines.size() == 4u,
+    Require(reference.block.kind == MarkdownBlockKind::ReferenceDefinition && syntax->SliceInBlock(reference.destination) == L"dest" &&
+                syntax->SliceInBlock(reference.title) == L"title" && reference.lines.size() == 4u,
             "multiline container reference retains destination/title and prefix-stripped source fragments");
     Require(syntax->Nodes()[reference.nextSibling].block.kind == MarkdownBlockKind::Paragraph,
             "definition prefix leaves its residual paragraph in source order");
@@ -802,10 +804,10 @@ void TestLosslessMarkdownRootLeafBlocks()
         CheckMarkdownPartitions(*syntax, source);
         const auto& blocks = syntax->Blocks();
         Require(blocks.size() == 5u && blocks[0].kind == MarkdownBlockKind::AtxHeading && blocks[0].heading == 2u &&
-                    syntax->Slice(blocks[0].content) == L"H\u00e9ading",
+                    syntax->SliceInBlock(blocks[0].content) == L"H\u00e9ading",
                 "ATX indentation, closing hashes and source trivia are distinct");
         Require(blocks[1].kind == MarkdownBlockKind::BlankLine && blocks[2].kind == MarkdownBlockKind::SetextHeading && blocks[2].heading == 2u &&
-                    syntax->Slice(blocks[2].content) == L"paragraph\rcontinuation",
+                    syntax->SliceInBlock(blocks[2].content) == L"paragraph\rcontinuation",
                 "setext underline takes precedence over a thematic break after a multiline paragraph");
         Require(blocks[4].kind == MarkdownBlockKind::ThematicBreak, "spaced same-character thematic marker recognized");
         for (const auto input : {L"#", L"# ", L"# ###", L"###### six", L"   # one\t", L"# content ## more"})
@@ -821,7 +823,7 @@ void TestLosslessMarkdownRootLeafBlocks()
         }
         parser.Begin(L"# abc ## def", 2u, profile);
         const auto heading = CompleteMarkdown(parser);
-        Require(heading->Slice(heading->Blocks()[0].content) == L"abc ## def", "interior hash run never truncates later content");
+        Require(heading->SliceInBlock(heading->Blocks()[0].content) == L"abc ## def", "interior hash run never truncates later content");
     }
 }
 void TestLosslessMarkdownFencedCodeBoundaries()
@@ -833,9 +835,9 @@ void TestLosslessMarkdownFencedCodeBoundaries()
     CheckMarkdownPartitions(*syntax, source);
     const auto& code = syntax->Blocks()[0];
     Require(syntax->Blocks().size() == 2u && code.kind == MarkdownBlockKind::FencedCode && code.closed && code.fenceIndent == 3u && code.fenceLength == 4u &&
-                code.fenceMarker == L'`' && syntax->Slice(code.info) == L"c++",
+                code.fenceMarker == L'`' && syntax->SliceInBlock(code.info) == L"c++",
             "fence identity, info trivia and longer whitespace-only closing run retained");
-    Require(syntax->Slice(code.content) == L"# literal &amp;\r\n```\n~~~~\r\n", "shorter or opposite fence cannot close code or start a heading");
+    Require(syntax->SliceInBlock(code.content) == L"# literal &amp;\r\n```\n~~~~\r\n", "shorter or opposite fence cannot close code or start a heading");
     for (const auto input : {L"~~~lang`\nbody", L"```\n", L"```\n# still code\n``` trailing\n"})
     {
         parser.Begin(input, 7u);
@@ -894,7 +896,8 @@ void TestLosslessMarkdownLexicalValuesAndAffinity()
     Require(syntax->Source()[1u] == L'\0' && syntax->LexemeValue(1u) == L"\ufffd", "NUL replacement never modifies the admitted parser source");
     std::wstring_view value = L"unchanged";
     std::size_t anchor      = 42u;
-    Require(syntax->TrySlice({2u, original.size() + 1u}, value) == SourceResult::InvalidRange &&
+    std::wstring sliceBuffer(0u, L' ');
+    Require(syntax->TrySlice({2u, original.size() + 1u}, sliceBuffer, value) == SourceResult::InvalidRange &&
                 syntax->TryLexemeValue(999u, value) == SourceResult::InvalidRange && value == L"unchanged",
             "invalid syntax slices leave output intact");
     Require(syntax->TryLexemeSourceAnchor(1u, 9u, false, anchor) == SourceResult::InvalidRange && anchor == 42u, "out of bounds transformed offset rejected");
@@ -1231,7 +1234,8 @@ void TestLosslessMarkdownFootnoteBlockGrammarAndProfileIsolation()
     parser.Cancel();
     Require(parser.Published() == old, "cancelled note block staging preserves held source and identities");
     parser.Begin(L"[^n]: edited\n\n    second\n", 2u, MarkdownProfile::RichMarkdown);
-    Require(CompleteMarkdown(parser)->Nodes()[1u].identity == identity && old->Source().starts_with(L"[^n]: first"),
+    std::wstring firstLine(0u, L' ');
+    Require(CompleteMarkdown(parser)->Nodes()[1u].identity == identity && old->Slice({0u, 11u}, firstLine) == L"[^n]: first",
             "body edits retain compatible note ownership without mutating the held source revision");
 }
 void TestLosslessMarkdownFootnoteLabelCapacityCountsRawScalars()
@@ -1904,16 +1908,18 @@ void TestMarkdownParserAdoptsExactParsedSnapshot()
                 adopted->Source() == original->Source() && adopted->Profile() == original->Profile() && adopted->Extensions() == original->Extensions() &&
                 ! adopted->SourceRegion() && adopted->SourceRegionNode() == MarkdownNoNode,
             "wrapper binds the target revision and a distinct document identity without changing the parse contract");
-    Require(&adopted->Blocks() == &original->Blocks() && &adopted->Nodes() == &original->Nodes() && &adopted->Lexemes() == &original->Lexemes() &&
-                &adopted->Inlines() == &original->Inlines() && adopted->EmptyLines().data() == original->EmptyLines().data() &&
-                adopted->Diagnostics().data() == original->Diagnostics().data() && adopted->Footnotes().data() == original->Footnotes().data() &&
-                adopted->FootnoteReferences().data() == original->FootnoteReferences().data() &&
+    // The wrapper reads the original parse's storage (every collection of it), not a copy.
+    Require(DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*adopted) == original.get() &&
                 adopted->BlockStatistics().prefixInspectionUnits == original->BlockStatistics().prefixInspectionUnits,
             "all immutable parse collections and statistics directly reuse canonical storage");
-    Require(adopted->Slice({0u, 9u}) == original->Slice({0u, 9u}) && adopted->LexemeValue(0u) == original->LexemeValue(0u) &&
-                adopted->LexemeSourceAnchor(0u, 0u) == original->LexemeSourceAnchor(0u, 0u) && ! original->FootnoteReferences().empty() &&
-                adopted->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode) ==
-                    original->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode),
+    std::wstring adoptedSlice(0u, L' '), originalSlice(0u, L' ');
+    Require(! original->FootnoteReferences().empty(), "the adopted fixture has footnote references");
+    const auto adoptedReference  = adopted->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode);
+    const auto originalReference = original->FootnoteReferenceFor(original->FootnoteReferences().front().inlineNode);
+    Require(adopted->Slice({0u, 9u}, adoptedSlice) == original->Slice({0u, 9u}, originalSlice) && adopted->LexemeValue(0u) == original->LexemeValue(0u) &&
+                adopted->LexemeSourceAnchor(0u, 0u) == original->LexemeSourceAnchor(0u, 0u) && adoptedReference && originalReference &&
+                adoptedReference->inlineNode == originalReference->inlineNode && adoptedReference->footnote == originalReference->footnote &&
+                adoptedReference->occurrence == originalReference->occurrence,
             "source-backed helper accessors preserve exact behavior and owner pointers");
     const auto publication = adopted;
     Require(target.TryAdoptParsedSnapshot(source, 77u, original, MarkdownProfile::RichMarkdown) && target.Published() == publication,
@@ -1930,7 +1936,9 @@ void TestMarkdownParserAdoptsExactParsedSnapshot()
             "the wrapper retains its single parsed-data owner after the source parser retires");
 
     MarkdownParser secondTarget;
-    Require(secondTarget.TryAdoptParsedSnapshot(source, 88u, adopted, MarkdownProfile::RichMarkdown) && &secondTarget.Published()->Nodes() == &adopted->Nodes(),
+    Require(secondTarget.TryAdoptParsedSnapshot(source, 88u, adopted, MarkdownProfile::RichMarkdown) &&
+                DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*secondTarget.Published()) ==
+                    DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*adopted),
             "adopting an existing wrapper keeps one direct canonical storage owner rather than building an owner chain");
 
     target.Begin(L"cancelled post-adoption request", 78u);
@@ -1951,7 +1959,8 @@ void TestMarkdownParserAdoptsExactParsedSnapshot()
     emptyOwner.Begin(emptyDocument.Snapshot(), 1u);
     auto emptySyntax = CompleteMarkdown(emptyOwner);
     Require(emptyTarget.TryAdoptParsedSnapshot(emptyDocument.Snapshot(), 2u, emptySyntax, MarkdownProfile::CommonMark0312) &&
-                emptyTarget.Published()->Source().empty() && &emptyTarget.Published()->Nodes() == &emptySyntax->Nodes(),
+                emptyTarget.Published()->Source().empty() &&
+                DxUi::RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(*emptyTarget.Published()) == emptySyntax.get(),
             "valid empty snapshots adopt a completed canonical empty parse");
     const std::weak_ptr<const MarkdownSyntax> weakOwner = emptySyntax;
     emptyOwner.Clear();
@@ -2001,8 +2010,8 @@ void TestRichMarkdownWikiLinks()
     CheckInlineForest(*rich);
     const auto link  = std::ranges::find_if(rich->Inlines(), [](const auto& node) { return node.kind == MarkdownInlineKind::Link && node.wiki; });
     const auto image = std::ranges::find_if(rich->Inlines(), [](const auto& node) { return node.kind == MarkdownInlineKind::Image && node.wiki; });
-    Require(link != rich->Inlines().end() && link->destination == L"Folder/Page" && rich->Slice(link->source) == L"[[Folder/Page|alias]]" &&
-                image != rich->Inlines().end() && image->destination == L"image.png" && rich->Slice(image->source) == L"![[image.png]]",
+    Require(link != rich->Inlines().end() && link->destination == L"Folder/Page" && rich->SliceInBlock(link->source) == L"[[Folder/Page|alias]]" &&
+                image != rich->Inlines().end() && image->destination == L"image.png" && rich->SliceInBlock(image->source) == L"![[image.png]]",
             "wiki objects preserve unresolved targets and exact source envelopes");
     Require(MarkdownHtmlTests::Html(*rich) == L"<p><a href=\"Folder/Page\">alias</a> <img src=\"image.png\" alt=\"image.png\" /></p>\n",
             "wiki aliases and embedded alternatives project independently from targets");
@@ -2085,10 +2094,12 @@ void TestMarkdownParseReuseFrontMatterValidation()
         Require(at != std::wstring::npos, "front-matter case finds its edit site");
         const auto position = at + item.offset;
         document.Replace(position, position + item.erase, item.insert, {position + item.insert.size(), position + item.insert.size()});
+        MarkdownBlockStorageTests::PairingProbe probe;
         DxUi::Detail::WorkCounterScope scope;
         tracked.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto changed = MarkdownParseReuseTests::Complete(tracked, Require);
         const auto work    = scope.Delta().rich;
+        const auto window  = probe.window;
         MarkdownParser fresh;
         fresh.Begin(document.Text(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto expected   = MarkdownParseReuseTests::Complete(fresh, Require);
@@ -2125,7 +2136,9 @@ void TestMarkdownParseReuseInlineReferences()
         {L"/a", 2u, 0u, L"b", true, "definition destination edited"},
         {L"\n\nPara three", 0u, 0u, L"\n\n[two]: /t", true, "definition added"},
         {L"[ref]: /a", 0u, 1u, L"", true, "definition destroyed"},
-        {L"*em*", 4u, 0u, L"\n\n[ref]: /shadowed", false, "a later duplicate label changes no resolution"},
+        // W7.1: a window parse is admitted only when the window defines exactly what it did, so a shadowed duplicate
+        // definition (no change of resolution) now takes the full path, counted.
+        {L"*em*", 4u, 0u, L"\n\n[ref]: /shadowed", true, "a later duplicate label changes no resolution"},
         {L"Last", 0u, 0u, L"x", false, "edit in a leaf with a footnote reference"},
     };
     for (const auto& item : cases)
@@ -2133,27 +2146,35 @@ void TestMarkdownParseReuseInlineReferences()
         Document document(source);
         MarkdownParser tracked;
         tracked.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
-        static_cast<void>(MarkdownParseReuseTests::Complete(tracked, Require));
+        const auto before   = MarkdownParseReuseTests::Complete(tracked, Require);
         const auto position = source.find(item.find) + item.offset;
         document.Replace(position, position + item.erase, item.insert, {position + item.insert.size(), position + item.insert.size()});
+        MarkdownBlockStorageTests::PairingProbe probe;
         DxUi::Detail::WorkCounterScope scope;
         tracked.Begin(document.Snapshot(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto changed = MarkdownParseReuseTests::Complete(tracked, Require);
         const auto work    = scope.Delta().rich;
+        const auto window  = probe.window;
         MarkdownParser fresh;
         fresh.Begin(document.Text(), document.Revision(), MarkdownProfile::RichMarkdown);
         const auto expected   = MarkdownParseReuseTests::Complete(fresh, Require);
         const auto difference = MarkdownParseReuseTests::FirstDifference(*changed, *expected);
-        std::cout << std::format("  inline reuse case '{}': leaves parsed {}, copied {}, full reparses {}{}\n",
+        std::cout << std::format("  inline reuse case '{}': leaves parsed {}, full reparses {}{}\n",
                                  item.what,
                                  work.markdownInlineLeavesParsed,
-                                 work.markdownInlineLeavesCopied,
                                  work.markdownInlineFullReparses,
                                  difference.empty() ? "" : ", difference " + difference);
         Require(difference.empty(), "an inline-reuse edit publishes the tree of a full parse");
         Require((work.markdownInlineFullReparses == 1u) == item.fullReparse, "only a change of reference resolution reparses every leaf");
+        // W7.1: unchanged leaves are neither parsed nor copied: every block outside the window, with its inline forest, IS the
+        // previous parse's block (by pointer).
         if (! item.fullReparse)
-            Require(work.markdownInlineLeavesCopied >= 4u && work.markdownInlineLeavesParsed <= 2u, "unchanged leaves copy their inline forest");
+        {
+            const auto outside = MarkdownBlockStorageTests::CheckOutsideWindow(*before, *changed, window);
+            Require(outside.failure.empty() && outside.shared >= 3u && work.markdownInlineLeavesParsed <= 2u &&
+                        DxUi::RichText::Detail::MarkdownSyntaxAccess::Blocks(*changed).size() >= 4u,
+                    "unchanged leaves are shared with the previous parse, not parsed or copied");
+        }
     }
 }
 // W7.2 review F1: a top-level block whose first line did not begin with nothing open (a paragraph left over after
@@ -2199,6 +2220,66 @@ void TestMarkdownParseReuseDirectedCases()
         // A block that began fresh but was still open at the next line (its last line became a table header).
         {L"```\n```\n\n\np\n    d\n-|", 8u, 8u, L"|", MarkdownProfile::RichMarkdown},
         {L"x\n\np\nhead\n-|\n", 0u, 1u, L"y", MarkdownProfile::Gfm029},
+        // W7.1 window cuts: each edge of a stored block, blank lines removed and added, setext underlines, fences, lazy
+        // lines, a table header after a definition paragraph, HTML blocks, front matter at offset 0, CR/LF joins across a
+        // cut, an end without a final line break, and documents with no clean block at all.
+        {L"a\n\nb\n\nc\n", 3u, 3u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 4u, 4u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 5u, 5u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 2u, 2u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 6u, 6u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 2u, 3u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n", 1u, 1u, L"\n", MarkdownProfile::RichMarkdown},
+        {L"Head\n\nx\n\nnext\n", 6u, 7u, L"===", MarkdownProfile::RichMarkdown},
+        {L"Head\nx\n\nnext\n", 5u, 6u, L"===", MarkdownProfile::RichMarkdown},
+        {L"Head\n===\n\nnext\n", 5u, 8u, L"", MarkdownProfile::RichMarkdown},
+        {L"Head\n===\n\nnext\n", 5u, 8u, L"x", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n\nd\n", 3u, 3u, L"```\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\n```\nb\n\nc\n\nd\n", 3u, 7u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\n```\nb\n\nc\n\nd\n", 10u, 10u, L"```\n", MarkdownProfile::RichMarkdown},
+        {L"> a\nb\n\nc\n", 4u, 4u, L"x", MarkdownProfile::RichMarkdown},
+        {L"> a\n\nb\n\nc\n", 4u, 5u, L"", MarkdownProfile::RichMarkdown},
+        {L"- a\n\nb\n\nc\n", 5u, 5u, L"  ", MarkdownProfile::RichMarkdown},
+        {L"[r]: /u\nh|h\n-|-\n\nx\n", 8u, 8u, L"g", MarkdownProfile::RichMarkdown},
+        {L"[r]: /u\nh|h\n-|-\n\nx\n", 17u, 17u, L"y", MarkdownProfile::RichMarkdown},
+        {L"x\n\n[r]: /u\nh|h\n\nz\n", 14u, 14u, L"-|-\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n\nc\n\nd\n", 3u, 3u, L"<div>\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\n<div>\nb\n\nc\n", 3u, 9u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\n<script>\nb\n\nc\n\nd\n", 15u, 15u, L"</script>\n", MarkdownProfile::RichMarkdown},
+        {L"---\nk: v\n---\n\nb\n\nc\n", 5u, 5u, L"x", MarkdownProfile::RichMarkdown},
+        {L"---\nk: v\n---\n\nb\n\nc\n", 15u, 15u, L"x", MarkdownProfile::RichMarkdown},
+        {L"b\n\n---\nk: v\n---\n\nc\n", 0u, 3u, L"", MarkdownProfile::RichMarkdown},
+        {L"---\nk: v\n---\n\nb\n", 0u, 0u, L"intro\n\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\r\n\r\nc\n", 3u, 3u, L"\r", MarkdownProfile::RichMarkdown},
+        {L"a\r\r\nb\r\n", 1u, 2u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb", 4u, 4u, L"c", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb", 4u, 4u, L"\n", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb", 3u, 4u, L"", MarkdownProfile::RichMarkdown},
+        {L"a\n\nb\n", 5u, 5u, L"c", MarkdownProfile::RichMarkdown},
+        {L"> a\n>\n> b\n>\n> c\n>\n> d", 9u, 9u, L"x", MarkdownProfile::RichMarkdown},
+        {L"```\na\n\nb\n\nc\n\nd", 8u, 8u, L"x", MarkdownProfile::RichMarkdown},
+        {L"- a\n\n  b\n\n  c\n\n- d\n", 12u, 12u, L"x", MarkdownProfile::RichMarkdown},
+        {L"    a\n\n    b\n\n    c\n", 13u, 13u, L"x", MarkdownProfile::RichMarkdown},
+        // W7.1 footnotes: references before and after their definition, a duplicate definition, an undefined reference, a
+        // reference inside a definition, definitions inside and outside the window, labels changed by one unit or by case,
+        // references made, broken and left intact next to an edit.
+        {L"x[^a]\n\n[^a]: note\n\ny[^a]\n\nz\n", 13u, 13u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\ny[^a]\n\nz\n", 1u, 1u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: one\n\n[^a]: two\n\nz\n", 18u, 18u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: one\n\n[^a]: two\n\nz\n", 7u, 7u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^b]\n\n[^a]: note\n\nz\n", 0u, 0u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: see[^b]\n\n[^b]: inner\n\nz\n", 12u, 12u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: see[^b]\n\n[^b]: inner\n\nz\n", 25u, 25u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a] y[^b]\n\n[^a]: one\n\n[^b]: two\n\nz\n", 21u, 21u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 9u, 10u, L"b", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 9u, 10u, L"A", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 3u, 4u, L"A", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 5u, 5u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 1u, 1u, L"k", MarkdownProfile::RichMarkdown},
+        {L"x[^a\n\n[^a]: note\n\nz\n", 4u, 4u, L"]", MarkdownProfile::RichMarkdown},
+        {L"x[^a]\n\n[^a]: note\n\nz\n", 4u, 5u, L"", MarkdownProfile::RichMarkdown},
+        {L"p\n\nx[^a]\n\nq\n\n[^a]: note\n\nz\n", 0u, 0u, L"k", MarkdownProfile::RichMarkdown},
+        {L"p\n\nx[^a]\n\nq\n\n[^a]: note\n\nz\n", 18u, 18u, L"k", MarkdownProfile::RichMarkdown},
     };
     for (const auto& item : cases)
         for (const bool strings : {false, true})
@@ -2211,8 +2292,11 @@ void TestMarkdownParseReuseDirectedCases()
                 parser.Begin(document.Snapshot(), document.Revision(), item.profile);
             static_cast<void>(MarkdownParseReuseTests::Complete(parser, Require));
             bool changed{};
-            Require(document.TryReplace(item.first, item.last, item.insert, {item.first, item.first}, changed) == SourceResult::Success && changed,
-                    "a directed reuse case applies its edit");
+            const bool applied = document.TryReplace(item.first, item.last, item.insert, {item.first, item.first}, changed) == SourceResult::Success && changed;
+            if (! applied)
+                std::cout << std::format(
+                    "  directed reuse case \"{}\" [{}, {}) does not apply\n", MarkdownParseReuseTests::Escape(item.previous), item.first, item.last);
+            Require(applied, "a directed reuse case applies its edit");
             if (strings)
                 parser.Begin(document.Text(), document.Revision(), item.profile);
             else
@@ -2234,8 +2318,15 @@ void TestMarkdownParseReuseDirectedCases()
         }
 }
 // W7.2 oracle: seeded edits (inserts, deletions, multi-line pastes, front matter pasted and broken, edits at document start
-// and end) against a fresh full parse after every edit. At least 20,000 compared edits in Release.
-void TestMarkdownParseReuseOracleFuzz()
+// and end) against a fresh full parse after every edit. At least 20,000 compared edits in Release. It runs as five tests,
+// each a fixed share of the same seeds and edit counts (eleven seeded runs of the first generator, twelve of the second),
+// so that no one test comes near the per-test deadline under ASan; together they compare exactly what the single test did.
+struct ParseReuseOracleScale
+{
+    std::size_t scale{};
+    std::uint64_t seedOffset{};
+};
+ParseReuseOracleScale ReadParseReuseOracleScale()
 {
 #ifdef _DEBUG
     std::size_t scale = 1u;
@@ -2251,31 +2342,43 @@ void TestMarkdownParseReuseOracleFuzz()
     std::uint64_t seedOffset = 0u;
     if (getenv_s(&multiplierLength, multiplier, "DXUI_MARKDOWN_REUSE_FUZZ_SEED") == 0 && multiplierLength > 1u)
         seedOffset = std::strtoull(multiplier, nullptr, 16);
-    struct Run
-    {
-        MarkdownProfile profile;
-        std::uint64_t seed;
-        std::size_t edits;
-    };
-    const Run runs[] = {
-        {MarkdownProfile::RichMarkdown, 0x7202'0001u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0002u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0003u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0004u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0005u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0006u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0007u, 250u * scale},
-        {MarkdownProfile::RichMarkdown, 0x7202'0008u, 250u * scale},
-        {MarkdownProfile::Gfm029, 0x7202'0101u, 100u * scale},
-        {MarkdownProfile::Gfm029, 0x7202'0102u, 100u * scale},
-        {MarkdownProfile::CommonMark0312, 0x7202'0201u, 100u * scale},
-    };
+    return {scale, seedOffset};
+}
+struct ParseReuseOracleRun
+{
+    MarkdownProfile profile;
+    std::uint64_t seed;
+    std::size_t edits; // per unit of scale
+};
+constexpr ParseReuseOracleRun kParseReuseOracleRuns[] = {
+    {MarkdownProfile::RichMarkdown, 0x7202'0001u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0002u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0003u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0004u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0005u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0006u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0007u, 250u},
+    {MarkdownProfile::RichMarkdown, 0x7202'0008u, 250u},
+    {MarkdownProfile::Gfm029, 0x7202'0101u, 100u},
+    {MarkdownProfile::Gfm029, 0x7202'0102u, 100u},
+    {MarkdownProfile::CommonMark0312, 0x7202'0201u, 100u},
+};
+// The first generator's runs [first, last). The single test required 2,000 compared edits per 2,300 requested and coverage
+// of every construct over all eleven runs; each part requires the same share of its own requests, and the coverage is
+// required of each part that holds it: every construct in the RichMarkdown parts (front matter exists only there); in the
+// other profiles' part, whose three runs close no fence at the suite's Debug scale, all but front matter and closed fences.
+void RunParseReuseOraclePart(std::size_t first, std::size_t last, bool everyConstruct)
+{
+    const auto [scale, seedOffset] = ReadParseReuseOracleScale();
     MarkdownParseReuseTests::FuzzResult total;
-    for (const auto& run : runs)
+    std::size_t requested = 0u;
+    for (auto at = first; at < last; ++at)
     {
-        const auto result = MarkdownParseReuseTests::RunEditFuzz(run.seed + seedOffset, run.edits, run.profile, Require);
+        const auto& run   = kParseReuseOracleRuns[at];
+        const auto result = MarkdownParseReuseTests::RunEditFuzz(run.seed + seedOffset, run.edits * scale, run.profile, Require);
+        requested += run.edits * scale;
         std::cout << std::format("  parse reuse fuzz seed 0x{:X} profile {}: {} edits compared ({} deletions, {} pastes, {} at start, {} at end); "
-                                 "leaves copied {}, parsed {}; full inline reparses {}; front matter validated {}, reused {}\n",
+                                 "leaves parsed {}; full inline reparses {}; front matter validated {}, reused {}\n",
                                  run.seed,
                                  static_cast<unsigned>(run.profile),
                                  result.compared,
@@ -2283,7 +2386,6 @@ void TestMarkdownParseReuseOracleFuzz()
                                  result.pastes,
                                  result.atStart,
                                  result.atEnd,
-                                 result.leavesCopied,
                                  result.leavesParsed,
                                  result.inlineFullReparses,
                                  result.frontMatterValidated,
@@ -2293,7 +2395,6 @@ void TestMarkdownParseReuseOracleFuzz()
         total.pastes += result.pastes;
         total.atStart += result.atStart;
         total.atEnd += result.atEnd;
-        total.leavesCopied += result.leavesCopied;
         total.inlineFullReparses += result.inlineFullReparses;
         total.frontMatterReused += result.frontMatterReused;
         total.frontMatterCreated += result.frontMatterCreated;
@@ -2303,9 +2404,23 @@ void TestMarkdownParseReuseOracleFuzz()
         total.referenceChanges += result.referenceChanges;
         total.lazyDocuments += result.lazyDocuments;
         total.setextChanges += result.setextChanges;
+        total.windowParses += result.windowParses;
+        total.wholeParses += result.wholeParses;
+        total.footnoteEdits += result.footnoteEdits;
+        total.footnoteWindowParses += result.footnoteWindowParses;
+        total.footnoteWholeParses += result.footnoteWholeParses;
     }
-    std::cout << std::format("  parse reuse fuzz total: {} edits equal to a full parse; front matter created {}, removed {}; fences opened {}, "
+    std::cout << std::format(
+        "  parse reuse fuzz W7.1: {} window parses (blocks shared), {} whole-text parses; on documents with footnotes {} edits: {} window, {} whole\n",
+        total.windowParses,
+        total.wholeParses,
+        total.footnoteEdits,
+        total.footnoteWindowParses,
+        total.footnoteWholeParses);
+    std::cout << std::format("  parse reuse fuzz runs {} to {}: {} edits equal to a full parse; front matter created {}, removed {}; fences opened {}, "
                              "closed {}; reference resolution changes {}; edits on documents with lazy lines {}; setext changes {}\n",
+                             first,
+                             last - 1u,
                              total.compared,
                              total.frontMatterCreated,
                              total.frontMatterRemoved,
@@ -2314,27 +2429,54 @@ void TestMarkdownParseReuseOracleFuzz()
                              total.referenceChanges,
                              total.lazyDocuments,
                              total.setextChanges);
-    // The review's generator, a second and independent source of documents and edits (three profiles in turn).
-    std::size_t reviewCompared = 0u, reviewUndo = 0u, reviewOld = 0u;
-    const MarkdownProfile reviewProfiles[] = {MarkdownProfile::RichMarkdown, MarkdownProfile::Gfm029, MarkdownProfile::CommonMark0312};
-    for (std::uint64_t seed = 0u; seed < 12u; ++seed)
-    {
-        const auto result = MarkdownParseReuseTests::RunReviewFuzz(0x7202'A000u + seedOffset + seed, 100u * scale, reviewProfiles[seed % 3u], Require);
-        reviewCompared += result.compared;
-        reviewUndo += result.undoRedo;
-        reviewOld += result.mixedOld;
-    }
-    std::cout << std::format("  parse reuse review-generator fuzz: {} edits equal to a full parse (tracked, strings and mixed parsers; {} undo or redo, "
-                             "{} old-snapshot parses)\n",
-                             reviewCompared,
-                             reviewUndo,
-                             reviewOld);
-    Require(total.compared >= 2000u * scale, "the oracle compares at least 2,000 edits (20,000 in Release)");
-    Require(reviewCompared >= 1000u * scale, "the review generator compares at least 1,000 edits (10,000 in Release)");
-    Require(total.frontMatterCreated > 0u && total.frontMatterRemoved > 0u && total.fencesOpened > 0u && total.fencesClosed > 0u &&
+    Require(total.compared * 2300u >= requested * 2000u, "the oracle compares at least 2,000 of every 2,300 requested edits (20,000 in Release in all)");
+    Require((! everyConstruct || (total.frontMatterCreated > 0u && total.frontMatterRemoved > 0u && total.fencesClosed > 0u)) && total.fencesOpened > 0u &&
                 total.referenceChanges > 0u && total.lazyDocuments > 0u && total.setextChanges > 0u && total.atStart > 0u && total.atEnd > 0u &&
                 total.deletions > 0u && total.pastes > 0u,
             "the oracle's edits cover front matter created and removed, fences opened and closed, reference changes and lazy lines");
+}
+// The second, independent source of documents and edits, seeds [first, last) of twelve (three profiles in turn).
+void RunParseReuseOracleSecondGeneratorPart(std::uint64_t first, std::uint64_t last)
+{
+    const auto [scale, seedOffset] = ReadParseReuseOracleScale();
+    std::size_t compared = 0u, undo = 0u, old = 0u;
+    const MarkdownProfile profiles[] = {MarkdownProfile::RichMarkdown, MarkdownProfile::Gfm029, MarkdownProfile::CommonMark0312};
+    for (auto seed = first; seed < last; ++seed)
+    {
+        const auto result = MarkdownParseReuseTests::RunSecondGeneratorFuzz(0x7202'A000u + seedOffset + seed, 100u * scale, profiles[seed % 3u], Require);
+        compared += result.compared;
+        undo += result.undoRedo;
+        old += result.mixedOld;
+    }
+    std::cout << std::format("  parse reuse second-generator fuzz, seeds {} to {}: {} edits equal to a full parse (tracked, strings and mixed parsers; "
+                             "{} undo or redo, {} old-snapshot parses)\n",
+                             first,
+                             last - 1u,
+                             compared,
+                             undo,
+                             old);
+    // The single test required 1,000 compared edits per 1,200 requested; each part requires the same share.
+    Require(compared * 1200u >= (last - first) * 100u * scale * 1000u, "the second generator compares at least 1,000 of every 1,200 requested edits");
+}
+void TestMarkdownParseReuseOracleFuzzRichFirst()
+{
+    RunParseReuseOraclePart(0u, 4u, true);
+}
+void TestMarkdownParseReuseOracleFuzzRichSecond()
+{
+    RunParseReuseOraclePart(4u, 8u, true);
+}
+void TestMarkdownParseReuseOracleFuzzOtherProfiles()
+{
+    RunParseReuseOraclePart(8u, 11u, false);
+}
+void TestMarkdownParseReuseOracleFuzzSecondGeneratorFirst()
+{
+    RunParseReuseOracleSecondGeneratorPart(0u, 6u);
+}
+void TestMarkdownParseReuseOracleFuzzSecondGeneratorSecond()
+{
+    RunParseReuseOracleSecondGeneratorPart(6u, 12u);
 }
 void RunRichMarkdownTests()
 {
@@ -2345,7 +2487,12 @@ void RunRichMarkdownTests()
     DXUI_RUN_TEST(TestMarkdownParseReuseFrontMatterValidation);
     DXUI_RUN_TEST(TestMarkdownParseReuseInlineReferences);
     DXUI_RUN_TEST(TestMarkdownParseReuseDirectedCases);
-    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzz);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzRichFirst);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzRichSecond);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzOtherProfiles);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzSecondGeneratorFirst);
+    DXUI_RUN_TEST(TestMarkdownParseReuseOracleFuzzSecondGeneratorSecond);
+    RunMarkdownBlockStorageTests();
     DXUI_RUN_TEST(TestRichMarkdownPrototypeContracts);
     DXUI_RUN_TEST(TestRichMarkdownSnapshotAndValidationContracts);
     DXUI_RUN_TEST(TestRichMarkdownV0StylesCommandsAndMalformedMappings);

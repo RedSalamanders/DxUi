@@ -28,6 +28,9 @@ param(
     [ValidateSet('Hardware','Warp')][string] $Adapter = 'Hardware',
     [ValidateRange(1,20)][int] $Sessions = 5,
     [string] $BaselineExecutable = '',
+    # NAME=VALUE set for role B's runs alone, so one executable is compared with itself under a switch (W4.10:
+    # DXUI_PAINT_REGIONS=0 turns paint regions and culling off).
+    [ValidatePattern('^([A-Z_][A-Z0-9_]*=[^\s]*)?$')][string] $CandidateEnvironment = '',
     [string] $CalibrationPath = '',
     [string] $OutputDirectory = '',
     [ValidateSet('HighPerformance','Keep')][string] $PowerPlan = 'HighPerformance',
@@ -52,6 +55,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Tools/FrameTiming.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'Tools/FrameAttribution.psm1') -Function Invoke-FrameEvidenceChild
 
 $native = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 if (($Platform -eq 'ARM64' -and $native -ne 'Arm64') -or ($Platform -eq 'x64' -and $native -ne 'X64')) {
@@ -75,6 +79,21 @@ if ($Purpose -eq 'Comparison') {
     $BaselineExecutable = [IO.Path]::GetFullPath($BaselineExecutable)
     if (-not (Test-Path -LiteralPath $BaselineExecutable -PathType Leaf)) { throw "Missing baseline executable: $BaselineExecutable" }
 } elseif ($BaselineExecutable) { throw '-BaselineExecutable applies to -Purpose Comparison only.' }
+$candidateOverride = $null
+if ($CandidateEnvironment) {
+    if ($Purpose -ne 'Comparison') { throw '-CandidateEnvironment applies to -Purpose Comparison only.' }
+    $name, $value = $CandidateEnvironment.Split('=', 2)
+    $inherited = [Environment]::GetEnvironmentVariable($name)
+    if ($inherited -ceq $value) { throw "-CandidateEnvironment must change the inherited value of $name." }
+    if ($name -ieq 'DXUI_PAINT_REGIONS' -and ($inherited -ceq '0') -eq ($value -ceq '0')) {
+        throw '-CandidateEnvironment must change the effective DXUI_PAINT_REGIONS setting.'
+    }
+    $candidateOverride = [ordered]@{
+        name = $name.ToUpperInvariant()
+        baselineValueHash = $(if ($null -ne $inherited) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($inherited))) } else { $null })
+        value = $value
+    }
+}
 $calibration = $null
 if ($CalibrationPath) {
     $calibrationReceipt = Get-Content -Raw -LiteralPath $CalibrationPath | ConvertFrom-Json -AsHashtable -Depth 30
@@ -96,7 +115,7 @@ $rawDirectory = Join-Path $PSScriptRoot ('.build/reports/frame-timing/raw/' + (S
     [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ', [Globalization.CultureInfo]::InvariantCulture))
 New-Item -ItemType Directory -Force -Path $rawDirectory | Out-Null
 $timingInputPaths = @('Tests/Embedded/Embedded.Tests.FrameTiming.h','Tests/Embedded/Embedded.Tests.Embedded.cpp','Samples/ComplexUi/ComplexUiScene.h',
-    'Samples/EmbeddedControls/GraphicsFixture.h','performance-timing.ps1','Tools/FrameTiming.psm1')
+    'Samples/EmbeddedControls/GraphicsFixture.h','performance-timing.ps1','Tools/FrameTiming.psm1','Tools/FrameAttribution.psm1')
 # Every performance fixture header (plan W0.4): the timed fixture is one of them, defined once for every consumer.
 $timingInputPaths += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Tests/Embedded') -Filter 'Embedded.Tests.PerformanceFixture*.h' -ErrorAction SilentlyContinue |
     Sort-Object Name | ForEach-Object { 'Tests/Embedded/' + $_.Name })
@@ -143,10 +162,11 @@ $checkpointDirectory = Join-Path $PSScriptRoot '.build/reports/frame-timing/chec
 $checkpointPath = Join-Path $checkpointDirectory ((Split-Path -Leaf $OutputDirectory) + '.checkpoint.json')
 $studyKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -Depth 8 -InputObject ([ordered]@{
     purpose = $Purpose; fixture = $Fixture; phase = $Phase; adapter = $Adapter; sessions = $Sessions; loadLevels = @($LoadLevels); sibling = (-not $NoSiblingArm)
-    admission = $rule['id']; isolation = $CoreIsolation; pinCore = $PinCore; minimumFrames = $MinimumFrames; minimumMilliseconds = $MinimumMilliseconds
+    admission = $rule; isolation = $CoreIsolation; pinCore = $PinCore; minimumFrames = $MinimumFrames; minimumMilliseconds = $MinimumMilliseconds
     configuration = $Configuration; platform = $Platform; outputDirectory = $OutputDirectory; calibrationPath = $CalibrationPath
     executables = @((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash, $(if ($BaselineExecutable) { (Get-FileHash -LiteralPath $BaselineExecutable -Algorithm SHA256).Hash } else { '' }))
-    timingInputs = $timingInputs })))))
+    timingInputs = $timingInputs
+    candidateOverride = $candidateOverride })))))
 $resume = $null
 if ($Restart -and (Test-Path -LiteralPath $checkpointPath)) { Remove-Item -LiteralPath $checkpointPath }
 if (Test-Path -LiteralPath $checkpointPath) {
@@ -182,7 +202,7 @@ elseif ($Purpose -eq 'LoadSensitivity') {
 }
 $roles = @{ A = $(if ($Purpose -eq 'Comparison') { $BaselineExecutable } else { $candidate }); B = $candidate }
 $hashes = @{ A = (Get-FileHash -LiteralPath $roles.A -Algorithm SHA256).Hash; B = (Get-FileHash -LiteralPath $roles.B -Algorithm SHA256).Hash }
-if ($Purpose -eq 'Comparison' -and $hashes.A -ceq $hashes.B) { throw 'A comparison needs two different executables; use -Purpose Calibration for a same-binary study.' }
+if ($Purpose -eq 'Comparison' -and $hashes.A -ceq $hashes.B -and -not $CandidateEnvironment) { throw 'A comparison needs two different executables; use -Purpose Calibration for a same-binary study.' }
 
 function Start-HostObserver([string] $Path) {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })))
@@ -212,14 +232,29 @@ function Stop-HostObserver([Diagnostics.Process] $Process, [string] $Path) {
 function Read-HostObservations([string] $Path) {
     return @(Get-Content -LiteralPath $Path | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable -Depth 6 })
 }
-function Invoke-TimingRun([string] $Executable, [string] $Output) {
-    $global:LASTEXITCODE = 0
-    & $Executable '--timing-method' $Output $Fixture $Phase $Adapter $PinCore $MinimumFrames $MinimumMilliseconds $(if ($CoreIsolation -eq 'On') { 'isolate' } else { 'share' }) | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "Frame timing run failed with exit code $LASTEXITCODE. Executable: $Executable" }
+function Invoke-TimingRun([string] $Executable, [string] $Output, [string] $Environment = '') {
+    if (Test-Path -LiteralPath $Output) { throw "Frame timing output already exists. Report file $Output" }
+    $name = if ($Environment) { $Environment.Split('=', 2)[0] } else { '' }
+    $priorValue = if ($name) { [Environment]::GetEnvironmentVariable($name) }
+    if ($name) { [Environment]::SetEnvironmentVariable($name, $Environment.Split('=', 2)[1]) }
+    try {
+        $child = Invoke-FrameEvidenceChild -Executable $Executable -Arguments @('--timing-method', $Output, $Fixture, $Phase, $Adapter, $PinCore,
+            $MinimumFrames, $MinimumMilliseconds, $(if ($CoreIsolation -eq 'On') { 'isolate' } else { 'share' })) -TimeoutSeconds (300 + [int][Math]::Ceiling($MinimumMilliseconds / 1000.0))
+    }
+    finally { if ($name) { [Environment]::SetEnvironmentVariable($name, $priorValue) } }
+    foreach ($stream in @($child['stdout'], $child['stderr'])) { if ($stream) { Write-Host $stream -NoNewline } }
+    if ($child['timedOut']) { throw "Frame timing run exceeded its measurement and setup budget. Executable $Executable" }
+    if ($child['exitCode'] -ne 0) { throw "Frame timing run failed with exit code $($child['exitCode']). Executable $Executable" }
     if (-not (Test-Path -LiteralPath $Output -PathType Leaf)) { throw "The frame timing run wrote no report: $Output" }
     $bytes = [IO.File]::ReadAllBytes($Output)
     $run = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) | ConvertFrom-Json -AsHashtable -Depth 10
-    try { Assert-FrameTimingRun -Run $run -Judged:($Purpose -ne 'Smoke') }
+    try {
+        Assert-FrameTimingRun -Run $run -Judged:($Purpose -ne 'Smoke')
+        if ($run['fixture'] -cne $Fixture -or $run['phase'] -ne $Phase -or $run['renderer'] -ne $Adapter -or
+            [int]$run['minimumFrames'] -ne $MinimumFrames -or [double]$run['minimumSeconds'] -ne ($MinimumMilliseconds / 1000.0)) {
+            throw 'Frame timing report does not match the requested fixture, phase, renderer or run length.'
+        }
+    }
     catch { Move-Item -LiteralPath $Output -Destination ($Output + '.invalid.json'); throw }
     return [ordered]@{ run = $run; sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)); size = $bytes.Length }
 }
@@ -253,7 +288,7 @@ function Invoke-TimingSession([int] $Number, [int] $Attempt, [object] $Arm) {
         Start-Sleep -Seconds $PreflightWaitSeconds
     }
     $preflight['refusals'] = $refusals.ToArray()
-    $gpuBefore = if ($Purpose -ne 'LoadSensitivity') { Get-FrameTimingGpuEngineSnapshot } else { @{} }
+    $gpuBefore = Get-FrameTimingGpuEngineSnapshot
     $gpuStart = [Diagnostics.Stopwatch]::StartNew()
     $runs = [Collections.Generic.List[object]]::new()
     for ($slot = 0; $slot -lt 4; $slot++) {
@@ -262,7 +297,7 @@ function Invoke-TimingSession([int] $Number, [int] $Attempt, [object] $Arm) {
         $load = $null
         try {
             if ($Arm -and $role -ceq 'B' -and $Arm['processors'].Count) { $load = Start-FrameTimingLoad -Executable $candidate -Processors $Arm['processors'] }
-            $measured = Invoke-TimingRun $roles[$role] $output
+            $measured = Invoke-TimingRun $roles[$role] $output $(if ($role -eq 'B') { $CandidateEnvironment } else { '' })
         } finally { Stop-FrameTimingLoad -Process $load }
         $script:reportSizes[$measured.sha256] = $measured.size
         $runs.Add([ordered]@{ role = $role; slot = $slot; report = $output; reportSha256 = $measured.sha256; raw = $measured.run
@@ -271,12 +306,15 @@ function Invoke-TimingSession([int] $Number, [int] $Attempt, [object] $Arm) {
             timestampFrequency = $measured.run['timestampFrequency'] })
     }
     $gpuSeconds = $gpuStart.Elapsed.TotalSeconds
-    $gpuAfter = if ($Purpose -ne 'LoadSensitivity') { Get-FrameTimingGpuEngineSnapshot } else { @{} }
+    $gpuAfter = Get-FrameTimingGpuEngineSnapshot
     Stop-HostObserver $script:observer $observerPath
     $script:observer = $null
     $luid = if ($runs[0]['adapter'] -is [Collections.IDictionary] -and $runs[0]['adapter'].Contains('luid')) { [string]$runs[0]['adapter']['luid'] } else { '' }
     $otherGpu = if ($luid) { Get-FrameTimingOtherGpuBusy -Before $gpuBefore -After $gpuAfter -Luid $luid -Seconds $gpuSeconds } else { $null }
     foreach ($run in $runs) { $run['admission'] = Test-FrameTimingRunAdmission -Summary $run['summary'] -OtherGpuBusy $otherGpu -Rule $rule }
+    # The GPU window spans every purpose's session, load-sensitivity arms included: their quiet runs are judged on it. The
+    # study's own children (runs and synthetic load) start after the first snapshot and end before the second, so the
+    # per-instance deltas leave them out.
     # Loaded runs of a load-sensitivity arm are judged on nothing: only its quiet runs must be undisturbed.
     $judgedRuns = @($runs | Where-Object { -not $Arm -or $_['role'] -ceq 'A' })
     $steadiness = if ($Arm) { [ordered]@{ admitted = $true; spread = $null; reason = $null } } else { Test-FrameTimingSessionSteadiness -Summaries @($runs | ForEach-Object { $_['summary'] }) -Rule $rule }
@@ -366,7 +404,8 @@ $receipt = [ordered]@{
     startedUtc = $startedUtc; completedUtc = [DateTime]::UtcNow.ToString('o')
     runLength = [ordered]@{ minimumFrames = $MinimumFrames; minimumMilliseconds = $MinimumMilliseconds }
     pinCore = $PinCore; powerPlan = $powerRecord; schedule = @($sessionRecords | ForEach-Object { $_['order'] })
-    executables = [ordered]@{ A = [ordered]@{ path = $roles.A; sha256 = $hashes.A }; B = [ordered]@{ path = $roles.B; sha256 = $hashes.B } }
+    executables = [ordered]@{ A = [ordered]@{ path = $roles.A; sha256 = $hashes.A }; B = [ordered]@{ path = $roles.B; sha256 = $hashes.B; environment = $CandidateEnvironment } }
+    candidateOverride = $candidateOverride
     metrics = (Get-FrameTimingMetrics)
     sessions = $sessionRecords.ToArray()
     # Identity of this tree's build (B, and A in calibration and smoke runs), checked before and after the study.

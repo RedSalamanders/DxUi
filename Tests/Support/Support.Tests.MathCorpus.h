@@ -1733,6 +1733,9 @@ template <typename Check> void Run(IDWriteFactory* factory, Check&& check)
 #if DXUI_ENABLE_DIAGNOSTICS
     const auto lowestObservedStack         = Detail::testRichMathLowestStackAddress;
     Detail::testRichMathLowestStackAddress = 0u;
+    fprintf(stderr,
+            "    rich math corpus: %lld B of observed thread-stack headroom (at least 131,072 B required)\n",
+            static_cast<long long>(lowestObservedStack) - static_cast<long long>(stackLow));
     check(lowestObservedStack > stackLow && lowestObservedStack < stackHigh && lowestObservedStack - stackLow >= 128u * 1024u,
           "64-level parser and placement cases retain at least 128 KiB of observed thread-stack headroom");
 #endif

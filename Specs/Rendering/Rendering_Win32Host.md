@@ -44,7 +44,7 @@ does not hook ancestors; the public notification ignores a control that is not
 the active text-input owner. Documented forwarding does not by itself qualify
 physical IME candidate-window placement.
 Its message/timer/animation resources stop or quiesce when hidden and are destroyed by their owning runtime.
-Diagnostic bitmap capture stages the completed frame after EndDraw and before swap-chain presentation.
+Diagnostic bitmap capture stages the completed frame after EndDraw and does not present it ([frame pacing](#frame-pacing)).
 The one-argument capture keeps refusing hidden hosts; an explicit `allowHidden` overload supports owned,
 deterministic harness capture without showing, activating or reading the desktop. Consecutive captures must
 reflect current control state on their first frame, including caption hover at simulated DPI.
@@ -87,7 +87,8 @@ still walk their children. Work counters separate the two walks (`tickLegacyTree
 library's own controls never cause a legacy walk.
 
 Native wakes: one dispatcher per UI thread runs one periodic timer at the existing cadence only while some host of the
-thread holds a `Continuous` request (pacing to the display is a separate item), otherwise one `SetCoalescableTimer`
+thread holds a `Continuous` request and is not paced (a paced host takes its every-frame wakes from its swap chain; see
+[frame pacing](#frame-pacing)), otherwise one `SetCoalescableTimer`
 one-shot for the earliest deadline across the thread's hosts, armed one system tick late so its wake sees the deadline
 due, and nothing when nothing waits. A deadline wake ticks the due controls and renders only if one invalidated. The
 first periodic tick after idle starts the timeline at the real time it runs; no phantom frame is added. Every wake and
@@ -104,7 +105,8 @@ by one of its own `Tick`s holds what that wake had not yet done.
 
 A hidden control, or a control below a hidden one, keeps its request: it is neither ticked nor counted in the next wake
 (it costs no wake) until it is shown, and from its show it is ticked again, so a transition left part-way lands or
-resumes with no further input. A control that leaves a host while holding a request is ticked once by the host it joins.
+resumes with no further input; a library control's visual motion is ticked before the frame that shows it paints, and is
+also held while it is outside every viewport ([unseen motion](#unseen-motion)). A control that leaves a host while holding a request is ticked once by the host it joins.
 One wake ticks a control at most once (a control the compatibility walk ticked is not ticked again for its request); a
 control cancelled, forgotten or moved earlier in the same wake is not ticked, and a control cancelled or moved during
 its own `Tick` does not re-arm by returning true. A `Tick` that runs a modal loop gets the dispatcher's nested wakes
@@ -126,6 +128,319 @@ API revision 6), and `AdvanceAnimation` ticks only the due requests. The clock r
 its requests on a timeline that does not count the hidden time. When the schedule empties outside a wake (a blurred
 caret, a cancelled or forgotten request), the next request is a new start: it wakes the application and the next
 advance sets the timeline's baseline instead of counting the idle time.
+
+### Unseen motion
+
+Status: implemented (performance and motion plan item W3.4, 25 November 2026) for both hosts.
+
+Motion nobody can see costs no frames. A library control's pure visual motion is a tagged request of the
+[frame schedule](#frame-schedule): a transition names the time it settles, a loop never settles. Tagged, on both hosts:
+the indeterminate `ProgressBar` (a loop), `Slider` value and hover, press and touch transitions, `ThroughputGraph` value
+transitions, the hover and focus transitions and the disclosure chevron of `Button`, `Toggle`, `Checkbox` and
+`RadioButton`, `Tree` chevrons and expansion slides, `Grid` spinners, busy headers and sort glyph (a loop), and the
+scrollbar transitions of `Tree` and `Grid`. Only an exact library class is tagged (a derived class may override `Tick`), and
+only a `Tick` that changes pixels and runs no application code: model reads that the control's `Paint` also makes are the
+one exception (`Grid`). Each tagged class states its own motion: whether it loops, and when the transition it has in flight
+settles. The schedule asks it whenever a `Tick` of it asks for more, at a wake and in the compatibility walk of the whole tree
+(an anonymous `RequestAnimation()`, an embedded root's discovery tick), so such a walk never turns tagged motion into a
+plain request: a tree installed with `SetRoot` holds its unseen motion from its first advance, and a held control stays
+held. Untagged, and ticked as before whether seen or not: application controls, `PageHost` slides (the
+slide's end destroys the outgoing page, application controls included), carets (their [clock](#caret-clock) is unchanged),
+the rich editor's middle-button scrolling (it moves content and calls back), the menu popup's slider and the tooltip layer.
+
+Seen: a control is seen unless it is known not to be: it and every ancestor are visible, and its own painted extent (bounds
+plus declared reach, [painted extent](../UI/UI_ControlsAndLayout.md#painted-extent)), mapped through its ancestors' scroll
+offsets and clipped by every `ScrollPanel` viewport above it and by the view, is not empty. Unknown is seen: an undeclared
+control or ancestor, an unbounded reach, a `PageHost` in transition (both of its pages, for the whole slide), an unresolved
+control or a view of no size. The test is the paint region's own mapping, independent of the paint-region switch, so turning
+regions off changes painting, never scheduling. It is O(depth) per motion request and runs when a request starts, and again
+for every motion request only when a revision that can change it moved: a control's bounds, visibility or parent (the
+interaction revision), a scroll offset, page transition, size or scale (the hit revision), the tree or a declared reach (the
+paint topology) or the view's size. Between such changes no frame and no wake tests anything.
+
+While its control is unseen or hidden, tagged motion is held: a transition wakes the host once, at its settle time, and that
+one `Tick` lands it (one invalidation, which adds nothing to the paint region of an unseen control), so whatever its landing
+does happens when it would have; a loop wakes nothing. A host whose only motion is held requests nothing: a native host leaves
+its dispatcher and pacer, an embedded view reports `None`. "Loops" and "next settle time" are separate facts: a control
+that loops and has a transition in flight is still woken once at the transition's settle time, since that `Tick` releases
+what the transition holds (a `Tree`'s removed rows). A `Tick` that asks for more when its control states neither has landed:
+that residue is held, wakes nothing, is ticked when seen, and gives way to the next transition's settle time, so it never
+hides a later transition's deadline. A loop stopped while held keeps the phase the clock gives it when it stops: paused or
+disabled, at that moment; put out of motion (reduced motion turned on), at the next wake, when a seen loop stops too: a
+change of reduced motion while any motion is held walks the visible tree once at that wake, which ticks each held loop
+(it stays held), and the walk after motion returns starts it again from the phase it stopped at. A loop below a hidden
+control is not walked: put out of motion and back while hidden, it shows the phase the clock gives it as if it had run all
+along. A loop re-seeded at a clock earlier than its phase offset keeps its phase; and a retargeted scrollbar
+transition starts from where the clock puts it, as `Button` and `Slider` transitions do.
+
+Catch-up: tagged motion is computed from its start on the host's animation clock, not accumulated from the ticks it received,
+so a loop resumes in phase and a transition is where the clock puts it, finished or part way, never back at its start. When
+held motion is shown again by something other than its own change (a scroll, a reselected `TabControl` page, an ancestor or
+the host shown), the frame that shows it ticks it first, at the frame's animation time, after the frame's layout and before
+its paint region is taken: never one frame late. Preparing or rendering a frame may so advance held library motion to the
+frame's time; nothing else runs in it. A catch-up `Tick` that leaves layout pending is laid out once more, never in a loop
+(`frame.catchUpLayoutRepeats`, 0 for the library's motion). What the shown motion asks for next reaches the scheduler from the
+same frame: a native host joins its dispatcher or pacer for the next frame; an embedded view asks its application for the
+next preparation and reports the request, with the baseline rule of the [embedded contract](Rendering_EmbeddedD3D11.md). A
+capture renders through the same frame, so whatever it shows is caught up; an unseen control is culled from it. A native
+host that presents no frame (minimized, hidden, hidden through an ancestor, presentation off) holds its whole schedule, so a
+capture of it catches nothing up and shows what it last ticked. Its motion is held as a control's outside every viewport
+is, one rule for the four cases: no `Tick` and no wake for it while it cannot be seen (a host hidden only through an
+ancestor keeps its once-a-second look, which ticks nothing), and the first frame it presents after
+the show ticks every due motion request it shows before it paints, so every loop shows the phase the clock gives it and
+every transition that ended meanwhile shows its end (the window's own visibility is in no revision of the seen test, so
+that frame tests every motion request once). A wake that runs before that frame ticks them at its own time instead.
+
+Inside a `Tree`, a chevron whose row the last paint did not draw (collapsed away, or scrolled out of the Tree's viewport)
+keeps no frames; the paint that draws its row again asks for them.
+
+Hosts: a native host's "visible" is the [frame schedule](#frame-schedule)'s (minimized, hidden, hidden through an ancestor
+or `SetNativePresentationVisible(false)` hold everything, and a settle that comes due meanwhile fires once on show); a window
+covered by another window is seen. An embedded view is visible while `SetVisible(true)` and sized. The native clock runs while
+nothing is requested, so a loop shown again is in phase with one that ticked all along; an embedded view's clock is its
+timeline, which advances by no tick while nothing is requested but follows the application's clock at any stamp, so the
+preparation that shows again a loop that was the view's only motion catches it up to the phase the application's clock gives,
+unless a baseline is pending ([embedded contract](Rendering_EmbeddedD3D11.md), rules 6 and 7), when it continues from where
+the timeline stood. The frame that shows held motion again also catches it up when the host's own window was hidden only
+through an ancestor: the catch-up reads the window's visibility at that frame, not the latch the schedule keeps until its next
+wake.
+
+Work counters: `frame.tickHeldUnseen` (motion requests found unseen), `frame.tickCatchUps` (catch-up ticks before a frame
+paints), `frame.motionSeenRefreshes` (tests of every motion request after a revision moved), `frame.catchUpLayoutRepeats`.
+
+### Frame pacing
+
+Status: implemented (performance and motion plan item W3.6, 23 November 2026) for the native host. The embedded host is
+unchanged: the application owns its time and scheduling.
+
+A native host creates its swap chain, in both presentation modes, with `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`
+at a maximum frame latency of 1, and passes the same flags to every `ResizeBuffers` (DXGI refuses a waitable chain's
+`ResizeBuffers` without its flag with `E_INVALIDARG`). Device flags and the mandatory `DXGI_SCALING_STRETCH` of composition
+chains are unchanged. A chain that refuses the flag, or that offers no waitable object, is created and presented unpaced as
+before (`frame.pacerUnavailable`).
+
+The waitable object behaves as a semaphore. Observed on WARP and on hardware, for window and composition chains, shown and
+hidden (`TestFramePacingWaitableSemanticsOnWarp`): it starts with one unit; every retired present returns one unit;
+`ResizeBuffers` adds and removes none, so a unit held across a resize stays valid; a present made without taking a unit does
+not block under latency 1 but queues, and later returns a unit of its own, one more than the host waited for. The host
+therefore never presents without a unit. A unit the host holds is its credit:
+
+- The credit is taken when a unit is taken: from the chain's first unit when the chain is created, without waiting when no
+  wait is armed (`WaitForSingleObject` with a zero timeout), or by the thread-pool wait below. Only a present that returned
+  `S_OK` spends it; any other result keeps it, never more than one credit. A failure queued nothing (on WARP, `Present1`
+  refused with `DXGI_ERROR_INVALID_CALL` leaves the chain's present count unchanged), so no unit will come back for it. A
+  success status such as `DXGI_STATUS_OCCLUDED` may or may not have queued a frame, and the two errors are not equal: a
+  credit spent on a frame that returns no unit would leave the window never painting again, exactly where that status
+  appears (a minimized window, a locked session), while a credit kept for a frame that did queue leaves one unit too many.
+  That unit is absorbed: one credit and one queued frame account for the only unit a latency-1 chain has, so a unit found in
+  the object while the credit is held is an excess one; it is taken and dropped before the next present
+  (`frame.pacerExcessUnits`), and the queue is back within its bound one frame later at most. The host presents the next requested frame at once in every case (`TestFramePacingFailedPresentKeepsTheCredit`,
+  `TestFramePacingSuccessStatusKeepsTheCredit`, through a private seam that makes a present report another result; flip
+  chains on the supported baseline never return `DXGI_STATUS_OCCLUDED`). The host has no other handling of that status: as
+  for any result other than `S_OK`, a frame that had to be full (after a buffer reset) stays owed until a present returns
+  `S_OK`. A device loss releases the chain and the credit with it. Releasing or recreating the chain drops it.
+  `ResizeBuffers` keeps it.
+- Nothing waits on the object while the credit is held, so nothing can wait for a unit that no present will return.
+- Every present is made with a credit; a present without one is counted (`frame.presentsWithoutCredit`) and does not happen
+  on any path of the host.
+- Only the attachment owner thread reads or writes the credit.
+- A deferred paint always has a wake: an armed wait (which may already have queued a message or recovery paint) or the paced frame rendering it
+  now. A path that takes the credit while a paint is deferred (a synchronous render, a test seam) or keeps it after a failed
+  present hands the deferred region back to the window's update region, where the next `WM_PAINT` renders it with that
+  credit. Debug builds check this after each pacer transition (`frame.pacerInvariantViolations` stays 0).
+
+When a frame is wanted (an every-frame request of the [frame schedule](#frame-schedule), or a paint that found no credit) and
+no credit is held, the host arms one thread-pool wait on the object (`SetThreadpoolWait`, re-armed per frame) in the process
+default pool; DxUi starts no thread and polls nothing. The wait's callback reads the request identity it was armed for,
+records that the request was signaled and posts one paced-frame message to the host window through the posted-payload
+helper, with the identity in `wParam`. If the window's queue refuses the post, the callback records the missed request and
+requests an internal paint with a separate wake flag. The next `WM_PAINT` processes that request through the same signaled
+or timed-out path. It paints only if the window also has an update region.
+The callback touches no host and owns no heap payload. A message that outlives its request owns
+nothing and is recognized by its identity. Identities come from one process-wide counter and are never reused; a message
+whose identity is not the armed request (cancelled, an earlier chain, an earlier attachment of the same HWND) is ignored and
+counted (`frame.pacerStaleFrames`). Cancelling a wait sets it to nothing and then waits for its callbacks without cancelling
+pending ones, so a unit a satisfied wait took becomes the credit instead of being lost. Teardown always cancels the wait,
+drains its callbacks and closes the handle before the chain is released (`frame.pacerTeardownOrderViolations` stays 0); the
+pacer is destroyed before the chain on every path, a destructor on a foreign thread included. Every drain (a cancel, a chain
+release, a test seam, the pacer's destructor) passes through one function, which at process exit
+(`wil::ProcessShutdownInProgress`), when the pool's threads are gone, abandons the wait without waiting for its callbacks.
+
+A paced-frame message with its credit is one frame: while the schedule asks for every frame the host samples the animation
+time and runs the scheduled wake, then renders the paints it deferred and whatever the wake invalidated through its own
+`WM_PAINT`, which presents. A wake that presents nothing keeps the credit and ticks again one refresh period later from a
+one-shot timer on the host window (`wakes.pacerTimer`), never from a wait. While a paced host holds an every-frame request it
+does not ask the dispatcher for its periodic timer; deadlines due meanwhile are served by its frames, and the dispatcher's
+deadline timer serves them otherwise. A host whose animation clock is a test's keeps the dispatcher.
+
+Every native render waits for a credit first or defers to the paced frame, so none blocks in `Present`:
+
+- `WM_PAINT` (and with it every resize, `UpdateWindow` and `RedrawWindow(RDW_UPDATENOW)`) renders at once when it holds or can
+  take a credit without waiting; otherwise it validates the region, keeps its union, arms the wait and returns. The deferred
+  region is rendered by the next paced frame, at most one refresh interval later on a composing desktop, together with
+  anything invalidated meanwhile, so later invalidations are never presented before earlier ones. Neither `WM_PAINT` nor
+  `WM_SIZE` ever waits. A frame presented after a resize has the size the window has when it renders.
+- `RenderInitialFrameForShow` (the first frame before a show) waits at most 250 ms for a credit, because its caller shows the
+  window next. A new chain already holds its first unit, so a first frame never waits.
+- A frame `RenderInitialFrameForShow` presented (`S_OK`) is shown without a second render while it is current: nothing
+  invalidated the host since the render began (host invalidations, and a menu popup's own `InvalidateRect`, advance one
+  epoch), and the chain, client size and DPI are those it rendered with. The window's next show then raises no visibility
+  invalidation, and its first `WM_PAINT` validates the update region without rendering (`frame.showPaintsValidated`), taking
+  no credit and deferring nothing; any render, hide or other paint ends that state, so a window hidden and shown again later
+  paints as before. A popup opened this way (`MenuPopup`, W2.4) renders once per open: its first frame spends the new
+  chain's initial unit, and after the open the pacer holds no deferred region and no armed wait. A change between that render
+  and the show (an invalidation, a size or a DPI change) renders exactly once more, at the show's paint or the next paced
+  frame. `MenuPopup` no longer invalidates its window after the show (`Controls.Tests.PopupShow.cpp`).
+- A diagnostic capture (`DebugCaptureBitmap`) renders and reads the back buffer and does not present: it neither takes nor
+  needs a credit. A test render whose caller reads the presented result (`DebugRenderDirtyRectForTest`) waits at most 250 ms.
+- A bounded wait that finds no credit does not present (`frame.pacerSynchronousTimeouts`); the frame is deferred.
+- Text services and UI Automation learn of prepared content (new text extents) after its pixels were presented. A render
+  that presented nothing for want of a credit publishes nothing; its deferred paint publishes when it presents. The one
+  exception is a stalled compositor: the first wait timeout that finds the frame still deferred publishes its prepared
+  content before its pixels are presented, so a client waits at most one timeout (250 ms) for it rather than until the
+  display composes again. That order is acceptable only there, since a stalled compositor displays nothing. A capture,
+  which never presents, publishes as a capture did before frame pacing.
+- Latency bound: since no path presents without a credit (a synchronous render that finds none defers, a capture never
+  presents), at most one frame is ever queued behind the one being shown, and the object never holds a spare unit that
+  would let a later frame queue a second one. `TestFramePacingSynchronousRendersBuildNoLatency` presents twenty bounded-wait
+  renders and twenty captures back to back and then finds no spare unit while a frame is in flight.
+- A deferred region is the paint's `rcPaint`, or the whole client area when `rcPaint` is empty (a window on no monitor
+  receives an empty `rcPaint` for a full invalidation, which a render treats as a full frame).
+
+A stalled compositor (display off, a locked or disconnected session, a remote session that stops composing) returns no unit.
+The wait then times out after 250 ms: the timeout presents nothing, the frame stays deferred and the wait is armed again, so a
+pending frame costs at most one wake per timeout period (`frame.pacerWaitTimeouts`) and nothing pending costs nothing.
+
+Time: a paced frame's animation sample is the compositor's predicted present time, not an averaged delta. The host reads the
+statistics of the frame the compositor is composing (`DCompositionGetFrameId(COMPOSITION_FRAME_ID_CONFIRMED)` and
+`DCompositionGetStatistics`: `targetTime`, `framePeriod`; a `COMPOSITION_FRAME_ID_CREATED` frame has no statistics yet, so its
+call fails) and samples the first target time after now; the phase is not tuned beyond that until hardware evidence asks for
+it. On the development workstation (120 Hz, hardware adapter, `FX11`, under load) every paced frame sampled its target
+exactly, and DXGI's frame statistics showed the frame displayed a near-constant two refresh periods after the target it was
+sampled for (537 of 599 matched presents; [receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W3.6/README.md)). The
+offset is constant, and motion needs uniformly spaced samples rather than samples at the displayed time, so the phase stays
+the first target after now. The hardware gate (sample within 1 ms of the target in at least 99% of paced frames, at 60 and
+144 Hz) is judged by `TestFramePacingSampleTimeIsTargetTimeOnHardware` when `DXUI_W36_HARDWARE_GATE=1` (the hardware slot);
+ordinary runs on a shared machine only record the evidence. The sample advances the UI thread's one animation timeline
+(`GetAnimationTickMs`), with the existing 50 ms hitch clamp; the first paced frame after idle starts from the real time, and
+the timeline never reads less than a value it gave out, so a timeline up to one frame ahead of uptime holds the idle clock
+until uptime catches up, and between paced frames the clock runs on at real time. Paced and periodic advances honor that
+published floor and carry the fractional millisecond in the accumulator so later samples continue at the same rate. Caret blinks and tooltip delays stay
+deadlines on that timeline. When the statistics are unavailable (or report no period) the frame samples the current time
+(`frame.pacerStatsFallbacks`). A target is valid only after now and at most three refresh periods ahead (the confirmed frame
+targets the next vertical blank, the compositor composes at most one frame ahead of it, and one period absorbs the gap
+between the clock read and the statistics read), with a period of at most 100 ms; a frame whose target lies beyond that
+samples the current time and is counted (`frame.pacerTargetsOutOfRange`), so the hitch clamp still shortens a real hitch's
+step while the timeline's anchor never lies more than three periods ahead of real time. Statistics are read for every frame,
+so a change of the compositor clock's refresh rate is followed at the next frame. They are the compositor's global
+statistics (`DCompositionGetStatistics`; per-target statistics are not read): a window on a display whose refresh rate
+differs from the compositor clock's samples its animation time, and times its skip timer, on the compositor clock's targets
+and period, not on its own display's vertical blanks (not verified on a second display). Each paced frame writes a `FramePaced` trace event with its target, its sample, the period and
+whether it was clamped ([trace provider](../Core/Core_PerformanceAndResources.md#trace-provider)).
+
+Idle and hidden: the pacer arms only for a deferred paint or while a visible, unsuspended host holds an every-frame request.
+Leaving the every-frame request, `SetNativePresentationVisible(false)`, minimizing, detaching and releasing the chain cancel
+and drain the wait and kill the skip timer before returning, so a host with nothing armed receives no paced wake. A window
+hidden without a schedule change is observed hidden by at most one frame, as the frame schedule says.
+
+Popups: the menu modal loop takes a popup's paced-frame message as early as its `WM_PAINT`, so popup feedback never waits
+behind ordinary owner traffic.
+
+Message loops: the paced frame is a message posted to the host's own window and the skip timer a `WM_TIMER` with a timer
+procedure, so any loop that dispatches the window's messages keeps a paced host painting, a foreign one included (the
+system's size/move, menu and drag loops, a plain `GetMessage`/`DispatchMessage` loop); the host has no idle step a loop must
+run (`TestFramePacingForeignMessagePumpKeepsPainting`).
+
+Gate evidence on WARP (WindowHost suite, `Controls.Tests.FramePacing.cpp`): 0 pacer wakes with nothing armed on `FX1`
+read-only; ten consecutive ticks that skip `Present` run with at most one wake per refresh period and present the next frame
+with the held credit; `FX10`'s window sweep presents only with a credit and creates one chain (0 `ResizeBuffers` failures);
+stale messages are rejected after cancel, chain recreation and re-attachment; a stalled compositor presents nothing; a detach
+fuzz holds the teardown order under ASan; a failed present keeps the credit; an out-of-range target does not hold the
+timeline; a deferred paint keeps its wake through the credit seam; cancelling a just-signaled wait keeps its unit; a foreign
+message loop keeps a paced host painting; a render that presented nothing publishes nothing. The hardware clause, the sample equal to the frame's `targetTime` within the
+clock's 1 ms in at least 99% of `FX11`'s paced frames at 60 and 144 Hz, is `TestFramePacingSampleTimeIsTargetTimeOnHardware`.
+
+### Pointer-move pacing
+
+Status: implemented (performance and motion plan item W3.7, 25 November 2026) for the native host. The embedded host is
+unchanged: the application owns input pacing, and nested input already coalesces to one wake
+([embedded contract](Rendering_EmbeddedD3D11.md)). Keyboard input is never coalesced.
+
+A paced native host (see [frame pacing](#frame-pacing)) dispatches a client `WM_MOUSEMOVE` (hover, `OnMouseMove`, the
+supplemental tooltip target) at most once per presented frame, without delaying an idle window:
+
+- A move that arrives while the host holds its frame-latency credit, or can take one without waiting, and owes no frame is
+  dispatched at once. The frame it asks for renders at the next `WM_PAINT`, as soon as the window retrieves it, and presents
+  at the next vertical blank; nothing waits for a paced frame, a timer or an animation tick.
+- A move that arrives while a frame is in flight (no credit, or a wait already armed) is kept: the host stores the latest
+  position, merges later moves into it and arms the pacer's wait. The next paced frame dispatches it first, before the
+  schedule's wake runs any `Tick` and before the frame renders.
+- A move that arrives while the credit is held but the previous dispatched move's frame has not rendered yet (`WM_PAINT`
+  ranks below input) first renders that owed frame with the credit (`frame.pointerMoveOwedRenders`), then waits for the next
+  frame as above. It never renders from inside a handler that pumps: while a render of this host is on the stack (a paint
+  walk, the initial root-child batch), during a paced frame or a tick wake, or while another handler of this host runs (the
+  host counts its nested `HandleMessage` frames), the move is kept with a wake instead.
+- A move that changes nothing visible leaves no frame owed. The next move is then dispatched at once too, so a run of such
+  moves makes several dispatches and no frame: each costs one hit test and no paint. Those dispatches are counted apart
+  (`frame.pointerMovesNoFrame`). The guarantee is therefore at most one frame-owing pointer-move dispatch per
+  presented frame from moves alone, and none waits while the credit is held and no frame is owed. An event of the list
+  below that falls between two frames (other input, a scheduled wake) dispatches the pending move early; a move that
+  arrives after it, before that frame retires, is dispatched at the next paced frame, so two frame-owing dispatches can
+  precede one present. That keeps the order of events and costs one more hit test and hover update.
+- A host that is unpaced (`frame.pacerUnavailable`, or no frame-latency object), hidden, zero-sized or not presenting
+  dispatches every move at once: it has no frame to wait for.
+
+A pending move always has a wake, the same invariant as a deferred paint (`frame.pacerInvariantViolations` stays 0): the
+armed wait, the paced frame dispatching it now, or a posted `WindowHost.PointerMoveFlush` message. That message is posted
+when the move cannot wait on the chain: the credit is held while the host may not render, or the chain that owned the wait
+was released (a resize, a device loss). It carries an identity from the pacer's process-wide counter, never a pointer; one
+that arrives after the move was dispatched, after a detach or a re-attachment of the same window, or for a window already
+destroyed dispatches nothing (`frame.pointerFlushesStale`). If the message cannot be posted, the move is dispatched at once.
+Bounds: a paced visible host dispatches a pending move at the next retired frame (within one refresh interval on a composing
+desktop) or, under a stalled compositor (display off, a locked or disconnected session, a suspended schedule), at the pacer's
+first wait timeout, 250 ms, without presenting. An unpaced or hidden host waits 0. A move is never lost and never waits for
+unrelated input. Detach drops a pending move rather than dispatching it into a tree being torn down.
+
+Before they are handled, these dispatch a pending move, so every handler sees the latest position and the order of events
+is kept: every mouse button down, up and double click, both wheels, `WM_MOUSEHOVER`, `WM_MOUSELEAVE`, `WM_NCMOUSEMOVE`,
+`WM_NCMOUSELEAVE`, non-client button downs, `WM_CONTEXTMENU`, `WM_CAPTURECHANGED`, `WM_CANCELMODE`, every key and character
+message (`WM_KEYFIRST` to `WM_KEYLAST`), IME composition messages and `WM_IME_CHAR`, `WM_SETFOCUS`, `WM_KILLFOCUS`,
+`WM_ACTIVATE`, `WM_ACTIVATEAPP`, `WM_ENTERMENULOOP`, `WM_ENTERSIZEMOVE`, `WM_SHOWWINDOW` hiding, `WM_SIZE` minimizing,
+pointer, touch and gesture messages, the paced frame, a pacer wait timeout, every scheduled wake (`RunScheduledTicks`, so a
+deadline wake's `Tick` and the tooltip's resolution read the latest position), and every synchronous render whose caller
+reads the result (`RenderInitialFrameForShow`, `DebugRenderDirtyRectForTest`, `DebugCaptureBitmap`, and
+`DebugWaitForFrameCreditForTest` once it holds the credit).
+
+`WM_SETCURSOR` does not dispatch a pending move. Windows sends it before every uncaptured move, so flushing there would end
+coalescing. Its cursor query is answered at its own point (the delivery's `WM_NCHITTEST` point), with its own hit test, and
+every control's cursor depends only on that point and on state that changes under capture, when Windows sends no cursor
+query. The cursor therefore always follows the latest point, while the hover state may lag it by less than a frame. For the
+same reason, reads of hover state (`Control::IsHovered`, `DebugGetHoveredControl`) and programmatic capture
+(`CaptureMouse`, `ReleaseMouseCapture`) dispatch nothing: a read runs no control callback, and a move dispatched after a
+capture reaches the captured control as a move arriving after it would.
+
+A held move keeps the hit result of its cursor query (W2.9, [pointer hit result](../UI/UI_InputAndAccessibility.md#pointer-hit-result)):
+it is dispatched in its own pointer event with that result, so one walk still serves its cursor query, hover and dispatch
+unless its point or a revision changed in between; merged moves keep the latest move's result. The owed frame a move renders
+first does not drop the result either. `TestPointerHitHeldMoveReusesItsCursorQuery` (Rendering suite) checks a held, a merged
+and a revised move, and `TestPointerHitRealInputReusesTheCursorQuery` (Menu suite) the real pointer.
+
+Trace: an `InputDispatched` event ([trace provider](../Core/Core_PerformanceAndResources.md#trace-provider)) names each
+pointer-move dispatch, the first and the latest move it absorbed with their arrival times, the number of moves and whether it
+left a frame owed. Input to present for a coalesced dispatch is judged from the first move it absorbed, so the wait this
+pacing adds while a frame is in flight is counted.
+
+Gate evidence on WARP (WindowHost suite, `Controls.Tests.PointerPacing.cpp`, through the pacer's test-owned frame-latency
+object): an idle move is dispatched and presented without any wake; moves posted to a non-activated window while a frame is
+in flight make one dispatch per presented frame at the latest position (also read from the trace); a second move renders the
+owed frame first; a pending move is dispatched before the paced frame's `Tick`; each flushing message dispatches the pending
+move before its own handling; a button down sees the latest position; the cursor follows the latest point of a coalesced
+sequence; unpaced and hidden hosts dispatch at once and a stalled one at the first wait timeout; moves delivered from inside a
+control callback and from inside a render cause no nested render and are dispatched afterwards; a flush survives a device loss
+and is ignored after a detach or a destroy; keys are not coalesced. The hardware clause (input to present within one refresh
+interval at p99, at 60 and 144 Hz) is `TestPointerPacingInputToPresentOnHardware`, judged with `DXUI_W37_HARDWARE_GATE=1`.
+Menu popups route their pointer moves through the menu controller first; the same host rule applies only to what it leaves to
+the popup host, inside the modal menu loop that only the focus-taking suites exercise.
 
 ### Caret clock
 
@@ -186,7 +501,12 @@ or motion of its own, so it never requests every frame. A Ctrl change over a ric
 tooltip at the next wake. The layer is host-owned, not a request of the control schedule: within a wake its deadline is
 read after every control's `Tick`, so a `Tick` that dismisses, replaces or re-arms the tooltip is honoured in the same
 wake, and detach clears the layer after leaving the dispatcher, so nothing fires after detach. A `TooltipLayer` placed in
-a control tree instead requests its next deadline from its host with `RequestAnimationAt` when it is ticked.
+a control tree instead requests its deadlines from its host with `RequestAnimationAt`: `SetTooltipDelayed` the show it
+schedules, `BeginHideDelay` the hide, and `Tick` the next one. Since the host holds a hidden control's request without ticking
+it, such a layer stays visible, painting nothing, while its show waits (a hidden one is shown for it, a frame of its own bounds
+that paints nothing) and hides again when the show is withdrawn. Every one of its calls that changes what it draws repaints
+the tooltip it showed and the one it shows (while it has text its reach is unbounded, so these are whole frames), and a call
+that changes nothing it draws asks for no frame.
 
 A host that is hidden (`SetNativePresentationVisible(false)`, minimized, its window hidden as observed at a wake, or an
 embedded view's `SetVisible(false)`) drops a tooltip still waiting to show, since the pointer that asked for it is no
@@ -266,7 +586,8 @@ A rejected attachment preserves the existing host, accessibility peers, payloads
 `AttachOptions::forceWarp` chooses software rendering before the owner thread's native graphics pool is in use.
 Default attachments inherit that pool's policy, including native peers/menus. A forced request incompatible with
 an attached/default-created pool fails with `ERROR_INVALID_STATE`; it never replaces peers' resources. Matching
-repeated attachments are idempotent. Device loss retains the selected policy; the final attachment releases it.
+repeated attachments are idempotent. Device loss retains the selected policy; the final attachment releases it (the pool's
+devices may be kept past it, as [Shared device stack](#shared-device-stack) states, but not its policy).
 Only an attachment creates or holds the owner thread's graphics pool. A host that is not attached and only measures or
 lays out text (`GetWriteFactory`, `GetTextFormat`) borrows the process-shared DirectWrite factory, the same object
 attached hosts use, and creates no device or pool, so after it a forced-WARP or default attachment on that thread
@@ -367,10 +688,99 @@ decides when to prepare again ([embedded contract](Rendering_EmbeddedD3D11.md)).
 drives the schedule from a test clock.
 Solid-color brushes are device-context resources: a swap-chain resize or a new target bitmap keeps the host's brush
 cache, and only a device change (`DiscardDeviceResources`, a shared-device generation change) clears it.
-A partial frame redraws only its dirty rectangle and presents it with `Present1`; the presented frame stays correct
+### Partial present
+
+Plan item `W4.9`. A window host paints and presents the [paint region](../Core/Core_PerformanceAndResources.md#paint-region)
+of plan item `W4.10`. An attributed invalidation gives the window's update region the region's rectangles (the whole client
+area when the region is full; one pixel when nothing visible joined it, so the frame still runs); an unattributed one
+(`Invalidate`) invalidates the whole client area as before. `WM_PAINT` reads the update region before `BeginPaint` validates
+it and folds its rectangles (up to 16, else its bounding box) into the paint region, so a frame repaints what DxUi changed and
+what Windows added (uncovering, `RedrawWindow`, `InvalidateRect` by anyone) together; an empty or unreadable update region with
+an empty paint region (a window off every monitor, whose damage Windows can clip away) repaints the whole window. A paint the
+pacer defers keeps its rectangles in the paint region, and the paced frame gives them back to the update region, so deferral
+never widens the region. The frame clears and repaints each rectangle, clamped to the back buffer and skipped when empty,
+under an aliased axis-aligned clip (its edges are whole pixels, so the clip covers exactly those pixels at any scale), culls
+the tree against it, and passes exactly those rectangles to `Present1` as dirty rectangles. HWND swap chains clear to the
+theme background rounded to the target's 8-bit channels, so both clipped and whole clears start from the same pixels.
+Composition swap chains clear to transparent black. A rectangle that meets a drawing
+whose pixels depend on the clip grows to it first (the paint region's rule). A region frame of k rectangles walks the tree k
+times (culling visits every child it tests in each walk): on `FX12`'s 10,000-control form, 8 scattered rectangles cost 80,080
+culled visits and 29 `Paint` executions against 10,010 and 180 for a whole frame, and on `FX5` 236 and 32 against 91 and 91
+(`TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle`). Which of the two is faster is not judged: a visit and an
+execution do not cost the same, and the counters cannot say by how much.
+
+What the buffer holds (observed, below, and as the [DXGI 1.2 presentation model](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-1-2-presentation-improvements)
+states): with the host's two flip-sequential buffers the buffer drawn into holds the frame before last, complete except in the
+rectangles the last frame presented, and `Present1` copies those, outside this frame's, from the last frame. DxUi therefore
+assumes nothing about pixels outside the rectangles it presents: it never reads them and never draws there. An application can
+rely on this rule: the next native frame is whole (cleared and painted entirely, presented with `Present`) after a new swap
+chain (the first frame), a `ResizeBuffers` or a recreation, a device loss, a DPI change, a changed text antialias mode or
+rendering parameters, a show after a hide, a restore from minimized and `SetNativePresentationVisible(true)`, any present that
+did not return `S_OK` (including `DXGI_STATUS_OCCLUDED`), any render that drew into the back buffer and
+presented nothing (no frame credit, a draw that failed or was aborted because the tree changed under it), an unattributed
+invalidation, a paint region above half the window, and a frame in which text newly escaped its control or a rectangle cut a
+clip-dependent drawing (that frame repaints whole at once). A frame whose caller reads the whole target is whole itself
+(`DebugCaptureBitmap`, and so would be a future own-surface blur); it presents nothing, and when its whole draw completes the
+buffer holds the current state outside the paint region, so it gives that region back to the next presented frame, which may
+still be partial (a draw that does not complete forces the next frame whole). A frame takes the whole-frame requirement it
+starts with, and only its own whole `S_OK` present meets it; a requirement raised while it runs (a nested message pump
+delivering a DPI change or a show during a paint) is the next frame's. A failed `Present1` that is not a device loss
+keeps the frame credit (frame pacing) and invalidates the window, so the next paint, with that credit, is whole; a failed whole
+present only forces the next frame whole. A consumer that draws into the host's swap chain itself is outside this contract:
+DxUi neither reads nor preserves what it drew, and only a whole frame (`Invalidate`) repaints over it; a consumer that calls
+`RedrawWindow` or `InvalidateRect` gets the rectangles it invalidated repainted, and the whole window for a null rectangle.
+An HWND present that succeeds with `DXGI_STATUS_OCCLUDED` resets the device-recovery backoff, so the next loss starts at
+one frame. A pending composition content commit keeps the backoff until that commit succeeds.
+The scroll rectangle (`DXGI_PRESENT_PARAMETERS::pScrollRect`) is not used: the present parameters are built in one place, where
+it would join the dirty rectangles. Work counters: `frame.presentsPartial`, `frame.presentDirtyRects`, `frame.presentPixels`
+and a `frame.wholeFrames…` counter per reason above. A whole frame counts once, under the first reason recorded for it: a
+window hidden and shown with `SetWindowPos` receives no `WM_SHOWWINDOW`, and the chain its hide released ([video
+memory](#video-memory)) is made again, so its whole frame counts under the buffer reset (`frame.wholeFramesBufferReset`),
+while `ShowWindow` records the show first (`frame.wholeFramesShown`).
+
+**The duty to invalidate.** A control must invalidate every change it makes to what it shows, whoever makes the change: an
+input handler, a setter, a `Request…` method, a UI Automation pattern method or a model notification. Before partial present
+a missed invalidation was repaired by the next frame, which was whole; now the next frame repaints only its own rectangles,
+and outside them the window goes on showing the earlier pixels until a rectangle or a whole frame covers them. The window
+frame verifier of the Debug test programs reports such a pixel in the first region frame presented after the change while it
+knows the image the window presents, and the test that made it fails. It does not see two cases: a change inside the extent of
+content that is animating from the animation clock (below), and a change followed only by frames presented while it did not
+know the presented image (after an unread present, until the next whole frame). The converse also holds: a call that changes
+nothing a control shows asks for no frame (a selected `Tree` item or `Grid` row selected again, a `Grid`'s own column layout
+applied again, an absent code tokenizer cleared again).
+
+The window frame verifier (test programs only, on the switch of the embedded one; [validation](../Testing/Testing_Validation.md#frame-verifier))
+checks every region frame before it presents: the scene painted whole with regions and culling off into a scratch target
+equals the back buffer inside the rectangles, and outside them the back buffer equals what it held before the frame drew. It
+also checks outside the rectangles that the image the frame will present equals that whole frame (the duty to invalidate): by
+the buffer history above, that image is, outside this frame's rectangles, the previous presented image where the previous
+present updated (all of it after a whole frame) and the back buffer as this frame found it elsewhere (which after a capture
+between frames is the capture's whole draw). It knows the previous presented image while it has read every presented frame of
+the window since a whole one (it reads the back buffer of each whole frame while it is on); a new, resized or recreated chain,
+a present that did not return `S_OK` and the first frames of a window, which are whole, start it again, so a region frame
+before it knows nothing is checked inside only. Content that draws from the animation clock is not stale between its own
+frames: the reference paints it at the frame's time while the screen shows its last tick (a `Grid`'s busy header spinner). So a
+control whose paint reads the clock in the reference paint while it holds a request on the host's frame schedule has its own
+extent recorded as time-dependent for that frame, and a difference of the outside check inside it is skipped and counted
+(`GetWindowFrameCheckTotalsForTest`), never reported; a missed invalidation inside the extent of animating content is
+therefore not seen by the outside check, and one outside it in the same frame still is
+(`TestPartialPresentVerifierSkipsContentAnimatingFromTheClock`). It keeps that whole frame, and a test compares the presented
+image with it after the present. The verifier never changes what a frame presents, and its reference paint asks nothing of the
+run: the invalidations, schedule requests and whole-frame requirements a `Paint` raises while it runs (a show delivered by a
+message pump the paint runs) are dropped and counted. A verified frame and its reference
+are painted at one clock reading: from the frame's first reading of the host's animation clock (`GetAnimationTickMs`, which
+between paced samples otherwise runs on at real time) until its reference is painted, the clock holds at that reading, unless a
+test clock already holds it. The hold takes no reading of its own: reading a paced clock raises its floor, so an earlier read
+would move the clock where an unverified frame does not. The one difference left: a later reading in the same frame (a
+catch-up tick, a control's `Paint` placing its motion) returns the first reading where an unverified frame would read a later
+time. The hold is keyed by host and restored on every exit from the frame, so another host's frame inside it reads its own clock.
+
+A partial frame redraws only its dirty rectangles and presents them with `Present1`; the presented frame stays correct
 because the runtime copies the previous frame's updated areas into the buffer being presented, and only a reader of the
-back buffer before `Present` (a debug capture) can see older content outside the rectangle.
-This is observed, not assumed. `TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnWarp` and
+back buffer before `Present` (a debug capture) can see older content outside the rectangles.
+This is observed, not assumed. `TestPartialPresentBufferHistoryOnWarp` and `...OnHardware` (WindowHost suite) present a full
+frame and then four partial frames over four disjoint rectangles: before each `Present` the back buffer is the frame before
+last, stale exactly in the rectangle the previous frame repainted, and after each the presented image has 0 differences. `TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnWarp` and
 `...OnHardware` (WindowHost suite) present a full frame, a partial frame over rectangle A and one over an overlapping
 rectangle B through `DebugRenderDirtyRectForTest`, and read the image the compositor shows with the non-activating
 presented-image capture (`Tests/Support/Support.Tests.PresentedWindowCapture.h`). In both presentation modes, on WARP
@@ -440,3 +850,140 @@ of an idle individual host. Transitions and tooltip show/hide deadlines ([toolti
 hides a newly scheduled tooltip at once because its previous tick is stale, nor holds a transition still because the
 dispatcher lost a stall beyond its hitch clamp. An embedded host's clock is its own timeline
 ([embedded D3D11](Rendering_EmbeddedD3D11.md)).
+
+### Shared device stack
+
+Native hosts and popups on one thread share that thread's native device stack: the D3D11 device and immediate context, the
+DXGI factory, the Direct2D factory and device, the DirectWrite factory and the DirectComposition device. An attachment
+creates it when the thread has none; the last native detach releases it, unless at least one `EmbeddedHost` is attached
+on the thread (W2.4, budget `G10`). Then the stack is kept, so the next native popup the application opens (a menu)
+creates no device. A kept stack is released when the last such `EmbeddedHost` detaches and no native host is attached, at
+thread exit (not during process shutdown, which leaves graphics objects to `ExitProcess`), and by its retained-resource
+drop (registry row `SharedDeviceStack.retained`, which counts it only while no native host uses it and releases it only
+then), and by `ReleaseRetainedNativeDeviceStack()`, which an application calls on the thread to give the memory back (it does nothing while a native host is attached).
+
+It is also released after it has been idle (developer's decision of 1 December 2026): 30 seconds after the last native
+attachment on the thread went while the stack stayed kept, if no native attachment registered since, DxUi releases exactly
+what `ReleaseRetainedNativeDeviceStack()` releases. The idle time is an internal constant, not a setting. The deadline is one
+one-shot timer of the thread's native wake source (the dispatcher's message-only window, the one that wakes native hosts
+for their deadlines), armed when the last native attachment goes and the stack stays kept, and cancelled when a native
+attachment registers, by `ReleaseRetainedNativeDeviceStack()` and the retained-resource drop, when the last `EmbeddedHost`
+of the thread detaches or is destroyed, and at thread exit. It is never periodic: with no kept stack, and once the deadline
+has fired or been cancelled, nothing is armed and the thread has no wake from it. It runs on the stack's thread through that
+thread's message dispatch, so a native attachment made on the thread before it runs (even one the firing itself causes)
+holds the stack and it releases nothing; it runs no callback after its owner is gone. A thread that dispatches no messages
+never runs it and keeps the stack as without the idle release, until one of the other releases above. Consequences: native
+popups closer together than the idle time still create no device (`G10` keeps its meaning for them); the first popup after
+an idle release creates one stack again, and its first frame takes about 105 ms on the hardware measured against about
+1.5 ms on a kept stack (W2.4's probe; about 101 ms against 5 to 6 ms in DxUi, from the attach with window creation to the
+first frame rendered for the show). Nothing listens for a device loss while the stack is idle: a kept stack whose
+device was removed is released at the idle deadline at the latest, and the next native attachment that finds it before then
+replaces it, so the session after a device loss creates exactly one stack; one made under the other device policy
+(`forceWarp`) is replaced too, as if there were none, since the final attachment released that policy. Nothing is created early: a thread that never attaches a
+native host never has a stack. At most one stack exists per thread. The stack stays native-host state: an `EmbeddedHost`
+never draws its surface with it, and its own `ReplaceDevice` does not affect it
+([embedded D3D11](Rendering_EmbeddedD3D11.md#graphics-and-lifetime)). What a kept stack costs and saves is in the
+[performance contract](../Core/Core_PerformanceAndResources.md#retained-native-device-stack). Tests:
+`Controls.Tests.SharedDeviceStack.cpp` (WindowHost suite).
+
+### Video memory
+
+Plan item `W9.2`. A native host owns its swap chain, its back-buffer target, its Direct2D device context and, in
+`CompositionSwapChain` mode, its DirectComposition target and visual. It shares the thread's
+[shared device stack](#shared-device-stack) with every other native host and popup on the thread. That stack is DxUi's own
+device: no application resource lives on it. It is the only device DxUi ever trims. An application's device is never
+trimmed (see [embedded D3D11](Rendering_EmbeddedD3D11.md#video-memory)).
+
+When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or really hidden (`WM_WINDOWPOSCHANGED` with
+`SWP_HIDEWINDOW` and the window no longer visible), the host gives its video memory back, in this order:
+
+1. In `CompositionSwapChain` mode its visual's content is set to none and committed, so the visual no longer keeps the
+   chain alive.
+2. It releases its chain, target and frame pacer, as a zero-size host does. Its Direct2D device context and brushes stay.
+3. It submits the chain's destruction with a `Flush` of the shared stack's immediate context after the release, on every
+   path: Direct3D destroys a released object only at a flush, and the flush inside the release runs before the chain is
+   released. When step 4 runs, its `Flush` is that flush and none is added.
+4. If no native host of the thread still holds a swap chain (every window minimized, hidden or closed, no popup open), it
+   trims the shared stack: `ID2D1Device::ClearResources(0)`, `ClearState` and `Flush` on the stack's immediate context,
+   then `IDXGIDevice3::Trim`. A visible host or an open popup on the thread keeps the stack untrimmed, so it never loses
+   Direct2D's caches between two of its frames; the host then makes step 3's `Flush` alone, with no `ClearState` and no
+   `Trim`. What a popup retains (W2.4) holds its own references and survives the trim; the stack itself is kept.
+
+A host releases once for each time it is unseen: a host that has released stays released, and a hide of an already
+minimized window, a show that leaves it minimized and a repeated hide release, flush and trim nothing, until the host has a
+swap chain again. Every flush is on DxUi's own context, never on an application's device.
+
+A release whose step 4 was skipped because another host of the thread held a chain is owed that trim. When the last host
+of the thread holding a chain lets it go by closing (its detach, `WM_NCDESTROY` included) while an owed host is still
+minimized or hidden, the trim is made then, once for every owed host. A host shown again (a new chain) or a trim made
+meanwhile settles what it was owed; a process-exit detach trims nothing.
+
+Nothing a message delivered while the host is inside its frame does takes away what that frame uses. The frame is in
+flight from the moment its resources are ensured until its render returns; a message can reach the host meanwhile through
+anything the frame re-enters (a control's `Paint` that hides, minimizes, resizes or destroys its own window, a sent
+message, a nested message pump). As with a whole-frame requirement raised while a frame runs (it is the next frame's), what
+such a message asks for is recorded and carried out when the frame has ended: the unseen release (only if the window is
+still minimized or hidden then), the discard of the chain and target (a zero size, a detach, a device loss), the discard of
+the device resources (a detach, a device loss) and the target a DPI change lets go. While any of these is owed, the frame
+ends without presenting, as a frame whose tree changed under its paint does, so it never presents through a chain that no
+longer exists and the next frame is whole. A detach during the frame also keeps the tree that frame paints until it ends. A
+render asked for during the frame (a nested `WM_PAINT`, a capture) begins no second frame on the same target: its region is
+invalidated again when the frame ends and painted by a frame of its own. Only a frame drawing an initial root-child batch is
+abandoned by such a render: as stated for that batching, it submits no further batch, publishes no capture and presents
+nothing, and the next whole frame starts a new batch sequence; any other frame goes on and presents. While the frame is in
+flight `EnsureSizeDependentResources` neither creates, resizes nor discards anything. After a hide or minimize made inside a frame
+the window holds what any hide or minimize holds, and the show presents a whole frame.
+
+Before W9.2 a minimized window's chain was already released (its client area is 0x0, so the zero-size rule applied), but
+its destruction was never submitted: the `Flush` after the release is what returns it (whatever the trim then does). DxUi releases the
+chain and what Direct2D caches without a reference. What stays is the device's own: a D3D11 device that has presented
+keeps a floor of local video memory until it is destroyed, whatever the window size. The floor depends on the adapter and
+its driver, and DxUi promises no figure for it (the receipt records the hardware measured; WARP reports 0). Releasing
+the stack's Direct2D device too would return only Direct2D's last share (measured: 135,168 B).
+
+Not built (option A of W9.2): destroying the stack when the last chain goes. It would bring a minimized window to 0, but
+every restore would then recreate the stack for every native host and popup of the thread, as after a device loss (W2.4
+measured about 105 ms from attach to the first presented frame without a stack against about 1.5 ms with one, on
+hardware). The developer decided on 29 November 2026: "Keep the device". The stack therefore stays alive while every window is minimized.
+
+A real hide now holds the host's [frame schedule](#frame-schedule) at once, as a minimize does (before W9.2 a host hidden
+with `SW_HIDE` noticed it at its next wake): releasing the chain therefore hands no every-frame request to a timer.
+
+The release runs only on those two messages. It arms no timer and no wait, and a minimized or hidden host still wakes
+for nothing ([frame schedule](#frame-schedule)). A redraw-blocked window keeps its chain. `WM_SETREDRAW TRUE` after
+a redraw block requests a whole repaint so that changes made while redraw was suppressed reach the window.
+A child host whose top-level window is minimized keeps its chain too: it receives no message at the restore, so it
+could not present a frame in time. Both are stated limits, measured in the
+[receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md).
+
+The restore (`WM_SIZE` restored or maximized) and the show invalidate the whole window. A show made with `ShowWindow`
+sends `WM_SHOWWINDOW`; a show made with `SetWindowPos(SWP_SHOWWINDOW)` sends no `WM_SHOWWINDOW` and is handled through
+`WM_WINDOWPOSCHANGED`, which invalidates a window that holds no chain even where the show exposes nothing. The render that
+follows creates the chain again at the current client size and DPI and presents a whole frame: a new chain sets the
+whole-frame rule (`_forceFullPresentAfterBufferReset`), whatever region the paint names. A hidden window kept its chain
+before W9.2, so a show after a hide cost nothing; now it costs a chain creation and a whole frame, and an application that
+hides and shows a window often pays that on every show (the receipt measures it). A composition chain becomes its
+visual's content, in one commit, after its first `Present` with result `S_OK`. Each chain has its own first-frame and
+commit state. A recovery timer for an earlier chain or attachment cannot advance the new one. A commit that fails arms the
+[recovery retry](#shared-device-stack) (one frame, doubling to one second); the retry commits again and asks for a frame, so an idle window
+does not wait for another invalidation. Until a commit succeeds the visual shows nothing of the new chain (the
+diagnostics-only seam that injects the failure makes no `SetContent` and no `Commit`, so a test sees exactly that). A restore to another size, a
+DPI change while minimized and a device loss while minimized take the same path. A failed creation at the restore leaves
+no chain: an ordinary failure is retried at the next paint, a device loss takes the
+[device-loss path](#shared-device-stack) and its recovery retry.
+
+What a restore costs: one swap-chain creation, which a minimized host already paid before W9.2 (a minimized window's
+client area is 0x0, so the zero-size rule released the chain), and, after a trim, the Direct2D resources the first frame
+creates again. A shown idle window is not trimmed: the measured cost of the next frame is in the receipt.
+
+Direct2D's texture caches on the shared stack are capped at 32 MiB (`ID2D1Device::SetMaximumTextureMemory`): Direct2D
+purges its image caches and cached texture allocations once they pass that, instead of at its default. The cap is per
+thread's device, not per window: every native host and popup of the thread shares it, so an application with many
+windows on one thread shares 32 MiB of Direct2D caches among them. The receipt records the steady-state use of the
+heaviest fixtures under it.
+
+`QueryNativeVideoMemory` reports the process's local and non-local usage and budget on the adapter of the calling thread's
+stack, for receipts and an application's own budget decisions. A software adapter (WARP) reports zero usage. DxUi
+registers for no budget-change notification: it would need a wait armed while the window is idle. Work counters
+`memory.swapChainsReleasedUnseen`, `memory.deviceTrims`, `memory.direct2dClears` and `memory.immediateContextFlushes`
+count the work. Tests: `Controls.Tests.VideoMemory.cpp` (WindowHost suite).

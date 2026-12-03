@@ -109,7 +109,9 @@ tables under a frame-rate-first priority, which the performance contract records
 [paired runs](../Measurements/ReviewFollowUps/2026-09-29/paired-local/README.md). The
 [reliability follow-ups](../Specs/Plans/Done/ReliabilityAndFollowUps_2026-09-30.md) release a grid's layouts when it
 stops painting; their [six-run paired set](../Measurements/ReliabilityAndFollowUps/2026-09-30/paired-local/README.md)
-is the first judged by the rank-test verdict.
+is the first judged by the rank-test verdict. Since plan item `W9.4`, a single-line cell keeps the glyph runs captured
+from its layout instead of the layout ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)): 575 B
+per visible cell on `FX9`, against 13,091 B before, with the same pixels and the same layouts created per frame.
 
 ## Run and compare
 
@@ -345,6 +347,17 @@ frame. A hover frame of the ComplexUi fixture (`FX5`) creates no text layout. Th
 [contract](../Specs/Core/Core_PerformanceAndResources.md#retained-text-layouts) states the key, the bound, what releases
 the layouts and the oracle that proves they draw exactly what `DrawText` draws; `--test-retained-text-layouts` runs the gate.
 
+Popups keep what their surface draws with: an open `ComboBox` list or menu popup makes its shadow masks and effects,
+its backdrop's clip, its blurred backdrop (one bitmap) and its gradients once and reuses them until the popup's size,
+capture, theme, DPI or device changes. A steady popup frame (a hover or keyboard step) creates none of them and blurs
+nothing; only a `Solid` `ComboBox` list, drawn over the view's content, still runs its two shadow passes, because no
+retained form of them gives its exact pixels. Keeping the blur also makes a frame that repaints a region over a blurred popup
+identical to a whole frame. A menu popup renders once per open. `PaintTransientSurface` keeps its backdrop's clip and
+blurred capture in your `TransientSurfaceBackdrop`; `SetCapture`, `Reset` and `ReleaseRetainedBlur` release them. The
+[contract](../Specs/Core/Core_PerformanceAndResources.md#popup-surfaces) states the keys and releases;
+`DxUi.EmbeddedTests.exe --test-popup-surfaces` compares the frames with the code before W2.4
+([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)).
+
 ```powershell
 # The ComplexUi work receipt: per-frame counters for 40 clean and 40 dirty frames, with the C++ allocation sink.
 .\.build\x64\Release\DxUi.EmbeddedTests.exe --test-work-counters .build\work-counters.json
@@ -392,8 +405,9 @@ Timing stays "not measured" unless it comes from `performance-timing.ps1` on a h
 100 times with the keyboard, an open/close cycle and ten menu sessions in an embedded-only application) is built but
 interactive only, because a menu takes the foreground: ordinary runs print `FX4: interactive, not run`, and it runs only
 with the person's agreement, under the desktop lease (`test.ps1 -Interactive -Suites Menu -Tests
-TestPerformanceFixtureFx4IsDeterministic`, `performance-fixtures.ps1 -Fixture FX4 -Interactive`). It has not run yet; see
-its [run sheet](../Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md). See the receipts of
+TestPerformanceFixtureFx4IsDeterministic`, `performance-fixtures.ps1 -Fixture FX4 -Interactive`). Each of its steps
+renders the popup within the step while the popup's host holds its frame-latency credit, so the paced popup never defers a
+step's paint to a later one; see its [run sheet](../Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md). See the receipts of
 [FX1](../Measurements/PerformanceAndMotion_2026-11-13/FX1/README.md), [FX2](../Measurements/PerformanceAndMotion_2026-11-13/FX2/README.md),
 [FX3](../Measurements/PerformanceAndMotion_2026-11-13/FX3/README.md), [FX5](../Measurements/PerformanceAndMotion_2026-11-13/FX5/README.md) and
 [FX14](../Measurements/PerformanceAndMotion_2026-11-13/FX14/README.md), the
@@ -405,7 +419,13 @@ builds, records and bytes per mutation with no UI Automation client and with one
 `Splitter` drag, and the units a word walk over a 64 Ki-unit document visits; its "client" is the client gate's test
 switch, so no count depends on when events arrive. It also counts copies of its document (`cppLargeAllocations`): since
 the text-provider change (`W8.4`) a word step copies none and the 64-step walk visits about 1,600 units, where every step
-used to rescan the document from its start (2.1 million units). `FX7` composes and commits ten syllables through the production text
+used to rescan the document from its start (2.1 million units). Since incremental publication (`W8.2`, [receipt](../Measurements/PerformanceAndMotion_2026-11-13/W8.2/README.md))
+a `Slider` step re-reads one record and builds no whole window, and the `Splitter` drag builds once, at its release. A
+layout that moves every control still costs a publication that rebuilds every bounding rectangle (about 11 ms on a
+2,000-control form), so geometry-only publications are published at most once per 100 ms and once when the layout settles.
+Since the build-cost change (`W8.3`, [receipt](../Measurements/PerformanceAndMotion_2026-11-13/W8.3/README.md)) a whole
+build reads labels from an index, tests control types without `dynamic_cast` and shares text controls' text, and a scroll
+moves its scroll scope instead of every rectangle. `FX7` composes and commits ten syllables through the production text
 store in a 64 Ki-unit `TextField` and `RichTextEditor`, one TSF lock per step, and counts the copies of the document
 (`cppLargeAllocations`). `FX13` idles an application for 60 simulated seconds with nothing armed and with a focused
 caret, then hides it; its cold start to the first presented frame is a separate real-time receipt. See the
@@ -475,6 +495,34 @@ The committed receipt is the retained form, about 43 KB per calibration; the ful
 stays under `.build/reports/frame-timing/raw/`, and `Tools/Convert-FrameTimingReceipt.ps1` converts an existing full
 receipt, refusing if any judged value would change.
 
+### Where a frame's time goes
+
+`performance-attribution.ps1` records, on a hardware adapter, where the UI thread's frame time goes on `FX5`, `FX3` and
+`FX12` at 1920x1080 and 3840x2160: frame CPU and GPU time from the timing method above; the time inside `EndDraw`,
+Direct2D draw calls and DirectWrite layout creation, measured through the test-only counting wrappers, with DxUi's own
+code as the rest of preparation; the share of sampled CPU by module (DxUi, `d2d1`, `dwrite`, `d3d11` and the driver,
+runtime, system); and the window host's `Present` time. The module shares come from sampling inside the test process, so
+no kernel-trace rights are needed; the run records whether kernel sampling would have been allowed. It reads the power
+scheme without switching it, refuses a receipt unless High performance is active and the machine is quiet, measures a pass
+again when other processes disturbed it or its frames did no work, and keeps per-frame data in the build tree:
+
+```powershell
+# The two cases the W0.7 decision rule reads first (about 3 minutes), then the rest, reusing their clean passes:
+./performance-attribution.ps1 -Purpose Receipt -CaseSet Decision
+./performance-attribution.ps1 -Purpose Receipt -SkipBuild -ResumeFrom .build/reports/frame-attribution/Receipt-Hardware-<utc>
+# Or the whole receipt at once: about 15 minutes on a quiet machine (18 cases, three 10 s passes each, plus scene builds).
+./performance-attribution.ps1 -Purpose Receipt
+# Exercise the method on WARP or under load, without a receipt:
+./performance-attribution.ps1 -Purpose Smoke -Adapter Warp -Seconds 1 -IdlePreflight Record
+```
+
+The method and its limits are in [the performance contract](../Specs/Core/Core_PerformanceAndResources.md#hardware-attribution-method).
+
+The first receipt (23 November 2026, RTX 5080; [README and tables](../Measurements/PerformanceAndMotion_2026-11-13/W0.7/README.md))
+measures budget `G5`, a full repaint of the 2,000-control screen at 4K (`FX12@uhd-192dpi`): 9.5 ms of UI-thread CPU and
+11.6 ms of GPU busy time against at most 4 ms of CPU with GPU below CPU, so `G5` is not met. About 94% of that frame is spent
+inside Direct2D calls.
+
 ## Trace provider
 
 DxUi writes a [TraceLogging](https://learn.microsoft.com/en-us/windows/win32/tracelogging/trace-logging-about) provider
@@ -526,13 +574,17 @@ The ETW header adds the process, thread and session time. Fields are written in 
 | `Composite` | frame | `Frame`, `Input`, `Qpc` | An `EmbeddedHost::Composite` draws the prepared surface. |
 | `Wake` | wake | `Source` (UInt8), `Qpc` | DxUi takes a turn on the owner thread because something woke it. |
 | `HitReuseOff` | input | `Qpc` | A host stops reusing pointer hit results: the first control whose hit testing it cannot see attached (`ControlHost::DebugGetFirstUnreportedHitControlType` names it). |
+| `InputDispatched` | input | `Frame` (UInt64), `Input` (UInt64), `Kind` (UInt8), `FirstInput` (UInt64), `Moves` (UInt32), `OwesFrame` (Boolean), `FirstArrivalQpc` (UInt64), `LastArrivalQpc` (UInt64), `Qpc` | A `WindowHost` dispatches a pointer move to its controls ([pointer-move pacing](../Specs/Rendering/Rendering_Win32Host.md#pointer-move-pacing)): `Input` is the latest move dispatched, `FirstInput` the first move it absorbed while a frame was in flight, `Moves` how many moves it stands for, `FirstArrivalQpc` and `LastArrivalQpc` when the first and the latest arrived, `OwesFrame` whether it left a frame to render. `Frame` is the host's next frame. |
+| `FramePaced` | frame | `Frame` (UInt64), `Source` (UInt8), `TargetQpc` (UInt64), `SampleQpc` (UInt64), `PeriodQpc` (UInt64), `Clamped` (Boolean), `Qpc` | A paced `WindowHost` frame samples its animation time ([frame pacing](../Specs/Rendering/Rendering_Win32Host.md#frame-pacing)): `TargetQpc` is the compositor's target time the frame's present is predicted for (0 without statistics), `SampleQpc` the time the animation sample stands for (the target unless clamped or fallen back), `PeriodQpc` the refresh period, `Clamped` whether the hitch clamp shortened the step. `Frame` is the frame the sample is for. |
 
 `Kind`: 1 pointer move, 2 pointer down (any button, double clicks included), 3 pointer up, 4 wheel, 5 key down, 6 key up,
 7 character, 8 pointer leave and 9 pointer cancel (embedded dispatch only). `Reason`: 1 invalidate (a control or the host
 changed what the view shows), 2 visibility (shown again), 3 recovery (a device or resource retry), 4 continuation
 (content preparation continues, or the view changed during its own preparation), 5 input wake (embedded: the request an
-input dispatch deferred until it returned). `Source`: 1 animation timer, 2 `EmbeddedHost::AdvanceAnimation`, 3 menu
-submenu-hover timer, 4 `WM_PAINT`.
+input dispatch deferred until it returned). `Source` of `Wake`: 1 animation timer, 2 `EmbeddedHost::AdvanceAnimation`, 3 menu
+submenu-hover timer, 4 `WM_PAINT`, 5 a paced-frame message, 6 the paced skip timer. `Source` of `FramePaced`: 1 compositor
+statistics, 2 fallback to the current time, 3 a test's animation clock. A paced frame samples its target time when
+`Source` is 1, `Clamped` is false and `SampleQpc` equals `TargetQpc`; the animation clock itself has 1 ms resolution.
 
 ### Input to present
 
@@ -541,6 +593,23 @@ preparation records the newest input the host had received when it began, and it
 `Composite` carry that number. So the present that first shows input *N* is the first `Present` (or `Composite`) on the
 same host whose `Input` is at least *N*, and input-to-present is the difference of their `Qpc` values divided by the
 `QueryPerformanceFrequency`. `FrameRequested.Frame` names the frame that will satisfy the request.
+
+A paced `WindowHost` dispatches at most one pointer move per presented frame: moves that arrive while a frame is in flight
+are merged into one dispatch at the next frame. For pointer moves, measure from `InputDispatched`: the present that shows it
+is the first `Present` whose `Input` reaches its `Input`, and input-to-present is taken from its `FirstArrivalQpc`, the first
+move it absorbed, so the wait for the frame in flight is counted (from `LastArrivalQpc` it would be hidden). Counting
+`InputDispatched` events with `OwesFrame` between consecutive `Present` events checks the one-per-frame rule.
+
+The hardware measurement (plan item W3.7, budget `G8`) runs the `FX3` grid in a `WindowHost` under a stream of pointer moves
+and writes `.build/w37/input-to-present-<refresh>hz.json` with the p50 and p99 from the first and from the latest move. On a
+quiet machine with a hardware adapter, at each refresh rate to judge (60 and 144 Hz):
+
+```powershell
+$env:DXUI_W37_HARDWARE_GATE = '1'
+.\test.ps1 -Configuration Release -Suites WindowHost -Tests TestPointerPacingInputToPresentOnHardware
+```
+
+Without the variable the test records the evidence and judges nothing; on WARP it reports a capability skip.
 
 Numbers advance only while something listens, so a second session in the same process continues where the first one
 stopped; compare numbers within one host and one session. An embedded

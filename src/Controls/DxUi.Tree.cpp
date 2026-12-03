@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Support/Diagnostics.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 namespace DxUi
@@ -19,6 +20,10 @@ namespace DxUi
 namespace
 {
 using TreeModelQueryGuard = BorrowedControlModelGuard<Tree, ITreeModel>;
+
+// A row's text boxes have the row's nominal size wherever the row is drawn (W6.3's stable layout box); off, as before, their
+// size is bottom - top of the row's positions (Detail::SetTreeNominalTextBoxForTest).
+bool g_treeNominalTextBox = true;
 
 constexpr float kTreeBadgeMinWidthDip           = 28.0f;
 constexpr float kTreeBadgeMinHeightDip          = 16.0f;
@@ -214,8 +219,13 @@ void DrawTreeRow(ControlHost& host,
                  float alpha,
                  FlowDirection flowDirection,
                  const std::optional<Tree::TypographyOverride>& typographyOverride,
-                 bool neutralDecorations) noexcept
+                 bool neutralDecorations,
+                 const TreeItemLayoutMetrics* nominal) noexcept
 {
+    // With `nominal` (the same item's metrics at a row top of 0), each text box is drawn at its place in `layout` with its size
+    // in `nominal`: the row's resting size, not bottom - top of two moved positions (Tree::Paint, stable layout box).
+    const auto origin  = [](const D2D1_RECT_F& rect) noexcept { return D2D1::Point2F(rect.left, rect.top); };
+    const auto boxSize = [](const D2D1_RECT_F& rect) noexcept { return D2D1::SizeF(rect.right - rect.left, rect.bottom - rect.top); };
     // A row fading in or out draws its faded colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(host, alpha < 1.0f);
     const TreeResolvedRowVisuals rowVisuals =
@@ -242,25 +252,38 @@ void DrawTreeRow(ControlHost& host,
 
     if (layout.hasExpander)
     {
-        DrawDisclosureChevron(host,
-                              layout.expanderRect,
-                              expanderProgress,
-                              WithAlpha(rowVisuals.expander, alpha),
-                              flowDirection == FlowDirection::RightToLeft ? ChevronDirection::Left : ChevronDirection::Right);
+        const ChevronDirection collapsed = flowDirection == FlowDirection::RightToLeft ? ChevronDirection::Left : ChevronDirection::Right;
+        if (nominal)
+            DrawDisclosureChevron(
+                host, layout.expanderRect, boxSize(nominal->expanderRect), expanderProgress, WithAlpha(rowVisuals.expander, alpha), collapsed);
+        else
+            DrawDisclosureChevron(host, layout.expanderRect, expanderProgress, WithAlpha(rowVisuals.expander, alpha), collapsed);
     }
 
     if (layout.hasIcon)
     {
         const D2D1_COLOR_F iconColor = WithAlpha(rowVisuals.icon, alpha);
-        DrawCenteredText(host,
-                         item.iconText,
-                         layout.iconRect,
-                         ResolveIconTextFontRole(item.iconText),
-                         iconColor,
-                         DWRITE_TEXT_ALIGNMENT_CENTER,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         false,
-                         flowDirection);
+        if (nominal)
+            DrawCenteredTextBox(host,
+                                item.iconText,
+                                origin(layout.iconRect),
+                                boxSize(nominal->iconRect),
+                                ResolveIconTextFontRole(item.iconText),
+                                iconColor,
+                                DWRITE_TEXT_ALIGNMENT_CENTER,
+                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                false,
+                                flowDirection);
+        else
+            DrawCenteredText(host,
+                             item.iconText,
+                             layout.iconRect,
+                             ResolveIconTextFontRole(item.iconText),
+                             iconColor,
+                             DWRITE_TEXT_ALIGNMENT_CENTER,
+                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                             false,
+                             flowDirection);
     }
 
     if (layout.hasBadge)
@@ -270,15 +293,27 @@ void DrawTreeRow(ControlHost& host,
         else
         {
             DrawRoundedRect(host, layout.badgeRect, WithAlpha(rowVisuals.badgeFill, alpha), transparent, 9.0f);
-            DrawCenteredText(host,
-                             item.badgeText,
-                             layout.badgeRect,
-                             FontRole::Small,
-                             WithAlpha(rowVisuals.badgeText, alpha),
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                             false,
-                             flowDirection);
+            if (nominal)
+                DrawCenteredTextBox(host,
+                                    item.badgeText,
+                                    origin(layout.badgeRect),
+                                    boxSize(nominal->badgeRect),
+                                    FontRole::Small,
+                                    WithAlpha(rowVisuals.badgeText, alpha),
+                                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                    false,
+                                    flowDirection);
+            else
+                DrawCenteredText(host,
+                                 item.badgeText,
+                                 layout.badgeRect,
+                                 FontRole::Small,
+                                 WithAlpha(rowVisuals.badgeText, alpha),
+                                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                 false,
+                                 flowDirection);
         }
     }
 
@@ -295,8 +330,26 @@ void DrawTreeRow(ControlHost& host,
         if (dc && format)
         {
             if (auto* brush = host.GetSolidBrush(textColor))
-                DrawHostText(host, dc, item.text, format, layout.textRect, brush, kTextDrawOptions);
+            {
+                if (nominal)
+                    DrawHostText(host, dc, item.text, format, origin(layout.textRect), boxSize(nominal->textRect), brush, kTextDrawOptions);
+                else
+                    DrawHostText(host, dc, item.text, format, layout.textRect, brush, kTextDrawOptions);
+            }
         }
+    }
+    else if (nominal)
+    {
+        DrawCenteredTextBox(host,
+                            item.text,
+                            origin(layout.textRect),
+                            boxSize(nominal->textRect),
+                            FontRole::Body,
+                            textColor,
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                            false,
+                            flowDirection);
     }
     else
     {
@@ -313,6 +366,14 @@ void DrawTreeRow(ControlHost& host,
 }
 
 } // namespace
+
+namespace Detail
+{
+void SetTreeNominalTextBoxForTest(bool enabled) noexcept
+{
+    g_treeNominalTextBox = enabled;
+}
+} // namespace Detail
 
 std::optional<size_t> ITreeModel::FindVisibleItemById(uint64_t itemId) const noexcept
 {
@@ -546,6 +607,7 @@ void Tree::UpdateReorderDrop(ControlHost& host, D2D1_POINT_2F point) noexcept
 
 Tree::Tree()
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Tree);
     SetFocusable(true);
 }
 
@@ -1403,6 +1465,14 @@ void Tree::Paint(ControlHost& host) const
     // Reduced motion schedules no frames, so it never paints a transition: the rows stand in their final places at once.
     const bool animateTreeExpansion                 = ! theme.reducedMotion && HasActiveTreeExpansionAnimation();
     const std::optional<size_t> hoveredVisibleIndex = _hoveredVisibleIndex;
+    // Whether this paint draws a row whose chevron still turns (W3.4): only those keep the Tree's ticks.
+    bool paintedTurningChevron = false;
+    const auto isTurning       = [this, nowTickMs, &theme](uint64_t itemId) noexcept
+    {
+        return ! theme.reducedMotion && std::ranges::any_of(_expanderAnimations, [itemId, nowTickMs](const ExpanderAnimationState& animation) noexcept {
+            return animation.itemId == itemId && ElapsedTickMs(animation.startTickMs, nowTickMs) < _treeExpanderAnimationDurationMs;
+        });
+    };
     TreeItemData item;
     const VisibleSpan span =
         ComputeVisibleSpan(static_cast<uint64_t>(itemCount), _rowHeightDip, _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
@@ -1451,7 +1521,7 @@ void Tree::Paint(ControlHost& host) const
             }
         }
 
-        const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, rowTopDip, item);
+        const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, contentRect, rowTopDip, item);
         if (! guard.IsCurrent())
         {
             if (dc)
@@ -1468,6 +1538,8 @@ void Tree::Paint(ControlHost& host) const
         const bool hovered           = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
         const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
         const float expanderProgress = theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
+        paintedTurningChevron        = paintedTurningChevron || isTurning(item.id);
+        const auto nominal           = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
         DrawTreeRow(host,
                     theme,
                     layout,
@@ -1481,7 +1553,8 @@ void Tree::Paint(ControlHost& host) const
                     rowAlpha,
                     GetFlowDirection(),
                     _typographyOverride,
-                    _appearance.neutralDecorations);
+                    _appearance.neutralDecorations,
+                    g_treeNominalTextBox ? &nominal : nullptr);
     }
 
     if (animateTreeExpansion && _treeExpansionAnimation.has_value() && ! _treeExpansionAnimation->toExpanded)
@@ -1507,7 +1580,7 @@ void Tree::Paint(ControlHost& host) const
                 const float rowTopDip    = Lerp(beforeTopDip, collapseTargetTopDip, progress);
                 if (rowTopDip + _rowHeightDip <= contentRect.top || rowTopDip >= contentRect.bottom)
                     continue;
-                const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, rowTopDip, removedItem);
+                const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, contentRect, rowTopDip, removedItem);
                 if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
                 {
                     continue;
@@ -1517,6 +1590,8 @@ void Tree::Paint(ControlHost& host) const
                 const bool current           = _focusedItemId && _focusedItemId.value() == removedItem.id;
                 const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
                 const float expanderProgress = theme.reducedMotion ? 0.0f : GetExpanderProgress(removedItem.id, false, nowTickMs);
+                paintedTurningChevron        = paintedTurningChevron || isTurning(removedItem.id);
+                const auto nominal           = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, removedItem) : TreeItemLayoutMetrics{};
                 DrawTreeRow(host,
                             theme,
                             layout,
@@ -1530,13 +1605,21 @@ void Tree::Paint(ControlHost& host) const
                             1.0f - progress,
                             GetFlowDirection(),
                             _typographyOverride,
-                            _appearance.neutralDecorations);
+                            _appearance.neutralDecorations,
+                            g_treeNominalTextBox ? &nominal : nullptr);
             }
         }
     }
     if (dc)
     {
         dc->PopAxisAlignedClip();
+    }
+    // A turning chevron shown again (its row scrolled back or expanded into view) asks for the ticks it went without.
+    if (std::exchange(_paintedTurningChevron, paintedTurningChevron) != paintedTurningChevron && paintedTurningChevron)
+    {
+        RequestMotionTicks(host);
+        if (! guard.IsCurrent())
+            return;
     }
 
     if (_reorderDrop.has_value() && dc)
@@ -1584,6 +1667,33 @@ void Tree::Paint(ControlHost& host) const
     }
 }
 
+void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Every Tree motion is computed from its start on the host's clock and changes pixels only (W3.4): it lands when the last
+    // of them settles. Chevrons count only while the last paint drew a turning one (Tick keeps no frames for the others).
+    loop         = false;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    if (_paintedTurningChevron)
+    {
+        for (const ExpanderAnimationState& animation : _expanderAnimations)
+            settleTickMs = (std::max)(settleTickMs, animation.startTickMs + _treeExpanderAnimationDurationMs);
+    }
+    if (HasActiveTreeExpansionAnimation())
+        settleTickMs = (std::max)(settleTickMs, _treeExpansionAnimation->startTickMs + _treeExpansionAnimationDurationMs);
+    if (_verticalScrollbarAnimation.active)
+        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
+}
+
+void Tree::RequestMotionTicks(ControlHost& host) const noexcept
+{
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    StateMotion(host, loop, settleTickMs);
+    MotionScheduleAccess::Request(host, *this, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+}
+
 bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     if (host.GetTheme().reducedMotion)
@@ -1595,19 +1705,22 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
 
     bool hasActiveAnimation = false;
     bool needsFinalRepaint  = false;
-    auto animationIt        = _expanderAnimations.begin();
+    // A chevron the last paint did not draw (its row collapsed away or scrolled out of the viewport) needs no frames (W3.4):
+    // it is computed from its stamp, and the paint that shows its row again asks for ticks if it still turns.
+    const bool chevronsPainted = _paintedTurningChevron;
+    auto animationIt           = _expanderAnimations.begin();
     while (animationIt != _expanderAnimations.end())
     {
         // A chevron turns for its whole duration from its stamp. The tick at its start (the first after a pause in ticking)
         // shows its first frame rather than ending it.
         if (ElapsedTickMs(animationIt->startTickMs, nowTickMs) < _treeExpanderAnimationDurationMs)
         {
-            hasActiveAnimation = true;
+            hasActiveAnimation = hasActiveAnimation || chevronsPainted;
             ++animationIt;
             continue;
         }
 
-        needsFinalRepaint = true;
+        needsFinalRepaint = needsFinalRepaint || chevronsPainted;
         animationIt       = _expanderAnimations.erase(animationIt);
     }
 
@@ -1653,6 +1766,7 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         const float thumbHeight = (std::max)(0.0f, thumb.bottom - thumb.top);
         const float available   = (std::max)(0.0f, (track.bottom - track.top) - thumbHeight);
         const float extent      = GetVerticalScrollableExtent();
+        const float scrollStart = _verticalScrollDip;
         if (! guard.IsCurrent())
             return false;
         if (available > 0.0f && extent > 0.0f)
@@ -1667,7 +1781,7 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         host.ClearTooltip();
         if (! guard.IsCurrent())
             return true;
-        Invalidate(host);
+        InvalidateScrollbar(host, _verticalScrollDip != scrollStart);
         return true;
     }
 
@@ -1851,6 +1965,7 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 
     if (hit.zone == HitZone::VerticalScrollbar)
     {
+        const float scrollStart = _verticalScrollDip;
         if (hit.onScrollbarThumb)
         {
             const D2D1_RECT_F thumb = GetVerticalThumbHitRect();
@@ -1879,7 +1994,7 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
         }
         if (! guard.IsCurrent())
             return true;
-        Invalidate(host);
+        InvalidateScrollbar(host, _verticalScrollDip != scrollStart);
         return true;
     }
 
@@ -1936,7 +2051,7 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
             return true;
         if (! host.GetTheme().reducedMotion)
         {
-            host.RequestAnimation(*this);
+            RequestMotionTicks(host);
             if (! guard.IsCurrent())
                 return true;
         }
@@ -2044,7 +2159,7 @@ bool Tree::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
             return true;
         if (! host.GetTheme().reducedMotion)
         {
-            host.RequestAnimation(*this);
+            RequestMotionTicks(host);
             if (! guard.IsCurrent())
                 return true;
         }
@@ -2148,7 +2263,7 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         return wasDragging;
     if (wasDragging)
     {
-        Invalidate(host);
+        InvalidateScrollbar(host, false);
         if (! guard.IsCurrent())
             return true;
     }
@@ -2203,6 +2318,17 @@ void Tree::OnCaptureLost(ControlHost& host)
     }
 }
 
+// A repaint of the scrollbar (W8.3): a moved offset is marked as this Tree's scroll, whose record and rectangles the next
+// publication reads again at once; the scrollbar's own hot, pressed and dragging state is not published. Either way the
+// repaint is declared, so a scrollbar gesture never builds the whole window.
+void Tree::InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept
+{
+    if (scrolled)
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
+    const AttestedInvalidation declared(&host);
+    Invalidate(host);
+}
+
 bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta, UINT /*modifiers*/)
 {
     const Failure::Scope outerFailureScope;
@@ -2250,6 +2376,10 @@ bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta
         if (! guard.IsCurrent())
             return true;
     }
+    // The rows on screen are the Tree's UI Automation rows: marked as this Tree's scroll (W8.3), so the repaint is a declared one
+    // and the next publication, at once, re-reads this one record instead of building the whole window.
+    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
+    const AttestedInvalidation declared(&host);
     Invalidate(host);
     return true;
 }
@@ -2395,7 +2525,7 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
                     return true;
                 if (! host.GetTheme().reducedMotion)
                 {
-                    host.RequestAnimation(*this);
+                    RequestMotionTicks(host);
                     if (! guard.IsCurrent())
                         return true;
                 }
@@ -2425,7 +2555,7 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
                     return true;
                 if (! host.GetTheme().reducedMotion)
                 {
-                    host.RequestAnimation(*this);
+                    RequestMotionTicks(host);
                     if (! guard.IsCurrent())
                         return true;
                 }
@@ -2735,13 +2865,18 @@ TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host, fl
 {
     const Failure::Scope outerFailureScope;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    TreeItemLayoutMetrics metrics{};
     const D2D1_RECT_F contentRect = GetContentRect();
-    if (! guard.IsCurrent() || contentRect.right <= contentRect.left || contentRect.bottom <= contentRect.top)
-    {
-        return metrics;
-    }
+    return guard.IsCurrent() ? ComputeItemLayoutMetrics(host, contentRect, rowTopDip, item) : TreeItemLayoutMetrics{};
+}
 
+TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host,
+                                                     const D2D1_RECT_F& contentRect,
+                                                     float rowTopDip,
+                                                     const TreeItemData& item) const noexcept
+{
+    TreeItemLayoutMetrics metrics{};
+    if (contentRect.right <= contentRect.left || contentRect.bottom <= contentRect.top)
+        return metrics;
     metrics.rowRect     = D2D1::RectF(contentRect.left + 2.0f, rowTopDip, contentRect.right - 2.0f, rowTopDip + _rowHeightDip);
     metrics.hasExpander = item.hasChildren && _appearance.showExpanders;
     metrics.hasIcon     = ! item.iconText.empty();
@@ -2779,7 +2914,7 @@ TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host, fl
     metrics.textRect = D2D1::RectF(contentLeft, metrics.rowRect.top, (std::max)(contentLeft, contentRight), metrics.rowRect.bottom);
     if (IsRightToLeft())
     {
-        const auto mirrorRect = [contentRect](D2D1_RECT_F& rect) noexcept
+        const auto mirrorRect = [&contentRect](D2D1_RECT_F& rect) noexcept
         {
             if (rect.right > rect.left)
             {
@@ -3306,8 +3441,10 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
             return false;
     }
 
-    const std::optional<uint64_t> previousFocus = _focusedItemId;
-    std::vector<uint64_t> previousSelection     = GetSelectedItemIds();
+    const std::optional<uint64_t> previousFocus   = _focusedItemId;
+    const std::optional<uint64_t> previousPrimary = _selectedItemId;
+    const float previousScrollDip                 = _verticalScrollDip;
+    std::vector<uint64_t> previousSelection       = GetSelectedItemIds();
     if (_multiSelect)
     {
         switch (mode)
@@ -3366,6 +3503,16 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
     EnsureVisibleIndex(visibleIndex);
     if (! guard.IsCurrent())
         return false;
+    // The selection, focus and scroll shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection
+    // has no input handler that repaints after it, and under partial present nothing else would repaint them). A request that
+    // changed none of them (the selected item selected again) asks for no frame.
+    if (previousFocus != _focusedItemId || previousPrimary != _selectedItemId || previousScrollDip != _verticalScrollDip ||
+        ! SameSelectedItems(previousSelection, GetSelectedItemIds()))
+    {
+        RequestInvalidate();
+        if (! guard.ResumeAfterCallback())
+            return false;
+    }
     if (notifyDelegate && _delegate)
     {
         // The selection is committed. The reports below run application code, which may refresh the model or change
@@ -3605,6 +3752,10 @@ try
     {
         _selectedItemId.reset();
     }
+    // The row's highlight goes: it repaints whoever asked (see SelectVisibleIndex).
+    RequestInvalidate();
+    if (! guard.ResumeAfterCallback())
+        return false;
     const std::vector<uint64_t> currentSelection = GetSelectedItemIds();
     if (_delegate && ! SameSelectedItems(previousSelection, currentSelection))
     {
@@ -3785,8 +3936,15 @@ void Tree::StartExpanderAnimation(uint64_t itemId, bool fromExpanded, bool toExp
     {
         Failure::FailAllocation();
     }
-    // Every path that turns a chevron asks for ticks, a UI Automation Expand included.
-    host->RequestAnimation(*this);
+    // Every path that turns a chevron asks for ticks, a UI Automation Expand included. Its row is taken as drawn until a
+    // paint says otherwise.
+    _paintedTurningChevron = true;
+    RequestMotionTicks(*host);
+}
+
+void MotionScheduleAccess::RequestTree(ControlHost& host, const Tree& tree) noexcept
+{
+    tree.RequestMotionTicks(host);
 }
 
 float Tree::GetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept
@@ -3878,7 +4036,7 @@ try
     animation.removedItems.swap(before.descendants);
     Detail::Work().lists.treeExpansionRecords += animation.removedItems.size();
     // Every path that slides the rows asks for ticks, a UI Automation Expand included.
-    host->RequestAnimation(*this);
+    RequestMotionTicks(*host);
 }
 catch (const std::bad_alloc&)
 {

@@ -1,5 +1,7 @@
 #pragma once
 #include "Controls/DxUi.MarkdownInlines.h"
+#include "Support.Tests.FailureReports.h"
+#include "Support.Tests.TextCopy.h"
 #include <DxUi/RichSemantic.h>
 #include <DxUi/RichTextCommands.h>
 #include <array>
@@ -31,7 +33,7 @@ inline void Check(bool condition, const char* message)
     if (! condition)
     {
         std::cerr << "FAIL rich semantic: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 template <typename F> void Run(F&& operation)
@@ -43,7 +45,7 @@ template <typename F> void Run(F&& operation)
     catch (const std::exception& error)
     {
         std::cerr << "FAIL rich semantic unexpected exception: " << error.what() << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 template <typename Exception, typename F> void Reject(F&& operation, const char* message)
@@ -515,7 +517,7 @@ inline void ListsAndHeadings()
                     return node.block.kind == MarkdownBlockKind::FencedCode && (node.block.fenceMarker == L'[' || node.block.fenceMarker == L'$');
                 });
                 Check(owner != displayCloserSyntax->Nodes().end() && owner->block.closed && owner->block.source == MarkdownRange{0u, source.size()} &&
-                          displayCloserSyntax->Slice(owner->block.content) == L"x\n",
+                          displayCloserSyntax->SliceInBlock(owner->block.content) == L"x\n",
                       "own-line display delimiters retain the complete closed source envelope and exact body");
             }
             for (const auto source : {std::wstring_view(L"\\[x\\]"), std::wstring_view(L"$$x$$")})

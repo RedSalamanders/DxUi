@@ -162,7 +162,7 @@ inline void ReorderedFootnoteCaretSitesAndSourceLines()
     narrow.widthDip = 36.0f;
     wrapped.Begin(factory.get(), atomic, narrow);
     Complete(wrapped);
-    const auto end                                          = atomic->Map().Source().size();
+    const auto end                                          = atomic->Map().SourceLength();
     const std::pair<std::size_t, std::size_t> atomicLines[] = {{0u, end}, {end, end}};
     Check(std::ranges::equal(wrapped.SourceLines(), atomicLines), "a wrapped atomic alternative and its EOL own one raw line without an EOL-only duplicate");
     std::optional<float> footerTextEdge;
@@ -263,7 +263,7 @@ template <typename Observe = std::nullptr_t> inline void ScriptColorTargetCapabi
     auto factory              = Factory();
     const std::wstring source = L"A^2^ \U0001f600\n\nB~3~ \U0001f600\n\n<p>C<sup>4</sup> \U0001f600</p>\n\n**tail**\n";
     const auto document       = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
-    Check(document->Map().Source() == source && document->Map().Display().find(L"A2 \U0001f600") != std::wstring_view::npos &&
+    Check(document->Syntax()->Source() == source && document->Map().Display().find(L"A2 \U0001f600") != std::wstring_view::npos &&
               document->Map().Display().find(L"B3 \U0001f600") != std::wstring_view::npos &&
               document->Map().Display().find(L"C4 \U0001f600") != std::wstring_view::npos,
           "three independently specified Markdown/HTML script paragraphs retain emoji and exact source");
@@ -305,7 +305,7 @@ template <typename Observe = std::nullptr_t> inline void ScriptColorTargetCapabi
     geometry.Begin(factory.get(), document, changed, drawing.get(), {}, {}, target.get());
     static_cast<void>(geometry.Advance({1u, 1u}));
     geometry.Cancel();
-    Check(geometry.Ready() && geometry.Generation() == generation && geometry.Document().Map().Source() == source,
+    Check(geometry.Ready() && geometry.Generation() == generation && geometry.Document().Syntax()->Source() == source,
           "cancelling a new script preparation retains the complete prior publication and exact source");
 #if DXUI_ENABLE_DIAGNOSTICS
     Detail::testRichScriptColorTargetFailure = E_ACCESSDENIED;
@@ -402,7 +402,8 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
     });
     const std::wstring source = L"<p>x<sup>abc</sup> and y<sub>def</sub></p>\n";
     const auto document       = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
-    Check(document->Map().Source() == source && document->Map().Display() == L"xabc and ydef\n", "arbitrary HTML script content retains text and exact source");
+    Check(document->Syntax()->Source() == source && document->Map().Display() == L"xabc and ydef\n",
+          "arbitrary HTML script content retains text and exact source");
     const auto runs = document->Runs();
     Check(std::ranges::any_of(runs, [](const auto& run) { return (run.flags & Superscript) && run.length == 3u; }) &&
               std::ranges::any_of(runs, [](const auto& run) { return (run.flags & Subscript) && run.length == 3u; }),
@@ -568,7 +569,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                 }
     const std::wstring rtlSource = L"<p>אב <a href=\"local\"><sup><u>דהו</u></sup></a> ז</p>\n";
     const auto rtlDocument       = RichSemanticDocumentTests::Build(rtlSource, MarkdownProfile::RichMarkdown);
-    Check(rtlDocument->Map().Source() == rtlSource && rtlDocument->Map().Display() == L"אב דהו ז\n",
+    Check(rtlDocument->Syntax()->Source() == rtlSource && rtlDocument->Map().Display() == L"אב דהו ז\n",
           "RTL nested link and underline preserve original HTML source and text");
     LayoutOptions rtlOptions    = options;
     rtlOptions.readingDirection = DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
@@ -599,11 +600,12 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
           "nested bold and underline styles retain script ownership");
     const std::wstring unsupported = L"<p><sup><sub>x</sub></sup></p>\n";
     const auto literal             = RichSemanticDocumentTests::Build(unsupported, MarkdownProfile::RichMarkdown);
-    Check(literal->Map().Source() == unsupported && literal->Map().Display() == unsupported, "nested conflicting script baselines remain exact literal HTML");
+    Check(literal->Syntax()->Source() == unsupported && literal->Map().Display() == unsupported,
+          "nested conflicting script baselines remain exact literal HTML");
     for (const auto sourceWithObject : {L"x<sup>![alt](image.png)</sup>\n", L"<p>x<sup><img src=\"image.png\"></sup></p>\n"})
     {
         const auto rejectedObject = RichSemanticDocumentTests::Build(sourceWithObject, MarkdownProfile::RichMarkdown);
-        Check(rejectedObject->Map().Source() == sourceWithObject && rejectedObject->Map().Display() == sourceWithObject,
+        Check(rejectedObject->Syntax()->Source() == sourceWithObject && rejectedObject->Map().Display() == sourceWithObject,
               "an image inside a script retains the whole HTML leaf as exact source");
     }
     const auto colored            = RichSemanticDocumentTests::Build(L"<p>x<sup>😀</sup></p>\n", MarkdownProfile::RichMarkdown);
@@ -629,15 +631,15 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
             const auto initial = RichSemanticDocumentTests::Complete(builder, *syntax);
             const auto summary = std::ranges::find(initial->Elements(), SemanticRole::Disclosure, &SemanticElement::role);
             Check(summary != initial->Elements().end() && summary->name == L"More" && summary->disclosureExpanded == initiallyOpen &&
-                      initial->Map().Source() == disclosureSource && initial->Map().Display().ends_with(L"After\n") &&
+                      initial->Syntax()->Source() == disclosureSource && TextCopy(initial->Map().Display()).ends_with(L"After\n") &&
                       (initial->Map().Display().find(L"Body text") != std::wstring::npos) == initiallyOpen,
                   "bounded HTML disclosure keeps exact source, authored summary and initial open state");
             const std::array states{Detail::DisclosureOverride{summary->blockIdentity, ! initiallyOpen}};
             Detail::SemanticExtensionAccess::BeginWithPresentation(builder, syntax, {}, states);
             const auto toggled = RichSemanticDocumentTests::Complete(builder, *syntax);
             const auto next    = std::ranges::find(toggled->Elements(), SemanticRole::Disclosure, &SemanticElement::role);
-            Check(next != toggled->Elements().end() && next->disclosureExpanded != initiallyOpen && toggled->Map().Source() == disclosureSource &&
-                      (toggled->Map().Display().find(L"Body text") != std::wstring::npos) != initiallyOpen && initial->Map().Source() == disclosureSource,
+            Check(next != toggled->Elements().end() && next->disclosureExpanded != initiallyOpen && toggled->Syntax()->Source() == disclosureSource &&
+                      (toggled->Map().Display().find(L"Body text") != std::wstring::npos) != initiallyOpen && initial->Syntax()->Source() == disclosureSource,
                   "view-state override reverses presentation without changing immutable source/publication");
             PreparedSemanticGeometry initialGeometry, toggledGeometry;
             initialGeometry.Begin(factory.get(), initial, options);
@@ -680,9 +682,9 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
     {
         const auto calloutDoc = RichSemanticDocumentTests::Build(sample.first, MarkdownProfile::RichMarkdown);
         const auto callout    = std::ranges::find(calloutDoc->Elements(), SemanticRole::Callout, &SemanticElement::role);
-        const auto display    = calloutDoc->Map().Display();
+        const auto display    = TextCopy(calloutDoc->Map().Display());
         Check(calloutDoc->HasCallouts() && callout != calloutDoc->Elements().end() && callout->name == sample.second &&
-                  calloutDoc->Map().Source() == sample.first && display.find(L"[!") == std::wstring::npos &&
+                  calloutDoc->Syntax()->Source() == sample.first && display.find(L"[!") == std::wstring::npos &&
                   (display.find(L"body") != std::wstring::npos || display.find(L"text bold") != std::wstring::npos),
               "callout semantics project a source-owned title and retain the authored body/inline styles");
         PreparedSemanticGeometry calloutGeometry;
@@ -708,12 +710,12 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
         const auto collapsed  = RichSemanticDocumentTests::Complete(builder, *syntax);
         const auto disclosure = std::ranges::find(collapsed->Elements(), SemanticRole::Disclosure, &SemanticElement::role);
         Check(disclosure != collapsed->Elements().end() && ! disclosure->disclosureExpanded && disclosure->name == L"Closed title" &&
-                  collapsed->Map().Display().find(L"hidden") == std::wstring::npos && collapsed->Map().Source() == calloutSource,
+                  collapsed->Map().Display().find(L"hidden") == std::wstring::npos && collapsed->Syntax()->Source() == calloutSource,
               "folded Obsidian callout hides its body without changing raw source");
         const std::array states{Detail::DisclosureOverride{disclosure->blockIdentity, true}};
         Detail::SemanticExtensionAccess::BeginWithPresentation(builder, syntax, {}, states);
         const auto opened = RichSemanticDocumentTests::Complete(builder, *syntax);
-        Check(opened->Map().Display().find(L"hidden body") != std::wstring::npos && opened->Map().Source() == calloutSource &&
+        Check(opened->Map().Display().find(L"hidden body") != std::wstring::npos && opened->Syntax()->Source() == calloutSource &&
                   collapsed->Map().Display().find(L"hidden") == std::wstring::npos,
               "expanded callout restores body formatting while held collapsed publication remains immutable");
         for (const auto profile : {MarkdownProfile::CommonMark0312, MarkdownProfile::Gfm029})
@@ -729,7 +731,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
     {
         const auto ordinary = RichSemanticDocumentTests::Build(sourceText, MarkdownProfile::RichMarkdown);
         Check(std::ranges::none_of(ordinary->Elements(), [](const auto& element) { return element.role == SemanticRole::Callout; }) &&
-                  ordinary->Map().Source() == sourceText,
+                  ordinary->Syntax()->Source() == sourceText,
               "unknown or unsupported callout headings retain ordinary quote semantics and exact source");
     }
     for (const std::wstring_view propertiesSource : {L"---\nname: \u03b2\ncount: 2\n---\n\nAfter\n", L"+++\nname = \"\u03b2\"\ncount = 2\n+++\n\nAfter\n"})
@@ -740,13 +742,13 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
         const auto closed = RichSemanticDocumentTests::Complete(builder, *syntax);
         const auto header = std::ranges::find(closed->Elements(), SemanticRole::Disclosure, &SemanticElement::role);
         Check(syntax->Diagnostics().empty() && header != closed->Elements().end() && header->name == L"Properties" && ! header->disclosureExpanded &&
-                  ! closed->HasPropertiesBody() && closed->Map().Source() == propertiesSource && closed->Map().Display().find(L"name") == std::wstring::npos &&
-                  closed->Map().Display().ends_with(L"After\n"),
+                  ! closed->HasPropertiesBody() && closed->Syntax()->Source() == propertiesSource &&
+                  closed->Map().Display().find(L"name") == std::wstring::npos && TextCopy(closed->Map().Display()).ends_with(L"After\n"),
               "validated YAML/TOML default to a local collapsed properties header");
         const std::array states{Detail::DisclosureOverride{header->blockIdentity, true}};
         Detail::SemanticExtensionAccess::BeginWithPresentation(builder, syntax, {}, states);
         const auto opened = RichSemanticDocumentTests::Complete(builder, *syntax);
-        Check(opened->HasPropertiesBody() && opened->Map().Source() == propertiesSource && opened->Map().Display().find(L"name") != std::wstring::npos &&
+        Check(opened->HasPropertiesBody() && opened->Syntax()->Source() == propertiesSource && opened->Map().Display().find(L"name") != std::wstring::npos &&
                   opened->Map().Display().find(L"count") != std::wstring::npos && opened->Map().Display().find(L"---") == std::wstring::npos &&
                   opened->Map().Display().find(L"+++") == std::wstring::npos && closed->Map().Display().find(L"name") == std::wstring::npos,
               "expanded validated properties show raw body text, hide fences, and preserve the held source publication");
@@ -824,7 +826,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                                                 L"<details><summary><a href=\"x\">x</a></summary>body</details>\n"})
     {
         const auto literalDisclosure = RichSemanticDocumentTests::Build(disclosureSource, MarkdownProfile::RichMarkdown);
-        Check(literalDisclosure->Map().Source() == disclosureSource && literalDisclosure->Map().Display() == disclosureSource,
+        Check(literalDisclosure->Syntax()->Source() == disclosureSource && literalDisclosure->Map().Display() == disclosureSource,
               "unsupported disclosure syntax remains an exact literal HTML leaf");
     }
 }
@@ -853,7 +855,7 @@ inline void HtmlBlockAlignment()
         for (std::size_t i = 0u; i < sources.size(); ++i)
         {
             const auto document = RichSemanticDocumentTests::Build(sources[i], MarkdownProfile::RichMarkdown);
-            Check(document->Map().Source() == sources[i] && document->Map().Display() == L"word\n" && document->Paragraphs().size() == 1u &&
+            Check(document->Syntax()->Source() == sources[i] && document->Map().Display() == L"word\n" && document->Paragraphs().size() == 1u &&
                       document->Paragraphs()[0u].alignment == expected[i],
                   "balanced alignment wrapper preserves exact source and typed semantic paragraph alignment");
             LayoutOptions options;
@@ -894,7 +896,7 @@ inline void HtmlBlockAlignment()
          {L"<p align=\"justify\">word</p>\n", L"<p align=\"left\" align=\"right\">word</p>\n", L"<div style=\"text-align:center\">word</div>\n"})
     {
         const auto document = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
-        Check(document->Map().Source() == source && document->Map().Display() == source,
+        Check(document->Syntax()->Source() == source && document->Map().Display() == source,
               "unsupported or duplicate alignment attributes preserve the complete literal source");
     }
 }
@@ -1013,18 +1015,18 @@ inline void ImagePlaceholderParagraphDirection()
     options.readingDirection = DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
     geometry.Begin(factory.get(), only, options);
     Complete(geometry);
-    const auto bounds                       = geometry.Range(0u, only->Map().Display().size());
+    const auto bounds                       = geometry.Range(0u, only->Map().DisplayLength());
     auto referenceOptions                   = options;
     referenceOptions.autoParagraphDirection = false;
     PreparedSemanticGeometry reference;
     reference.Begin(factory.get(), only, referenceOptions);
     Complete(reference);
-    const auto expected = reference.Range(0u, only->Map().Display().size());
+    const auto expected = reference.Range(0u, only->Map().DisplayLength());
     Check(! bounds.empty() && bounds.size() == expected.size(), "the neutral paragraph has complete auto and explicit direction ranges");
     for (std::size_t index = 0u; index < bounds.size(); ++index)
         Check(std::abs(bounds[index].left - expected[index].left) < .1f && std::abs(bounds[index].right - expected[index].right) < .1f,
               "an object/neutral paragraph inherits the explicit RTL host instead of generated Latin text");
-    Check(document->Map().Source() == source, "direction filtering preserves the exact authored image and text");
+    Check(document->Syntax()->Source() == source, "direction filtering preserves the exact authored image and text");
 }
 inline void MathWidthReflowAndTargetReplacement()
 {
@@ -1713,7 +1715,7 @@ inline void SemanticSpacingPolicy()
                       "every separator retains a distinct exact ACP caret and native hit site under collapsed spacing");
                 previous = caret.y;
             }
-            Check(last.y > previous && document->Map().Source() == source, "paragraph spacing retains source bytes and ordered source sites");
+            Check(last.y > previous && document->Syntax()->Source() == source, "paragraph spacing retains source bytes and ordered source sites");
             const auto generation = geometry.Generation();
             Check(geometry.Begin(factory.get(), document, options) == LayoutPreparationStatus::Complete && geometry.Generation() == generation,
                   "identical semantic spacing reuses the complete geometry generation");
@@ -1878,7 +1880,7 @@ inline void ParagraphsTablesAndSourceRanges()
     const auto imageSource = source.find(L"local");
     Check(! geometry.SourceRange({imageSource, imageSource + 5u}).empty(), "atomic image metadata maps to its displayed alternative");
     const auto visible = geometry.VisibleRange(0.0f, geometry.Height());
-    Check(visible.first <= visible.second && visible.second <= document->Map().Display().size(), "semantic visible ranges remain bounded display intervals");
+    Check(visible.first <= visible.second && visible.second <= document->Map().DisplayLength(), "semantic visible ranges remain bounded display intervals");
     options.readingDirection = DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
     geometry.Begin(factory.get(), document, options);
     Complete(geometry);
@@ -2618,7 +2620,7 @@ inline void DocumentHeadingMarginsAndIndentation()
     options.semanticSpacing    = spacing;
     geometry.Begin(factory.get(), document, options);
     Complete(geometry);
-    Check(std::abs(geometry.SourceCaret(body).x - compact.x - 6.f) < .04f && geometry.Generation() != generation && document->Map().Source() == source,
+    Check(std::abs(geometry.SourceCaret(body).x - compact.x - 6.f) < .04f && geometry.Generation() != generation && document->Syntax()->Source() == source,
           "container indentation participates in reuse while retaining exact source and marker ownership");
     auto rejected                                 = options;
     rejected.semanticSpacing->headingBeforeDip[1] = std::numeric_limits<float>::quiet_NaN();

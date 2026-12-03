@@ -5,6 +5,7 @@
 #include "Controls/DxUi.TextEditHistory.h"
 #include "Support/Diagnostics.h"
 #include "Support/NativeRendering.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/Trace.h"
 #include <DxUi/Embedded.h>
 #include <DxUi/FrameRuntime.h>
@@ -12,10 +13,16 @@
 #include <DxUiCompositePS.h>
 #include <DxUiCompositeVS.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
+#include <format>
 #include <limits>
 #include <new>
+#include <string>
+#include <typeinfo>
 #include <utility>
+#include <vector>
 #include <wil/result.h>
 
 namespace DxUi
@@ -82,6 +89,18 @@ GraphicsDevice::~GraphicsDevice() = default;
 ID3D11Device* GraphicsDevice::GetDevice() const noexcept
 {
     return _state->device.get();
+}
+HRESULT GraphicsDevice::ClearCachedResources() noexcept
+{
+    if (_state->thread != GetCurrentThreadId())
+        return RPC_E_WRONG_THREAD;
+    if (_state->d2d)
+    {
+        // W9.2: DxUi's own Direct2D device on the application's D3D device; nothing is called on that device or its context.
+        _state->d2d->ClearResources(0u);
+        ++Detail::Work().memory.direct2dClears;
+    }
+    return S_OK;
 }
 HRESULT GraphicsDevice::Create(ID3D11Device* device, std::shared_ptr<GraphicsDevice>& result) noexcept
 {
@@ -159,6 +178,7 @@ constexpr uint8_t kCaptureMiddleButton  = 2u;
 struct EmbeddedHost::State
 {
     std::shared_ptr<GraphicsDevice> graphics;
+    DWORD sharedStackThreadId = 0u; // the thread whose shared native device stack this attachment keeps (W2.4)
     EmbeddedCallbacks callbacks{};
     wil::com_ptr_nothrow<ID3D11Texture2D> texture;
     wil::com_ptr_nothrow<ID3D11ShaderResourceView> view;
@@ -178,6 +198,7 @@ struct EmbeddedHost::State
     uint64_t contentInteractionRevision  = 0u;
     uint64_t revision                    = 0;
     uint64_t preparedInteractionRevision = 0;
+    uint64_t preparedResourceGeneration  = 0; // the host's resource generation of the last coherent paint (W4.10)
     EmbeddedStatistics stats{};
 };
 // A stack node borrows its host only for one synchronous input call. The UI-thread
@@ -247,7 +268,10 @@ HRESULT EmbeddedHost::Attach(std::shared_ptr<GraphicsDevice> graphics, EmbeddedC
     _host._embeddedNowTickMs       = callbacks.nowTickMs;
     _host._embeddedClockContext    = callbacks.context;
     _host._attachmentOwnerThreadId = GetCurrentThreadId();
-    const auto hr                  = ReplaceDevice(std::move(graphics));
+    // W2.4: while attached, this thread keeps its native popups' shared device stack between menus (native-host state).
+    NoteEmbeddedHostAttachedToThread(_host._attachmentOwnerThreadId);
+    _state->sharedStackThreadId = _host._attachmentOwnerThreadId;
+    const auto hr               = ReplaceDevice(std::move(graphics));
     if (FAILED(hr))
         Detach();
     else
@@ -276,7 +300,10 @@ void EmbeddedHost::Detach() noexcept
     _host._embeddedNowTickMs     = nullptr;
     _host._embeddedClockContext  = nullptr;
     _textInputRevision += attachedState->revision + 1;
+    const DWORD sharedStackThreadId = attachedState->sharedStackThreadId;
     _state.reset();
+    if (sharedStackThreadId != 0u)
+        NoteEmbeddedHostDetachedFromThread(sharedStackThreadId);
 }
 HRESULT EmbeddedHost::ReplaceDevice(std::shared_ptr<GraphicsDevice> graphics) noexcept
 {
@@ -290,35 +317,38 @@ HRESULT EmbeddedHost::ReplaceDevice(std::shared_ptr<GraphicsDevice> graphics) no
     const auto finishReplacement      = wil::scope_exit([this]() noexcept { _replacingDevice = false; });
     const auto attachmentIsCurrent    = [&]() noexcept { return _state.get() == attachedState && _attachmentRevision == attachmentRevision && ! _detaching; };
     const auto operationIsCurrent     = [&]() noexcept { return attachmentIsCurrent() && _operationRevision == operationRevision; };
+    auto& g                           = *graphics->_state;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+    RETURN_IF_FAILED(CountedCreateDeviceContext(g.d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()));
     ReleaseSurface();
     if (! operationIsCurrent())
         return E_ABORT;
-    auto& s = *attachedState;
-    auto& g = *graphics->_state;
-    s.graphics.reset();
-    _host.DiscardDeviceResources();
+    // ReleaseSurface already cancelled visual preparation. Content cancellation can retire this attachment as well.
+    _host.CancelPreparedContent();
     if (! operationIsCurrent())
         return E_ABORT;
+    _host.DiscardDeviceResources(false);
+    auto& s              = *attachedState;
     _host._d3dDevice     = g.device.get();
     _host._d2dFactory    = g.factory.get();
     _host._d2dDevice     = g.d2d.get();
     _host._dwriteFactory = g.write.get();
+    g.device->GetImmediateContext(_host._d3dContext.put());
+    _host._d2dContext = std::move(context);
+    _host.ResetTextRenderingBinding();
+    _host._d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+    _host._d2dContext->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    s.graphics = std::move(graphics);
     ++_host._typographyRevision;
     // Text measured through the old factory no longer counts: the next preparation lays the content out again, as a DPI
     // change does, instead of keeping the old geometry until some other change asks for layout.
     if (_host._root)
         ControlModelQueryAccess::RequestIntrinsicLayoutOfTree(*_host._root);
-    g.device->GetImmediateContext(_host._d3dContext.put());
-    RETURN_IF_FAILED(CountedCreateDeviceContext(g.d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, _host._d2dContext.put()));
-    _host.ResetTextRenderingBinding();
-    _host._d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
-    _host._d2dContext->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    if (! _host.EnsureDeviceIndependentResources())
-        return E_FAIL;
     if (! operationIsCurrent())
         return E_ABORT;
+    if (! _host.EnsureDeviceIndependentResources())
+        return E_FAIL;
     _host.RecreateBrushCache();
-    s.graphics = std::move(graphics);
     if (s.prepareCallActive)
     {
         // This frame belongs to the retired resource epoch. Queue one owner
@@ -332,7 +362,13 @@ HRESULT EmbeddedHost::ReplaceDevice(std::shared_ptr<GraphicsDevice> graphics) no
 }
 void EmbeddedHost::InvalidateThunk(void* context) noexcept
 {
-    static_cast<EmbeddedHost*>(context)->MarkDirty();
+    // The host's invalidation: its paint region already says what to repaint (W4.10), so this marks no more than dirty.
+    auto* const view = static_cast<EmbeddedHost*>(context);
+    if (! view->_state)
+        return;
+    view->_state->dirty = true;
+    ++view->_state->revision;
+    view->RequestPreparation(static_cast<uint8_t>(Detail::Trace::FrameReason::Invalidate));
 }
 void EmbeddedHost::MarkDirty() noexcept
 {
@@ -341,6 +377,8 @@ void EmbeddedHost::MarkDirty() noexcept
     auto& s = *_state;
     s.dirty = true;
     ++s.revision;
+    // The application asks for a repaint without naming a control: the whole surface (W4.10).
+    PaintExtentAccess::MarkFull(_host);
     RequestPreparation(static_cast<uint8_t>(Detail::Trace::FrameReason::Invalidate));
 }
 HRESULT EmbeddedHost::SetTextRenderingMonitor(HMONITOR monitor) noexcept
@@ -357,7 +395,7 @@ HRESULT EmbeddedHost::SetTextRenderingMonitor(HMONITOR monitor) noexcept
 }
 void EmbeddedHost::RequestPreparation(uint8_t traceFrameReason) noexcept
 {
-    if (! _state || _detaching || ! _state->visible || _state->zeroSized || _state->preparing || _state->preparationRequested ||
+    if (! _state || _detaching || _replacingDevice || ! _state->visible || _state->zeroSized || _state->preparing || _state->preparationRequested ||
         ! _state->callbacks.requestPreparation)
         return;
     if (InputScope::Active(*this))
@@ -399,7 +437,7 @@ void EmbeddedHost::ReleaseSurface() noexcept
         return;
     auto& s = *attachedState;
     // Drop the borrowed D2D target before the bitmap so no context reference keeps the texture alive.
-    if (_host._d2dContext)
+    if (_host._d2dContext && _host._d2dContext.get() != _host._embeddedActivePaintContext)
         _host._d2dContext->SetTarget(nullptr);
     s.bitmap.reset();
     s.view.reset();
@@ -559,6 +597,298 @@ EmbeddedAnimationRequest EmbeddedHost::AdvanceAnimation(uint64_t tick) noexcept
     // A Tick may have hidden, detached or destroyed this view's tree: the request is read again from what is left.
     return ReportRequest();
 }
+#if DXUI_ENABLE_DIAGNOSTICS
+namespace
+{
+// The frame verifier of paint regions and culling (W4.10): a test hook, dormant until a test program turns it on
+// (RetainedCaches.Tests.Hooks.h). It owns nothing between preparations: its scratch surface is made and released per check.
+std::atomic<bool> g_paintRegionVerification{false};
+std::atomic<uint64_t> g_paintRegionVerified{0u};
+std::atomic<uint64_t> g_paintRegionMismatches{0u};
+std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionMismatchObserver{nullptr};
+// Differences gone after one repaint, a failure counted apart (RetainedCaches.Tests.Hooks.h, SetPaintRegionTransientObserverForTest).
+std::atomic<uint64_t> g_paintRegionTransients{0u};
+std::atomic<Detail::PaintRegionMismatchObserver> g_paintRegionTransientObserver{nullptr};
+
+[[nodiscard]] HRESULT ReadTexturePixels(ID3D11Device& device, ID3D11Texture2D& texture, std::vector<uint8_t>& pixels) noexcept
+{
+    try
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        texture.GetDesc(&desc);
+        desc.BindFlags      = 0u;
+        desc.MiscFlags      = 0u;
+        desc.Usage          = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        wil::com_ptr_nothrow<ID3D11Texture2D> staging;
+        RETURN_IF_FAILED(device.CreateTexture2D(&desc, nullptr, staging.put()));
+        wil::com_ptr_nothrow<ID3D11DeviceContext> context;
+        device.GetImmediateContext(context.put());
+        context->CopyResource(staging.get(), &texture);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        RETURN_IF_FAILED(context->Map(staging.get(), 0u, D3D11_MAP_READ, 0u, &mapped));
+        const auto unmap = wil::scope_exit([&]() noexcept { context->Unmap(staging.get(), 0u); });
+        pixels.resize(static_cast<size_t>(desc.Width) * desc.Height * 4u);
+        for (UINT row = 0u; row < desc.Height; ++row)
+            std::copy_n(static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(mapped.RowPitch) * row,
+                        static_cast<size_t>(desc.Width) * 4u,
+                        pixels.data() + static_cast<size_t>(row) * desc.Width * 4u);
+        return S_OK;
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+}
+
+} // namespace
+std::string Detail::DescribeDifferenceGoneAfterRepaint(const std::string& firstDifference)
+{
+    return std::format("a difference gone after one repaint (a failure, counted apart from mismatches): {}. Its known causes: a Paint that "
+                       "changes what the next paint draws (state a paint keeps, so the frame, its reference and the repaint each draw "
+                       "something else), or a font face and size first used moments before, which Windows was once seen to rasterize "
+                       "differently for a fraction of a second (paint that text once before verified frames draw it)",
+                       firstDifference);
+}
+// The path of class names to the deepest visible control whose bounds hold `point` (DIPs of `parent`'s children's space),
+// through scroll offsets: a mismatch report's hint at what drew the first differing pixel.
+void Detail::DescribeControlAt(const Control& control, D2D1_POINT_2F point, std::string& path)
+{
+    const D2D1_RECT_F bounds = control.GetBounds();
+    if (! control.IsVisible() || point.x < bounds.left || point.y < bounds.top || point.x >= bounds.right || point.y >= bounds.bottom)
+        return;
+    path += path.empty() ? "" : " > ";
+    path += typeid(control).name();
+    if (const auto* scroll = dynamic_cast<const ScrollPanel*>(&control))
+        point.y += scroll->GetScrollOffset();
+    for (size_t index = control.GetLogicalChildCount(); index-- > 0u;)
+        if (const Control* child = control.GetLogicalChild(index))
+        {
+            const size_t before = path.size();
+            DescribeControlAt(*child, point, path);
+            if (path.size() != before)
+                return;
+        }
+}
+namespace
+{
+
+// Paints the scene again, whole, with regions and culling off, into a scratch surface of the same size and DPI, and compares
+// it with the frame `surface` holds. `paintWhole` is the preparation's own paint of the whole view; `repaintFrame` paints the
+// frame again as it was painted (its rectangles, or whole), into `target`, between BeginDraw and EndDraw. A frame that differs
+// is painted again, into a copy of the frame, and checked once more: a difference gone then is reported as such, apart from a
+// mismatch (RetainedCaches.Tests.Hooks.h).
+template <typename Region, typename PaintWhole, typename RepaintFrame>
+void VerifyPaintedFrame(ControlHost& host,
+                        ID2D1DeviceContext& dc,
+                        ID3D11Device& device,
+                        ID3D11Texture2D* surface,
+                        ID2D1Bitmap1* target,
+                        float dpi,
+                        const Region& region,
+                        bool regionFrame,
+                        const PaintWhole& paintWhole,
+                        const RepaintFrame& repaintFrame) noexcept
+{
+    if (! surface || ! target)
+        return;
+    // Neither its allocations nor its creations are the frame's (the test program's allocation counts leave it out).
+    if (const auto observer = Detail::verificationScopeObserver)
+        observer(true);
+    const auto leave = wil::scope_exit([]() noexcept
+    {
+        if (const auto observer = Detail::verificationScopeObserver)
+            observer(false);
+    });
+    try
+    {
+        std::string firstDifference;
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            std::vector<uint8_t> frame, reference;
+            D3D11_TEXTURE2D_DESC desc{};
+            surface->GetDesc(&desc);
+            wil::com_ptr_nothrow<ID3D11Texture2D> repainted;
+            if (attempt == 1)
+            {
+                // The frame once more, as it was painted (regions and culling on), with the run's state kept as the verification
+                // scope keeps it and nothing asked of the run (Detail::VerifierPaintDropsRequests). It paints into a copy of the
+                // frame, never into the view's surface: the verifier never changes what the view presents.
+                const PaintExtentAccess::VerificationScope repainting(host);
+                Detail::g_paintVerificationActive = false;
+                Detail::g_verifierRepaintActive   = true;
+                const auto restoreVerifying       = wil::scope_exit([]() noexcept
+                {
+                    Detail::g_verifierRepaintActive   = false;
+                    Detail::g_paintVerificationActive = true;
+                });
+                if (FAILED(device.CreateTexture2D(&desc, nullptr, repainted.put())))
+                    return;
+                wil::com_ptr_nothrow<ID3D11DeviceContext> context;
+                device.GetImmediateContext(context.put());
+                context->CopyResource(repainted.get(), surface);
+                wil::com_ptr_nothrow<IDXGISurface> repaintedSurface;
+                if (FAILED(repainted->QueryInterface(IID_PPV_ARGS(repaintedSurface.put()))))
+                    return;
+                const auto properties = D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (FAILED(CountedCreateBitmapFromDxgiSurface(&dc, repaintedSurface.get(), &properties, bitmap.put())))
+                    return;
+                dc.SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(target); });
+                dc.BeginDraw();
+                dc.SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = repaintFrame();
+                if (FAILED(Detail::EndDrawNative(&dc)) || ! painted)
+                    return;
+            }
+            {
+                const PaintExtentAccess::VerificationScope verifying(host);
+                wil::com_ptr_nothrow<ID3D11Texture2D> scratch;
+                if (FAILED(device.CreateTexture2D(&desc, nullptr, scratch.put())))
+                    return;
+                wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
+                if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
+                    return;
+                const auto properties = D2D1::BitmapProperties1(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (FAILED(CountedCreateBitmapFromDxgiSurface(&dc, scratchSurface.get(), &properties, bitmap.put())))
+                    return;
+                dc.SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(target); });
+                dc.BeginDraw();
+                dc.SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = paintWhole();
+                if (FAILED(Detail::EndDrawNative(&dc)) || ! painted)
+                    return;
+                if (FAILED(ReadTexturePixels(device, repainted ? *repainted : *surface, frame)) || FAILED(ReadTexturePixels(device, *scratch, reference)))
+                    return;
+            }
+            if (attempt == 0)
+                g_paintRegionVerified.fetch_add(1u, std::memory_order_relaxed);
+            if (frame.size() != reference.size())
+                return;
+            uint64_t differing = 0u;
+            UINT left = desc.Width, top = desc.Height, right = 0u, bottom = 0u;
+            size_t first = 0u;
+            for (size_t offset = 0u; offset + 4u <= frame.size(); offset += 4u)
+            {
+                if (std::memcmp(&frame[offset], &reference[offset], 4u) == 0)
+                    continue;
+                const UINT x = static_cast<UINT>((offset / 4u) % desc.Width), y = static_cast<UINT>((offset / 4u) / desc.Width);
+                if (differing++ == 0u)
+                    first = offset;
+                left   = (std::min)(left, x);
+                top    = (std::min)(top, y);
+                right  = (std::max)(right, x + 1u);
+                bottom = (std::max)(bottom, y + 1u);
+            }
+            if (differing == 0u)
+            {
+                // Gone after the repaint: a failure of its own kind, counted and passed to its own observer, never a mismatch.
+                if (attempt == 1)
+                    Detail::NotePaintRegionTransientForTest(Detail::DescribeDifferenceGoneAfterRepaint(firstDifference).c_str());
+                return;
+            }
+            std::string rects;
+            if (regionFrame)
+                for (size_t index = 0u; index < region.count; ++index)
+                    rects +=
+                        std::format(" [{},{},{},{})", region.rects[index].left, region.rects[index].top, region.rects[index].right, region.rects[index].bottom);
+            const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
+            { return std::format("{:02X}{:02X}{:02X}{:02X}", pixels[offset], pixels[offset + 1u], pixels[offset + 2u], pixels[offset + 3u]); };
+            std::string under;
+            if (const Control* root = host.GetRoot())
+                Detail::DescribeControlAt(*root,
+                                          D2D1::Point2F((static_cast<float>((first / 4u) % desc.Width) + 0.5f) * 96.0f / dpi,
+                                                        (static_cast<float>((first / 4u) / desc.Width) + 0.5f) * 96.0f / dpi),
+                                          under);
+            const std::string description =
+                std::format("W4.10 frame verifier: {} pixels differ inside [{},{},{},{}) of a {}x{} frame at {} DPI ({}{}); first ({},{}) frame {} whole {}, "
+                            "under {}",
+                            differing,
+                            left,
+                            top,
+                            right,
+                            bottom,
+                            desc.Width,
+                            desc.Height,
+                            dpi,
+                            regionFrame ? "region frame, rectangles" : "whole frame with culling",
+                            rects,
+                            (first / 4u) % desc.Width,
+                            (first / 4u) / desc.Width,
+                            bgra(frame, first),
+                            bgra(reference, first),
+                            under.empty() ? std::string("no control") : under);
+            if (attempt == 0)
+            {
+                firstDifference = description;
+                continue;
+            }
+            g_paintRegionMismatches.fetch_add(1u, std::memory_order_relaxed);
+            if (const auto observer = g_paintRegionMismatchObserver.load(std::memory_order_acquire))
+                observer(description.c_str());
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+}
+} // namespace
+namespace Detail
+{
+void SetPaintRegionVerificationForTest(bool verify) noexcept
+{
+    g_paintRegionVerification.store(verify, std::memory_order_release);
+}
+bool GetPaintRegionVerificationForTest() noexcept
+{
+    return g_paintRegionVerification.load(std::memory_order_acquire);
+}
+void GetPaintRegionVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept
+{
+    verified   = g_paintRegionVerified.load(std::memory_order_relaxed);
+    mismatches = g_paintRegionMismatches.load(std::memory_order_relaxed);
+}
+void SetPaintRegionMismatchObserverForTest(PaintRegionMismatchObserver observer) noexcept
+{
+    g_paintRegionMismatchObserver.store(observer, std::memory_order_release);
+}
+void NotePaintRegionVerificationForTest(const char* mismatch) noexcept
+{
+    if (! mismatch)
+    {
+        g_paintRegionVerified.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+    g_paintRegionMismatches.fetch_add(1u, std::memory_order_relaxed);
+    if (const auto observer = g_paintRegionMismatchObserver.load(std::memory_order_acquire))
+        observer(mismatch);
+}
+void SetPaintRegionTransientObserverForTest(PaintRegionMismatchObserver observer) noexcept
+{
+    g_paintRegionTransientObserver.store(observer, std::memory_order_release);
+}
+uint64_t GetPaintRegionTransientsForTest() noexcept
+{
+    return g_paintRegionTransients.load(std::memory_order_relaxed);
+}
+void NotePaintRegionTransientForTest(const char* description) noexcept
+{
+    g_paintRegionTransients.fetch_add(1u, std::memory_order_relaxed);
+    if (const auto observer = g_paintRegionTransientObserver.load(std::memory_order_acquire))
+        observer(description);
+}
+} // namespace Detail
+#endif
 HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
 {
     const Failure::Scope failureScope;
@@ -653,6 +983,10 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
     }
     if (! s.dirty && ! _host._pendingVisualPreparation && s.coherent && width == s.width && height == s.height && dpi == s.dpi)
         return S_FALSE;
+    // W4.10: a preparation may repaint only the host's paint region when the surface still holds the previous coherent frame
+    // at the same size, scale and device. Anything else repaints the whole surface.
+    const bool surfaceReusable   = s.coherent && s.texture && width == s.width && height == s.height && dpi == s.dpi &&
+                                   s.preparedResourceGeneration == _host._resourceGeneration && ! IsFreshPreparationForTest();
     s.coherent                   = false;
     s.interactionLayoutAvailable = false;
     s.dirty                      = true;
@@ -705,6 +1039,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         const bool dpiChanged = s.dpi != dpi;
         s.dpi                 = dpi;
         _host._dpi            = static_cast<UINT>(dpi);
+        _host._paintDpi       = dpi; // the region and the cull snap with the DPI the surface is painted at (W4.10)
         _host._widthPx        = width;
         _host._heightPx       = height;
         _host._d2dContext->SetDpi(dpi, dpi);
@@ -724,7 +1059,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                     return E_ABORT;
             }
         }
-        _host.TrimCaches();
+        // A likely regional paint normally keeps the cache frame (W4.10). The caches age even on a regional frame when
+        // they exceed their bounds. A frame that turns out whole after layout may skip one ordinary trim.
+        _host.TrimCaches(! surfaceReusable || _host._paintRegion.full);
         if (! preparationIsCurrent())
             return E_ABORT;
         observedRevision       = s.revision;
@@ -744,6 +1081,33 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             // failure is reported distinctly and stays dirty without a retry loop.
             return FAILED(_host._contentPreparationFailure) ? _host._contentPreparationFailure : E_ABORT;
         }
+        // Unseen motion shown again (a scroll, a reselected page, the view shown) is ticked to the view's time before it paints:
+        // preparing a frame may advance held library motion to the frame's time (W3.4). What it asks for next reaches the
+        // application through this preparation's request, not through an invalidation that declares nothing.
+        bool caughtUp      = false;
+        const auto catchUp = MotionScheduleAccess::CatchUp(_host, &caughtUp);
+        if (catchUp == MotionScheduleAccess::CatchUpResult::HostGone || ! preparationIsCurrent())
+            return E_ABORT;
+        if (caughtUp)
+        {
+            const ControlHost::FrameScheduleWake wake = _host.GetFrameScheduleWake();
+            if (ControlHost::IsEarlierWake(wake, _host._embeddedPublishedWake))
+            {
+                // As ControlHost::OnFrameScheduleChanged: nothing ticked the view while it was idle, so its next tick sets the
+                // baseline instead of counting the gap.
+                if (_host._embeddedPublishedWake.kind == ControlHost::FrameScheduleWake::Kind::None)
+                    _host._animationTimelineRebase = true;
+                _host._embeddedPublishedWake = wake;
+                requestAfterPreparation      = true;
+            }
+        }
+        if (catchUp == MotionScheduleAccess::CatchUpResult::LayoutPending)
+        {
+            s.contentPending             = _host._contentPreparationContinues;
+            s.contentInteractionRevision = _host._interactionRevision;
+            requestAfterPreparation      = true;
+            return s.contentPending ? S_FALSE : E_ABORT;
+        }
         ID3D11ShaderResourceView* empty = nullptr;
         _host._d3dContext->PSSetShaderResources(0, 1, &empty);
         _host._d3dContext->OMSetRenderTargets(0, nullptr, nullptr);
@@ -760,20 +1124,44 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         HRESULT tracedResult     = E_ABORT;
         if (tracedPrepare) [[unlikely]]
             Detail::Trace::PrepareBegin(_host._trace);
+        uint64_t pixelsPainted     = 0u;
         const auto tracePrepareEnd = wil::scope_exit([&]() noexcept
         {
             if (tracedPrepare) [[unlikely]]
-                Detail::Trace::PrepareEnd(_host._trace, tracedResult, SUCCEEDED(tracedResult) ? uint64_t(width) * height : 0u);
+                Detail::Trace::PrepareEnd(_host._trace, tracedResult, SUCCEEDED(tracedResult) ? pixelsPainted : 0u);
         });
-        // Grayscale always; the application's monitor parameters only when it supplied a monitor.
-        static_cast<void>(_host.ApplyTextRendering());
+        // Grayscale always; the application's monitor parameters only when it supplied a monitor. A changed one applies to the
+        // whole surface.
+        const bool textRenderingChanged = _host.ApplyTextRendering();
+        // W4.10: the paint region this preparation repaints, taken now (after layout, whose moves joined it); invalidations from
+        // here on belong to the next preparation. One that does not complete leaves the next one a whole repaint.
+        // W4.9: a rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
+        PaintExtentAccess::GrowRegionForClipDependentDraws(_host);
+        ControlHost::PaintRegion region = _host._paintRegion;
+        _host._paintRegion              = ControlHost::PaintRegion{.rects = {}, .count = 0u, .full = false};
+        const bool partial              = Detail::PaintRegionsEnabled() && surfaceReusable && ! textRenderingChanged && ! region.full;
+        auto regionLost                 = wil::scope_exit([&]() noexcept
+        {
+            if (attachmentIsCurrent())
+                PaintExtentAccess::MarkFull(_host);
+        });
         // One generation of the host's retained text layouts: a string new to them is laid out here, in preparation, never
-        // in composition, which only composites the surface.
-        const TextLayoutPaintScope textLayoutPaint(_host);
+        // in composition, which only composites the surface. A region alone starts none (W4.10), and ends one for the strings
+        // inside it once it has painted all its rectangles (W9.5).
+        TextLayoutPaintScope textLayoutPaint(_host, partial, std::span<const RECT>(region.rects.data(), region.count));
+        const PaintExtentAccess::ClipScope paintClip(_host);
+        // A callback may release this surface or replace the device. Keep the active target with the context until
+        // the drawing scopes have popped their clips and ended the draw, then retire it on the original context.
+        auto* const previousPaintContext = std::exchange(_host._embeddedActivePaintContext, dc);
+        const auto retireLostTarget      = wil::scope_exit([&]() noexcept
+        {
+            _host._embeddedActivePaintContext = previousPaintContext;
+            if (! preparationIsCurrent())
+                dc->SetTarget(nullptr);
+        });
         dc->BeginDraw();
         auto finish = wil::scope_exit([&] { (void)Detail::EndDrawNative(dc); });
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        dc->Clear(D2D1::ColorF(0, 0, 0, 0));
         Control* const paintRoot    = _host._root.get();
         const auto rootLifetime     = paintRoot ? GetControlLifetimeToken(*paintRoot) : std::weak_ptr<int>{};
         const auto treeStillCurrent = [&]() noexcept
@@ -781,34 +1169,141 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             return preparationIsCurrent() && (! paintRoot || ! rootLifetime.expired()) && _host._root.get() == paintRoot &&
                    _host._interactionRevision == interactionRevision;
         };
-        if (_host._root)
+        // Clears `clipDip` (the whole surface when not clipped) and paints the tree, its overlays and the tooltip into it.
+        const auto paintArea = [&](const D2D1_RECT_F& clipDip, bool clipped)
         {
-            Detail::NotePaintDispatch();
-            _host._root->Paint(_host);
             if (! treeStillCurrent())
-                return E_ABORT;
-            _host._root->PaintOverlay(_host);
-            if (! treeStillCurrent())
-                return E_ABORT;
+                return false;
+            if (clipped)
+                dc->PushAxisAlignedClip(clipDip, D2D1_ANTIALIAS_MODE_ALIASED);
+            auto popClip = wil::scope_exit([&]() noexcept
+            {
+                if (clipped)
+                    dc->PopAxisAlignedClip();
+            });
+            dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+            PaintExtentAccess::SetClip(_host, clipDip);
+            if (_host._root)
+            {
+                Detail::NotePaintDispatch();
+                {
+                    const PaintExtentAccess::PaintingScope painting(_host, *_host._root);
+                    _host._root->Paint(_host);
+                }
+                if (! treeStillCurrent())
+                    return false;
+                {
+                    const PaintExtentAccess::OverlayScope overlay(_host, *_host._root);
+                    _host._root->PaintOverlay(_host);
+                }
+                if (! treeStillCurrent())
+                    return false;
+            }
+            if (_host._tooltipLayer.HasTooltip())
+            {
+                _host._tooltipLayer.Paint(_host);
+                if (! treeStillCurrent())
+                    return false;
+            }
+            return true;
+        };
+        const D2D1_RECT_F surfaceDip = D2D1::RectF(0.0f, 0.0f, float(width) * 96.0f / dpi, float(height) * 96.0f / dpi);
+        _host._paintInkEscapedNew    = false;
+        bool paintedWhole            = ! partial;
+#if DXUI_ENABLE_DIAGNOSTICS
+        // What the frame verifier needs to know of this paint (a test hook; RetainedCaches.Tests.Hooks.h).
+        const uint64_t culledBefore       = Detail::Work().frame.paintCulled;
+        const uint64_t clipsSkippedBefore = Detail::Work().frame.clipPushesSkipped;
+#endif
+        if (partial)
+        {
+            const float toDip            = 96.0f / dpi;
+            _host._paintClipDependentCut = false;
+            const auto unboundPaintArea  = wil::scope_exit([&]() noexcept { _host._paintAreaBounded = false; });
+            for (size_t index = 0u; index < region.count; ++index)
+            {
+                const RECT& rect = region.rects[index];
+                PaintExtentAccess::SetPaintArea(_host, &rect);
+                if (! paintArea(D2D1::RectF(float(rect.left) * toDip, float(rect.top) * toDip, float(rect.right) * toDip, float(rect.bottom) * toDip), true))
+                    return E_ABORT;
+                pixelsPainted += uint64_t(rect.right - rect.left) * uint64_t(rect.bottom - rect.top);
+                ++Detail::Work().frame.paintRegionRects;
+                if (_host._paintInkEscapedNew || _host._paintClipDependentCut)
+                    break;
+            }
+            // Text that newly escaped its control's extent may reach outside the region, and a region rectangle may have cut a
+            // clip-dependent drawing (W4.9): the surface repaints whole.
+            paintedWhole = _host._paintInkEscapedNew || _host._paintClipDependentCut;
         }
-        if (_host._tooltipLayer.HasTooltip())
+        if (paintedWhole)
         {
-            _host._tooltipLayer.Paint(_host);
-            if (! treeStillCurrent())
+            textLayoutPaint.PaintWhole();
+            PaintExtentAccess::SetPaintArea(_host, nullptr);
+            if (! paintArea(surfaceDip, false))
                 return E_ABORT;
+            pixelsPainted += uint64_t(width) * height;
+            ++Detail::Work().frame.paintRegionFull;
         }
         finish.release();
         tracedResult = Detail::EndDrawNative(dc);
         RETURN_IF_FAILED(tracedResult);
         if (! preparationIsCurrent())
             return E_ABORT;
+#if DXUI_ENABLE_DIAGNOSTICS
+        // The frame verifier of a test program (W4.10): a frame that painted a region, culled a child or skipped a clip equals the
+        // same scene painted whole with regions and culling off.
+        if (g_paintRegionVerification.load(std::memory_order_acquire)) [[unlikely]]
+        {
+            const auto& frameWork = Detail::Work().frame;
+            const bool culled     = frameWork.paintCulled != culledBefore || frameWork.clipPushesSkipped != clipsSkippedBefore;
+            if ((partial && ! paintedWhole) || culled)
+            {
+                const bool regionFrame = partial && ! paintedWhole;
+                const auto surface     = s.texture;
+                const auto target      = s.bitmap;
+                VerifyPaintedFrame(_host,
+                                   *dc,
+                                   *g.device,
+                                   surface.get(),
+                                   target.get(),
+                                   dpi,
+                                   region,
+                                   regionFrame,
+                                   [&]() { return paintArea(surfaceDip, false); },
+                                   [&]()
+                {
+                    if (! regionFrame)
+                        return paintArea(surfaceDip, false);
+                    const float toDip         = 96.0f / dpi;
+                    const auto clearPaintArea = wil::scope_exit([&]() noexcept { PaintExtentAccess::SetPaintArea(_host, nullptr); });
+                    for (size_t index = 0u; index < region.count; ++index)
+                    {
+                        const RECT& rect = region.rects[index];
+                        PaintExtentAccess::SetPaintArea(_host, &rect);
+                        if (! paintArea(D2D1::RectF(float(rect.left) * toDip, float(rect.top) * toDip, float(rect.right) * toDip, float(rect.bottom) * toDip),
+                                        true))
+                            return false;
+                    }
+                    return true;
+                });
+                if (! preparationIsCurrent())
+                    return E_ABORT;
+            }
+        }
+#endif
+        // W9.5: only a region frame that painted every rectangle and ended well (EndDraw succeeded, the preparation is still
+        // current) counts the absences of the strings it did not draw; a frame that is never shown counts nothing.
+        if (partial && ! paintedWhole)
+            textLayoutPaint.RegionCompleted();
+        regionLost.release();
+        s.preparedResourceGeneration  = _host._resourceGeneration;
         s.preparedInteractionRevision = interactionRevision;
         s.coherent                    = interactionRevision == _host._interactionRevision;
         s.interactionLayoutAvailable  = true;
         s.dirty                       = s.revision != revision;
         ++s.stats.preparations;
         ++Detail::Work().frame.preparations;
-        Detail::Work().frame.pixelsPainted += uint64_t(width) * height;
+        Detail::Work().frame.pixelsPainted += pixelsPainted;
         _host.PublishPreparedContent();
         if (auto* focused = _host.GetFocusControl(); focused && focused != _host._nativeTextInputControl)
         {
@@ -822,7 +1317,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         s.dirty    = s.revision != revision;
         // Optional visual continuation requests another owner turn while the
         // current coherent surface and content/input readiness remain usable.
-        requestAfterPreparation = s.dirty || _host._pendingVisualPreparation;
+        // Shown motion caught up above may need the application again too (W3.4).
+        requestAfterPreparation = requestAfterPreparation || s.dirty || _host._pendingVisualPreparation;
         if (! s.coherent)
             return E_ABORT;
         return S_OK;
@@ -971,6 +1467,10 @@ void EmbeddedHost::CancelPointer(bool clearPendingDoubleClick) noexcept
         if (clearPendingDoubleClick)
             _host.ClearPendingPointerDoubleClick();
         _host.PruneStaleInteractionState();
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
     }
     catch (const std::exception&)
     {
@@ -1195,6 +1695,10 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
             case ::DxUi::PointerAction::Leave:
             default: return false;
         }
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
     }
     catch (const std::exception&)
     {
@@ -1725,6 +2229,8 @@ HRESULT EmbeddedHost::ApplyTextInput(uint64_t revision, const NativeTextInputSta
             }
         }
         ++_state->revision;
+        // The composition preview the host keeps is painted state no control invalidates for (W4.10): the whole surface.
+        PaintExtentAccess::MarkFull(_host);
         // An application callback may remove/replace the root or focus another control.
         if (stillLive())
         {
@@ -1846,6 +2352,7 @@ void EmbeddedHost::CancelTextInput() noexcept
     if (! _state || (_state->graphics && _state->graphics->_state->thread != GetCurrentThreadId()))
         return;
     ++_state->revision;
+    PaintExtentAccess::MarkFull(_host); // the composition the host painted ends (W4.10)
     _host.DeactivateTextInput();
     _host.SetFocusControl(nullptr);
 }
@@ -1883,8 +2390,12 @@ struct RetainedResourceAccess final
         for (const auto& tail : grid._cellDisplayLayouts)
             AddLayout(stats, tail.layout.get(), tail.text.size());
         for (const auto& entry : grid._cellTextLayouts)
+        {
             if (entry.layout && ! (entry.truncated && sharedTail(entry.layout.get())))
                 AddLayout(stats, entry.layout.get(), entry.text.size());
+            if (entry.glyphRunsCaptured && entry.glyphRuns)
+                ++stats.retainedGlyphRunCells;
+        }
     }
     // An editor's undo and redo entries, their spans and the earlier text an open entry keeps beyond the current text: the
     // count the history's byte budget uses (TextEditHistory::Bytes).

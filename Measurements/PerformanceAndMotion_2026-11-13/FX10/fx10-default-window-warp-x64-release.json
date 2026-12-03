@@ -18,7 +18,7 @@
   "renderer": "WARP",
   "configuration": "Release",
   "iteratorDebugLevel": 0,
-  "compiler": 195237025,
+  "compiler": 195237032,
   "adapter": {
     "description": "Microsoft Basic Render Driver (WindowHost forceWarp)",
     "vendorId": 5140,
@@ -29,7 +29,7 @@
   },
   "cppAllocations": "not counted: this executable does not replace the allocation functions",
   "drawCalls": "not counted: frame.drawCalls is 0 without the counting wrappers",
-  "trackedResources": 84,
+  "trackedResources": 67,
   "trackerOverflow": 0,
   "phases": [
     {
@@ -39,11 +39,31 @@
       "steps": 2,
       "series": {
         "created": [
-          162,
+          102,
           0
         ],
         "churn": [
-          92,
+          34,
+          0
+        ],
+        "frame.brushColorReuses": [
+          0,
+          0
+        ],
+        "frame.brushEvictions": [
+          0,
+          0
+        ],
+        "frame.catchUpLayoutRepeats": [
+          0,
+          0
+        ],
+        "frame.clipDependentMerges": [
+          0,
+          0
+        ],
+        "frame.clipPushesSkipped": [
+          0,
           0
         ],
         "frame.composites": [
@@ -62,6 +82,14 @@
           0,
           0
         ],
+        "frame.fullVisualPreparations": [
+          1,
+          0
+        ],
+        "frame.hitRevisionMoves": [
+          2,
+          0
+        ],
         "frame.hitTestReuses": [
           0,
           0
@@ -70,15 +98,103 @@
           0,
           0
         ],
+        "frame.inkEscapes": [
+          0,
+          0
+        ],
+        "frame.invalidations": [
+          55,
+          0
+        ],
+        "frame.motionSeenRefreshes": [
+          0,
+          0
+        ],
+        "frame.pacedFrames": [
+          0,
+          0
+        ],
+        "frame.pacerDeferredPaints": [
+          0,
+          0
+        ],
+        "frame.pacerExcessUnits": [
+          0,
+          0
+        ],
+        "frame.pacerInvariantViolations": [
+          0,
+          0
+        ],
+        "frame.pacerStaleFrames": [
+          0,
+          0
+        ],
+        "frame.pacerStatsFallbacks": [
+          0,
+          0
+        ],
+        "frame.pacerSynchronousTimeouts": [
+          0,
+          0
+        ],
+        "frame.pacerTargetsOutOfRange": [
+          0,
+          0
+        ],
+        "frame.pacerTeardownOrderViolations": [
+          0,
+          0
+        ],
+        "frame.pacerUnavailable": [
+          0,
+          0
+        ],
+        "frame.pacerWaitTimeouts": [
+          0,
+          0
+        ],
+        "frame.paintCulled": [
+          4,
+          0
+        ],
         "frame.paintExecutions": [
-          82,
+          37,
+          0
+        ],
+        "frame.paintRegionFull": [
+          0,
+          0
+        ],
+        "frame.paintRegionRects": [
+          0,
           0
         ],
         "frame.pixelsPainted": [
-          960000,
+          480000,
           0
         ],
         "frame.plainLabelPreparations": [
+          0,
+          0
+        ],
+        "frame.pointerFlushesStale": [
+          0,
+          0
+        ],
+        "frame.pointerMoveDispatches": [
+          0,
+          0
+        ],
+        "frame.pointerMoveOwedRenders": [
+          0,
+          0
+        ],
+        "frame.pointerMovesCoalesced": [
+          0,
+          0
+        ],
+        "frame.pointerMovesNoFrame": [
           0,
           0
         ],
@@ -90,15 +206,39 @@
           0,
           0
         ],
+        "frame.presentDirtyRects": [
+          0,
+          0
+        ],
+        "frame.presentPixels": [
+          480000,
+          0
+        ],
         "frame.presents": [
-          2,
+          1,
+          0
+        ],
+        "frame.presentsPartial": [
+          0,
+          0
+        ],
+        "frame.presentStatuses": [
+          0,
+          0
+        ],
+        "frame.presentsWithoutCredit": [
+          0,
           0
         ],
         "frame.renders": [
-          2,
+          1,
           0
         ],
         "frame.shadowPasses": [
+          0,
+          0
+        ],
+        "frame.showPaintsValidated": [
           0,
           0
         ],
@@ -110,7 +250,15 @@
           0,
           0
         ],
+        "frame.tickCatchUps": [
+          0,
+          0
+        ],
         "frame.tickDiscoveryWalks": [
+          0,
+          0
+        ],
+        "frame.tickHeldUnseen": [
           0,
           0
         ],
@@ -126,12 +274,32 @@
           0,
           0
         ],
+        "frame.tooltipDeadlineTicks": [
+          0,
+          0
+        ],
+        "frame.tooltipShowsDropped": [
+          0,
+          0
+        ],
+        "frame.tooltipTargetMarks": [
+          0,
+          0
+        ],
+        "frame.tooltipTargetValidations": [
+          0,
+          0
+        ],
         "frame.treeVisitsHitTest": [
           0,
           0
         ],
         "frame.treeVisitsPaint": [
-          108,
+          54,
+          0
+        ],
+        "frame.treeVisitsPreparation": [
+          55,
           0
         ],
         "frame.treeVisitsStatistics": [
@@ -139,6 +307,46 @@
           0
         ],
         "frame.treeVisitsTick": [
+          0,
+          0
+        ],
+        "frame.wholeFramesBufferReset": [
+          0,
+          0
+        ],
+        "frame.wholeFramesClipDependent": [
+          0,
+          0
+        ],
+        "frame.wholeFramesDpi": [
+          0,
+          0
+        ],
+        "frame.wholeFramesInkEscape": [
+          0,
+          0
+        ],
+        "frame.wholeFramesPresentFailed": [
+          0,
+          0
+        ],
+        "frame.wholeFramesRegion": [
+          0,
+          0
+        ],
+        "frame.wholeFramesShown": [
+          1,
+          0
+        ],
+        "frame.wholeFramesTargetRead": [
+          0,
+          0
+        ],
+        "frame.wholeFramesTextRendering": [
+          0,
+          0
+        ],
+        "frame.wholeFramesUnpresented": [
           0,
           0
         ],
@@ -158,6 +366,14 @@
           0,
           0
         ],
+        "wakes.pacedFrame": [
+          0,
+          0
+        ],
+        "wakes.pacerTimer": [
+          0,
+          0
+        ],
         "wakes.paintMessage": [
           2,
           0
@@ -171,7 +387,7 @@
           0
         ],
         "resources.brush.created": [
-          12,
+          15,
           0
         ],
         "resources.brush.destroyed": [
@@ -227,11 +443,11 @@
           0
         ],
         "resources.implicitTextLayout.created": [
-          44,
+          0,
           0
         ],
         "resources.implicitTextLayout.destroyed": [
-          44,
+          0,
           0
         ],
         "resources.layer.created": [
@@ -263,23 +479,87 @@
           0
         ],
         "resources.textFormat.destroyed": [
-          0,
+          1,
           0
         ],
         "resources.textLayout.created": [
-          80,
+          61,
           0
         ],
         "resources.textLayout.destroyed": [
-          48,
+          33,
+          0
+        ],
+        "text.formatCacheOverBound": [
+          0,
           0
         ],
         "text.formatCacheTrims": [
           0,
           0
         ],
+        "text.formatEvictions": [
+          0,
+          0
+        ],
+        "text.gridCellGlyphRunCaptures": [
+          0,
+          0
+        ],
+        "text.gridCellGlyphRunDraws": [
+          0,
+          0
+        ],
+        "text.gridCellLayoutDraws": [
+          0,
+          0
+        ],
+        "text.lineMetricsHeapFallbacks": [
+          0,
+          0
+        ],
+        "text.nativeTextInputStateCopies": [
+          0,
+          0
+        ],
         "text.setTextRenderingParams": [
           1,
+          0
+        ],
+        "text.textLayoutCacheBypasses": [
+          0,
+          0
+        ],
+        "text.textLayoutCacheHits": [
+          0,
+          0
+        ],
+        "text.textLayoutCacheMisses": [
+          19,
+          0
+        ],
+        "text.textLayoutCacheOverflows": [
+          0,
+          0
+        ],
+        "text.textLayoutCachePlaceKept": [
+          0,
+          0
+        ],
+        "text.textLayoutCachePlacedByControl": [
+          0,
+          0
+        ],
+        "text.textLayoutCachePlacedNowhere": [
+          0,
+          0
+        ],
+        "text.textLayoutCacheRegionReleases": [
+          0,
+          0
+        ],
+        "text.textLayoutCacheRegionRemisses": [
+          0,
           0
         ],
         "popups.backdropBlurPasses": [
@@ -319,11 +599,11 @@
           0
         ],
         "lists.gridColumnDescRebuilds": [
-          1,
+          0,
           0
         ],
         "lists.gridGetColumnCalls": [
-          5,
+          0,
           0
         ],
         "lists.gridGroupLayoutRebuilds": [
@@ -354,7 +634,19 @@
           0,
           0
         ],
+        "rich.caretHitTests": [
+          22,
+          0
+        ],
         "rich.chunksLaid": [
+          1,
+          0
+        ],
+        "rich.codeBadgeLayouts": [
+          0,
+          0
+        ],
+        "rich.codeNumberLayouts": [
           0,
           0
         ],
@@ -367,11 +659,19 @@
           0
         ],
         "rich.documentBytesCopied": [
-          1964,
+          3928,
           0
         ],
         "rich.documentFlattens": [
-          1,
+          2,
+          0
+        ],
+        "rich.edgeConnectorDraws": [
+          0,
+          0
+        ],
+        "rich.edgesDrawn": [
+          0,
           0
         ],
         "rich.elementsBuilt": [
@@ -394,11 +694,83 @@
           0,
           0
         ],
+        "rich.luminanceEvaluations": [
+          0,
+          0
+        ],
+        "rich.markdownBlockUnitsScanned": [
+          0,
+          0
+        ],
+        "rich.markdownBytesCopied": [
+          0,
+          0
+        ],
+        "rich.markdownFrontMatterValidations": [
+          0,
+          0
+        ],
+        "rich.markdownFrontMatterValidationsReused": [
+          0,
+          0
+        ],
+        "rich.markdownInlineFullReparses": [
+          0,
+          0
+        ],
+        "rich.markdownInlineLeavesParsed": [
+          0,
+          0
+        ],
+        "rich.markdownInlineUnitsScanned": [
+          0,
+          0
+        ],
+        "rich.markdownLexicalUnitsScanned": [
+          0,
+          0
+        ],
+        "rich.markdownPairingOldNodesRead": [
+          0,
+          0
+        ],
+        "rich.markdownParses": [
+          0,
+          0
+        ],
+        "rich.markdownReferenceUnitsRead": [
+          0,
+          0
+        ],
+        "rich.markdownRootTriviaUnitsScanned": [
+          0,
+          0
+        ],
+        "rich.markdownSourceUnitsCopied": [
+          0,
+          0
+        ],
+        "rich.markdownSourceUnitsMaterialized": [
+          0,
+          0
+        ],
+        "rich.mathFontReads": [
+          0,
+          0
+        ],
         "rich.mathPreparations": [
           0,
           0
         ],
         "rich.otherDocumentBytesCopied": [
+          0,
+          0
+        ],
+        "rich.offscreenChunksLaidFirst": [
+          0,
+          0
+        ],
+        "rich.estimateSampleLayouts": [
           0,
           0
         ],
@@ -415,14 +787,6 @@
           0
         ],
         "rich.semanticBytesCopied": [
-          0,
-          0
-        ],
-        "rich.semanticDisplayUnitsCopied": [
-          0,
-          0
-        ],
-        "rich.semanticElementsCopied": [
           0,
           0
         ],
@@ -466,7 +830,83 @@
           0,
           0
         ],
+        "rich.tableCellLayouts": [
+          0,
+          0
+        ],
+        "rich.tableProbeLayouts": [
+          0,
+          0
+        ],
+        "rich.tableReuseUnitsCompared": [
+          0,
+          0
+        ],
+        "rich.viewportPublications": [
+          0,
+          0
+        ],
         "rich.wholeLayoutsLaid": [
+          0,
+          0
+        ],
+        "accessibility.chunksCloned": [
+          0,
+          0
+        ],
+        "accessibility.dynamicCasts": [
+          0,
+          0
+        ],
+        "accessibility.geometryMarksCollapsed": [
+          0,
+          0
+        ],
+        "accessibility.geometryPublicationsDeferred": [
+          0,
+          0
+        ],
+        "accessibility.hiddenLabelReads": [
+          13,
+          0
+        ],
+        "accessibility.incrementalPublications": [
+          0,
+          0
+        ],
+        "accessibility.labelLookupWalks": [
+          0,
+          0
+        ],
+        "accessibility.marksWhileDormant": [
+          0,
+          0
+        ],
+        "accessibility.mutations": [
+          2,
+          0
+        ],
+        "accessibility.pathChildReads": [
+          0,
+          0
+        ],
+        "accessibility.pointHitRebuilds": [
+          0,
+          0
+        ],
+        "accessibility.queryPublications": [
+          0,
+          0
+        ],
+        "accessibility.recordsCloned": [
+          0,
+          0
+        ],
+        "accessibility.recordsMarked": [
+          0,
+          0
+        ],
+        "accessibility.scrollScopeUpdates": [
           0,
           0
         ],
@@ -475,14 +915,86 @@
           0
         ],
         "accessibility.snapshotBytes": [
-          28652,
+          40857,
           0
         ],
         "accessibility.snapshotNodes": [
           29,
           0
         ],
+        "accessibility.spineBytes": [
+          0,
+          0
+        ],
+        "accessibility.textCopies": [
+          1,
+          0
+        ],
+        "accessibility.undeclaredInvalidations": [
+          0,
+          0
+        ],
         "accessibility.wordUnitsVisited": [
+          0,
+          0
+        ],
+        "memory.controlHeapSizeReads": [
+          0,
+          0
+        ],
+        "memory.deviceTrims": [
+          0,
+          0
+        ],
+        "memory.direct2dClears": [
+          0,
+          0
+        ],
+        "memory.immediateContextFlushes": [
+          0,
+          0
+        ],
+        "memory.swapChainsReleasedUnseen": [
+          0,
+          0
+        ],
+        "layout.arrangedChildren": [
+          52,
+          0
+        ],
+        "layout.intrinsicArrangements": [
+          11,
+          0
+        ],
+        "layout.measureCacheEvictions": [
+          0,
+          0
+        ],
+        "layout.measureCacheHits": [
+          90,
+          0
+        ],
+        "layout.measureCacheMisses": [
+          39,
+          0
+        ],
+        "layout.measureCacheVerifyMismatches": [
+          0,
+          0
+        ],
+        "layout.measureCutoffs": [
+          0,
+          0
+        ],
+        "layout.measureInvalidations": [
+          0,
+          0
+        ],
+        "layout.measureOverrideExecutions": [
+          39,
+          0
+        ],
+        "layout.scopeVerifyMismatches": [
           0,
           0
         ]
@@ -490,13 +1002,38 @@
       "summary": {
         "created": {
           "min": 0,
-          "max": 162,
-          "total": 162
+          "max": 102,
+          "total": 102
         },
         "churn": {
           "min": 0,
-          "max": 92,
-          "total": 92
+          "max": 34,
+          "total": 34
+        },
+        "frame.brushColorReuses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.brushEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.catchUpLayoutRepeats": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.clipDependentMerges": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.clipPushesSkipped": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "frame.composites": {
           "min": 0,
@@ -518,6 +1055,16 @@
           "max": 0,
           "total": 0
         },
+        "frame.fullVisualPreparations": {
+          "min": 0,
+          "max": 1,
+          "total": 1
+        },
+        "frame.hitRevisionMoves": {
+          "min": 0,
+          "max": 2,
+          "total": 2
+        },
         "frame.hitTestReuses": {
           "min": 0,
           "max": 0,
@@ -528,17 +1075,127 @@
           "max": 0,
           "total": 0
         },
+        "frame.inkEscapes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.invalidations": {
+          "min": 0,
+          "max": 55,
+          "total": 55
+        },
+        "frame.motionSeenRefreshes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacedFrames": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerDeferredPaints": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerExcessUnits": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerInvariantViolations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerStaleFrames": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerStatsFallbacks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerSynchronousTimeouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerTargetsOutOfRange": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerTeardownOrderViolations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerUnavailable": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerWaitTimeouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.paintCulled": {
+          "min": 0,
+          "max": 4,
+          "total": 4
+        },
         "frame.paintExecutions": {
           "min": 0,
-          "max": 82,
-          "total": 82
+          "max": 37,
+          "total": 37
+        },
+        "frame.paintRegionFull": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.paintRegionRects": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "frame.pixelsPainted": {
           "min": 0,
-          "max": 960000,
-          "total": 960000
+          "max": 480000,
+          "total": 480000
         },
         "frame.plainLabelPreparations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerFlushesStale": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMoveDispatches": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMoveOwedRenders": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMovesCoalesced": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMovesNoFrame": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -553,17 +1210,47 @@
           "max": 0,
           "total": 0
         },
+        "frame.presentDirtyRects": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentPixels": {
+          "min": 0,
+          "max": 480000,
+          "total": 480000
+        },
         "frame.presents": {
           "min": 0,
-          "max": 2,
-          "total": 2
+          "max": 1,
+          "total": 1
+        },
+        "frame.presentsPartial": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentStatuses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentsWithoutCredit": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "frame.renders": {
           "min": 0,
-          "max": 2,
-          "total": 2
+          "max": 1,
+          "total": 1
         },
         "frame.shadowPasses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.showPaintsValidated": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -578,7 +1265,17 @@
           "max": 0,
           "total": 0
         },
+        "frame.tickCatchUps": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.tickDiscoveryWalks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tickHeldUnseen": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -598,6 +1295,26 @@
           "max": 0,
           "total": 0
         },
+        "frame.tooltipDeadlineTicks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipShowsDropped": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipTargetMarks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipTargetValidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.treeVisitsHitTest": {
           "min": 0,
           "max": 0,
@@ -605,8 +1322,13 @@
         },
         "frame.treeVisitsPaint": {
           "min": 0,
-          "max": 108,
-          "total": 108
+          "max": 54,
+          "total": 54
+        },
+        "frame.treeVisitsPreparation": {
+          "min": 0,
+          "max": 55,
+          "total": 55
         },
         "frame.treeVisitsStatistics": {
           "min": 0,
@@ -614,6 +1336,56 @@
           "total": 0
         },
         "frame.treeVisitsTick": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesBufferReset": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesClipDependent": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesDpi": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesInkEscape": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesPresentFailed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesRegion": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesShown": {
+          "min": 0,
+          "max": 1,
+          "total": 1
+        },
+        "frame.wholeFramesTargetRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesTextRendering": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesUnpresented": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -638,6 +1410,16 @@
           "max": 0,
           "total": 0
         },
+        "wakes.pacedFrame": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "wakes.pacerTimer": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "wakes.paintMessage": {
           "min": 0,
           "max": 2,
@@ -655,8 +1437,8 @@
         },
         "resources.brush.created": {
           "min": 0,
-          "max": 12,
-          "total": 12
+          "max": 15,
+          "total": 15
         },
         "resources.brush.destroyed": {
           "min": 0,
@@ -725,13 +1507,13 @@
         },
         "resources.implicitTextLayout.created": {
           "min": 0,
-          "max": 44,
-          "total": 44
+          "max": 0,
+          "total": 0
         },
         "resources.implicitTextLayout.destroyed": {
           "min": 0,
-          "max": 44,
-          "total": 44
+          "max": 0,
+          "total": 0
         },
         "resources.layer.created": {
           "min": 0,
@@ -770,20 +1552,55 @@
         },
         "resources.textFormat.destroyed": {
           "min": 0,
-          "max": 0,
-          "total": 0
+          "max": 1,
+          "total": 1
         },
         "resources.textLayout.created": {
           "min": 0,
-          "max": 80,
-          "total": 80
+          "max": 61,
+          "total": 61
         },
         "resources.textLayout.destroyed": {
           "min": 0,
-          "max": 48,
-          "total": 48
+          "max": 33,
+          "total": 33
+        },
+        "text.formatCacheOverBound": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "text.formatCacheTrims": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.formatEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellGlyphRunCaptures": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellGlyphRunDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellLayoutDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.lineMetricsHeapFallbacks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.nativeTextInputStateCopies": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -792,6 +1609,51 @@
           "min": 0,
           "max": 1,
           "total": 1
+        },
+        "text.textLayoutCacheBypasses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheHits": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheMisses": {
+          "min": 0,
+          "max": 19,
+          "total": 19
+        },
+        "text.textLayoutCacheOverflows": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlaceKept": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlacedByControl": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlacedNowhere": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheRegionReleases": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheRegionRemisses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "popups.backdropBlurPasses": {
           "min": 0,
@@ -840,13 +1702,13 @@
         },
         "lists.gridColumnDescRebuilds": {
           "min": 0,
-          "max": 1,
-          "total": 1
+          "max": 0,
+          "total": 0
         },
         "lists.gridGetColumnCalls": {
           "min": 0,
-          "max": 5,
-          "total": 5
+          "max": 0,
+          "total": 0
         },
         "lists.gridGroupLayoutRebuilds": {
           "min": 0,
@@ -883,7 +1745,22 @@
           "max": 0,
           "total": 0
         },
+        "rich.caretHitTests": {
+          "min": 0,
+          "max": 22,
+          "total": 22
+        },
         "rich.chunksLaid": {
+          "min": 0,
+          "max": 1,
+          "total": 1
+        },
+        "rich.codeBadgeLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.codeNumberLayouts": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -900,13 +1777,23 @@
         },
         "rich.documentBytesCopied": {
           "min": 0,
-          "max": 1964,
-          "total": 1964
+          "max": 3928,
+          "total": 3928
         },
         "rich.documentFlattens": {
           "min": 0,
-          "max": 1,
-          "total": 1
+          "max": 2,
+          "total": 2
+        },
+        "rich.edgeConnectorDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.edgesDrawn": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "rich.elementsBuilt": {
           "min": 0,
@@ -933,12 +1820,102 @@
           "max": 0,
           "total": 0
         },
+        "rich.luminanceEvaluations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownBlockUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownBytesCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownFrontMatterValidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownFrontMatterValidationsReused": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineFullReparses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineLeavesParsed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownLexicalUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownPairingOldNodesRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownParses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownReferenceUnitsRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownRootTriviaUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownSourceUnitsCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownSourceUnitsMaterialized": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.mathFontReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.mathPreparations": {
           "min": 0,
           "max": 0,
           "total": 0
         },
         "rich.otherDocumentBytesCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.offscreenChunksLaidFirst": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.estimateSampleLayouts": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -959,16 +1936,6 @@
           "total": 0
         },
         "rich.semanticBytesCopied": {
-          "min": 0,
-          "max": 0,
-          "total": 0
-        },
-        "rich.semanticDisplayUnitsCopied": {
-          "min": 0,
-          "max": 0,
-          "total": 0
-        },
-        "rich.semanticElementsCopied": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -1023,7 +1990,102 @@
           "max": 0,
           "total": 0
         },
+        "rich.tableCellLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.tableProbeLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.tableReuseUnitsCompared": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.viewportPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.wholeLayoutsLaid": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.chunksCloned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.dynamicCasts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.geometryMarksCollapsed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.geometryPublicationsDeferred": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.hiddenLabelReads": {
+          "min": 0,
+          "max": 13,
+          "total": 13
+        },
+        "accessibility.incrementalPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.labelLookupWalks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.marksWhileDormant": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.mutations": {
+          "min": 0,
+          "max": 2,
+          "total": 2
+        },
+        "accessibility.pathChildReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.pointHitRebuilds": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.queryPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.recordsCloned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.recordsMarked": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.scrollScopeUpdates": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -1035,15 +2097,105 @@
         },
         "accessibility.snapshotBytes": {
           "min": 0,
-          "max": 28652,
-          "total": 28652
+          "max": 40857,
+          "total": 40857
         },
         "accessibility.snapshotNodes": {
           "min": 0,
           "max": 29,
           "total": 29
         },
+        "accessibility.spineBytes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.textCopies": {
+          "min": 0,
+          "max": 1,
+          "total": 1
+        },
+        "accessibility.undeclaredInvalidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "accessibility.wordUnitsVisited": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.controlHeapSizeReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.deviceTrims": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.direct2dClears": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.immediateContextFlushes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.swapChainsReleasedUnseen": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.arrangedChildren": {
+          "min": 0,
+          "max": 52,
+          "total": 52
+        },
+        "layout.intrinsicArrangements": {
+          "min": 0,
+          "max": 11,
+          "total": 11
+        },
+        "layout.measureCacheEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCacheHits": {
+          "min": 0,
+          "max": 90,
+          "total": 90
+        },
+        "layout.measureCacheMisses": {
+          "min": 0,
+          "max": 39,
+          "total": 39
+        },
+        "layout.measureCacheVerifyMismatches": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCutoffs": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureInvalidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureOverrideExecutions": {
+          "min": 0,
+          "max": 39,
+          "total": 39
+        },
+        "layout.scopeVerifyMismatches": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -1057,68 +2209,228 @@
       "steps": 30,
       "series": {
         "created": [
-          0,
-          101,
-          0,
-          101,
-          0,
-          99,
-          0,
-          99,
-          0,
-          99,
-          0,
-          101,
-          0,
-          101,
-          0,
-          101,
-          0,
-          99,
-          0,
-          99,
-          0,
-          101,
-          0,
-          99,
-          0,
-          99,
-          0,
-          99,
-          0,
-          101
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34,
+          34
         ],
         "churn": [
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33
+        ],
+        "frame.brushColorReuses": [
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98,
           0,
-          98
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.brushEvictions": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.catchUpLayoutRepeats": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.clipDependentMerges": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.clipPushesSkipped": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ],
         "frame.composites": [
           0,
@@ -1248,6 +2560,70 @@
           0,
           0
         ],
+        "frame.fullVisualPreparations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.hitRevisionMoves": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ],
         "frame.hitTestReuses": [
           0,
           0,
@@ -1312,71 +2688,775 @@
           0,
           0
         ],
+        "frame.inkEscapes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.invalidations": [
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55,
+          55
+        ],
+        "frame.motionSeenRefreshes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacedFrames": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerDeferredPaints": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerExcessUnits": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerInvariantViolations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerStaleFrames": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerStatsFallbacks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerSynchronousTimeouts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerTargetsOutOfRange": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerTeardownOrderViolations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerUnavailable": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pacerWaitTimeouts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.paintCulled": [
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4,
+          4
+        ],
         "frame.paintExecutions": [
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37,
+          37
+        ],
+        "frame.paintRegionFull": [
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82,
           0,
-          82
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.paintRegionRects": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ],
         "frame.pixelsPainted": [
-          0,
-          1011712,
-          0,
-          1064448,
-          0,
-          1118208,
-          0,
-          1172992,
-          0,
-          1228800,
-          0,
-          1285632,
-          0,
-          1343488,
-          0,
-          1402368,
-          0,
-          1462272,
-          0,
-          1523200,
-          0,
-          1585152,
-          0,
-          1648128,
-          0,
-          1712128,
-          0,
-          1777152,
-          0,
-          1843200
+          492864,
+          505856,
+          518976,
+          532224,
+          545600,
+          559104,
+          572736,
+          586496,
+          600384,
+          614400,
+          628544,
+          642816,
+          657216,
+          671744,
+          686400,
+          701184,
+          716096,
+          731136,
+          746304,
+          761600,
+          777024,
+          792576,
+          808256,
+          824064,
+          840000,
+          856064,
+          872256,
+          888576,
+          905024,
+          921600
         ],
         "frame.plainLabelPreparations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pointerFlushesStale": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMoveDispatches": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMoveOwedRenders": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMovesCoalesced": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMovesNoFrame": [
           0,
           0,
           0,
@@ -1472,69 +3552,229 @@
           0,
           0
         ],
+        "frame.presentDirtyRects": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.presentPixels": [
+          492864,
+          505856,
+          518976,
+          532224,
+          545600,
+          559104,
+          572736,
+          586496,
+          600384,
+          614400,
+          628544,
+          642816,
+          657216,
+          671744,
+          686400,
+          701184,
+          716096,
+          731136,
+          746304,
+          761600,
+          777024,
+          792576,
+          808256,
+          824064,
+          840000,
+          856064,
+          872256,
+          888576,
+          905024,
+          921600
+        ],
         "frame.presents": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "frame.presentsPartial": [
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2,
           0,
-          2
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.presentStatuses": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.presentsWithoutCredit": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ],
         "frame.renders": [
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2,
-          0,
-          2
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
         ],
         "frame.shadowPasses": [
           0,
@@ -1568,37 +3808,69 @@
           0,
           0
         ],
+        "frame.showPaintsValidated": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "frame.swapChains": [
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ],
         "frame.tickCalls": [
           0,
@@ -1632,7 +3904,71 @@
           0,
           0
         ],
+        "frame.tickCatchUps": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "frame.tickDiscoveryWalks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.tickHeldUnseen": [
           0,
           0,
           0,
@@ -1760,6 +4096,134 @@
           0,
           0
         ],
+        "frame.tooltipDeadlineTicks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.tooltipShowsDropped": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.tooltipTargetMarks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.tooltipTargetValidations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "frame.treeVisitsHitTest": [
           0,
           0,
@@ -1793,36 +4257,68 @@
           0
         ],
         "frame.treeVisitsPaint": [
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108,
-          0,
-          108
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54,
+          54
+        ],
+        "frame.treeVisitsPreparation": [
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14,
+          14
         ],
         "frame.treeVisitsStatistics": [
           0,
@@ -1857,6 +4353,326 @@
           0
         ],
         "frame.treeVisitsTick": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesBufferReset": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "frame.wholeFramesClipDependent": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesDpi": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesInkEscape": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesPresentFailed": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesRegion": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesShown": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesTargetRead": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesTextRendering": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesUnpresented": [
           0,
           0,
           0,
@@ -2016,100 +4832,164 @@
           0,
           0
         ],
+        "wakes.pacedFrame": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "wakes.pacerTimer": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "wakes.paintMessage": [
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
           2,
-          1,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
           2
         ],
         "resources.bitmap.created": [
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
           1,
-          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
           1
         ],
         "resources.bitmap.destroyed": [
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
           0,
-          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
           0
         ],
         "resources.brush.created": [
@@ -2562,67 +5442,67 @@
         ],
         "resources.implicitTextLayout.created": [
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ],
         "resources.implicitTextLayout.destroyed": [
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44,
           0,
-          44
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ],
         "resources.layer.created": [
           0,
@@ -2881,68 +5761,100 @@
           0
         ],
         "resources.textLayout.created": [
-          0,
-          56,
-          0,
-          56,
-          0,
-          54,
-          0,
-          54,
-          0,
-          54,
-          0,
-          56,
-          0,
-          56,
-          0,
-          56,
-          0,
-          54,
-          0,
-          54,
-          0,
-          56,
-          0,
-          54,
-          0,
-          54,
-          0,
-          54,
-          0,
-          56
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33
         ],
         "resources.textLayout.destroyed": [
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33,
+          33
+        ],
+        "text.formatCacheOverBound": [
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54,
           0,
-          54
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ],
         "text.formatCacheTrims": [
           0,
@@ -2976,7 +5888,487 @@
           0,
           0
         ],
+        "text.formatEvictions": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.gridCellGlyphRunCaptures": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.gridCellGlyphRunDraws": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.gridCellLayoutDraws": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.lineMetricsHeapFallbacks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.nativeTextInputStateCopies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "text.setTextRenderingParams": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheBypasses": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheHits": [
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9,
+          9
+        ],
+        "text.textLayoutCacheMisses": [
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "text.textLayoutCacheOverflows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCachePlaceKept": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCachePlacedByControl": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCachePlacedNowhere": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheRegionReleases": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheRegionRemisses": [
           0,
           0,
           0,
@@ -3584,7 +6976,103 @@
           0,
           0
         ],
+        "rich.caretHitTests": [
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22,
+          22
+        ],
         "rich.chunksLaid": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.codeBadgeLayouts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.codeNumberLayouts": [
           0,
           0,
           0,
@@ -3744,6 +7232,70 @@
           1,
           1
         ],
+        "rich.edgeConnectorDraws": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.edgesDrawn": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "rich.elementsBuilt": [
           0,
           0,
@@ -3904,6 +7456,518 @@
           0,
           0
         ],
+        "rich.luminanceEvaluations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownBlockUnitsScanned": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownBytesCopied": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownFrontMatterValidations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownFrontMatterValidationsReused": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownInlineFullReparses": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownInlineLeavesParsed": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownInlineUnitsScanned": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownLexicalUnitsScanned": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownPairingOldNodesRead": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownParses": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownReferenceUnitsRead": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownRootTriviaUnitsScanned": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownSourceUnitsCopied": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.markdownSourceUnitsMaterialized": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.mathFontReads": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "rich.mathPreparations": [
           0,
           0,
@@ -3968,6 +8032,70 @@
           0,
           0
         ],
+        "rich.offscreenChunksLaidFirst": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.estimateSampleLayouts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "rich.otherDocumentFlattens": [
           0,
           0,
@@ -4001,36 +8129,36 @@
           0
         ],
         "rich.preparationTurns": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
         ],
         "rich.semanticBlocksReused": [
           0,
@@ -4065,70 +8193,6 @@
           0
         ],
         "rich.semanticBytesCopied": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        "rich.semanticDisplayUnitsCopied": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        "rich.semanticElementsCopied": [
           0,
           0,
           0,
@@ -4480,7 +8544,615 @@
           0,
           0
         ],
+        "rich.tableCellLayouts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.tableProbeLayouts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.tableReuseUnitsCompared": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "rich.viewportPublications": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "rich.wholeLayoutsLaid": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.chunksCloned": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.dynamicCasts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.geometryMarksCollapsed": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "accessibility.geometryPublicationsDeferred": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.hiddenLabelReads": [
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13,
+          13
+        ],
+        "accessibility.incrementalPublications": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.labelLookupWalks": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.marksWhileDormant": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.mutations": [
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "accessibility.pathChildReads": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.pointHitRebuilds": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.queryPublications": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.recordsCloned": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.recordsMarked": [
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43,
+          43
+        ],
+        "accessibility.scrollScopeUpdates": [
           0,
           0,
           0,
@@ -4545,36 +9217,36 @@
           1
         ],
         "accessibility.snapshotBytes": [
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652,
-          28652
+          41749,
+          41749,
+          41749,
+          42641,
+          42641,
+          42641,
+          42641,
+          42641,
+          42641,
+          42641,
+          43565,
+          43565,
+          43565,
+          44457,
+          45349,
+          45349,
+          45349,
+          45349,
+          45349,
+          45349,
+          45349,
+          46341,
+          46341,
+          46341,
+          46341,
+          46341,
+          46341,
+          46341,
+          47233,
+          47233
         ],
         "accessibility.snapshotNodes": [
           29,
@@ -4608,7 +9280,583 @@
           29,
           29
         ],
+        "accessibility.spineBytes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "accessibility.textCopies": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "accessibility.undeclaredInvalidations": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ],
         "accessibility.wordUnitsVisited": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "memory.controlHeapSizeReads": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "memory.deviceTrims": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "memory.direct2dClears": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "memory.immediateContextFlushes": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "memory.swapChainsReleasedUnseen": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "layout.arrangedChildren": [
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52,
+          52
+        ],
+        "layout.intrinsicArrangements": [
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11
+        ],
+        "layout.measureCacheEvictions": [
+          0,
+          20,
+          20,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23
+        ],
+        "layout.measureCacheHits": [
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106,
+          106
+        ],
+        "layout.measureCacheMisses": [
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23
+        ],
+        "layout.measureCacheVerifyMismatches": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "layout.measureCutoffs": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "layout.measureInvalidations": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "layout.measureOverrideExecutions": [
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23,
+          23
+        ],
+        "layout.scopeVerifyMismatches": [
           0,
           0,
           0,
@@ -4643,14 +9891,39 @@
       },
       "summary": {
         "created": {
-          "min": 0,
-          "max": 101,
-          "total": 1499
+          "min": 34,
+          "max": 34,
+          "total": 1020
         },
         "churn": {
+          "min": 33,
+          "max": 33,
+          "total": 990
+        },
+        "frame.brushColorReuses": {
           "min": 0,
-          "max": 98,
-          "total": 1470
+          "max": 0,
+          "total": 0
+        },
+        "frame.brushEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.catchUpLayoutRepeats": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.clipDependentMerges": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.clipPushesSkipped": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "frame.composites": {
           "min": 0,
@@ -4672,6 +9945,16 @@
           "max": 0,
           "total": 0
         },
+        "frame.fullVisualPreparations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.hitRevisionMoves": {
+          "min": 2,
+          "max": 2,
+          "total": 60
+        },
         "frame.hitTestReuses": {
           "min": 0,
           "max": 0,
@@ -4682,17 +9965,127 @@
           "max": 0,
           "total": 0
         },
-        "frame.paintExecutions": {
+        "frame.inkEscapes": {
           "min": 0,
-          "max": 82,
-          "total": 1230
+          "max": 0,
+          "total": 0
+        },
+        "frame.invalidations": {
+          "min": 55,
+          "max": 55,
+          "total": 1650
+        },
+        "frame.motionSeenRefreshes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacedFrames": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerDeferredPaints": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerExcessUnits": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerInvariantViolations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerStaleFrames": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerStatsFallbacks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerSynchronousTimeouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerTargetsOutOfRange": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerTeardownOrderViolations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerUnavailable": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerWaitTimeouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.paintCulled": {
+          "min": 4,
+          "max": 4,
+          "total": 120
+        },
+        "frame.paintExecutions": {
+          "min": 37,
+          "max": 37,
+          "total": 1110
+        },
+        "frame.paintRegionFull": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.paintRegionRects": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "frame.pixelsPainted": {
-          "min": 0,
-          "max": 1843200,
-          "total": 21178880
+          "min": 492864,
+          "max": 921600,
+          "total": 20957120
         },
         "frame.plainLabelPreparations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerFlushesStale": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMoveDispatches": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMoveOwedRenders": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMovesCoalesced": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMovesNoFrame": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -4707,14 +10100,39 @@
           "max": 0,
           "total": 0
         },
-        "frame.presents": {
+        "frame.presentDirtyRects": {
           "min": 0,
-          "max": 2,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentPixels": {
+          "min": 492864,
+          "max": 921600,
+          "total": 20957120
+        },
+        "frame.presents": {
+          "min": 1,
+          "max": 1,
           "total": 30
         },
-        "frame.renders": {
+        "frame.presentsPartial": {
           "min": 0,
-          "max": 2,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentStatuses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentsWithoutCredit": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.renders": {
+          "min": 1,
+          "max": 1,
           "total": 30
         },
         "frame.shadowPasses": {
@@ -4722,17 +10140,32 @@
           "max": 0,
           "total": 0
         },
+        "frame.showPaintsValidated": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.swapChains": {
           "min": 0,
-          "max": 1,
-          "total": 15
+          "max": 0,
+          "total": 0
         },
         "frame.tickCalls": {
           "min": 0,
           "max": 0,
           "total": 0
         },
+        "frame.tickCatchUps": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.tickDiscoveryWalks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tickHeldUnseen": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -4752,15 +10185,40 @@
           "max": 0,
           "total": 0
         },
+        "frame.tooltipDeadlineTicks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipShowsDropped": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipTargetMarks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipTargetValidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.treeVisitsHitTest": {
           "min": 0,
           "max": 0,
           "total": 0
         },
         "frame.treeVisitsPaint": {
-          "min": 0,
-          "max": 108,
+          "min": 54,
+          "max": 54,
           "total": 1620
+        },
+        "frame.treeVisitsPreparation": {
+          "min": 14,
+          "max": 14,
+          "total": 420
         },
         "frame.treeVisitsStatistics": {
           "min": 0,
@@ -4768,6 +10226,56 @@
           "total": 0
         },
         "frame.treeVisitsTick": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesBufferReset": {
+          "min": 1,
+          "max": 1,
+          "total": 30
+        },
+        "frame.wholeFramesClipDependent": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesDpi": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesInkEscape": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesPresentFailed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesRegion": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesShown": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesTargetRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesTextRendering": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesUnpresented": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -4792,20 +10300,30 @@
           "max": 0,
           "total": 0
         },
+        "wakes.pacedFrame": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "wakes.pacerTimer": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "wakes.paintMessage": {
-          "min": 1,
+          "min": 2,
           "max": 2,
-          "total": 45
+          "total": 60
         },
         "resources.bitmap.created": {
-          "min": 0,
+          "min": 1,
           "max": 1,
-          "total": 15
+          "total": 30
         },
         "resources.bitmap.destroyed": {
           "min": 0,
-          "max": 1,
-          "total": 15
+          "max": 0,
+          "total": 0
         },
         "resources.brush.created": {
           "min": 0,
@@ -4879,13 +10397,13 @@
         },
         "resources.implicitTextLayout.created": {
           "min": 0,
-          "max": 44,
-          "total": 660
+          "max": 0,
+          "total": 0
         },
         "resources.implicitTextLayout.destroyed": {
           "min": 0,
-          "max": 44,
-          "total": 660
+          "max": 0,
+          "total": 0
         },
         "resources.layer.created": {
           "min": 0,
@@ -4928,21 +10446,101 @@
           "total": 0
         },
         "resources.textLayout.created": {
-          "min": 0,
-          "max": 56,
-          "total": 824
+          "min": 33,
+          "max": 33,
+          "total": 990
         },
         "resources.textLayout.destroyed": {
+          "min": 33,
+          "max": 33,
+          "total": 990
+        },
+        "text.formatCacheOverBound": {
           "min": 0,
-          "max": 54,
-          "total": 810
+          "max": 0,
+          "total": 0
         },
         "text.formatCacheTrims": {
           "min": 0,
           "max": 0,
           "total": 0
         },
+        "text.formatEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellGlyphRunCaptures": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellGlyphRunDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellLayoutDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.lineMetricsHeapFallbacks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.nativeTextInputStateCopies": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "text.setTextRenderingParams": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheBypasses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheHits": {
+          "min": 9,
+          "max": 9,
+          "total": 270
+        },
+        "text.textLayoutCacheMisses": {
+          "min": 10,
+          "max": 10,
+          "total": 300
+        },
+        "text.textLayoutCacheOverflows": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlaceKept": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlacedByControl": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlacedNowhere": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheRegionReleases": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheRegionRemisses": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5037,7 +10635,22 @@
           "max": 0,
           "total": 0
         },
+        "rich.caretHitTests": {
+          "min": 22,
+          "max": 22,
+          "total": 660
+        },
         "rich.chunksLaid": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.codeBadgeLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.codeNumberLayouts": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5061,6 +10674,16 @@
           "min": 1,
           "max": 1,
           "total": 30
+        },
+        "rich.edgeConnectorDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.edgesDrawn": {
+          "min": 0,
+          "max": 0,
+          "total": 0
         },
         "rich.elementsBuilt": {
           "min": 0,
@@ -5087,6 +10710,86 @@
           "max": 0,
           "total": 0
         },
+        "rich.luminanceEvaluations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownBlockUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownBytesCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownFrontMatterValidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownFrontMatterValidationsReused": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineFullReparses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineLeavesParsed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownLexicalUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownPairingOldNodesRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownParses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownReferenceUnitsRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownRootTriviaUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownSourceUnitsCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownSourceUnitsMaterialized": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.mathFontReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.mathPreparations": {
           "min": 0,
           "max": 0,
@@ -5097,15 +10800,25 @@
           "max": 0,
           "total": 0
         },
+        "rich.offscreenChunksLaidFirst": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.estimateSampleLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.otherDocumentFlattens": {
           "min": 0,
           "max": 0,
           "total": 0
         },
         "rich.preparationTurns": {
-          "min": 0,
-          "max": 0,
-          "total": 0
+          "min": 1,
+          "max": 1,
+          "total": 30
         },
         "rich.semanticBlocksReused": {
           "min": 0,
@@ -5113,16 +10826,6 @@
           "total": 0
         },
         "rich.semanticBytesCopied": {
-          "min": 0,
-          "max": 0,
-          "total": 0
-        },
-        "rich.semanticDisplayUnitsCopied": {
-          "min": 0,
-          "max": 0,
-          "total": 0
-        },
-        "rich.semanticElementsCopied": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5177,7 +10880,102 @@
           "max": 0,
           "total": 0
         },
+        "rich.tableCellLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.tableProbeLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.tableReuseUnitsCompared": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.viewportPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.wholeLayoutsLaid": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.chunksCloned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.dynamicCasts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.geometryMarksCollapsed": {
+          "min": 1,
+          "max": 1,
+          "total": 30
+        },
+        "accessibility.geometryPublicationsDeferred": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.hiddenLabelReads": {
+          "min": 13,
+          "max": 13,
+          "total": 390
+        },
+        "accessibility.incrementalPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.labelLookupWalks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.marksWhileDormant": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.mutations": {
+          "min": 3,
+          "max": 3,
+          "total": 90
+        },
+        "accessibility.pathChildReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.pointHitRebuilds": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.queryPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.recordsCloned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.recordsMarked": {
+          "min": 43,
+          "max": 43,
+          "total": 1290
+        },
+        "accessibility.scrollScopeUpdates": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5188,16 +10986,106 @@
           "total": 30
         },
         "accessibility.snapshotBytes": {
-          "min": 28652,
-          "max": 28652,
-          "total": 859560
+          "min": 41749,
+          "max": 47233,
+          "total": 1335182
         },
         "accessibility.snapshotNodes": {
           "min": 29,
           "max": 29,
           "total": 870
         },
+        "accessibility.spineBytes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.textCopies": {
+          "min": 1,
+          "max": 1,
+          "total": 30
+        },
+        "accessibility.undeclaredInvalidations": {
+          "min": 2,
+          "max": 2,
+          "total": 60
+        },
         "accessibility.wordUnitsVisited": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.controlHeapSizeReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.deviceTrims": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.direct2dClears": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.immediateContextFlushes": {
+          "min": 1,
+          "max": 1,
+          "total": 30
+        },
+        "memory.swapChainsReleasedUnseen": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.arrangedChildren": {
+          "min": 52,
+          "max": 52,
+          "total": 1560
+        },
+        "layout.intrinsicArrangements": {
+          "min": 11,
+          "max": 11,
+          "total": 330
+        },
+        "layout.measureCacheEvictions": {
+          "min": 0,
+          "max": 23,
+          "total": 661
+        },
+        "layout.measureCacheHits": {
+          "min": 106,
+          "max": 106,
+          "total": 3180
+        },
+        "layout.measureCacheMisses": {
+          "min": 23,
+          "max": 23,
+          "total": 690
+        },
+        "layout.measureCacheVerifyMismatches": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCutoffs": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureInvalidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureOverrideExecutions": {
+          "min": 23,
+          "max": 23,
+          "total": 690
+        },
+        "layout.scopeVerifyMismatches": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5216,6 +11104,31 @@
           0
         ],
         "churn": [
+          0,
+          0,
+          0
+        ],
+        "frame.brushColorReuses": [
+          0,
+          0,
+          0
+        ],
+        "frame.brushEvictions": [
+          0,
+          0,
+          0
+        ],
+        "frame.catchUpLayoutRepeats": [
+          0,
+          0,
+          0
+        ],
+        "frame.clipDependentMerges": [
+          0,
+          0,
+          0
+        ],
+        "frame.clipPushesSkipped": [
           0,
           0,
           0
@@ -5240,6 +11153,16 @@
           0,
           0
         ],
+        "frame.fullVisualPreparations": [
+          0,
+          0,
+          0
+        ],
+        "frame.hitRevisionMoves": [
+          0,
+          0,
+          0
+        ],
         "frame.hitTestReuses": [
           0,
           0,
@@ -5250,7 +11173,92 @@
           0,
           0
         ],
+        "frame.inkEscapes": [
+          0,
+          0,
+          0
+        ],
+        "frame.invalidations": [
+          0,
+          0,
+          0
+        ],
+        "frame.motionSeenRefreshes": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacedFrames": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerDeferredPaints": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerExcessUnits": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerInvariantViolations": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerStaleFrames": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerStatsFallbacks": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerSynchronousTimeouts": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerTargetsOutOfRange": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerTeardownOrderViolations": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerUnavailable": [
+          0,
+          0,
+          0
+        ],
+        "frame.pacerWaitTimeouts": [
+          0,
+          0,
+          0
+        ],
+        "frame.paintCulled": [
+          0,
+          0,
+          0
+        ],
         "frame.paintExecutions": [
+          0,
+          0,
+          0
+        ],
+        "frame.paintRegionFull": [
+          0,
+          0,
+          0
+        ],
+        "frame.paintRegionRects": [
           0,
           0,
           0
@@ -5265,6 +11273,31 @@
           0,
           0
         ],
+        "frame.pointerFlushesStale": [
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMoveDispatches": [
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMoveOwedRenders": [
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMovesCoalesced": [
+          0,
+          0,
+          0
+        ],
+        "frame.pointerMovesNoFrame": [
+          0,
+          0,
+          0
+        ],
         "frame.preparationMembershipSearches": [
           0,
           0,
@@ -5275,7 +11308,32 @@
           0,
           0
         ],
+        "frame.presentDirtyRects": [
+          0,
+          0,
+          0
+        ],
+        "frame.presentPixels": [
+          0,
+          0,
+          0
+        ],
         "frame.presents": [
+          0,
+          0,
+          0
+        ],
+        "frame.presentsPartial": [
+          0,
+          0,
+          0
+        ],
+        "frame.presentStatuses": [
+          0,
+          0,
+          0
+        ],
+        "frame.presentsWithoutCredit": [
           0,
           0,
           0
@@ -5290,6 +11348,11 @@
           0,
           0
         ],
+        "frame.showPaintsValidated": [
+          0,
+          0,
+          0
+        ],
         "frame.swapChains": [
           0,
           0,
@@ -5300,7 +11363,17 @@
           0,
           0
         ],
+        "frame.tickCatchUps": [
+          0,
+          0,
+          0
+        ],
         "frame.tickDiscoveryWalks": [
+          0,
+          0,
+          0
+        ],
+        "frame.tickHeldUnseen": [
           0,
           0,
           0
@@ -5320,6 +11393,26 @@
           0,
           0
         ],
+        "frame.tooltipDeadlineTicks": [
+          0,
+          0,
+          0
+        ],
+        "frame.tooltipShowsDropped": [
+          0,
+          0,
+          0
+        ],
+        "frame.tooltipTargetMarks": [
+          0,
+          0,
+          0
+        ],
+        "frame.tooltipTargetValidations": [
+          0,
+          0,
+          0
+        ],
         "frame.treeVisitsHitTest": [
           0,
           0,
@@ -5330,12 +11423,67 @@
           0,
           0
         ],
+        "frame.treeVisitsPreparation": [
+          0,
+          0,
+          0
+        ],
         "frame.treeVisitsStatistics": [
           0,
           0,
           0
         ],
         "frame.treeVisitsTick": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesBufferReset": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesClipDependent": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesDpi": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesInkEscape": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesPresentFailed": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesRegion": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesShown": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesTargetRead": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesTextRendering": [
+          0,
+          0,
+          0
+        ],
+        "frame.wholeFramesUnpresented": [
           0,
           0,
           0
@@ -5356,6 +11504,16 @@
           0
         ],
         "wakes.menuHoverTimer": [
+          0,
+          0,
+          0
+        ],
+        "wakes.pacedFrame": [
+          0,
+          0,
+          0
+        ],
+        "wakes.pacerTimer": [
           0,
           0,
           0
@@ -5505,12 +11663,92 @@
           0,
           0
         ],
+        "text.formatCacheOverBound": [
+          0,
+          0,
+          0
+        ],
         "text.formatCacheTrims": [
           0,
           0,
           0
         ],
+        "text.formatEvictions": [
+          0,
+          0,
+          0
+        ],
+        "text.gridCellGlyphRunCaptures": [
+          0,
+          0,
+          0
+        ],
+        "text.gridCellGlyphRunDraws": [
+          0,
+          0,
+          0
+        ],
+        "text.gridCellLayoutDraws": [
+          0,
+          0,
+          0
+        ],
+        "text.lineMetricsHeapFallbacks": [
+          0,
+          0,
+          0
+        ],
+        "text.nativeTextInputStateCopies": [
+          0,
+          0,
+          0
+        ],
         "text.setTextRenderingParams": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheBypasses": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheHits": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheMisses": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheOverflows": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCachePlaceKept": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCachePlacedByControl": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCachePlacedNowhere": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheRegionReleases": [
+          0,
+          0,
+          0
+        ],
+        "text.textLayoutCacheRegionRemisses": [
           0,
           0,
           0
@@ -5605,7 +11843,22 @@
           0,
           0
         ],
+        "rich.caretHitTests": [
+          0,
+          0,
+          0
+        ],
         "rich.chunksLaid": [
+          0,
+          0,
+          0
+        ],
+        "rich.codeBadgeLayouts": [
+          0,
+          0,
+          0
+        ],
+        "rich.codeNumberLayouts": [
           0,
           0,
           0
@@ -5626,6 +11879,16 @@
           0
         ],
         "rich.documentFlattens": [
+          0,
+          0,
+          0
+        ],
+        "rich.edgeConnectorDraws": [
+          0,
+          0,
+          0
+        ],
+        "rich.edgesDrawn": [
           0,
           0,
           0
@@ -5655,12 +11918,102 @@
           0,
           0
         ],
+        "rich.luminanceEvaluations": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownBlockUnitsScanned": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownBytesCopied": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownFrontMatterValidations": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownFrontMatterValidationsReused": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownInlineFullReparses": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownInlineLeavesParsed": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownInlineUnitsScanned": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownLexicalUnitsScanned": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownPairingOldNodesRead": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownParses": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownReferenceUnitsRead": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownRootTriviaUnitsScanned": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownSourceUnitsCopied": [
+          0,
+          0,
+          0
+        ],
+        "rich.markdownSourceUnitsMaterialized": [
+          0,
+          0,
+          0
+        ],
+        "rich.mathFontReads": [
+          0,
+          0,
+          0
+        ],
         "rich.mathPreparations": [
           0,
           0,
           0
         ],
         "rich.otherDocumentBytesCopied": [
+          0,
+          0,
+          0
+        ],
+        "rich.offscreenChunksLaidFirst": [
+          0,
+          0,
+          0
+        ],
+        "rich.estimateSampleLayouts": [
           0,
           0,
           0
@@ -5681,16 +12034,6 @@
           0
         ],
         "rich.semanticBytesCopied": [
-          0,
-          0,
-          0
-        ],
-        "rich.semanticDisplayUnitsCopied": [
-          0,
-          0,
-          0
-        ],
-        "rich.semanticElementsCopied": [
           0,
           0,
           0
@@ -5745,7 +12088,102 @@
           0,
           0
         ],
+        "rich.tableCellLayouts": [
+          0,
+          0,
+          0
+        ],
+        "rich.tableProbeLayouts": [
+          0,
+          0,
+          0
+        ],
+        "rich.tableReuseUnitsCompared": [
+          0,
+          0,
+          0
+        ],
+        "rich.viewportPublications": [
+          0,
+          0,
+          0
+        ],
         "rich.wholeLayoutsLaid": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.chunksCloned": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.dynamicCasts": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.geometryMarksCollapsed": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.geometryPublicationsDeferred": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.hiddenLabelReads": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.incrementalPublications": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.labelLookupWalks": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.marksWhileDormant": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.mutations": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.pathChildReads": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.pointHitRebuilds": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.queryPublications": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.recordsCloned": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.recordsMarked": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.scrollScopeUpdates": [
           0,
           0,
           0
@@ -5765,7 +12203,97 @@
           0,
           0
         ],
+        "accessibility.spineBytes": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.textCopies": [
+          0,
+          0,
+          0
+        ],
+        "accessibility.undeclaredInvalidations": [
+          0,
+          0,
+          0
+        ],
         "accessibility.wordUnitsVisited": [
+          0,
+          0,
+          0
+        ],
+        "memory.controlHeapSizeReads": [
+          0,
+          0,
+          0
+        ],
+        "memory.deviceTrims": [
+          0,
+          0,
+          0
+        ],
+        "memory.direct2dClears": [
+          0,
+          0,
+          0
+        ],
+        "memory.immediateContextFlushes": [
+          0,
+          0,
+          0
+        ],
+        "memory.swapChainsReleasedUnseen": [
+          0,
+          0,
+          0
+        ],
+        "layout.arrangedChildren": [
+          0,
+          0,
+          0
+        ],
+        "layout.intrinsicArrangements": [
+          0,
+          0,
+          0
+        ],
+        "layout.measureCacheEvictions": [
+          0,
+          0,
+          0
+        ],
+        "layout.measureCacheHits": [
+          0,
+          0,
+          0
+        ],
+        "layout.measureCacheMisses": [
+          0,
+          0,
+          0
+        ],
+        "layout.measureCacheVerifyMismatches": [
+          0,
+          0,
+          0
+        ],
+        "layout.measureCutoffs": [
+          0,
+          0,
+          0
+        ],
+        "layout.measureInvalidations": [
+          0,
+          0,
+          0
+        ],
+        "layout.measureOverrideExecutions": [
+          0,
+          0,
+          0
+        ],
+        "layout.scopeVerifyMismatches": [
           0,
           0,
           0
@@ -5778,6 +12306,31 @@
           "total": 0
         },
         "churn": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.brushColorReuses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.brushEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.catchUpLayoutRepeats": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.clipDependentMerges": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.clipPushesSkipped": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5802,6 +12355,16 @@
           "max": 0,
           "total": 0
         },
+        "frame.fullVisualPreparations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.hitRevisionMoves": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.hitTestReuses": {
           "min": 0,
           "max": 0,
@@ -5812,7 +12375,92 @@
           "max": 0,
           "total": 0
         },
+        "frame.inkEscapes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.invalidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.motionSeenRefreshes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacedFrames": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerDeferredPaints": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerExcessUnits": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerInvariantViolations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerStaleFrames": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerStatsFallbacks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerSynchronousTimeouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerTargetsOutOfRange": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerTeardownOrderViolations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerUnavailable": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pacerWaitTimeouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.paintCulled": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.paintExecutions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.paintRegionFull": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.paintRegionRects": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5827,6 +12475,31 @@
           "max": 0,
           "total": 0
         },
+        "frame.pointerFlushesStale": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMoveDispatches": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMoveOwedRenders": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMovesCoalesced": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.pointerMovesNoFrame": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.preparationMembershipSearches": {
           "min": 0,
           "max": 0,
@@ -5837,7 +12510,32 @@
           "max": 0,
           "total": 0
         },
+        "frame.presentDirtyRects": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentPixels": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.presents": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentsPartial": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentStatuses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.presentsWithoutCredit": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5852,6 +12550,11 @@
           "max": 0,
           "total": 0
         },
+        "frame.showPaintsValidated": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.swapChains": {
           "min": 0,
           "max": 0,
@@ -5862,7 +12565,17 @@
           "max": 0,
           "total": 0
         },
+        "frame.tickCatchUps": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.tickDiscoveryWalks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tickHeldUnseen": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5882,6 +12595,26 @@
           "max": 0,
           "total": 0
         },
+        "frame.tooltipDeadlineTicks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipShowsDropped": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipTargetMarks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.tooltipTargetValidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.treeVisitsHitTest": {
           "min": 0,
           "max": 0,
@@ -5892,12 +12625,67 @@
           "max": 0,
           "total": 0
         },
+        "frame.treeVisitsPreparation": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "frame.treeVisitsStatistics": {
           "min": 0,
           "max": 0,
           "total": 0
         },
         "frame.treeVisitsTick": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesBufferReset": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesClipDependent": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesDpi": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesInkEscape": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesPresentFailed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesRegion": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesShown": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesTargetRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesTextRendering": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "frame.wholeFramesUnpresented": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -5918,6 +12706,16 @@
           "total": 0
         },
         "wakes.menuHoverTimer": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "wakes.pacedFrame": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "wakes.pacerTimer": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6067,12 +12865,92 @@
           "max": 0,
           "total": 0
         },
+        "text.formatCacheOverBound": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "text.formatCacheTrims": {
           "min": 0,
           "max": 0,
           "total": 0
         },
+        "text.formatEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellGlyphRunCaptures": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellGlyphRunDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.gridCellLayoutDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.lineMetricsHeapFallbacks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.nativeTextInputStateCopies": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "text.setTextRenderingParams": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheBypasses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheHits": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheMisses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheOverflows": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlaceKept": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlacedByControl": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCachePlacedNowhere": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheRegionReleases": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "text.textLayoutCacheRegionRemisses": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6167,7 +13045,22 @@
           "max": 0,
           "total": 0
         },
+        "rich.caretHitTests": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.chunksLaid": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.codeBadgeLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.codeNumberLayouts": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6188,6 +13081,16 @@
           "total": 0
         },
         "rich.documentFlattens": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.edgeConnectorDraws": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.edgesDrawn": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6217,12 +13120,102 @@
           "max": 0,
           "total": 0
         },
+        "rich.luminanceEvaluations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownBlockUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownBytesCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownFrontMatterValidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownFrontMatterValidationsReused": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineFullReparses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineLeavesParsed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownInlineUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownLexicalUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownPairingOldNodesRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownParses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownReferenceUnitsRead": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownRootTriviaUnitsScanned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownSourceUnitsCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.markdownSourceUnitsMaterialized": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.mathFontReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.mathPreparations": {
           "min": 0,
           "max": 0,
           "total": 0
         },
         "rich.otherDocumentBytesCopied": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.offscreenChunksLaidFirst": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.estimateSampleLayouts": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6243,16 +13236,6 @@
           "total": 0
         },
         "rich.semanticBytesCopied": {
-          "min": 0,
-          "max": 0,
-          "total": 0
-        },
-        "rich.semanticDisplayUnitsCopied": {
-          "min": 0,
-          "max": 0,
-          "total": 0
-        },
-        "rich.semanticElementsCopied": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6307,7 +13290,102 @@
           "max": 0,
           "total": 0
         },
+        "rich.tableCellLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.tableProbeLayouts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.tableReuseUnitsCompared": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "rich.viewportPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "rich.wholeLayoutsLaid": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.chunksCloned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.dynamicCasts": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.geometryMarksCollapsed": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.geometryPublicationsDeferred": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.hiddenLabelReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.incrementalPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.labelLookupWalks": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.marksWhileDormant": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.mutations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.pathChildReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.pointHitRebuilds": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.queryPublications": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.recordsCloned": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.recordsMarked": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.scrollScopeUpdates": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6327,7 +13405,97 @@
           "max": 0,
           "total": 0
         },
+        "accessibility.spineBytes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.textCopies": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "accessibility.undeclaredInvalidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
         "accessibility.wordUnitsVisited": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.controlHeapSizeReads": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.deviceTrims": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.direct2dClears": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.immediateContextFlushes": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "memory.swapChainsReleasedUnseen": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.arrangedChildren": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.intrinsicArrangements": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCacheEvictions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCacheHits": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCacheMisses": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCacheVerifyMismatches": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureCutoffs": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureInvalidations": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.measureOverrideExecutions": {
+          "min": 0,
+          "max": 0,
+          "total": 0
+        },
+        "layout.scopeVerifyMismatches": {
           "min": 0,
           "max": 0,
           "total": 0
@@ -6336,7 +13504,12 @@
     }
   ],
   "memory": {
-    "entryPrivateBytes": 3076096,
+    "entryPrivateBytes": 3223552,
+    "heapWalk": {
+      "status": "advisory: not compared by the determinism gate",
+      "systemHeap": true,
+      "method": "the process heap and every heap with its low-fragmentation front end on walked under its own lock, every other heap listed and skipped, nothing read from it and its bytes in no figure (Tests/Support/Support.Tests.HeapWalk.h); heaps, walked, skipped, faulted, bounded and failed count them in each sample and each trace point, with skippedSet naming the skipped heaps (their handles in each sample); a run whose walks are not all valid or whose skipped set changes is not a valid measurement; after a sweep of the run's resource tracker; freeCommittedBytes is committed bytes minus live blocks and their headers; size class n holds blocks of (8 << n, 16 << n] bytes"
+    },
     "videoMemory": {
       "applicable": false,
       "reason": "software adapter: rendering uses system memory, which privateBytes counts"
@@ -6345,46 +13518,572 @@
     "samples": [
       {
         "at": "device",
-        "privateBytes": 7311360,
-        "workingSetBytes": 17297408
+        "privateBytes": 7553024,
+        "workingSetBytes": 17436672,
+        "heap": {
+          "total": {
+            "liveBytes": 4632589,
+            "liveBlocks": 1731,
+            "freeCommittedBytes": 126224,
+            "freeListedBytes": 51072,
+            "freeListedBlocks": 419,
+            "unlistedCommittedBytes": 68000,
+            "committedBytes": 4784384,
+            "reservedBytes": 7770368,
+            "largeBytes": 4194343,
+            "largeBlocks": 1,
+            "overheadBytes": 32723
+          },
+          "heaps": 5,
+          "walked": 3,
+          "skipped": 2,
+          "faulted": 0,
+          "bounded": 0,
+          "failed": 0,
+          "truncated": false,
+          "debuggerPresent": false,
+          "skippedSet": "cab809402872fe98",
+          "skippedHeaps": [
+            "0x247836e0000",
+            "0x24783d70000"
+          ],
+          "lowFragmentationHeaps": 3,
+          "liveBytesBySizeClass": [
+            6688,
+            9495,
+            16488,
+            17244,
+            42304,
+            33372,
+            21603,
+            16598,
+            53167,
+            56979,
+            13414,
+            45408,
+            105486,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4194343,
+            0
+          ],
+          "freeListedBytesBySizeClass": [
+            1648,
+            1312,
+            3056,
+            6768,
+            14352,
+            4912,
+            7280,
+            1824,
+            9920,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
       },
       {
         "at": "built",
-        "privateBytes": 7479296,
-        "workingSetBytes": 19718144
+        "privateBytes": 7741440,
+        "workingSetBytes": 19931136,
+        "heap": {
+          "total": {
+            "liveBytes": 4723435,
+            "liveBlocks": 2140,
+            "freeCommittedBytes": 152640,
+            "freeListedBytes": 53984,
+            "freeListedBlocks": 428,
+            "unlistedCommittedBytes": 91376,
+            "committedBytes": 4907264,
+            "reservedBytes": 8634624,
+            "largeBytes": 4194343,
+            "largeBlocks": 1,
+            "overheadBytes": 38469
+          },
+          "heaps": 6,
+          "walked": 4,
+          "skipped": 2,
+          "faulted": 0,
+          "bounded": 0,
+          "failed": 0,
+          "truncated": false,
+          "debuggerPresent": false,
+          "skippedSet": "cab809402872fe98",
+          "skippedHeaps": [
+            "0x247836e0000",
+            "0x24783d70000"
+          ],
+          "lowFragmentationHeaps": 4,
+          "liveBytesBySizeClass": [
+            8076,
+            14133,
+            18844,
+            19436,
+            46056,
+            51228,
+            41435,
+            22862,
+            53167,
+            61083,
+            13414,
+            73872,
+            105486,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4194343,
+            0
+          ],
+          "freeListedBytesBySizeClass": [
+            992,
+            2048,
+            3904,
+            4864,
+            19520,
+            10112,
+            1568,
+            1056,
+            9920,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
       },
       {
         "at": "phase",
         "phase": "warm",
-        "privateBytes": 29691904,
-        "workingSetBytes": 41422848
+        "privateBytes": 20176896,
+        "workingSetBytes": 38928384,
+        "heap": {
+          "total": {
+            "liveBytes": 13554357,
+            "liveBlocks": 6051,
+            "freeCommittedBytes": 3151664,
+            "freeListedBytes": 1265456,
+            "freeListedBlocks": 1841,
+            "unlistedCommittedBytes": 1854976,
+            "committedBytes": 16796576,
+            "reservedBytes": 26844064,
+            "largeBytes": 5626523,
+            "largeBlocks": 4,
+            "overheadBytes": 121787
+          },
+          "heaps": 6,
+          "walked": 4,
+          "skipped": 2,
+          "faulted": 0,
+          "bounded": 0,
+          "failed": 0,
+          "truncated": false,
+          "debuggerPresent": false,
+          "skippedSet": "cab809402872fe98",
+          "skippedHeaps": [
+            "0x247836e0000",
+            "0x24783d70000"
+          ],
+          "lowFragmentationHeaps": 4,
+          "liveBytesBySizeClass": [
+            9742,
+            26787,
+            78842,
+            45784,
+            140494,
+            220461,
+            202003,
+            321448,
+            257379,
+            1180884,
+            451956,
+            2268512,
+            303622,
+            173048,
+            0,
+            881324,
+            2797728,
+            0,
+            0,
+            4194343,
+            0
+          ],
+          "freeListedBytesBySizeClass": [
+            1296,
+            11680,
+            15680,
+            13552,
+            60640,
+            113488,
+            52352,
+            116688,
+            76608,
+            256368,
+            388016,
+            113440,
+            45648,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "heapUnswept": {
+          "liveBytes": 13554357,
+          "liveBlocks": 6051,
+          "freeCommittedBytes": 3151664,
+          "freeListedBytes": 1265456,
+          "freeListedBlocks": 1841,
+          "unlistedCommittedBytes": 1854976,
+          "committedBytes": 16796576,
+          "reservedBytes": 26844064,
+          "largeBytes": 5626523,
+          "largeBlocks": 4,
+          "overheadBytes": 121787
+        }
       },
       {
         "at": "phase",
         "phase": "sweep",
-        "privateBytes": 33505280,
-        "workingSetBytes": 55046144
+        "privateBytes": 33349632,
+        "workingSetBytes": 50434048,
+        "heap": {
+          "total": {
+            "liveBytes": 18489338,
+            "liveBlocks": 7763,
+            "freeCommittedBytes": 7104912,
+            "freeListedBytes": 5691376,
+            "freeListedBlocks": 5125,
+            "unlistedCommittedBytes": 1327760,
+            "committedBytes": 25714864,
+            "reservedBytes": 42492080,
+            "largeBytes": 4693947,
+            "largeBlocks": 3,
+            "overheadBytes": 206390
+          },
+          "heaps": 6,
+          "walked": 4,
+          "skipped": 2,
+          "faulted": 0,
+          "bounded": 0,
+          "failed": 0,
+          "truncated": false,
+          "debuggerPresent": false,
+          "skippedSet": "cab809402872fe98",
+          "skippedHeaps": [
+            "0x247836e0000",
+            "0x24783d70000"
+          ],
+          "lowFragmentationHeaps": 4,
+          "liveBytesBySizeClass": [
+            9842,
+            41358,
+            93992,
+            54832,
+            193550,
+            294901,
+            314979,
+            450600,
+            342363,
+            1375373,
+            462635,
+            2774544,
+            303622,
+            173048,
+            0,
+            881324,
+            6528032,
+            0,
+            0,
+            4194343,
+            0
+          ],
+          "freeListedBytesBySizeClass": [
+            2448,
+            60416,
+            52176,
+            16688,
+            58000,
+            125744,
+            171568,
+            664928,
+            769760,
+            1488608,
+            647152,
+            72608,
+            0,
+            0,
+            0,
+            0,
+            1561280,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "heapUnswept": {
+          "liveBytes": 16287999,
+          "liveBlocks": 8207,
+          "freeCommittedBytes": 5564752,
+          "freeListedBytes": 4411808,
+          "freeListedBlocks": 4715,
+          "unlistedCommittedBytes": 1073776,
+          "committedBytes": 21979312,
+          "reservedBytes": 42492080,
+          "largeBytes": 4693947,
+          "largeBlocks": 3,
+          "overheadBytes": 205729
+        }
       },
       {
         "at": "phase",
         "phase": "rest",
-        "privateBytes": 33505280,
-        "workingSetBytes": 55062528
+        "privateBytes": 33349632,
+        "workingSetBytes": 50507776,
+        "heap": {
+          "total": {
+            "liveBytes": 18475578,
+            "liveBlocks": 7521,
+            "freeCommittedBytes": 7123120,
+            "freeListedBytes": 5703568,
+            "freeListedBlocks": 5322,
+            "unlistedCommittedBytes": 1330576,
+            "committedBytes": 25714864,
+            "reservedBytes": 42492080,
+            "largeBytes": 4693947,
+            "largeBlocks": 3,
+            "overheadBytes": 205142
+          },
+          "heaps": 6,
+          "walked": 4,
+          "skipped": 2,
+          "faulted": 0,
+          "bounded": 0,
+          "failed": 0,
+          "truncated": false,
+          "debuggerPresent": false,
+          "skippedSet": "cab809402872fe98",
+          "skippedHeaps": [
+            "0x247836e0000",
+            "0x24783d70000"
+          ],
+          "lowFragmentationHeaps": 4,
+          "liveBytesBySizeClass": [
+            9842,
+            39598,
+            89336,
+            54832,
+            183934,
+            287301,
+            313219,
+            433008,
+            340083,
+            1324845,
+            462635,
+            2733648,
+            426550,
+            173048,
+            0,
+            881324,
+            6528032,
+            0,
+            0,
+            4194343,
+            0
+          ],
+          "freeListedBytesBySizeClass": [
+            2448,
+            63072,
+            53600,
+            16688,
+            67424,
+            132176,
+            172400,
+            682128,
+            775184,
+            1539552,
+            647152,
+            113472,
+            40960,
+            0,
+            0,
+            464752,
+            932560,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "heapUnswept": {
+          "liveBytes": 18475578,
+          "liveBlocks": 7521,
+          "freeCommittedBytes": 7123120,
+          "freeListedBytes": 5703568,
+          "freeListedBlocks": 5322,
+          "unlistedCommittedBytes": 1330576,
+          "committedBytes": 25714864,
+          "reservedBytes": 42492080,
+          "largeBytes": 4693947,
+          "largeBlocks": 3,
+          "overheadBytes": 205142
+        }
       },
       {
         "at": "hidden",
-        "privateBytes": 33505280,
-        "workingSetBytes": 54353920
+        "privateBytes": 19746816,
+        "workingSetBytes": 39739392,
+        "heap": {
+          "total": {
+            "liveBytes": 7542545,
+            "liveBlocks": 5805,
+            "freeCommittedBytes": 15025808,
+            "freeListedBytes": 13830240,
+            "freeListedBlocks": 5737,
+            "unlistedCommittedBytes": 1099536,
+            "committedBytes": 22646960,
+            "reservedBytes": 42492080,
+            "largeBytes": 4693947,
+            "largeBlocks": 3,
+            "overheadBytes": 174639
+          },
+          "heaps": 6,
+          "walked": 4,
+          "skipped": 2,
+          "faulted": 0,
+          "bounded": 0,
+          "failed": 0,
+          "truncated": false,
+          "debuggerPresent": false,
+          "skippedSet": "cab809402872fe98",
+          "skippedHeaps": [
+            "0x247836e0000",
+            "0x24783d70000"
+          ],
+          "lowFragmentationHeaps": 4,
+          "liveBytesBySizeClass": [
+            9522,
+            34667,
+            77869,
+            46022,
+            156984,
+            130998,
+            168651,
+            146470,
+            212627,
+            310050,
+            107156,
+            1036464,
+            303622,
+            173048,
+            0,
+            434052,
+            0,
+            0,
+            0,
+            4194343,
+            0
+          ],
+          "freeListedBytesBySizeClass": [
+            3600,
+            63232,
+            54704,
+            24704,
+            76528,
+            157536,
+            179728,
+            679248,
+            821760,
+            2163472,
+            489664,
+            862848,
+            799488,
+            860352,
+            0,
+            1270288,
+            5323088,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
       }
     ],
+    "heapRetention": {
+      "status": "advisory",
+      "baselinePhase": "warm",
+      "baselineFreeCommittedBytes": 3151664,
+      "peakFreeCommittedGrowthBytes": 3971456,
+      "peakPhase": "rest",
+      "peakStep": "phase end",
+      "endFreeCommittedGrowthBytes": 3971456,
+      "endCommittedGrowthBytes": 8918288,
+      "endLiveGrowthBytes": 4921221,
+      "points": 2,
+      "limitBytes": 2000000,
+      "walks": 6,
+      "valid": true,
+      "baselineHeaps": {
+        "heaps": 6,
+        "walked": 4,
+        "skipped": 2,
+        "faulted": 0,
+        "bounded": 0,
+        "failed": 0,
+        "truncated": false,
+        "debuggerPresent": false,
+        "skippedSet": "cab809402872fe98"
+      },
+      "peakHeaps": {
+        "heaps": 6,
+        "walked": 4,
+        "skipped": 2,
+        "faulted": 0,
+        "bounded": 0,
+        "failed": 0,
+        "truncated": false,
+        "debuggerPresent": false,
+        "skippedSet": "cab809402872fe98"
+      }
+    },
     "hiddenResidencyDelta": {
-      "privateBytes": 0,
-      "workingSetBytes": -708608
+      "privateBytes": -13602816,
+      "workingSetBytes": -10768384
     },
     "minimizedResidency": "hidden",
     "controlBytes": {
-      "Control": 296,
-      "Label": 448,
+      "Control": 304,
+      "Label": 456,
       "Button": 816,
       "Toggle": 904,
       "Checkbox": 912,
@@ -6397,10 +14096,10 @@
     "G13": [
       {
         "line": "idle-private",
-        "budget": "idle native window <= 8 MB private above process entry at 1080p",
-        "counter": "private bytes after the last phase, shown, minus private bytes at process entry",
-        "limitBytes": 8000000,
-        "measuredBytes": 30429184,
+        "budget": "idle native window <= 10 MB private above its device stack at 1080p (judged by the W9.5 window gate on hardware)",
+        "counter": "private bytes after the last phase, shown, minus private bytes at process entry (device stack included)",
+        "limitBytes": 10000000,
+        "measuredBytes": 30126080,
         "status": "advisory"
       },
       {
@@ -6414,17 +14113,21 @@
       },
       {
         "line": "per-control",
-        "budget": "<= 256 B per simple control all-in",
+        "budget": "<= 912 B per control all-in on the FX12 10,000-control form",
         "counter": "tracked live C++ bytes after the build divided by the controls of the built tree (host attachment included)",
-        "limitBytes": 256,
+        "limitBytes": 912,
         "measuredBytes": null,
         "status": "not measured",
-        "reason": "this executable does not replace the allocation functions"
+        "reason": "this executable does not replace the allocation functions",
+        "exception": {
+          "closingItem": "W9.6",
+          "finding": "54 controls, 999 B each (53,994 B in all): the host attachment, the Grid's 500-row model, the editors' text and a RichTextEditor document are shared by 54 controls"
+        }
       },
       {
         "line": "per-grid-cell",
         "budget": "<= 1 KB per visible single-line Grid cell",
-        "counter": "live heap bytes that rebuilding every Grid's cell layouts adds after hiding released them, per cell layout",
+        "counter": "steady-state retained bytes per visible Grid cell after a tracker sweep: the registry row of the Grids' cell entries plus the layouts they keep times DirectWrite's bytes per layout measured in this process (process-wide DirectWrite and Direct2D caches not counted)",
         "limitBytes": 1000,
         "measuredBytes": null,
         "status": "not measured",
@@ -6446,31 +14149,32 @@
     "reason": "timing comes only from performance-timing.ps1 on a hardware adapter in a quiet window (W0.2); counts and memory are recorded here"
   },
   "benchmarkInputs": {
-    "Tests/Embedded/Embedded.Tests.PerformanceFixture.h": "BDA786D0E185A83D1ACCFED43106154D374E7C0DDEFCF8A2427FEC0817EAA7C7",
+    "Tests/Embedded/Embedded.Tests.PerformanceFixture.h": "3CA34855DDA42B5EC52CA2818D7AD447400D9056DE4A604A6C43FF1BDB30D6E9",
     "Tests/Embedded/Embedded.Tests.PerformanceFixtureCatalog.h": "7C2FAFF45C77EFEB1B521D74379AEE3DD335B86CC339FD1C91C4BD216CC77AE0",
-    "Tests/Embedded/Embedded.Tests.PerformanceFixtures.h": "7C5A056727C5F60E1542313F154EFD393DD148F26DB8DC8A526901A144F8729C",
+    "Tests/Embedded/Embedded.Tests.PerformanceFixtures.h": "C8E8A6B6EF5B575F343CFE8F506FDC073F5C39049AF63E890FA5D35F914F28C3",
     "Tests/Embedded/Embedded.Tests.BenchmarkInstrument.h": "00844224A58AC9CDD5B726A72BD598293BA5756E9535AC59E26134DD3D7A78DD",
-    "Tests/Controls/Controls.Tests.PerformanceFixtures.cpp": "B466B2EAE7F7CDF6EC9FE70867F2E5BCE04334639CC4C01B5C85C240E8DB07A3",
+    "Tests/Support/Support.Tests.HeapWalk.h": "CADEAD05BB4CC55B411831CE709894FF9EE9ED259A720EC4EC2B02F1A04DB7A9",
+    "Tests/Controls/Controls.Tests.PerformanceFixtures.cpp": "7633967D6325D87606F2881C3A2254C010CE50852A93A1D66C13215816EB18CE",
     "Samples/EmbeddedControls/GraphicsFixture.h": "B242C5EFA16862CCF416CC2C7A277A2E78354273EF43D3CFDF48C69BBEF5C19D",
     "performance-fixtures.ps1": "7137E9356F903546CD9E1D67226AA9375C7E788101409640A9C48F4B34671E5B",
-    "Tools/PerformanceFixtures.psm1": "3AE90348157D4C1C743021DC9FA5CCCC01D7F706591C18CA9CCE9F06FACAABF9",
-    "Tests/Embedded/Embedded.Tests.PerformanceFixtureFx10.h": "D80B93DED0763DEEB365DED98E897A352215CD2BCB01D2A1877BBC2995A5D80F",
-    "Tests/Embedded/Embedded.Tests.PerformanceFixtureFx9.h": "D68B8A8226A39AD907F25EEC465852DF6CF9BF4FA6F89CC4954809B1BA801BA1"
+    "Tools/PerformanceFixtures.psm1": "ADB0E986D36EA6DB834CE3247A3C9F5AEB9E5C585267A3B44209CFD2464814BB",
+    "Tests/Embedded/Embedded.Tests.PerformanceFixtureFx10.h": "403CAA7F6B6B4CD469D91734E59DD5B6AFFC9B26161594D8374571E044B3C779",
+    "Tests/Embedded/Embedded.Tests.PerformanceFixtureFx9.h": "F266EEA335C350961AFB8F03C7E89025AD3668CE15648DDABDBEE09297E3B436"
   },
   "provenance": {
-    "sourceCommit": "19673549e3c7a78ad182423311b529819886cea8",
-    "sourceDirty": true,
+    "sourceCommit": "533c4142d15598bf412e25555d610f126c499a57",
+    "sourceDirty": false,
     "platform": "x64",
     "configuration": "Release",
     "command": "performance-fixtures.ps1 -Fixture FX10 -Variant default -Adapter Warp -FixtureHost window -Configuration 'Release' -Platform x64",
-    "executableSha256": "25C3CFD051ED4FAA713E61FDDCA1065BCA27EF49B5AEAC94C53FD0155344093D",
+    "executableSha256": "A59E70EBAD3855E588DB570FE406FED39747ABE1A1BB8782C9CB43F7BD08447B",
     "os": {
       "description": "Microsoft Windows 10.0.26300",
       "build": "26300",
-      "ubr": 9711,
+      "ubr": 9974,
       "displayVersion": "26H2"
     },
-    "warpVersion": "10.0.26100.9711 (WinBuild.160101.0800)",
+    "warpVersion": "10.0.26100.9818 (WinBuild.160101.0800)",
     "displays": [
       {
         "name": "AMD Radeon(TM) Graphics",
@@ -6488,16 +14192,16 @@
       }
     ],
     "powerPlan": {
-      "guid": "381b4222-f694-41f0-9685-ff5bb260df2e",
-      "text": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)"
+      "guid": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+      "text": "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)"
     },
     "hostIdle": {
       "seconds": 3,
-      "busyPercent": 49.30098684210527,
+      "busyPercent": 22.48930836159858,
       "observer": "Tools/Watch-BenchmarkHost.ps1",
       "required": false
     },
     "cpu": "AMD Ryzen 9 9950X3D 16-Core Processor",
-    "recordedUtc": "2026-11-15T05:24:02.6500212Z"
+    "recordedUtc": "2026-12-02T18:40:39.8819355Z"
   }
 }

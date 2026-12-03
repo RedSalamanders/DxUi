@@ -1,8 +1,10 @@
 #pragma once
+#include "Controls/DxUi.MarkdownSyntaxAccess.h"
 // W7.2 incremental parse reuse: the AST-equality oracle. An incremental MarkdownParser, fed tracked snapshots (and a second
 // one fed strings), must publish exactly the tree a brand-new parser publishes for the same text: blocks, nodes and their
 // lines, empty lines, lexemes, inlines with their resolved links, diagnostics (front matter included) and footnotes. Node
 // identities are the one revision-local difference; their lineage is checked separately. Shared by the EditorControls suite.
+#include "Support.Tests.Revision5Shapes.h"
 #include "Support/WorkCounters.h"
 #include <DxUi/MarkdownSyntax.h>
 #include <DxUi/RichDocument.h>
@@ -29,29 +31,30 @@ template <typename Check> inline std::shared_ptr<const MarkdownSyntax> Complete(
 }
 
 // The first difference between two publications of the same text, or an empty string when they are equal in everything
-// but node identity and the work statistics.
-inline std::string FirstDifference(const MarkdownSyntax& a, const MarkdownSyntax& b)
+// but node identity and the work statistics. It compares the revision-5 shapes (Support.Tests.Revision5Shapes.h), so this
+// judgement does not change when the public types or the storage behind them do (W7.1).
+inline std::string FirstDifference(const Revision5Shapes::Syntax& a, const Revision5Shapes::Syntax& b)
 {
-    if (a.Source() != b.Source())
+    if (a.source != b.source)
         return "source";
-    if (a.Profile() != b.Profile() || a.Extensions() != b.Extensions())
+    if (a.profile != b.profile || a.extensions != b.extensions)
         return "profile";
     const auto sameBlock = [](const MarkdownBlock& x, const MarkdownBlock& y)
     {
         return x.kind == y.kind && x.source == y.source && x.content == y.content && x.info == y.info && x.heading == y.heading &&
                x.fenceIndent == y.fenceIndent && x.fenceMarker == y.fenceMarker && x.fenceLength == y.fenceLength && x.closed == y.closed;
     };
-    if (a.Blocks().size() != b.Blocks().size())
-        return std::format("root block count {} vs {}", a.Blocks().size(), b.Blocks().size());
-    for (std::size_t i = 0u; i < a.Blocks().size(); ++i)
-        if (! sameBlock(a.Blocks()[i], b.Blocks()[i]))
+    if (a.blocks.size() != b.blocks.size())
+        return std::format("root block count {} vs {}", a.blocks.size(), b.blocks.size());
+    for (std::size_t i = 0u; i < a.blocks.size(); ++i)
+        if (! sameBlock(a.blocks[i], b.blocks[i]))
             return std::format("root block {}", i);
-    if (a.Nodes().size() != b.Nodes().size())
-        return std::format("node count {} vs {}", a.Nodes().size(), b.Nodes().size());
-    for (std::size_t i = 0u; i < a.Nodes().size(); ++i)
+    if (a.nodes.size() != b.nodes.size())
+        return std::format("node count {} vs {}", a.nodes.size(), b.nodes.size());
+    for (std::size_t i = 0u; i < a.nodes.size(); ++i)
     {
-        const auto& x = a.Nodes()[i];
-        const auto& y = b.Nodes()[i];
+        const auto& x = a.nodes[i];
+        const auto& y = b.nodes[i];
         if (! sameBlock(x.block, y.block) || x.parent != y.parent || x.firstChild != y.firstChild || x.nextSibling != y.nextSibling || x.label != y.label ||
             x.destination != y.destination || x.title != y.title || x.listStart != y.listStart || x.contentIndent != y.contentIndent ||
             x.htmlType != y.htmlType || x.listMarker != y.listMarker || x.tight != y.tight || x.firstInline != y.firstInline || x.alignment != y.alignment ||
@@ -61,10 +64,10 @@ inline std::string FirstDifference(const MarkdownSyntax& a, const MarkdownSyntax
             if (x.lines[line].source != y.lines[line].source || x.lines[line].leadingSpaces != y.lines[line].leadingSpaces)
                 return std::format("node {} line {}", i, line);
     }
-    for (std::size_t i = 0u; i < (std::min)(a.EmptyLines().size(), b.EmptyLines().size()); ++i)
+    for (std::size_t i = 0u; i < (std::min)(a.emptyLines.size(), b.emptyLines.size()); ++i)
     {
-        const auto& x = a.EmptyLines()[i];
-        const auto& y = b.EmptyLines()[i];
+        const auto& x = a.emptyLines[i];
+        const auto& y = b.emptyLines[i];
         if (x.source != y.source || x.insertion != y.insertion || x.owner != y.owner || x.indent != y.indent)
             return std::format("empty line {} [{}, {}) owner {} vs [{}, {}) owner {} (counts {} vs {})",
                                i,
@@ -74,46 +77,61 @@ inline std::string FirstDifference(const MarkdownSyntax& a, const MarkdownSyntax
                                y.source.first,
                                y.source.last,
                                y.owner,
-                               a.EmptyLines().size(),
-                               b.EmptyLines().size());
+                               a.emptyLines.size(),
+                               b.emptyLines.size());
     }
-    if (a.EmptyLines().size() != b.EmptyLines().size())
-        return std::format("empty line count {} vs {}", a.EmptyLines().size(), b.EmptyLines().size());
-    if (a.Lexemes().size() != b.Lexemes().size())
-        return std::format("lexeme count {} vs {}", a.Lexemes().size(), b.Lexemes().size());
-    for (std::size_t i = 0u; i < a.Lexemes().size(); ++i)
-        if (a.Lexemes()[i].kind != b.Lexemes()[i].kind || a.Lexemes()[i].source != b.Lexemes()[i].source || a.LexemeValue(i) != b.LexemeValue(i))
+    if (a.emptyLines.size() != b.emptyLines.size())
+        return std::format("empty line count {} vs {}", a.emptyLines.size(), b.emptyLines.size());
+    if (a.lexemes.size() != b.lexemes.size())
+        return std::format("lexeme count {} vs {}", a.lexemes.size(), b.lexemes.size());
+    for (std::size_t i = 0u; i < a.lexemes.size(); ++i)
+        if (a.lexemes[i].kind != b.lexemes[i].kind || a.lexemes[i].source != b.lexemes[i].source || a.lexemeValues[i] != b.lexemeValues[i])
             return std::format("lexeme {}", i);
-    if (a.Inlines().size() != b.Inlines().size())
-        return std::format("inline count {} vs {}", a.Inlines().size(), b.Inlines().size());
-    for (std::size_t i = 0u; i < a.Inlines().size(); ++i)
+    if (a.inlines.size() != b.inlines.size())
+        return std::format("inline count {} vs {}", a.inlines.size(), b.inlines.size());
+    for (std::size_t i = 0u; i < a.inlines.size(); ++i)
     {
-        const auto& x = a.Inlines()[i];
-        const auto& y = b.Inlines()[i];
+        const auto& x = a.inlines[i];
+        const auto& y = b.inlines[i];
         if (x.kind != y.kind || x.source != y.source || x.firstChild != y.firstChild || x.nextSibling != y.nextSibling || x.value != y.value ||
             x.destination != y.destination || x.title != y.title || x.filteredHtmlOpeners != y.filteredHtmlOpeners || x.wiki != y.wiki)
             return std::format("inline {} (kind {})", i, static_cast<unsigned>(x.kind));
     }
-    if (a.Diagnostics().size() != b.Diagnostics().size())
-        return std::format("diagnostic count {} vs {}", a.Diagnostics().size(), b.Diagnostics().size());
-    for (std::size_t i = 0u; i < a.Diagnostics().size(); ++i)
-        if (a.Diagnostics()[i].code != b.Diagnostics()[i].code || a.Diagnostics()[i].source != b.Diagnostics()[i].source ||
-            a.Diagnostics()[i].node != b.Diagnostics()[i].node)
+    if (a.diagnostics.size() != b.diagnostics.size())
+        return std::format("diagnostic count {} vs {}", a.diagnostics.size(), b.diagnostics.size());
+    for (std::size_t i = 0u; i < a.diagnostics.size(); ++i)
+        if (a.diagnostics[i].code != b.diagnostics[i].code || a.diagnostics[i].source != b.diagnostics[i].source ||
+            a.diagnostics[i].node != b.diagnostics[i].node)
             return std::format("diagnostic {}", i);
-    if (a.Footnotes().size() != b.Footnotes().size() || a.FootnoteReferences().size() != b.FootnoteReferences().size())
+    if (a.footnotes.size() != b.footnotes.size() || a.footnoteReferences.size() != b.footnoteReferences.size())
         return "footnote count";
-    for (std::size_t i = 0u; i < a.Footnotes().size(); ++i)
-        if (a.Footnotes()[i].label != b.Footnotes()[i].label || a.Footnotes()[i].definition != b.Footnotes()[i].definition ||
-            a.Footnotes()[i].ordinal != b.Footnotes()[i].ordinal || a.Footnotes()[i].references != b.Footnotes()[i].references)
+    for (std::size_t i = 0u; i < a.footnotes.size(); ++i)
+        if (a.footnotes[i].label != b.footnotes[i].label || a.footnotes[i].definition != b.footnotes[i].definition ||
+            a.footnotes[i].ordinal != b.footnotes[i].ordinal || a.footnotes[i].references != b.footnotes[i].references)
             return std::format("footnote {}", i);
-    for (std::size_t i = 0u; i < a.FootnoteReferences().size(); ++i)
-        if (a.FootnoteReferences()[i].inlineNode != b.FootnoteReferences()[i].inlineNode ||
-            a.FootnoteReferences()[i].footnote != b.FootnoteReferences()[i].footnote ||
-            a.FootnoteReferences()[i].occurrence != b.FootnoteReferences()[i].occurrence)
+    for (std::size_t i = 0u; i < a.footnoteReferences.size(); ++i)
+        if (a.footnoteReferences[i].inlineNode != b.footnoteReferences[i].inlineNode || a.footnoteReferences[i].footnote != b.footnoteReferences[i].footnote ||
+            a.footnoteReferences[i].occurrence != b.footnoteReferences[i].occurrence)
             return std::format("footnote reference {}", i);
-    if (a.SourceRegionNode() != b.SourceRegionNode())
+    if (a.sourceRegionNode != b.sourceRegionNode)
         return "source region node";
     return {};
+}
+inline std::string FirstDifference(const MarkdownSyntax& a, const MarkdownSyntax& b)
+{
+    return FirstDifference(Revision5Shapes::Flatten(a), Revision5Shapes::Flatten(b));
+}
+
+// Immutability (W7.1): a held publication reads the same after later parses. Every edit is checked in Debug and ASan
+// builds; Release, where the oracle runs ten times as many edits, checks one edit in 16.
+inline bool CheckImmutabilityOnThisEdit(std::size_t edit) noexcept
+{
+#ifdef _DEBUG
+    static_cast<void>(edit);
+    return true;
+#else
+    return edit % 16u == 0u;
+#endif
 }
 
 // Identity lineage of a tracked incremental parse: identities stay unique, and a top-level root that lies wholly before
@@ -199,9 +217,12 @@ inline constexpr std::array<std::wstring_view, 45> kTokens{
 
 struct FuzzResult
 {
-    std::size_t edits{}, compared{}, inlineFullReparses{}, leavesCopied{}, leavesParsed{}, frontMatterReused{}, frontMatterValidated{};
+    std::size_t edits{}, compared{}, inlineFullReparses{}, leavesParsed{}, frontMatterReused{}, frontMatterValidated{};
     std::size_t frontMatterCreated{}, frontMatterRemoved{}, fencesOpened{}, fencesClosed{}, referenceChanges{}, lazyDocuments{}, setextChanges{};
     std::size_t atStart{}, atEnd{}, deletions{}, pastes{};
+    // W7.1: edits whose new parse shared blocks with the previous one (window parses) and those that rebuilt every block,
+    // and of those the edits on documents with footnotes.
+    std::size_t windowParses{}, wholeParses{}, footnoteEdits{}, footnoteWindowParses{}, footnoteWholeParses{};
 };
 
 inline std::size_t CountKind(const MarkdownSyntax& syntax, MarkdownBlockKind kind, bool closedOnly = false)
@@ -325,6 +346,8 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
         result.atEnd += last == length;
         const auto change = document.Snapshot().ChangedRangeFrom(before);
         ++result.edits;
+        const bool immutability   = CheckImmutabilityOnThisEdit(edit);
+        const auto previousDigest = immutability ? Revision5Shapes::Hash(*previous) : 0u;
         DxUi::Detail::WorkCounterScope scope;
         tracked.Begin(document.Snapshot(), document.Revision(), profile);
         const auto incremental = Complete(tracked, check);
@@ -337,7 +360,7 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
         const auto difference       = FirstDifference(*incremental, *expected);
         const auto stringDifference = FirstDifference(*stringIncremental, *expected);
         if (! difference.empty() || ! stringDifference.empty())
-            std::cout << "  previous source: " << Escape(previous->Source()) << "\n  edited source: " << Escape(document.Text()) << "\n"
+            std::cout << "  previous source: " << Escape(Revision5Shapes::Flatten(*previous).source) << "\n  edited source: " << Escape(document.Text()) << "\n"
                       << std::format("  parse reuse fuzz seed 0x{:X} edit {} at [{}, {}) inserting {} units: {}{}\n",
                                      seed,
                                      edit,
@@ -352,9 +375,10 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
         if (! identity.empty())
             std::cout << std::format("  parse reuse fuzz seed 0x{:X} edit {}: {}\n", seed, edit, identity);
         check(identity.empty(), "incremental parse identities stay unique and unchanged roots keep theirs");
+        check(! immutability || Revision5Shapes::Hash(*previous) == previousDigest,
+              "the previous publication reads the same after the next incremental parse (immutability)");
         ++result.compared;
         result.inlineFullReparses += work.markdownInlineFullReparses;
-        result.leavesCopied += work.markdownInlineLeavesCopied;
         result.leavesParsed += work.markdownInlineLeavesParsed;
         result.frontMatterReused += work.markdownFrontMatterValidationsReused;
         result.frontMatterValidated += work.markdownFrontMatterValidations;
@@ -371,17 +395,29 @@ template <typename Check> inline FuzzResult RunEditFuzz(std::uint64_t seed, std:
             work.markdownInlineFullReparses != 0u;
         result.setextChanges += CountKind(*previous, MarkdownBlockKind::SetextHeading) != CountKind(*incremental, MarkdownBlockKind::SetextHeading);
         result.lazyDocuments += HasLazyLine(*incremental);
+        {
+            const auto old       = DxUi::RichText::Detail::MarkdownSyntaxAccess::Blocks(*previous);
+            const auto now       = DxUi::RichText::Detail::MarkdownSyntaxAccess::Blocks(*incremental);
+            const bool shared    = std::ranges::any_of(now, [&](const auto* block) { return std::ranges::find(old, block) != old.end(); });
+            const bool footnotes = ! previous->Footnotes().empty() || ! previous->FootnoteReferences().empty() || ! incremental->Footnotes().empty() ||
+                                   ! incremental->FootnoteReferences().empty();
+            result.windowParses += shared;
+            result.wholeParses += ! shared;
+            result.footnoteEdits += footnotes;
+            result.footnoteWindowParses += footnotes && shared;
+            result.footnoteWholeParses += footnotes && ! shared;
+        }
         previous = incremental;
     }
     return result;
 }
 
-// ---- Second, independent document source: the W7.2 review's generator --------------------------------------------------
-// Ported from the independent review's differential fuzz: container, setext, table, HTML-type, reference-folding and
+// ---- Second, independent document source: the W7.2 second generator --------------------------------------------------
+// Ported from an independent differential fuzz: container, setext, table, HTML-type, reference-folding and
 // footnote pieces; LF, CRLF, CR or mixed line endings; edits biased to line starts (and one unit either side), long
 // deletions to the next line start, undo and redo; tracked, string and mixed parsers (the mixed one is started on old
 // snapshots, advanced partly, cancelled or given an adopted parse before each comparison).
-inline const std::array<std::wstring_view, 59> kReviewPieces{
+inline const std::array<std::wstring_view, 59> kSecondGeneratorPieces{
     L"- a\n\t- b\n  \t- c\n    d\n",
     L"1) x\n   - y\n\n     z\n",
     L"* a\n\n\n  b\n",
@@ -442,7 +478,7 @@ inline const std::array<std::wstring_view, 59> kReviewPieces{
     L"text\n",
     L"text",
 };
-inline const std::array<std::wstring_view, 8> kReviewFrontMatter{
+inline const std::array<std::wstring_view, 8> kSecondGeneratorFrontMatter{
     L"---\na: 1\n---\n",
     L"---  \na: 1\n---\n",
     L"\uFEFF---\na: 1\n---\n",
@@ -452,7 +488,7 @@ inline const std::array<std::wstring_view, 8> kReviewFrontMatter{
     L"---\na: 1\n...\n",
     L"---\na: 1\na: 2\n---\n",
 };
-inline const std::array<std::wstring_view, 61> kReviewTokens{
+inline const std::array<std::wstring_view, 61> kSecondGeneratorTokens{
     L"\n",
     L"\r",
     L"\r\n",
@@ -516,12 +552,12 @@ inline const std::array<std::wstring_view, 61> kReviewTokens{
     L"\n\r",
 };
 
-struct ReviewFuzzResult
+struct SecondGeneratorFuzzResult
 {
     std::size_t compared{}, undoRedo{}, mixedOld{}, adoptions{};
 };
 
-template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t seed, std::size_t edits, MarkdownProfile profile, Check&& check)
+template <typename Check> inline SecondGeneratorFuzzResult RunSecondGeneratorFuzz(std::uint64_t seed, std::size_t edits, MarkdownProfile profile, Check&& check)
 {
     std::mt19937_64 random(seed);
     const auto pick    = [&](std::size_t count) { return static_cast<std::size_t>(random() % count); };
@@ -543,16 +579,16 @@ template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t se
     const auto ending = pick(5u) % 4u;
     std::wstring text;
     if (profile == MarkdownProfile::RichMarkdown && pick(2u) == 0u)
-        text += kReviewFrontMatter[pick(kReviewFrontMatter.size())];
+        text += kSecondGeneratorFrontMatter[pick(kSecondGeneratorFrontMatter.size())];
     for (std::size_t piece = 0u, count = 6u + pick(14u); piece < count; ++piece)
     {
-        text += kReviewPieces[pick(kReviewPieces.size())];
+        text += kSecondGeneratorPieces[pick(kSecondGeneratorPieces.size())];
         if (pick(2u))
             text += L"\n";
     }
     text = endings(text, ending);
     std::vector<std::wstring> pieces;
-    for (const auto piece : kReviewPieces)
+    for (const auto piece : kSecondGeneratorPieces)
         pieces.push_back(endings(piece, ending));
     const auto fresh = [&](std::wstring_view source, std::uint64_t revision)
     {
@@ -570,7 +606,12 @@ template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t se
     {
         const auto difference = FirstDifference(actual, expected);
         if (! difference.empty())
-            std::cout << std::format("  review fuzz seed 0x{:X} step {} ({}): {}\n  source: {}\n", seed, step, path, difference, Escape(expected.Source()));
+            std::cout << std::format("  second-generator fuzz seed 0x{:X} step {} ({}): {}\n  source: {}\n",
+                                     seed,
+                                     step,
+                                     path,
+                                     difference,
+                                     Escape(Revision5Shapes::Flatten(expected).source));
         check(difference.empty(), "an incremental parse (review generator) publishes the tree a full parse publishes");
     };
     Document document(text);
@@ -582,7 +623,7 @@ template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t se
     static_cast<void>(run(strings, 1u << 16u));
     static_cast<void>(run(mixed, 1u << 16u));
     std::vector<std::pair<SourceSnapshot, std::uint64_t>> history;
-    ReviewFuzzResult result;
+    SecondGeneratorFuzzResult result;
     for (std::size_t step = 0u; step < edits; ++step)
     {
         const auto current = document.Text();
@@ -624,9 +665,9 @@ template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t se
             const auto kind = pick(20u);
             if (kind < 11u)
             {
-                insert = kReviewTokens[pick(kReviewTokens.size())];
+                insert = kSecondGeneratorTokens[pick(kSecondGeneratorTokens.size())];
                 if (pick(4u) == 0u)
-                    insert += kReviewTokens[pick(kReviewTokens.size())];
+                    insert += kSecondGeneratorTokens[pick(kSecondGeneratorTokens.size())];
             }
             else if (kind < 14u)
             {
@@ -637,7 +678,7 @@ template <typename Check> inline ReviewFuzzResult RunReviewFuzz(std::uint64_t se
                     insert = insert.substr(pick(insert.size()));
             }
             else if (kind == 14u)
-                insert = kReviewFrontMatter[pick(kReviewFrontMatter.size())];
+                insert = kSecondGeneratorFrontMatter[pick(kSecondGeneratorFrontMatter.size())];
             last = first;
             if (kind >= 15u || pick(5u) == 0u)
             {

@@ -1,7 +1,8 @@
 // Performance fixtures on the WindowHost: the entry point of DxUi.ControlTests.exe (plan W0.4; Tests/README.md,
 // "Performance fixtures"). Fixtures are defined in Tests/Embedded/Embedded.Tests.PerformanceFixtureFx<N>.h and listed in
 // Embedded.Tests.PerformanceFixtureCatalog.h; this file runs the ones whose hosts include the window host. A window frame
-// is the host's own WM_PAINT: posted messages other than timers are pumped, then UpdateWindow paints whatever is invalid.
+// is the host's own WM_PAINT: posted messages other than timers are pumped, then UpdateWindow paints whatever is invalid,
+// after the host took a frame-latency credit (W3.6), so the paint renders at once.
 // Timers never run here: time reaches the host only through the fixture clock (HostPort::AdvanceTime ->
 // DebugAnimationTickForTest), so two runs see the same steps. This executable does not count C++ allocations; a receipt
 // says so. Nothing here is edited to add a fixture.
@@ -9,18 +10,29 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.PerformanceFixtureFx4.h"
+#include "Controls.Tests.PresentedFrame.h"
 #include "Embedded.Tests.PerformanceFixtureCatalog.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // scenarios are never copied
 #include "Embedded.Tests.PerformanceFixtureSelfTest.h"
 #pragma warning(pop)
 
+#include "Support.Tests.CallTicks.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
+
+#include <dwmapi.h>
+#include <dxgi.h>
 #include <psapi.h>
 
+#include <cstring>
 #include <format>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <sstream>
+
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "dxgi.lib")
 
 // Instances are owned in place and never copied. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -57,9 +69,13 @@ public:
         _definition = &definition;
         _scenario   = definition.create();
     }
-    void Create(const Variant& variant)
+    // forceWarp false only for the hardware attribution's present pass (RunWindowPresentAttributionCommand) and the
+    // presentation-mode comparison (W0.9), which also names the swap chain's mode.
+    void Create(const Variant& variant,
+                bool forceWarp                                      = true,
+                DxUi::WindowHost::PresentationMode presentationMode = DxUi::WindowHost::PresentationMode::HwndSwapChain)
     {
-        _window.emplace(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
+        _window.emplace(presentationMode, forceWarp);
         _window->SetMessageObserver(&WindowInstance::ObserveMessage, this);
         // The host's animation clock is the fixture clock from the start: a delay scheduled before the first tick (a tooltip's
         // show delay) is measured on it, never on GetTickCount64.
@@ -83,6 +99,9 @@ public:
     }
     void Step(size_t phase, size_t step)
     {
+        // W3.7: a step's input reaches the host while it holds its frame-latency credit, as an idle window's input does, so a
+        // pointer move is dispatched at once whatever the display's timing and two runs make the same dispatches.
+        Require(AwaitFrameCreditForTest(_window->Host()), "the window fixture's host takes a frame credit before the step's input");
         _scenario->Step(*_context, phase, step);
     }
     void Frame()
@@ -138,6 +157,9 @@ public:
         _paintedInvalidations = invalidations;
         if (updateWindow)
             Note(std::format("UpdateWindow paints an invalid region ({},{})-({},{})", invalid.left, invalid.top, invalid.right, invalid.bottom));
+        // W3.6: the paced host renders a WM_PAINT at once only while it holds a frame-latency credit, else it defers to its next
+        // paced frame; taking the credit first keeps one render per step, whatever the display's timing.
+        Require(AwaitFrameCreditForTest(_window->Host()), "the window fixture's host takes a frame credit");
         static_cast<void>(UpdateWindow(hwnd));
     }
 
@@ -356,14 +378,18 @@ RunRecord RunWindow(const Definition& definition, const Variant& variant, Window
         run.phases[phase].steps.reserve(definition.phases[phase].steps);
     }
     run.memory.reserve(definition.phases.size() + 3u);
-    const auto sample = [&](std::string_view at, std::string_view phase)
+    // W9.5: the heap walks' storage (a walk allocates nothing).
+    const auto heapScratch = std::make_unique<DxUi::TestSupport::HeapWalkSample>();
+    const auto sample      = [&](std::string_view at, std::string_view phase)
     {
         const auto process = ProcessMemory();
+        DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
         MemorySample value{};
         value.at              = at;
         value.phase           = phase;
         value.privateBytes    = process.PrivateUsage;
         value.workingSetBytes = process.WorkingSetSize;
+        value.heap            = *heapScratch;
         run.memory.push_back(value);
     };
     std::vector<DxUi::Detail::TrackedResource> storage(262144u);
@@ -384,13 +410,25 @@ RunRecord RunWindow(const Definition& definition, const Variant& variant, Window
                 const DxUi::Detail::WorkCounterScope scope;
                 instance.Step(phase, step);
                 instance.Frame();
+                // W9.5: the phase's unswept heap figures, before the last step's sweep; a walk changes no counter.
+                const bool lastStep = step + 1u == definition.phases[phase].steps;
+                if (lastStep)
+                    DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
+                const std::optional<DxUi::TestSupport::HeapWalkFigures> unswept =
+                    lastStep ? std::optional<DxUi::TestSupport::HeapWalkFigures>(heapScratch->total) : std::nullopt;
                 static_cast<void>(tracker.Sweep());
                 run.phases[phase].steps.push_back(StepRecord{scope.Delta(), 0u});
                 instance.EndStepEvents();
                 if (events)
                     events->durationsUs.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
+                if (unswept)
+                {
+                    sample("phase", definition.phases[phase].name);
+                    run.memory.back().heapUnswept = unswept;
+                }
             }
-            sample("phase", definition.phases[phase].name);
+            if (definition.phases[phase].steps == 0u)
+                sample("phase", definition.phases[phase].name);
         }
         run.trackedResources = tracker.Held();
         run.trackerOverflow  = tracker.Overflow();
@@ -522,9 +560,12 @@ void TestPerformanceFixtureFrameworkOnWindowHost()
     for (const StepRecord& step : first.Phase("clean").steps)
         Require(step.work.frame.renders == 0u && step.work.frame.paintExecutions == 0u && DxUi::Detail::TotalCreated(step.work) == 0u,
                 "a clean self-test step renders nothing and creates nothing on the window host");
+    // W4.9: the window host paints the region as the embedded host does: the root and the label, the button culled.
+    constexpr uint64_t kTextPaints = SelfTest::kVisibleControls - 1u;
     for (const StepRecord& step : first.Phase("text").steps)
-        Require(step.work.frame.renders == 1u && step.work.frame.paintExecutions == SelfTest::kVisibleControls,
-                "a text change renders once and paints every visible control on the window host");
+        Require(step.work.frame.renders == 1u && step.work.frame.paintExecutions == kTextPaints && step.work.frame.paintCulled == 1u &&
+                    step.work.frame.presentsPartial == 1u,
+                "a text change renders once, paints the root and the label, culls the button and presents the region on the window host");
     Require(Summarize(first.Phase("hover"), "frame.treeVisitsHitTest").minimum > 0u, "every pointer step reaches the window host's hit test");
     std::ostringstream receipt;
     WriteReceiptJson(receipt, first);
@@ -601,6 +642,56 @@ void TestFrameScheduleGatesOnWindowFixtures()
 PerformanceFixtures::RunRecord RunWindowFixture(const PerformanceFixtures::Definition& definition, const PerformanceFixtures::Variant& variant)
 {
     return RunWindow(definition, variant);
+}
+
+namespace
+{
+// W0.9: the one WindowInstance (the one model of a window fixture) behind a public handle, in a chosen swap-chain mode and on
+// WARP or the default hardware adapter. The comparison reads and drives the host and its window through it.
+class WindowFixtureSessionImpl final : public WindowFixtureSession
+{
+public:
+    WindowFixtureSessionImpl(const Definition& definition, const Variant& variant, bool forceWarp, DxUi::WindowHost::PresentationMode mode)
+    {
+        _instance.Instantiate(definition);
+        _instance.Create(variant, forceWarp, mode);
+    }
+    WindowFixtureSessionImpl(const WindowFixtureSessionImpl&)            = delete;
+    WindowFixtureSessionImpl& operator=(const WindowFixtureSessionImpl&) = delete;
+    WindowFixtureSessionImpl(WindowFixtureSessionImpl&&)                 = delete;
+    WindowFixtureSessionImpl& operator=(WindowFixtureSessionImpl&&)      = delete;
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept override
+    {
+        return _instance.Host();
+    }
+    [[nodiscard]] HWND Hwnd() const noexcept override
+    {
+        return _instance.Hwnd();
+    }
+    void Step(size_t phase, size_t step) override
+    {
+        _instance.Step(phase, step);
+    }
+    void Frame() override
+    {
+        _instance.Frame();
+    }
+    void Resize(UINT width, UINT height, float dpi) override
+    {
+        _instance.Resize(width, height, dpi);
+    }
+
+private:
+    WindowInstance _instance;
+};
+} // namespace
+
+std::unique_ptr<WindowFixtureSession> OpenWindowFixtureSession(const PerformanceFixtures::Definition& definition,
+                                                               const PerformanceFixtures::Variant& variant,
+                                                               bool forceWarp,
+                                                               DxUi::WindowHost::PresentationMode mode)
+{
+    return std::make_unique<WindowFixtureSessionImpl>(definition, variant, forceWarp, mode);
 }
 
 // W2.8's gate on the window host: FX12 (default and typography-120) forces no full visual re-preparation and creates,
@@ -709,6 +800,73 @@ void TestFormatBrushCachesAcrossDeviceLossAndDpiOnWindowHost()
     Require(incremental.bgraPixels == fresh.bgraPixels, "W2.8: after a DPI change with 120 formats live the window host draws what a fresh host draws");
 }
 
+namespace
+{
+// FX11's warm-up, then its 60 Hz Tree expand and collapse windows on the fixture clock (held between steps), on the window
+// host at `dpi`: the full frame captured after every step of the two Tree windows.
+std::vector<std::vector<uint8_t>> Fx11TreeWindowFrames(float dpi, bool nominalBox)
+{
+    DxUi::Detail::SetTreeNominalTextBoxForTest(nominalBox);
+    const Variant variant{"scaled", static_cast<UINT>(480.0f * dpi / 96.0f), static_cast<UINT>(360.0f * dpi / 96.0f), dpi, false};
+    std::vector<std::vector<uint8_t>> frames;
+    {
+        WindowInstance instance;
+        instance.Instantiate(Fx11::kDefinition);
+        instance.Create(variant);
+        for (size_t step = 0u; step < Fx11::kPhases[Fx11::kWarm].steps; ++step)
+        {
+            instance.Step(Fx11::kWarm, step);
+            instance.Frame();
+        }
+        for (const Fx11::Transition transition : {Fx11::Transition::TreeExpand, Fx11::Transition::TreeCollapse})
+        {
+            const size_t phase = Fx11::PhaseIndex(1u, transition); // 60 Hz
+            for (size_t step = 0u; step < Fx11::kPhases[phase].steps; ++step)
+            {
+                instance.Step(phase, step);
+                instance.Frame();
+                DxUi::WindowHostBitmapCapture capture;
+                Require(instance.Host().DebugCaptureBitmap(capture, true), "an FX11 Tree frame is captured on the window host");
+                frames.push_back(std::move(capture.bgraPixels));
+            }
+        }
+    }
+    DxUi::Detail::SetTreeNominalTextBoxForTest(true);
+    return frames;
+}
+} // namespace
+
+// W6.3's stable layout box, pixel proof on the window host: a Tree row drawn at its origin with its nominal box size draws
+// exactly what the old rectangle (bottom - top of the moved positions) drew, in every sampled frame of an expand and a
+// collapse (25 fixture-clock times each, 0 to 400 ms of a 320 ms slide), at 100, 125, 150 and 200 %. The frames move (most
+// differ from the one before), so the comparison is not of still images.
+void TestTreeNominalTextBoxDrawsTheSamePixelsOnWindowHost()
+{
+    for (const float dpi : {96.0f, 120.0f, 144.0f, 192.0f})
+    {
+        const auto derived = Fx11TreeWindowFrames(dpi, false);
+        const auto nominal = Fx11TreeWindowFrames(dpi, true);
+        Require(derived.size() == nominal.size() && derived.size() >= 16u, "both FX11 Tree plays capture every step");
+        size_t differingPixels = 0u, differingFrames = 0u, movingFrames = 0u;
+        for (size_t frame = 0u; frame < derived.size(); ++frame)
+        {
+            Require(derived[frame].size() == nominal[frame].size(), "FX11 Tree frames have one size");
+            size_t pixels = 0u;
+            for (size_t offset = 0u; offset + 4u <= derived[frame].size(); offset += 4u)
+                pixels += std::memcmp(derived[frame].data() + offset, nominal[frame].data() + offset, 4u) != 0 ? 1u : 0u;
+            differingPixels += pixels;
+            differingFrames += pixels != 0u ? 1u : 0u;
+            movingFrames += frame > 0u && derived[frame] != derived[frame - 1u] ? 1u : 0u;
+            if (pixels != 0u)
+                std::cerr << "FX11 Tree (window, " << dpi << " DPI) frame " << frame << ": " << pixels << " pixels differ\n";
+        }
+        std::cerr << "    [W6.3] FX11 Tree expand and collapse (window, " << dpi << " DPI): " << derived.size() << " frames, " << movingFrames << " moving, "
+                  << differingFrames << " differing, " << differingPixels << " pixels differ\n";
+        Require(movingFrames >= 16u, "the sampled FX11 Tree frames show the rows moving");
+        Require(differingPixels == 0u, "W6.3: a Tree row drawn with its nominal box draws the same pixels as the old rectangle");
+    }
+}
+
 int RunWindowFixtureFrameHashCommand(int argc, wchar_t** argv)
 {
     if (argc != 4)
@@ -767,11 +925,22 @@ void TestTooltipDeadlineGatesOnWindowFx14()
 int RunWindowFixtureReceiptCommand(int argc, wchar_t** argv)
 {
     const bool interactive = argc == 5 && std::wstring_view(argv[4]) == L"--interactive";
-    if (argc != 4 && ! interactive)
+    // W9.5's same-binary baseline: region paints release nothing from the host's text layout table, as before W9.5.
+    // DerivedBox: a Tree draws its rows' text into boxes sized bottom - top of moved positions, as before the stable box; it combines with RegionKeep.
+    const std::wstring_view experiment = argc == 5 ? std::wstring_view(argv[4]) : std::wstring_view();
+    const bool regionKeep              = experiment == L"RegionKeep" || experiment == L"RegionKeep+DerivedBox";
+    const bool derivedBox              = experiment == L"DerivedBox" || experiment == L"RegionKeep+DerivedBox";
+    if (argc != 4 && ! interactive && ! regionKeep && ! derivedBox)
     {
-        std::fputs("--fixture-receipt requires FX<N>[@variant] and an output path, and --interactive for an interactive-only fixture.\n", stderr);
+        std::fputs("--fixture-receipt requires FX<N>[@variant] and an output path, and --interactive for an interactive-only fixture "
+                   "(or RegionKeep, W9.5's baseline; DerivedBox, the stable box's baseline; or RegionKeep+DerivedBox).\n",
+                   stderr);
         return 2;
     }
+    if (regionKeep)
+        DxUi::Detail::SetTextLayoutRegionReleaseForTest(false);
+    if (derivedBox)
+        DxUi::Detail::SetTreeNominalTextBoxForTest(false);
     const FixtureSelection selection = ParseSelection(argv[2]);
     const Definition* definition     = FindFixture(selection.id);
     const Variant* variant           = definition ? FindVariant(*definition, selection.variant) : nullptr;
@@ -809,5 +978,217 @@ int RunWindowFixtureReceiptCommand(int argc, wchar_t** argv)
     WriteReceiptJson(output, run);
     output.close();
     Require(bool(output), "performance fixture receipt written");
+    return 0;
+}
+
+namespace
+{
+// A WindowHost frame's public metrics (DxUi::SetFrameMetricSink), in microseconds of wall time.
+struct PresentFrameMetrics
+{
+    uint64_t totalUs   = 0u;
+    uint64_t renderUs  = 0u;
+    uint64_t presentUs = 0u;
+    uint32_t frames    = 0u;
+};
+void CollectPresentFrameMetric(void* context, std::wstring_view metric, uint64_t value) noexcept
+{
+    auto& metrics = *static_cast<PresentFrameMetrics*>(context);
+    if (metric == L"dxui.frame.total_us")
+    {
+        metrics.totalUs = value;
+        ++metrics.frames;
+    }
+    else if (metric == L"dxui.frame.render_us")
+        metrics.renderUs = value;
+    else if (metric == L"dxui.frame.present_us")
+        metrics.presentUs = value;
+}
+
+[[nodiscard]] uint64_t PresentThreadCycles()
+{
+    ULONG64 cycles = 0u;
+    Require(QueryThreadCycleTime(GetCurrentThread(), &cycles) != FALSE, "present attribution thread cycles");
+    return cycles;
+}
+
+void WritePresentJsonString(std::ostream& output, std::wstring_view text)
+{
+    output << '"';
+    for (const wchar_t c : text)
+        output << (c == L'"' || c == L'\\' ? "\\" : "") << (c >= 0x20 && c < 0x7F ? static_cast<char>(c) : '?');
+    output << '"';
+}
+} // namespace
+
+// DxUi.ControlTests.exe --present-attribution <output.json> <FX<N>[@variant]> Hardware|Warp <minFrames> <minMilliseconds>: the
+// window-host pass of the hardware attribution method (plan W0.7; Specs/Core/Core_PerformanceAndResources.md, "Hardware
+// attribution method"). Full frames (ControlHost::Invalidate with nothing changed) of a fixture on a WindowHost of the
+// non-activating test window, which sits off every monitor as the window runner places it: nothing takes focus, moves the
+// pointer or covers the desktop. Each frame is the host's own WM_PAINT (UpdateWindow), which renders the whole client area and
+// calls Present(1, 0). The host's public frame metrics give its render and Present wall times, QueryThreadCycleTime around the
+// paint the UI-thread cycles. DwmFlush after each frame lets the compositor take the frame first, so Present measures its own
+// cost rather than a wait for a free buffer.
+int RunWindowPresentAttributionCommand(int argc, wchar_t** argv)
+{
+    size_t minimumFrames = 0u;
+    size_t milliseconds  = 0u;
+    const auto parse     = [](std::wstring_view text, size_t& value)
+    {
+        value = 0u;
+        if (text.empty() || text.size() > 9u)
+            return false;
+        for (const wchar_t c : text)
+        {
+            if (c < L'0' || c > L'9')
+                return false;
+            value = value * 10u + static_cast<size_t>(c - L'0');
+        }
+        return true;
+    };
+    if (argc != 7 || (std::wstring_view(argv[4]) != L"Hardware" && std::wstring_view(argv[4]) != L"Warp") || ! parse(argv[5], minimumFrames) ||
+        ! parse(argv[6], milliseconds) || minimumFrames == 0u)
+    {
+        std::fputs("--present-attribution requires an output path, FX<N>[@variant], Hardware|Warp, minimum frames and minimum milliseconds.\n", stderr);
+        return 2;
+    }
+    const FixtureSelection selection = ParseSelection(argv[3]);
+    const Definition* definition     = FindFixture(selection.id);
+    const Variant* variant           = definition ? FindVariant(*definition, selection.variant) : nullptr;
+    if (! definition || ! definition->Built() || definition->interactiveOnly || ! Supports(definition->hosts, Host::Window) || ! variant ||
+        definition->settlePreparation)
+    {
+        std::fputs("--present-attribution names no variant of a fixture built for the window host.\n", stderr);
+        return 2;
+    }
+    const bool hardware = std::wstring_view(argv[4]) == L"Hardware";
+
+    WindowInstance instance;
+    instance.Instantiate(*definition);
+    instance.Create(*variant, ! hardware);
+    HMONITOR monitor = MonitorFromWindow(instance.Hwnd(), MONITOR_DEFAULTTONEAREST);
+
+    const auto adapter = PresentedFrameTests::ReadHostAdapter(instance.Host());
+    DXGI_ADAPTER_DESC1 desc{};
+    RequireSucceeded(adapter->GetDesc1(&desc), "present attribution adapter description");
+    const bool software = DxUi::TestSupport::IsSoftwareAdapter(desc);
+    if (hardware == software)
+    {
+        std::fputs("--present-attribution could not create the requested rendering adapter.\n", stderr);
+        return 2;
+    }
+    uint64_t driver = 0u;
+    LARGE_INTEGER version{};
+    if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version)))
+        driver = static_cast<uint64_t>(version.QuadPart);
+    bool monitorOnAdapter = false;
+    wil::com_ptr<IDXGIOutput> adapterOutput;
+    for (UINT index = 0u; SUCCEEDED(adapter->EnumOutputs(index, adapterOutput.put())); ++index)
+    {
+        DXGI_OUTPUT_DESC outputDesc{};
+        if (SUCCEEDED(adapterOutput->GetDesc(&outputDesc)) && outputDesc.Monitor == monitor)
+        {
+            monitorOnAdapter = true;
+            break;
+        }
+        adapterOutput.reset();
+    }
+
+    MONITORINFOEXW monitorInfo{};
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    static_cast<void>(GetMonitorInfoW(monitor, &monitorInfo));
+    RECT windowRect{};
+    static_cast<void>(GetWindowRect(instance.Hwnd(), &windowRect));
+
+    PresentFrameMetrics metrics;
+    DxUi::SetFrameMetricSink(&CollectPresentFrameMetric, &metrics);
+    const auto clearSink           = wil::scope_exit([] { DxUi::SetFrameMetricSink(nullptr, nullptr); });
+    constexpr size_t kWarmupFrames = 60u;
+    const auto frame               = [&]
+    {
+        instance.Host().Invalidate();
+        instance.Frame();
+    };
+    for (size_t index = 0u; index < kWarmupFrames; ++index)
+    {
+        frame();
+        static_cast<void>(DwmFlush());
+    }
+    std::vector<uint64_t> cycles, renderUs, presentUs, totalUs, presents, renders;
+    using Clock = std::chrono::steady_clock;
+    LARGE_INTEGER qpc0{}, qpc1{};
+    static_cast<void>(QueryPerformanceCounter(&qpc0));
+    const uint64_t ticks0 = NativeWorkTests::ReadCallTicks();
+    const auto started    = Clock::now();
+    size_t missingMetrics = 0u;
+    for (;;)
+    {
+        const double elapsed = std::chrono::duration<double>(Clock::now() - started).count();
+        if (cycles.size() >= minimumFrames && elapsed * 1000.0 >= static_cast<double>(milliseconds))
+            break;
+        metrics.frames = 0u;
+        const DxUi::Detail::WorkCounterScope scope;
+        const uint64_t before = PresentThreadCycles();
+        frame();
+        cycles.push_back(PresentThreadCycles() - before);
+        const DxUi::Detail::WorkCounters work = scope.Delta();
+        missingMetrics += metrics.frames == 1u ? 0u : 1u;
+        renderUs.push_back(metrics.renderUs);
+        presentUs.push_back(metrics.presentUs);
+        totalUs.push_back(metrics.totalUs);
+        presents.push_back(work.frame.presents);
+        renders.push_back(work.frame.renders);
+        static_cast<void>(DwmFlush());
+    }
+    const double seconds = std::chrono::duration<double>(Clock::now() - started).count();
+    static_cast<void>(QueryPerformanceCounter(&qpc1));
+    const uint64_t ticks1 = NativeWorkTests::ReadCallTicks();
+    LARGE_INTEGER frequency{};
+    static_cast<void>(QueryPerformanceFrequency(&frequency));
+    const double clockSeconds = static_cast<double>(qpc1.QuadPart - qpc0.QuadPart) / static_cast<double>(frequency.QuadPart);
+    ShowWindow(instance.Hwnd(), SW_HIDE);
+
+    const std::filesystem::path path(argv[2]);
+    if (path.has_parent_path())
+        std::filesystem::create_directories(path.parent_path());
+    std::ofstream output{path, std::ios::binary};
+    Require(bool(output), "present attribution report file");
+    output << std::setprecision(10) << "{\"schema\":1,\"method\":\"dxui-frame-attribution-v1\",\"pass\":\"present\",\"fixture\":\"" << definition->id
+           << (variant == &definition->variants.front() ? std::string() : '@' + std::string(variant->name)) << "\",\"width\":" << variant->width
+           << ",\"height\":" << variant->height << ",\"dpi\":" << variant->dpi << ",\"renderer\":\"" << (hardware ? "Hardware" : "WARP")
+           << "\",\"adapter\":{\"description\":";
+    WritePresentJsonString(output, desc.Description);
+    output << ",\"vendorId\":" << desc.VendorId << ",\"deviceId\":" << desc.DeviceId << ",\"driverVersion\":\"" << (driver >> 48u) << '.'
+           << ((driver >> 32u) & 0xFFFFu) << '.' << ((driver >> 16u) & 0xFFFFu) << '.' << (driver & 0xFFFFu) << "\",\"luid\":\""
+           << DxUi::TestSupport::AdapterLuidText(desc.AdapterLuid) << "\",\"software\":" << (software ? "true" : "false")
+           << ",\"selection\":\"WindowHost DXGI device\"}"
+           << ",\"window\":{\"left\":" << windowRect.left << ",\"top\":" << windowRect.top << ",\"nonActivating\":true,\"monitor\":";
+    WritePresentJsonString(output, monitorInfo.szDevice);
+    output << ",\"monitorOnAdapter\":" << (monitorOnAdapter ? "true" : "false") << "},\"presentation\":\"HwndSwapChain, Present(1, 0)\""
+           << ",\"pacing\":\"DwmFlush after every frame\",\"warmupFrames\":" << kWarmupFrames << ",\"frames\":" << cycles.size()
+           << ",\"elapsedSeconds\":" << seconds << ",\"minimumFrames\":" << minimumFrames
+           << ",\"minimumSeconds\":" << static_cast<double>(milliseconds) / 1000.0 << ",\"framesWithoutMetrics\":" << missingMetrics << ",\"tickSource\":\""
+#if defined(_M_X64)
+           << "rdtsc"
+#else
+           << "QueryPerformanceCounter"
+#endif
+           << "\",\"ticksPerSecond\":" << (clockSeconds > 0.0 ? static_cast<double>(ticks1 - ticks0) / clockSeconds : 0.0) << ",\"samples\":{";
+    const auto series = [&](const char* name, const std::vector<uint64_t>& values, bool first)
+    {
+        output << (first ? "" : ",") << '"' << name << "\":[";
+        for (size_t index = 0u; index < values.size(); ++index)
+            output << (index ? "," : "") << values[index];
+        output << ']';
+    };
+    series("frameCycles", cycles, true);
+    series("renderUs", renderUs, false);
+    series("presentUs", presentUs, false);
+    series("totalUs", totalUs, false);
+    series("presents", presents, false);
+    series("renders", renders, false);
+    output << "}}\n";
+    output.close();
+    Require(bool(output), "present attribution report written");
     return 0;
 }

@@ -96,6 +96,7 @@ public:
         {
             std::shared_ptr<DxUi::GraphicsDevice> graphics;
             RETURN_IF_FAILED(DxUi::GraphicsDevice::Create(device, graphics));
+            _graphics  = graphics; // the application keeps its pool: it calls the W9.2 hint at its minimize
             _ownedView = std::make_unique<DxUi::EmbeddedHost>();
             // The application's clock is the fixture clock, and its preparation callback is how the view wakes the simulated
             // application that sleeps until its request (W3.5 review F4).
@@ -107,6 +108,11 @@ public:
         }
         _context.emplace(Context{Host::Embedded, variant, _view->Controls(), *this});
         return _scenario->Build(*_context);
+    }
+    // The pool the instance created for its own view (null when the scenario attached its own host).
+    [[nodiscard]] DxUi::GraphicsDevice* Graphics() const noexcept
+    {
+        return _graphics.get();
     }
     [[nodiscard]] DxUi::EmbeddedHost& View() noexcept
     {
@@ -263,6 +269,7 @@ private:
     const Variant* _variant               = nullptr;
     // Declared before the host it may own models for, so the host is destroyed first.
     std::unique_ptr<Scenario> _scenario;
+    std::shared_ptr<DxUi::GraphicsDevice> _graphics;
     std::unique_ptr<DxUi::EmbeddedHost> _ownedView;
     DxUi::EmbeddedHost* _view = nullptr;
     std::optional<Context> _context;
@@ -288,16 +295,22 @@ struct RunOptions
     // frame.drawCalls counts every Direct2D draw call; without them that counter stays 0.
     bool countDrawCalls            = false;
     size_t trackedResourceCapacity = 262144u; // FX2 creates over 16,384 tracked text layouts in one step
+    // Called after the build, before the first phase, outside every counted step: an experiment sets a test seam here
+    // (W9.5's text-layout table limit).
+    std::function<void(EmbeddedInstance&)> beforePhases;
     // Called after the last phase, before the view is hidden: a gate test inspects the live scene or measures its own
     // action here. It runs outside every counted step.
     std::function<void(EmbeddedInstance&, GraphicsFixture&)> afterPhases;
-    // The G13 Grid cell probe (W9.1), after afterPhases: hide every visible Grid, record the cell layouts released and the
-    // live heap bytes that fell, show them again, render one frame and record the live heap bytes the rebuild added. Receipts and the G13 gate run it; it is
-    // off by default so that other gates see the scene exactly as their phases left it.
+    // The G13 Grid cell probe (W9.1, W9.4), after afterPhases: the per-cell counter, then every visible Grid hidden and shown
+    // twice with swept heap samples (GridCellRelease). Receipts and the G13 gate run it; it is off by default so that other
+    // gates see the scene exactly as their phases left it.
     bool probeGridCells = false;
     // The simulated application's loop (W3.5) and, optionally, the record of each advance it makes (reserved by the caller).
     ApplicationLoop applicationLoop                 = ApplicationLoop::PollEveryStep;
     std::vector<ApplicationAdvance>* applicationLog = nullptr;
+    // W9.5: nonzero adds a heap walk after the sweep of every this-many steps inside each phase (RunRecord::heapTrace), outside
+    // every counted step. The heap retention gate uses it; receipts and other gates leave it off.
+    size_t heapTraceEverySteps = 0u;
 };
 
 // The controls of a tree, and those that keep a text history (TextField, ComboBox).
@@ -312,6 +325,32 @@ inline void CountControls(const DxUi::Control* control, uint64_t& controls, uint
         ++richEditors;
     for (size_t index = 0u; index < control->GetLogicalChildCount(); ++index)
         CountControls(control->GetLogicalChild(index), controls, editors, richEditors);
+}
+
+// DirectWrite's live heap bytes for one short single-line text layout in this process (the G13 per-cell counter's cost
+// of a kept layout): 64 layouts of 25-unit values in Segoe UI 12, created and held, and the busy heap they add. 0 when
+// the heaps do not grow (AddressSanitizer allocates outside them).
+inline int64_t MeasureTextLayoutHeapBytes()
+{
+    wil::com_ptr<IDWriteFactory> write;
+    Hr(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), write.put_unknown()), "per-layout probe factory");
+    wil::com_ptr<IDWriteTextFormat> format;
+    Hr(write->CreateTextFormat(
+           L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-us", format.put()),
+       "per-layout probe format");
+    constexpr size_t kLayouts = 64u;
+    std::array<wil::com_ptr<IDWriteTextLayout>, kLayouts> layouts{};
+    std::array<wchar_t, 32> text{};
+    const uint64_t before = MemoryMetricsTests::LiveHeapBytes();
+    for (size_t index = 0u; index < kLayouts; ++index)
+    {
+        const int length = swprintf_s(text.data(), text.size(), L"Record %07zu report.dat", 9'000'000u + index);
+        Hr(write->CreateTextLayout(text.data(), static_cast<UINT32>(length), format.get(), 240.0f, 20.0f, layouts[index].put()), "per-layout probe layout");
+        DWRITE_TEXT_METRICS metrics{};
+        Hr(layouts[index]->GetMetrics(&metrics), "per-layout probe metrics");
+    }
+    const uint64_t after = MemoryMetricsTests::LiveHeapBytes();
+    return after > before ? static_cast<int64_t>((after - before) / kLayouts) : 0;
 }
 
 // The G13 Grid cell probe; see RunOptions::probeGridCells.
@@ -332,26 +371,67 @@ inline GridCellRelease ProbeGridCellRelease(EmbeddedInstance& instance, Graphics
     if (count == 0u)
         return {}; // nothing to probe: the scene is left exactly as its last phase left it
     gpu.context->Flush();
-    const uint64_t layoutsBefore = instance.View().GetStatistics().retainedTextLayouts;
-    const uint64_t heapBefore    = MemoryMetricsTests::LiveHeapBytes();
-    for (size_t index = 0u; index < count; ++index)
-        grids[index]->SetVisible(false);
-    const uint64_t heapAfter    = MemoryMetricsTests::LiveHeapBytes();
-    const uint64_t layoutsAfter = instance.View().GetStatistics().retainedTextLayouts;
-    for (size_t index = 0u; index < count; ++index)
-        grids[index]->SetVisible(true);
-    HRESULT framed = instance.Frame(gpu);
-    for (size_t turn = 1u; settlePreparation && SUCCEEDED(framed) && instance.View().NeedsPreparation(); ++turn)
+    // The run's resource tracker holds a reference to every layout created since its last sweep, so a heap sample without
+    // a sweep counts layouts their owners already released (found by W9.4): every sample below sweeps first.
+    const auto sweep = []() noexcept
     {
-        Check(turn < kMaximumSettleTurns, "the Grid cell probe's frame finishes its preparation");
-        framed = instance.Frame(gpu);
+        if (DxUi::Detail::g_resourceLifetimeTracker)
+            static_cast<void>(DxUi::Detail::g_resourceLifetimeTracker->Sweep());
+    };
+    const auto frame = [&](const char* what)
+    {
+        HRESULT framed = instance.Frame(gpu);
+        for (size_t turn = 1u; settlePreparation && SUCCEEDED(framed) && instance.View().NeedsPreparation(); ++turn)
+        {
+            Check(turn < kMaximumSettleTurns, "the Grid cell probe's frame finishes its preparation");
+            framed = instance.Frame(gpu);
+        }
+        Hr(framed, what);
+        gpu.context->Flush();
+        sweep();
+    };
+    sweep();
+    GridCellRelease probe;
+    // The G13 counter, in the steady state the last phase left.
+    {
+        std::vector<DxUi::RetainedCacheCount> counts;
+        DxUi::RetainedCacheAccess::Count(instance.View(), counts);
+        for (const DxUi::RetainedCacheCount& row : counts)
+            if (row.name == "Grid._cellTextLayouts")
+                probe.rowBytes += row.residentBytes;
     }
-    Hr(framed, "performance fixture frame after the Grid cell probe");
-    gpu.context->Flush();
-    const uint64_t heapRebuilt = MemoryMetricsTests::LiveHeapBytes();
-    return GridCellRelease{layoutsBefore - layoutsAfter,
-                           static_cast<int64_t>(heapBefore) - static_cast<int64_t>(heapAfter),
-                           static_cast<int64_t>(heapRebuilt) - static_cast<int64_t>(heapAfter)};
+    for (size_t index = 0u; index < count; ++index)
+    {
+        const DxUi::Grid::GridDebugTextLayoutStatistics statistics = grids[index]->DebugGetTextLayoutStatistics();
+        probe.keptLayouts += statistics.retainedLayouts + statistics.displayLayouts;
+        probe.refusedCells += statistics.glyphRunRefusals;
+        probe.visibleCells += static_cast<uint64_t>(grids[index]->GetVisibleRowCount()) * grids[index]->GetVisibleColumnCount();
+    }
+    probe.bytesPerLayout = MeasureTextLayoutHeapBytes();
+    // Hiding and showing, twice: the first cycle fills what process-wide caches it fills; the second is the cells' own cost.
+    const DxUi::EmbeddedStatistics before = instance.View().GetStatistics();
+    const uint64_t heapBefore             = MemoryMetricsTests::LiveHeapBytes();
+    uint64_t heapHidden = 0u, heapShown = 0u;
+    DxUi::EmbeddedStatistics hidden{};
+    for (int cycle = 0; cycle < 2; ++cycle)
+    {
+        for (size_t index = 0u; index < count; ++index)
+            grids[index]->SetVisible(false);
+        frame("performance fixture frame with the Grids hidden");
+        heapHidden = MemoryMetricsTests::LiveHeapBytes();
+        hidden     = instance.View().GetStatistics();
+        if (cycle == 0)
+            probe.releasedHeapBytes = static_cast<int64_t>(heapBefore) - static_cast<int64_t>(heapHidden);
+        for (size_t index = 0u; index < count; ++index)
+            grids[index]->SetVisible(true);
+        frame("performance fixture frame after the Grid cell probe");
+        heapShown = MemoryMetricsTests::LiveHeapBytes();
+    }
+    probe.layouts          = before.retainedTextLayouts - hidden.retainedTextLayouts;
+    probe.glyphRunCells    = before.retainedGlyphRunCells - hidden.retainedGlyphRunCells;
+    probe.cells            = probe.layouts + probe.glyphRunCells;
+    probe.rebuiltHeapBytes = static_cast<int64_t>(heapShown) - static_cast<int64_t>(heapHidden);
+    return probe;
 }
 
 // One run of `definition` at `variant`: per step, the WorkCounterScope delta of the step and its frame (taken after a
@@ -387,7 +467,13 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
         run.phases[phase].index = phase;
         run.phases[phase].steps.reserve(definition.phases[phase].steps);
     }
-    run.memory.reserve(definition.phases.size() + 3u);
+    run.memory.reserve(definition.phases.size() + 5u);
+    if (options.heapTraceEverySteps != 0u)
+        run.heapTrace.reserve(TotalSteps(definition) / options.heapTraceEverySteps + definition.phases.size());
+    // W9.5: the heap walks' storage, on the heap before the scene is tracked (a walk allocates nothing).
+    const auto heapScratch = std::make_unique<DxUi::TestSupport::HeapWalkSample>();
+    // W9.2: DxUi never trims, clears or flushes the application's device or context, in any part of a run.
+    const DxUi::Detail::WorkCounterScope applicationDevice;
     std::vector<DxUi::Detail::TrackedResource> storage(options.trackedResourceCapacity);
     EmbeddedInstance instance;
     const auto sample = [&](std::string_view at, std::string_view phase, bool tracked)
@@ -395,11 +481,13 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
         gpu.context->Flush(); // a released texture leaves video memory once its destruction is submitted
         const auto video   = MemoryMetricsTests::QueryVideoMemory(adapter3.get());
         const auto process = ComplexUiBenchmark::Memory();
+        DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
         MemorySample value{};
         value.at              = at;
         value.phase           = phase;
         value.privateBytes    = process.PrivateUsage;
         value.workingSetBytes = process.WorkingSetSize;
+        value.heap            = *heapScratch;
         if (tracked)
         {
             value.trackedLiveBytes = liveBytes;
@@ -431,6 +519,8 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     run.controls    = controls;
     run.editors     = editors;
     run.richEditors = richEditors;
+    if (options.beforePhases)
+        options.beforePhases(instance);
     {
         DxUi::Detail::ResourceLifetimeTracker tracker(storage);
         for (size_t phase = 0u; phase < definition.phases.size(); ++phase)
@@ -455,10 +545,28 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
                 const size_t counted        = allocations;
                 const size_t large          = largeAllocations;
                 Hr(framed, "performance fixture frame");
+                // W9.5: the phase's unswept heap figures, while the tracker still holds what the last step created. A walk
+                // changes no counter of the step.
+                const bool lastStep = step + 1u == definition.phases[phase].steps;
+                if (lastStep)
+                    DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
+                const std::optional<DxUi::TestSupport::HeapWalkFigures> unswept =
+                    lastStep ? std::optional<DxUi::TestSupport::HeapWalkFigures>(heapScratch->total) : std::nullopt;
                 static_cast<void>(tracker.Sweep());
                 steps.push_back(StepRecord{scope.Delta(), counted, large});
+                if (unswept)
+                {
+                    sample("phase", definition.phases[phase].name, true);
+                    run.memory.back().heapUnswept = unswept;
+                }
+                else if (options.heapTraceEverySteps != 0u && (step + 1u) % options.heapTraceEverySteps == 0u)
+                {
+                    DxUi::TestSupport::WalkProcessHeaps(*heapScratch);
+                    run.heapTrace.push_back(HeapTracePoint{definition.phases[phase].name, step, heapScratch->total, DxUi::TestSupport::CountsOf(*heapScratch)});
+                }
             }
-            sample("phase", definition.phases[phase].name, true);
+            if (definition.phases[phase].steps == 0u)
+                sample("phase", definition.phases[phase].name, true);
         }
         run.trackedResources = tracker.Held();
         run.trackerOverflow  = tracker.Overflow();
@@ -480,6 +588,23 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     }
     instance.View().SetVisible(false);
     sample("hidden", {}, true);
+    // W9.2: the application at its minimize (Rendering_EmbeddedD3D11.md, "Video memory"): DxUi's hint releases what DxUi's own
+    // Direct2D device caches, then the application, which owns the device, trims it. What remains is the application's.
+    // A scenario that attaches its own host (FX5) keeps its pool to itself: the hint sample is then absent.
+    if (DxUi::GraphicsDevice* const graphics = instance.Graphics())
+    {
+        Hr(graphics->ClearCachedResources(), "the application's ClearCachedResources hint");
+        sample("hidden-hint", {}, true);
+    }
+    if (wil::com_ptr_nothrow<IDXGIDevice3> applicationDevice3; SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(applicationDevice3.put()))))
+    {
+        gpu.context->ClearState();
+        applicationDevice3->Trim();
+        sample("hidden-application-trim", {}, true);
+    }
+    const DxUi::Detail::WorkCounters deviceWork = applicationDevice.Delta();
+    Check(deviceWork.memory.deviceTrims == 0u && deviceWork.memory.immediateContextFlushes == 0u,
+          "DxUi calls no Trim, ClearState or Flush on the application's device or immediate context (W9.2)");
     countLiveBytes = false;
     return run;
 }
@@ -583,11 +708,13 @@ __declspec(noinline) inline void TestFrameworkSelfTest()
         Check(step.work.frame.preparations == 0u && step.work.frame.paintExecutions == 0u && step.cppAllocations == 0u &&
                   DxUi::Detail::TotalCreated(step.work) == 0u && step.work.frame.composites == 1u,
               "a clean self-test step prepares nothing, paints nothing, allocates nothing and composites once");
+    // W4.10: the embedded view repaints the changed label's region: the root and the label paint, the button is culled.
+    constexpr uint64_t kTextPaints = SelfTest::kVisibleControls - 1u;
     for (const StepRecord& step : first.Phase("text").steps)
-        Check(step.work.frame.preparations == 1u && step.work.frame.paintExecutions == SelfTest::kVisibleControls,
-              "a text change prepares once and paints every visible control");
+        Check(step.work.frame.preparations == 1u && step.work.frame.paintExecutions == kTextPaints && step.work.frame.paintCulled == 1u,
+              "a text change prepares once and paints the root and the label, culling the button outside its region");
     Check(Summarize(first.Phase("hover"), "frame.treeVisitsHitTest").minimum > 0u, "every pointer step reaches the host's hit test");
-    Check(Summarize(first.Phase("text"), "frame.paintExecutions").total == 3u * SelfTest::kVisibleControls, "a summary totals a counter over the phase");
+    Check(Summarize(first.Phase("text"), "frame.paintExecutions").total == 3u * kTextPaints, "a summary totals a counter over the phase");
 
     RunOptions wrapped;
     wrapped.countDrawCalls = true;
@@ -690,6 +817,9 @@ __declspec(noinline) inline void TestFx5MatchesWorkCounterReceipt()
     for (const StepRecord& frame : dirty.steps)
     {
         Check(frame.work.frame.preparations == 1u && frame.work.frame.composites == 1u, "an FX5 dirty frame prepares and composites once");
+        // W4.10: what an FX5 dirty frame changes (16 sliders, 16 progress bars, the Grid's rows) covers more than half the view,
+        // so its paint region is the whole view.
+        Check(frame.work.frame.paintRegionFull == 1u && frame.work.frame.paintRegionRects == 0u, "an FX5 dirty frame's region is the whole view");
         Check(frame.work.frame.paintExecutions == visibleControls && frame.work.frame.treeVisitsPaint == visibleControls,
               "an FX5 dirty frame paints and visits every visible control once");
         Check(frame.work.frame.pixelsPainted == uint64_t(variant.width) * variant.height, "an FX5 dirty frame repaints the whole surface");
@@ -698,10 +828,14 @@ __declspec(noinline) inline void TestFx5MatchesWorkCounterReceipt()
               "a Release FX5 dirty frame makes the work-counter receipt's C++ allocations");
 #endif
     }
-    const MemorySample& built  = run.memory[1];
-    const MemorySample& warm   = run.memory[2];
-    const MemorySample& hidden = run.memory.back();
+    const MemorySample& built = run.memory[1];
+    const MemorySample& warm  = run.memory[2];
+    // W9.2's samples of the application's hint and trim follow the hidden one.
+    const auto hiddenAt = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
+    Check(hiddenAt != run.memory.end(), "FX5 memory is sampled hidden");
+    const MemorySample& hidden = *hiddenAt;
     Check(built.at == "built" && warm.phase == "warm" && hidden.at == "hidden", "FX5 memory is sampled after the build, each phase and hidden");
+    Check(run.memory.back().at == "hidden-application-trim", "the application's own trim is sampled last (W9.2)");
     Check(built.trackedLiveBytes.value_or(0) > 0 && warm.trackedLiveBytes.value_or(0) > 0, "FX5 tracks the scene's live C++ bytes");
     Check(warm.retained && warm.retained->surfaceBytes == uint64_t(variant.width) * variant.height * 4u && hidden.retained &&
               hidden.retained->surfaceBytes == 0u,
@@ -748,9 +882,11 @@ __declspec(noinline) inline void TestFx5G13Budgets()
           "a row without a byte count is reported as such");
 
     // The Grid cell probe released every retained cell layout (FX5's only retained layouts) and the heap bytes behind them.
-    Check(run.gridCells && run.gridCells->layouts == live.retainedTextLayouts && run.gridCells->layouts > 0u,
+    Check(run.gridCells && run.gridCells->layouts == live.retainedTextLayouts && run.gridCells->glyphRunCells == live.retainedGlyphRunCells &&
+              run.gridCells->cells > 0u,
           "the Grid cell probe releases every retained cell layout");
-    Check(run.memory.back().at == "hidden" && run.memory.back().retained->retainedTextLayouts == 0u, "the probe leaves the scene to hide as before");
+    const auto hiddenSample = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
+    Check(hiddenSample != run.memory.end() && hiddenSample->retained->retainedTextLayouts == 0u, "the probe leaves the scene to hide as before");
 
     const auto results = EvaluateG13(run);
     const auto find    = [&](std::string_view id) -> const BudgetResult&
@@ -762,43 +898,56 @@ __declspec(noinline) inline void TestFx5G13Budgets()
     const BudgetResult& history = find("text-history");
     std::cout << "FX5 G13: per control " << control.value.value_or(0u) << " B over " << *run.controls << " controls, per Grid cell " << cell.value.value_or(0u)
               << " B (rebuilding adds " << run.gridCells->rebuiltHeapBytes << " heap bytes, hiding returns " << run.gridCells->releasedHeapBytes << ", over "
-              << run.gridCells->layouts << " cells), private above entry " << idle.value.value_or(0u) << " B (advisory), cache entries " << entries
-              << " / resident bytes " << bytes << '\n';
+              << run.gridCells->cells << " cells, " << run.gridCells->glyphRunCells << " drawn from glyph runs), private above entry "
+              << idle.value.value_or(0u) << " B (advisory), cache entries " << entries << " / resident bytes " << bytes << '\n';
     Check(idle.verdict == BudgetVerdict::Advisory && idle.value, "private bytes above entry are reported as advisory");
     Check(video.verdict == BudgetVerdict::NotMeasured && ! video.reason.empty(), "WARP reports no video memory, with the reason");
     Check(control.value == static_cast<uint64_t>(*run.memory[1].trackedLiveBytes) / *run.controls, "per-control bytes are the built tracked bytes per control");
     Check(history.verdict == BudgetVerdict::NotMeasured && history.reason == "the fixture has no TextField or ComboBox", "FX5 has no text history to judge");
     // Today's findings, each a recorded exception with the item that closes it (Measurements/.../W9.1/README.md).
-    Check(control.verdict == BudgetVerdict::Exceeded && control.exception && control.exception->closingItem == "W9.6", "FX5 per-control bytes: exception W9.6");
-    Check(cell.exception && cell.exception->closingItem == "W9.4", "FX5 per-cell bytes: exception W9.4");
-    Check(cell.verdict == BudgetVerdict::NotMeasured && cell.reason.starts_with("software adapter"), "WARP leaves the cell line to hardware receipts");
-    // The cell line as a hardware run evaluates it: today's 21 KB per cell is the recorded exception.
-    RunRecord onHardware                   = run;
-    onHardware.adapter.software            = false;
-    onHardware.gridCells->rebuiltHeapBytes = static_cast<int64_t>(onHardware.gridCells->layouts * 20'965u);
-    const auto hardwareCell                = EvaluateG13(onHardware)[3];
-    Check(hardwareCell.verdict == BudgetVerdict::Exceeded && hardwareCell.value == 20'965u && hardwareCell.exception,
-          "a hardware cell figure is judged against 1 KB");
+    Check(control.verdict == BudgetVerdict::Met && ! control.exception && control.value.value_or(0u) <= 912u,
+          "FX5 per-control bytes meet the restated 912 B line (W9.6)");
+    // The cell line (W9.4): steady-state bytes per visible cell, the registry row plus the layouts the Grid keeps.
+    Check(cell.verdict == BudgetVerdict::Met && ! cell.exception && cell.value.value_or(1'001u) <= 1'000u && run.gridCells->keptLayouts == 0u,
+          "FX5 per-cell bytes meet the 1 KB line: its cells draw from glyph runs and keep no layout");
+    // The same cells holding a layout each, as before W9.4, are judged against 1 KB and fail without an exception.
+    RunRecord withLayouts                 = run;
+    withLayouts.gridCells->keptLayouts    = withLayouts.gridCells->visibleCells;
+    withLayouts.gridCells->bytesPerLayout = 18'267;
+    const auto layoutCell                 = EvaluateG13(withLayouts)[3];
+    Check(layoutCell.verdict == BudgetVerdict::Exceeded && layoutCell.value.value_or(0u) > 18'000u && ! layoutCell.exception,
+          "a cell figure that counts kept layouts is judged against 1 KB");
+    Check(std::ranges::any_of(G13Failures(withLayouts), [](const std::string& failure) { return failure.find("per-grid-cell") != std::string::npos; }),
+          "cells that keep their layouts fail the cell line");
     const std::vector<std::string> failures = G13Failures(run);
     for (const std::string& failure : failures)
         std::cerr << failure << '\n';
     Check(failures.empty(), "FX5 meets every G13 line or records the exception that closes it");
 
     // The gate itself: an exceeded line without an exception fails, and so does an exception on a line within budget.
-    RunRecord unrecorded  = run;
-    unrecorded.definition = &SelfTest::kDefinition;
+    // The per-control line judged at its one limit: a figure over 912 B on a fixture with no recorded exception.
+    RunRecord unrecorded                  = run;
+    unrecorded.definition                 = &SelfTest::kDefinition;
+    unrecorded.memory[1].trackedLiveBytes = static_cast<int64_t>(*run.controls * 913u);
     Check(std::ranges::any_of(G13Failures(unrecorded), [](const std::string& failure) { return failure.find("per-control") != std::string::npos; }),
           "an exceeded line without a recorded exception fails the gate");
-    RunRecord fixed                   = onHardware;
-    fixed.gridCells->rebuiltHeapBytes = static_cast<int64_t>(fixed.gridCells->layouts * 100u);
+    // FX5's minimized-video exception (W9.2) on a run whose hidden view would be within 8 MiB.
+    // The hidden sample is found by name: W9.2's samples of the application's hint and trim follow it.
+    RunRecord fixed        = run;
+    const auto fixedHidden = std::ranges::find(fixed.memory, std::string_view("hidden"), &MemorySample::at);
+    Check(fixedHidden != fixed.memory.end(), "the run has a hidden sample");
+    fixedHidden->video                = true;
+    fixedHidden->localVideoUsageBytes = 1u << 20u;
     Check(std::ranges::any_of(G13Failures(fixed),
-                              [](const std::string& failure) { return failure.find("delete the recorded exception of W9.4") != std::string::npos; }),
+                              [](const std::string& failure)
+    { return failure.find("delete the recorded exception of the developer's decision on the G13 minimized line (W9.2)") != std::string::npos; }),
           "a recorded exception on a line within budget fails the gate");
 
     std::ostringstream receipt;
     WriteReceiptJson(receipt, run);
     const std::string text = receipt.str();
-    Check(text.find("\"budgetLines\":{\"G13\":[") != std::string::npos && text.find("\"status\":\"recorded exception\"") != std::string::npos &&
+    Check(text.find("\"budgetLines\":{\"G13\":[") != std::string::npos && text.find("\"status\":\"met\"") != std::string::npos &&
+              text.find("\"closingItem\":\"the developer's decision on the G13 minimized line (W9.2)\"") != std::string::npos &&
               text.find("\"retainedCaches\":[") != std::string::npos && text.find("\"gridCellRelease\":") != std::string::npos,
           "the receipt carries the G13 lines, the per-cache rows and the cell probe");
 }
@@ -1182,16 +1331,33 @@ __declspec(noinline) inline void TestApplicationWakeGatesOnFixtures()
         Check(at <= tooltipWakeTimes[0] || at >= tooltipWakeTimes[1], "FX14: nothing wakes the sleeping application between the show and the hide");
 }
 
+// What a dirty timed frame does (FrameTiming::Phase::Dirty): one step of the fixture's timed phase (performance-timing.ps1),
+// one step of another named phase, or ControlHost::Invalidate with nothing changed, a full frame (performance-attribution.ps1, W0.7).
+struct TimedFrame
+{
+    enum class Kind : uint8_t
+    {
+        TimedPhase,
+        Phase,
+        Invalidate,
+    };
+    Kind kind    = Kind::TimedPhase;
+    size_t phase = 0u; // Kind::Phase only
+};
+
 // The timing harness's view of a catalog fixture: performance-timing.ps1 -Phase Dirty plays the timed phase, one step per
-// frame; -Phase Clean renders unchanged frames. Phases before the timed phase are played (prepared, not composited) first.
+// frame; -Phase Clean renders unchanged frames. Phases before the timed phase (before the named phase for TimedFrame::Kind::Phase)
+// are played (prepared, not composited) first.
 class CatalogTimingFixture final : public FrameTiming::Fixture
 {
 public:
-    CatalogTimingFixture(const Definition& definition, const Variant& variant)
+    CatalogTimingFixture(const Definition& definition, const Variant& variant, TimedFrame frame = {})
         : _definition(definition),
           _variant(variant),
           _name(variant.name == definition.variants.front().name ? std::string(definition.id) : std::string(definition.id) + '@' + std::string(variant.name)),
-          _timedPhase(definition.FindPhase(definition.timedPhase).value_or(0u))
+          _timedPhase(frame.kind == TimedFrame::Kind::Phase ? frame.phase : definition.FindPhase(definition.timedPhase).value_or(0u)),
+          _invalidate(frame.kind == TimedFrame::Kind::Invalidate),
+          _namedPhase(frame.kind == TimedFrame::Kind::Phase)
     {
     }
     std::string_view Name() const noexcept override
@@ -1242,9 +1408,16 @@ public:
     }
     void Update(size_t frame, FrameTiming::Phase phase) override
     {
-        const size_t steps = TimedSteps();
-        if (phase == FrameTiming::Phase::Dirty)
-            _instance->Step(_timedPhase, steps == 0u ? frame : frame % steps);
+        if (phase != FrameTiming::Phase::Dirty)
+            return;
+        if (_invalidate)
+        {
+            _instance->View().Controls().Invalidate();
+            return;
+        }
+        // A named phase (W0.7) repeats its declared steps in place; the timed phase follows TimedSteps.
+        const size_t steps = _namedPhase ? _definition.phases[_timedPhase].steps : TimedSteps();
+        _instance->Step(_timedPhase, steps == 0u ? frame : frame % steps);
     }
     HRESULT Prepare() override
     {
@@ -1256,7 +1429,8 @@ public:
     }
     size_t TimedSteps() const noexcept override
     {
-        return _definition.timedPhaseRepeats ? 0u : _definition.phases[_timedPhase].steps;
+        // A full frame (Invalidate) and a named phase never rebuild the scene: they repeat in place (W0.7).
+        return _invalidate || _namedPhase || _definition.timedPhaseRepeats ? 0u : _definition.phases[_timedPhase].steps;
     }
     size_t Rebuilds() const noexcept override
     {
@@ -1270,8 +1444,41 @@ private:
     size_t _timedPhase    = 0u;
     ID3D11Device* _device = nullptr; // the timing harness's device, alive for every frame of the run
     size_t _rebuilds      = 0u;
+    bool _invalidate      = false; // TimedFrame::Kind::Invalidate
+    bool _namedPhase      = false; // TimedFrame::Kind::Phase
     std::optional<EmbeddedInstance> _instance;
 };
+
+// The attribution harness's fixture (performance-attribution.ps1, W0.7): a catalog fixture as FX<N>[@variant] whose dirty frame
+// is `frame`: "full" (ControlHost::Invalidate, nothing changed), "timed" (the timed phase, as performance-timing.ps1 plays it) or
+// "phase:<name>" (one step of that phase). nullptr for any other fixture or frame.
+inline std::unique_ptr<FrameTiming::Fixture> MakeAttributionFixture(std::wstring_view name, std::wstring_view frame)
+{
+    const FixtureSelection selection = ParseSelection(name);
+    const Definition* definition     = FindFixture(selection.id);
+    if (! definition || definition->interactiveOnly || ! definition->Built() || ! Supports(definition->hosts, Host::Embedded) ||
+        ! definition->FindPhase(definition->timedPhase))
+        return nullptr;
+    const Variant* variant = FindVariant(*definition, selection.variant);
+    if (! variant)
+        return nullptr;
+    TimedFrame timed;
+    constexpr std::wstring_view kPhasePrefix = L"phase:";
+    if (frame == L"full")
+        timed.kind = TimedFrame::Kind::Invalidate;
+    else if (frame.starts_with(kPhasePrefix))
+    {
+        const std::string phaseName = FrameTiming::Utf8(frame.substr(kPhasePrefix.size()));
+        const auto phase            = definition->FindPhase(phaseName);
+        if (! phase)
+            return nullptr;
+        timed.kind  = TimedFrame::Kind::Phase;
+        timed.phase = *phase;
+    }
+    else if (frame != L"timed")
+        return nullptr;
+    return std::make_unique<CatalogTimingFixture>(*definition, *variant, timed);
+}
 } // namespace PerformanceFixtures
 
 // Declared in Embedded.Tests.FrameTiming.h: every built embedded catalog fixture, as FX<N> or FX<N>@<variant>.

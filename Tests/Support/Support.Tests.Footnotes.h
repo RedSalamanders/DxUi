@@ -70,12 +70,12 @@ template <typename Check> inline void CheckSyntax(const MarkdownSyntax& syntax, 
         check(actual.label == expected.label && actual.ordinal == expected.ordinal && actual.references.size() == expected.references,
               "normalized label, reachable first-reference number and repeat count match independent fixtures");
         check(actual.definition < syntax.Nodes().size() && syntax.Nodes()[actual.definition].block.kind == MarkdownBlockKind::FootnoteDefinition &&
-                  syntax.Slice(syntax.Nodes()[actual.definition].label) == expected.spelling,
+                  syntax.SliceInBlock(syntax.Nodes()[actual.definition].label) == expected.spelling,
               "the first source definition wins without normalizing its original spelling");
         for (std::size_t occurrence = 0u; occurrence < actual.references.size(); ++occurrence)
         {
-            const auto index    = actual.references[occurrence];
-            const auto* binding = syntax.FootnoteReferenceFor(index);
+            const auto index   = actual.references[occurrence];
+            const auto binding = syntax.FootnoteReferenceFor(index);
             check(index < inlines.size() && inlines[index].kind == MarkdownInlineKind::FootnoteReference && binding && binding->footnote == i &&
                       binding->occurrence == occurrence + 1u && actual.ordinal > 0u,
                   "reachable references bind final dense inline indexes with unique sequential occurrence numbers");
@@ -84,13 +84,13 @@ template <typename Check> inline void CheckSyntax(const MarkdownSyntax& syntax, 
     std::size_t referenceCount{};
     for (std::size_t index = 0u; index < inlines.size(); ++index)
     {
-        const auto& node    = inlines[index];
-        const auto* binding = syntax.FootnoteReferenceFor(index);
+        const auto& node   = inlines[index];
+        const auto binding = syntax.FootnoteReferenceFor(index);
         if (node.kind == MarkdownInlineKind::FootnoteReference)
         {
             ++referenceCount;
-            check(binding != nullptr, "every surviving footnote token has optional final-index binding data");
-            check(node.value == syntax.Slice(node.source) && node.firstChild == MarkdownNoNode,
+            check(binding.has_value(), "every surviving footnote token has optional final-index binding data");
+            check(node.value == syntax.SliceInBlock(node.source) && node.firstChild == MarkdownNoNode,
                   "footnote reference owns its complete raw marker including escapes and Unicode");
             if (binding->footnote == MarkdownNoNode)
                 check(binding->occurrence == 0u, "undefined references have no fabricated occurrence");
@@ -99,12 +99,15 @@ template <typename Check> inline void CheckSyntax(const MarkdownSyntax& syntax, 
                       "unreachable definition-body references do not influence visible numbering");
         }
         else
-            check(binding == nullptr, "ordinary inline nodes do not acquire optional extension metadata");
+            check(! binding, "ordinary inline nodes do not acquire optional extension metadata");
     }
     check(referenceCount == syntax.FootnoteReferences().size(), "the optional binding index has no retired delimiter/bracket-shell records");
     for (const auto& binding : syntax.FootnoteReferences())
-        check(syntax.FootnoteReferenceFor(binding.inlineNode) == &binding,
-              "immutable binding lookup returns its retained record without allocating or copying");
+    {
+        const auto found = syntax.FootnoteReferenceFor(binding.inlineNode);
+        check(found && found->inlineNode == binding.inlineNode && found->footnote == binding.footnote && found->occurrence == binding.occurrence,
+              "immutable binding lookup returns the record of its inline without allocating");
+    }
     std::size_t missing{}, duplicates{}, previous{};
     for (const auto& issue : syntax.Diagnostics())
     {
@@ -115,8 +118,9 @@ template <typename Check> inline void CheckSyntax(const MarkdownSyntax& syntax, 
         if (issue.code == MarkdownDiagnosticCode::UndefinedFootnote)
         {
             ++missing;
-            check(syntax.Slice(issue.source).starts_with(L"[^") && syntax.Slice(issue.source).ends_with(L"]"),
-                  "missing-label diagnostic points at the whole raw reference");
+            std::wstring buffer(0u, L' ');
+            const auto raw = syntax.Slice(issue.source, buffer);
+            check(raw.starts_with(L"[^") && raw.ends_with(L"]"), "missing-label diagnostic points at the whole raw reference");
         }
         else if (issue.code == MarkdownDiagnosticCode::DuplicateFootnoteDefinition)
         {
@@ -148,14 +152,16 @@ template <typename Check> inline void CheckSemantic(const SemanticDocument& docu
         }
         if (element.role == SemanticRole::FootnoteReference)
         {
-            const auto raw    = syntax.Slice(element.source);
+            std::wstring buffer(0u, L' ');
+            const auto raw    = syntax.Slice(element.source, buffer);
             const auto ranges = document.Map().DisplayRanges(element.source);
             check(target.has_value() && raw.starts_with(L"[^") && raw.ends_with(L"]") && ranges.size() == 1u && ranges[0u] == element.display,
                   "a numbered reference atomically owns its entire raw Unicode marker");
         }
         if (element.role == SemanticRole::FootnoteBacklink)
         {
-            check(target.has_value() && syntax.Slice(*target).starts_with(L"[^") && element.source.first == element.source.last &&
+            std::wstring buffer(0u, L' ');
+            check(target.has_value() && syntax.Slice(*target, buffer).starts_with(L"[^") && element.source.first == element.source.last &&
                       elements[element.parent].source == element.source && document.Map().SourceRanges(element.display).empty(),
                   "a generated backlink owns no raw text and carries a separate exact reference navigation target");
         }

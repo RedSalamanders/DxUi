@@ -19,7 +19,7 @@ inline std::shared_ptr<const SemanticDocument> Complete(SemanticBuilder& builder
 {
     std::size_t work            = 0u;
     const bool nativeCandidates = syntax.Profile() == MarkdownProfile::RichMarkdown && std::ranges::any_of(syntax.Nodes(), [&](const auto& node) {
-        return node.block.kind == MarkdownBlockKind::FencedCode && syntax.Slice(node.block.info).starts_with(L"mermaid");
+        return node.block.kind == MarkdownBlockKind::FencedCode && syntax.SliceInBlock(node.block.info).starts_with(L"mermaid");
     });
     const auto bound =
         4u * (syntax.Nodes().size() + syntax.Inlines().size()) + 1u + (nativeCandidates ? 8u * syntax.Source().size() + 32u : 0u) +
@@ -45,6 +45,7 @@ inline std::shared_ptr<const SemanticDocument> Build(std::wstring_view source, M
 inline void CheckGraph(const SemanticDocument& document)
 {
     const auto& map     = document.Map();
+    const auto source   = document.Syntax()->Source();
     const auto elements = document.Elements();
     Check(! elements.empty() && elements[0u].role == SemanticRole::Document && elements[0u].parent == MarkdownNoNode,
           "semantic document has one parentless document root");
@@ -57,9 +58,8 @@ inline void CheckGraph(const SemanticDocument& document)
         Check(index < elements.size() && ! visited[index], "semantic ownership graph is dense, acyclic and singly owned");
         visited[index]      = true;
         const auto& element = elements[index];
-        Check(element.source.first <= element.source.last && element.source.last <= map.Source().size() && IsEditBoundary(map.Source(), element.source.first) &&
-                  IsEditBoundary(map.Source(), element.source.last) && element.display.first <= element.display.last &&
-                  element.display.last <= map.Display().size(),
+        Check(element.source.first <= element.source.last && element.source.last <= source.size() && IsEditBoundary(source, element.source.first) &&
+                  IsEditBoundary(source, element.source.last) && element.display.first <= element.display.last && element.display.last <= map.DisplayLength(),
               "semantic element ranges use valid bounded source/display coordinates");
         if (element.parent != MarkdownNoNode)
         {
@@ -79,33 +79,33 @@ inline void CheckGraph(const SemanticDocument& document)
     std::size_t styled = 0u;
     for (const auto& run : document.Runs())
     {
-        Check(styled <= map.Display().size() && run.start == styled && run.length > 0u && run.length <= map.Display().size() - styled &&
+        Check(styled <= map.DisplayLength() && run.start == styled && run.length > 0u && run.length <= map.DisplayLength() - styled &&
                   ! (run.flags & ~(Bold | Italic | Code | Strike | Underline | Link | Marked)) && run.heading <= 6u,
               "semantic styles partition the complete display");
         styled += run.length;
     }
-    Check(styled == map.Display().size(), "semantic style coverage is complete");
+    Check(styled == map.DisplayLength(), "semantic style coverage is complete");
     std::size_t sourceStyled = 0u;
     for (const auto& run : document.SourceRuns())
     {
-        Check(run.start == sourceStyled && run.length > 0u && run.length <= map.Source().size() - sourceStyled && IsEditBoundary(map.Source(), run.start) &&
-                  IsEditBoundary(map.Source(), run.start + run.length),
+        Check(run.start == sourceStyled && run.length > 0u && run.length <= source.size() - sourceStyled && IsEditBoundary(source, run.start) &&
+                  IsEditBoundary(source, run.start + run.length),
               "source format units partition raw UTF-16 without splitting scalar or CRLF ownership");
         sourceStyled += run.length;
     }
-    Check(sourceStyled == map.Source().size(), "hidden syntax and transformed values have complete source format coverage");
+    Check(sourceStyled == source.size(), "hidden syntax and transformed values have complete source format coverage");
     std::size_t previous = 0u;
     for (const auto& paragraph : document.Paragraphs())
     {
         Check(paragraph.element < elements.size() && paragraph.syntaxNode < document.Syntax()->Nodes().size() && paragraph.display.first >= previous &&
-                  paragraph.display.first < paragraph.display.last && paragraph.display.last <= map.Display().size(),
+                  paragraph.display.first < paragraph.display.last && paragraph.display.last <= map.DisplayLength(),
               "semantic geometry paragraphs are bounded ordered leaf ranges");
         previous = paragraph.display.last;
     }
-    for (std::size_t offset = 0u; offset <= map.Display().size(); ++offset)
+    for (std::size_t offset = 0u; offset <= map.DisplayLength(); ++offset)
         if (IsEditBoundary(map.Display(), offset))
         {
-            Check(IsEditBoundary(map.Source(), map.ToSource(offset)) && IsEditBoundary(map.Source(), map.ToSource(offset, MappingAffinity::Trailing)),
+            Check(IsEditBoundary(source, map.ToSource(offset)) && IsEditBoundary(source, map.ToSource(offset, MappingAffinity::Trailing)),
                   "every display hit returns a legal source ACP");
         }
 }
@@ -138,8 +138,8 @@ inline void DirectedValues()
             if (document->Map().Display() != examples[index].display)
                 std::wcerr << L"semantic directed index=" << index << L" profile=" << static_cast<int>(profile) << L"\nexpected:\n"
                            << examples[index].display << L"actual:\n"
-                           << document->Map().Display() << L'\n';
-            Check(document->Map().Source() == examples[index].source && document->Map().Display() == examples[index].display,
+                           << TextCopy(document->Map().Display()) << L'\n';
+            Check(document->Syntax()->Source() == examples[index].source && document->Map().Display() == examples[index].display,
                   "independent directed semantic output retains exact source");
             CheckGraph(*document);
         }
@@ -170,7 +170,8 @@ inline void DirectedValues()
     Check(! breakBuilder.Published(), "changing soft-break policy retires the builder publication");
     breakBuilder.Begin(breakSyntax);
     const auto visibleBreak = Complete(breakBuilder, *breakSyntax);
-    Check(visibleBreak->Map().Source() == L"one\r\ntwo\n" && visibleBreak->Map().Display() == L"one\ntwo\n" && ordinaryBreak->Map().Display() == L"one two\n",
+    Check(visibleBreak->Syntax()->Source() == L"one\r\ntwo\n" && visibleBreak->Map().Display() == L"one\ntwo\n" &&
+              ordinaryBreak->Map().Display() == L"one two\n",
           "line-break policy changes only presentation and retains the previous immutable document");
     RichSemanticTests::CheckRanges(visibleBreak->Map().SourceRanges({3u, 4u}), {{3u, 5u}}, "displayed soft break maps to its full source CRLF");
     Check(breakBuilder.TrySetSoftBreakPolicy(static_cast<SoftBreakPolicy>(99)) == SourceResult::InvalidSource, "invalid soft-break policy is rejected");
@@ -199,7 +200,7 @@ inline void HeadingOutlineAndFragments()
     Check(TryBuildHeadingTableOfContents(*document, checkedToc) == SourceResult::Success && checkedToc == toc,
           "checked heading export matches the complete value-returning result");
     std::size_t count = 42u;
-    Check(TryVisitSemanticWords(*document, {1u, document->Map().Display().size() + 1u}, nullptr, nullptr, count) == SourceResult::InvalidRange && count == 42u,
+    Check(TryVisitSemanticWords(*document, {1u, document->Map().DisplayLength() + 1u}, nullptr, nullptr, count) == SourceResult::InvalidRange && count == 42u,
           "invalid word interval preserves the caller's count");
     Check(toc == L"- [Hello world](#hello-world)\n  - [Hello world](#hello-world-1)\n- [Hello world\\-1](#hello-world-1-1)\n- [Hello world](#hello-world-2)\n- "
                  L"[Caf\u00e9](#caf%C3%A9)\n- [A &amp; B](#a--b)\n",
@@ -209,7 +210,7 @@ inline void HeadingOutlineAndFragments()
                                                                                                               [](const auto& item)
     { return item.role == SemanticRole::Link && item.name == L"Hello world-1" && item.destination == L"#hello-world-1-1"; }),
           "escaped outline label and fragment round-trip through the Markdown semantic parser");
-    Check(document->Map().Source() == source, "outline generation leaves source intact");
+    Check(document->Syntax()->Source() == source, "outline generation leaves source intact");
 }
 inline void SupplementaryWordNavigation()
 {
@@ -249,8 +250,8 @@ inline void SupplementaryWordStarts()
         result.source.push_back(source.front());
         return true;
     };
-    Check(VisitSemanticWords(*mixed, {0u, mixed->Map().Display().size()}, visitor, &words) == 2u && words.text.size() == 2u &&
-              words.text[0] == L"\U0002000Ba" && words.display[0] == MarkdownRange{0u, 3u} && words.source[0] == MarkdownRange{0u, 3u},
+    Check(VisitSemanticWords(*mixed, {0u, mixed->Map().DisplayLength()}, visitor, &words) == 2u && words.text.size() == 2u && words.text[0] == L"\U0002000Ba" &&
+              words.display[0] == MarkdownRange{0u, 3u} && words.source[0] == MarkdownRange{0u, 3u},
           "word visitors never truncate a supplementary leading letter or its source range");
     Check(CountWords(*Build(L"\U0001f600 a\n")) == 1u, "an emoji is not admitted as an alphanumeric word start");
     Check(VisitSemanticWords(*mixed, {1u, 2u}, nullptr, nullptr) == 1u, "an interior supplementary ACP visits its complete word once");
@@ -277,19 +278,19 @@ inline void ContainerPrefixOwnership()
         const auto document = Complete(builder, *syntax);
         Check(std::ranges::any_of(document->Elements(), [&](const auto& element) { return element.role == fixture.role; }),
               "the marker fixture actually exercises the requested semantic extension");
-        const auto text = document->Map().Display();
+        const auto text = TextCopy(document->Map().Display());
         Check(text.starts_with(fixture.prefix) && ! document->Paragraphs().empty(), "the first visible extension paragraph retains its outer marker");
         const auto& first = document->Paragraphs().front();
         Check(first.markerOwner != MarkdownNoNode && first.markerEnd > first.display.first &&
                   syntax->Nodes()[first.markerOwner].block.kind == MarkdownBlockKind::ListItem,
               "the visible prefix retains its actual list-item owner and marker gutter");
         Check(text.find(fixture.prefix, fixture.prefix.size()) == text.npos, "a callout body or definition continuation never duplicates the prefix");
-        Check(document->Map().Source() == fixture.source, "semantic extension prefixes never rewrite authored source");
+        Check(document->Syntax()->Source() == fixture.source, "semantic extension prefixes never rewrite authored source");
         CheckGraph(*document);
     }
     const auto nested = Build(L"- > [!note] Title\n  > body\n  >\n  > - child\n", MarkdownProfile::RichMarkdown);
     Check(std::ranges::any_of(nested->Elements(), [](const auto& element) { return element.role == SemanticRole::Callout; }) &&
-              std::ranges::count(nested->Map().Display(), L'\u2022') == 2,
+              std::ranges::count(TextCopy(nested->Map().Display()), L'\u2022') == 2,
           "a prefixed callout body retains the independent nested-list marker");
     CheckGraph(*nested);
 
@@ -309,7 +310,7 @@ inline void ContainerPrefixOwnership()
     const auto termIndex = static_cast<std::size_t>(term - footer->Elements().begin());
     const auto paragraph = std::ranges::find(footer->Paragraphs(), termIndex, &SemanticParagraph::element);
     Check(paragraph != footer->Paragraphs().end() && paragraph->markerEnd > paragraph->display.first &&
-              footer->Map().Display().substr(paragraph->display.first).starts_with(L"1. "),
+              TextCopy(footer->Map().Display()).substr(paragraph->display.first).starts_with(L"1. "),
           "a definition term retains the independent footer label exactly once");
     CheckGraph(*footer);
 }
@@ -331,8 +332,8 @@ inline void OptionalDefinitionsAndAbbreviations()
     builder.Begin(syntax);
     const auto document = Complete(builder, *syntax);
     CheckGraph(*document);
-    Check(document->Map().Source() == source && document->Map().Display().find(L"*[HTML]:") == std::wstring::npos &&
-              document->Map().Display().find(L"HTML and HTML5 and html.") != std::wstring::npos && document->Map().Display().ends_with(L"After\n"),
+    Check(document->Syntax()->Source() == source && document->Map().Display().find(L"*[HTML]:") == std::wstring::npos &&
+              document->Map().Display().find(L"HTML and HTML5 and html.") != std::wstring::npos && TextCopy(document->Map().Display()).ends_with(L"After\n"),
           "opt-in definitions hide only the recognized declaration while preserving the exact raw source and surrounding text");
     const auto abbreviation = std::ranges::find(document->Elements(), SemanticRole::Abbreviation, &SemanticElement::role);
     Check(abbreviation != document->Elements().end() && abbreviation->name == L"HTML" && abbreviation->title == L"Hyper Text Markup Language" &&
@@ -360,7 +361,7 @@ inline void OptionalDefinitionsAndAbbreviations()
     const auto malformedSyntax = parser.Published();
     builder.Begin(malformedSyntax);
     const auto rejected = Complete(builder, *malformedSyntax);
-    Check(rejected->Map().Source() == malformed && rejected->Map().Display().find(L"Second") != std::wstring::npos &&
+    Check(rejected->Syntax()->Source() == malformed && rejected->Map().Display().find(L"Second") != std::wstring::npos &&
               std::ranges::none_of(rejected->Elements(), [](const auto& element) { return element.role == SemanticRole::DefinitionList; }) &&
               std::ranges::count(rejected->Elements(), SemanticRole::Abbreviation, &SemanticElement::role) == 1u,
           "duplicate definitions and unsupported HTML lists stay ordinary, and longer words do not gain a tooltip");
@@ -373,7 +374,7 @@ inline void OptionalDefinitionsAndAbbreviations()
     const auto cappedSyntax = parser.Published();
     builder.Begin(cappedSyntax);
     const auto cappedDocument = Complete(builder, *cappedSyntax);
-    Check(cappedDocument->Map().Source() == capped && cappedDocument->Map().Display().find(L"*[K128]: expansion") != std::wstring::npos &&
+    Check(cappedDocument->Syntax()->Source() == capped && cappedDocument->Map().Display().find(L"*[K128]: expansion") != std::wstring::npos &&
               std::ranges::count(cappedDocument->Elements(), SemanticRole::Abbreviation, &SemanticElement::role) == 1u,
           "the 129th declaration stays ordinary while the first 128 remain bounded and source-exact");
     std::wstring manyLists(0u, L' ');
@@ -391,7 +392,7 @@ inline void OptionalDefinitionsAndAbbreviations()
     builder.Begin(manySyntax);
     const auto many  = Complete(builder, *manySyntax);
     const auto lists = std::ranges::count(many->Elements(), SemanticRole::DefinitionList, &SemanticElement::role);
-    Check(many->Map().Source() == manyLists && many->Paragraphs().size() <= SemanticDocument::MaximumParagraphs && lists > 0 && lists < 242 &&
+    Check(many->Syntax()->Source() == manyLists && many->Paragraphs().size() <= SemanticDocument::MaximumParagraphs && lists > 0 && lists < 242 &&
               many->Map().Display().find(L"term-241") != std::wstring::npos,
           "aggregate paragraph admission preserves late ordinary content instead of failing the whole document");
     std::wstring lengthy(L"HTML ");
@@ -415,7 +416,7 @@ inline void OptionalDefinitionsAndAbbreviations()
         Check(step.workUnits == 1u, "abbreviation source scan respects each one-unit owner turn");
         ++turns;
     }
-    Check(turns > 32u && builder.Published()->Map().Source() == lengthy &&
+    Check(turns > 32u && builder.Published()->Syntax()->Source() == lengthy &&
               std::ranges::count(builder.Published()->Elements(), SemanticRole::Abbreviation, &SemanticElement::role) == 1u,
           "long text is processed cooperatively without matching a suffix of an oversized word");
 }
@@ -429,7 +430,7 @@ inline void AuthoredImagePresentation()
     CheckGraph(*document);
     const auto image = std::ranges::find(document->Elements(), SemanticRole::Image, &SemanticElement::role);
     Check(image != document->Elements().end() && image->imageWidth == 48u && image->imageHeight == 40u && image->name == L"map" && image->source.first == 0u &&
-              image->source.last == source.size() - 1u && document->Map().Source() == source,
+              image->source.last == source.size() - 1u && document->Syntax()->Source() == source,
           "standalone Markdown image retains exact complete source ownership and authored size");
     Check(document->Map().Display().find(L"Map overview") != std::wstring::npos && document->Map().Display().find(L"width=") == std::wstring::npos &&
               document->Paragraphs().front().alignment == MarkdownAlignment::Center,
@@ -444,7 +445,7 @@ inline void AuthoredImagePresentation()
     const auto htmlImage = std::ranges::find(html->Elements(), SemanticRole::Image, &SemanticElement::role);
     Check(htmlImage != html->Elements().end() && htmlImage->imageWidth == 48u && htmlImage->imageHeight == 40u && htmlImage->title.empty() &&
               html->Map().Display().find(L"Map overview") != std::wstring::npos && html->Paragraphs().front().alignment == MarkdownAlignment::Right &&
-              html->Map().Source() == htmlSource,
+              html->Syntax()->Source() == htmlSource,
           "standalone HTML image accepts explicit caption and alignment without treating title as caption");
     for (const auto invalid : {L"![map](map.png){width=0}\n",
                                L"![map](map.png){width=12 width=24}\n",
@@ -453,7 +454,7 @@ inline void AuthoredImagePresentation()
                                L"![map](map.png){caption=\"A\x7f B\"}\n"})
     {
         const auto rejected = Build(invalid, MarkdownProfile::RichMarkdown);
-        Check(rejected->Map().Display().find(L"![map](map.png){") != std::wstring::npos && rejected->Map().Source() == invalid &&
+        Check(rejected->Map().Display().find(L"![map](map.png){") != std::wstring::npos && rejected->Syntax()->Source() == invalid &&
                   std::ranges::none_of(rejected->Elements(), [](const auto& item) { return item.role == SemanticRole::Image; }),
               "invalid and non-standalone Markdown presentation attributes remain literal");
     }
@@ -473,10 +474,10 @@ inline void AuthoredImagePresentation()
     {
         const auto rejected = Build(input, MarkdownProfile::RichMarkdown);
         CheckGraph(*rejected);
-        const auto display = rejected->Map().Display();
+        const auto display = TextCopy(rejected->Map().Display());
         const auto marker  = display.find(L"ordinary } text");
         const auto tail    = display.find(L"next } text");
-        Check(rejected->Map().Source() == input && display.find(L"![map](map.png){width=2") != display.npos &&
+        Check(rejected->Syntax()->Source() == input && display.find(L"![map](map.png){width=2") != display.npos &&
                   std::ranges::none_of(rejected->Elements(), [](const auto& item) { return item.role == SemanticRole::Image; }) &&
                   ((marker != display.npos && display.find(L"ordinary } text", marker + 1u) == display.npos) ||
                    (tail != display.npos && display.find(L"next } text", tail + 1u) == display.npos && display.find(L"*bad*}") != display.npos)),
@@ -528,7 +529,7 @@ inline void NativeHtmlAndLinkPresentation()
     {
         constexpr std::wstring_view source = L"| a<br> | b |\n| --- | --- |\n";
         const auto table                   = Build(source, profile);
-        Check(table->Map().Source() == source && table->Map().Display() == L"a\n\tb\n",
+        Check(table->Syntax()->Source() == source && table->Map().Display() == L"a\n\tb\n",
               "a cell ending in an HTML break retains its following generated column separator");
         const auto tab = std::ranges::find_if(table->Map().Spans(), [](const auto& span) {
             return span.kind == DisplaySpanKind::Generated && span.display.first == 2u && span.display.last == 3u;
@@ -541,7 +542,7 @@ inline void NativeHtmlAndLinkPresentation()
         const auto ruleDocument = Build(ruleSource);
         const auto ruleElement  = std::ranges::find(ruleDocument->Elements(), SemanticRole::Rule, &SemanticElement::role);
         Check(ruleElement != ruleDocument->Elements().end() && ruleElement->nativeHtml && ruleDocument->Map().Display() == L"\ufffc\n" &&
-                  ruleDocument->Map().Source() == ruleSource,
+                  ruleDocument->Syntax()->Source() == ruleSource,
               "a standalone attribute-free HTML rule uses native thematic geometry and exact source");
         CheckGraph(*ruleDocument);
     }
@@ -553,9 +554,10 @@ inline void NativeHtmlAndLinkPresentation()
         const auto imageDocument       = Build(imageSource, profile);
         Check(imageDocument->Map().Display() == L"one [image: A & B] end\n", "HTML images share the atomic Markdown image alternative");
         const auto imageElement = std::ranges::find(imageDocument->Elements(), SemanticRole::Image, &SemanticElement::role);
+        std::wstring imageRaw(0u, L' ');
         Check(imageElement != imageDocument->Elements().end() && imageElement->nativeHtml && imageElement->name == L"A & B" &&
                   imageElement->destination == L"pictures/item.png" && imageElement->title == L"hint" &&
-                  imageDocument->Syntax()->Slice(imageElement->source) == L"<IMG alt='A &amp; B' SRC='pictures/item.png' title='hint' />",
+                  imageDocument->Syntax()->Slice(imageElement->source, imageRaw) == L"<IMG alt='A &amp; B' SRC='pictures/item.png' title='hint' />",
               "HTML image metadata decodes once and retains the exact whole-tag source owner");
         RichSemanticTests::CheckRanges(
             imageDocument->Map().SourceRanges(imageElement->display), {imageElement->source}, "HTML image alternative maps atomically to its original tag");
@@ -600,8 +602,8 @@ inline void NativeHtmlAndLinkPresentation()
             const auto document = Build(examples[index].source, profile);
             if (document->Map().Display() != examples[index].display)
                 std::wcerr << L"native HTML example=" << index << L" profile=" << static_cast<unsigned>(profile) << L" expected=" << examples[index].display
-                           << L" actual=" << document->Map().Display() << L'\n';
-            Check(document->Map().Source() == examples[index].source && document->Map().Display() == examples[index].display,
+                           << L" actual=" << TextCopy(document->Map().Display()) << L'\n';
+            Check(document->Syntax()->Source() == examples[index].source && document->Map().Display() == examples[index].display,
                   "native HTML independent literal/value oracle and exact raw source");
             CheckGraph(*document);
         }
@@ -641,7 +643,7 @@ inline void NativeHtmlAndLinkPresentation()
     for (const auto profile : {MarkdownProfile::CommonMark0312, MarkdownProfile::Gfm029, MarkdownProfile::RichMarkdown})
     {
         const auto comments = Build(L"one <!-- <b>inert &amp; comment</b> -->x\n", profile);
-        Check(comments->Map().Display() == L"one x\n" && comments->Map().DisplayRanges({4u, comments->Map().Source().find(L"-->") + 3u}).empty(),
+        Check(comments->Map().Display() == L"one x\n" && comments->Map().DisplayRanges({4u, comments->Syntax()->Source().find(L"-->") + 3u}).empty(),
               "HTML comment contents are hidden without interpreting nested tags or entities");
         const auto aliases = Build(L"one <kbd>x</kbd> <ins>y</ins>\n", profile);
         Check(aliases->Map().Display() == L"one x y\n", "keyboard and inserted-text aliases render their source text");
@@ -690,7 +692,7 @@ inline void NativeHtmlAndLinkPresentation()
     const auto whitespace = Build(L"<p>a  b\r\n c</p>\n");
     RichSemanticTests::CheckRanges(whitespace->Map().SourceRanges({4u, 5u}), {{7u, 9u}}, "native HTML normalized line ending owns its exact raw CRLF");
     const auto empty = Build(L"<p><b></b></p>\n");
-    Check(empty->Paragraphs()[0u].emptyInsertion == 6u && empty->Map().DisplayRanges({0u, empty->Map().Source().size()}).empty(),
+    Check(empty->Paragraphs()[0u].emptyInsertion == 6u && empty->Map().DisplayRanges({0u, empty->Map().SourceLength()}).empty(),
           "empty balanced HTML has a real interior source insertion without generated selection glyphs");
 }
 inline void FootnoteHtmlActionAdmission()
@@ -737,12 +739,12 @@ inline void SchedulingAndAdmission()
     Check(current != old && current->Map().Display() == L"new value &\n" && old->Map().Display() == L"old\n",
           "equal numeric syntax revisions with different source never coalesce");
     builder.Clear();
-    Check(! builder.Published() && ! builder.HasPendingPreparation() && current->Map().Source() == newSyntax->Source(),
+    Check(! builder.Published() && ! builder.HasPendingPreparation() && current->Syntax()->Source() == newSyntax->Source(),
           "semantic retirement releases ownership without invalidating held documents");
     const auto nul = Parse(std::wstring_view(L"a\0b", 3u));
     builder.Begin(nul);
     const auto countedNul = Complete(builder, *nul);
-    Check(countedNul->Map().Source() == std::wstring_view(L"a\0b", 3u) && countedNul->Map().Display() == L"a\ufffdb\n" &&
+    Check(countedNul->Syntax()->Source() == std::wstring_view(L"a\0b", 3u) && countedNul->Map().Display() == L"a\ufffdb\n" &&
               countedNul->Map().ToDisplay(1u) == 1u && countedNul->Map().ToSource(1u) == 1u,
           "semantic publication retains source NUL and presents its replacement character at the same coordinate");
     for (const auto& source : {std::wstring(L"`a\0b`", 5u),
@@ -753,7 +755,7 @@ inline void SchedulingAndAdmission()
         const auto result     = Build(source);
         const auto sourceNul  = source.find(L'\0');
         const auto displayNul = result->Map().ToDisplay(sourceNul);
-        Check(result->Map().Source() == source && displayNul < result->Map().Display().size() && result->Map().Display()[displayNul] == L'\ufffd' &&
+        Check(result->Syntax()->Source() == source && displayNul < result->Map().DisplayLength() && result->Map().Display()[displayNul] == L'\ufffd' &&
                   result->Map().Display().find(L'\0') == std::wstring_view::npos && result->Map().ToSource(displayNul) == sourceNul,
               "inline code, fenced code, HTML and link text normalize NUL while retaining its exact source mapping");
     }
@@ -847,7 +849,7 @@ inline void LocalizedAccessibilityLabels()
     Check(! builder.Published() && ! builder.HasPendingPreparation(), "changed labels withdraw builder staging and publication");
     builder.Begin(original->Syntax());
     const auto localized = Complete(builder, *original->Syntax());
-    Check(localized->AccessibilityLabelSet() == labels && localized->Map().Source() == original->Map().Source() &&
+    Check(localized->AccessibilityLabelSet() == labels && localized->Syntax()->Source() == original->Syntax()->Source() &&
               localized->Map().Display() == original->Map().Display() && localized->Elements().size() == original->Elements().size(),
           "localized semantic metadata preserves source, visible text and element structure");
     for (std::size_t index = 0u; index < localized->Elements().size(); ++index)
@@ -918,7 +920,7 @@ inline void LocalizedAccessibilityLabels()
         const auto element    = std::ranges::find(translated->Elements(), SemanticRole::Diagram, &SemanticElement::role);
         Check(element != translated->Elements().end() && translated->Diagnostics().empty() && element->name.starts_with(fixture.prefix) &&
                   element->name.find(fixture.authored) != element->name.npos && element->title == fixture.help &&
-                  translated->Map().Display() == english->Map().Display() && translated->Map().Source() == fixture.source,
+                  translated->Map().Display() == english->Map().Display() && translated->Syntax()->Source() == fixture.source,
               "new native diagram families localize generated vocabulary and preserve authored content and geometry input");
     }
     for (const auto& fixture : std::array{FamilyLabelCase{L"$$\nx\n", {}, L"Délimiteur mathématique manquant.", {}},
@@ -929,7 +931,7 @@ inline void LocalizedAccessibilityLabels()
         builder.Begin(english->Syntax());
         const auto translated = Complete(builder, *english->Syntax());
         const auto math       = std::ranges::find(translated->Elements(), SemanticRole::Math, &SemanticElement::role);
-        Check(math != translated->Elements().end() && math->title == fixture.help && translated->Map().Source() == fixture.source &&
+        Check(math != translated->Elements().end() && math->title == fixture.help && translated->Syntax()->Source() == fixture.source &&
                   translated->Map().Display() == english->Map().Display(),
               "display and fenced equation help localizes without changing source or fallback display");
     }
@@ -1114,8 +1116,8 @@ inline void StructuralStyleValues()
         const bool updated    = ApplyMarkdownCommand(value, update);
         const auto retargeted = Build(value.Text());
         if (! updated || retargeted->Map().Display() != before->Map().Display())
-            std::wcerr << L"retarget source=[" << source << L"] result=[" << value.Text() << L"] before=[" << before->Map().Display() << L"] after=["
-                       << retargeted->Map().Display() << L"]\n";
+            std::wcerr << L"retarget source=[" << source << L"] result=[" << value.Text() << L"] before=[" << TextCopy(before->Map().Display()) << L"] after=["
+                       << TextCopy(retargeted->Map().Display()) << L"]\n";
         Check(
             updated && retargeted->Map().Display() == before->Map().Display() &&
                 std::ranges::any_of(retargeted->Elements(), [](const auto& node) { return node.role == SemanticRole::Link && node.destination == L"#target"; }),

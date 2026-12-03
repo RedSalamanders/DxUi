@@ -3,22 +3,25 @@
 #include <DxUi/FileDrop.h>
 
 #include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.RichSemanticValues.h"
 #include "Controls/DxUi.TextElements.h"
 #include "EmbeddedScene.h"
 #include "GraphicsFixture.h"
 #include "Support.Tests.EmbeddedClock.h"
 #include "Support.Tests.FailureHost.h"
 #include "Support.Tests.FailureReports.h"
+#include "Support.Tests.FrameVerifier.h"
 #include "Support.Tests.MarkdownSourceCorrelation.h"
 #include "Support.Tests.RichTextStateReplacement.h"
 #include "Support.Tests.SemanticSourceBlock.h"
 #include "Support.Tests.UniformSourceChunks.h"
+#include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/PostedPayload.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include <DxUi/AccessibilityTextUnits.h>
 #include <DxUi/ControlCatalog.h>
 #include <DxUi/Diagnostics.h>
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +46,7 @@ static void Check(bool value, const char* text)
     if (! value)
     {
         DxUiTestFailureReports::WriteFailure(text);
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 static void Hr(HRESULT hr, const char* text)
@@ -86,13 +89,29 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.LocalizedLayout.h"
 #include "Embedded.Tests.MarkdownParseReuse.h"
 #include "Embedded.Tests.MemoryMetrics.h"
+#include "Embedded.Tests.ParseFullPathPrice.h"
 #include "Embedded.Tests.PerformanceFixtures.h"
 #include "Embedded.Tests.PerformanceGridDataPaths.h"
-// After the performance fixtures: the W2.2 gate drives FX2.
+#include "Embedded.Tests.PerformanceHeapRetention.h"
+// After the performance fixtures: the W2.2 gate drives FX2, the W0.7 attribution runs catalog fixtures.
 #include "Embedded.Tests.AssignSetters.h"
+#include "Embedded.Tests.ChunkPlacementFx8.h"
+#include "Embedded.Tests.CodeBlocksFx8.h"
 #include "Embedded.Tests.ComboBoxPopupLayout.h"
+#include "Embedded.Tests.FrameAttribution.h"
+#include "Embedded.Tests.GridGlyphRuns.h"
+#include "Embedded.Tests.MathDiagramsFx8.h"
+#include "Embedded.Tests.MathPaintAllocations.h"
 #include "Embedded.Tests.PointerHit.h"
+#include "Embedded.Tests.PopupSurfaces.h"
+#include "Embedded.Tests.TablesFx8.h"
 // After the performance fixtures: the W2.1 gate drives FX5.
+#include "Embedded.Tests.AccessibilityBuildCost.h"
+#include "Embedded.Tests.AccessibilityResidency.h"
+#include "Embedded.Tests.CaretFlipRegions.h"
+#include "Embedded.Tests.Fx8KeystrokeTiming.h"
+#include "Embedded.Tests.IncrementalPublication.h"
+#include "Embedded.Tests.PaintRegions.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
 #include "Embedded.Tests.RichGeometryResources.h"
@@ -105,12 +124,14 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.RichSemanticResources.h"
 #include "Embedded.Tests.RichTextInputCopies.h"
 #include "Embedded.Tests.RichTextResources.h"
+#include "Embedded.Tests.SemanticConcurrentReads.h"
 #include "Embedded.Tests.SemanticProjection.h"
 #include "Embedded.Tests.TextFieldPaint.h"
 #include "Embedded.Tests.TextHistory.h"
 #include "Embedded.Tests.TraceProvider.h"
 #include "Embedded.Tests.TreeDataPaths.h"
 #include "Embedded.Tests.UiaTextProvider.h"
+#include "Embedded.Tests.UnseenMotion.h"
 #include "Embedded.Tests.WorkCounters.h"
 #include "Support.Tests.RichHoverIndex.h"
 #include "Support.Tests.RichSemantic.h"
@@ -228,18 +249,21 @@ __declspec(noinline) static void TestHiddenViewReleasesGridLayouts(GraphicsFixtu
         Hr(scene.Initialize(gpu.device.get()), "hidden grid scene");
         Hr(scene.view.Prepare(1280, 720), "prepare grid scene");
         const auto shown = scene.grid->DebugGetTextLayoutStatistics();
-        Check(shown.retainedLayouts > 0 && shown.capacity > 0 && shown.tableBytes > 0, "a prepared view's grid holds layouts");
+        Check(shown.retainedLayouts + shown.glyphRunCells > 0 && shown.capacity > 0 && shown.tableBytes > 0,
+              "a prepared view's grid holds its cells (layouts, or single-line cells' glyph runs)");
         scene.view.SetVisible(false);
         const auto hidden = scene.grid->DebugGetTextLayoutStatistics();
-        Check(hidden.retainedLayouts == 0 && hidden.displayLayouts == 0 && hidden.capacity == 0 && hidden.displayCapacity == 0 && hidden.textUnits == 0 &&
-                  hidden.tableBytes == 0 && ! hidden.ellipsis,
+        Check(hidden.retainedLayouts == 0 && hidden.glyphRunCells == 0 && hidden.glyphRunSpares == 0 && hidden.glyphRunBytes == 0 &&
+                  hidden.displayLayouts == 0 && hidden.capacity == 0 && hidden.displayCapacity == 0 && hidden.textUnits == 0 && hidden.tableBytes == 0 &&
+                  ! hidden.ellipsis,
               "hiding the view returns its grid's layouts, key strings and tables");
         Check(scene.view.Prepare(1280, 720) == S_FALSE && scene.grid->DebugGetTextLayoutStatistics().lookups == shown.lookups,
               "a hidden view prepares nothing, so its grid asks for no layout");
         scene.view.SetVisible(true);
         Hr(scene.view.Prepare(1280, 720), "prepare after show");
         const auto restored = scene.grid->DebugGetTextLayoutStatistics();
-        Check(restored.retainedLayouts == shown.retainedLayouts && restored.layoutCreations - hidden.layoutCreations == shown.layoutCreations,
+        Check(restored.retainedLayouts == shown.retainedLayouts && restored.glyphRunCells == shown.glyphRunCells &&
+                  restored.layoutCreations - hidden.layoutCreations == shown.layoutCreations,
               "showing the view lays out only what its grid shows, as its first preparation did");
     }
 }
@@ -1080,6 +1104,7 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
         std::function<void()> paint;
         std::function<void()> overlay;
         std::function<void()> dpi;
+        std::function<void()> cancelContent;
         size_t paintCalls   = 0u;
         size_t overlayCalls = 0u;
     };
@@ -1090,8 +1115,10 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
     class CallbackRoot final : public DxUi::Panel
     {
     public:
-        explicit CallbackRoot(State& state) noexcept : _state(&state)
+        explicit CallbackRoot(State& state, bool canCancelContent = false) noexcept : _state(&state)
         {
+            if (canCancelContent)
+                EnableContentPreparation();
         }
         void Paint(DxUi::ControlHost&) const override
         {
@@ -1112,6 +1139,12 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
         void OnHostDpiChanged(DxUi::ControlHost&) noexcept override
         {
             auto callback = std::move(_state->dpi);
+            if (callback)
+                callback();
+        }
+        void CancelContentPreparation() noexcept override
+        {
+            auto callback = std::move(_state->cancelContent);
             if (callback)
                 callback();
         }
@@ -1148,6 +1181,61 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
             Check(! view.NeedsPreparation(), "successful current-root preparation settles pending work");
             Hr(view.Composite(gpu.context.get(), gpu.Viewport()), "compose the coherent current-root surface");
         }
+    }
+    {
+        State state;
+        DxUi::EmbeddedHost view;
+        Hr(view.Attach(graphics, StoppedTestClock()), "attach a view that hides during paint");
+        view.Controls().SetRoot(std::make_unique<CallbackRoot>(state));
+        wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+        state.paint = [&]
+        {
+            context = view.Controls().GetDeviceContext();
+            Check(static_cast<bool>(context), "the drawing context is current before suspension");
+            wil::com_ptr_nothrow<ID2D1Image> before, after;
+            context->GetTarget(before.put());
+            view.SetVisible(false);
+            context->GetTarget(after.put());
+            Check(before && before.get() == after.get(), "suspension leaves the render target until the draw ends");
+        };
+        Check(view.Prepare(320, 160) == E_ABORT, "hiding during paint aborts the old surface");
+        wil::com_ptr_nothrow<ID2D1Image> target;
+        context->GetTarget(target.put());
+        Check(! target && state.overlayCalls == 0u, "the ended draw releases the retired target and dispatches no overlay");
+        view.SetVisible(true);
+        Hr(view.Prepare(320, 160), "the next visible preparation succeeds with a fresh target");
+    }
+    {
+        State state;
+        DxUi::EmbeddedHost view;
+        size_t requests      = 0u;
+        const auto callbacks = StoppedTestClock({.context = &requests, .requestPreparation = [](void* context) noexcept { ++*static_cast<size_t*>(context); }});
+        auto root            = std::make_unique<CallbackRoot>(state);
+        static_cast<void>(root->AddChild<DxUi::FlexPanel>());
+        view.Controls().SetRoot(std::move(root));
+        Hr(view.Attach(graphics, callbacks), "attach a tree with intrinsic layout without notifying the caller");
+        Check(requests == 0u, "the intrinsic layout request leaves the initial preparation to the caller");
+        Hr(view.Prepare(320, 160), "prepare before device replacement");
+        const size_t beforeReplacement = requests;
+        Hr(view.ReplaceDevice(graphics), "replace the device of a tree with intrinsic layout");
+        Check(requests == beforeReplacement && view.NeedsPreparation(),
+              "direct replacement leaves the caller's next preparation pending without a mid-replacement wake");
+
+        state.paint = [&]
+        {
+            Hr(view.ReplaceDevice(graphics), "replace the device from the retiring frame's paint callback");
+            Check(requests == beforeReplacement, "replacement during paint requests no wake before that frame unwinds");
+        };
+        Check(view.Prepare(320, 160) == E_ABORT, "retire the frame that replaced its own device");
+        Check(requests == beforeReplacement + 1u, "the retired preparation wakes once after the new device is installed");
+        Hr(view.Prepare(320, 160), "prepare on the replacement context after the recovery wake");
+
+        view.Controls().SetRoot(std::make_unique<CallbackRoot>(state, true));
+        Hr(view.Prepare(320, 160), "prepare a root with a cancellable content callback");
+        state.cancelContent = [&] { view.SetVisible(false); };
+        Check(view.ReplaceDevice(graphics) == E_ABORT, "content cancellation can supersede an in-flight replacement by hiding its view");
+        view.SetVisible(true);
+        Hr(view.Prepare(320, 160), "an aborted replacement leaves the original graphics context usable");
     }
     for (const bool replaceRoot : {false, true})
     {
@@ -1380,6 +1468,119 @@ __declspec(noinline) static void TestGridModelMutationDuringCellPaintAbortsPrepa
     }
 }
 
+__declspec(noinline) static void TestListRepaintWakeRetiresOwner(GraphicsFixture& gpu)
+{
+    using namespace DxUi;
+    struct GridModel final : IGridModel
+    {
+        size_t GetRowCount() const noexcept override
+        {
+            return 32u;
+        }
+        size_t GetColumnCount() const noexcept override
+        {
+            return 1u;
+        }
+        GridColumnDesc GetColumn(size_t) const override
+        {
+            return {L"row", L"Row", 240.0f};
+        }
+        void GetCellData(size_t row, size_t, GridCellData& cell) const override
+        {
+            cell.text = std::to_wstring(row);
+        }
+        uint64_t GetStableRowId(size_t row) const noexcept override
+        {
+            return row + 1u;
+        }
+        std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+        {
+            return id > 0u && id <= GetRowCount() ? std::optional{static_cast<size_t>(id - 1u)} : std::nullopt;
+        }
+    } gridModel;
+    struct TreeModel final : ITreeModel
+    {
+        size_t GetVisibleItemCount() const noexcept override
+        {
+            return 2u;
+        }
+        void GetVisibleItem(size_t index, TreeItemData& item) const override
+        {
+            item = {.id = index + 1u, .text = std::to_wstring(index)};
+        }
+    } treeModel;
+    struct Wake
+    {
+        ControlHost* host{};
+        bool armed{};
+        unsigned retirements{};
+    };
+    std::shared_ptr<GraphicsDevice> graphics;
+    Hr(GraphicsDevice::Create(gpu.device.get(), graphics), "create list repaint retirement graphics");
+    const auto attach = [&](EmbeddedHost& view, Wake& wake)
+    {
+        EmbeddedCallbacks callbacks{};
+        callbacks.context            = &wake;
+        callbacks.requestPreparation = [](void* context) noexcept
+        {
+            auto& state = *static_cast<Wake*>(context);
+            if (std::exchange(state.armed, false))
+            {
+                ++state.retirements;
+                state.host->SetRoot(nullptr);
+            }
+        };
+        Hr(view.Attach(graphics, StoppedTestClock(callbacks)), "attach list repaint retirement host");
+        wake.host = &view.Controls();
+    };
+    for (const bool remove : {false, true})
+    {
+        Wake wake;
+        EmbeddedHost view;
+        attach(view, wake);
+        auto root        = std::make_unique<Grid>();
+        auto* const grid = root.get();
+        grid->SetBounds(D2D1::RectF(0, 0, 320, 160));
+        grid->SetModel(&gridModel);
+        view.Controls().SetRoot(std::move(root));
+        if (remove)
+            Check(grid->RequestSelectRow(1u, 0u), "select the Grid row before removing it");
+        Hr(PrepareRichEmbeddedContent(view, 320, 160), "settle the Grid before arming its repaint callback");
+        wake.armed         = true;
+        const bool current = remove ? grid->RequestRemoveRowSelection(1u) : grid->RequestSelectRow(1u, 0u);
+        Check(! current && wake.retirements == 1u && ! view.Controls().GetRoot(), "Grid selection stops when its repaint retires the control");
+    }
+    for (const bool remove : {false, true})
+    {
+        Wake wake;
+        EmbeddedHost view;
+        attach(view, wake);
+        auto root        = std::make_unique<Tree>();
+        auto* const tree = root.get();
+        tree->SetBounds(D2D1::RectF(0, 0, 320, 160));
+        tree->SetModel(&treeModel);
+        view.Controls().SetRoot(std::move(root));
+        if (remove)
+            Check(tree->RequestSelectVisibleItem(1u), "select the Tree item before removing it");
+        Hr(PrepareRichEmbeddedContent(view, 320, 160), "settle the Tree before arming its repaint callback");
+        wake.armed         = true;
+        const bool current = remove ? tree->RequestRemoveVisibleItemFromSelection(1u) : tree->RequestSelectVisibleItem(1u);
+        Check(! current && wake.retirements == 1u && ! view.Controls().GetRoot(), "Tree selection stops when its repaint retires the control");
+    }
+    Wake wake;
+    EmbeddedHost view;
+    attach(view, wake);
+    auto root        = std::make_unique<Grid>();
+    auto* const grid = root.get();
+    grid->SetBounds(D2D1::RectF(0, 0, 320, 160));
+    grid->SetModel(&gridModel);
+    view.Controls().SetRoot(std::move(root));
+    Hr(PrepareRichEmbeddedContent(view, 320, 160), "settle the Grid before revealing an offscreen cell");
+    wake.armed = true;
+    ControlModelQueryAccess::RevealGridItem(*grid, 31u, 0u);
+    Check(wake.retirements == 1u && ! view.Controls().GetRoot(), "Grid cell reveal stops when the row repaint retires the control");
+}
+
 __declspec(noinline) static void TestTreeReorderWakeRetiresOwner(GraphicsFixture& gpu)
 {
     using namespace DxUi;
@@ -1553,9 +1754,147 @@ __declspec(noinline) static void TestTreeDelegateMutationDuringItemPaintAbortsPr
     }
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
+// W8.2: in Debug every incremental UI Automation publication of every test is checked against a whole build of the same
+// tree. That build is the verification's, not the test's: the instrument neither counts nor fails it.
+namespace VerifyEveryPublication
+{
+struct Instrument
+{
+    bool countAllocations;
+    bool countLiveBytes;
+    ptrdiff_t* liveBytesPeak;
+    size_t largeAllocationMinimumBytes;
+    size_t failAllocationAfter;
+    void (*liveBlockObserver)(size_t bytes);
+};
+static thread_local Instrument saved{};
+static thread_local unsigned depth = 0u;
+
+static void Observe(bool entering) noexcept
+{
+    if (entering)
+    {
+        if (depth++ != 0u)
+            return;
+        saved                       = {countAllocations, countLiveBytes, liveBytesPeak, largeAllocationMinimumBytes, failAllocationAfter, liveBlockObserver};
+        countAllocations            = false;
+        countLiveBytes              = false;
+        liveBytesPeak               = nullptr;
+        largeAllocationMinimumBytes = std::numeric_limits<size_t>::max();
+        failAllocationAfter         = std::numeric_limits<size_t>::max();
+        liveBlockObserver           = nullptr;
+        return;
+    }
+    if (--depth != 0u)
+        return;
+    countAllocations            = saved.countAllocations;
+    countLiveBytes              = saved.countLiveBytes;
+    liveBytesPeak               = saved.liveBytesPeak;
+    largeAllocationMinimumBytes = saved.largeAllocationMinimumBytes;
+    failAllocationAfter         = saved.failAllocationAfter;
+    liveBlockObserver           = saved.liveBlockObserver;
+}
+
+// Reports the program's verified publications at exit, and fails the run on any difference from a whole build.
+struct Report final
+{
+    Report() noexcept
+    {
+        DxUi::Detail::verificationScopeObserver = Observe;
+        DxUi::DebugSetAccessibilityIncrementalVerificationForTest(true);
+        // W6.3: a pruned preparation pass that differs from a whole layout fails the run at the check under way (the
+        // embedded runner names no tests: the last section heading and the Debug warnings above say where).
+        static_cast<void>(DxUi::Detail::SetLayoutScopeMismatchObserverForTest([](uint64_t mismatches) noexcept
+        {
+            std::cerr << "[W6.3-VERIFY] a pruned preparation pass differs from a whole layout (" << mismatches << " mismatches)\n" << std::flush;
+            DxUiTestFailureReports::EndRunAfterFailedCheck();
+        }));
+        // W7.1: a shared semantic block that does not pair with the new syntax (Debug's check) fails the run at once.
+        static_cast<void>(DxUi::RichText::Detail::SetSemanticPairingObserverForTest([](std::uint64_t failed) noexcept
+        {
+            std::cerr << "[W7.1-VERIFY] a shared semantic block does not pair with the new syntax (" << failed << " failures)\n" << std::flush;
+            DxUiTestFailureReports::EndRunAfterFailedCheck();
+        }));
+    }
+    ~Report()
+    {
+        DxUi::DebugSetAccessibilityIncrementalVerificationForTest(false);
+        // W4.10: the frame verifier's totals (each difference already failed the test that made it, unless DXUI_FRAME_VERIFY=report).
+        const FrameVerifier::Totals frames = FrameVerifier::Read();
+        std::cout << "[W4.10-VERIFY] Embedded: verified " << frames.verified << ", mismatches " << frames.mismatches << '\n';
+        FrameVerifier::PrintRegionFrameFigures("Embedded", FrameVerifier::Totals{}, frames); // W4.9, the program's totals
+        // W9.5: draws that showed none of their string's ink, by what became of the entry's place.
+        uint64_t kept = 0u, control = 0u, nowhere = 0u;
+        DxUi::Detail::GetTextLayoutPlaceTotalsForTest(kept, control, nowhere);
+        std::cout << "[W9.5-PLACE] Embedded: draws with no ink on screen: place kept " << kept << ", placed by its control " << control << ", placed nowhere "
+                  << nowhere << '\n';
+        DxUi::Detail::verificationScopeObserver = nullptr;
+        uint64_t verified = 0u, mismatches = 0u;
+        DxUi::DebugGetAccessibilityIncrementalVerificationTotalsForTest(verified, mismatches);
+        std::cout << "[W8.2-VERIFY] Embedded: verified " << verified << ", mismatches " << mismatches << '\n';
+        if (mismatches != 0u)
+            std::wcerr << L"[W8.2-VERIFY] first difference from a whole build: " << DxUi::DebugGetAccessibilityFirstProgramMismatchForTest() << L'\n';
+        Check(mismatches == 0u, "every incremental publication equals a whole build of the same tree");
+        Check(frames.mismatches == 0u, "W4.10: every region or culled frame equals the same scene painted whole with regions and culling off");
+        Check(frames.transients == 0u, "W4.9: no frame differs from the same scene painted whole, not even by a difference gone after one repaint");
+        const auto pairings = DxUi::RichText::Detail::ReadSemanticPairingTotals();
+        std::cout << "[W7.1-VERIFY] Embedded: shared-block pairings checked " << pairings.checked << ", failed " << pairings.failed << '\n';
+        Check(pairings.failed == 0u, "W7.1: every shared semantic block pairs with the new syntax");
+        // W6.3: with DXUI_LAYOUT_VERIFY=1, every pruned preparation pass was compared with a whole layout.
+        if (DxUi::Detail::LayoutScopeVerificationEnabled())
+        {
+            const DxUi::Detail::LayoutScopeVerificationTotals layouts = DxUi::Detail::ReadLayoutScopeVerificationTotals();
+            std::cout << "[W6.3-VERIFY] Embedded: verified " << layouts.verified << ", mismatches " << layouts.mismatches << ", not verified "
+                      << layouts.notVerified << ", excluded owners " << layouts.excludedOwners << '\n';
+            Check(layouts.mismatches == 0u, "W6.3: every pruned preparation pass equals a whole layout");
+        }
+    }
+    // W4.10: every embedded preparation that paints a region or culls is checked against a whole repaint (DXUI_FRAME_VERIFY).
+    FrameVerifier::Scope frameVerifier;
+    Report(const Report&)            = delete;
+    Report& operator=(const Report&) = delete;
+    Report(Report&&)                 = delete;
+    Report& operator=(Report&&)      = delete;
+};
+} // namespace VerifyEveryPublication
+#endif
+
 // Keep unrelated functional-test locals out of the benchmark entry stack, even under LTCG.
 __declspec(noinline) static int RunFunctionalTests()
 {
+#if DXUI_ENABLE_DIAGNOSTICS && defined(_DEBUG)
+    const VerifyEveryPublication::Report verifyEveryPublication;
+#endif
+    // W4.10: DXUI_PAINT_REGIONS=0 turns paint regions and culling off for the whole process (performance-timing.ps1
+    // -CandidateEnvironment compares one executable with itself under it).
+    if (wchar_t value[8]{}; GetEnvironmentVariableW(L"DXUI_PAINT_REGIONS", value, 8u) == 1u && value[0] == L'0')
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+    // The failed-check self-test (Tools/tests/Test-TestWatchdog.ps1): a check that fails while a window host and a UI Automation
+    // provider are alive must end the run at once with its message, exit code 1 and no dump or fail-fast from the failure host.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--failed-check-self-test")
+    {
+        using namespace DxUi;
+        const auto instance        = GetModuleHandleW(nullptr);
+        constexpr PCWSTR className = L"DxUi.Tests.AccessibilityRetirement";
+        WNDCLASSW windowClass{};
+        windowClass.lpfnWndProc   = RetirementAllocationWindowProc;
+        windowClass.hInstance     = instance;
+        windowClass.lpszClassName = className;
+        Check(RegisterClassW(&windowClass) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS, "register the self-test window class");
+        ControlHost host;
+        wil::unique_hwnd window(CreateWindowExW(
+            WS_EX_NOACTIVATE, className, L"Failed check self-test", WS_OVERLAPPED, -32000, -32000, 320, 200, nullptr, nullptr, instance, &host));
+        Check(bool(window) && host.Attach(window.get()), "attach the self-test window without focus");
+        ShowWindow(window.get(), SW_SHOWNOACTIVATE);
+        wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> provider;
+        provider.attach(CreateWindowHostAccessibilityProvider(window.get()));
+        DxUiTestFailureReports::CurrentTestName().store("FailedCheckSelfTest");
+        Check(bool(provider), "the self-test holds a live UI Automation provider");
+        Check(false, "the failed-check self-test fails this check on purpose");
+        std::fputs("The failed check returned instead of ending the run.\n", stderr);
+        return 0;
+    }
     if (__argc == 2 &&
         (std::wstring_view(__wargv[1]) == L"--test-embedded-input-wake" || std::wstring_view(__wargv[1]) == L"--test-direct-textfield-retirement" ||
          std::wstring_view(__wargv[1]) == L"--test-direct-combobox-retirement" || std::wstring_view(__wargv[1]) == L"--test-form-clear-retirement"))
@@ -1570,6 +1909,17 @@ __declspec(noinline) static int RunFunctionalTests()
             TestComboBoxDirectPreparationRetirement(gpu);
         else
             TestFormClearPreparationRetirement(gpu);
+        return 0;
+    }
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-glyph-runs")
+    {
+        // W9.4 alone: the glyph-run draw against DrawTextLayout, the Grid scene and FX9 with and without glyph-run cells.
+        GraphicsFixture gpu;
+        Hr(gpu.Create(), "grid glyph-run WARP fixture");
+        GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
+        GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
+        GridGlyphRunTests::TestGridGlyphRunCellsAtTheTextLayoutEntryLimit(gpu);
+        GridGlyphRunTests::TestFx9GlyphRunCells();
         return 0;
     }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-incremental-parity")
@@ -1810,6 +2160,31 @@ __declspec(noinline) static int RunFunctionalTests()
         AccessibilityTextProvider::Run();
         return 0;
     }
+    // The incremental UI Automation publication gate alone (W8.2); the Embedded suite also runs it.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-incremental-publication")
+    {
+        IncrementalPublication::Run();
+        return 0;
+    }
+    // The UI Automation build cost gate alone (W8.3); the Embedded suite also runs it.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-accessibility-build-cost")
+    {
+        AccessibilityBuildCost::Run();
+        return 0;
+    }
+    // The UI Automation snapshot residency gate alone (W9.7); the Embedded suite also runs it.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-accessibility-residency")
+    {
+        AccessibilityResidency::Run();
+        return 0;
+    }
+    // The publication cost of a layout that moves every control (W8.2), at 2,000 and 10,000 controls; Release for its figures.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-incremental-publication")
+    {
+        IncrementalPublication::MeasureLayoutPublication(400u);
+        IncrementalPublication::MeasureLayoutPublication(2'000u);
+        return 0;
+    }
     // The hover and hit index gate alone (W7.9); the Embedded suite also runs it.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-rich-hover-index")
     {
@@ -1903,6 +2278,15 @@ __declspec(noinline) static int RunFunctionalTests()
         std::cout << "PASS frame timing method mechanics\n";
         return 0;
     }
+    // The hardware attribution method (performance-attribution.ps1, plan W0.7); outside the fingerprinted benchmark entry too.
+    if (__argc >= 2 && std::wstring_view(__wargv[1]) == L"--frame-attribution")
+        return FrameAttribution::RunCommand(__argc, __wargv);
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-frame-attribution")
+    {
+        FrameAttribution::SelfTest();
+        std::cout << "PASS frame attribution method mechanics\n";
+        return 0;
+    }
 #if DXUI_ENABLE_DIAGNOSTICS
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-property-registration-retirement")
     {
@@ -1935,6 +2319,19 @@ __declspec(noinline) static int RunFunctionalTests()
         PerformanceFixtures::TestFx13G13Budgets();
         return 0;
     }
+    // W9.5 alone: the heap-walk probe's validation and heap retention clause 1 (FX9, FX3) on WARP.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-heap-retention")
+    {
+        HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
+        HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
+        HeapRetentionTests::TestHeapWalkNamesEveryHeapItSkips();
+        HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
+        return 0;
+    }
+    if (__argc >= 2 && std::wstring_view(__wargv[1]) == L"--heap-retention-receipt")
+        return HeapRetentionTests::RunReceiptCommand(__argc, __wargv);
+    if (__argc >= 2 && std::wstring_view(__wargv[1]) == L"--grid-hide-release")
+        return HeapRetentionTests::RunGridHideCommand(__argc, __wargv);
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-text-history")
     {
         TextHistoryTests::TestTextHistoryEntryCosts();
@@ -1986,7 +2383,49 @@ __declspec(noinline) static int RunFunctionalTests()
         PerformanceFixtures::TestTooltipDeadlineGatesOnFx14();
         RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
         MarkdownParseReuseFx8::TestFx8ParseWorkPerInsert();
+        ChunkPlacementFx8::TestFx8ChunksPerEditAndViewportFirst();
+        MathDiagramsFx8::Run();
+        MathPaintAllocations::Run();
+        CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
+        TablesFx8::TestFx8TableWorkPerEdit();
         PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
+        return 0;
+    }
+    // Plan W7.7 round 2 alone: the allocation-free paints, the cache's row and the cache's lifetime.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-math-paint-allocations")
+    {
+        MathPaintAllocations::Run();
+        return 0;
+    }
+    // Plan W7.7 alone: the FX8 math font, contrast, edge connector and SVG device context gates.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-math-diagrams")
+    {
+        MathDiagramsFx8::Run();
+        MathPaintAllocations::Run();
+        return 0;
+    }
+    // Plan W7.3 alone: the FX8 v0 chunk gates (chunks per edit, viewport first).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-chunk-placement")
+    {
+        ChunkPlacementFx8::TestFx8ChunksPerEditAndViewportFirst();
+        return 0;
+    }
+    // Plan W7.6 alone: the FX8 code-block gates (line number and badge layouts per edit).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-code-blocks")
+    {
+        CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
+        return 0;
+    }
+    // Plan W7.5 alone: the FX8 table gates (table layouts and units compared per edit, measurements per width step).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tables")
+    {
+        TablesFx8::TestFx8TableWorkPerEdit();
+        return 0;
+    }
+    // Plan W7.1: a measurement of FX8 full keystrokes with layout and paint (not a check; run it in Release).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-fx8-keystroke")
+    {
+        Fx8KeystrokeTiming::Measure();
         return 0;
     }
     // W3.5 alone: the embedded animation request (API revision 6) and its application-wake gates on FX1, FX13 and FX14.
@@ -1995,6 +2434,21 @@ __declspec(noinline) static int RunFunctionalTests()
         EmbeddedAnimationRequestTests::Run();
         PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
         return 0;
+    }
+    // Plan W3.4 alone: unseen motion, its FX11 gate and its oracle script.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-unseen-motion")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "unseen motion WARP device");
+        UnseenMotionTests::RunAll(gpu);
+        return 0;
+    }
+    // W3.4: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-unseen-motion-cost")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "unseen motion cost WARP device");
+        return UnseenMotionTests::MeasureUnseenMotionCost();
     }
     // Plan W2.9 alone: the pointer hit result gates, differential and lifetime on WARP.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-pointer-hit")
@@ -2008,11 +2462,19 @@ __declspec(noinline) static int RunFunctionalTests()
         EmbeddedPointerHit::TestPointerHitEmbeddedEverySiteMovesTheRevision(gpu);
         return 0;
     }
+    // Plan W7.1 alone: held parses and semantic publications read the same from other threads.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-semantic-concurrent-reads")
+    {
+        SemanticConcurrentReads::TestHeldPublicationsReadTheSameFromOtherThreads();
+        return 0;
+    }
     // Plan W7.2 alone: the FX8 parse gates (parser per insert kind, then the fixture through the editor).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-markdown-parse-reuse")
     {
         MarkdownParseReuseFx8::TestFx8ParserInsertKinds();
         MarkdownParseReuseFx8::TestFx8ParseWorkPerInsert();
+        MarkdownParseReuseFx8::TestFx8BlockStorage();
+        ParseFullPathPrice::Measure();
         return 0;
     }
     // Plan W2.10 alone: every public setter twice to the same value on FX5, and Assign's equality.
@@ -2043,11 +2505,18 @@ __declspec(noinline) static int RunFunctionalTests()
     Check(! DxUi::IsContextMenuDiagnosticsEnabled(), "clearing sink disables native diagnostics");
     CleanPrepareTimerDiagnostic::RunOracle();
     FrameTiming::SelfTest();
+    FrameAttribution::SelfTest();
     GraphicsFixture gpu;
     Hr(gpu.Create(), "supplied WARP device");
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-combobox-popup-layout")
     {
         ComboBoxPopupLayoutTests::Run(gpu);
+        return 0;
+    }
+    // Plan W2.4 alone: popup surfaces (retained shadow, blur, geometry and gradients) against the uncached oracle; FX2's gate.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-popup-surfaces")
+    {
+        PopupSurfaceTests::Run(gpu);
         return 0;
     }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-text-field-paint")
@@ -2059,6 +2528,20 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-retained-text-layouts")
     {
         RetainedTextLayoutTests::Run(gpu);
+        return 0;
+    }
+    if (__argc >= 3 && std::wstring_view(__wargv[1]) == L"--paint-region-cull-bench")
+        return PaintRegionTests::RunCullBench(__argc, __wargv);
+    // Plan W4.10 alone: paint regions and culling (gates, the reach verifier, the regions oracle and the later findings).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-paint-regions")
+    {
+        PaintRegionTests::RunAll(gpu);
+        return 0;
+    }
+    // Plan W4.7 alone: a caret blink flip repaints only the caret's ink.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-caret-flip-regions")
+    {
+        CaretFlipRegionTests::Run(gpu);
         return 0;
     }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-rich-incremental-preparation")
@@ -2224,6 +2707,7 @@ __declspec(noinline) static int RunFunctionalTests()
 #endif
     TestGridModelMutationDuringCellPaintAbortsPreparation(gpu);
     TestTreeDelegateMutationDuringItemPaintAbortsPreparation(gpu);
+    TestListRepaintWakeRetiresOwner(gpu);
     TestTreeReorderWakeRetiresOwner(gpu);
     TreeDataPathTests::Run();
     TestPointerDoesNotRetargetAfterHoverOrHitGeometryMutation(gpu);
@@ -2252,6 +2736,14 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestFx5MatchesWorkCounterReceipt();
     PerformanceFixtures::TestFx5G13Budgets();
     PerformanceFixtures::TestFx13G13Budgets();
+    HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
+    HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
+    HeapRetentionTests::TestHeapWalkNamesEveryHeapItSkips();
+    HeapRetentionTests::TestFx9AndFx3HeapRetentionAfterWarmup();
+    GridGlyphRunTests::TestGridGlyphRunsMatchDrawTextLayout();
+    GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
+    GridGlyphRunTests::TestGridGlyphRunCellsAtTheTextLayoutEntryLimit(gpu);
+    GridGlyphRunTests::TestFx9GlyphRunCells();
     TextHistoryTests::TestTextHistoryEntryCosts();
     TextHistoryTests::TestTextHistoryBudgetEvictsOldestFirst();
     TextHistoryTests::TestImeCommitIsOneUndoStep();
@@ -2262,15 +2754,26 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
+    UnseenMotionTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);
     RichReuseAcrossEditsEmbedded::TestRichObjectsOracleCatchesAWrongCarry(gpu);
     MarkdownParseReuseFx8::TestFx8ParserInsertKinds();
     MarkdownParseReuseFx8::TestFx8ParseWorkPerInsert();
+    MarkdownParseReuseFx8::TestFx8BlockStorage();
+    SemanticConcurrentReads::TestHeldPublicationsReadTheSameFromOtherThreads();
+    ChunkPlacementFx8::TestFx8ChunksPerEditAndViewportFirst();
+    MathDiagramsFx8::Run();
+    MathPaintAllocations::Run();
+    CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
+    TablesFx8::TestFx8TableWorkPerEdit();
     ComboBoxPopupLayoutTests::Run(gpu);
+    PopupSurfaceTests::Run(gpu);
     TextFieldPaintTests::Run(gpu);
     RetainedTextLayoutTests::Run(gpu);
+    PaintRegionTests::RunAll(gpu);
+    CaretFlipRegionTests::Run(gpu);
     EmbeddedPointerHit::TestPointerHitFx14AndFx2HitTestOncePerMove();
     EmbeddedPointerHit::TestPointerHitFx10PreparesNoPlainLabelAndSearchesNoTree();
     EmbeddedPointerHit::TestPointerHitEmbeddedDifferentialMatchesTheUncachedHitTest(gpu);
@@ -2343,6 +2846,9 @@ __declspec(noinline) static int RunFunctionalTests()
     RichTextInputCopies::Run(gpu, nullptr);
     RichTextInputCopies::RunBehaviour(gpu);
     AccessibilityTextProvider::Run();
+    IncrementalPublication::Run();
+    AccessibilityBuildCost::Run();
+    AccessibilityResidency::Run();
     TestRichFlatProjectionFailureAtomicity();
     TestRichProjectionPreparationAllocationFailureAtomicity();
     TestRichProjectionRetainedStorageBudget();
@@ -3083,7 +3589,7 @@ __declspec(noinline) static void EmbeddedRichExportOrigin()
     const auto document = RichSemanticDocumentTests::Build(L"a deliberately long **semantic export** source");
     std::optional<ExportContent> output;
     failAllocationAfter = 0u;
-    static_cast<void>(TryExportSemanticDocument(*document, {0u, document->Map().Display().size()}, output));
+    static_cast<void>(TryExportSemanticDocument(*document, {0u, document->Map().DisplayLength()}, output));
     failAllocationAfter = (std::numeric_limits<size_t>::max)();
 }
 __declspec(noinline) static void EmbeddedRichGeometryOrigin()

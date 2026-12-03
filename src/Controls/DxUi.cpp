@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cwctype>
 #include <exception>
 #include <limits>
@@ -15,6 +17,8 @@
 #include <d2d1effects.h>
 
 #include "Support/Diagnostics.h"
+#include "Support/LayoutScopes.Tests.Hooks.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/Trace.h"
 
 namespace DxUi
@@ -79,6 +83,7 @@ void TransientSurfaceBackdrop::SetCapture(WindowHostBitmapCapture value) noexcep
     capture = std::move(value);
     cachedBitmap.reset();
     cachedDevice.reset();
+    ReleaseRetainedBlur();
 }
 
 void TransientSurfaceBackdrop::Reset() noexcept
@@ -86,6 +91,16 @@ void TransientSurfaceBackdrop::Reset() noexcept
     capture = {};
     cachedBitmap.reset();
     cachedDevice.reset();
+    ReleaseRetainedBlur();
+}
+
+void TransientSurfaceBackdrop::ReleaseRetainedBlur() noexcept
+{
+    cachedClipGeometry.reset();
+    cachedClipShape = {};
+    cachedBlurredBitmap.reset();
+    cachedBlurSource.reset();
+    cachedBlurDip = 0.0f;
 }
 
 bool TransientSurfaceBackdrop::HasCapture() const noexcept
@@ -110,6 +125,12 @@ bool CaptureTransientSurfaceBackdrop(const RECT& surfaceScreenRect, TransientSur
 
 namespace
 {
+[[nodiscard]] bool SameRoundedRect(const D2D1_ROUNDED_RECT& a, const D2D1_ROUNDED_RECT& b) noexcept
+{
+    return a.rect.left == b.rect.left && a.rect.top == b.rect.top && a.rect.right == b.rect.right && a.rect.bottom == b.rect.bottom && a.radiusX == b.radiusX &&
+           a.radiusY == b.radiusY;
+}
+
 [[nodiscard]] ID2D1Bitmap1* EnsureTransientSurfaceBackdropBitmap(ControlHost& host, TransientSurfaceBackdrop& backdrop) noexcept
 {
     if (! backdrop.HasCapture())
@@ -130,13 +151,20 @@ namespace
         return nullptr;
     }
 
-    if (backdrop.cachedBitmap && backdrop.cachedDevice && backdrop.cachedDevice.get() == device.get())
+    float dpiX = 0.0f;
+    float dpiY = 0.0f;
+    dc->GetDpi(&dpiX, &dpiY);
+    if (backdrop.cachedBitmap && backdrop.cachedDevice.get() == device.get())
     {
-        return backdrop.cachedBitmap.get();
+        float bitmapDpiX = 0.0f;
+        float bitmapDpiY = 0.0f;
+        backdrop.cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
+        if (bitmapDpiX == dpiX && bitmapDpiY == dpiY)
+            return backdrop.cachedBitmap.get();
     }
 
-    const D2D1_BITMAP_PROPERTIES1 bitmapProperties = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), host.GetDpi(), host.GetDpi());
+    const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
     wil::com_ptr<ID2D1Bitmap1> bitmap;
     const UINT32 pitch = backdrop.capture.widthPx * 4u;
     const HRESULT hr   = CountedCreateBitmap(
@@ -169,42 +197,710 @@ void PaintTransientSurfaceBackdrop(ControlHost& host, const D2D1_RECT_F& surface
         return;
     }
 
+    const auto shape    = D2D1::RoundedRect(surfaceRect, cornerRadiusDip, cornerRadiusDip);
+    const bool uncached = Detail::ArePopupSurfacesUncachedForTest();
+    if (uncached || Detail::g_paintVerificationActive)
+    {
+        // The verifier compares the retained image with the same retained image in a whole frame.
+        const bool retained = ! uncached && backdrop->cachedBlurredBitmap && backdrop->cachedBlurSource.get() == bitmap && backdrop->cachedBlurDip == blurDip &&
+                              backdrop->cachedClipGeometry && SameRoundedRect(backdrop->cachedClipShape, shape);
+        PopupBackdropState reference{};
+        if (retained)
+            reference = {.clipGeometry  = backdrop->cachedClipGeometry,
+                         .clipShape     = backdrop->cachedClipShape,
+                         .blurredBitmap = backdrop->cachedBlurredBitmap,
+                         .blurSource    = backdrop->cachedBlurSource,
+                         .blurDip       = backdrop->cachedBlurDip};
+        PaintPopupBackdropLayer(host, *dc, reference, bitmap, surfaceRect, cornerRadiusDip, opacity, blurDip, 0.0f, retained, false);
+        return;
+    }
+    // A capture bitmap made again (a new capture, a new device) takes what was made from the old one with it: the clip
+    // belongs to that device's factory, the blurred bitmap to its device and capture.
+    if (backdrop->cachedBlurSource.get() != bitmap)
+        backdrop->ReleaseRetainedBlur();
+    PopupBackdropState state{};
+    state.clipGeometry  = std::move(backdrop->cachedClipGeometry);
+    state.clipShape     = backdrop->cachedClipShape;
+    state.blurredBitmap = std::move(backdrop->cachedBlurredBitmap);
+    state.blurSource    = std::move(backdrop->cachedBlurSource);
+    state.blurDip       = backdrop->cachedBlurDip;
+    // As a popup's backdrop: the clip and the blurred capture are kept, made before the layer is drawn (a verifier's reference
+    // paint makes nothing), and every paint draws from them, its first included, so whole and region frames draw the same.
+    static_cast<void>(EnsurePopupClipGeometry(*dc, state, shape));
+    EnsurePopupBlurredBackdrop(*dc, state, bitmap, blurDip);
+    if (state.clipGeometry && SameRoundedRect(state.clipShape, shape))
+        PaintPopupBackdropLayer(host, *dc, state, bitmap, surfaceRect, cornerRadiusDip, opacity, blurDip, 0.0f, true, false);
+    else
+    {
+        PopupBackdropState fresh{};
+        PaintPopupBackdropLayer(host, *dc, fresh, bitmap, surfaceRect, cornerRadiusDip, opacity, blurDip, 0.0f, false, false);
+    }
+    backdrop->cachedClipGeometry  = std::move(state.clipGeometry);
+    backdrop->cachedClipShape     = state.clipShape;
+    backdrop->cachedBlurredBitmap = std::move(state.blurredBitmap);
+    backdrop->cachedBlurSource    = bitmap; // everything above was made from this capture's bitmap
+    backdrop->cachedBlurDip       = state.blurDip;
+}
+} // namespace
+
+namespace
+{
+[[nodiscard]] bool SameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept
+{
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+[[nodiscard]] bool SameMatrix(const D2D1_MATRIX_3X2_F& a, const D2D1_MATRIX_3X2_F& b) noexcept
+{
+    return a._11 == b._11 && a._12 == b._12 && a._21 == b._21 && a._22 == b._22 && a._31 == b._31 && a._32 == b._32;
+}
+
+[[nodiscard]] bool IsTranslation(const D2D1_MATRIX_3X2_F& m) noexcept
+{
+    return m._11 == 1.0f && m._12 == 0.0f && m._21 == 0.0f && m._22 == 1.0f;
+}
+
+[[nodiscard]] uint64_t PixelBytes(ID2D1Bitmap1* bitmap) noexcept
+{
+    if (! bitmap)
+        return 0u;
+    const D2D1_SIZE_U size = bitmap->GetPixelSize();
+    return uint64_t(size.width) * size.height * 4u;
+}
+
+// A 32-bit premultiplied bitmap the context can draw into, at the context's DPI.
+[[nodiscard]] wil::com_ptr<ID2D1Bitmap1> CreatePopupTargetBitmap(ID2D1DeviceContext& dc, UINT32 widthPx, UINT32 heightPx) noexcept
+{
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
+    dc.GetDpi(&dpiX, &dpiY);
+    const D2D1_BITMAP_PROPERTIES1 properties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
+    wil::com_ptr<ID2D1Bitmap1> bitmap;
+    if (FAILED(CountedCreateBitmap(&dc, D2D1::SizeU(widthPx, heightPx), nullptr, 0u, &properties, bitmap.put())))
+        return {};
+    return bitmap;
+}
+
+} // namespace
+
+void NoteClipDependentEffectDraw(ControlHost& host, ID2D1DeviceContext& dc, ID2D1Effect& effect, D2D1_POINT_2F offset) noexcept
+{
+    D2D1_RECT_F bounds{};
+    wil::com_ptr<ID2D1Image> output;
+    effect.GetOutput(output.put());
+    // Bounds that cannot be read count as the whole view.
+    if (! output || FAILED(dc.GetImageLocalBounds(output.get(), &bounds)))
+        bounds = D2D1::RectF(-1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f);
+    bounds = D2D1::RectF(bounds.left + offset.x, bounds.top + offset.y, bounds.right + offset.x, bounds.bottom + offset.y);
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    PaintExtentAccess::NoteClipDependentDraw(host, transform, bounds);
+}
+
+namespace
+{
+// The capture's blur, made for one draw (the code before W2.4, and every popup not on the target's pixel grid).
+[[nodiscard]] wil::com_ptr<ID2D1Effect> CreatePopupBlurEffect(ID2D1DeviceContext& dc, ID2D1Bitmap1* source, float blurDip) noexcept
+{
+    wil::com_ptr<ID2D1Effect> effect;
+    if (FAILED(CountedCreateEffect(&dc, kTransientSurfaceGaussianBlurEffectId, effect.put())) || ! effect)
+        return {};
+    effect->SetInput(0u, source);
+    effect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blurDip);
+    effect->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
+    effect->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+    return effect;
+}
+} // namespace
+
+uint64_t PopupResourceCreations() noexcept
+{
+    const auto& r = Detail::Work().resources;
+    return r.effect.created + r.commandList.created + r.layer.created + r.geometry.created + r.gradientStops.created + r.brush.created + r.bitmap.created +
+           r.deviceContext.created;
+}
+
+bool EnsurePopupClipGeometry(ID2D1DeviceContext& dc, PopupBackdropState& state, const D2D1_ROUNDED_RECT& shape) noexcept
+{
+    if (state.clipGeometry && SameRoundedRect(state.clipShape, shape))
+        return true;
+    state.clipGeometry.reset();
     wil::com_ptr<ID2D1Factory> factory;
-    dc->GetFactory(factory.put());
-    wil::com_ptr<ID2D1RoundedRectangleGeometry> roundedGeometry;
-    if (! factory ||
-        FAILED(CountedCreateRoundedRectangleGeometry(factory, D2D1::RoundedRect(surfaceRect, cornerRadiusDip, cornerRadiusDip), roundedGeometry.put())) ||
-        ! roundedGeometry)
+    dc.GetFactory(factory.put());
+    if (! factory || FAILED(CountedCreateRoundedRectangleGeometry(factory, shape, state.clipGeometry.put())) || ! state.clipGeometry)
     {
-        return;
+        state.clipGeometry.reset();
+        return false;
     }
-
-    wil::com_ptr<ID2D1Effect> blurEffect;
-    if (FAILED(CountedCreateEffect(dc, kTransientSurfaceGaussianBlurEffectId, blurEffect.put())) || ! blurEffect)
+    state.clipShape = shape;
+    return true;
+}
+// The capture blurred once into a bitmap of its size, made on the frame's context before the surface draws and drawn at the
+// popup's position in every paint. Direct2D's blur result depends on the paint clip, so a blur drawn for each paint differs
+// between a whole frame and a frame that repaints a region; the kept result is the same in both (developer's decision of 25
+// November 2026, W2.4). Never made in a verifier's reference paint.
+void EnsurePopupBlurredBackdrop(ID2D1DeviceContext& dc, PopupBackdropState& state, ID2D1Bitmap1* source, float blurDip) noexcept
+{
+    if (Detail::g_paintVerificationActive)
+        return;
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
+    dc.GetDpi(&dpiX, &dpiY);
+    float blurredDpiX = 0.0f;
+    float blurredDpiY = 0.0f;
+    if (state.blurredBitmap)
+        state.blurredBitmap->GetDpi(&blurredDpiX, &blurredDpiY);
+    if (state.blurredBitmap && state.blurSource.get() == source && state.blurDip == blurDip && blurredDpiX == dpiX && blurredDpiY == dpiY)
+        return;
+    state.blurredBitmap.reset();
+    state.blurSource.reset();
+    const D2D1_SIZE_U sourcePx        = source->GetPixelSize();
+    wil::com_ptr<ID2D1Effect> blur    = CreatePopupBlurEffect(dc, source, blurDip);
+    wil::com_ptr<ID2D1Bitmap1> bitmap = blur ? CreatePopupTargetBitmap(dc, sourcePx.width, sourcePx.height) : nullptr;
+    if (! bitmap)
+        return;
+    const D2D1_SIZE_F sourceSize = source->GetSize();
+    const D2D1_RECT_F sourceRect = D2D1::RectF(0.0f, 0.0f, sourceSize.width, sourceSize.height);
+    wil::com_ptr<ID2D1Image> previousTarget;
+    dc.GetTarget(previousTarget.put());
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    dc.SetTarget(bitmap.get());
+    dc.SetTransform(D2D1::Matrix3x2F::Identity());
+    dc.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    dc.DrawImage(blur.get(), nullptr, &sourceRect, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    ++Detail::Work().popups.backdropBlurPasses;
+    dc.SetTransform(transform);
+    dc.SetTarget(previousTarget.get());
+    state.blurredBitmap = std::move(bitmap);
+    state.blurSource    = source;
+    state.blurDip       = blurDip;
+}
+// The blurred backdrop inside its rounded layer (ComboBox list, menu popup, transient surface). `retain` false is the code
+// before W2.4: geometry and effect made for this paint and (createLayer) a created layer. Retained: the clip geometry and the
+// blur's result, a bitmap EnsurePopupBlurredBackdrop made once, which every paint draws: 0 blur passes per steady frame. A
+// paint that finds no current blurred bitmap (its source or radius changed, or it could not be made) blurs for this paint.
+void PaintPopupBackdropLayer(ControlHost& host,
+                             ID2D1DeviceContext& dc,
+                             PopupBackdropState& state,
+                             ID2D1Bitmap1* source,
+                             const D2D1_RECT_F& rect,
+                             float cornerRadiusDip,
+                             float opacity,
+                             float blurDip,
+                             float detailOpacity,
+                             bool retain,
+                             bool createLayer) noexcept
+{
+    if (! EnsurePopupClipGeometry(dc, state, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip)))
+        return;
+    // Retained: the blurred bitmap (EnsurePopupBlurredBackdrop). The per-paint code blurs for this paint.
+    ID2D1Bitmap1* const blurred = retain && state.blurSource.get() == source && state.blurDip == blurDip ? state.blurredBitmap.get() : nullptr;
+    wil::com_ptr<ID2D1Effect> blur;
+    if (! blurred)
     {
-        return;
+        blur = CreatePopupBlurEffect(dc, source, blurDip);
+        if (! blur)
+            return;
     }
-    blurEffect->SetInput(0u, bitmap);
-    blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blurDip);
-    blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
-    blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
-
-    const D2D1_RECT_F sourceRect = D2D1::RectF(
-        0.0f, 0.0f, host.PixelsToDip(static_cast<float>(backdrop->capture.widthPx)), host.PixelsToDip(static_cast<float>(backdrop->capture.heightPx)));
-    const D2D1_LAYER_PARAMETERS1 layerParameters = D2D1::LayerParameters1(surfaceRect,
-                                                                          roundedGeometry.get(),
+    wil::com_ptr<ID2D1Layer> layer;
+    if (createLayer && (FAILED(CountedCreateLayer(&dc, layer.put())) || ! layer))
+        return;
+    const D2D1_SIZE_F sourceSize                 = source->GetSize();
+    const D2D1_RECT_F sourceRect                 = D2D1::RectF(0.0f, 0.0f, sourceSize.width, sourceSize.height);
+    const D2D1_POINT_2F targetOffset             = D2D1::Point2F(rect.left, rect.top);
+    const D2D1_LAYER_PARAMETERS1 layerParameters = D2D1::LayerParameters1(rect,
+                                                                          state.clipGeometry.get(),
                                                                           D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                                                           D2D1::Matrix3x2F::Identity(),
                                                                           std::clamp(opacity, 0.0f, 1.0f),
                                                                           nullptr,
                                                                           D2D1_LAYER_OPTIONS1_NONE);
-    const D2D1_POINT_2F targetOffset             = D2D1::Point2F(surfaceRect.left, surfaceRect.top);
-    dc->PushLayer(layerParameters, nullptr);
-    dc->DrawImage(blurEffect.get(), &targetOffset, &sourceRect, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-    ++Detail::Work().popups.backdropBlurPasses;
-    dc->PopLayer();
+    dc.PushLayer(layerParameters, layer.get());
+    if (blurred)
+    {
+        dc.DrawImage(blurred, &targetOffset, nullptr, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    }
+    else
+    {
+        // A blur drawn for this paint depends on the paint clip (W4.9).
+        NoteClipDependentEffectDraw(host, dc, *blur.get(), targetOffset);
+        dc.DrawImage(blur.get(), &targetOffset, &sourceRect, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        ++Detail::Work().popups.backdropBlurPasses;
+    }
+    if (detailOpacity > 0.0f)
+    {
+        dc.DrawBitmap(source, rect, std::clamp(detailOpacity, 0.0f, 1.0f), D2D1_INTERPOLATION_MODE_LINEAR);
+    }
+    dc.PopLayer();
+}
+namespace
+{
+constexpr GUID kPopupShadowEffectId = {0xC67EA361, 0x1863, 0x4e69, {0x89, 0xDB, 0x69, 0x5D, 0x3E, 0x9A, 0x5B, 0x6B}};
+
+// Records the pass's mask and makes its effect, as DrawShadowEffectPass does for one paint; kept while the shape and the
+// transform the mask was recorded under stay the same.
+[[nodiscard]] bool EnsurePopupShadowPass(ControlHost& host,
+                                         ID2D1DeviceContext& dc,
+                                         PopupShadowPass& pass,
+                                         const D2D1_RECT_F& targetRect,
+                                         float cornerRadiusDip,
+                                         float blurDip,
+                                         float opacity) noexcept
+{
+    if (blurDip <= 0.0f || opacity <= 0.0f)
+        return false;
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    const D2D1_ROUNDED_RECT shape = D2D1::RoundedRect(targetRect, cornerRadiusDip, cornerRadiusDip);
+    if (! pass.mask || ! SameRoundedRect(pass.shape, shape) || ! SameMatrix(pass.transform, transform))
+    {
+        // The new mask is made before the old one is released, so the caller can tell them apart by address.
+        wil::com_ptr<ID2D1Image> previousTarget;
+        dc.GetTarget(previousTarget.put());
+        wil::com_ptr<ID2D1CommandList> mask;
+        if (FAILED(CountedCreateCommandList(&dc, mask.put())) || ! mask)
+            return false;
+        dc.SetTarget(mask.get());
+        auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(previousTarget.get()); });
+        dc.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+        if (! maskBrush)
+            return false;
+        dc.FillRoundedRectangle(shape, maskBrush);
+        dc.SetTarget(previousTarget.get());
+        restoreTarget.release();
+        if (FAILED(mask->Close()))
+            return false;
+        pass.mask      = std::move(mask);
+        pass.shape     = shape;
+        pass.transform = transform;
+        if (pass.effect)
+            pass.effect->SetInput(0u, pass.mask.get());
+    }
+    if (! pass.effect)
+    {
+        if (FAILED(CountedCreateEffect(&dc, kPopupShadowEffectId, pass.effect.put())) || ! pass.effect)
+        {
+            pass.effect.reset();
+            return false;
+        }
+        // In DrawShadowEffectPass's order.
+        pass.effect->SetInput(0u, pass.mask.get());
+        pass.effect->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, blurDip);
+        pass.effect->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1::Vector4F(0.0f, 0.0f, 0.0f, opacity));
+        pass.effect->SetValue(D2D1_SHADOW_PROP_OPTIMIZATION, D2D1_SHADOW_OPTIMIZATION_QUALITY);
+        pass.blurDip = blurDip;
+        pass.opacity = opacity;
+    }
+    if (pass.blurDip != blurDip)
+    {
+        pass.effect->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, blurDip);
+        pass.blurDip = blurDip;
+    }
+    if (pass.opacity != opacity)
+    {
+        pass.effect->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1::Vector4F(0.0f, 0.0f, 0.0f, opacity));
+        pass.opacity = opacity;
+    }
+    return true;
+}
+
+// DrawShadowEffectPass switches the target to record each mask just before it draws, which flushes the drawing batched before
+// the pass; a retained pass flushes there too, so its draw meets the target as the per-paint pass did.
+void DrawPopupShadowPass(ID2D1DeviceContext& dc, const PopupShadowPass& pass, float yOffsetDip) noexcept
+{
+    static_cast<void>(dc.Flush());
+    const D2D1_POINT_2F offset = D2D1::Point2F(0.0f, yOffsetDip);
+    dc.DrawImage(pass.effect.get(), &offset, nullptr, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    ++Detail::Work().frame.shadowPasses;
+}
+
+// OverClearedSurface: both passes rendered once into a bitmap that starts at the target's device pixel (0,0), under the same
+// transform, so its pixels are those the passes leave on cleared transparent pixels; drawn back at (0,0) unscaled.
+[[nodiscard]] ID2D1Bitmap1* EnsurePopupShadowBitmap(ID2D1DeviceContext& dc, PopupSurfaceCache& cache, float yOffsetDip) noexcept
+{
+    const D2D1_SIZE_U targetPx = dc.GetPixelSize();
+    // The target clips the bake, so target-only growth can expose shadow pixels missing from the old bitmap.
+    if (cache.shadowBitmap && cache.shadowYOffsetDip == yOffsetDip && cache.shadowTargetSizePx.width == targetPx.width &&
+        cache.shadowTargetSizePx.height == targetPx.height)
+        return cache.shadowBitmap.get();
+    cache.shadowBitmap.reset();
+    if (targetPx.width == 0u || targetPx.height == 0u)
+        return nullptr;
+    wil::com_ptr<ID2D1Image> previousTarget;
+    dc.GetTarget(previousTarget.put());
+    if (! previousTarget)
+        return nullptr;
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
+    dc.GetDpi(&dpiX, &dpiY);
+    D2D1_RECT_F bounds{};
+    for (const PopupShadowPass& pass : cache.passes)
+    {
+        D2D1_RECT_F passBounds{};
+        wil::com_ptr<ID2D1Image> output;
+        pass.effect->GetOutput(output.put());
+        if (! output || FAILED(dc.GetImageWorldBounds(output.get(), &passBounds)))
+            return nullptr;
+        bounds.right  = (std::max)(bounds.right, passBounds.right);
+        bounds.bottom = (std::max)(bounds.bottom, passBounds.bottom + yOffsetDip);
+    }
+    const auto extentPx = [](float dip, float dpi, UINT32 limit) noexcept
+    { return static_cast<UINT32>(std::clamp(std::ceil(dip * dpi / 96.0f) + 1.0f, 1.0f, static_cast<float>((std::max)(limit, 1u)))); };
+    wil::com_ptr<ID2D1Bitmap1> bitmap =
+        CreatePopupTargetBitmap(dc, extentPx(bounds.right, dpiX, targetPx.width), extentPx(bounds.bottom, dpiY, targetPx.height));
+    if (! bitmap)
+        return nullptr;
+    dc.SetTarget(bitmap.get());
+    dc.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    DrawPopupShadowPass(dc, cache.passes[0], yOffsetDip);
+    DrawPopupShadowPass(dc, cache.passes[1], yOffsetDip);
+    dc.SetTarget(previousTarget.get());
+    cache.shadowBitmap       = std::move(bitmap);
+    cache.shadowYOffsetDip   = yOffsetDip;
+    cache.shadowTargetSizePx = targetPx;
+    return cache.shadowBitmap.get();
+}
+
+// Makes (or keeps) both passes of DrawDropShadow and, over a cleared surface, the bitmap they are rendered into. False when
+// a pass cannot be made or has nothing to draw: the caller then draws DrawDropShadow itself.
+[[nodiscard]] bool PreparePopupShadow(ControlHost& host,
+                                      ID2D1DeviceContext& dc,
+                                      PopupSurfaceCache& cache,
+                                      const D2D1_RECT_F& targetRect,
+                                      float cornerRadiusDip,
+                                      float yOffsetDip,
+                                      float spreadDip,
+                                      float outerOpacity,
+                                      float innerOpacity,
+                                      PopupShadowTarget shadowTarget) noexcept
+{
+    const D2D1_RECT_F innerTargetRect       = D2D1::RectF(targetRect.left - 0.5f, targetRect.top - 0.5f, targetRect.right + 0.5f, targetRect.bottom + 0.5f);
+    const float innerBlurDip                = (std::max)(1.0f, spreadDip * 0.4f);
+    const float innerCornerRadiusDip        = cornerRadiusDip + 0.5f;
+    const ID2D1CommandList* const outerMask = cache.passes[0].mask.get();
+    const ID2D1CommandList* const innerMask = cache.passes[1].mask.get();
+    const ID2D1Effect* const outerEffect    = cache.passes[0].effect.get();
+    const ID2D1Effect* const innerEffect    = cache.passes[1].effect.get();
+    const float previousValues[4]           = {cache.passes[0].blurDip, cache.passes[0].opacity, cache.passes[1].blurDip, cache.passes[1].opacity};
+    if (! EnsurePopupShadowPass(host, dc, cache.passes[0], targetRect, cornerRadiusDip, spreadDip, outerOpacity) ||
+        ! EnsurePopupShadowPass(host, dc, cache.passes[1], innerTargetRect, innerCornerRadiusDip, innerBlurDip, innerOpacity))
+    {
+        cache.shadowBitmap.reset();
+        return false;
+    }
+    // Any pass input changed: the bitmap rendered from the old passes goes.
+    if (cache.passes[0].mask.get() != outerMask || cache.passes[1].mask.get() != innerMask || cache.passes[0].effect.get() != outerEffect ||
+        cache.passes[1].effect.get() != innerEffect || previousValues[0] != cache.passes[0].blurDip || previousValues[1] != cache.passes[0].opacity ||
+        previousValues[2] != cache.passes[1].blurDip || previousValues[3] != cache.passes[1].opacity)
+        cache.shadowBitmap.reset();
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    if (shadowTarget == PopupShadowTarget::OverClearedSurface && IsTranslation(transform))
+        static_cast<void>(EnsurePopupShadowBitmap(dc, cache, yOffsetDip));
+    return true;
+}
+
+// Draws the prepared shadow: the bitmap over a cleared surface, else both passes.
+void DrawPreparedPopupShadow(
+    ControlHost& host, ID2D1DeviceContext& dc, const PopupSurfaceCache& cache, float yOffsetDip, PopupShadowTarget shadowTarget) noexcept
+{
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    if (shadowTarget == PopupShadowTarget::OverClearedSurface && IsTranslation(transform) && cache.shadowBitmap && cache.shadowYOffsetDip == yOffsetDip)
+    {
+        dc.SetTransform(D2D1::Matrix3x2F::Identity());
+        dc.DrawImage(cache.shadowBitmap.get(), nullptr, nullptr, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        dc.SetTransform(transform);
+        // The per-paint passes switch the target to record their masks, which flushes the batch; the bitmap's draw is
+        // flushed too, so what follows blends as it did after them.
+        static_cast<void>(dc.Flush());
+        return;
+    }
+    // Shadow passes drawn into the frame depend on the paint clip (W4.9): the region grows to them.
+    for (const PopupShadowPass& pass : cache.passes)
+        if (pass.effect)
+            NoteClipDependentEffectDraw(host, dc, *pass.effect.get(), D2D1::Point2F(0.0f, yOffsetDip));
+    DrawPopupShadowPass(dc, cache.passes[0], yOffsetDip);
+    DrawPopupShadowPass(dc, cache.passes[1], yOffsetDip);
+}
+
+[[nodiscard]] ID2D1LinearGradientBrush* EnsurePopupGradient(ID2D1DeviceContext& dc,
+                                                            PopupGradient& gradient,
+                                                            const D2D1_RECT_F& rect,
+                                                            const D2D1_COLOR_F (&colors)[3]) noexcept
+{
+    if (! gradient.stops || ! SameColor(gradient.colors[0], colors[0]) || ! SameColor(gradient.colors[1], colors[1]) ||
+        ! SameColor(gradient.colors[2], colors[2]))
+    {
+        gradient.stops.reset();
+        gradient.brush.reset();
+        const D2D1_GRADIENT_STOP stops[3] = {
+            D2D1::GradientStop(0.0f, colors[0]),
+            D2D1::GradientStop(0.42f, colors[1]),
+            D2D1::GradientStop(1.0f, colors[2]),
+        };
+        if (FAILED(CountedCreateGradientStopCollection(&dc, stops, static_cast<UINT32>(std::size(stops)), gradient.stops.put())) || ! gradient.stops)
+        {
+            gradient.stops.reset();
+            return nullptr;
+        }
+        std::copy(std::begin(colors), std::end(colors), std::begin(gradient.colors));
+    }
+    if (! gradient.brush)
+    {
+        if (FAILED(
+                CountedCreateLinearGradientBrush(&dc,
+                                                 D2D1::LinearGradientBrushProperties(D2D1::Point2F(rect.left, rect.top), D2D1::Point2F(rect.left, rect.bottom)),
+                                                 gradient.stops.get(),
+                                                 gradient.brush.put())) ||
+            ! gradient.brush)
+        {
+            gradient.brush.reset();
+            return nullptr;
+        }
+    }
+    else if (gradient.left != rect.left || gradient.top != rect.top || gradient.bottom != rect.bottom)
+    {
+        gradient.brush->SetStartPoint(D2D1::Point2F(rect.left, rect.top));
+        gradient.brush->SetEndPoint(D2D1::Point2F(rect.left, rect.bottom));
+    }
+    gradient.left   = rect.left;
+    gradient.top    = rect.top;
+    gradient.bottom = rect.bottom;
+    return gradient.brush.get();
+}
+
+// The code before W2.4, kept as the oracle's reference (SetPopupSurfacesUncachedForTest): every object made for this paint.
+[[nodiscard]] wil::com_ptr<ID2D1LinearGradientBrush> CreatePopupGradientBrush(ID2D1DeviceContext& dc,
+                                                                              const D2D1_RECT_F& rect,
+                                                                              const D2D1_COLOR_F (&colors)[3]) noexcept
+{
+    PopupGradient fresh{};
+    if (! EnsurePopupGradient(dc, fresh, rect, colors))
+        return {};
+    return std::move(fresh.brush);
 }
 } // namespace
+
+void Detail::PopupSurfaceCacheDeleter::operator()(PopupSurfaceCache* cache) const noexcept
+{
+    delete cache;
+}
+
+void PopupSurfaceCache::Release() noexcept
+{
+    *this = PopupSurfaceCache{};
+}
+
+size_t PopupSurfaceCache::Entries() const noexcept
+{
+    const auto present = [](const auto& object) noexcept { return object ? size_t{1u} : size_t{0u}; };
+    return present(passes[0].mask) + present(passes[0].effect) + present(passes[1].mask) + present(passes[1].effect) + present(shadowBitmap) +
+           present(backdrop.clipGeometry) + present(backdrop.blurredBitmap) + present(glaze.stops) + present(glaze.brush) + present(shade.stops) +
+           present(shade.brush);
+}
+
+uint64_t PopupSurfaceCache::ResidentBytes() const noexcept
+{
+    return PixelBytes(shadowBitmap.get()) + PixelBytes(backdrop.blurredBitmap.get());
+}
+
+void PaintPopupMaterialSurface(ControlHost& host,
+                               PopupSurfaceCache& cache,
+                               ID2D1Bitmap1* backdrop,
+                               const D2D1_RECT_F& rect,
+                               float cornerRadiusDip,
+                               const PopupMaterialStyle& material,
+                               PopupShadowTarget shadowTarget) noexcept
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return;
+
+    const D2D1_RECT_F shadowTargetRect   = InflateRect(rect, -material.shadowInsetDip, -material.shadowInsetDip);
+    const D2D1_ROUNDED_RECT rounded      = D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip);
+    const D2D1_RECT_F innerRect          = InflateRect(rect, -1.0f, -1.0f);
+    const D2D1_ROUNDED_RECT innerRounded = D2D1::RoundedRect(innerRect, (std::max)(0.0f, cornerRadiusDip - 1.0f), (std::max)(0.0f, cornerRadiusDip - 1.0f));
+    const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
+    const bool hasBackdrop               = backdrop && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
+    // Both paints reuse the pre-blended shadow under a blurred backdrop. Solid popups over content keep the live passes.
+    const PopupShadowTarget preparedShadowTarget = hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget;
+    const D2D1_COLOR_F glazeColors[3]            = {
+        material.glazeTop, material.glazeMid, D2D1::ColorF(material.glazeMid.r, material.glazeMid.g, material.glazeMid.b, 0.0f)};
+    const D2D1_COLOR_F shadeColors[3] = {D2D1::ColorF(material.bottomShade.r, material.bottomShade.g, material.bottomShade.b, 0.0f),
+                                         D2D1::ColorF(material.bottomShade.r, material.bottomShade.g, material.bottomShade.b, material.bottomShade.a * 0.35f),
+                                         material.bottomShade};
+    wil::com_ptr<ID2D1LinearGradientBrush> freshGlaze;
+    wil::com_ptr<ID2D1LinearGradientBrush> freshShade;
+    ID2D1LinearGradientBrush* glaze = nullptr;
+    ID2D1LinearGradientBrush* shade = nullptr;
+
+    // The code before W2.4: every object made for this paint.
+    const auto paintPerPaint = [&]() noexcept
+    {
+        DrawDropShadow(host,
+                       shadowTargetRect,
+                       shadowRadiusDip,
+                       material.shadowYOffsetDip,
+                       material.shadowSpreadDip,
+                       material.shadowOuterOpacity,
+                       material.shadowInnerOpacity);
+        if (hasBackdrop)
+        {
+            PopupBackdropState fresh{};
+            PaintPopupBackdropLayer(host,
+                                    *dc,
+                                    fresh,
+                                    backdrop,
+                                    rect,
+                                    cornerRadiusDip,
+                                    material.backdropOpacity,
+                                    material.backdropBlurDip,
+                                    material.backdropDetailOpacity,
+                                    false,
+                                    true);
+        }
+        DrawRoundedRect(host, rect, material.baseFill, D2D1::ColorF(0, 0, 0, 0), cornerRadiusDip);
+        freshGlaze = CreatePopupGradientBrush(*dc, rect, glazeColors);
+        glaze      = freshGlaze.get();
+        if (glaze)
+            dc->FillRoundedRectangle(rounded, glaze);
+        freshShade = CreatePopupGradientBrush(*dc, rect, shadeColors);
+        shade      = freshShade.get();
+    };
+
+    // The oracle, and a reference paint before anything was kept, draw the per-paint way and touch nothing retained.
+    // The paint-region verifier's reference paint (W4.10) draws from what the frame kept, read-only (its reference means regions
+    // and culling off, not retention off): only when everything is there, so it makes, replaces or ages nothing.
+    const bool uncached = Detail::ArePopupSurfacesUncachedForTest();
+    bool referenceFromRetained =
+        ! uncached && Detail::g_paintVerificationActive && cache.context == dc && cache.device && cache.passes[0].effect && cache.passes[1].effect &&
+        cache.glaze.brush && cache.shade.brush &&
+        (! hasBackdrop || (cache.backdrop.blurredBitmap && cache.backdrop.blurSource.get() == backdrop && cache.backdrop.clipGeometry &&
+                           cache.backdrop.blurDip == material.backdropBlurDip && SameRoundedRect(cache.backdrop.clipShape, rounded)));
+    if (referenceFromRetained)
+    {
+        float dpiX = 0.0f;
+        float dpiY = 0.0f;
+        dc->GetDpi(&dpiX, &dpiY);
+        wil::com_ptr<ID2D1Device> device;
+        dc->GetDevice(device.put());
+        referenceFromRetained = device.get() == cache.device.get() && dpiX == cache.dpiX && dpiY == cache.dpiY;
+    }
+    if (referenceFromRetained)
+    {
+        DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
+        if (hasBackdrop)
+        {
+            PaintPopupBackdropLayer(host,
+                                    *dc,
+                                    cache.backdrop,
+                                    backdrop,
+                                    rect,
+                                    cornerRadiusDip,
+                                    material.backdropOpacity,
+                                    material.backdropBlurDip,
+                                    material.backdropDetailOpacity,
+                                    true,
+                                    false);
+        }
+        DrawRoundedRect(host, rect, material.baseFill, D2D1::ColorF(0, 0, 0, 0), cornerRadiusDip);
+        glaze = cache.glaze.brush.get();
+        shade = cache.shade.brush.get();
+        dc->FillRoundedRectangle(rounded, glaze);
+    }
+    else if (uncached || Detail::g_paintVerificationActive)
+    {
+        paintPerPaint();
+    }
+    else
+    {
+        // Everything retained was made on one device context: another one (device loss, replacement) starts again.
+        wil::com_ptr<ID2D1Device> device;
+        dc->GetDevice(device.put());
+        if (cache.device.get() != device.get() || cache.context != dc)
+        {
+            cache.Release();
+            cache.device  = std::move(device);
+            cache.context = dc;
+        }
+        float dpiX = 96.0f;
+        float dpiY = 96.0f;
+        dc->GetDpi(&dpiX, &dpiY);
+        if (cache.dpiX != dpiX || cache.dpiY != dpiY)
+        {
+            cache.shadowBitmap.reset();
+            cache.dpiX = dpiX;
+            cache.dpiY = dpiY;
+        }
+        // Everything is made (or kept) before the surface draws, then a frame that had to make anything draws the per-paint
+        // way: making objects records masks and switches targets, which changes how Direct2D batches and blends the draws
+        // around it (a level on a few pixels). A frame that made nothing draws only from what is retained, and draws exactly
+        // the per-paint pixels.
+        const uint64_t createdBefore = PopupResourceCreations();
+        const bool shadowReady       = PreparePopupShadow(host,
+                                                          *dc,
+                                                          cache,
+                                                          shadowTargetRect,
+                                                          shadowRadiusDip,
+                                                          material.shadowYOffsetDip,
+                                                          material.shadowSpreadDip,
+                                                          material.shadowOuterOpacity,
+                                                          material.shadowInnerOpacity,
+                                                          preparedShadowTarget);
+        if (hasBackdrop)
+        {
+            static_cast<void>(EnsurePopupClipGeometry(*dc, cache.backdrop, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip)));
+            EnsurePopupBlurredBackdrop(*dc, cache.backdrop, backdrop, material.backdropBlurDip);
+        }
+        glaze = EnsurePopupGradient(*dc, cache.glaze, rect, glazeColors);
+        shade = EnsurePopupGradient(*dc, cache.shade, rect, shadeColors);
+        // A blurred popup draws from what it keeps in every paint, its first included, so that every frame (whole or a region)
+        // draws the same blur and shadow.
+        if (! shadowReady || (PopupResourceCreations() != createdBefore && ! hasBackdrop))
+        {
+            glaze = nullptr;
+            shade = nullptr;
+            paintPerPaint();
+        }
+        else
+        {
+            DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
+            if (hasBackdrop)
+            {
+                PaintPopupBackdropLayer(host,
+                                        *dc,
+                                        cache.backdrop,
+                                        backdrop,
+                                        rect,
+                                        cornerRadiusDip,
+                                        material.backdropOpacity,
+                                        material.backdropBlurDip,
+                                        material.backdropDetailOpacity,
+                                        true,
+                                        false);
+            }
+            DrawRoundedRect(host, rect, material.baseFill, D2D1::ColorF(0, 0, 0, 0), cornerRadiusDip);
+            if (glaze)
+                dc->FillRoundedRectangle(rounded, glaze);
+        }
+    }
+    if (shade)
+        dc->FillRoundedRectangle(rounded, shade);
+
+    if (auto* const topRimBrush = host.GetSolidBrush(material.topRim))
+    {
+        const float rimY = rect.top + 1.0f;
+        dc->DrawLine(D2D1::Point2F(rect.left + cornerRadiusDip - 1.0f, rimY), D2D1::Point2F(rect.right - cornerRadiusDip + 1.0f, rimY), topRimBrush, 1.0f);
+    }
+    if (auto* const outerBorderBrush = host.GetSolidBrush(material.outerBorder))
+        dc->DrawRoundedRectangle(rounded, outerBorderBrush, 1.0f);
+    if (auto* const innerBorderBrush = host.GetSolidBrush(material.innerBorder))
+        dc->DrawRoundedRectangle(innerRounded, innerBorderBrush, 1.0f);
+}
 
 void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, const TransientSurfaceOptions& options) noexcept
 {
@@ -371,8 +1067,10 @@ void Control::SetBounds(const D2D1_RECT_F& bounds) noexcept
             return;
         }
 
+        uint64_t interactionBefore = 0u;
         if (_host)
         {
+            interactionBefore = _host->_interactionRevision;
             ++_host->_interactionRevision;
             if (_host->_intrinsicArrangeBranch)
             {
@@ -385,8 +1083,17 @@ void Control::SetBounds(const D2D1_RECT_F& bounds) noexcept
                     ++_host->_intrinsicArrangeBoundsRevision;
             }
         }
-        const bool hadArea                = _bounds.right > _bounds.left && _bounds.bottom > _bounds.top;
-        _bounds                           = bounds;
+        const bool hadArea = _bounds.right > _bounds.left && _bounds.bottom > _bounds.top;
+        // W4.10: what the control painted at its old bounds leaves the view. Its own extent only: a panel's children keep
+        // theirs. The new extent joins through RequestInvalidate below, and the panels above it extend again.
+        if (_host)
+            PaintExtentAccess::AddToRegion(*_host, *this, false);
+        _bounds = bounds;
+        PaintExtentAccess::ExtentChanged(*this);
+        // UI Automation publishes this control's bounding rectangles again, and its subtree's (W8.2): marked once the bounds
+        // are stored, before any override runs.
+        if (_host)
+            NoteAccessibilityGeometryMove(*this, interactionBefore, _host->_hitRevision);
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         OnBoundsChanged();
         if (lifetime.expired())
@@ -404,6 +1111,7 @@ void Control::SetBounds(const D2D1_RECT_F& bounds) noexcept
             if (lifetime.expired() || GetHost() != host)
                 return;
         }
+        const AttestedInvalidation geometry(GetHost()); // the move is marked above
         RequestInvalidate();
     }
 }
@@ -453,6 +1161,8 @@ void Control::SetVisible(bool visible) noexcept
             static_cast<void>(_host->MarkTooltipTargetStale());
         }
         _visible = visible;
+        // W4.10: the panels above it extend over it, or no longer do.
+        PaintExtentAccess::ExtentChanged(*this);
         if (_host)
         {
             _host->_pendingContentPreparation = true;
@@ -463,6 +1173,8 @@ void Control::SetVisible(bool visible) noexcept
         }
         if (_visualPreparationEnabled)
             _visualPreparationPending = true;
+        // W6.3: work left below it while hidden is reached again (its marks stayed); a shown control is entered once more.
+        LayoutScopeAccess::MarkPending(*this);
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         InvalidateMeasure();
         if (lifetime.expired())
@@ -1034,7 +1746,25 @@ void Control::SetOnContextMenu(std::function<void(POINT screenPoint, bool keyboa
 void Control::InvalidateHitTest() noexcept
 {
     if (_host)
+    {
+        // What a hit test reads of this control moved (a popup, a scroll offset, a separator, a declared Affects::Hit), and
+        // the bounding rectangles UI Automation publishes read the same geometry: the host's geometry path marks it (W8.2).
+        const uint64_t hitBefore         = _host->_hitRevision;
+        const uint64_t interactionBefore = _host->_interactionRevision;
         _host->AdvanceHitRevision();
+        NoteAccessibilityGeometryMove(*this, interactionBefore, hitBefore);
+    }
+}
+
+void ControlModelQueryAccess::InvalidateHitTestForScroll(Control& control) noexcept
+{
+    if (ControlHost* const host = control._host)
+    {
+        const uint64_t hitBefore         = host->_hitRevision;
+        const uint64_t interactionBefore = host->_interactionRevision;
+        host->AdvanceHitRevision();
+        NoteAccessibilityScrollMove(control, interactionBefore, hitBefore);
+    }
 }
 
 void Control::RouteAffects(Affects affects) noexcept
@@ -1050,37 +1780,52 @@ void Control::RouteAffectsAt(Affects affects, uint8_t hitRevisionSite) noexcept
     if (affects == Affects::None)
         return;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    // What UI Automation publishes of this assignment (W8.2): a name or a value marks this control's record; a hit change, and a
+    // painted change that declared no semantic aspect (a color, a scroll extent: drawn geometry a bounding rectangle may follow),
+    // mark its geometry; a state is a whole-window mutation (patterns, control type, focus). The invalidations below declare
+    // what they repaint, so they do not by themselves make the next publication whole.
+    const bool semantic = HasAffects(affects, Affects::SemanticName | Affects::SemanticValue | Affects::SemanticState);
     if (HasAffects(affects, Affects::Hit))
-        NoteHitTestChange(*this, static_cast<HitRevisionSite>(hitRevisionSite));
+        NoteHitTestChange(*this, static_cast<HitRevisionSite>(hitRevisionSite)); // marks its geometry (InvalidateHitTest)
+    else if (HasAffects(affects, Affects::Paint) && ! semantic)
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Geometry);
     if (HasAffects(affects, Affects::Layout))
     {
-        InvalidateMeasure();
+        const AttestedInvalidation declared(GetHost());
+        // W6.3: its ancestors wait for the cutoff check before the next preparation or measurement reads them.
+        LayoutScopeAccess::InvalidateMeasureOfAssignment(*this);
         if (lifetime.expired())
             return;
     }
     if (HasAffects(affects, Affects::Paint))
     {
+        const AttestedInvalidation declared(GetHost());
         RequestInvalidate();
         if (lifetime.expired())
             return;
     }
-    // One mutation for every semantic aspect: the snapshot is rebuilt whole today. A state can change patterns and focus
-    // (General); a name or value cannot (ContentOnly), so an already posted flush publishes it. An embedded view publishes
+    // A state can change patterns and focus (General); a name or value cannot, and marks its record. An embedded view publishes
     // at the application's UpdateAccessibility after a preparation, so a change it has not repainted asks for one.
-    if (HasAffects(affects, Affects::SemanticName | Affects::SemanticValue | Affects::SemanticState))
+    if (semantic)
     {
         if (ControlHost* const host = GetHost())
         {
             if (host->IsEmbedded() && ! HasAffects(affects, Affects::Paint))
             {
+                const AttestedInvalidation declared(host);
                 RequestInvalidate();
                 if (lifetime.expired() || GetHost() != host)
                     return;
             }
-            RefreshWindowHostAccessibilitySnapshot(host->GetHwnd(),
-                                                   host,
-                                                   HasAffects(affects, Affects::SemanticState) ? AccessibilityMutationKind::General
-                                                                                               : AccessibilityMutationKind::ContentOnly);
+            if (HasAffects(affects, Affects::SemanticState))
+                RefreshWindowHostAccessibilitySnapshot(host->GetHwnd(), host, AccessibilityMutationKind::General);
+            else
+            {
+                if (HasAffects(affects, Affects::SemanticName))
+                    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Name);
+                if (HasAffects(affects, Affects::SemanticValue))
+                    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Value);
+            }
         }
     }
 }
@@ -1145,6 +1890,1175 @@ bool Control::IsHitTestReported() const noexcept
     const std::type_info& type = typeid(*this);
     return std::ranges::any_of(kLibraryTypes, [&type](const std::type_info* library) noexcept { return *library == type; }) || IsDeclaredHitType(type);
 }
+
+namespace
+{
+// Classes outside the library that declared their painted extent (DeclarePaintOverhang), each by the exact type whose
+// constructor declared it; bounded as the hit-test declarations: one that does not fit leaves its class undeclared.
+std::array<const std::type_info*, kMaxDeclaredHitTypes> g_declaredPaintTypes{};
+size_t g_declaredPaintTypeCount  = 0u;
+SRWLOCK g_declaredPaintTypesLock = SRWLOCK_INIT;
+bool g_paintRegionsEnabled       = true;
+
+[[nodiscard]] bool IsDeclaredPaintType(const std::type_info& type) noexcept
+{
+    AcquireSRWLockShared(&g_declaredPaintTypesLock);
+    const auto release = wil::scope_exit([]() noexcept { ReleaseSRWLockShared(&g_declaredPaintTypesLock); });
+    for (size_t index = 0u; index < g_declaredPaintTypeCount; ++index)
+        if (*g_declaredPaintTypes[index] == type)
+            return true;
+    return false;
+}
+
+// The library's own classes, whose painted extent the library declares (the hit-test list: the same classes).
+[[nodiscard]] bool IsLibraryControlType(const std::type_info& type) noexcept
+{
+    static const std::array<const std::type_info*, 35u> kLibraryTypes{
+        &typeid(Panel),       &typeid(PageHost),      &typeid(CardPanel),       &typeid(Label),          &typeid(Separator),
+        &typeid(Button),      &typeid(Toggle),        &typeid(Checkbox),        &typeid(RadioButton),    &typeid(RadioButtons),
+        &typeid(ProgressBar), &typeid(PageIndicator), &typeid(ThroughputGraph), &typeid(Slider),         &typeid(Toolbar),
+        &typeid(MenuBar),     &typeid(TabControl),    &typeid(ColorSwatch),     &typeid(RichTextEditor), &typeid(TextField),
+        &typeid(ComboBox),    &typeid(TagPicker),     &typeid(StatusStrip),     &typeid(PopupLayer),     &typeid(StackPanel),
+        &typeid(FormField),   &typeid(FormPanel),     &typeid(FlexPanel),       &typeid(ScrollPanel),    &typeid(TooltipLayer),
+        &typeid(Tree),        &typeid(Grid),          &typeid(Splitter),        &typeid(NumericStepper), &typeid(ColorPicker),
+    };
+    return std::ranges::any_of(kLibraryTypes, [&type](const std::type_info* library) noexcept { return *library == type; });
+}
+
+[[nodiscard]] bool IsUnboundedOverhang(const PaintOverhang& overhang) noexcept
+{
+    return ! std::isfinite(overhang.left) || ! std::isfinite(overhang.top) || ! std::isfinite(overhang.right) || ! std::isfinite(overhang.bottom);
+}
+
+[[nodiscard]] D2D1_RECT_F UnionRect(const D2D1_RECT_F& a, const D2D1_RECT_F& b) noexcept
+{
+    return D2D1::RectF((std::min)(a.left, b.left), (std::min)(a.top, b.top), (std::max)(a.right, b.right), (std::max)(a.bottom, b.bottom));
+}
+
+[[nodiscard]] bool IsEmptyExtent(const D2D1_RECT_F& rect) noexcept
+{
+    return ! (rect.right > rect.left) || ! (rect.bottom > rect.top);
+}
+
+[[nodiscard]] bool IsFiniteExtent(const D2D1_RECT_F& rect) noexcept
+{
+    return std::isfinite(rect.left) && std::isfinite(rect.top) && std::isfinite(rect.right) && std::isfinite(rect.bottom);
+}
+
+[[nodiscard]] bool Meets(const RECT& a, const RECT& b) noexcept
+{
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+[[nodiscard]] bool Encloses(const RECT& outer, const RECT& inner) noexcept
+{
+    return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom;
+}
+
+// The axis-aligned box of `rect` under `transform`.
+[[nodiscard]] D2D1_RECT_F TransformBox(const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+{
+    if (transform._12 == 0.0f && transform._21 == 0.0f)
+    {
+        const float x0 = rect.left * transform._11 + transform._31;
+        const float x1 = rect.right * transform._11 + transform._31;
+        const float y0 = rect.top * transform._22 + transform._32;
+        const float y1 = rect.bottom * transform._22 + transform._32;
+        return D2D1::RectF((std::min)(x0, x1), (std::min)(y0, y1), (std::max)(x0, x1), (std::max)(y0, y1));
+    }
+    const std::array<D2D1_POINT_2F, 4u> corners{
+        D2D1::Point2F(rect.left, rect.top), D2D1::Point2F(rect.right, rect.top), D2D1::Point2F(rect.left, rect.bottom), D2D1::Point2F(rect.right, rect.bottom)};
+    D2D1_RECT_F box = D2D1::RectF(std::numeric_limits<float>::infinity(),
+                                  std::numeric_limits<float>::infinity(),
+                                  -std::numeric_limits<float>::infinity(),
+                                  -std::numeric_limits<float>::infinity());
+    for (const D2D1_POINT_2F& corner : corners)
+    {
+        const float x = corner.x * transform._11 + corner.y * transform._21 + transform._31;
+        const float y = corner.x * transform._12 + corner.y * transform._22 + transform._32;
+        box           = D2D1::RectF((std::min)(box.left, x), (std::min)(box.top, y), (std::max)(box.right, x), (std::max)(box.bottom, y));
+    }
+    return box;
+}
+} // namespace
+
+PaintOverhang Control::GetPaintOverhang(const ControlHost& /*host*/) const noexcept
+{
+    switch (PaintExtentAccess::Kind(*this))
+    {
+        case PaintKind::Unresolved:
+        case PaintKind::Plain: return {};
+        case PaintKind::PageHost:
+        {
+            // A page transition draws its pages translated and faded: the whole view repaints while it runs.
+            const auto* page = dynamic_cast<const PageHost*>(this);
+            if (page && page->HasActiveTransition())
+                return {std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 0.0f};
+            return {kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip};
+        }
+        case PaintKind::ComboBox:
+        {
+            // The open popup paints in the overlay pass, with its shadow and backdrop, outside the box: unbounded while open.
+            const auto* combo = dynamic_cast<const ComboBox*>(this);
+            if (combo && combo->IsPopupOpen())
+                return {std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 0.0f};
+            return {kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip};
+        }
+        case PaintKind::Library:
+        {
+            // A Selector button's ring is drawn at its 6 DIP corner radius, and DrawRawFocusRing scales the ring's offset and
+            // stroke by radius / 4: the outer stroke's outside edge lies 3 x 1.5 = 4.5 DIP out (finding E1).
+            const auto* button = dynamic_cast<const Button*>(this);
+            if (button && button->GetVariant() == ButtonVariant::Selector)
+            {
+                constexpr float reach = 3.0f * (6.0f / kButtonCornerRadiusDip);
+                return {reach, reach, reach, reach};
+            }
+            // A tooltip layer placed in a control tree paints its tooltip at its origin, clamped to the view, wherever that is
+            // and not within its bounds: unbounded while it has text to paint.
+            const auto* tooltip = dynamic_cast<const TooltipLayer*>(this);
+            if (tooltip && ! tooltip->GetTooltipText().empty())
+                return {std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 0.0f};
+            break;
+        }
+        case PaintKind::Panel:
+        case PaintKind::ScrollPanel:
+        case PaintKind::PopupLayer: break;
+    }
+    return {kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip};
+}
+
+void Control::DeclarePaintOverhang() noexcept
+{
+    // In a constructor typeid(*this) is the class being constructed, so the declaration covers exactly that class.
+    const std::type_info& type = typeid(*this);
+    if (! IsDeclaredPaintType(type))
+    {
+        AcquireSRWLockExclusive(&g_declaredPaintTypesLock);
+        const auto release = wil::scope_exit([]() noexcept { ReleaseSRWLockExclusive(&g_declaredPaintTypesLock); });
+        bool present       = false;
+        for (size_t index = 0u; index < g_declaredPaintTypeCount && ! present; ++index)
+            present = *g_declaredPaintTypes[index] == type;
+        if (! present && g_declaredPaintTypeCount < g_declaredPaintTypes.size())
+            g_declaredPaintTypes[g_declaredPaintTypeCount++] = &type;
+    }
+    // Declared while attached (not from a constructor): resolved again, and every cached extent of the host is stale.
+    if (_host)
+    {
+        PaintExtentAccess::Resolve(*this);
+        ++_host->_paintTopologyRevision;
+    }
+}
+
+namespace Detail
+{
+bool PaintRegionsEnabled() noexcept
+{
+    return g_paintRegionsEnabled;
+}
+void SetPaintRegionsEnabledForTest(bool enabled) noexcept
+{
+    g_paintRegionsEnabled = enabled;
+}
+namespace
+{
+PaintObserverForTest g_paintObserver = nullptr;
+void* g_paintObserverContext         = nullptr;
+} // namespace
+void SetPaintObserverForTest(PaintObserverForTest observer, void* context) noexcept
+{
+    g_paintObserver        = observer;
+    g_paintObserverContext = context;
+}
+PaintObserverForTest GetPaintObserverForTest(void*& context) noexcept
+{
+    context = g_paintObserverContext;
+    return g_paintObserver;
+}
+namespace
+{
+void (*g_fullRegionObserver)() noexcept = nullptr;
+} // namespace
+void SetFullRegionObserverForTest(void (*observer)() noexcept) noexcept
+{
+    g_fullRegionObserver = observer;
+}
+void NoteFullRegionForTest() noexcept
+{
+    if (g_fullRegionObserver) [[unlikely]]
+        g_fullRegionObserver();
+}
+} // namespace Detail
+
+void PaintExtentAccess::Resolve(Control& control) noexcept
+{
+    PaintKind kind = PaintKind::Plain;
+    if (dynamic_cast<const PageHost*>(&control))
+        kind = PaintKind::PageHost;
+    else if (dynamic_cast<const ScrollPanel*>(&control))
+        kind = PaintKind::ScrollPanel;
+    else if (dynamic_cast<const PopupLayer*>(&control))
+        kind = PaintKind::PopupLayer;
+    else if (dynamic_cast<const Panel*>(&control))
+        kind = PaintKind::Panel;
+    else if (dynamic_cast<const ComboBox*>(&control))
+        kind = PaintKind::ComboBox;
+    else if (dynamic_cast<const Label*>(&control) || dynamic_cast<const Separator*>(&control) || dynamic_cast<const Button*>(&control) ||
+             dynamic_cast<const ProgressBar*>(&control) || dynamic_cast<const PageIndicator*>(&control) || dynamic_cast<const ThroughputGraph*>(&control) ||
+             dynamic_cast<const Slider*>(&control) || dynamic_cast<const MenuBar*>(&control) || dynamic_cast<const ColorSwatch*>(&control) ||
+             dynamic_cast<const RichTextEditor*>(&control) || dynamic_cast<const TextField*>(&control) || dynamic_cast<const StatusStrip*>(&control) ||
+             dynamic_cast<const TooltipLayer*>(&control) || dynamic_cast<const Tree*>(&control) || dynamic_cast<const Grid*>(&control) ||
+             dynamic_cast<const Splitter*>(&control))
+        kind = PaintKind::Library;
+    control._paintKind         = static_cast<uint8_t>(kind);
+    const std::type_info& type = typeid(control);
+    const bool declared        = IsLibraryControlType(type) || IsDeclaredPaintType(type);
+    // Only the library classes themselves: a subclass may draw text of its own outside the clip.
+    const bool clipsText = type == typeid(Tree) || type == typeid(Grid) || type == typeid(TextField) || type == typeid(ComboBox) ||
+                           type == typeid(RichTextEditor) || type == typeid(TabControl);
+    // TagPicker draws its field's frame in the hover colours of its inner ComboBox (finding B1; the sweep found no other
+    // library Paint that reads another control's hover).
+    const bool paintsInnerHover = dynamic_cast<const TagPicker*>(&control) != nullptr;
+    control._paintFlags         = static_cast<uint8_t>((control._paintFlags & ~(kDeclared | kClipsText | kPaintsInnerHover)) | (declared ? kDeclared : 0u) |
+                                                       (clipsText ? kClipsText : 0u) | (paintsInnerHover ? kPaintsInnerHover : 0u));
+}
+
+bool PaintExtentAccess::OwnExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept
+{
+    if (! IsDeclared(control) || (control._paintFlags & kInkEscaped) != 0u || Kind(control) == PaintKind::Unresolved)
+        return false;
+    const PaintOverhang overhang = control.GetPaintOverhang(host);
+    if (IsUnboundedOverhang(overhang))
+        return false;
+    const D2D1_RECT_F bounds = control._bounds;
+    extent                   = D2D1::RectF(bounds.left - (std::max)(0.0f, overhang.left),
+                                           bounds.top - (std::max)(0.0f, overhang.top),
+                                           bounds.right + (std::max)(0.0f, overhang.right),
+                                           bounds.bottom + (std::max)(0.0f, overhang.bottom));
+    return IsFiniteExtent(extent);
+}
+
+bool PaintExtentAccess::Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept
+{
+    const PaintKind kind = Kind(control);
+    if (kind == PaintKind::PageHost)
+        return false; // its pages are not panel children: never culled, its invalidation repaints the view
+    if (kind != PaintKind::Panel && kind != PaintKind::ScrollPanel && kind != PaintKind::PopupLayer)
+        return OwnExtent(host, control, extent);
+    const auto& panel = static_cast<const Panel&>(control);
+    auto& cached      = panel._paintExtent;
+    if (cached.valid && cached.topology == host._paintTopologyRevision)
+    {
+        extent = cached.rect;
+        return ! cached.unbounded;
+    }
+    D2D1_RECT_F rect = D2D1::RectF();
+    bool unbounded   = ! OwnExtent(host, control, rect);
+    bool overlay     = kind == PaintKind::PopupLayer;
+    // A ScrollPanel's content is drawn translated by its offset: its overlay content (below) is mapped by it.
+    const float offset = kind == PaintKind::ScrollPanel ? static_cast<const ScrollPanel&>(control).GetScrollOffset() : 0.0f;
+    for (const std::unique_ptr<Control>& child : panel._children)
+    {
+        if (unbounded)
+            break;
+        if (! child || ! child->_visible)
+            continue;
+        D2D1_RECT_F childExtent{};
+        if (! Extent(host, *child, childExtent))
+        {
+            unbounded = true;
+            break;
+        }
+        const PaintKind childKind = Kind(*child);
+        const bool childOverlay   = (childKind == PaintKind::Panel || childKind == PaintKind::ScrollPanel || childKind == PaintKind::PopupLayer) &&
+                                    static_cast<const Panel&>(*child)._paintExtent.overlay;
+        overlay                   = overlay || childOverlay;
+        if (IsEmptyExtent(childExtent))
+            continue;
+        // A ScrollPanel clips its content to its viewport, except overlay content (a PopupLayer's children, drawn by the overlay
+        // pass through no viewport): a child that holds some extends it, at the content's offset.
+        if (kind != PaintKind::ScrollPanel)
+            rect = UnionRect(rect, childExtent);
+        else if (childOverlay)
+            rect = UnionRect(rect, D2D1::RectF(childExtent.left, childExtent.top - offset, childExtent.right, childExtent.bottom - offset));
+    }
+    cached.rect      = rect;
+    cached.unbounded = unbounded;
+    cached.overlay   = overlay;
+    cached.topology  = host._paintTopologyRevision;
+    cached.valid     = true;
+    extent           = rect;
+    return ! unbounded;
+}
+
+bool PaintExtentAccess::MapToView(const ControlHost& host, const Control* ancestor, bool overlay, D2D1_RECT_F& rect) noexcept
+{
+    for (; ancestor; ancestor = ancestor->_parent)
+    {
+        if (! IsDeclared(*ancestor))
+            return false;
+        switch (Kind(*ancestor))
+        {
+            case PaintKind::PageHost:
+            {
+                const auto* page = dynamic_cast<const PageHost*>(ancestor);
+                if (! page || page->HasActiveTransition())
+                    return false;
+                break;
+            }
+            case PaintKind::ScrollPanel:
+            {
+                const auto* scroll = static_cast<const ScrollPanel*>(ancestor);
+                const float offset = scroll->GetScrollOffset();
+                rect.top -= offset;
+                rect.bottom -= offset;
+                if (! overlay)
+                {
+                    const D2D1_RECT_F viewport = scroll->GetViewportRect();
+                    rect                       = D2D1::RectF((std::max)(rect.left, viewport.left),
+                                                             (std::max)(rect.top, viewport.top),
+                                                             (std::min)(rect.right, viewport.right),
+                                                             (std::min)(rect.bottom, viewport.bottom));
+                }
+                break;
+            }
+            case PaintKind::PopupLayer: overlay = true; break;
+            case PaintKind::Unresolved: return false;
+            case PaintKind::Plain:
+            case PaintKind::Library:
+            case PaintKind::Panel:
+            case PaintKind::ComboBox: break;
+        }
+    }
+    // A control in another tree than the host's root (a detached branch) is never drawn by it.
+    const D2D1_RECT_F view = host.GetClientBoundsDip();
+    rect =
+        D2D1::RectF((std::max)(rect.left, view.left), (std::max)(rect.top, view.top), (std::min)(rect.right, view.right), (std::min)(rect.bottom, view.bottom));
+    return true;
+}
+
+bool PaintExtentAccess::ViewExtent(const ControlHost& host, const Control& control, bool subtree, D2D1_RECT_F& extent) noexcept
+{
+    if (! Detail::PaintRegionsEnabled() || control._host != &host)
+        return false;
+    D2D1_RECT_F rect{};
+    if (! (subtree ? Extent(host, control, rect) : OwnExtent(host, control, rect)))
+        return false;
+    // Overlay content (a PopupLayer's children) is not clipped by the viewports it is drawn through. A panel that holds some
+    // has its overlay content in its extent already (Extent), and the viewports above it must not clip that part either: its
+    // subtree extent is mapped as overlay (conservative: its other content is not clipped by them either).
+    const PaintKind kind = Kind(control);
+    const bool overlay   = kind == PaintKind::PopupLayer ||
+                           (subtree && (kind == PaintKind::Panel || kind == PaintKind::ScrollPanel) && static_cast<const Panel&>(control)._paintExtent.overlay);
+    if (! MapToView(host, control._parent, overlay, rect))
+        return false;
+    extent = rect;
+    return true;
+}
+
+void MotionScheduleAccess::Request(ControlHost& host, const Control& control, uint64_t settleTickMs) noexcept
+{
+    // Exact library classes that state their motion only (State): a derived class may override Tick with code of its own,
+    // which is never held.
+    if (Facts stated; ! State(host, control, stated))
+    {
+        host.RequestAnimation(control);
+        return;
+    }
+    const bool loop = settleTickMs == kMotionLoop;
+    host.AddScheduleRequest(control, ControlHost::TickRequestKind::Continuous, 0u, true, loop, loop ? 0u : settleTickMs);
+}
+
+bool MotionScheduleAccess::State(const ControlHost& host, const Control& control, Facts& facts) noexcept
+{
+    // Exact library classes only, as Request: each tagged class states its own motion; a derived class is never asked.
+    facts                      = {};
+    const std::type_info& type = typeid(control);
+    if (type == typeid(ProgressBar))
+        static_cast<const ProgressBar&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Slider))
+        static_cast<const Slider&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(ThroughputGraph))
+        static_cast<const ThroughputGraph&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Button) || type == typeid(Toggle) || type == typeid(Checkbox) || type == typeid(RadioButton))
+        static_cast<const Button&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Tree))
+        static_cast<const Tree&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(Grid))
+        static_cast<const Grid&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else
+        return false;
+    return true;
+}
+
+bool MotionScheduleAccess::IsSeen(const ControlHost& host, const Control& control) noexcept
+{
+    // The oracle's fresh scene holds nothing, so it shows the motion it ticked all along (Testing_Validation.md,
+    // "Incremental-versus-fresh oracle").
+    if (host._motionHoldOffForTest || control._host != &host)
+        return true;
+    // The mapping below the paint region (ViewExtent without its switch): turning regions off changes painting only.
+    D2D1_RECT_F rect{};
+    if (! PaintExtentAccess::OwnExtent(host, control, rect))
+        return true;
+    const D2D1_RECT_F view = host.GetClientBoundsDip();
+    if (! (view.right > view.left) || ! (view.bottom > view.top))
+        return true;
+    if (! PaintExtentAccess::MapToView(host, control._parent, false, rect))
+        return true;
+    return rect.right > rect.left && rect.bottom > rect.top;
+}
+
+namespace Detail
+{
+namespace
+{
+thread_local bool g_motionCatchUpDisabledForTest = false;
+} // namespace
+void SetMotionCatchUpDisabledForTest(bool disabled) noexcept
+{
+    g_motionCatchUpDisabledForTest = disabled;
+}
+bool IsMotionCatchUpDisabledForTest() noexcept
+{
+    return g_motionCatchUpDisabledForTest;
+}
+} // namespace Detail
+
+MotionScheduleAccess::CatchUpResult MotionScheduleAccess::CatchUp(ControlHost& host, bool* ticked) noexcept
+{
+    if (ticked)
+        *ticked = false;
+    if (Detail::IsMotionCatchUpDisabledForTest()) [[unlikely]]
+        return CatchUpResult::Ready;
+    bool any = false;
+    if (! host.CatchUpShownMotion(&any))
+        return CatchUpResult::HostGone;
+    if (ticked)
+        *ticked = any;
+    if (! any || ! (host._pendingPageLayout || host._pendingIntrinsicLayout || host._pendingContentPreparation || host._pendingVisualPreparation))
+        return CatchUpResult::Ready;
+    // Library motion changes no layout; a catch-up that did is laid out once more, never in a loop.
+    ++Detail::Work().frame.catchUpLayoutRepeats;
+    return host.PreparePendingPageLayout() ? CatchUpResult::Ready : CatchUpResult::LayoutPending;
+}
+
+void PaintExtentAccess::ExtentChanged(const Control& control) noexcept
+{
+    // The control's own cached extent (a panel's) and every one above it, up to the first already stale: a stale extent's
+    // ancestors are stale too, because computing an extent computes the stale extents below it first.
+    const ControlHost* const host = control._host;
+    if (! host)
+        return;
+    for (const Control* node = &control; node; node = node->_parent)
+    {
+        const PaintKind kind = Kind(*node);
+        if (kind != PaintKind::Panel && kind != PaintKind::ScrollPanel && kind != PaintKind::PopupLayer)
+            continue;
+        auto& cached = static_cast<const Panel*>(node)->_paintExtent;
+        if (! cached.valid || cached.topology != host->_paintTopologyRevision)
+        {
+            if (node == &control)
+                continue; // the control's own may be stale while its ancestors are not
+            return;
+        }
+        cached.valid = false;
+    }
+}
+
+void PaintExtentAccess::AddToRegion(ControlHost& host, const Control& control, bool subtree) noexcept
+{
+    if (host._paintRegion.full)
+        return;
+    D2D1_RECT_F extent{};
+    if (! ViewExtent(host, control, subtree, extent))
+    {
+        MarkFull(host);
+        return;
+    }
+    if (! IsEmptyExtent(extent))
+        AddDip(host, extent);
+}
+
+void PaintExtentAccess::Invalidate(ControlHost& host, const Control& control) noexcept
+{
+    // A control outside the library that declared its extent may change its reach with any invalidation.
+    if (IsDeclared(control) && ! IsLibraryControlType(typeid(control)))
+        ExtentChanged(control);
+    AddToRegion(host, control, true);
+    host.RequestRegionFrame();
+}
+
+void PaintExtentAccess::InvalidateInk(ControlHost& host, const Control& control, const D2D1_RECT_F& inkDip) noexcept
+{
+    if (! IsFiniteExtent(inkDip))
+    {
+        MarkFull(host);
+        host.RequestRegionFrame();
+        return;
+    }
+    if (inkDip.left == inkDip.right || inkDip.top == inkDip.bottom)
+        return;
+    D2D1_RECT_F own{};
+    if (! Detail::PaintRegionsEnabled() || control._host != &host || (control._paintFlags & kClipsText) == 0u || inkDip.right < inkDip.left ||
+        inkDip.bottom < inkDip.top || ! OwnExtent(host, control, own))
+    {
+        Invalidate(host, control);
+        return;
+    }
+    // What the control draws lies inside its own extent; the ink is mapped through its ancestors as the extent is.
+    D2D1_RECT_F rect = D2D1::RectF(
+        (std::max)(inkDip.left, own.left), (std::max)(inkDip.top, own.top), (std::min)(inkDip.right, own.right), (std::min)(inkDip.bottom, own.bottom));
+    if (IsEmptyExtent(rect))
+        return;
+    if (! MapToView(host, control._parent, false, rect))
+    {
+        Invalidate(host, control);
+        return;
+    }
+    if (IsEmptyExtent(rect))
+        return;
+    if (! host._paintRegion.full)
+        AddDip(host, rect);
+    host.RequestRegionFrame();
+}
+
+void PaintExtentAccess::AddHoverChange(ControlHost& host, const Control& control) noexcept
+{
+    AddToRegion(host, control, true);
+    for (const Control* ancestor = control._parent; ancestor; ancestor = ancestor->_parent)
+        if ((ancestor->_paintFlags & kPaintsInnerHover) != 0u)
+            AddToRegion(host, *ancestor, false);
+}
+
+void PaintExtentAccess::ScrollMoved(const ScrollPanel& panel, float previousOffset) noexcept
+{
+    ControlHost* const host = panel._host;
+    if (! host)
+        return;
+    // Its cached extent holds its overlay content at the old offset; every panel above it is stale with it.
+    ExtentChanged(panel);
+    if (host->_paintRegion.full || ! Detail::PaintRegionsEnabled())
+        return;
+    // The overlay content below it, in its content coordinates. Its viewport content is in its own extent, which the scroll's
+    // own invalidation adds; overlay content is drawn wherever the offset puts it.
+    D2D1_RECT_F content = D2D1::RectF();
+    bool overlay        = false;
+    for (const std::unique_ptr<Control>& child : panel._children)
+    {
+        if (! child || ! child->_visible)
+            continue;
+        const PaintKind childKind = Kind(*child);
+        if (childKind != PaintKind::Panel && childKind != PaintKind::ScrollPanel && childKind != PaintKind::PopupLayer)
+            continue;
+        D2D1_RECT_F childExtent{};
+        if (! Extent(*host, *child, childExtent))
+        {
+            MarkFull(*host);
+            return;
+        }
+        if (static_cast<const Panel&>(*child)._paintExtent.overlay && ! IsEmptyExtent(childExtent))
+        {
+            content = overlay ? UnionRect(content, childExtent) : childExtent;
+            overlay = true;
+        }
+    }
+    if (! overlay)
+        return;
+    for (const float offset : {previousOffset, panel.GetScrollOffset()})
+    {
+        D2D1_RECT_F rect = D2D1::RectF(content.left, content.top - offset, content.right, content.bottom - offset);
+        if (! MapToView(*host, panel._parent, true, rect))
+        {
+            MarkFull(*host);
+            return;
+        }
+        if (! IsEmptyExtent(rect))
+            AddDip(*host, rect);
+    }
+}
+
+float PaintExtentAccess::PixelScale(const ControlHost& host) noexcept
+{
+    return (host._paintDpi > 0.0f ? host._paintDpi : host.GetDpi()) / 96.0f;
+}
+
+D2D1_RECT_F PaintExtentAccess::SnapOutward(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+{
+    const float scale     = PixelScale(host);
+    const D2D1_RECT_F box = TransformBox(transform, rect);
+    const D2D1_RECT_F px  = D2D1::RectF(std::floor(box.left * scale), std::floor(box.top * scale), std::ceil(box.right * scale), std::ceil(box.bottom * scale));
+    // Back through the translation and scale of the transform (it neither rotates nor skews).
+    const float sx = transform._11 != 0.0f ? transform._11 : 1.0f;
+    const float sy = transform._22 != 0.0f ? transform._22 : 1.0f;
+    const float x0 = (px.left / scale - transform._31) / sx, x1 = (px.right / scale - transform._31) / sx;
+    const float y0 = (px.top / scale - transform._32) / sy, y1 = (px.bottom / scale - transform._32) / sy;
+    return D2D1::RectF((std::min)(x0, x1), (std::min)(y0, y1), (std::max)(x0, x1), (std::max)(y0, y1));
+}
+
+namespace Detail
+{
+void NoteFullRegionForTest() noexcept;
+}
+
+void PaintExtentAccess::MarkFull(const ControlHost& host) noexcept
+{
+    if (! host._paintRegion.full)
+        Detail::NoteFullRegionForTest();
+    host._paintRegion.full  = true;
+    host._paintRegion.count = 0u;
+}
+
+namespace
+{
+[[nodiscard]] bool TrySnapDamagePixels(const D2D1_RECT_F& rectDip, float scale, UINT width, UINT height, RECT& pixels) noexcept
+{
+    const D2D1_RECT_F snapped =
+        D2D1::RectF(std::floor(rectDip.left * scale), std::floor(rectDip.top * scale), std::ceil(rectDip.right * scale), std::ceil(rectDip.bottom * scale));
+    if (! IsFiniteExtent(snapped))
+        return false;
+    const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    pixels             = RECT{clampPx(snapped.left, width), clampPx(snapped.top, height), clampPx(snapped.right, width), clampPx(snapped.bottom, height)};
+    return true;
+}
+} // namespace
+
+void PaintExtentAccess::AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) noexcept
+{
+    if (host._paintRegion.full)
+        return;
+    // Snapped outward to device pixels: every pixel the extent touches, partly or wholly. Antialiased coverage never reaches
+    // beyond the pixels a shape's geometry touches, and a text extent is its glyphs' ink (overhang metrics). The scale is the one
+    // the frame paints with (an embedded view's float DPI), so the rectangle is the pixels the paint clip later covers.
+    RECT pixels{};
+    if (! TrySnapDamagePixels(rectDip, PixelScale(host), host._widthPx, host._heightPx, pixels))
+    {
+        MarkFull(host);
+        return;
+    }
+    AddPx(host, pixels);
+}
+
+RECT PaintExtentAccess::InkPixels(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& inkDip) noexcept
+{
+    const D2D1_RECT_F box = TransformBox(transform, inkDip);
+    const float scale     = PixelScale(host);
+    const auto clampPx    = [](float value, UINT limit) noexcept
+    { return std::isnan(value) ? 0L : static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    RECT rect{clampPx(std::floor(box.left * scale), host._widthPx),
+              clampPx(std::floor(box.top * scale), host._heightPx),
+              clampPx(std::ceil(box.right * scale), host._widthPx),
+              clampPx(std::ceil(box.bottom * scale), host._heightPx)};
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        rect = RECT{};
+    return rect;
+}
+
+void PaintExtentAccess::AddPx(const ControlHost& host, const RECT& rectPx) noexcept
+{
+    ControlHost::PaintRegion& region = host._paintRegion;
+    if (region.full)
+        return;
+    const UINT width  = host._widthPx;
+    const UINT height = host._heightPx;
+    if (width == 0u || height == 0u)
+    {
+        MarkFull(host);
+        return;
+    }
+    // Clamped to the view: a window's update region can reach past it (W4.9).
+    RECT rect{(std::clamp)(rectPx.left, 0L, static_cast<LONG>(width)),
+              (std::clamp)(rectPx.top, 0L, static_cast<LONG>(height)),
+              (std::clamp)(rectPx.right, 0L, static_cast<LONG>(width)),
+              (std::clamp)(rectPx.bottom, 0L, static_cast<LONG>(height))};
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    const auto area  = [](const RECT& r) noexcept { return int64_t(r.right - r.left) * int64_t(r.bottom - r.top); };
+    const auto unite = [](const RECT& a, const RECT& b) noexcept
+    { return RECT{(std::min)(a.left, b.left), (std::min)(a.top, b.top), (std::max)(a.right, b.right), (std::max)(a.bottom, b.bottom)}; };
+    const auto touches = [](const RECT& a, const RECT& b) noexcept { return a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom; };
+    const auto removeAt = [&region](size_t index) noexcept
+    {
+        region.rects[index] = region.rects[region.count - 1u];
+        --region.count;
+    };
+    // Rectangles that touch or overlap the new one merge into it, until it touches none; the stored ones never overlap.
+    for (bool merged = true; merged;)
+    {
+        merged = false;
+        for (size_t index = 0u; index < region.count; ++index)
+        {
+            if (touches(region.rects[index], rect))
+            {
+                rect = unite(rect, region.rects[index]);
+                removeAt(index);
+                merged = true;
+                break;
+            }
+        }
+    }
+    if (region.count == region.rects.size())
+    {
+        // Full: the new rectangle merges with the stored one whose union grows least (then may touch others: merge again).
+        size_t best        = 0u;
+        int64_t bestGrowth = (std::numeric_limits<int64_t>::max)();
+        for (size_t index = 0u; index < region.count; ++index)
+        {
+            const int64_t growth = area(unite(rect, region.rects[index])) - area(rect) - area(region.rects[index]);
+            if (growth < bestGrowth)
+            {
+                bestGrowth = growth;
+                best       = index;
+            }
+        }
+        rect = unite(rect, region.rects[best]);
+        removeAt(best);
+        for (bool merged = true; merged;)
+        {
+            merged = false;
+            for (size_t index = 0u; index < region.count; ++index)
+            {
+                if (touches(region.rects[index], rect))
+                {
+                    rect = unite(rect, region.rects[index]);
+                    removeAt(index);
+                    merged = true;
+                    break;
+                }
+            }
+        }
+    }
+    region.rects[region.count++] = rect;
+    int64_t covered              = 0;
+    for (size_t index = 0u; index < region.count; ++index)
+        covered += area(region.rects[index]);
+    // Above half the view a full repaint costs about as much and needs no clip per rectangle.
+    if (covered * 2 > int64_t(width) * int64_t(height))
+        MarkFull(host);
+}
+
+void PaintExtentAccess::NoteClipDependentDraw(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& boundsDip) noexcept
+{
+    // The verifier's whole reference paint, and its repaint of a differing frame, change nothing the frame keeps.
+    if (Detail::VerifierPaintDropsRequests())
+        return;
+    RECT rect{};
+    if (! IsFiniteExtent(boundsDip) || ! TrySnapDamagePixels(TransformBox(transform, boundsDip), PixelScale(host), host._widthPx, host._heightPx, rect))
+    {
+        // Unknown effect bounds can cross the current clip and any later damage rectangle.
+        if (host._paintAreaBounded)
+            host._paintClipDependentCut = true;
+        MarkFull(host);
+        return;
+    }
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    // A partial overlap cuts the effect: the frame repaints whole, and later regions that meet it grow to it.
+    if (host._paintAreaBounded && Meets(host._paintAreaPx, rect) && ! Encloses(host._paintAreaPx, rect))
+        host._paintClipDependentCut = true;
+    ControlHost::ClipDependentExtents& extents = host._clipDependentExtents;
+    for (size_t index = 0u; index < extents.count; ++index)
+    {
+        RECT& stored = extents.rects[index];
+        if (Encloses(stored, rect))
+            return;
+        if (Encloses(rect, stored))
+        {
+            stored = rect;
+            return;
+        }
+    }
+    if (extents.count < extents.rects.size())
+    {
+        extents.rects[extents.count++] = rect;
+        return;
+    }
+    // Full: the drawing joins the extent whose union with it is the smallest. A union encloses both drawings, so a region
+    // rectangle that meets it grows to all of it and cuts neither: always safe, at the cost of repainting more around them.
+    const auto area     = [](const RECT& r) noexcept { return static_cast<uint64_t>(r.right - r.left) * static_cast<uint64_t>(r.bottom - r.top); };
+    size_t best         = 0u;
+    uint64_t bestGrowth = UINT64_MAX;
+    for (size_t index = 0u; index < extents.count; ++index)
+    {
+        const RECT& stored = extents.rects[index];
+        const RECT joined{
+            (std::min)(stored.left, rect.left), (std::min)(stored.top, rect.top), (std::max)(stored.right, rect.right), (std::max)(stored.bottom, rect.bottom)};
+        const uint64_t growth = area(joined) - area(stored);
+        if (growth < bestGrowth)
+        {
+            bestGrowth = growth;
+            best       = index;
+        }
+    }
+    RECT& merged = extents.rects[best];
+    merged       = RECT{
+        (std::min)(merged.left, rect.left), (std::min)(merged.top, rect.top), (std::max)(merged.right, rect.right), (std::max)(merged.bottom, rect.bottom)};
+    ++Detail::Work().frame.clipDependentMerges;
+}
+
+void PaintExtentAccess::GrowRegionForClipDependentDraws(const ControlHost& host) noexcept
+{
+    ControlHost::PaintRegion& region                 = host._paintRegion;
+    const ControlHost::ClipDependentExtents& extents = host._clipDependentExtents;
+    if (region.full || region.count == 0u || extents.count == 0u)
+        return;
+    // Each pass adds an extent some rectangle meets and none encloses; adding merges, so it ends after at most one pass per extent.
+    for (size_t pass = 0u; pass <= extents.count && ! region.full; ++pass)
+    {
+        bool grown = false;
+        for (size_t extent = 0u; extent < extents.count && ! grown; ++extent)
+        {
+            bool met = false, enclosed = false;
+            for (size_t index = 0u; index < region.count; ++index)
+            {
+                met      = met || Meets(region.rects[index], extents.rects[extent]);
+                enclosed = enclosed || Encloses(region.rects[index], extents.rects[extent]);
+            }
+            if (met && ! enclosed)
+            {
+                AddPx(host, extents.rects[extent]);
+                grown = true;
+            }
+        }
+        if (! grown)
+            return;
+    }
+}
+
+void PaintExtentAccess::SetPaintArea(ControlHost& host, const RECT* areaPx) noexcept
+{
+    host._paintAreaBounded = areaPx != nullptr;
+    host._paintAreaPx      = areaPx ? *areaPx : RECT{};
+    // A whole frame records every clip-dependent drawing afresh: one that no longer draws leaves none behind.
+    if (! areaPx && ! Detail::VerifierPaintDropsRequests())
+        host._clipDependentExtents = ControlHost::ClipDependentExtents{};
+}
+
+bool PaintExtentAccess::MissesClip(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& extent) noexcept
+{
+    if (! host._paintClipBounded)
+        return false;
+    const D2D1_RECT_F box  = TransformBox(transform, extent);
+    const D2D1_RECT_F clip = host._paintClipDip;
+    return ! (box.left < clip.right && clip.left < box.right && box.top < clip.bottom && clip.top < box.bottom);
+}
+
+bool PaintExtentAccess::ClipEnclosedBy(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+{
+    if (! host._paintClipBounded || transform._12 != 0.0f || transform._21 != 0.0f)
+        return false;
+    // The clip's pixels must each lie wholly inside the rectangle, where an antialiased clip to it covers them fully. That holds
+    // only while the paint clip is whole pixels (a region rectangle, the surface): after an outer viewport narrowed it to a
+    // fractional edge, its edge pixels are partly covered, and an inner antialiased clip covers them less again (the finding
+    // D1), so the inner clip is pushed.
+    const float scale      = PixelScale(host);
+    const D2D1_RECT_F box  = TransformBox(transform, rect);
+    const D2D1_RECT_F clip = host._paintClipDip;
+    const auto pixel       = [scale](float dip, float& snapped) noexcept
+    {
+        const float px = dip * scale;
+        snapped        = std::round(px);
+        return std::abs(px - snapped) <= 1.0f / 1024.0f;
+    };
+    float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+    if (! pixel(clip.left, left) || ! pixel(clip.top, top) || ! pixel(clip.right, right) || ! pixel(clip.bottom, bottom))
+        return false;
+    return left >= std::ceil(box.left * scale) && top >= std::ceil(box.top * scale) && right <= std::floor(box.right * scale) &&
+           bottom <= std::floor(box.bottom * scale);
+}
+
+void PaintExtentAccess::NarrowTextBound(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+{
+    // W9.5, the invariant of a retained string's place: a region rectangle that meets _paintTextBoundPx makes every control whose
+    // scope narrowed it paint (none of them is culled), so a string still shown there is drawn again. It holds because the
+    // bound is a subset of what the cull compares with the region: the same box (TransformBox of the same rectangle under the
+    // same world transform, which MissesClip and IntersectClip use too; under a rotation or skew the cull also takes the
+    // axis-aligned box of the transformed rectangle, so the bound is that box as well), each edge rounded inward to whole
+    // device pixels. Every pixel of the bound lies wholly inside the box, so a region that meets the bound shares a whole pixel
+    // with it, and the cull's strict comparison in DIPs meets it by at least that pixel, whatever its float rounding. A bound a
+    // pixel too small only delays a release; one a pixel too large would release a string its control still shows.
+    const D2D1_RECT_F box = TransformBox(transform, rect);
+    const float scale     = PixelScale(host);
+    RECT& bound           = host._paintTextBoundPx;
+    const float edges[]   = {box.left * scale, box.top * scale, box.right * scale, box.bottom * scale};
+    for (const float edge : edges)
+        if (! std::isfinite(edge))
+        {
+            bound = RECT{}; // a box the cull cannot place: the string it holds is on screen nowhere a region is known to meet
+            return;
+        }
+    const auto inward = [](float value) noexcept { return static_cast<LONG>(std::clamp(value, -1.0e9f, 1.0e9f)); };
+    bound.left        = (std::max)(bound.left, inward(std::ceil(edges[0])));
+    bound.top         = (std::max)(bound.top, inward(std::ceil(edges[1])));
+    bound.right       = (std::min)(bound.right, inward(std::floor(edges[2])));
+    bound.bottom      = (std::min)(bound.bottom, inward(std::floor(edges[3])));
+    if (bound.right < bound.left)
+        bound.right = bound.left;
+    if (bound.bottom < bound.top)
+        bound.bottom = bound.top;
+}
+
+RECT PaintExtentAccess::PaintingControlPixels(const ControlHost& host) noexcept
+{
+    // The cull compares the control's Extent, under the world transform its parent paints it with, with the paint clip. Each
+    // paint starts at the identity, and the transforms the walk sets between the root and a control are the ScrollPanel
+    // offsets and viewports, which MapToView applies too, and a PageHost's slide, during which MapToView refuses. The box is
+    // rounded outward to whole device pixels, so a sliver of a control under one pixel still has a place, but an edge counts a
+    // pixel only when the box covers more than kSliver of it: a region that meets the place then shares at least that much of
+    // a pixel with the box, which the cull's comparison in DIPs meets whatever its float rounding, and paints the control.
+    constexpr float kSliver      = 1.0f / 64.0f;
+    const Control* const control = host._paintingControl;
+    D2D1_RECT_F box{};
+    if (! control || ! ViewExtent(host, *control, true, box))
+        return RECT{};
+    const float scale   = PixelScale(host);
+    const float edges[] = {box.left * scale, box.top * scale, box.right * scale, box.bottom * scale};
+    for (const float edge : edges)
+        if (! std::isfinite(edge))
+            return RECT{};
+    const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+    const RECT place{clampPx(std::floor(edges[0] + kSliver), host._widthPx),
+                     clampPx(std::floor(edges[1] + kSliver), host._heightPx),
+                     clampPx(std::ceil(edges[2] - kSliver), host._widthPx),
+                     clampPx(std::ceil(edges[3] - kSliver), host._heightPx)};
+    return place.right > place.left && place.bottom > place.top ? place : RECT{};
+}
+
+void PaintExtentAccess::IntersectClip(ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+{
+    // A ScrollPanel's viewport: text below it is culled against it whatever region paints (W9.5).
+    NarrowTextBound(host, transform, rect);
+    if (! host._paintClipBounded)
+        return;
+    const D2D1_RECT_F box  = TransformBox(transform, rect);
+    const D2D1_RECT_F clip = host._paintClipDip;
+    host._paintClipDip =
+        D2D1::RectF((std::max)(clip.left, box.left), (std::max)(clip.top, box.top), (std::min)(clip.right, box.right), (std::min)(clip.bottom, box.bottom));
+    if (host._paintClipDip.right < host._paintClipDip.left)
+        host._paintClipDip.right = host._paintClipDip.left;
+    if (host._paintClipDip.bottom < host._paintClipDip.top)
+        host._paintClipDip.bottom = host._paintClipDip.top;
+}
+
+void PaintExtentAccess::NoteTextInk(ControlHost& host, const D2D1_RECT_F& inkDip) noexcept
+{
+    if (! host._paintingControl || ! host._paintingLimitBounded || host._paintingInkEscaped)
+        return;
+    const D2D1_RECT_F limit = host._paintingLimitDip;
+    if (inkDip.left >= limit.left && inkDip.top >= limit.top && inkDip.right <= limit.right && inkDip.bottom <= limit.bottom)
+        return;
+    host._paintingInkEscaped = true;
+}
+
+void PaintExtentAccess::NoteTextInk(ControlHost& host, IDWriteTextLayout* layout, D2D1_POINT_2F origin) noexcept
+{
+    if (! layout || ! host._paintingControl || ! host._paintingLimitBounded || host._paintingInkEscaped)
+        return;
+    DWRITE_OVERHANG_METRICS overhang{};
+    if (FAILED(layout->GetOverhangMetrics(&overhang)))
+    {
+        NoteUnknownTextInk(host);
+        return;
+    }
+    NoteTextInk(host,
+                D2D1::RectF(origin.x - overhang.left,
+                            origin.y - overhang.top,
+                            origin.x + layout->GetMaxWidth() + overhang.right,
+                            origin.y + layout->GetMaxHeight() + overhang.bottom));
+}
+
+void PaintExtentAccess::NoteUnknownTextInk(ControlHost& host) noexcept
+{
+    if (host._paintingControl && host._paintingLimitBounded)
+        host._paintingInkEscaped = true;
+}
+
+size_t PaintExtentAccess::CachedExtents(const Control& control) noexcept
+{
+    const auto* panel = dynamic_cast<const Panel*>(&control);
+    return panel && panel->_paintExtent.valid ? 1u : 0u;
+}
+
+void PaintExtentAccess::DropCachedExtent(Control& control) noexcept
+{
+    if (const auto* panel = dynamic_cast<const Panel*>(&control))
+        panel->_paintExtent = Panel::PaintExtent{};
+}
+
+PaintExtentAccess::ClipScope::ClipScope(ControlHost& clipHost) noexcept
+    : host(clipHost),
+      clip(clipHost._paintClipDip),
+      textBound(clipHost._paintTextBoundPx),
+      bounded(clipHost._paintClipBounded)
+{
+}
+
+PaintExtentAccess::ClipScope::~ClipScope()
+{
+    host._paintClipDip     = clip;
+    host._paintTextBoundPx = textBound;
+    host._paintClipBounded = bounded;
+}
+
+void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) noexcept
+{
+    // With regions off nothing is culled, as before W4.10. The text bound starts unbounded at the root of each paint (W9.5).
+    host._paintTextBoundPx = RECT{LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX};
+    host._paintClipDip     = clipDip;
+    host._paintClipBounded = Detail::PaintRegionsEnabled() && ! Detail::g_paintVerificationActive;
+}
+
+PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept
+    : host(paintingHost),
+      lifetime(control._lifetimeToken),
+      outerControl(paintingHost._paintingControl),
+      outerLimit(paintingHost._paintingLimitDip),
+      outerTextBound(paintingHost._paintTextBoundPx),
+      outerBounded(paintingHost._paintingLimitBounded),
+      outerEscaped(paintingHost._paintingInkEscaped)
+{
+    host._paintingControl    = &control;
+    host._paintingInkEscaped = false;
+    // Nothing below an undeclared control is culled: its Paint may draw its children into another target, through an effect
+    // or at a place the world transform does not say.
+    if (! IsDeclared(control) && host._paintClipBounded)
+    {
+        clipSuspended          = true;
+        outerClipBounded       = true;
+        host._paintClipBounded = false;
+    }
+    // W9.5: a control that clips its text inside its bounds (kClipsText) is culled against its own extent, which its text may
+    // overrun: the strings it draws have their place on screen bounded by that extent (NarrowTextBound).
+    if ((control._paintFlags & kClipsText) != 0u)
+    {
+        D2D1_RECT_F extent{};
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (dc && OwnExtent(host, control, extent))
+        {
+            D2D1_MATRIX_3X2_F transform{};
+            dc->GetTransform(&transform);
+            NarrowTextBound(host, transform, extent);
+        }
+    }
+    // The frame verifier's reference paint keeps no ink escape: a control the frame culled must not change state through it.
+    if (Detail::g_paintVerificationActive) [[unlikely]]
+    {
+        host._paintingLimitBounded = false;
+        return;
+    }
+    // The limit is the control's bounds plus its declared reach; an undeclared or unbounded control escapes nothing.
+    const bool wasEscaped      = (control._paintFlags & kInkEscaped) != 0u;
+    control._paintFlags        = static_cast<uint8_t>(control._paintFlags & ~kInkEscaped);
+    host._paintingLimitBounded = (control._paintFlags & kClipsText) == 0u && OwnExtent(host, control, host._paintingLimitDip);
+    control._paintFlags        = static_cast<uint8_t>(control._paintFlags | (wasEscaped ? kInkEscaped : 0u));
+}
+
+PaintExtentAccess::PaintingScope::~PaintingScope()
+{
+    const Control* const control = host._paintingControl;
+    if (control && host._paintingLimitBounded && ! lifetime.expired())
+    {
+        const bool escaped    = host._paintingInkEscaped;
+        const bool wasEscaped = (control->_paintFlags & kInkEscaped) != 0u;
+        if (escaped != wasEscaped)
+        {
+            control->_paintFlags = static_cast<uint8_t>(escaped ? (control->_paintFlags | kInkEscaped) : (control->_paintFlags & ~kInkEscaped));
+            ExtentChanged(*control);
+            if (escaped)
+            {
+                // Newly escaping: a region computed with its bounded extent may miss its ink; the frame repaints the view.
+                host._paintInkEscapedNew = true;
+                ++Detail::Work().frame.inkEscapes;
+            }
+        }
+    }
+    if (clipSuspended)
+        host._paintClipBounded = outerClipBounded;
+    host._paintingControl      = outerControl;
+    host._paintingLimitDip     = outerLimit;
+    host._paintTextBoundPx     = outerTextBound;
+    host._paintingLimitBounded = outerBounded;
+    host._paintingInkEscaped   = outerEscaped;
+}
+
+PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Control& control) noexcept : host(overlayHost)
+{
+    if (! IsDeclared(control) && host._paintClipBounded)
+    {
+        clipSuspended          = true;
+        host._paintClipBounded = false;
+    }
+}
+
+PaintExtentAccess::OverlayScope::~OverlayScope()
+{
+    if (clipSuspended)
+        host._paintClipBounded = true;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void Detail::GetReferencePaintDropsForTest(uint64_t& requests, uint64_t& invalidations) noexcept
+{
+    requests      = g_referencePaintDroppedRequests.load(std::memory_order_relaxed);
+    invalidations = g_referencePaintDroppedInvalidations.load(std::memory_order_relaxed);
+}
+
+uint64_t Detail::GetReferencePaintDroppedWholeFramesForTest() noexcept
+{
+    return g_referencePaintDroppedWholeFrames.load(std::memory_order_relaxed);
+}
+
+PaintExtentAccess::VerificationScope::VerificationScope(ControlHost& host) noexcept
+    : _host(host),
+      _work(Detail::Work()),
+      _region(host._paintRegion),
+      _inkEscapedNew(host._paintInkEscapedNew),
+      _brushAges(),
+      _formatAges(),
+      _layouts(),
+      _transitionBrushes(0u),
+      _transitionBrushesUsed(host._transitionBrushesUsed)
+{
+    _observer = Detail::GetPaintObserverForTest(_observerContext);
+    Detail::SetPaintObserverForTest(nullptr, nullptr);
+    // Swapped, not copied: the reference paint finds empty caches and fills its own, which the end releases.
+    _brushAges.reserve(host._brushCache.size());
+    for (const auto& [key, entry] : host._brushCache)
+        _brushAges.emplace_back(key, entry.lastUse);
+    std::ranges::sort(_brushAges);
+    _formatAges.reserve(host._configuredTextFormats.size());
+    for (const auto& [key, entry] : host._configuredTextFormats)
+        _formatAges.emplace_back(key, entry.lastUse);
+    _layouts.swap(host._textLayoutCache);
+    _transitionBrushes.swap(host._transitionBrushes);
+    host._transitionBrushesUsed       = 0u;
+    Detail::g_paintVerificationActive = true;
+}
+
+PaintExtentAccess::VerificationScope::~VerificationScope()
+{
+    Detail::g_paintVerificationActive = false;
+    std::erase_if(_host._brushCache,
+                  [this](auto& entry)
+    {
+        const auto found = std::ranges::lower_bound(_brushAges, entry.first, {}, &std::pair<uint32_t, uint64_t>::first);
+        if (found == _brushAges.end() || found->first != entry.first)
+            return true;
+        entry.second.lastUse = found->second;
+        return false;
+    });
+    for (const auto& [key, lastUse] : _formatAges)
+        if (const auto found = _host._configuredTextFormats.find(key); found != _host._configuredTextFormats.end())
+            found->second.lastUse = lastUse;
+    _host._textLayoutCache.swap(_layouts);
+    _host._transitionBrushes.swap(_transitionBrushes);
+    _host._transitionBrushesUsed = _transitionBrushesUsed;
+    _host._paintRegion           = _region;
+    _host._paintInkEscapedNew    = _inkEscapedNew;
+    Detail::SetPaintObserverForTest(_observer, _observerContext);
+    Detail::Work() = _work;
+}
+#endif
 
 Control::~Control()
 {
@@ -1277,24 +3191,38 @@ WindowHostCursorKind Control::ResolveCursorKind(ControlHost& /*host*/, D2D1_POIN
     return WindowHostCursorKind::Default;
 }
 
+// Attributed invalidations (W4.10): the control's painted extent, with what it paints below it, joins its host's paint region.
+// An undeclared or unbounded extent, or a host the control is not attached to, repaints the whole view.
 void Control::Invalidate(ControlHost& host) const
 {
-    host.Invalidate();
+    // A control that reports every change of its record repaints with nothing undeclared for UI Automation (W8.2).
+    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+    PaintExtentAccess::Invalidate(host, *this);
+}
+
+void InvalidateCaretFlip(ControlHost& host, const Control& control, const D2D1_RECT_F* inkDip) noexcept
+{
+    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(control));
+    if (inkDip)
+        PaintExtentAccess::InvalidateInk(host, control, *inkDip);
+    else
+        PaintExtentAccess::Invalidate(host, control);
 }
 
 void Control::RequestInvalidate() const noexcept
 {
     if (_host)
     {
-        _host->Invalidate();
+        const AttestedInvalidation reported(_host, ReportsOwnAccessibilityChanges(*this));
+        PaintExtentAccess::Invalidate(*_host, *this);
     }
 }
 
-void Control::InvalidateMeasure() noexcept
+bool LayoutScopeAccess::MarkMeasureAncestorsPending(Control& first) noexcept
 {
     ++Detail::Work().layout.measureInvalidations;
     bool hasLayoutOwner = false;
-    for (Control* control = this; control; control = control->_parent)
+    for (Control* control = &first; control; control = control->_parent)
     {
         ++control->_measureRevision;
         if (control->_intrinsicLayoutEnabled)
@@ -1302,15 +3230,182 @@ void Control::InvalidateMeasure() noexcept
             control->_intrinsicAllocationRetryUsed = false;
             control->_intrinsicLayoutPending       = true;
             hasLayoutOwner                         = true;
+            LayoutScopeAccess::MarkPending(*control);
         }
     }
+    return hasLayoutOwner;
+}
+
+void Control::InvalidateMeasure() noexcept
+{
+    const bool hasLayoutOwner = LayoutScopeAccess::MarkMeasureAncestorsPending(*this);
     // Geometry moves only when the next preparation arranges it, and SetBounds then advances the interaction revision.
     // Until then input keeps meeting the geometry on screen, so an edit (a validation message, a multiline field's text)
     // neither drops the next key nor cancels a press.
     if (hasLayoutOwner && _host)
     {
         _host->_pendingIntrinsicLayout = true;
-        _host->Invalidate();
+        // The layout it asks for moves controls through SetBounds, which adds what moves; until then this control's paint.
+        PaintExtentAccess::Invalidate(*_host, *this);
+    }
+}
+
+void LayoutScopeAccess::InvalidateMeasureOfAssignment(Control& control) noexcept
+{
+    ControlHost* const host = control._host;
+    // A detached control, a root, or one with no intrinsic owner above it has no layout to spare: today's eager path.
+    bool ownerAbove = false;
+    for (const Control* ancestor = control._parent; ancestor && ! ownerAbove; ancestor = ancestor->_parent)
+        ownerAbove = ancestor->_intrinsicLayoutEnabled;
+    if (! host || ! ownerAbove || ! Detail::LayoutScopePruningEnabled())
+    {
+        control.InvalidateMeasure();
+        return;
+    }
+    if ((control._layoutFlags & kMeasureDeferred) == 0u)
+    {
+        try
+        {
+            if (host->_deferredMeasures.capacity() == 0u)
+                host->_deferredMeasures.reserve(kDeferredMeasureCapacity);
+            if (host->_deferredMeasures.size() >= kDeferredMeasureCapacity)
+            {
+                control.InvalidateMeasure();
+                return;
+            }
+            host->_deferredMeasures.push_back({&control, GetControlLifetimeToken(control)});
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+        static_cast<void>(TakeMeasureSnapshot(control));
+        control._layoutFlags = static_cast<uint8_t>(control._layoutFlags | kMeasureDeferred);
+    }
+    ++Detail::Work().layout.measureInvalidations;
+    ++control._measureRevision;
+    if (control._intrinsicLayoutEnabled)
+    {
+        control._intrinsicAllocationRetryUsed = false;
+        control._intrinsicLayoutPending       = true;
+        MarkPending(control);
+    }
+    // The resolution runs at the next preparation: ask for one, as the eager path does for a control below an owner. A
+    // preparation pass that is running resolves it before the walk enters its next child or when it ends, and takes another
+    // turn if it left an owner pending (PreparePendingPageLayout).
+    host->_pendingIntrinsicLayout = true;
+    PaintExtentAccess::Invalidate(*host, control);
+}
+
+const Control* LayoutScopeAccess::TopmostIncompleteAncestor(const Control& control) noexcept
+{
+    const Control* incomplete = nullptr;
+    for (const Control* ancestor = control._parent; ancestor; ancestor = ancestor->_parent)
+        if (IsArrangementIncomplete(*ancestor))
+            incomplete = ancestor;
+    return incomplete;
+}
+
+// One queue entry, taken out of the queue: level by level, a control whose FlexPanel never reads its measure (a declared size),
+// or (`check`) whose results are unchanged under every constraint the current layout consumed from it, stops the propagation;
+// otherwise its parent's revision moves and the parent is checked. Below an owner whose latest arrangement did not succeed
+// nothing is a cutoff point: the propagation reaches that owner, which is laid out again, as the eager invalidation does on any
+// change below it. Returns whether application code may have run. It can change the tree or destroy any control, so
+// recheck lifetimes before reading anything held across the call.
+bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool check) noexcept
+{
+    bool ran         = false;
+    Control* control = &entry;
+    // The topmost incomplete ancestor, found once per entry; the levels below it are not checked. While it is set no check runs,
+    // so no application code can destroy it before the propagation reaches it.
+    const Control* incomplete = TopmostIncompleteAncestor(*control);
+    while (control)
+    {
+        if (control == incomplete)
+            incomplete = nullptr;
+        const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*control);
+        bool cutoff                       = Detail::LayoutCutoffUncheckedForTest();
+        if (! cutoff && ! incomplete)
+            cutoff = IsArrangedAtDeclaredSize(*control);
+        if (! cutoff && ! incomplete && check)
+        {
+            bool measured = false;
+            cutoff        = MeasureUnchanged(*control, host, measured);
+            ran           = ran || measured;
+        }
+        // Application code may have run: the control's lifetime first, then everything read again.
+        if (lifetime.expired())
+            return ran;
+        if (cutoff)
+        {
+            ++Detail::Work().layout.measureCutoffs;
+            return ran;
+        }
+        if (control->_host != &host)
+            return ran;
+        Control* const parent = control->_parent;
+        if (! parent)
+            return ran;
+        const bool snapshot = TakeMeasureSnapshot(*parent);
+        ++parent->_measureRevision;
+        if (parent->_intrinsicLayoutEnabled)
+        {
+            parent->_intrinsicAllocationRetryUsed = false;
+            parent->_intrinsicLayoutPending       = true;
+            MarkPending(*parent);
+            host._pendingIntrinsicLayout = true;
+        }
+        if (! snapshot)
+        {
+            // No complete record of what the parent was asked: everything above it is invalidated as before.
+            if (Control* const grandparent = parent->_parent)
+            {
+                if (check)
+                {
+                    ran = true; // An embedded preparation callback can run even when the cutoff measured nothing.
+                    grandparent->InvalidateMeasure();
+                }
+                // A revision read can run inside layout and cannot invoke the preparation callback. The assignment
+                // already requested preparation and marked its paint; any geometry that layout changes adds its own damage.
+                else if (MarkMeasureAncestorsPending(*grandparent))
+                    host._pendingIntrinsicLayout = true;
+            }
+            return ran;
+        }
+        control = parent;
+    }
+    return ran;
+}
+
+bool LayoutScopeAccess::HasQueuedAtOrBelow(const ControlHost& host, const Control& control) noexcept
+{
+    for (const ControlHost::DeferredMeasure& entry : host._deferredMeasures)
+        if (! entry.lifetime.expired() && entry.control && entry.control->_host == &host)
+            for (const Control* at = entry.control; at; at = at->_parent)
+                if (at == &control)
+                    return true;
+    return false;
+}
+
+void LayoutScopeAccess::ResolveBelowWithoutChecks(ControlHost& host, const Control& control) noexcept
+{
+    // Entries are taken out from the back, as Resolve does; no application code runs, so the indices stay valid.
+    for (size_t index = host._deferredMeasures.size(); index-- > 0u;)
+    {
+        if (index >= host._deferredMeasures.size())
+            continue;
+        ControlHost::DeferredMeasure& entry = host._deferredMeasures[index];
+        Control* const queued               = entry.lifetime.expired() ? nullptr : entry.control;
+        bool below                          = false;
+        for (const Control* at = queued; at && ! below; at = at->_parent)
+            below = at == &control;
+        if (! below)
+            continue;
+        host._deferredMeasures.erase(host._deferredMeasures.begin() + static_cast<std::ptrdiff_t>(index));
+        if ((queued->_layoutFlags & kMeasureDeferred) == 0u || queued->_host != &host)
+            continue;
+        queued->_layoutFlags = static_cast<uint8_t>(queued->_layoutFlags & ~kMeasureDeferred);
+        static_cast<void>(PropagateEntry(host, *queued, false));
     }
 }
 
@@ -1326,9 +3421,13 @@ void Control::RequestIntrinsicLayout() noexcept
     {
         _intrinsicAllocationRetryUsed = false;
         _intrinsicLayoutPending       = true;
+        LayoutScopeAccess::MarkPending(*this);
         if (_host)
         {
             _host->_pendingIntrinsicLayout = true;
+            // A layout request: what the layout then changes reaches UI Automation through each child's SetBounds, which
+            // marks it (W8.2), so the repaint that asks for the layout is a declared one.
+            const AttestedInvalidation layout(_host);
             _host->Invalidate();
         }
     }
@@ -1348,6 +3447,7 @@ void Control::RequestContentPreparation(bool requestWake) const noexcept
     if (! _contentPreparationEnabled)
         return;
     _contentPreparationState = ContentPreparationState::Pending;
+    LayoutScopeAccess::MarkPending(*this);
     if (_host)
     {
         _host->_pendingContentPreparation = true;
@@ -1374,6 +3474,7 @@ void Control::RequestVisualContentPreparation(bool requestWake) const noexcept
     if (! _visualPreparationEnabled)
         return;
     _visualPreparationPending = true;
+    LayoutScopeAccess::MarkPending(*this);
     if (_host)
     {
         _host->_pendingVisualPreparation = true;
@@ -1449,7 +3550,25 @@ void Control::PropagateHost(ControlHost* host) noexcept
         --previousHost->_unreportedHitControls;
         _hitTestReporting = static_cast<uint8_t>(_hitTestReporting & ~kHitTestCounted);
     }
+    // W4.10: a tree change makes every cached painted extent of both hosts stale (both repaint whole frames above).
+    if (previousHost)
+        ++previousHost->_paintTopologyRevision;
+    if (host)
+    {
+        ++host->_paintTopologyRevision;
+        PaintExtentAccess::Resolve(*this);
+    }
+    else
+        _paintKind = static_cast<uint8_t>(PaintKind::Unresolved);
     _host = host;
+    // W6.3: a queued invalidation belonged to the previous host (the eager InvalidateMeasure below replaces it), and work
+    // marked below this control is reached from its new ancestors.
+    LayoutScopeAccess::Forget(*this);
+    if (LayoutScopeAccess::IsPending(*this) && _parent)
+    {
+        LayoutScopeAccess::ClearPending(*this);
+        LayoutScopeAccess::MarkPending(*this);
+    }
     if (host && std::exchange(_tickRequestPending, false))
         host->RequestAnimationOnce(*this);
     if (host && ! IsHitTestReported())
@@ -1488,6 +3607,13 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
     // control hears it the same way: once, after it stands in its final place, and only when a value differs. A child
     // that inherits what its parent already has, and a host being torn down, announce nothing. Snapshot the previous
     // values before callbacks can retire the old parent; this operation reads only the new parent chain.
+    // W4.10: a move within one host leaves its host unchanged but the panels' painted extents stale.
+    // Topology repaints the whole view.
+    if (_parent != parent && _host)
+    {
+        ++_host->_paintTopologyRevision;
+        PaintExtentAccess::MarkFull(*_host);
+    }
     _parent = parent;
     if (parent || host)
     {

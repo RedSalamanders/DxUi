@@ -88,8 +88,9 @@ inline constexpr SplitTableScenario splitTables[] = {
 template <typename Check> inline void CheckSplitTable(const MarkdownSyntax& syntax, const SplitTableScenario& scenario, Check&& check)
 {
     const auto& nodes    = syntax.Nodes();
-    const auto paragraph = std::ranges::find_if(
-        nodes, [&](const auto& node) { return node.block.kind == MarkdownBlockKind::Paragraph && syntax.Slice(node.block.source) == scenario.paragraph; });
+    const auto paragraph = std::ranges::find_if(nodes, [&](const auto& node) {
+        return node.block.kind == MarkdownBlockKind::Paragraph && syntax.SliceInBlock(node.block.source) == scenario.paragraph;
+    });
     check(paragraph != nodes.end(), "earlier paragraph retains its exact source and EOL");
     if (paragraph == nodes.end())
         return;
@@ -97,36 +98,37 @@ template <typename Check> inline void CheckSplitTable(const MarkdownSyntax& synt
     if (paragraph->nextSibling >= nodes.size())
         return;
     const auto& table = nodes[paragraph->nextSibling];
-    check(table.block.kind == MarkdownBlockKind::Table && table.parent == paragraph->parent && syntax.Slice(table.block.source) == scenario.table,
+    check(table.block.kind == MarkdownBlockKind::Table && table.parent == paragraph->parent && syntax.SliceInBlock(table.block.source) == scenario.table,
           "only the final paragraph line becomes the source-exact table header");
 }
 template <typename Check> inline void CheckReferencePrefix(const MarkdownSyntax& syntax, Check&& check)
 {
     const auto& nodes     = syntax.Nodes();
     const auto definition = std::ranges::find_if(nodes, [](const auto& node) { return node.block.kind == MarkdownBlockKind::ReferenceDefinition; });
-    check(definition != nodes.end() && syntax.Slice(definition->block.source) == L"> [a]: /u\n", "definition owns its line and not the next quote prefix");
+    check(definition != nodes.end() && syntax.SliceInBlock(definition->block.source) == L"> [a]: /u\n",
+          "definition owns its line and not the next quote prefix");
     if (definition == nodes.end())
         return;
     check(definition->nextSibling < nodes.size(), "definition has its following paragraph sibling");
     if (definition->nextSibling >= nodes.size())
         return;
     const auto& paragraph = nodes[definition->nextSibling];
-    check(paragraph.block.kind == MarkdownBlockKind::Paragraph && syntax.Slice(paragraph.block.source) == L"> text\n" &&
-              syntax.Slice(paragraph.block.content) == L"text",
+    check(paragraph.block.kind == MarkdownBlockKind::Paragraph && syntax.SliceInBlock(paragraph.block.source) == L"> text\n" &&
+              syntax.SliceInBlock(paragraph.block.content) == L"text",
           "residual paragraph owns the following physical prefix and its own content");
 }
 template <typename Check> inline void CheckReferencePrefixesCrLf(const MarkdownSyntax& syntax, Check&& check)
 {
     const auto& nodes = syntax.Nodes();
     const auto first  = std::ranges::find_if(nodes, [](const auto& node) { return node.block.kind == MarkdownBlockKind::ReferenceDefinition; });
-    check(first != nodes.end() && syntax.Slice(first->block.source) == L"> [a]: /u\r\n", "first definition ends before the next CRLF quote prefix");
+    check(first != nodes.end() && syntax.SliceInBlock(first->block.source) == L"> [a]: /u\r\n", "first definition ends before the next CRLF quote prefix");
     if (first == nodes.end() || first->nextSibling >= nodes.size())
     {
         check(false, "first definition has a second sibling");
         return;
     }
     const auto& second = nodes[first->nextSibling];
-    check(second.block.kind == MarkdownBlockKind::ReferenceDefinition && syntax.Slice(second.block.source) == L"> [b]: /v\r\n",
+    check(second.block.kind == MarkdownBlockKind::ReferenceDefinition && syntax.SliceInBlock(second.block.source) == L"> [b]: /v\r\n",
           "second definition retains exactly its own physical line");
     if (second.nextSibling >= nodes.size())
     {
@@ -134,8 +136,8 @@ template <typename Check> inline void CheckReferencePrefixesCrLf(const MarkdownS
         return;
     }
     const auto& paragraph = nodes[second.nextSibling];
-    check(paragraph.block.kind == MarkdownBlockKind::Paragraph && syntax.Slice(paragraph.block.source) == L"> text\r\n" &&
-              syntax.Slice(paragraph.block.content) == L"text",
+    check(paragraph.block.kind == MarkdownBlockKind::Paragraph && syntax.SliceInBlock(paragraph.block.source) == L"> text\r\n" &&
+              syntax.SliceInBlock(paragraph.block.content) == L"text",
           "residual paragraph retains its CRLF quote prefix after consecutive definitions");
 }
 struct Scenario
@@ -242,11 +244,13 @@ template <typename Check> inline void CheckSyntax(const MarkdownSyntax& syntax, 
         ++count;
         check(syntax.Profile() == MarkdownProfile::RichMarkdown && node.parent == 0u && node.block.source.first == 0u,
               "metadata is a RichMarkdown document-start leaf, never a nested or later block");
-        check(node.frontMatterKind == scenario.kind && node.block.closed == scenario.closed && syntax.Slice(node.block.content) == scenario.content,
+        check(node.frontMatterKind == scenario.kind && node.block.closed == scenario.closed && syntax.SliceInBlock(node.block.content) == scenario.content,
               "metadata language, incomplete-input state and fence-excluding content match independent expectations");
-        check(syntax.Source().substr(node.block.source.last) == scenario.after && node.firstChild == MarkdownNoNode && node.firstInline == MarkdownNoNode,
+        std::wstring after(0u, L' ');
+        check(syntax.Slice({node.block.source.last, syntax.Source().size()}, after) == scenario.after && node.firstChild == MarkdownNoNode &&
+                  node.firstInline == MarkdownNoNode,
               "metadata has no Markdown descendants and does not capture the following document");
-        check(syntax.Slice(node.block.info) == (scenario.kind == MarkdownFrontMatterKind::Yaml ? L"---" : L"+++"),
+        check(syntax.SliceInBlock(node.block.info) == (scenario.kind == MarkdownFrontMatterKind::Yaml ? L"---" : L"+++"),
               "metadata opener range excludes only the optional BOM");
     }
     const bool expected = syntax.Profile() == MarkdownProfile::RichMarkdown && scenario.kind != MarkdownFrontMatterKind::None;
@@ -309,7 +313,7 @@ template <typename Check> inline void CheckSyntax(const MarkdownSyntax& syntax, 
               "footnote marker, raw label and body ranges belong to their source-owning container");
         if (! labels.empty())
             labels += L'\n';
-        labels += syntax.Slice(node.label);
+        labels += syntax.SliceInBlock(node.label);
         for (auto parent = node.parent; parent != MarkdownNoNode; parent = syntax.Nodes()[parent].parent)
             check(syntax.Nodes()[parent].block.kind != MarkdownBlockKind::FootnoteDefinition, "footnote definitions do not recursively nest");
     }
@@ -319,7 +323,7 @@ template <typename Check> inline void CheckSyntax(const MarkdownSyntax& syntax, 
               "footnote source order, exact label spelling and block grammar match independent fixtures");
         for (const auto& node : syntax.Nodes())
             if (node.block.kind == MarkdownBlockKind::ReferenceDefinition)
-                check(! syntax.Slice(node.label).starts_with(L"^"), "footnote syntax cannot leak into global ordinary link definitions");
+                check(! syntax.SliceInBlock(node.label).starts_with(L"^"), "footnote syntax cannot leak into global ordinary link definitions");
     }
     else
         check(labels.empty(), "CommonMark and GFM retain their existing grammar without footnote containers");
@@ -465,9 +469,9 @@ template <typename Check> inline void CheckFencedSource(const MarkdownSyntax& sy
 {
     check(syntax.Source() == FencedSource(scenario), "Mermaid fence retains exact raw definition and original EOLs");
     const auto& node = syntax.Nodes()[syntax.Nodes()[0u].firstChild];
-    check(node.block.kind == MarkdownBlockKind::FencedCode && node.block.closed && syntax.Slice(node.block.info) == L"mermaid",
+    check(node.block.kind == MarkdownBlockKind::FencedCode && node.block.closed && syntax.SliceInBlock(node.block.info) == L"mermaid",
           "native diagram definition remains an opaque source-owning code fence before renderer integration");
-    const auto body = syntax.Slice(node.block.content);
+    const auto body = syntax.SliceInBlock(node.block.content);
     check(body.starts_with(scenario.source), "Mermaid fence body retains every counted original source unit");
     NativeFlowchartParser parser;
     parser.Begin(body.substr(0u, scenario.source.size()), syntax.Revision());

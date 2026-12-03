@@ -402,7 +402,9 @@ records the independent readiness, viewport, allocation and source-coordinate ch
 For opt-in Subtle code blocks, applications can register `SetCodeTokenizer`
 and use `TokenizeBuiltinCode` for JSON, C-like languages, PowerShell or diff.
 Prepared bounded token spans change ink only. The Subtle frame shows a language
-badge and physical line numbers within the documented bounds. Register
+badge and physical line numbers within the documented bounds; their layouts are
+built once per distinct number and language and shared across fences and edits
+(a typed character builds none). Register
 `SetOnCodeCopyRequested` with a localized accessible name to expose pointer,
 keyboard and UIA copy intent; the callback receives counted rendered code and
 owns clipboard transport. All of these features still require the project's
@@ -413,6 +415,8 @@ perform document-wide side effects. `TokenizeBuiltinCode` returns at most
 `MaximumCodeTokens` (4,096) spans: a longer block keeps its first 4,096 spans
 coloured and the rest of its code in ordinary ink. A declined block or invalid returned token set keeps ordinary ink;
 an unexpected exception escaping the tokenizer takes the host fatal path.
+Registering a tokenizer prepares its colouring and repaints the editor. Call the setter again after changing the rules used
+by an existing tokenizer, including a plain function. Clearing an absent tokenizer leaves the settled view alone.
 Content remains usable while later visual requests prepare other visible blocks.
 List marker ink uses the parser's exact source token range, so nested, ordered,
 quoted and task-list prefixes stay aligned with their original UTF-16 offsets.
@@ -561,12 +565,12 @@ Held documents remain immutable. Queries and coalesced requests do not advance
 work or start a worker.
 
 Keep one builder per edited document: each `Begin` after an edit builds only the
-top-level blocks the edit touched and copies the unchanged blocks before and after
-them from the current publication, shifted. Building then costs the edited block,
-but the copy still touches the whole document (every element, its strings and the
-display text), so an edit is cheaper than a rebuild yet not yet proportional to the
-edited block; removing the copy is remaining work. The result is the same document
-a fresh builder would produce. Footnotes, an edited link reference definition, front matter or
+top-level blocks the edit touched and shares the unchanged blocks before and after
+them with the current publication: no element, string or display unit of them is
+copied, only a few kilobytes of index. A block is shared only when the parse kept
+its stored block (so keep one parser per document as well); a parse from another
+parser shares nothing and builds every block again. The result is the same document
+a fresh builder would produce, block identities included. Footnotes, an edited link reference definition, front matter or
 abbreviation definition, a scoped source block and the other cases listed in the
 [contract](../Specs/UI/UI_ControlsAndLayout.md#block-incremental-semantic-projection)
 build the whole document. `Clear` (or a new builder) always starts from scratch.
@@ -1104,18 +1108,21 @@ or preparing the clone does not change the original. Full shared scheduling,
 complete Markdown/extensions and platform/performance acceptance remain pending.
 
 The implementation reserves one of its 128 geometry slots for a canonical whole-layout
-compatibility cache. The qualified positioned-line implementation prepends an invisible
-origin line inside noninitial DirectWrite layouts. Its private UTF-16 units never
-enter source/display mappings or text-service content. DirectWrite calculates
-real lines in document coordinates and draws every chunk at the same origin.
-Reuse requires the same origin: height-changing edits can rebuild the dependent
-suffix. Inexact origin lines and empty displayed suffixes retain whole geometry
-to preserve terminal-font behavior.
-An explicit Source line-height multiplier uses translated chunks instead of a
-synthetic origin line, so ordinary edits reuse unchanged same-origin geometry.
-Drawing, carets, hit tests and selection rectangles use the same translation;
-whole-layout work remains visible in the existing diagnostics. Rich v0 uniform
-spacing keeps its mixed-style compatibility path.
+compatibility cache. Each chunk is laid out at its own origin and placed at the sum
+of the heights of the chunks before it; carets, hit tests, selection rectangles and
+drawing add that offset. Line tops follow the exact sum of the line heights (within 1/64 DIP
+below 2^17 DIP), where one whole layout drifts slightly through single-precision accumulation. An
+unchanged chunk is reused wherever it moves, so typing or pressing Enter re-lays at
+most the chunks that contain the edit. An explicit line-height multiplier, in Source
+and Rich alike, uses the same chunks, spaced with the whole document's largest font
+size. An empty displayed suffix retains whole geometry to preserve terminal-font
+behavior. The editor names its viewport while it prepares: chunks it shows (plus one
+viewport of overscan) are laid first and painted before any off-screen chunk is laid,
+whether the document is new, reflowed or edited. Until the rest is laid the editor's
+geometry is not current: caret, selection, find, scrolling, UI Automation and text-input
+rectangles wait as for any pending preparation, and the first visible line keeps its place.
+Long documents can differ from one whole layout by a device pixel where that layout's own
+single-precision line tops have drifted.
 `UsesWholeGeometry()`, `UsesWholeRaster()` and the separate whole-layout preparation,
 reuse and source-unit statistics make that work visible. Prefix indexing remains
 linear in line count. Positioned lines pass all three x64 profiles and ARM64
@@ -1179,7 +1186,26 @@ remain supported. These are logical work/capacity bounds, not timing guarantees.
 
 `DxUi/MarkdownSyntax.h` starts the owned parser independently of the v0 renderer.
 It retains exact Unicode source, root block ranges, a container/leaf tree and an
-independent complete lexical partition. Block recognition covers nested/lazy
+independent complete lexical partition. Since API revision 6 the source is a
+`TextSequence` and each collection a `RecordSequence` (`DxUi/RichRecords.h`):
+records come back by value with absolute offsets and indices (keep a copy or the
+index, never the address of an element), their strings are views borrowed from
+the parse, and `SliceInBlock(range)` reads a record's own
+range in place while `Slice(range, buffer)` reads any range (see
+[upgrade](upgrade.md#markdown-syntax-records-read-on-demand)). A parse stores its
+source and records per top-level block, and a parse after an edit shares, by
+pointer, every block the edit cannot change with the parse before it; a range is
+one stored piece exactly when it lies in one root block, so `Slice` returns a view
+there and assembles in the caller's buffer across blocks. Inside the library only
+the command planner assembles such ranges (into storage it owns, valid while it
+lives); every non-throwing command admission reads units in place and cannot
+assemble. The index over N stored blocks keeps at most ceil(N / 32) + 1 leaves
+of up to 64 blocks and a root of one 64-byte entry per leaf, so an edit rewrites
+one or two leaves and the root: a few KiB on `FX8` (the 24 KiB per keystroke is
+committed for `FX8`), but about 67 KiB on the most adversarial document at the
+cap (65,528 blank lines, 1,024 leaves). A block keeps its parse's text buffer only
+when it uses at least half of it, so the text a publication keeps alive is at
+most twice its live text plus the text of its last full parse. Block recognition covers nested/lazy
 quotes and lists, tight/loose and empty items, headings, thematic breaks,
 indented/fenced code, seven HTML forms and multiline reference definitions. Original
 delimiters, trivia, unknown constructs, mixed line endings and entity spellings
@@ -1253,10 +1279,14 @@ editor->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::CommonMark03
 // Continue the host's ordinary preparation turns. This query never drains them.
 if (auto syntax = editor->GetMarkdownSyntax())
 {
-    auto exactSource = syntax->Source(); // Borrow while retaining syntax.
-    const auto& rootBlocks = syntax->Blocks();
-    const auto& nodes = syntax->Nodes(); // nodes[0] is the document root.
+    auto exactSource = syntax->Source(); // A TextSequence: borrow while retaining syntax.
+    auto rootBlocks  = syntax->Blocks(); // Record sequences, held by value.
+    auto nodes       = syntax->Nodes();  // nodes[0] is the document root.
     auto documentIdentity = syntax->DocumentIdentity();
+    // A node's own range lies in one top-level block: read it in place.
+    auto firstBlock = nodes[0].firstChild != DxUi::RichText::MarkdownNoNode
+                          ? syntax->SliceInBlock(nodes[nodes[0].firstChild].block.source)
+                          : std::wstring_view{};
 }
 // Optional analysis can be disabled without editing source or history.
 editor->SetMarkdownAnalysisProfile(std::nullopt);
@@ -1282,10 +1312,11 @@ new IDs, and no unbounded syntax history is retained. An edit reparses from the
 top-level block that encloses it (unchanged blocks before it count only when an
 unchanged blank line or a closed front-matter fence ends them) to the first
 unchanged top-level block the new parse reaches with no container, paragraph,
-fence or table still open; unchanged top-level blocks are copied with their inline content and identities, and front
+fence or table still open; every other top-level block is the previous parse's own block, shared with its inline content
+and identities and not copied, and front
 matter is validated again only when its envelope may have changed. The result is
-always identical to parsing the new text from scratch; a change to the link
-reference definitions reparses every paragraph's inlines. Per-line transitions, paragraph
+always identical to parsing the new text from scratch; a change to a link reference
+definition or a footnote label parses the whole text again. Per-line transitions, paragraph
 finalization and tree compaction remain indivisible; step budgets are not hard
 latency guarantees.
 `BlockStatistics()` reports deterministic prefix inspection and container closure
@@ -1838,7 +1869,13 @@ task numbering stays visible. Subtle code language badges and line numbers use f
 Adjacent labeled links reserve measured text space between boxes and use that corridor directly in LR/RL/TB/BT
 diagrams. Branching links also reserve cross-axis room between sibling boxes. Dense joins that mix fan-in and
 fan-out retain distinct exterior label lanes, as do other complex routes. Subtle table cells have ten-DIP side insets
-when space permits; inline-code chips add three DIP at each text endpoint in native layout metrics.
+when space permits; inline-code chips add three DIP at each text endpoint in native layout metrics. A Subtle table's
+column measurements are kept from one preparation to the next while the table's top-level block is reused unchanged:
+typing outside a table or resizing the editor then does not measure its cells again (a resize lays out only the cells at
+their new widths). Editing the table or changing its font, DPI, direction or presentation measures it again, and so does
+a table that holds an image, a formula or a diagram, a table whose top-level block was rebuilt (another item of the list
+that holds it, or the table becoming the first block of the document), and any step after a publication that was never
+laid out.
 
 Task markers use the current theme accent, with foreground ink in high contrast. Set
 `RichTextEditorAppearance::strikeCompletedTasks` (or `RichText::LayoutOptions::strikeCompletedTasks`) to opt into
@@ -2141,7 +2178,9 @@ Flowchart node styles support `stroke-width:1px` through `3px`,
 `style ID`, a named `classDef` with `class ID name` or `ID:::name`, or
 `classDef default`; definitions may follow their use. Lists of identifiers and
 classes are supported. `linkStyle N` or `linkStyle default` applies width, dash
-and stroke to existing edges. Author colors are used only when their text and
+and stroke to existing edges. An edge is stroked as one path through its bends, so a
+dashed edge's pattern runs on around a corner and a thick edge is joined there.
+Author colors are used only when their text and
 outline contrast is sufficient; high contrast and selection use theme colors.
 Translucent or separately shaded surfaces also retain theme colors when their
 backdrop is not known to the prepared color context.
@@ -2225,6 +2264,32 @@ font size and DPI.
 
 A published SemanticDocument provides Headings() for source-ordered outline entries
 and ResolveHeadingFragment() for the same fragment targets used by the editor.
+Since API revision 6 its records (`Elements()`, `Paragraphs()`, `Headings()`,
+`Navigation()`, `Diagnostics()`, `Runs()`, `SourceRuns()`) are `RecordSequence`
+values read on demand, element and heading strings are views borrowed from the
+publication, and `Map()` is a `SemanticDisplayMap` whose display text is a
+`TextSequence`: read a range with `DisplayText(range, buffer)` and the source
+through `Syntax()->Source()` (see
+[upgrade](upgrade.md#semantic-document-records-and-display-map-read-on-demand)).
+A publication keeps its records, display text and spans as one immutable block per top-level block, shared with the
+publications before and after it, and a record or a string view it hands out stays valid while you hold the publication
+(or, for a parse, the `MarkdownSyntax`): hold the `std::shared_ptr`, not a pointer into it, and read records through the
+sequences, by value. A record read costs more than an array element (in Release on the 65,280-unit `FX8` document about
+48 ns per element in order, 6 ns per display unit, 76 ns per display-to-source and 264 ns per source-to-display query):
+read in order through one sequence or iterator you keep for the loop, which remembers its block, rather than calling
+`Elements()` again for each read, which searches the block index every time; the publication itself keeps no reading
+position, so a held publication is read from any thread. A keystroke's cost grows with the top-level block that encloses it, not with the document: the parse
+reads a window from that block to the first one it can stop at, and the build rebuilds the edited block. On the `FX8`
+typing fixture (a 7,936-unit and a 65,280-unit document) a one-character insert or an Enter press builds only the edited
+block, copies no element and no display unit, copies at most 24 KiB into the publication and at most 24 KiB beyond the
+blocks it parses again, and parses a window of blocks, not the document. The 24 KiB is committed for `FX8`; at the
+editor's cap the index that every edit rewrites grows with the number of blocks (68 to 71 KB per insert for about 65,500
+one-line blocks). A keystroke in one large block costs in proportion to that block: in the last item of one list of 3,001
+items (52,900 units) it parses the whole list, about 12 to 16 ms in Release. An edit that changes a link reference
+definition, a footnote label or the spelling of a footnote reference parses and builds the whole document, and so does
+the first open: a keystroke in a definition of a document of 15,000 one-letter paragraphs takes about 40 ms in Release,
+and about 5 ms on the 65,280-unit `FX8` document with three definitions. These figures hold whether or not a definition
+is followed by text in its paragraph ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W7.1/README.md), section 8).
 `TryBuildHeadingTableOfContents()` returns Markdown links without changing the document and reports capacity
 refusal at the display-unit limit without replacing its output.
 

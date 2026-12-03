@@ -170,7 +170,7 @@ void TestRichTextEditorDocumentExchangeRetainsIndependentHistory()
                 ! native->GetSemanticDocument(),
             "equal numeric revisions in another document cannot expose old syntax or semantic objects");
     RenderEditor(window);
-    Require(native->GetSemanticDocument() && native->GetSemanticDocument()->Map().Source() == L"# Beta" && equalRevision.Text() == L"# Alpha" &&
+    Require(native->GetSemanticDocument() && native->GetSemanticDocument()->Syntax()->Source() == L"# Beta" && equalRevision.Text() == L"# Alpha" &&
                 ! native->CanUndo(),
             "replacement binding prepares its own source without adding an Undo entry");
 }
@@ -1191,8 +1191,10 @@ void TestRichTextEditorNativeCompatibilityWorkIsReported()
     raw->SetAppearance(appearance);
     RenderEditor(window);
     const auto whole = raw->DebugGetState();
-    Require(whole.layoutReady && whole.wholeGeometryFallback && whole.wholeLayoutsPrepared > 0u && whole.wholeLayoutSourceUnits == raw->GetText().size(),
-            "native editor reports actual whole-layout geometry work when custom line height requires compatibility placement");
+    // W7.3: a custom line height lays the same position-independent chunks instead of one whole layout.
+    Require(whole.layoutReady && ! whole.wholeGeometryFallback && ! whole.wholeRasterFallback && whole.wholeLayoutsPrepared == 0u &&
+                whole.retainedGeometryChunks > 1u,
+            "native editor lays bounded chunks, not a whole layout, when a custom line height applies");
 }
 void TestRichTextEditorNativeChunkReuseAndRetirement()
 {
@@ -1225,6 +1227,84 @@ void TestRichTextEditorNativeChunkReuseAndRetirement()
     raw->SetViewMode(ViewMode::Source);
     RenderEditor(window);
     Require(raw->DebugGetState().reusedGeometryChunks == 0u && raw->GetText() == seed, "source mode retires rich geometry without rewriting source");
+}
+// Finding D3 (W7.3): while a viewport-first (partial) publication is shown, nothing positions or answers from its
+// stale or estimated geometry. The layout is not current: caret, range and visible-line queries for text services and UI
+// Automation answer pending, scroll-into-view (find, reveal) fabricates no geometry, keyboard navigation that needs
+// geometry and pointer selection wait, and the preparation completes within bounded owner turns. A non-activated native
+// window; no focus is taken.
+void TestRichTextEditorNativeViewportFirstWindowRefusesStaleGeometry()
+{
+    std::wstring seed;
+    for (size_t line = 0u; line < 640u; ++line) // below the 65,536-unit document cap
+        seed += L"Line " + std::to_wstring(line) + L" carries enough ordinary words to wrap at narrow widths in source mode.\r\n";
+    AttachedHostWindow window;
+    auto root    = std::make_unique<Panel>();
+    auto* editor = root->AddChild<RichTextEditor>(seed);
+    auto bounds  = window.Host().GetClientBoundsDip();
+    editor->SetBounds(bounds);
+    window.Host().SetRoot(std::move(root));
+    editor->SetViewMode(ViewMode::Source);
+    RenderEditor(window);
+    Require(editor->DebugGetState().layoutReady && editor->DebugGetState().retainedGeometryChunks > 20u, "the editor lays a many-chunk document");
+    const auto middle = seed.find(L'\n', seed.size() / 2u) + 1u; // a line start, never inside a CRLF
+    editor->SetSelection({middle, middle});
+    Require(editor->SetScrollOffsetDip(editor->DebugGetState().contentHeightDip * 0.5f), "scroll to the middle");
+    RenderEditor(window);
+    const auto scrolled = editor->DebugGetState().scrollOffsetDip;
+    // A typography change reflows every chunk; the viewport is published first and the rest stays pending.
+    auto appearance            = editor->GetAppearance();
+    appearance.bodyFontSizeDip = 17.25f;
+    appearance.codeFontSizeDip = 16.75f;
+    editor->SetAppearance(appearance);
+    const DxUi::Detail::WorkCounterScope counters;
+    for (size_t turn = 0u; turn < 64u && counters.Delta().rich.viewportPublications == 0u; ++turn)
+        Require(window.Host().RenderInitialFrameForShow(), "one owner preparation turn");
+    const auto partial = editor->DebugGetState();
+    std::cout << "viewport-first editor: publications=" << counters.Delta().rich.viewportPublications
+              << " offscreenFirst=" << counters.Delta().rich.offscreenChunksLaidFirst << " chunksLaid=" << counters.Delta().rich.chunksLaid
+              << " pending=" << partial.preparationPending << " ready=" << partial.layoutReady << '\n';
+    Require(counters.Delta().rich.viewportPublications == 1u && counters.Delta().rich.offscreenChunksLaidFirst == 0u && partial.preparationPending &&
+                ! partial.layoutReady,
+            "the editor shows a partial publication while the rest of the reflow is pending");
+    const auto selection = editor->GetSelection();
+    Require(! editor->TryGetTextInputCaretRect(window.Host(), selection.caret) && ! editor->TryGetTextInputRangeRects(window.Host(), 0u, 4u) &&
+                ! editor->GetVisibleSourceRange(window.Host()) && ! editor->GetSourceVisualLineRanges(window.Host()),
+            "text services and UI Automation get pending answers, not stale rectangles");
+    Require(! editor->ScrollSourceRangeIntoView(window.Host(), seed.size() - 4u, seed.size(), true) &&
+                editor->DebugGetState().scrollOffsetDip == partial.scrollOffsetDip,
+            "scroll into view (find, reveal) fabricates no position from stale or estimated geometry");
+    static_cast<void>(editor->OnKeyDown(window.Host(), VK_NEXT, 0u));
+    Require(editor->GetSelection() == selection && editor->DebugGetState().scrollOffsetDip == partial.scrollOffsetDip,
+            "Page Down does not move the caret or the view by stale geometry");
+    static_cast<void>(editor->OnMouseDown(window.Host(), D2D1::Point2F(40.0f, 200.0f), false, 0u));
+    static_cast<void>(editor->OnMouseUp(window.Host(), D2D1::Point2F(40.0f, 200.0f), false, 0u));
+    Require(editor->GetSelection() == selection, "a pointer press selects nothing from stale geometry");
+    // Ctrl+End needs no geometry to move the caret; revealing it waits for completion.
+    static_cast<void>(editor->OnKeyDown(window.Host(), VK_END, MK_CONTROL));
+    Require(editor->DebugGetState().scrollOffsetDip == partial.scrollOffsetDip, "the reveal waits for complete geometry");
+    // The window cannot stay pending: bounded owner turns complete it.
+    RenderEditor(window);
+    const auto complete = editor->DebugGetState();
+    Require(complete.layoutReady && ! complete.preparationPending && editor->TryGetTextInputCaretRect(window.Host(), editor->GetSelection().caret),
+            "the reflow completes and geometry answers again");
+    std::cout << "viewport-first native window: scrolled=" << scrolled << " partialScroll=" << partial.scrollOffsetDip
+              << " completeScroll=" << complete.scrollOffsetDip << " caret=" << editor->GetSelection().caret << " of " << editor->GetText().size() << '\n';
+
+    const auto viewport = editor->TryGetTextInputViewportRect();
+    const auto caret    = editor->TryGetTextInputCaretRect(window.Host(), middle);
+    Require(viewport && caret && editor->SetScrollOffsetDip(complete.scrollOffsetDip + caret->top - viewport->top + 2.0f),
+            "scroll the middle source line just partly outside the viewport");
+    const auto before      = editor->GetVisibleSourceRange(window.Host());
+    const auto beforeCaret = editor->TryGetTextInputCaretRect(window.Host(), middle);
+    Require(before && before->first == middle && beforeCaret, "the viewport is anchored to the middle source line before the width change");
+    bounds.right = bounds.left + (bounds.right - bounds.left) * 0.45f;
+    editor->SetBounds(bounds);
+    RenderEditor(window);
+    const auto after      = editor->GetVisibleSourceRange(window.Host());
+    const auto afterCaret = editor->TryGetTextInputCaretRect(window.Host(), middle);
+    Require(after && after->first == middle && afterCaret && std::abs(afterCaret->top - beforeCaret->top) <= 0.125f,
+            "an anchored width reflow keeps the first visible source line in the same part of the viewport");
 }
 void TestRichTextEditorNativeCooperativePreparation()
 {
@@ -1807,7 +1887,7 @@ void TestRichTextEditorNativeFlowchartRenderingAndFallbacks()
         Require(syntax != nullptr, "native Mermaid source preparation completes");
         NativeFlowchartTests::CheckFencedSource(*syntax, scenario, Require);
         const auto semantic = editor->GetAcknowledgedSemanticDocument(window.Host());
-        Require(semantic && semantic->Syntax() == syntax && semantic->Map().Source() == source && editor->GetText() == source && ! editor->CanUndo(),
+        Require(semantic && semantic->Syntax() == syntax && semantic->Syntax()->Source() == source && editor->GetText() == source && ! editor->CanUndo(),
                 "native graph rendering/fallback retains exact definition and history");
         Require(scenario.outcome == RichText::Detail::FlowchartOutcome::Prepared ? ! RichText::Detail::SemanticExtensionAccess::Diagrams(*semantic).empty()
                                                                                  : semantic->Map().Display() == NativeFlowchartTests::LiteralDisplay(scenario),
@@ -1990,7 +2070,7 @@ void TestRichTextEditorNativeFootnoteResolutionAndSourceEdits()
         const auto semantic = editor->GetAcknowledgedSemanticDocument(window.Host());
         if (semantic)
             FootnoteResolutionTests::CheckSemantic(*semantic, Require);
-        return semantic && semantic->Syntax() == syntax && semantic->Map().Source() == syntax->Source();
+        return semantic && semantic->Syntax() == syntax && semantic->Syntax()->Source() == syntax->Source();
     },
                                                  Require);
     FootnoteResolutionTests::ExerciseNavigation(*editor, window.Host(), [&] { RenderEditor(window); }, Require, MK_CONTROL, MK_SHIFT);
@@ -2495,21 +2575,39 @@ void TestRichTextEditorCodeFenceColorsFirstTokenBudget()
     auto* editor = owned.get();
     editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
     editor->SetMarkdownRenderingEnabled(true);
-    editor->SetCodeTokenizer([](std::wstring_view language, std::wstring_view text, std::vector<CodeToken>& output)
-    { return TokenizeBuiltinCode(language, text, output); });
+    static thread_local bool keepOneToken = false;
+    const auto restorePolicy              = wil::scope_exit([]() noexcept { keepOneToken = false; });
+    const auto tokenize                   = +[](std::wstring_view language, std::wstring_view text, std::vector<CodeToken>& output)
+    {
+        if (! TokenizeBuiltinCode(language, text, output))
+            return false;
+        if (keepOneToken && output.size() > 1u)
+            output.resize(1u);
+        return true;
+    };
+    editor->SetCodeTokenizer(tokenize);
     window.Host().SetRoot(std::move(owned));
     editor->SetText(L"```cpp\n" + code + L"\n```\n");
-    // Code ink is optional visual preparation; drain it as pixel assertions do.
-    for (unsigned turn = 0u; turn < 1024u; ++turn)
+    const auto prepareCodeInk = [&]
     {
-        RenderEditor(window);
-        window.PumpMessages();
-        if (! editor->DebugGetState().codeInkPreparationPending)
-            break;
-    }
+        for (unsigned turn = 0u; turn < 1024u; ++turn)
+        {
+            RenderEditor(window);
+            window.PumpMessages();
+            if (! editor->DebugGetState().codeInkPreparationPending)
+                break;
+        }
+    };
+    prepareCodeInk();
     const auto debug = editor->DebugGetState();
     Require(! debug.codeInkPreparationPending && debug.codeInkRangeCount == MaximumCodeTokens,
             "the editor colors the first 4,096 tokens of an oversized fence");
+    keepOneToken = true;
+    editor->SetCodeTokenizer(tokenize);
+    prepareCodeInk();
+    const auto refreshed = editor->DebugGetState();
+    Require(! refreshed.codeInkPreparationPending && refreshed.codeInkRangeCount == 1u,
+            "setting the same function again recolors the fence with its updated rules");
 }
 } // namespace
 
@@ -2546,6 +2644,7 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorNativeChunkReuseAndRetirement);
     DXUI_RUN_TEST(TestRichTextEditorNativeCompatibilityWorkIsReported);
     DXUI_RUN_TEST(TestRichTextEditorNativeCooperativePreparation);
+    DXUI_RUN_TEST(TestRichTextEditorNativeViewportFirstWindowRefusesStaleGeometry);
     DXUI_RUN_TEST(TestRichTextEditorNativeMessageSchedulingAndFailure);
     DXUI_RUN_TEST(TestRichTextEditorNativeDenseSourceAndSplitScheduling);
     DXUI_RUN_TEST(TestRichTextEditorNativeHostVisibilityAndZeroHeight);

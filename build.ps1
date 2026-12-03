@@ -327,7 +327,7 @@ if ($ProductionOnly) {
     $arguments[4] = if ($target -eq 'Build') { '/t:DxUi' } else { "/t:DxUi:$target" }
 }
 if ($partialBuild) {
-    $arguments[4]='/t:' + (($selectedProjects | ForEach-Object { $_.Replace('.','_')+':'+$target }) -join ';')
+    $arguments[4]=Get-ScopedMSBuildTargetArgument $selectedProjects $target
     Write-Host "Selected native target union: $($selectedProjects -join ', ')"
 }
 if ($Analyze) {

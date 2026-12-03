@@ -1,4 +1,5 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls.Tests.PerformanceFixtures.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support/WorkCounters.h"
 
@@ -3900,6 +3901,7 @@ void RunTreeTests()
     DXUI_RUN_TEST(TestTreeInitialActionReportsSelection);
     DXUI_RUN_TEST(TestTreeExpansionAnimatesWhenTheDelegatePublishes);
     DXUI_RUN_TEST(TestTreeLargeExpansionSkipsAnimation);
+    DXUI_RUN_TEST(TestTreeNominalTextBoxDrawsTheSamePixelsOnWindowHost);
     DXUI_RUN_TEST(TestTreeFocusRequestContainsAThrowingDelegate);
     DXUI_RUN_TEST(TestTreePointerRechecksTheModelAfterFocusCallbacks);
     DXUI_RUN_TEST(TestTreeUnhandledKeysLeaveAnEmptySelectionAlone);

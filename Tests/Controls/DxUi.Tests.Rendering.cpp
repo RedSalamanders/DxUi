@@ -721,7 +721,9 @@ void TestGridPaintedLayoutsAreThoseOfItsVisibleCells()
         const auto fresh        = grid->DebugGetTextLayoutStatistics();
         std::cout << "Grid holds, " << kind << " " << rowCount << "x" << columnCount << " distinct cells at " << rowHeight << " DIP rows (" << drawnCells
                   << " drawn cells): " << describe(fresh) << '\n';
-        Require(fresh.retainedLayouts == drawnCells, "a painting grid keeps one value layout per cell it drew");
+        // The values hold a line break, so a single-line cell's capture is refused and it keeps its layout (W9.4).
+        Require(fresh.retainedLayouts + fresh.glyphRunCells == drawnCells && (multiline || fresh.glyphRunRefusals == fresh.retainedLayouts),
+                "a painting grid keeps one entry per cell it drew: a layout, or a single-line cell's glyph runs");
         Require((fresh.displayCapacity > 0u) == multiline, "only multiline cells with an omitted tail use the tail table");
         // Scrolling through every row leaves the layouts of the cells then in view only, not those of the rows it passed.
         size_t mostLayouts = 0u;
@@ -730,7 +732,7 @@ void TestGridPaintedLayoutsAreThoseOfItsVisibleCells()
             grid->DebugSetScrollOffsets(static_cast<float>(row) * rowHeight, 0.0f);
             static_cast<void>(CaptureAttachedHostWindowBitmap(window, "painted grid, scrolled"));
             const auto scrolled = grid->DebugGetTextLayoutStatistics();
-            mostLayouts         = std::max({mostLayouts, scrolled.retainedLayouts, scrolled.displayLayouts});
+            mostLayouts         = std::max({mostLayouts, scrolled.retainedLayouts + scrolled.glyphRunCells, scrolled.displayLayouts});
         }
         const auto scrolled = grid->DebugGetTextLayoutStatistics();
         std::cout << "Grid holds, " << kind << " " << rowCount << "x" << columnCount << " after scrolling through every row: " << describe(scrolled) << '\n';
@@ -744,8 +746,9 @@ using GridLayoutStatistics = DxUi::Grid::GridDebugTextLayoutStatistics;
 // Nothing left: no layout in either table, no table entry, no string storage and no ellipsis sign.
 void RequireNoRetainedGridLayouts(const GridLayoutStatistics& statistics, const char* context)
 {
-    Require(statistics.retainedLayouts == 0u && statistics.displayLayouts == 0u && statistics.capacity == 0u && statistics.displayCapacity == 0u &&
-                statistics.textUnits == 0u && statistics.tableBytes == 0u && ! statistics.ellipsis,
+    Require(statistics.retainedLayouts == 0u && statistics.glyphRunCells == 0u && statistics.glyphRunSpares == 0u && statistics.glyphRunBytes == 0u &&
+                statistics.displayLayouts == 0u && statistics.capacity == 0u && statistics.displayCapacity == 0u && statistics.textUnits == 0u &&
+                statistics.tableBytes == 0u && ! statistics.ellipsis,
             context);
 }
 
@@ -859,8 +862,9 @@ void TestGridReleasesItsLayoutsWhenItStopsPainting()
                 static_cast<void>(CaptureAttachedHostWindowBitmap(window, "grid scrolled a row and back"));
             }
             const auto held = scene.grid->DebugGetTextLayoutStatistics();
-            require(held.retainedLayouts == cold.retainedLayouts && held.retainedLayouts > 0u && held.capacity > 0u && held.textUnits > 0u &&
-                        held.tableBytes > 0u && (held.displayCapacity > 0u) == multiline && held.ellipsis == multiline,
+            require(held.retainedLayouts == cold.retainedLayouts && held.glyphRunCells == cold.glyphRunCells &&
+                        held.retainedLayouts + held.glyphRunCells > 0u && held.capacity > 0u && held.textUnits > 0u && held.tableBytes > 0u &&
+                        (held.displayCapacity > 0u) == multiline && held.ellipsis == multiline,
                     "a painted grid holds layouts and their storage");
 
             step.stop(scene);
@@ -877,7 +881,8 @@ void TestGridReleasesItsLayoutsWhenItStopsPainting()
             const auto shown       = CaptureAttachedHostWindowBitmap(window, "grid painting again");
             const auto rebuilt     = scene.grid->DebugGetTextLayoutStatistics();
             require(rebuilt.layoutCreations - beforePaint.layoutCreations == cold.layoutCreations, "painting again lays out only what its first paint did");
-            require(rebuilt.retainedLayouts == cold.retainedLayouts && rebuilt.capacity == cold.capacity && rebuilt.displayCapacity == cold.displayCapacity,
+            require(rebuilt.retainedLayouts == cold.retainedLayouts && rebuilt.glyphRunCells == cold.glyphRunCells && rebuilt.capacity == cold.capacity &&
+                        rebuilt.displayCapacity == cold.displayCapacity,
                     "painting again keeps the layouts of what it shows in tables of the size its first paint needed");
             require(shown.bgraPixels == first.bgraPixels, "painting again draws the pixels of the first paint");
             static_cast<void>(CaptureAttachedHostWindowBitmap(window, "grid repainted"));
@@ -2909,6 +2914,13 @@ void TestAttachedHostInitialRootChildBatchesAreBoundedAndResetScoped()
         Require(batched.Host().DebugGetInitialRootChildBatchFlushCount() == 8u, "warm repaint adds no batch flushes");
 
         const RECT dirty{4, 4, 28, 28};
+        // W3.6: captures render without presenting, so the chain's first presented frame comes now; it is full, whatever
+        // its dirty rectangle, and repeats no batch submission.
+        const auto fullPresentsBeforeFirst = batched.Host().DebugGetFullPresentAttemptCount();
+        batched.Host().DebugRenderDirtyRectForTest(dirty);
+        Require(batched.Host().DebugGetFullPresentAttemptCount() == fullPresentsBeforeFirst + 1u &&
+                    batched.Host().DebugGetInitialRootChildBatchFlushCount() == 8u,
+                "the first presented frame after captures is full and repeats no batch submission");
         const auto partialPresentsBefore = batched.Host().DebugGetPartialPresentAttemptCount();
         const auto fullPresentsBefore    = batched.Host().DebugGetFullPresentAttemptCount();
         const auto previousPresentResult = batched.Host().DebugGetLastPresentResult();
@@ -3275,6 +3287,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestPointerHitWindowUnreportedControlIsNeverReused);
     DXUI_RUN_TEST(TestPointerHitPlainLabelsAreNotPrepared);
     DXUI_RUN_TEST(TestPointerHitWindowCursorQueryUsesTheDeliveredPoint);
+    DXUI_RUN_TEST(TestPointerHitHeldMoveReusesItsCursorQuery);
     DXUI_RUN_TEST(TestPointerHitWindowReportsWhyReuseIsOff);
     DXUI_RUN_TEST(TestPointerHitLabelSubclassAndReplainedLabel);
     DXUI_RUN_TEST(TestFormatBrushCacheGatesOnWindowFixtures);
@@ -3291,6 +3304,40 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestRetainedTextLayoutsDrawWhatDrawTextDraws);
     DXUI_RUN_TEST(TestRetainedTextLayoutsKeyBoundAndLifetime);
     DXUI_RUN_TEST(TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowRegionPaintReleasesWhatLeftItsRegion);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsClippedTextStaysWhileANeighbourRepaints);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTextCutByTreeGridAndViewportsStaysOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTextCutByTreeGridAndViewportsStaysOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTextCutByTextControlsStaysOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTextCutByTextControlsStaysOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTextCutUnderTransformsAndAppClippingStaysOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTextCutUnderTransformsAndAppClippingStaysOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsRowsDrawnOutsideAViewportStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsSlidingTreeRowCreatesOneLayoutPerString);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsScrolledLabelsStayBoundedAt96Dpi);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsScrolledLabelsStayBoundedAt120Dpi);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsScrolledLabelsStayBoundedAt144Dpi);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsReversingScrolledLabelsStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowLabelsScrolledBy2Point6DipStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowLabelsScrolledBy7Point3DipStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowLabelsScrolledBy13DipStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowLabelsScrolledByAThirdOfADipStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowLabelsScrolledBackAndForthStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsLongRegionSessionsStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTreeWheelSessionStaysBoundedOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTreeWheelSessionStaysBoundedOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowGridWheelSessionStaysBoundedOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowGridWheelSessionStaysBoundedOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowRichTextScrollSessionStaysBoundedOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowRichTextScrollSessionStaysBoundedOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowOverscanRowsBesideARepaintingNeighbourStayBoundedOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowOverscanRowsBesideARepaintingNeighbourStayBoundedOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTreeHoverAndSelectionSessionStaysBoundedOnHwndSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowTreeHoverAndSelectionSessionStaysBoundedOnCompositionSwapChain);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsWindowRowsDrawnOutsideAViewportStayBounded);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsFailedRegionFrameReleasesNothing);
+    DXUI_RUN_TEST(TestRetainedTextLayoutsStringAtTwoPlacesLeavesByRegionsOfEach);
     DXUI_RUN_TEST(TestEmbeddedGraphicsRetirementPreservesApplicationBindings);
     DXUI_RUN_TEST(TestGridMultilineClampPreservesCompleteModelText);
     DXUI_RUN_TEST(TestGridMultilineShortRowsPaintClippedFirstLine);

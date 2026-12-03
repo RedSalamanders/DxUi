@@ -5,13 +5,17 @@
 // buffer read before the last Present still holds an older frame outside B. Read through the non-activating presented-image
 // capture of Support.Tests.PresentedWindowCapture.h on WARP and on the default hardware adapter, in both presentation modes.
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Support.Tests.DxgiAdapter.h"
+#include "Support.Tests.FrameVerifier.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 
 #include <d2d1_3.h>
 #include <dxgi1_6.h>
 
 #include <exception>
+#include <format>
 #include <sstream>
+#include <string>
 #include <thread>
 
 namespace PresentedFrameTests
@@ -226,9 +230,8 @@ struct AdapterIdentity
     std::string driverVersion;
 };
 
-[[nodiscard]] inline AdapterIdentity ReadAdapterIdentity(DxUi::ControlHost& host)
+[[nodiscard]] inline wil::com_ptr_nothrow<IDXGIAdapter1> ReadHostAdapter(DxUi::ControlHost& host)
 {
-    AdapterIdentity identity;
     ID2D1DeviceContext* const context = host.GetDeviceContext();
     Require(context != nullptr, "presented-frame host has a device context");
     wil::com_ptr_nothrow<ID2D1Device> device;
@@ -241,14 +244,20 @@ struct AdapterIdentity
     RequireSucceeded(dxgi->GetAdapter(adapter.put()), "read the presented-frame adapter");
     wil::com_ptr_nothrow<IDXGIAdapter1> adapter1;
     RequireSucceeded(adapter.query_to(adapter1.put()), "read the presented-frame adapter description");
+    return adapter1;
+}
+
+[[nodiscard]] inline AdapterIdentity ReadAdapterIdentity(DxUi::ControlHost& host)
+{
+    AdapterIdentity identity;
+    const auto adapter = ReadHostAdapter(host);
     DXGI_ADAPTER_DESC1 description{};
-    RequireSucceeded(adapter1->GetDesc1(&description), "read the presented-frame adapter identity");
+    RequireSucceeded(adapter->GetDesc1(&description), "read the presented-frame adapter identity");
     for (const wchar_t ch : std::wstring_view(description.Description))
         identity.description.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
     identity.vendorId = description.VendorId;
     identity.deviceId = description.DeviceId;
-    // The Microsoft Basic Render Driver (vendor 0x1414) is software whether or not it reports the flag.
-    identity.software = (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u || description.VendorId == 0x1414u;
+    identity.software = DxUi::TestSupport::IsSoftwareAdapter(description);
     LARGE_INTEGER umd{};
     if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
     {
@@ -368,7 +377,11 @@ inline Outcome RunPresentedFrameCase(bool forceWarp, DxUi::WindowHost::Presentat
     {
         PresentedWindowImage image;
         const uint64_t rendersBeforeCapture = host.DebugGetRenderCount();
-        const PresentedCaptureStatus status = WaitForPresentedFrame(window->Hwnd(), shown, image, RGB(kBackdrop.r, kBackdrop.g, kBackdrop.b));
+        // The frame marker can arrive before PrintWindow includes the GDI backdrop. Wait for both witnesses, then
+        // compare the entire image below, including pixels outside the dirty rectangle.
+        const auto ready = [&](const PresentedWindowImage& captured)
+        { return shown(captured) && (! composition || PixelIs(captured, kPaintedRight, 0, kBackdrop)); };
+        const PresentedCaptureStatus status = WaitForPresentedFrame(window->Hwnd(), ready, image, RGB(kBackdrop.r, kBackdrop.g, kBackdrop.b));
         // PrintWindow's WM_PAINT never reaches the host, so reading never renders or presents a frame of its own.
         Require(host.DebugGetRenderCount() == rendersBeforeCapture, "capturing the presented image never renders the window");
         if (status != PresentedCaptureStatus::Captured)
@@ -446,7 +459,21 @@ inline Outcome RunPresentedFrameCase(bool forceWarp, DxUi::WindowHost::Presentat
     // change (A returns to A0) leaves the presented A-only pixels at A1, and the comparison reports exactly those pixels.
     model.aChanged = false;
     model.bThird   = true;
-    host.DebugRenderDirtyRectForTest(kRectB);
+    {
+        // The window verifier (when the program has it on) reports exactly those pixels as stale in this frame.
+        const bool verifierOn = DxUi::Detail::GetPaintRegionVerificationForTest();
+        const FrameVerifier::Collecting collecting;
+        host.DebugRenderDirtyRectForTest(kRectB);
+        if (verifierOn)
+        {
+            const std::string expected =
+                std::format("{} pixels outside the region are stale",
+                            (kRectA.right - kRectA.left) * (kRectA.bottom - kRectA.top) - (kRectA.right - kRectB.left) * (kRectA.bottom - kRectB.top));
+            const auto& reports = FrameVerifier::Collecting::Reports();
+            Require(reports.size() == 1u && reports[0].find(expected) != std::string::npos,
+                    "the window verifier reports the missed change of A, and only it, in the frame that presents B");
+        }
+    }
     Require(host.DebugGetLastPresentResult() == S_OK, "the negative-control frame presents");
     const PresentedWindowImage presented3 =
         capture("the negative-control frame reaches the compositor", [&](const PresentedWindowImage& image) { return PixelIs(image, bX, bY, kB3); });

@@ -1,0 +1,91 @@
+W4.9 window frame verifier with the outside (stale) check: x64 Debug DxUi.ControlTests.exe --no-activate --suite=<suite>,
+one process per suite, DXUI_FRAME_VERIFY=report then DXUI_FRAME_VERIFY=0 back to back, 30 November 2026, shared machine.
+Rendering, NewControls, Tree, Grid and Animation from the first series; WindowHost and Control from the second (the first
+series' WindowHost off run stopped on the negative control fixed since).
+
+== DXUI_FRAME_VERIFY=report
+Rendering seconds 288.4
+  [W4.10-VERIFY] Rendering: verified 4469, mismatches 0
+  [W4.9-VERIFY] Rendering: reference paints dropped 2347 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Rendering: verified 541, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Control seconds 72.5
+  [W4.10-VERIFY] Control: verified 2546, mismatches 0
+  [W4.9-VERIFY] Control: reference paints dropped 35 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Control: verified 28, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+NewControls seconds 4.3
+  [W4.10-VERIFY] NewControls: verified 0, mismatches 0
+  [W4.9-VERIFY] NewControls: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] NewControls: verified 0, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Tree seconds 4.2
+  [W4.10-VERIFY] Tree: verified 0, mismatches 0
+  [W4.9-VERIFY] Tree: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Tree: verified 1, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Grid seconds 7
+  [W4.10-VERIFY] Grid: verified 0, mismatches 0
+  [W4.9-VERIFY] Grid: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Grid: verified 0, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+WindowHost seconds 369.4
+  [W4.10-VERIFY] WindowHost: verified 1227, mismatches 0
+  [W4.9-VERIFY] WindowHost: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] WindowHost: verified 20, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Animation seconds 52.1
+  [W4.10-VERIFY] Animation: verified 52, mismatches 0
+  [W4.9-VERIFY] Animation: reference paints dropped 7 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Animation: verified 17, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+== DXUI_FRAME_VERIFY=0
+Rendering seconds 268.5
+  [W4.10-VERIFY] Rendering: verified 60, mismatches 0
+  [W4.9-VERIFY] Rendering: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Rendering: verified 541, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Control seconds 41.7
+  [W4.10-VERIFY] Control: verified 0, mismatches 0
+  [W4.9-VERIFY] Control: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Control: verified 28, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+NewControls seconds 4.3
+  [W4.10-VERIFY] NewControls: verified 0, mismatches 0
+  [W4.9-VERIFY] NewControls: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] NewControls: verified 0, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Tree seconds 4.2
+  [W4.10-VERIFY] Tree: verified 0, mismatches 0
+  [W4.9-VERIFY] Tree: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Tree: verified 1, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Grid seconds 6.8
+  [W4.10-VERIFY] Grid: verified 0, mismatches 0
+  [W4.9-VERIFY] Grid: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Grid: verified 0, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+WindowHost seconds 417.2
+  [W4.10-VERIFY] WindowHost: verified 336, mismatches 0
+  [W4.9-VERIFY] WindowHost: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] WindowHost: verified 20, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0
+Animation seconds 52.9
+  [W4.10-VERIFY] Animation: verified 0, mismatches 0
+  [W4.9-VERIFY] Animation: reference paints dropped 0 schedule requests and 0 invalidations (program totals)
+  [W8.2-VERIFY] Animation: verified 17, mismatches 0
+  All DxUi tests passed.
+  [PUMP] lines: 0

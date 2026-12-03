@@ -1,11 +1,13 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.Internal.h"
+#include "DxUi.RetainedCaches.h"
 #include "TextClipboard.h"
 #include "TextStoreTarget.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -33,11 +35,14 @@
 #include <richedit.h>
 #include <windowsx.h>
 
+#include "DxUi.FramePacer.h"
 #include "DxUi.Typography.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/Diagnostics.h"
+#include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/NativeRendering.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/Trace.h"
 #include "Support/WindowMessages.h"
 
@@ -171,6 +176,86 @@ constexpr uint64_t kTooltipFallbackShowDelayMs = 500u;
 constexpr uint64_t kTooltipMinShowDelayMs      = 100u;
 constexpr uint64_t kTooltipMaxShowDelayMs      = 2500u;
 
+// Native callbacks can destroy their host before the operation that invoked them unwinds. Keep the
+// retirement marker on the owner thread's stack so a detach or a new object at the same address cannot reset it.
+class NativeHostCall final
+{
+public:
+    explicit NativeHostCall(const ControlHost& host) noexcept : _host(&host), _previous(_active)
+    {
+        _active = this;
+    }
+    NativeHostCall(const NativeHostCall&)            = delete;
+    NativeHostCall(NativeHostCall&&)                 = delete;
+    NativeHostCall& operator=(const NativeHostCall&) = delete;
+    NativeHostCall& operator=(NativeHostCall&&)      = delete;
+    ~NativeHostCall()
+    {
+        _active = _previous;
+    }
+
+    [[nodiscard]] bool IsAlive() const noexcept
+    {
+        return _host != nullptr;
+    }
+
+    static void Abandon(const ControlHost& host) noexcept
+    {
+        for (auto* call = _active; call; call = call->_previous)
+            if (call->_host == &host)
+                call->_host = nullptr;
+    }
+
+private:
+    static inline thread_local NativeHostCall* _active = nullptr;
+    const ControlHost* _host;
+    NativeHostCall* const _previous;
+};
+
+// W9.2 (Rendering_Win32Host.md, "Video memory"): the cap of Direct2D's texture caches on the thread's native device.
+constexpr UINT64 kNativeDirect2DTextureMemoryBytes = 32ull * 1024ull * 1024ull;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Tests only (SetUnseenVideoMemoryReleaseForTest): false keeps a minimized or hidden host's memory as before W9.2.
+thread_local bool unseenVideoMemoryRelease = true;
+// Tests only (SetNextCompositionContentResultForTest): the result the next composition content commit reports; S_OK: none.
+thread_local HRESULT t_nextCompositionContentResultForTest = S_OK;
+#else
+constexpr bool unseenVideoMemoryRelease = true;
+#endif
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// W4.9: what each window presents, as far as the window frame verifier knows it (Rendering_Win32Host.md, "Partial present", the
+// duty to invalidate): the image after the host's last S_OK present, built from the back buffer of each frame the verifier read
+// (all of it for a whole frame; the previous image with the region's rectangles replaced for a region frame). It is current
+// while `presents` equals the host's count of S_OK presents and the window and chain are the same; any other present, a chain
+// released or made again, or a presented frame the verifier did not read makes it unknown until the next whole frame.
+// The rectangles that present updated (all of it when `whole`) are kept too: the next Present1 copies them, outside its own
+// rectangles, from that image into the buffer it presents, and the rest of that buffer is what it held when the frame drew.
+struct PresentedRecord final
+{
+    const ControlHost* host = nullptr;
+    HWND hwnd               = nullptr;
+    const void* chain       = nullptr;
+    uint64_t presents       = 0u;
+    WindowHostBitmapCapture image;
+    std::array<RECT, 8u> rects{}; // ControlHost::kPaintRegionRects (asserted where it is written)
+    size_t rectCount = 0u;
+    bool whole       = true;
+};
+thread_local std::vector<PresentedRecord> t_presentedRecords;
+[[nodiscard]] PresentedRecord* FindPresentedRecord(const ControlHost* host) noexcept
+{
+    for (PresentedRecord& record : t_presentedRecords)
+        if (record.host == host)
+            return &record;
+    return nullptr;
+}
+void ErasePresentedRecord(const ControlHost* host) noexcept
+{
+    std::erase_if(t_presentedRecords, [host](const PresentedRecord& record) noexcept { return record.host == host; });
+}
+#endif
+
 struct SharedWindowHostGraphicsResources
 {
     wil::com_ptr_nothrow<ID3D11Device> d3dDevice;
@@ -184,7 +269,17 @@ struct SharedWindowHostGraphicsResources
     D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
     uint64_t generation            = 1u;
     uint32_t attachedHostCount     = 0u;
-    bool forceWarp                 = false;
+    uint32_t retiringFrameCount    = 0u;
+    // W2.4: EmbeddedHosts attached on the thread. While any is, the stack outlives the last native host (a retained resource:
+    // Rendering_Win32Host.md, "Shared device stack").
+    uint32_t embeddedHostCount = 0u;
+    bool lostForTest           = false;
+    bool forceWarp             = false;
+
+    [[nodiscard]] bool HasNativeUsers() const noexcept
+    {
+        return attachedHostCount != 0u || retiringFrameCount != 0u;
+    }
 };
 
 struct WindowHostDirtyRectMetrics
@@ -194,26 +289,57 @@ struct WindowHostDirtyRectMetrics
     uint64_t areaPx     = 0u;
 };
 
-[[nodiscard]] WindowHostDirtyRectMetrics ResolveWindowHostDirtyRectMetrics(const RECT* dirtyRectPx, UINT widthPx, UINT heightPx) noexcept
+// W4.9: what Render receives from WM_PAINT: "the paint region" (the update region was already folded into it). Any other
+// rectangle is folded first; nullptr renders the whole window.
+constexpr RECT kPaintRegionFrame{};
+
+// W4.9: why the next native frame is whole (ControlHost::_wholeFrameReason; one work counter each).
+namespace WholeFrame
 {
-    if (! dirtyRectPx || dirtyRectPx->left >= dirtyRectPx->right || dirtyRectPx->top >= dirtyRectPx->bottom)
-    {
-        return {};
-    }
+constexpr uint8_t kBufferReset   = 1u; // a new, resized or recovered swap chain: its buffers hold no presented frame
+constexpr uint8_t kDpi           = 2u;
+constexpr uint8_t kTextRendering = 3u;
+constexpr uint8_t kShown         = 4u; // a show after hide, a restore from minimized
+constexpr uint8_t kPresentFailed = 5u; // the previous present returned something other than S_OK
+constexpr uint8_t kUnpresented   = 6u; // a render drew into the back buffer and presented nothing
+constexpr uint8_t kTargetRead    = 7u; // a caller read the target (a capture)
+} // namespace WholeFrame
 
-    const auto dirtyWidthPx  = static_cast<UINT>(dirtyRectPx->right - dirtyRectPx->left);
-    const auto dirtyHeightPx = static_cast<UINT>(dirtyRectPx->bottom - dirtyRectPx->top);
-    if (dirtyWidthPx >= widthPx && dirtyHeightPx >= heightPx)
-    {
-        return {};
-    }
+// W9.2: what a message delivered while the host is inside its frame asked for, carried out when the frame has ended
+// (ControlHost::_frameEndWork, EndFrameInFlight).
+namespace FrameEndWork
+{
+constexpr uint8_t kReleaseHidden     = 1u << 0u; // ReleaseVideoMemoryWhileUnseen(L"hidden")
+constexpr uint8_t kReleaseMinimized  = 1u << 1u; // ReleaseVideoMemoryWhileUnseen(L"minimized")
+constexpr uint8_t kDiscardSize       = 1u << 2u; // DiscardSizeDependentResources (a zero size, a detach, a device loss)
+constexpr uint8_t kDiscardDevice     = 1u << 3u; // DiscardDeviceResources (a detach, a device loss)
+constexpr uint8_t kResetTarget       = 1u << 4u; // PrepareForSwapChainResize (a DPI change)
+constexpr uint8_t kRepaint           = 1u << 5u; // a nested render was refused: its region is painted by a frame of its own
+constexpr uint8_t kRetireSharedStack = 1u << 6u; // a detached frame still uses the shared device stack
+constexpr uint8_t kProcessExit       = 1u << 7u;
+// The frame in flight no longer paints what will be shown: it presents nothing.
+constexpr uint8_t kTeardown = kReleaseHidden | kReleaseMinimized | kDiscardSize | kDiscardDevice | kResetTarget;
+} // namespace FrameEndWork
 
-    return WindowHostDirtyRectMetrics{
-        .isPartialDirty = true,
-        .count          = 1u,
-        .areaPx         = static_cast<uint64_t>(dirtyWidthPx) * static_cast<uint64_t>(dirtyHeightPx),
-    };
+void CountWholeFrame(uint8_t reason) noexcept
+{
+    auto& frame = Detail::Work().frame;
+    switch (reason)
+    {
+        case WholeFrame::kBufferReset: ++frame.wholeFramesBufferReset; break;
+        case WholeFrame::kDpi: ++frame.wholeFramesDpi; break;
+        case WholeFrame::kTextRendering: ++frame.wholeFramesTextRendering; break;
+        case WholeFrame::kShown: ++frame.wholeFramesShown; break;
+        case WholeFrame::kPresentFailed: ++frame.wholeFramesPresentFailed; break;
+        case WholeFrame::kUnpresented: ++frame.wholeFramesUnpresented; break;
+        case WholeFrame::kTargetRead: ++frame.wholeFramesTargetRead; break;
+        default: ++frame.wholeFramesBufferReset; break; // a flag set by a path that names no reason: treated as a reset
+    }
 }
+
+// Test seam (FramePacing.Tests.Hooks.h): the next partial Present1 on this thread passes one rectangle reaching past the
+// buffer, so DXGI itself fails the call.
+thread_local bool t_nextPresentRectOutOfBufferForTest = false;
 
 void EmitWindowHostFrameMetrics(
     uint64_t totalUs, uint64_t updateUs, uint64_t renderUs, uint64_t presentUs, const WindowHostDirtyRectMetrics& dirtyMetrics) noexcept
@@ -256,6 +382,63 @@ template <typename Correlation> void TraceWindowHostInput(Correlation& correlati
         default: return;
     }
     Detail::Trace::InputReceived(correlation, kind);
+}
+
+// W3.7: the messages that dispatch a pending pointer move before they are handled (Rendering_Win32Host.md, "Pointer-move
+// pacing"). WM_SETCURSOR is not one: its cursor query is answered at its own point, and it precedes every uncaptured move.
+[[nodiscard]] bool FlushesPendingPointerMove(UINT msg, WPARAM wp) noexcept
+{
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST)
+        return true; // key down and up, system keys, characters, dead characters
+    if (msg >= WM_IME_STARTCOMPOSITION && msg <= WM_IME_KEYLAST)
+        return true; // IME composition start, change and end
+    switch (msg)
+    {
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_MBUTTONDBLCLK:
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONUP:
+        case WM_XBUTTONDBLCLK:
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+        case WM_MOUSEHOVER:
+        case WM_MOUSELEAVE:
+        case WM_NCMOUSEMOVE:
+        case WM_NCMOUSELEAVE:
+        case WM_NCLBUTTONDOWN:
+        case WM_NCRBUTTONDOWN:
+        case WM_NCMBUTTONDOWN:
+        case WM_CONTEXTMENU:
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+        case WM_ACTIVATE:
+        case WM_ACTIVATEAPP:
+        case WM_ENTERMENULOOP:
+        case WM_ENTERSIZEMOVE:
+        case WM_DPICHANGED:
+        case WM_DPICHANGED_AFTERPARENT:
+        case WM_IME_CHAR:
+        case WM_IME_REQUEST:
+        case WM_POINTERDOWN:
+        case WM_POINTERUP:
+        case WM_POINTERUPDATE:
+        case WM_POINTERLEAVE:
+        case WM_POINTERCAPTURECHANGED:
+        case WM_TOUCH:
+        case WM_GESTURE: return true;
+        case WM_SHOWWINDOW: return wp == FALSE;
+        case WM_SIZE: return wp == SIZE_MINIMIZED;
+        default: return false;
+    }
 }
 
 [[nodiscard]] wchar_t NormalizeMnemonicChar(wchar_t ch) noexcept
@@ -621,6 +804,14 @@ thread_local bool failNextAccessibilityRegistrationForTest = false;
     return std::ranges::find(hosts, host, &WindowHostAttachment::host) != hosts.end();
 }
 
+[[nodiscard]] uint64_t NextNativeAttachmentRevision() noexcept
+{
+    thread_local uint64_t revision = 0u;
+    if (++revision == 0u)
+        ++revision;
+    return revision;
+}
+
 [[nodiscard]] SharedWindowHostGraphicsResources& GetSharedWindowHostGraphicsResourcesLocked(const DWORD threadId) noexcept
 {
     auto& resourcesByThread   = GetSharedWindowHostGraphicsResourcesByThread();
@@ -672,6 +863,121 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
     resourcesByThread.clear();
 }
 
+// W2.4 (developer's decision of 1 December 2026): a kept stack that no native host has used for the idle time is released, as
+// ReleaseRetainedNativeDeviceStack releases it. One one-shot deadline on the owning thread's AnimationDispatcher (the thread's
+// native wake source: a message-only window and one coalescable one-shot timer), armed when the last native attachment goes
+// and the stack stays kept; cancelled when a native attachment registers, at ReleaseRetainedNativeDeviceStack and the
+// registry's drop, when the last EmbeddedHost of the thread detaches and at thread exit. Never periodic: with no kept stack,
+// and once the deadline has fired or been cancelled, nothing is armed. The callback has no context: it finds the stack by its
+// thread, under the registry's lock, and releases only a stack that no native host uses at that moment. A thread that
+// dispatches no messages never runs it, and keeps the stack as before. Rendering_Win32Host.md, "Shared device stack".
+constexpr uint64_t kSharedDeviceStackIdleReleaseMs        = 30'000u;
+thread_local uint64_t t_sharedDeviceStackIdleSubscription = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+thread_local uint64_t t_sharedDeviceStackIdleMsForTest = 0u; // 0: kSharedDeviceStackIdleReleaseMs
+thread_local SharedDeviceStackIdleReleaseCounts t_sharedDeviceStackIdleCounts{};
+thread_local void (*t_sharedDeviceStackIdleHookForTest)(void*) = nullptr;
+thread_local void* t_sharedDeviceStackIdleHookContextForTest   = nullptr;
+#endif
+
+void CancelSharedDeviceStackIdleRelease() noexcept
+{
+    const uint64_t subscription = std::exchange(t_sharedDeviceStackIdleSubscription, 0u);
+    if (subscription == 0u)
+        return;
+    // At thread exit the dispatcher may already be gone: it dropped the subscription without calling it.
+    if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+        dispatcher->Unsubscribe(subscription);
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++t_sharedDeviceStackIdleCounts.cancels;
+#endif
+}
+
+Ui::AnimationDispatcher::Wake SharedDeviceStackIdleDeadline(void*, uint64_t) noexcept
+{
+    const uint64_t subscription = std::exchange(t_sharedDeviceStackIdleSubscription, 0u);
+    if (subscription != 0u)
+        if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+            dispatcher->Unsubscribe(subscription);
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++t_sharedDeviceStackIdleCounts.fires;
+    if (t_sharedDeviceStackIdleHookForTest)
+        t_sharedDeviceStackIdleHookForTest(t_sharedDeviceStackIdleHookContextForTest);
+#endif
+    // A native attachment registered before this point (on this thread, so in order) holds the stack: it is not released.
+    bool released = false;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        if (const auto it = resourcesByThread.find(GetCurrentThreadId());
+            it != resourcesByThread.end() && ! it->second.HasNativeUsers() && it->second.d3dDevice)
+        {
+            ResetSharedWindowHostGraphicsResourcesLocked(it->second);
+            released = true;
+        }
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (released)
+        ++t_sharedDeviceStackIdleCounts.releases;
+#else
+    static_cast<void>(released);
+#endif
+    return {};
+}
+
+// After the last native detach on `threadId`: arms the deadline when the stack stays kept and the calling thread owns it.
+void ArmSharedDeviceStackIdleRelease(DWORD threadId) noexcept
+{
+    if (threadId != GetCurrentThreadId() || t_sharedDeviceStackIdleSubscription != 0u || RetainedSharedDeviceStacks(threadId) == 0u)
+        return;
+    auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+    if (! dispatcher)
+        return;
+    uint64_t idleMs = kSharedDeviceStackIdleReleaseMs;
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_sharedDeviceStackIdleMsForTest != 0u)
+        idleMs = t_sharedDeviceStackIdleMsForTest;
+#endif
+    const Ui::AnimationDispatcher::Wake wake{Ui::AnimationDispatcher::WakeKind::Deadline, dispatcher->GetCurrentTickMs() + idleMs};
+    // No window or no subscription (out of resources): nothing is armed and the stack stays kept, as before the idle release.
+    t_sharedDeviceStackIdleSubscription = dispatcher->SubscribeSchedule(&SharedDeviceStackIdleDeadline, nullptr, wake);
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_sharedDeviceStackIdleSubscription != 0u)
+        ++t_sharedDeviceStackIdleCounts.arms;
+#endif
+}
+
+// W2.4: a thread that may keep a shared stack past its last native host releases it when the thread exits (not during process
+// shutdown, when graphics objects are left to ExitProcess as everywhere else).
+struct SharedDeviceStackThreadExit final
+{
+    SharedDeviceStackThreadExit() noexcept                                     = default;
+    SharedDeviceStackThreadExit(const SharedDeviceStackThreadExit&)            = delete;
+    SharedDeviceStackThreadExit& operator=(const SharedDeviceStackThreadExit&) = delete;
+    SharedDeviceStackThreadExit(SharedDeviceStackThreadExit&&)                 = delete;
+    SharedDeviceStackThreadExit& operator=(SharedDeviceStackThreadExit&&)      = delete;
+    ~SharedDeviceStackThreadExit()
+    {
+        if (wil::ProcessShutdownInProgress())
+            return;
+        // A thread ending after the application's failure host closed (the main thread returning from main) leaves its
+        // objects to ExitProcess, as every other teardown then does.
+        const Failure::Scope failureScope(std::nothrow);
+        if (! failureScope.IsActive())
+            return;
+        CancelSharedDeviceStackIdleRelease();
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        if (const auto it = resourcesByThread.find(GetCurrentThreadId()); it != resourcesByThread.end() && ! it->second.HasNativeUsers())
+            resourcesByThread.erase(it);
+    }
+};
+
+void NoteSharedDeviceStackThread() noexcept
+{
+    static thread_local SharedDeviceStackThreadExit threadExit;
+    static_cast<void>(threadExit);
+}
 [[nodiscard]] bool RegisterSharedWindowHostAttachment(ControlHost* host, HWND hwnd, DWORD ownerThreadId, bool forceWarp) noexcept
 {
     const std::scoped_lock lock(GetAttachedWindowHostsMutex(), GetSharedWindowHostGraphicsResourcesMutex());
@@ -688,8 +994,18 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
     }
     auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
     const auto existing     = resourcesByThread.find(ownerThreadId);
-    if (forceWarp && existing != resourcesByThread.end() && ! existing->second.forceWarp &&
-        (existing->second.attachedHostCount != 0u || existing->second.d3dDevice))
+    if (existing != resourcesByThread.end() && ! existing->second.HasNativeUsers())
+    {
+        // A stack retained past the last native host (W2.4) serves this host only if it is still usable and was made under
+        // this host's device policy; otherwise this host starts from none, as on a thread that never kept one.
+        SharedWindowHostGraphicsResources& retained = existing->second;
+        const bool lost                             = retained.lostForTest || (retained.d3dDevice && retained.d3dDevice->GetDeviceRemovedReason() != S_OK);
+        if (lost || retained.forceWarp != forceWarp)
+            ResetSharedWindowHostGraphicsResourcesLocked(retained);
+        retained.forceWarp   = forceWarp;
+        retained.lostForTest = false;
+    }
+    if (forceWarp && existing != resourcesByThread.end() && ! existing->second.forceWarp && (existing->second.HasNativeUsers() || existing->second.d3dDevice))
     {
         SetLastError(ERROR_INVALID_STATE);
         return false;
@@ -717,8 +1033,9 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
     }
 }
 
-[[nodiscard]] bool ReleaseSharedWindowHostAttachment(ControlHost* host, DWORD ownerThreadId) noexcept
+void ReleaseSharedWindowHostAttachment(ControlHost* host, DWORD ownerThreadId, bool holdForFrame, bool processExit) noexcept
 {
+    if (host)
     {
         const std::scoped_lock hostLock(GetAttachedWindowHostsMutex());
         auto& hosts = GetAttachedWindowHosts();
@@ -738,23 +1055,36 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
         Debug::Warning(L"DxUi::ControlHost: cross-thread detach releasing thread-local graphics bucket owner={} current={}", ownerThreadId, currentThreadId);
     }
 
-    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
-    auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
-    const auto it           = resourcesByThread.find(ownerThreadId);
-    if (it == resourcesByThread.end() || it->second.attachedHostCount == 0u)
     {
-        Debug::Warning(L"DxUi::ControlHost: missing shared graphics bucket during detach owner={} current={}", ownerThreadId, currentThreadId);
-        return false;
-    }
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        const auto it           = resourcesByThread.find(ownerThreadId);
+        if (it == resourcesByThread.end())
+        {
+            Debug::Warning(L"DxUi::ControlHost: missing shared graphics bucket during detach owner={} current={}", ownerThreadId, currentThreadId);
+            return;
+        }
 
-    SharedWindowHostGraphicsResources& resources = it->second;
-    --resources.attachedHostCount;
-    if (resources.attachedHostCount == 0u)
-    {
-        resourcesByThread.erase(it);
-        return true;
+        auto& resources = it->second;
+        auto& count     = host ? resources.attachedHostCount : resources.retiringFrameCount;
+        if (count == 0u)
+            return;
+        --count;
+        if (holdForFrame)
+            ++resources.retiringFrameCount;
+        if (resources.HasNativeUsers())
+            return;
+        // W2.4: while an EmbeddedHost is attached on the thread, the stack is kept for the next native popup.
+        if (resources.embeddedHostCount != 0u)
+            NoteSharedDeviceStackThread();
+        else
+            resourcesByThread.erase(it);
     }
-    return false;
+    if (! processExit)
+        ArmSharedDeviceStackIdleRelease(ownerThreadId);
+    // DestroyWindow can reenter dispatch, so retire the dispatcher's idle window outside both registry locks.
+    if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+        dispatcher->RetireIdleWindow();
 }
 
 [[nodiscard]] bool EnsureSharedWindowHostGraphicsResources() noexcept
@@ -831,6 +1161,8 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
         return false;
     }
     ++Detail::Work().frame.d2dDevices;
+    // W9.2: Direct2D purges its image caches and cached texture allocations once they pass this, instead of its default.
+    resources.d2dDevice->SetMaximumTextureMemory(kNativeDirect2DTextureMemoryBytes);
 
     const HRESULT hrWrite = Detail::CreateHostWriteFactory(resources.dwriteFactory.addressof());
     if (FAILED(hrWrite) || ! resources.dwriteFactory)
@@ -928,6 +1260,10 @@ void ResetAllSharedWindowHostGraphicsResourcesForProcessExit() noexcept
             // MSVC draws random_device from the operating system's cryptographic generator.
             std::random_device device;
             value = (static_cast<uint64_t>(device()) << 32u) | device();
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
         }
         catch (const std::exception&)
         {
@@ -1449,9 +1785,13 @@ struct ControlHost::FileDropState
 ControlHost::ControlHost() = default;
 ControlHost::~ControlHost()
 {
+    NativeHostCall::Abandon(*this);
     if (_fileDropState)
         _fileDropState->live = false;
     Detach();
+    // In a render catch-up, Detach leaves device and tree retirement to the frame. The abandoned frame cannot run it.
+    if (_frameInFlight)
+        EndFrameInFlight();
 }
 
 bool ControlHost::Attach(HWND hwnd) noexcept
@@ -1509,8 +1849,11 @@ bool ControlHost::Attach(HWND hwnd, const AttachOptions& options) noexcept
         Debug::Error(L"DxUi::ControlHost: attachment ownership/registry reservation failed ({})", GetLastError());
         return false;
     }
+    // W2.4: this attachment uses the kept stack, if any: its idle deadline is cancelled (this is the stack's own thread).
+    CancelSharedDeviceStackIdleRelease();
     Ui::AnimationDispatcher::GetInstance().RetainIdleWindow();
-    _attachmentOwnerThreadId = windowThreadId;
+    _attachmentOwnerThreadId  = windowThreadId;
+    _nativeAttachmentRevision = NextNativeAttachmentRevision();
 
     _hwnd                     = hwnd;
     _presentationMode         = options.presentationMode;
@@ -1633,7 +1976,17 @@ void ControlHost::Detach(bool processExit) noexcept
         UnregisterWindowHostAccessibilityTarget(attachedHwnd, this);
     }
     CancelRecoveryRetry();
+    // W3.7: a move still pending is dropped, never dispatched into a tree being torn down; a flush still queued is stale.
+    DropPendingPointerMove();
+    // Discarding the resources can wait until EndFrameInFlight. The pacer is reset here, so give back its timeline now.
+    StopPacedContinuous(true);
+    _pointerMoveOwesFrame     = false;
     _recoveryRetryNextDelayMs = 0u;
+    _nativeAttachmentRevision = 0u;
+    _nativeRedrawSuppressed   = false;
+    _frameReadyForShow        = {};
+    _releasedWhileUnseen      = false;
+    _compositionContent       = CompositionContent::None;
     _attachmentOwnerThreadId  = 0u;
     _hwnd                     = nullptr;
 
@@ -1655,6 +2008,7 @@ void ControlHost::Detach(bool processExit) noexcept
     _tickTreeDiscovery             = false;
     _animationSuspendedWhileHidden = false;
     _hiddenThroughAncestor         = false;
+    _motionHostUnseen              = false;
     _nativePresentationVisible     = true;
 #if DXUI_ENABLE_DIAGNOSTICS
     _debugTextStoreLayoutObserver.reset();
@@ -1665,10 +2019,21 @@ void ControlHost::Detach(bool processExit) noexcept
     {
         _root->PropagateHost(nullptr);
     }
+    // W9.2: a detach delivered while a frame is in flight (a control's Paint destroying its window) keeps the tree that frame is
+    // painting, and the resources it draws with, until the frame has ended (EndFrameInFlight).
+    if (_frameInFlight && _root && ! _rootDetachedInFrame)
+        _rootDetachedInFrame = std::move(_root);
     _root.reset();
     _tooltipLayer.Clear();
     DiscardSizeDependentResources(L"detach");
     DiscardDeviceResources();
+    // W9.2: the last window of the thread holding a chain closes while another is unseen: that one's skipped trim is given now.
+    if (! processExit)
+        GiveOwedUnseenTrim();
+    _unseenTrimOwed = false;
+    // The pacer's wait is drained and its handle closed with the chain; a paced-frame message still queued names a request
+    // no later pacer can hold, so it is ignored after a re-attach.
+    _framePacer.reset();
     _configuredTextFormats.clear();
     _defaultButton  = nullptr;
     _cancelButton   = nullptr;
@@ -1677,16 +2042,13 @@ void ControlHost::Detach(bool processExit) noexcept
     _onFocusChanged = {};
     if (hadAttachment)
     {
-        // Release the shared graphics bucket after this host's retained tree and device
-        // resources are gone. The last host must not tear down shared D2D/DComp state
-        // while its own controls/resources are still destructing.
-        if (ReleaseSharedWindowHostAttachment(this, attachmentOwnerThreadId))
-        {
-            // DestroyWindow can reenter native dispatch; the registry locks have
-            // already been released and all controls have relinquished subscriptions.
-            if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
-                dispatcher->RetireIdleWindow();
-        }
+        // Free the HWND identity immediately. An in-flight render keeps one device-stack hold until its tree and resources retire.
+        const bool holdForFrame = _frameInFlight && (_frameEndWork & FrameEndWork::kRetireSharedStack) == 0u;
+        if (holdForFrame)
+            _frameEndWork |= FrameEndWork::kRetireSharedStack;
+        if (processExit && _frameInFlight)
+            _frameEndWork |= FrameEndWork::kProcessExit;
+        ReleaseSharedWindowHostAttachment(this, attachmentOwnerThreadId, holdForFrame, processExit);
     }
 }
 
@@ -1711,7 +2073,10 @@ void ControlHost::SetTheme(const ThemePalette& palette) noexcept
         const auto mark = [](const auto& self, Control& control) noexcept -> void
         {
             if (control._visualPreparationEnabled)
+            {
                 control._visualPreparationPending = true;
+                LayoutScopeAccess::MarkPending(control);
+            }
             const size_t count = control.GetLogicalChildCount();
             for (size_t index = 0u; index < count; ++index)
                 if (Control* const child = control.GetLogicalChild(index))
@@ -1728,7 +2093,18 @@ void ControlHost::SetTheme(const ThemePalette& palette) noexcept
     }
     // Reduced motion makes a focused caret steady, and lifting it lets the caret blink again.
     if (reducedMotionChanged)
+    {
         RearmCaret();
+        // W3.4: a held loop goes out of motion, or into it again, when a seen one does: at the next wake. Held motion gets no
+        // tick of its own, so that wake walks the visible tree once, and each held loop stops at the phase the clock gives
+        // it then (as a pause or a disable stops it) or starts again from where it stopped; it stays held. Nothing walks
+        // when no motion is held.
+        bool heldMotion = false;
+        for (const TickRequest& request : _tickRequests)
+            heldMotion = heldMotion || (request.motion && request.motionHeld);
+        if (heldMotion)
+            RequestAnimation();
+    }
     Invalidate();
 }
 
@@ -1740,6 +2116,10 @@ const ThemePalette& ControlHost::GetTheme() const noexcept
 void ControlHost::SetRoot(std::unique_ptr<Control> root)
 {
     const Failure::Scope failureScope;
+    // Test seam: the oracle's fresh scene installs its root under IsFreshPreparationForTest; that host holds no motion for the
+    // rest of its life (W3.4), even when another window's pump renders it while the seam is off.
+    if (IsFreshPreparationForTest())
+        _motionHoldOffForTest = true;
     const bool wasReplacingRoot = std::exchange(_replacingRoot, true);
     const auto endReplacingRoot = wil::scope_exit([this, wasReplacingRoot]() noexcept { _replacingRoot = wasReplacingRoot; });
     // A promoted child still points at its original parent. Reset callbacks may replace or detach that tree,
@@ -2027,7 +2407,27 @@ void ControlHost::Invalidate() const noexcept
 
 void ControlHost::InvalidateFor(uint8_t traceFrameReason) const noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a verifier's reference paint (or its repaint of a differing frame) invalidates nothing (its paint region is put back
+    // when it ends).
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]]
+    {
+        Detail::g_referencePaintDroppedInvalidations.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
+    // An invalidation no control is named for repaints the whole view (W4.10).
+    PaintExtentAccess::MarkFull(*this);
     ++Detail::Work().frame.invalidations;
+    ++_frameInvalidationEpoch; // W2.4: a frame presented before this is no longer current
+    // Read and cleared before any application code runs here (the embedded callback), so an invalidation it makes in turn
+    // is never taken for the declared one (W8.2).
+    if (_accessibilityMarks && ! std::exchange(_accessibilityMarks->attestNextInvalidate, false))
+    {
+        _accessibilityMarks->unattested = true;
+        ++_accessibilityMarks->epoch;
+        ++Detail::Work().accessibility.undeclaredInvalidations;
+    }
     if (_embedded)
     {
         if (_embeddedInvalidate)
@@ -2042,6 +2442,45 @@ void ControlHost::InvalidateFor(uint8_t traceFrameReason) const noexcept
         InvalidateRect(_hwnd, nullptr, FALSE);
         if (Detail::Trace::Listening()) [[unlikely]]
             Detail::Trace::FrameRequested(_trace, static_cast<Detail::Trace::FrameReason>(traceFrameReason));
+    }
+}
+
+void ControlHost::RequestRegionFrame() const noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]] // W4.9, as InvalidateFor
+    {
+        Detail::g_referencePaintDroppedInvalidations.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
+    ++Detail::Work().frame.invalidations;
+    ++_frameInvalidationEpoch; // W2.4, as InvalidateFor
+    // As InvalidateFor (W8.2): an invalidation no attestation declares may change what UI Automation reads.
+    if (_accessibilityMarks && ! std::exchange(_accessibilityMarks->attestNextInvalidate, false))
+    {
+        _accessibilityMarks->unattested = true;
+        ++_accessibilityMarks->epoch;
+        ++Detail::Work().accessibility.undeclaredInvalidations;
+    }
+    if (_embedded)
+    {
+        if (_embeddedInvalidate)
+            _embeddedInvalidate(_embeddedContext);
+        return;
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++_debugInvalidateCount;
+#endif
+    // W4.9: the window's update region gets the region's rectangles, so WM_PAINT comes and the frame repaints them. Regions off
+    // (a test switch), the whole window, as before W4.10.
+    if (! Detail::PaintRegionsEnabled())
+        PaintExtentAccess::MarkFull(*this);
+    if (_hwnd && _nativePresentationVisible && IsHostWindowEffectivelyVisible(_hwnd))
+    {
+        InvalidatePaintRegion();
+        if (Detail::Trace::Listening()) [[unlikely]]
+            Detail::Trace::FrameRequested(_trace, Detail::Trace::FrameReason::Invalidate);
     }
 }
 
@@ -2063,16 +2502,20 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
     ++_nativePresentationRevision;
     if (! visible)
     {
+        CancelRecoveryRetry();
+        _motionHostUnseen = true; // its motion is held with it and caught up by the first frame after the show (W3.4)
         // The schedule is held, not dropped: the host stops waking until it is shown. A tooltip still waiting to show is
         // dropped: its pointer is not known when the host returns. A hidden host paints nothing, so it keeps no retained
         // text layout.
         DropPendingTooltipShowWhileHidden();
         TextLayoutCacheAccess::Release(*this);
+        // It presents no frame now: a deferred geometry-only accessibility publication is published, not held (W8.2).
+        SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
         OnFrameScheduleChanged();
     }
     else
     {
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kShown);
         ResumeScheduleAfterShow();
         Invalidate();
     }
@@ -2089,10 +2532,27 @@ bool ControlHost::PrimeForShow() noexcept
     return _nativePresentationVisible && EnsureSizeDependentResources(true);
 }
 
+bool ControlHost::IsFrameReadyForShowCurrent() const noexcept
+{
+    const FrameReadyForShow& frame = _frameReadyForShow;
+    return frame.valid && _nativePresentationVisible && frame.invalidationEpoch == _frameInvalidationEpoch && frame.swapChain == _swapChain.get() &&
+           frame.widthPx == _widthPx && frame.heightPx == _heightPx && frame.dpi == _dpi;
+}
+
+bool ControlHost::DebugIsFrameReadyForShowForTest() const noexcept
+{
+    return IsFrameReadyForShowCurrent();
+}
+
 bool ControlHost::RenderInitialFrameForShow() noexcept
 {
     const Failure::Scope failureScope;
     if (! _nativePresentationVisible)
+        return false;
+    // W3.7: the frame the caller shows next includes the latest pointer position.
+    const uint64_t attachment = _nativeAttachmentRevision;
+    FlushPendingPointerMove();
+    if (! _hwnd || _nativeAttachmentRevision != attachment || ! _nativePresentationVisible)
         return false;
     const auto presentationRevision = _nativePresentationRevision;
     if (! EnsureSizeDependentResources(true))
@@ -2100,8 +2560,18 @@ bool ControlHost::RenderInitialFrameForShow() noexcept
         return false;
     }
 
+    // The caller shows the window next and reads this frame: a bounded wait for a credit (W3.6).
+    const RenderPresentMode previousMode = std::exchange(_renderPresentMode, RenderPresentMode::WaitForCredit);
+    const auto restoreMode               = wil::scope_exit([&]() noexcept { _renderPresentMode = previousMode; });
+    // W2.4: read before the render, so an invalidation the render itself raises leaves the frame not current.
+    const uint64_t invalidationEpoch = _frameInvalidationEpoch;
+    const uint64_t presentsBefore    = _presentsSucceeded;
     Render(nullptr, true);
-    return _nativePresentationVisible && _nativePresentationRevision == presentationRevision;
+    const bool current = _nativeAttachmentRevision == attachment && _nativePresentationVisible && _nativePresentationRevision == presentationRevision;
+    // A whole frame presented (S_OK, so it spent the credit and is what the window will show): the show needs no other.
+    if (current && _presentsSucceeded != presentsBefore && _swapChain && _compositionContent == CompositionContent::None)
+        _frameReadyForShow = {true, invalidationEpoch, _swapChain.get(), _widthPx, _heightPx, _dpi};
+    return current;
 }
 
 bool ControlHost::IsScheduleCallerOnOwnerThread() const noexcept
@@ -2164,6 +2634,22 @@ void ControlHost::BlankDueControl(const Control& control) noexcept
 
 void ControlHost::AddTickRequest(const Control& control, TickRequestKind kind, uint64_t dueTickMs) noexcept
 {
+    AddScheduleRequest(control, kind, dueTickMs, false, false, 0u);
+}
+
+void ControlHost::AddScheduleRequest(
+    const Control& control, TickRequestKind kind, uint64_t dueTickMs, bool motion, bool motionLoop, uint64_t motionSettleTickMs, const bool* knownHeld) noexcept
+{
+    // The earlier of two transition settle times; 0 is none (W3.4: a loop or a landed residue never hides a deadline).
+    const auto earlierSettle = [](uint64_t a, uint64_t b) noexcept { return a == 0u ? b : b == 0u ? a : (std::min)(a, b); };
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a verifier's reference paint (or repaint) asks the schedule for nothing (the frame it verifies made its own requests).
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]]
+    {
+        Detail::g_referencePaintDroppedRequests.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
     // A detaching host and a control of another host take no requests: the schedule names only this host's controls.
     if (_detachInProgress.load(std::memory_order_acquire) || control.GetHost() != this || ! IsScheduleCallerOnOwnerThread())
         return;
@@ -2178,9 +2664,28 @@ void ControlHost::AddTickRequest(const Control& control, TickRequestKind kind, u
         if (request.lifetime.expired())
         {
             // A destroyed control's request at a reused address: it belongs to the new control now, as a fresh request.
-            request.lifetime  = control.GetLifetimeToken();
-            request.kind      = TickRequestKind::Deadline;
-            request.dueTickMs = UINT64_MAX;
+            request.lifetime           = control.GetLifetimeToken();
+            request.kind               = TickRequestKind::Deadline;
+            request.dueTickMs          = UINT64_MAX;
+            request.motion             = motion;
+            request.motionLoop         = motion && motionLoop;
+            request.motionSettleTickMs = motion ? motionSettleTickMs : 0u;
+            request.motionHeld         = motion && ! MotionScheduleAccess::IsTickableAndSeen(*this, control);
+        }
+        else if (request.motion && motion)
+        {
+            // Two motions of one control: a loop stays a loop, and the earlier transition settle time is the next wake while
+            // held; the Tick there states what is left (MotionScheduleAccess::State), so each transition gets its tick.
+            request.motionLoop         = request.motionLoop || motionLoop;
+            request.motionSettleTickMs = earlierSettle(request.motionSettleTickMs, motionSettleTickMs);
+        }
+        else if (request.motion)
+        {
+            // Anything else the control asks for is ticked as asked, seen or not (W3.4: unknown work is never held).
+            request.motion             = false;
+            request.motionLoop         = false;
+            request.motionSettleTickMs = 0u;
+            request.motionHeld         = false;
         }
         if (rank(kind) >= rank(request.kind))
         {
@@ -2191,8 +2696,45 @@ void ControlHost::AddTickRequest(const Control& control, TickRequestKind kind, u
         return;
     }
     // The vector keeps its capacity: requests reuse it, bounded by the controls that animate at once.
-    _tickRequests.push_back(TickRequest{const_cast<Control*>(&control), control.GetLifetimeToken(), kind == TickRequestKind::Deadline ? dueTickMs : 0u, kind});
+    TickRequest added{const_cast<Control*>(&control), control.GetLifetimeToken(), kind == TickRequestKind::Deadline ? dueTickMs : 0u, kind};
+    if (motion)
+    {
+        added.motion             = true;
+        added.motionLoop         = motionLoop;
+        added.motionSettleTickMs = motionSettleTickMs;
+        // A motion that starts unseen costs nothing from its start (W3.4). A request a wake puts back keeps what that wake
+        // found, without testing again.
+        if (knownHeld)
+            added.motionHeld = *knownHeld;
+        else
+        {
+            added.motionHeld = ! MotionScheduleAccess::IsTickableAndSeen(*this, control);
+            if (added.motionHeld && IsControlTickable(control))
+                ++Detail::Work().frame.tickHeldUnseen;
+        }
+    }
+    _tickRequests.push_back(std::move(added));
     OnFrameScheduleChanged();
+}
+
+void ControlHost::RequestAfterTick(const Control& control, uint64_t nowTickMs, const bool* knownHeld) noexcept
+{
+    // A library control that tags its motion states it (MotionScheduleAccess::State); a settle time already reached is none.
+    MotionScheduleAccess::Facts facts;
+    if (! MotionScheduleAccess::State(*this, control, facts))
+    {
+        AddTickRequest(control, TickRequestKind::Continuous, 0u);
+        return;
+    }
+    const uint64_t settleTickMs = facts.settleTickMs > nowTickMs ? facts.settleTickMs : 0u;
+    AddScheduleRequest(control, TickRequestKind::Continuous, 0u, true, facts.loop, settleTickMs, knownHeld);
+}
+
+void ControlHost::RestoreTickRequest(const TickRequest& request) noexcept
+{
+    if (! request.control || request.lifetime.expired() || request.control->GetHost() != this)
+        return;
+    AddScheduleRequest(*request.control, request.kind, request.dueTickMs, request.motion, request.motionLoop, request.motionSettleTickMs, &request.motionHeld);
 }
 
 bool ControlHost::ForgetControl(const Control& control) noexcept
@@ -2214,13 +2756,16 @@ bool ControlHost::ForgetControl(const Control& control) noexcept
     held = held || _tickRequests.size() != before;
     if (_tickRequests.size() != before)
         OnFrameScheduleChanged();
-    // The pointer event's hit result never names a forgotten control (W2.9). The one caller, Control::PropagateHost, moves
-    // the interaction revision right after (the result's key compares it), so the hit revision is not moved again here.
-    if (_pointerHitCache.target == &control)
+    // The pointer event's hit result, and the one a held move carries (W3.7), never name a forgotten control (W2.9). The one caller, Control::PropagateHost,
+    // moves the interaction revision right after (the result's key compares it), so the hit revision is not moved again here.
+    for (PointerHitCache* const hit : {&_pointerHitCache, &_pendingPointerMove.hit})
     {
-        _pointerHitCache.valid  = false;
-        _pointerHitCache.target = nullptr;
-        _pointerHitCache.targetLifetime.reset();
+        if (hit->target == &control)
+        {
+            hit->valid  = false;
+            hit->target = nullptr;
+            hit->targetLifetime.reset();
+        }
     }
     return held;
 }
@@ -2279,14 +2824,31 @@ ControlHost::FrameScheduleWake ControlHost::GetFrameScheduleWake() const noexcep
     const std::optional<uint64_t> tooltipDue = GetTooltipWakeDueTickMs();
     bool hasDeadline                         = tooltipDue.has_value();
     uint64_t earliestDue                     = tooltipDue.value_or(0u);
+    // A deferred geometry-only accessibility publication wakes at its settle or interval (W8.2).
+    if (const std::optional<uint64_t> accessibilityDue = AccessibilityGeometryWakeDueTickMs(*this);
+        accessibilityDue && (! hasDeadline || *accessibilityDue < earliestDue))
+    {
+        hasDeadline = true;
+        earliestDue = *accessibilityDue;
+    }
     for (const TickRequest& request : _tickRequests)
     {
         // A request of a hidden control (or one below a hidden control) is held and costs no wake until it is shown.
         if (request.lifetime.expired() || request.control->GetHost() != this || ! IsControlTickable(*request.control))
             continue;
-        if (request.kind == TickRequestKind::Continuous)
+        uint64_t due = 0u;
+        if (request.motion && request.motionHeld)
+        {
+            // Unseen motion (W3.4): a loop or a landed residue wakes nothing; a transition in flight wakes once, when it settles,
+            // loop or not (its tick releases what it holds).
+            if (request.motionSettleTickMs == 0u)
+                continue;
+            due = request.kind == TickRequestKind::Deadline ? (std::max)(request.dueTickMs, request.motionSettleTickMs) : request.motionSettleTickMs;
+        }
+        else if (request.kind == TickRequestKind::Continuous)
             return {Kind::Continuous, 0u};
-        const uint64_t due = request.kind == TickRequestKind::Once ? 0u : request.dueTickMs;
+        else
+            due = request.kind == TickRequestKind::Once ? 0u : request.dueTickMs;
         if (! hasDeadline || due < earliestDue)
         {
             hasDeadline = true;
@@ -2315,7 +2877,7 @@ bool ControlHost::HasScheduledTicks() const noexcept
 
 bool ControlHost::IsScheduleSuspended() const noexcept
 {
-    return ! _embedded && (! _nativePresentationVisible || _animationSuspendedWhileHidden);
+    return ! _embedded && (! _nativePresentationVisible || _nativeRedrawSuppressed || _animationSuspendedWhileHidden);
 }
 
 bool ControlHost::IsControlTickable(const Control& control) const noexcept
@@ -2347,9 +2909,33 @@ struct FrameScheduleAccess final
     static Ui::AnimationDispatcher::Wake Wake(void* context, uint64_t nowTickMs) noexcept
     {
         auto* const self = static_cast<ControlHost*>(context);
-        return (self && IsAttachedWindowHostRegistered(self)) ? ToDispatcher(self->OnScheduledWake(nowTickMs)) : Ui::AnimationDispatcher::Wake{};
+        if (! self || ! IsAttachedWindowHostRegistered(self))
+            return {};
+        // A test whose clock owns the wakes (the oracle's native scenes) never sees a tick at the dispatcher's real time.
+        const uint64_t wakeTickMs =
+            self->_animationClockOwnsWakesForTest && self->_animationClockForTest.has_value() ? *self->_animationClockForTest : nowTickMs;
+        return ToDispatcher(self->OnScheduledWake(wakeTickMs));
+    }
+
+    // The schedule's own view of whether a window host presents frames: the conditions under which OnScheduledWake and
+    // OnFrameScheduleChanged hold the schedule instead of running it.
+    [[nodiscard]] static bool PresentsNoFrame(const ControlHost& host) noexcept
+    {
+        return ! host._embedded && (! host._hwnd || host.IsScheduleSuspended() || host._hiddenThroughAncestor || ! IsHostWindowEffectivelyVisible(host._hwnd) ||
+                                    ! Ui::AnimationDispatcher::TryGetInstance());
     }
 };
+
+bool HostPresentsNoFrame(const ControlHost& host) noexcept
+{
+    return FrameScheduleAccess::PresentsNoFrame(host);
+}
+
+bool AnimationClockHoldsAtTick(uint64_t tickMs) noexcept
+{
+    const auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+    return dispatcher && dispatcher->HoldsAtPeriodicTick(tickMs);
+}
 
 void ControlHost::OnFrameScheduleChanged() noexcept
 {
@@ -2381,7 +2967,7 @@ void ControlHost::OnFrameScheduleChanged() noexcept
     if (_tickWakeFrame || ! _hwnd || _detachInProgress.load(std::memory_order_acquire))
         return;
     // A host latched hidden that is visible again resumes with any change to its schedule, whatever message it missed.
-    if (_animationSuspendedWhileHidden && IsHostWindowEffectivelyVisible(_hwnd))
+    if (_animationSuspendedWhileHidden && ! _nativeRedrawSuppressed && IsHostWindowEffectivelyVisible(_hwnd))
     {
         _animationSuspendedWhileHidden = false;
         // A focused caret is shown at once and restarts its blink, replacing the flip it held.
@@ -2393,9 +2979,33 @@ void ControlHost::OnFrameScheduleChanged() noexcept
 
 void ControlHost::SyncDispatcherSubscription(FrameScheduleWake wake) noexcept
 {
+    // W3.6: a paced host's every-frame requests come from its swap chain, not from the dispatcher's periodic timer; its
+    // deadlines are served by those frames meanwhile. Anything else stops the pacer's every-frame work. A host driven by a
+    // test's animation clock keeps the dispatcher: the test, not the display, decides when it ticks.
+    // Whether the host's schedule still wants frames, read before the pacer takes the every-frame request from the dispatcher
+    // below: a host animating through paced frames still presents them, so its geometry deferral waits for W8.2's interval.
+    const bool presentsFrames = wake.kind != FrameScheduleWake::Kind::None;
+    if (_framePacer)
+    {
+        if (wake.kind == FrameScheduleWake::Kind::Continuous && _framePacer->IsPaced() && _hwnd && ! IsScheduleSuspended() &&
+            ! _animationClockForTest.has_value())
+        {
+            StartPacedContinuous();
+            wake = {};
+        }
+        else
+        {
+            const bool hidden = _framePacer->HasDeferred() && (IsScheduleSuspended() || ! _hwnd || ! IsHostWindowEffectivelyVisible(_hwnd));
+            StopPacedContinuous(hidden);
+        }
+    }
     // The one place a host joins, reschedules or leaves the dispatcher (Detach also leaves it): subscribed exactly while
     // its schedule waits for something. Safe during the dispatcher's own wake, which defers adds and removals. After the
     // thread's dispatcher is destroyed (thread-local destruction) there is nothing to join or leave.
+    // A host that stops presenting frames, however (every way of holding the schedule ends here), publishes a deferred
+    // geometry-only accessibility publication now instead of holding it (W8.2).
+    if (! presentsFrames || HostPresentsNoFrame(*this))
+        SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
     auto* const instance = Ui::AnimationDispatcher::TryGetInstance();
     if (! instance)
     {
@@ -2652,8 +3262,96 @@ void ControlHost::FollowEmbeddedApplicationClock() const noexcept
     _lastSuppliedAnimationTickMs = nowTickMs;
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
+namespace
+{
+// The animation clock of the frame the window verifier is checking on this thread (W4.9): the host, and the frame's first reading.
+struct VerifiedFrameClockHold
+{
+    const ControlHost* host = nullptr;
+    std::optional<uint64_t> tickMs;
+};
+thread_local VerifiedFrameClockHold t_verifiedFrameClockHold;
+
+// Opens a hold for `host`'s verified frame and, on every exit from the scope (a return, an aborted or failed frame, an
+// exception), restores the hold that was open before: a frame of another host that runs inside this one (a nested pump in a
+// paint) neither reads this host's hold, which is keyed by host, nor ends it.
+class VerifiedFrameClockHoldScope final
+{
+public:
+    VerifiedFrameClockHoldScope(const ControlHost* host, bool active) noexcept : _active(active)
+    {
+        if (! _active)
+            return;
+        _previous = std::exchange(t_verifiedFrameClockHold, VerifiedFrameClockHold{.host = host});
+    }
+    ~VerifiedFrameClockHoldScope()
+    {
+        if (_active)
+            t_verifiedFrameClockHold = _previous;
+    }
+    VerifiedFrameClockHoldScope(const VerifiedFrameClockHoldScope&)            = delete;
+    VerifiedFrameClockHoldScope& operator=(const VerifiedFrameClockHoldScope&) = delete;
+    VerifiedFrameClockHoldScope(VerifiedFrameClockHoldScope&&)                 = delete;
+    VerifiedFrameClockHoldScope& operator=(VerifiedFrameClockHoldScope&&)      = delete;
+
+private:
+    VerifiedFrameClockHold _previous;
+    bool _active = false;
+};
+
+// The extents the window verifier's reference paint drew from the animation clock, for the frame it checks on this thread
+// (PaintExtentAccess::NoteTimeDependentPaint): the host, and device pixels of its view.
+struct TimeDependentPaint final
+{
+    const ControlHost* host = nullptr;
+    std::vector<RECT> rects;
+};
+thread_local TimeDependentPaint t_timeDependentPaint;
+} // namespace
+
+void PaintExtentAccess::NoteTimeDependentPaint(const ControlHost& host) noexcept
+{
+    const Control* const control = host._paintingControl;
+    if (! control)
+        return;
+    // Only content that is animating: a control that reads the clock while it holds no request draws the same at any time, and
+    // a difference there is still reported.
+    bool animating = false;
+    for (const auto& request : host._tickRequests)
+        animating = animating || (request.control == control && ! request.lifetime.expired());
+    if (! animating)
+        return;
+    RECT px{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
+    if (D2D1_RECT_F extent{}; ViewExtent(host, *control, false, extent))
+    {
+        const float scale  = PixelScale(host);
+        const auto clampPx = [](float value, UINT limit) noexcept { return static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+        px                 = RECT{clampPx(std::floor(extent.left * scale), host._widthPx),
+                                  clampPx(std::floor(extent.top * scale), host._heightPx),
+                                  clampPx(std::ceil(extent.right * scale), host._widthPx),
+                                  clampPx(std::ceil(extent.bottom * scale), host._heightPx)};
+    }
+    if (px.right <= px.left || px.bottom <= px.top)
+        return;
+    try
+    {
+        t_timeDependentPaint.rects.push_back(px);
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+}
+#endif
+
 uint64_t ControlHost::GetAnimationTickMs() const noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a reference paint of the window verifier reading the clock (see PaintExtentAccess::NoteTimeDependentPaint).
+    if (t_timeDependentPaint.host == this && Detail::g_paintVerificationActive) [[unlikely]]
+        PaintExtentAccess::NoteTimeDependentPaint(*this);
+#endif
     if (_embedded)
     {
         // A stamp taken outside an advance (input, a setter, a caret restart) is taken at the application's current time.
@@ -2667,6 +3365,15 @@ uint64_t ControlHost::GetAnimationTickMs() const noexcept
         return *_animationClockForTest;
     }
     const auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+#if DXUI_ENABLE_DIAGNOSTICS
+    // A frame the window verifier checks (W4.9): its first reading is kept until its reference paint is done.
+    if (t_verifiedFrameClockHold.host == this) [[unlikely]]
+    {
+        if (! t_verifiedFrameClockHold.tickMs.has_value())
+            t_verifiedFrameClockHold.tickMs = dispatcher ? dispatcher->GetCurrentTickMs() : GetTickCount64();
+        return *t_verifiedFrameClockHold.tickMs;
+    }
+#endif
     return dispatcher ? dispatcher->GetCurrentTickMs() : GetTickCount64();
 }
 
@@ -2789,9 +3496,14 @@ void ControlHost::SetFocusControl(Control* control, bool transferNativeFocus) no
             if (! isCurrentRequest())
                 return;
         }
-        RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
+        // The focus stays where it was (a click on the focused control, W8.3): its record's focus is marked, as a move marks
+        // the two records below, so the republish is incremental and the scroll or change the click makes is not a whole build.
+        if (_focusedControl)
+            NoteAccessibilityRecordChange(*_focusedControl, AccessibilityRecordAspect::Focus);
+        RefreshWindowHostAccessibilitySnapshot(_hwnd, this, AccessibilityMutationKind::MarkedFocus);
         if (restoredFocus)
         {
+            const AttestedInvalidation focusVisual(this);
             Invalidate();
         }
         return;
@@ -2881,8 +3593,14 @@ void ControlHost::SetFocusControl(Control* control, bool transferNativeFocus) no
                 return;
         }
     }
-    // The republish raises the UIA focus change for the newly focused element (see RefreshWindowHostAccessibilitySnapshot).
-    RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
+    // The republish raises the UIA focus change for the newly focused element (see RefreshWindowHostAccessibilitySnapshot). The
+    // move marks the two records whose keyboard focus changed (W8.2); anything a focus handler changed besides reports itself.
+    if (oldFocus && ! oldFocusLifetime.expired())
+        NoteAccessibilityRecordChange(*oldFocus, AccessibilityRecordAspect::Focus);
+    if (_focusedControl)
+        NoteAccessibilityRecordChange(*_focusedControl, AccessibilityRecordAspect::Focus);
+    RefreshWindowHostAccessibilitySnapshot(_hwnd, this, AccessibilityMutationKind::MarkedFocus);
+    const AttestedInvalidation focusVisual(this);
     Invalidate();
 }
 
@@ -3295,6 +4013,10 @@ try
     auto* editor = dynamic_cast<RichTextEditor*>(HitTestControlUncached(point));
     return editor && editor->FileDropCaret(*this, point).has_value();
 }
+catch (const std::bad_alloc&)
+{
+    Failure::FailAllocation();
+}
 catch (const std::exception&)
 {
     Failure::FailUnexpected();
@@ -3349,6 +4071,10 @@ try
     if (! currentCaret || *currentCaret != *caret)
         return false;
     return editor->CommitFileDrop(*caret, content);
+}
+catch (const std::bad_alloc&)
+{
+    Failure::FailAllocation();
 }
 catch (const std::exception&)
 {
@@ -3770,6 +4496,11 @@ void ControlHost::DebugRenderDirtyRectForTest(const RECT& dirtyRectPx) noexcept
 {
     if (_hwnd)
     {
+        // W3.7: a render whose caller reads the result shows the latest pointer position.
+        FlushPendingPointerMove();
+        // The test reads what this render presented: a bounded wait for a credit (W3.6).
+        const RenderPresentMode previousMode = std::exchange(_renderPresentMode, RenderPresentMode::WaitForCredit);
+        const auto restoreMode               = wil::scope_exit([&]() noexcept { _renderPresentMode = previousMode; });
         Render(&dirtyRectPx);
     }
 }
@@ -3779,6 +4510,11 @@ bool ControlHost::DebugRenderDirtyRectForTest(const RECT& dirtyRectPx, WindowHos
     prePresentBackBuffer = {};
     if (! _hwnd)
         return false;
+    FlushPendingPointerMove(); // W3.7, as above
+    if (! _hwnd)
+        return false;
+    const RenderPresentMode previousMode = std::exchange(_renderPresentMode, RenderPresentMode::WaitForCredit);
+    const auto restoreMode               = wil::scope_exit([&]() noexcept { _renderPresentMode = previousMode; });
     Render(&dirtyRectPx, &prePresentBackBuffer);
     return prePresentBackBuffer.widthPx > 0u && prePresentBackBuffer.heightPx > 0u && ! prePresentBackBuffer.bgraPixels.empty();
 }
@@ -3789,7 +4525,98 @@ bool ControlHost::DebugHasActiveAnimationSubscription() const noexcept
     // window has no dispatcher: whether its schedule waits for something.
     if (! _hwnd)
         return ! _embedded && ! IsScheduleSuspended() && HasScheduledTicks();
+    // A paced host (W3.6) takes its every-frame wakes from its swap chain instead.
+    if (_framePacer && _framePacer->continuous)
+        return true;
     return _animationSubscriptionId != 0u && _dispatcherWakeKind != FrameScheduleWake::Kind::None;
+}
+
+namespace
+{
+// Defined with the frame pacing code below.
+[[nodiscard]] bool RestoreDeferredPaintWake(Detail::FramePacer& pacer) noexcept;
+void CheckFramePacerInvariant(const Detail::FramePacer& pacer) noexcept;
+} // namespace
+
+ControlHost::DebugFramePacerState ControlHost::DebugGetFramePacerStateForTest() const noexcept
+{
+    DebugFramePacerState state{};
+    if (! _framePacer)
+        return state;
+    state.paced              = _framePacer->IsPaced();
+    state.credit             = _framePacer->HasCredit();
+    state.waitArmed          = _framePacer->IsWaitArmed();
+    state.continuous         = _framePacer->continuous;
+    state.deferred           = _framePacer->HasDeferred();
+    state.skipTimerArmed     = _framePacer->skipTimerId != 0u;
+    state.armedRequest       = _framePacer->ArmedRequestForTest();
+    state.pointerMovePending = _framePacer->pointerMovePending;
+    return state;
+}
+
+void ControlHost::DebugSetFramePacerWaitableForTest(HANDLE waitable, DWORD waitTimeoutMs) noexcept
+{
+    if (! _framePacer)
+        return;
+    const uint64_t attachment = _nativeAttachmentRevision;
+    const uint64_t chain      = _framePacer->ChainGeneration();
+    // W3.7: the wait a pending move relies on is about to be replaced: the move is dispatched first.
+    FlushPendingPointerMove();
+    if (_nativeAttachmentRevision != attachment || ! _framePacer || _framePacer->ChainGeneration() != chain)
+        return;
+    const bool wasContinuous = _framePacer->continuous;
+    StopPacedContinuous(true);
+    _framePacer->ReplaceWaitableForTest(waitable);
+    _framePacer->SetWaitTimeoutForTest(waitTimeoutMs);
+    if (wasContinuous)
+        OnFrameScheduleChanged();
+    CheckFramePacerInvariant(*_framePacer);
+}
+
+void ControlHost::DebugSetCompositorStatsForTest(std::optional<CompositorStatsForTest> stats) noexcept
+{
+    _debugCompositorStatsSet    = stats.has_value();
+    _debugCompositorStatsResult = stats ? stats->result : S_OK;
+    _debugCompositorTargetQpc   = stats ? stats->targetQpc : 0u;
+    _debugCompositorPeriodQpc   = stats ? stats->periodQpc : 0u;
+}
+
+bool ControlHost::DebugWaitForFrameCreditForTest(DWORD timeoutMs) noexcept
+{
+    if (! _framePacer || ! _framePacer->IsPaced())
+        return true;
+    const bool credit = _framePacer->AcquireWithin(timeoutMs);
+    // Taking the credit cancelled the wait a deferred paint relied on: give it its wake back (the pacer's invariant).
+    if (RestoreDeferredPaintWake(*_framePacer))
+        InvalidatePaintRegion();
+    // W3.7: a pending pointer move is dispatched once the credit is held, as one arriving now would be; without a credit its
+    // wait is armed again.
+    if (credit)
+        FlushPendingPointerMove();
+    else
+        EnsurePendingPointerMoveWake();
+    if (_framePacer)
+        CheckFramePacerInvariant(*_framePacer);
+    return credit;
+}
+
+SIZE ControlHost::DebugGetSwapChainSizeForTest() const noexcept
+{
+    return _swapChain ? SIZE{static_cast<LONG>(_swapChainWidthPx), static_cast<LONG>(_swapChainHeightPx)} : SIZE{};
+}
+
+bool ControlHost::DebugGetPresentStatisticsForTest(UINT& lastPresentCount, DXGI_FRAME_STATISTICS& displayed) const noexcept
+{
+    lastPresentCount = 0u;
+    displayed        = {};
+    return _swapChain && SUCCEEDED(_swapChain->GetLastPresentCount(&lastPresentCount)) && SUCCEEDED(_swapChain->GetFrameStatistics(&displayed));
+}
+
+void ControlHost::DebugPostPacedFrameForTest(uint64_t request) noexcept
+{
+    if (_hwnd)
+        static_cast<void>(PostMessagePayload<Detail::PacedFramePost>(
+            _hwnd, WndMsg::WindowHostPacedFrame().value, static_cast<WPARAM>(request), std::unique_ptr<Detail::PacedFramePost>{}));
 }
 
 bool ControlHost::DebugAnimationTickForTest(uint64_t nowTickMs) noexcept
@@ -3849,6 +4676,11 @@ void ControlHost::DebugSetAnimationClockForTest(std::optional<uint64_t> nowTickM
     _animationClockForTest = nowTickMs;
 }
 
+void ControlHost::DebugSetAnimationClockOwnsWakesForTest(bool owns) noexcept
+{
+    _animationClockOwnsWakesForTest = owns;
+}
+
 IRawElementProviderFragmentRoot* ControlHost::DebugCreateAccessibilityProvider() const noexcept
 {
     return _hwnd ? CreateWindowHostAccessibilityProvider(_hwnd) : nullptr;
@@ -3872,7 +4704,7 @@ void ControlHost::DebugAdvanceRecoveryRetryClockForTest(uint64_t elapsedMs) noex
 {
     if (! _debugRecoveryRetryClockMs.has_value())
         return;
-    *_debugRecoveryRetryClockMs += elapsedMs;
+    *_debugRecoveryRetryClockMs = SaturatingAddMs(*_debugRecoveryRetryClockMs, elapsedMs);
     if (_recoveryRetryArmedDelayMs != 0u && *_debugRecoveryRetryClockMs >= _debugRecoveryRetryDueMs)
         OnRecoveryRetryDue();
 }
@@ -3891,7 +4723,7 @@ void ControlHost::DebugSimulateDeviceLoss() noexcept
     DiscardSizeDependentResources(L"debug-simulate-device-loss");
     DiscardDeviceResources();
     ResetSharedWindowHostGraphicsResources();
-    _forceFullPresentAfterBufferReset = true;
+    RequireWholeFrame(WholeFrame::kBufferReset);
     Invalidate();
 }
 
@@ -3987,7 +4819,16 @@ bool ControlHost::DebugCaptureBitmap(WindowHostBitmapCapture& out, bool allowHid
     {
         return false;
     }
+    // W3.7: the capture shows the latest pointer position.
+    const uint64_t attachment = _nativeAttachmentRevision;
+    FlushPendingPointerMove();
+    if (! _hwnd || _nativeAttachmentRevision != attachment)
+        return false;
 
+    // A capture reads the back buffer before presentation and does not present: it neither takes nor needs a credit
+    // (W3.6), so it never waits and never queues a frame.
+    const RenderPresentMode previousMode = std::exchange(_renderPresentMode, RenderPresentMode::CaptureOnly);
+    const auto restoreMode               = wil::scope_exit([&]() noexcept { _renderPresentMode = previousMode; });
     Render(nullptr, &out, allowHidden);
     return out.widthPx > 0u && out.heightPx > 0u && ! out.bgraPixels.empty();
 }
@@ -4035,6 +4876,7 @@ void ControlHost::OnDpiChanged(HWND hwnd, UINT newDpi, const RECT* suggestedRect
     }
 
     _dpi = resolvedDpi;
+    RequireWholeFrame(WholeFrame::kDpi); // W4.9: the region was snapped at the old scale
     if (HitRevisionSiteLive(HitRevisionSite::HostDpi))
         AdvanceHitRevision(); // the same pixel is another DIP point; geometry may be arranged again
     if (_d2dContext)
@@ -4136,15 +4978,25 @@ try
     {
         return 0;
     }
+    const uint64_t attachment = _nativeAttachmentRevision;
+    const NativeHostCall hostCall(*this);
     if (Detail::Trace::Listening()) [[unlikely]]
         TraceWindowHostInput(_trace, msg);
+    // W3.7: whether a handler of this host is pumping messages (a pending move then never renders its owed frame from here).
+    ++_messageDepth;
+    const auto leaveMessage = wil::scope_exit([&]() noexcept
+    {
+        if (hostCall.IsAlive())
+            --_messageDepth;
+    });
 
     // A pointer event lasts from a client-area WM_SETCURSOR for this window to the end of the next message this host
     // handles, which is the client mouse message Windows delivers with it: any other message this host handles, and that one
     // when it returns, drops the hit result. Work that reaches the host without a message of its own (a TIMERPROC such as
     // the recovery retry, a message to another window of the thread, a non-client WM_SETCURSOR) does not end the event;
     // that is safe because every change a hit test reads moves the interaction or hit revision, which the key compares.
-    // A mouse message without a cursor query (captured, or synthesized) is an event of its own.
+    // A mouse message without a cursor query (captured, or synthesized) is an event of its own. A move held for the next
+    // paced frame (W3.7) takes its event's result with it (DeferPointerMove) and is dispatched in that event again.
     const bool pointerHitMessage = msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_LBUTTONDBLCLK ||
                                    msg == WM_RBUTTONDBLCLK || msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP;
     if (msg != WM_SETCURSOR)
@@ -4159,9 +5011,9 @@ try
         if (msg == WM_NCHITTEST)
             _nonClientHitPoint = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     }
-    const auto endPointerHitEvent = wil::scope_exit([this, pointerHitMessage]() noexcept
+    const auto endPointerHitEvent = wil::scope_exit([&]() noexcept
     {
-        if (pointerHitMessage)
+        if (pointerHitMessage && hostCall.IsAlive())
             EndPointerHitEvent();
     });
 
@@ -4180,6 +5032,24 @@ try
         }
         DetachForProcessExit();
         return TRUE;
+    }
+    if (WndMsg::WindowHostPacedFrame().Matches(msg))
+    {
+        // W3.6: a paced-frame message from the pacer's thread-pool wait; its request identity rejects a stale one.
+        handled = true;
+        OnPacedFrameMessage(wp);
+        return 0;
+    }
+    if (WndMsg::WindowHostPointerMoveFlush().Matches(msg))
+    {
+        // W3.7: posted when a pending move lost its pacer wait. Only the flush this host posted for the move still pending
+        // dispatches it; one that outlived a detach, a re-attach or an earlier flush is ignored by its identity.
+        handled = true;
+        if (wp != 0u && _framePacer && _framePacer->pointerMovePending && static_cast<uint64_t>(wp) == _pendingPointerMove.flushRequest)
+            FlushPendingPointerMove();
+        else
+            ++Detail::Work().frame.pointerFlushesStale;
+        return 0;
     }
     if (WndMsg::NativeTextStoreDeferredWork().Matches(msg))
     {
@@ -4242,6 +5112,17 @@ try
     {
         handled = true;
         return accessibilityResult;
+    }
+
+    // W3.7: input other than a client move, and every change of capture, focus, activation, mode or visibility, sees the latest
+    // position: a pending move is dispatched first, so the order of events is kept.
+    if (_framePacer && _framePacer->pointerMovePending && FlushesPendingPointerMove(msg, wp))
+    {
+        FlushPendingPointerMove();
+        if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment || _hwnd != hwnd)
+        {
+            return 0;
+        }
     }
 
     // The trace's arguments (an extra hit test, WindowFromPoint, class names) are gathered only while a sink listens:
@@ -4318,49 +5199,150 @@ try
     {
         case WM_WINDOWPOSCHANGED:
             // Shown (also through SetWindowPos alone): a hidden-host latch is re-examined at the next wake.
-            if (const auto* position = reinterpret_cast<const WINDOWPOS*>(lp); position && (position->flags & SWP_SHOWWINDOW) != 0u)
+            if (const auto* position = reinterpret_cast<const WINDOWPOS*>(lp);
+                position && (position->flags & SWP_SHOWWINDOW) != 0u && IsHostWindowEffectivelyVisible(hwnd))
+            {
                 ReleaseHiddenLatch();
+                // W9.2: a chain the hide released is made again by a whole frame, even where the show exposes nothing (a
+                // window off every monitor gets no WM_PAINT from the system).
+                if (! _swapChain && IsSwapChainActiveHostWindow(hwnd, _widthPx, _heightPx) && ! IsFrameReadyForShowCurrent())
+                    InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
+            }
+            else if (position && (position->flags & SWP_HIDEWINDOW) != 0u && IsWindowVisible(hwnd) == FALSE)
+            {
+                // W9.2: a real hide (never WM_SETREDRAW's); the show (SWP_SHOWWINDOW) releases the latch and repaints whole. The
+                // latch is taken first, as a minimize takes it, so releasing the chain hands no every-frame request to a timer.
+                _motionHostUnseen = true;
+                if (! _animationSuspendedWhileHidden)
+                {
+                    _animationSuspendedWhileHidden = true;
+                    DropPendingTooltipShowWhileHidden();
+                }
+                TextLayoutCacheAccess::Release(*this);
+                ReleaseVideoMemoryWhileUnseen(L"hidden");
+                if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                    return 0;
+                SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
+                if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                    return 0;
+                OnFrameScheduleChanged();
+            }
             break;
         case WM_SETREDRAW:
             // WM_SETREDRAW TRUE restores WS_VISIBLE without WM_SHOWWINDOW: release the latch, the next wake looks again.
             if (wp != FALSE)
+            {
+                const bool resumeRedraw = std::exchange(_nativeRedrawSuppressed, false);
                 ReleaseHiddenLatch();
+                if (resumeRedraw && _nativeAttachmentRevision == attachment)
+                    InvalidatePaintRegion();
+            }
+            else if (! std::exchange(_nativeRedrawSuppressed, true))
+            {
+                ++_nativePresentationRevision;
+                _frameReadyForShow.valid       = false;
+                _motionHostUnseen              = true;
+                _animationSuspendedWhileHidden = true;
+                CancelRecoveryRetry();
+                DropPendingTooltipShowWhileHidden();
+                OnFrameScheduleChanged();
+            }
             break;
         case WM_PAINT:
             handled = true;
+            if (_framePacer)
+            {
+                const WPARAM missedFrame = _framePacer->TakeFailedPost();
+                if (missedFrame != 0u)
+                {
+                    OnPacedFrameMessage(missedFrame);
+                    if (! hostCall.IsAlive())
+                        return 0;
+                    if (! IsAttachedWindowHostRegistered(this) || _nativeAttachmentRevision != attachment || _hwnd != hwnd)
+                    {
+                        handled = false;
+                        return 0;
+                    }
+                    if (GetUpdateRect(hwnd, nullptr, FALSE) == FALSE)
+                        return 0;
+                }
+            }
             // A window painting again is visible again, whatever message (or none) the host saw on the way.
-            if (_animationSuspendedWhileHidden && _hwnd && IsHostWindowEffectivelyVisible(_hwnd))
-                ReleaseHiddenLatch();
+            if (! _nativeRedrawSuppressed && (_animationSuspendedWhileHidden || _hiddenThroughAncestor) && IsHostWindowEffectivelyVisible(hwnd))
+            {
+                RequireWholeFrame(WholeFrame::kShown);
+                _animationSuspendedWhileHidden = false;
+                ResumeScheduleAfterShow();
+                if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                    return 0;
+            }
             ++Detail::Work().wakes.paintMessage;
             if (Detail::Trace::Listening()) [[unlikely]]
                 Detail::Trace::Wake(Detail::Trace::WakeSource::PaintMessage, Detail::Trace::HostIdOf(_trace));
             {
+                // W4.9: the update region (DxUi's own rectangles and what Windows added) is read before BeginPaint validates it.
+                const int updateRegionType = ReadUpdateRegion(hwnd);
+                // An internal paint can wake the pacer without adding any damage. It may also coincide with a real update.
+                if (updateRegionType == NULLREGION)
+                    return 0;
                 PAINTSTRUCT paint{};
                 wil::unique_hdc_paint paintHdc = wil::BeginPaint(hwnd, &paint);
-                if (paintHdc)
+                if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                    return 0;
+                // W2.4: the frame presented for this show is still current: validated, nothing renders and no credit is taken.
+                if (paintHdc && IsFrameReadyForShowCurrent())
                 {
-                    Render(&paint.rcPaint);
+                    _frameReadyForShow.valid = false;
+                    ++Detail::Work().frame.showPaintsValidated;
+                    return 0;
+                }
+                _frameReadyForShow.valid = false;
+                // The frame repaints the paint region: the host's own changes and the update region's rectangles. A deferred
+                // paint keeps them there for its paced frame.
+                FoldUpdateRegion(updateRegionType);
+                // W3.6: without a frame-latency credit the region is validated and rendered at the next paced frame.
+                if (paintHdc && ! _nativeRedrawSuppressed && PacedPaintMayRender(paint.rcPaint))
+                {
+                    Render(&kPaintRegionFrame);
                 }
             }
             return 0;
         case WM_ERASEBKGND: handled = true; return 1;
         case WM_SIZE:
-            handled = true;
+        {
+            handled                  = true;
+            const bool minimize      = wp == SIZE_MINIMIZED;
+            const bool firstMinimize = minimize && ! std::exchange(_animationSuspendedWhileHidden, true);
+            // W9.2: a minimized window releases its swap chain and trims its device; the restore's WM_SIZE invalidates whole.
+            if (minimize && IsIconic(hwnd) != FALSE)
+                ReleaseVideoMemoryWhileUnseen(L"minimized");
+            if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                return 0;
             OnSize(static_cast<UINT>(LOWORD(lp)), static_cast<UINT>(HIWORD(lp)));
-            if (wp == SIZE_MINIMIZED)
-                TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
-            if (wp == SIZE_MINIMIZED && ! _animationSuspendedWhileHidden)
+            if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                return 0;
+            if (minimize)
             {
-                // A minimized host holds its schedule and does not wake until it is restored.
-                _animationSuspendedWhileHidden = true;
+                TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
+                _motionHostUnseen = true;              // its motion is caught up by the first frame after the restore (W3.4)
+            }
+            if (firstMinimize)
+            {
+                // A minimized host holds its schedule and does not wake until it is restored. A deferred geometry-only
+                // accessibility publication is not held: it publishes now (W8.2).
+                SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
+                if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                    return 0;
                 DropPendingTooltipShowWhileHidden();
                 OnFrameScheduleChanged();
             }
             else if ((wp == SIZE_RESTORED || wp == SIZE_MAXIMIZED) && _hwnd && IsHostWindowEffectivelyVisible(_hwnd) && _animationSuspendedWhileHidden)
             {
+                RequireWholeFrame(WholeFrame::kShown); // W4.9: a restore from minimized, as a show
                 ReleaseHiddenLatch();
             }
             return 0;
+        }
         case WM_SHOWWINDOW:
             Debug::Warning(L"DxUi::ControlHost: WM_SHOWWINDOW hwnd=0x{:X}  show={}", reinterpret_cast<uintptr_t>(hwnd), static_cast<int>(wp));
             // Do NOT discard the swap chain when the window is hidden.
@@ -4371,6 +5353,8 @@ try
             // The swap chain is cleaned up on Detach() / WM_NCDESTROY.
             if (wp != FALSE)
             {
+                // W4.9: what the compositor shows after a hide is not known to be the last presented frame: the next frame is whole.
+                RequireWholeFrame(WholeFrame::kShown);
                 if (! HasActiveNativeTextInputSession() && GetFocus() == _hwnd && _focusedControl && _focusedControl->HasFocus() &&
                     _focusedControl->SupportsTextInput() && _widthPx != 0u && _heightPx != 0u)
                 {
@@ -4378,10 +5362,19 @@ try
                 }
                 if (! IsIconic(_hwnd))
                     ReleaseHiddenLatch();
-                InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
+                // W2.4: a first show of the frame RenderInitialFrameForShow presented needs no new frame.
+                if (! IsFrameReadyForShowCurrent())
+                    InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
             }
             else
             {
+                _frameReadyForShow.valid = false; // a later show paints as before W2.4
+                _motionHostUnseen        = true;  // the first frame after the show catches its motion up (W3.4)
+                // An ancestor redraw block can send this notification with no matching show. Preserve a whole
+                // repaint even if a deferred update is validated now and the next visible invalidation is small.
+                RequireWholeFrame(WholeFrame::kShown);
+                PaintExtentAccess::MarkFull(*this);
+                CancelRecoveryRetry();
                 // Retire staged/published control content without discarding
                 // the swap chain (including WM_SETREDRAW's asymmetric hide).
                 // The next real visible preparation rebuilds current geometry.
@@ -4389,6 +5382,15 @@ try
                 CancelPreparedVisualContent();
                 DeactivateNativeTextInputSession();
                 TextLayoutCacheAccess::Release(*this); // a hidden window keeps no retained text layout
+                // A deferred geometry-only accessibility publication is not held while hidden: it publishes now (W8.2).
+                SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
+                // A deferred paint is dropped (the show repaints); an animating host observes the hide at its next frame.
+                if (_framePacer)
+                {
+                    _framePacer->DropDeferred();
+                    if (! _framePacer->continuous)
+                        _framePacer->Cancel();
+                }
             }
             handled = false;
             return 0;
@@ -4474,7 +5476,23 @@ try
             tme.dwFlags   = TME_LEAVE | (nonClient ? TME_NONCLIENT : 0u);
             tme.hwndTrack = hwnd;
             TrackMouseEvent(&tme);
-            UpdateHover(point, nonClient ? 0u : static_cast<UINT>(wp));
+            if (nonClient)
+            {
+                ++_pointerMoveRevision;
+                UpdateHover(point, 0u);
+                return 0;
+            }
+            // W3.7: while a frame is in flight the move waits for the next paced frame, merged with any move already waiting.
+            if (DeferPointerMove(wp, lp))
+                return 0;
+            uint64_t arrivalQpc = 0u;
+            if (Detail::Trace::Listening()) [[unlikely]]
+            {
+                LARGE_INTEGER now{};
+                QueryPerformanceCounter(&now);
+                arrivalQpc = static_cast<uint64_t>(now.QuadPart);
+            }
+            DispatchPointerMove(wp, lp, _trace.inputSequence, _trace.inputSequence, arrivalQpc, arrivalQpc, 1u);
             return 0;
         }
         case WM_SETCURSOR:
@@ -4722,7 +5740,8 @@ try
                 controlHandled = target->OnMouseUp(*this, point, rightButton, static_cast<UINT>(wp));
             }
             Control* const liveControl = RevalidateDispatchedControl(targetLifetime, _root.get(), target);
-            if (controlHandled && liveControl)
+            // A control that reports its own record changes (W8.2) leaves nothing for a whole-window republish to find.
+            if (controlHandled && liveControl && ! ReportsOwnAccessibilityChanges(*liveControl))
             {
                 RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
             }
@@ -4849,7 +5868,7 @@ try
                         SyncNativeTextInputAfterDispatch(liveKeyTarget, synchronizationsBefore);
                         RecordNativeTextInputKeyToStateMetric(inputStartedAt, L"native-keydown", static_cast<uint64_t>(wp), modifiers);
                     }
-                    if (liveKeyTarget)
+                    if (liveKeyTarget && ! ReportsOwnAccessibilityChanges(*liveKeyTarget))
                     {
                         RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
                     }
@@ -4903,7 +5922,7 @@ try
                     // As after a handled pointer release: a key the control handled may have changed what it exposes to
                     // UI Automation (a toggle state, a value, a selected tab), so the window publishes again. With no
                     // client listening this only marks the snapshot dirty.
-                    if (liveKeyTarget)
+                    if (liveKeyTarget && ! ReportsOwnAccessibilityChanges(*liveKeyTarget))
                     {
                         RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
                     }
@@ -5081,6 +6100,10 @@ try
 // DWrite text formats are device-independent and do NOT need to be recreated on DPI changes.
 // They are only cleared on Detach() when the ControlHost is fully torn down.
 // DPI scaling is handled by the D2D device context, not by recreating text formats.
+catch (const std::bad_alloc&)
+{
+    Failure::FailAllocation();
+}
 catch (const std::exception&)
 {
     Failure::FailUnexpected();
@@ -5531,8 +6554,12 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
     {
         return false;
     }
+    // W9.2: inside a frame (a caller re-entered from it) the frame's chain and target are what they are: nothing is created,
+    // resized or discarded until it has ended.
+    if (_frameInFlight)
+        return (_frameEndWork & FrameEndWork::kTeardown) == 0u && _swapChain && _targetBitmap;
 
-    if (! allowHidden && ! IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx))
+    if (_nativeRedrawSuppressed || (! allowHidden && ! IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx)))
     {
         // Window is invisible or zero-sized.  Skip rendering but keep
         // existing resources alive — WM_SETREDRAW FALSE temporarily
@@ -5554,7 +6581,7 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
         DiscardSizeDependentResources(L"size-resource-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
         ScheduleRecoveryRetry();
     };
     const auto injected = [&](unsigned stage, HRESULT actual) noexcept
@@ -5588,11 +6615,27 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
         desc.Scaling          = DXGI_SCALING_STRETCH;
         desc.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         desc.AlphaMode        = _presentationMode == PresentationMode::CompositionSwapChain ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
+        // W3.6: a frame-latency waitable object paces presentation; the same flag goes to every ResizeBuffers.
+        desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
-        HRESULT hrSwapChain = E_FAIL;
+        HRESULT hrSwapChain    = E_FAIL;
+        const auto createChain = [&]() noexcept
+        {
+            return _presentationMode == PresentationMode::CompositionSwapChain
+                       ? shared.dxgiFactory->CreateSwapChainForComposition(_d3dDevice.get(), &desc, nullptr, _swapChain.addressof())
+                       : shared.dxgiFactory->CreateSwapChainForHwnd(_d3dDevice.get(), _hwnd, &desc, nullptr, nullptr, _swapChain.addressof());
+        };
+        hrSwapChain = createChain();
+        if ((FAILED(hrSwapChain) || ! _swapChain) && ! IsDeviceLossHResult(hrSwapChain))
+        {
+            // A chain refused the waitable object: present unpaced, as before W3.6.
+            Debug::Warning(L"DxUi::ControlHost: swap chain with a frame-latency waitable object failed (0x{:08X}); retrying unpaced", hrSwapChain);
+            _swapChain.reset();
+            desc.Flags  = 0u;
+            hrSwapChain = createChain();
+        }
         if (_presentationMode == PresentationMode::CompositionSwapChain)
         {
-            hrSwapChain = shared.dxgiFactory->CreateSwapChainForComposition(_d3dDevice.get(), &desc, nullptr, _swapChain.addressof());
             if (SUCCEEDED(hrSwapChain) && _swapChain)
             {
                 if (! _dcompDevice)
@@ -5624,22 +6667,19 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
                     }
                 }
 
-                const HRESULT hrSetContent = _dcompVisual->SetContent(_swapChain.get());
-                const HRESULT hrSetRoot    = SUCCEEDED(hrSetContent) ? _dcompTarget->SetRoot(_dcompVisual.get()) : E_FAIL;
-                const HRESULT hrCommit     = SUCCEEDED(hrSetRoot) ? _dcompDevice->Commit() : E_FAIL;
-                if (FAILED(hrSetContent) || FAILED(hrSetRoot) || FAILED(hrCommit))
+                // W9.2: the visual takes this chain as its content, and the change is committed, only once a frame has been
+                // presented into it (CommitPendingCompositionContent), so the compositor never shows a chain without a frame.
+                const HRESULT hrSetRoot = _dcompTarget->SetRoot(_dcompVisual.get());
+                if (FAILED(hrSetRoot))
                 {
-                    Debug::Error(L"DxUi::ControlHost: DirectComposition visual setup failed ({:08X}, {:08X}, {:08X})", hrSetContent, hrSetRoot, hrCommit);
+                    Debug::Error(L"DxUi::ControlHost: DirectComposition visual setup failed ({:08X})", hrSetRoot);
                     _dcompVisual.reset();
                     _dcompTarget.reset();
                     _swapChain.reset();
                     return false;
                 }
+                _compositionContent = CompositionContent::AwaitingPresent;
             }
-        }
-        else
-        {
-            hrSwapChain = shared.dxgiFactory->CreateSwapChainForHwnd(_d3dDevice.get(), _hwnd, &desc, nullptr, nullptr, _swapChain.addressof());
         }
         hrSwapChain = injected(1u, hrSwapChain);
         if (FAILED(hrSwapChain) || ! _swapChain)
@@ -5647,6 +6687,8 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             Debug::Error(L"DxUi::ControlHost: {} failed: 0x{:08X}",
                          _presentationMode == PresentationMode::CompositionSwapChain ? L"CreateSwapChainForComposition" : L"CreateSwapChainForHwnd",
                          hrSwapChain);
+            _compositionContent = CompositionContent::None;
+            _swapChain.reset();
             recoverDeviceLoss(hrSwapChain);
             return false;
         }
@@ -5663,12 +6705,16 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
         }
         ++Detail::Work().frame.swapChains;
 
-        _swapChainWidthPx  = desc.Width;
-        _swapChainHeightPx = desc.Height;
+        _releasedWhileUnseen = false; // a usable chain again: the next unseen transition has something to release
+        _unseenTrimOwed      = false;
+        _swapChainFlags      = desc.Flags;
+        _swapChainWidthPx    = desc.Width;
+        _swapChainHeightPx   = desc.Height;
+        BindFramePacer();
         // FLIP_SEQUENTIAL buffers have no valid retained contents on creation. The first present
         // must therefore draw and present the complete target, even when WM_PAINT is partial.
-        _forceFullPresentAfterBufferReset = true;
-        _initialRootChildBatchPending     = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
+        _initialRootChildBatchPending = true;
     }
 
     const UINT desiredWidthPx  = std::max<UINT>(1u, _widthPx);
@@ -5695,7 +6741,7 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
                               _presentationMode == PresentationMode::CompositionSwapChain ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE),
             static_cast<float>(_dpi),
             static_cast<float>(_dpi));
-        const HRESULT hrBitmap = injected(3u, CountedCreateBitmapFromDxgiSurface(_d2dContext, surface.get(), &props, _targetBitmap.addressof()));
+        const HRESULT hrBitmap = injected(3u, CountedCreateSwapChainTargetBitmap(_d2dContext, surface.get(), &props, _targetBitmap.addressof()));
         if (FAILED(hrBitmap) || ! _targetBitmap)
         {
             Debug::Error(L"DxUi::ControlHost: CreateBitmapFromDxgiSurface failed: 0x{:08X}", hrBitmap);
@@ -5722,7 +6768,9 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             hrResize = injected(4u, S_OK);
         else
 #endif
-            hrResize = _swapChain->ResizeBuffers(0u, desiredWidthPx, desiredHeightPx, DXGI_FORMAT_UNKNOWN, 0u);
+            // The creation flags again: a waitable chain refuses ResizeBuffers without its flag (E_INVALIDARG). Resizing
+            // neither adds nor removes a frame-latency unit, so a credit the pacer holds stays valid (W3.6).
+            hrResize = _swapChain->ResizeBuffers(0u, desiredWidthPx, desiredHeightPx, DXGI_FORMAT_UNKNOWN, _swapChainFlags);
         if (FAILED(hrResize))
         {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -5734,7 +6782,7 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             {
                 DiscardDeviceResources();
                 ResetSharedWindowHostGraphicsResources();
-                _forceFullPresentAfterBufferReset = true;
+                RequireWholeFrame(WholeFrame::kBufferReset);
                 ScheduleRecoveryRetry();
             }
             return false;
@@ -5742,9 +6790,11 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
 
         _swapChainWidthPx  = desiredWidthPx;
         _swapChainHeightPx = desiredHeightPx;
+        if (_compositionContent == CompositionContent::AwaitingCommit)
+            _compositionContent = CompositionContent::AwaitingPresent;
         // ResizeBuffers discards the previous back-buffer contents; repopulate them before dirty presents.
-        _forceFullPresentAfterBufferReset = true;
-        _initialRootChildBatchPending     = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
+        _initialRootChildBatchPending = true;
 #if DXUI_ENABLE_DIAGNOSTICS
         ++_debugResizeCount;
 #endif
@@ -5755,6 +6805,12 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
 
 void ControlHost::PrepareForSwapChainResize() noexcept
 {
+    // W9.2: the frame in flight draws into this target: it is let go when that frame has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kResetTarget;
+        return;
+    }
     if (_d2dContext && _targetBitmap)
     {
         // EndDraw has already submitted D2D work.  Flushing the D2D context
@@ -5770,11 +6826,21 @@ void ControlHost::PrepareForSwapChainResize() noexcept
     {
         _d3dContext->ClearState();
         _d3dContext->Flush();
+        ++Detail::Work().memory.immediateContextFlushes;
     }
 }
 
 void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) noexcept
 {
+    // W9.2: the frame in flight presents through this chain: it is discarded when that frame has ended.
+    if (_frameInFlight)
+    {
+        Debug::Info(L"DxUi::ControlHost: DiscardSizeDependentResources hwnd=0x{:X} reason={} waits for the frame in flight",
+                    reinterpret_cast<uintptr_t>(_hwnd),
+                    reason.empty() ? L"(unspecified)" : reason);
+        _frameEndWork |= FrameEndWork::kDiscardSize;
+        return;
+    }
     Debug::Warning(L"DxUi::ControlHost: DiscardSizeDependentResources hwnd=0x{:X} reason={} size={}x{} swap={}x{} visible={} focused={} hovered={} captured={} "
                    L"textInput={}",
                    reinterpret_cast<uintptr_t>(_hwnd),
@@ -5789,19 +6855,272 @@ void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) 
                    static_cast<const void*>(_capturedControl),
                    HasActiveTextInput() ? L"true" : L"false");
     PrepareForSwapChainResize();
+    ReleaseFramePacerChain();
+    _compositionContent = CompositionContent::None;
     _swapChain.reset();
     _swapChainWidthPx  = 0u;
     _swapChainHeightPx = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+    ErasePresentedRecord(this); // the verifier no longer knows what the window presents
+#endif
 }
 
-void ControlHost::DiscardDeviceResources() noexcept
+// W9.2 (Rendering_Win32Host.md, "Video memory"): called when the host's own window is minimized (WM_SIZE) or hidden
+// (WM_WINDOWPOSCHANGED with SWP_HIDEWINDOW). Its show (WM_SIZE restored, WM_SHOWWINDOW) invalidates the whole window, and the
+// render that follows creates the chain again and presents a whole frame (_forceFullPresentAfterBufferReset).
+void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexcept
 {
+    CancelRecoveryRetry();
+    if (_embedded || ! _hwnd || ! unseenVideoMemoryRelease)
+        return;
+    // A hide or minimize delivered while the host is inside its frame (a control's Paint, a nested message pump) releases when
+    // that frame has ended (EndFrameInFlight): the frame presents through the chain and draws into its target until then.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= reason == L"minimized" ? FrameEndWork::kReleaseMinimized : FrameEndWork::kReleaseHidden;
+        return;
+    }
+    // Once per unseen spell: a host that has released stays released until it has a swap chain again, so a hide of a minimized
+    // window, a show-minimized and a minimize-hide-restore sequence release and trim at most once.
+    if (_releasedWhileUnseen)
+        return;
+    _releasedWhileUnseen     = true;
+    _frameReadyForShow.valid = false;
+    // A composition visual keeps its content alive: without this the released chain's buffers stay allocated.
+    if (_dcompVisual && _dcompDevice)
+    {
+        static_cast<void>(_dcompVisual->SetContent(nullptr));
+        static_cast<void>(_dcompDevice->Commit());
+    }
+    const bool hadSwapChain = _swapChain != nullptr;
+    if (hadSwapChain)
+    {
+        DiscardSizeDependentResources(reason);
+        ++Detail::Work().memory.swapChainsReleasedUnseen;
+    }
+    // Direct3D destroys a released object only once its immediate context is flushed, and the flush inside
+    // DiscardSizeDependentResources runs before the chain is released. The trim flushes after the release; where it does not run
+    // (another host of the thread holds a chain) this flush submits the destruction, so the chain's video memory returns now and
+    // not at that other host's next present. The context is the library's own shared one (_embedded returned above), never an
+    // application's, and this clears nothing.
+    if (TrimSharedDeviceStackWhileUnseen())
+        return;
+    // The trim is owed: given once, when the last window of the thread holding a chain closes (GiveOwedUnseenTrim).
+    _unseenTrimOwed = true;
+    if (hadSwapChain && _d3dContext)
+    {
+        _d3dContext->Flush();
+        ++Detail::Work().memory.immediateContextFlushes;
+    }
+}
+
+// W9.2: a host that released beside another chain skipped its trim. When the last native host of the thread holding a chain
+// lets it go by closing (Detach), the trim is given, once for all the hosts that were owed it. A host that is shown again,
+// or a trim made meanwhile, settles what it was owed.
+void ControlHost::GiveOwedUnseenTrim() noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        bool owed = false;
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+        {
+            if (attachment.ownerThreadId != thread || ! attachment.host)
+                continue;
+            if (attachment.host->_swapChain)
+                return;
+            owed = owed || attachment.host->_unseenTrimOwed;
+        }
+        if (! owed)
+            return;
+    }
+    // TrimSharedDeviceStackWhileUnseen settles every owed host of the thread when it trims.
+    static_cast<void>(TrimSharedDeviceStackWhileUnseen());
+}
+
+// W9.2: the frame in flight has ended (Render returns, or reaches its own device-loss discards). What a message delivered during
+// it asked for is carried out in the order the messages' own handlers would have: the unseen release (only if the window is still
+// minimized or hidden: a show during the frame cancels it), what is left of the size-dependent resources, the device resources,
+// the target a DPI change let go; then the tree a detach let go, and a frame for a render that was refused.
+void ControlHost::EndFrameInFlight() noexcept
+{
+    _frameInFlight     = false;
+    const uint8_t work = std::exchange(_frameEndWork, uint8_t{0u});
+    auto detachedRoot  = std::move(_rootDetachedInFrame);
+    if (work == 0u)
+        return;
+    const bool releaseWasDeferred = (work & (FrameEndWork::kReleaseHidden | FrameEndWork::kReleaseMinimized)) != 0u;
+    const bool stillUnseen        = _hwnd && (IsIconic(_hwnd) != FALSE || IsWindowVisible(_hwnd) == FALSE);
+    if (releaseWasDeferred && stillUnseen)
+        ReleaseVideoMemoryWhileUnseen((work & FrameEndWork::kReleaseMinimized) != 0u ? L"minimized" : L"hidden");
+    if ((work & FrameEndWork::kDiscardSize) != 0u && (_swapChain || _targetBitmap))
+        DiscardSizeDependentResources(L"after-frame");
+    if ((work & FrameEndWork::kDiscardDevice) != 0u)
+        DiscardDeviceResources();
+    if ((work & FrameEndWork::kResetTarget) != 0u && _targetBitmap)
+        PrepareForSwapChainResize();
+    // A window closed during the frame let its chain go only now: an unseen host of the thread may be owed its trim.
+    if ((work & (FrameEndWork::kDiscardSize | FrameEndWork::kDiscardDevice)) != 0u && ! _hwnd)
+        GiveOwedUnseenTrim();
+    if (releaseWasDeferred && _hwnd && ! stillUnseen)
+    {
+        // A hide aborted the old frame even though a nested show kept its chain. The first shown frame must still be whole.
+        RequireWholeFrame(WholeFrame::kShown);
+        InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
+    }
+    else if ((work & FrameEndWork::kRepaint) != 0u && _hwnd)
+        InvalidatePaintRegion();
+    detachedRoot.reset();
+    if ((work & FrameEndWork::kRetireSharedStack) != 0u)
+        ReleaseSharedWindowHostAttachment(nullptr, GetCurrentThreadId(), false, (work & FrameEndWork::kProcessExit) != 0u);
+}
+
+// The first frame of a new composition chain has been presented: it becomes the visual's content in one commit, so the
+// compositor takes the content change and its frame together. A failure arms the recovery retry (one frame, doubling to one
+// second), whose due time commits again and asks for a frame, so an idle window does not stay blank until something else
+// invalidates it.
+void ControlHost::CommitPendingCompositionContent() noexcept
+{
+    if (_compositionContent != CompositionContent::AwaitingCommit || ! _swapChain || ! _dcompVisual || ! _dcompDevice)
+        return;
+    HRESULT hrSetContent = E_FAIL;
+    HRESULT hrCommit     = E_FAIL;
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The test seam fails the commit for real: no SetContent and no Commit are made, so the visual does not show the chain.
+    if (const HRESULT injected = std::exchange(t_nextCompositionContentResultForTest, S_OK); injected != S_OK) [[unlikely]]
+        hrSetContent = injected;
+    else
+#endif
+    {
+        hrSetContent = _dcompVisual->SetContent(_swapChain.get());
+        hrCommit     = SUCCEEDED(hrSetContent) ? _dcompDevice->Commit() : E_FAIL;
+    }
+    if (FAILED(hrSetContent) || FAILED(hrCommit))
+    {
+        Debug::Error(L"DxUi::ControlHost: DirectComposition content commit failed ({:08X}, {:08X})", hrSetContent, hrCommit);
+        ScheduleRecoveryRetry();
+        return;
+    }
+    _compositionContent = CompositionContent::None;
+}
+
+// The thread's shared native device stack is DxUi's own device: nothing of an application lives on it. It is trimmed only
+// when no native host of the thread holds a swap chain (every window minimized, hidden or closed), so a visible host or an
+// open popup never loses Direct2D's caches between two of its frames. What a popup retains (W2.4) holds its own references
+// and survives; ClearResources releases only what nothing references.
+bool ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+            if (attachment.ownerThreadId == thread && attachment.host && attachment.host->_swapChain)
+                return false;
+        // This trim is the one any host of the thread was owed (GiveOwedUnseenTrim).
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+            if (attachment.ownerThreadId == thread && attachment.host)
+                attachment.host->_unseenTrimOwed = false;
+    }
+    TrimNativeDeviceStack();
+    return true;
+}
+
+namespace
+{
+void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noexcept;
+}
+
+// Product code: the unseen path above. The parts are tests-only (TrimNativeDeviceStackSteps).
+void TrimNativeDeviceStack() noexcept
+{
+    TrimNativeDeviceStackParts(true, true, true);
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void DiagnoseNativeDeviceStackForTest(NativeDeviceStackDiagnosis diagnosis) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto it           = resourcesByThread.find(GetCurrentThreadId());
+    if (it == resourcesByThread.end() || ! it->second.d2dDevice)
+        return;
+    switch (diagnosis)
+    {
+        case NativeDeviceStackDiagnosis::PurgeDirect2DWithOneByteTextureCap:
+            it->second.d2dDevice->SetMaximumTextureMemory(1u);
+            it->second.d2dDevice->ClearResources(0u);
+            it->second.d2dDevice->SetMaximumTextureMemory(kNativeDirect2DTextureMemoryBytes);
+            break;
+        case NativeDeviceStackDiagnosis::DropDirect2DDevice: it->second.d2dDevice.reset(); break;
+    }
+}
+
+void TrimNativeDeviceStackSteps(bool clearResources, bool flush, bool trim) noexcept
+{
+    TrimNativeDeviceStackParts(clearResources, flush, trim);
+}
+
+void SetNextCompositionContentResultForTest(HRESULT failure) noexcept
+{
+    t_nextCompositionContentResultForTest = failure;
+}
+#endif
+
+namespace
+{
+void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    wil::com_ptr_nothrow<ID3D11Device> device;
+    wil::com_ptr_nothrow<ID3D11DeviceContext> context;
+    wil::com_ptr_nothrow<ID2D1Device> d2d;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        const auto it           = resourcesByThread.find(thread);
+        if (it == resourcesByThread.end() || ! it->second.d3dDevice)
+            return;
+        device  = it->second.d3dDevice;
+        context = it->second.d3dContext;
+        d2d     = it->second.d2dDevice;
+    }
+    if (d2d && clearResources)
+    {
+        d2d->ClearResources(0u);
+        ++Detail::Work().memory.direct2dClears;
+    }
+    // Released buffers leave video memory once their destruction is submitted; Trim then returns the driver's own allocations.
+    if (context && flush)
+    {
+        context->ClearState();
+        context->Flush();
+        ++Detail::Work().memory.immediateContextFlushes;
+    }
+    if (wil::com_ptr_nothrow<IDXGIDevice3> dxgi; trim && device && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi.addressof()))) && dxgi)
+    {
+        dxgi->Trim();
+        ++Detail::Work().memory.deviceTrims;
+    }
+}
+} // namespace
+
+void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
+{
+    // W9.2: the frame in flight draws with this device context: it is discarded when that frame has ended.
+    if (_frameInFlight)
+    {
+        _frameEndWork |= FrameEndWork::kDiscardDevice;
+        return;
+    }
     // Device loss and detach end any pointer event; no hit result is kept across the recreation.
     EndPointerHitEvent();
     if (HitRevisionSiteLive(HitRevisionSite::DeviceLoss))
         AdvanceHitRevision();
-    CancelPreparedContent();
-    CancelPreparedVisualContent();
+    if (cancelPrepared)
+    {
+        CancelPreparedContent();
+        CancelPreparedVisualContent();
+    }
     ++_resourceGeneration;
     _contentGeometryChanged = false;
     if (_d2dContext || _targetBitmap || _swapChain || _d3dContext)
@@ -5814,9 +7133,14 @@ void ControlHost::DiscardDeviceResources() noexcept
     _brushFailureLogKeys.clear();
     _fallbackBrush.reset();
     _targetBitmap.reset();
+    ReleaseFramePacerChain();
+    _compositionContent = CompositionContent::None;
     _swapChain.reset();
     _swapChainWidthPx  = 0u;
     _swapChainHeightPx = 0u;
+#if DXUI_ENABLE_DIAGNOSTICS
+    ErasePresentedRecord(this); // as DiscardSizeDependentResources: the verifier no longer knows what the window presents
+#endif
     _dcompVisual.reset();
     _dcompTarget.reset();
     _dcompDevice.reset();
@@ -5828,17 +7152,31 @@ void ControlHost::DiscardDeviceResources() noexcept
     _sharedGraphicsGeneration = 0u;
 }
 
-void ControlHost::TrimCaches() noexcept
+void ControlHost::TrimCaches(bool fullFrame) noexcept
 {
+    _transitionBrushesUsed      = 0u;
+    const bool brushesOverBound = _brushCache.size() > kSolidBrushCacheLimit;
+    const bool formatsOverBound = _configuredTextFormats.size() > kConfiguredTextFormatCacheLimit;
+    // Ordinarily a region retains the cache frame for controls it does not draw. Under pressure it ages the maps as a
+    // whole frame would, so a sequence of regional paints with new keys cannot retain every allocation it ever made.
+    if (! fullFrame && ! brushesOverBound && ! formatsOverBound)
+        return;
     // Called only at paint/preparation start, before any brush or format is borrowed for the frame. Each call is one frame
     // (_paintFrame): entries used by the frame that just ended or the one before it stay; above its bound a map releases
     // the others. Entries in use stay even above the bound, so a working set beyond it never thrashes. Nothing retains a
     // raw pointer from either map across frames, so eviction needs no re-preparation: holders keep formats by com_ptr.
     const uint64_t frame = _paintFrame;
     const auto stale     = [frame](const auto& entry) noexcept { return entry.second.lastUse + 1u < frame; };
-    if (_brushCache.size() > kSolidBrushCacheLimit)
-        Detail::Work().frame.brushEvictions += std::erase_if(_brushCache, stale);
-    if (_configuredTextFormats.size() > kConfiguredTextFormatCacheLimit)
+    if (brushesOverBound)
+    {
+        const size_t evicted = std::erase_if(_brushCache, stale);
+        Detail::Work().frame.brushEvictions += evicted;
+        // A brush key is quantized and remembers the exact color of its first request. Repaint all of its users when
+        // that color is forgotten, so a region never mixes old pixels with a recreated brush for the same key.
+        if (evicted != 0u && ! fullFrame)
+            PaintExtentAccess::MarkFull(*this);
+    }
+    if (formatsOverBound)
     {
         const size_t evicted = std::erase_if(_configuredTextFormats, stale);
         Detail::Work().text.formatEvictions += evicted;
@@ -5848,7 +7186,6 @@ void ControlHost::TrimCaches() noexcept
             ++Detail::Work().text.formatCacheOverBound;
     }
     ++_paintFrame;
-    _transitionBrushesUsed = 0u;
 }
 
 #if defined(_DEBUG)
@@ -5883,6 +7220,109 @@ namespace
 } // namespace
 #endif
 
+namespace
+{
+// W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region; off, as before
+// (Detail::SetTextLayoutRegionReleaseForTest).
+bool g_textLayoutRegionRelease = true;
+// The region paints in a row that must paint over an entry's place without drawing it before it is released.
+constexpr uint8_t kTextLayoutRegionAbsences = 2u;
+// RetainedTextLayout::placeFlags. kTextLayoutPlaceKept: the last draw showed no ink and kept the place (or gave one to an entry
+// that had none); a draw later in the same paint that shows ink places the entry as the first draw of the paint would.
+// kTextLayoutSecondJoined: secondPx is the union of several places, gone only for a rectangle that encloses it.
+// kTextLayoutDrawnFirst, kTextLayoutDrawnSecond: the paint lastPaint drew the string at drawnPx, at secondPx (a draw that showed
+// no ink counts as both). The two bits under kTextLayoutSecondAbsences: the region paints in a row that painted over secondPx
+// without drawing the string there.
+constexpr uint8_t kTextLayoutPlaceKept           = 0x01u;
+constexpr uint8_t kTextLayoutSecondJoined        = 0x02u;
+constexpr uint8_t kTextLayoutDrawnFirst          = 0x04u;
+constexpr uint8_t kTextLayoutDrawnSecond         = 0x08u;
+constexpr uint8_t kTextLayoutSecondAbsences      = 0x30u;
+constexpr uint8_t kTextLayoutSecondAbsencesShift = 4u;
+
+template <typename Entry> [[nodiscard]] uint8_t SecondAbsences(const Entry& entry) noexcept
+{
+    return static_cast<uint8_t>((entry.placeFlags & kTextLayoutSecondAbsences) >> kTextLayoutSecondAbsencesShift);
+}
+
+template <typename Entry> void SetSecondAbsences(Entry& entry, uint8_t absences) noexcept
+{
+    const uint8_t stored = static_cast<uint8_t>((std::min)(absences, kTextLayoutRegionAbsences) << kTextLayoutSecondAbsencesShift);
+    entry.placeFlags     = static_cast<uint8_t>((entry.placeFlags & ~kTextLayoutSecondAbsences) | stored);
+}
+
+// Forgets an entry's second place.
+template <typename Entry> void ClearSecondPlace(Entry& entry) noexcept
+{
+    entry.secondPx   = RECT{};
+    entry.placeFlags = static_cast<uint8_t>(entry.placeFlags & ~(kTextLayoutSecondJoined | kTextLayoutDrawnSecond | kTextLayoutSecondAbsences));
+}
+
+// Draws that showed none of their string's ink, by what became of the entry's place (TextLayoutCacheAccess::BeginPaint), since
+// the process started: the test programs print them per suite (Detail::GetTextLayoutPlaceTotalsForTest).
+enum class TextLayoutPlace : uint8_t
+{
+    Kept,    // the entry kept the place where its ink was last on screen
+    Control, // it had none and took the visible part of the drawing control
+    Nowhere, // it had none and the drawing control has no visible part or cannot be placed
+};
+std::atomic<uint64_t> g_textLayoutPlaceTotals[3]{};
+
+void NoteTextLayoutPlace(TextLayoutPlace place) noexcept
+{
+    switch (place)
+    {
+        case TextLayoutPlace::Kept: ++Detail::Work().text.textLayoutCachePlaceKept; break;
+        case TextLayoutPlace::Control: ++Detail::Work().text.textLayoutCachePlacedByControl; break;
+        case TextLayoutPlace::Nowhere: ++Detail::Work().text.textLayoutCachePlacedNowhere; break;
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    // A frame verifier's reference paint or repaint works on a table of its own and puts the work counters back: its draws are
+    // not the run's, and the process totals leave them out too.
+    if (Detail::VerifierPaintDropsRequests())
+        return;
+#endif
+    g_textLayoutPlaceTotals[static_cast<size_t>(place)].fetch_add(1u, std::memory_order_relaxed);
+}
+
+// Whether a retained string's place on screen is gone for a region paint of `region`: a rectangle encloses it, or the string was
+// drawn at one place only and a rectangle meets it (TextLayoutCacheAccess::BeginPaint). The caller treats an empty place (an
+// entry placed nowhere) as gone from every region paint.
+[[nodiscard]] bool TextLayoutPlaceGone(const RECT& placePx, bool drawnTwice, std::span<const RECT> region) noexcept
+{
+    if (IsRectEmpty(&placePx) != FALSE)
+        return true;
+    bool meets = false;
+    for (const RECT& rect : region)
+    {
+        if (rect.left <= placePx.left && rect.top <= placePx.top && rect.right >= placePx.right && rect.bottom >= placePx.bottom)
+            return true;
+        meets = meets || (rect.left < placePx.right && placePx.left < rect.right && rect.top < placePx.bottom && placePx.top < rect.bottom);
+    }
+    return meets && ! drawnTwice;
+}
+} // namespace
+
+namespace Detail
+{
+void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept
+{
+    g_textLayoutRegionRelease = enabled;
+}
+
+bool TextLayoutRegionReleaseEnabled() noexcept
+{
+    return g_textLayoutRegionRelease;
+}
+
+void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t& nowhere) noexcept
+{
+    kept    = g_textLayoutPlaceTotals[static_cast<size_t>(TextLayoutPlace::Kept)].load(std::memory_order_relaxed);
+    control = g_textLayoutPlaceTotals[static_cast<size_t>(TextLayoutPlace::Control)].load(std::memory_order_relaxed);
+    nowhere = g_textLayoutPlaceTotals[static_cast<size_t>(TextLayoutPlace::Nowhere)].load(std::memory_order_relaxed);
+}
+} // namespace Detail
+
 void TextLayoutCacheAccess::Draw(ControlHost& host,
                                  ID2D1RenderTarget* target,
                                  std::wstring_view text,
@@ -5891,10 +7331,45 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
                                  ID2D1Brush* brush,
                                  D2D1_DRAW_TEXT_OPTIONS options) noexcept
 {
+    DrawBox(host, target, text, format, rect, rect.right - rect.left, rect.bottom - rect.top, brush, options);
+}
+
+void TextLayoutCacheAccess::Draw(ControlHost& host,
+                                 ID2D1RenderTarget* target,
+                                 std::wstring_view text,
+                                 IDWriteTextFormat* format,
+                                 D2D1_POINT_2F origin,
+                                 D2D1_SIZE_F size,
+                                 ID2D1Brush* brush,
+                                 D2D1_DRAW_TEXT_OPTIONS options) noexcept
+{
+    DrawBox(
+        host, target, text, format, D2D1::RectF(origin.x, origin.y, origin.x + size.width, origin.y + size.height), size.width, size.height, brush, options);
+}
+
+void TextLayoutCacheAccess::DrawBox(ControlHost& host,
+                                    ID2D1RenderTarget* target,
+                                    std::wstring_view text,
+                                    IDWriteTextFormat* format,
+                                    const D2D1_RECT_F& rect,
+                                    const float width,
+                                    const float height,
+                                    ID2D1Brush* brush,
+                                    D2D1_DRAW_TEXT_OPTIONS options) noexcept
+{
     if (! target || ! format || ! brush)
         return;
     const auto drawText = [&]() noexcept
-    { CountedDrawText(target, text.data(), static_cast<UINT32>(text.size()), format, rect, brush, options, DWRITE_MEASURING_MODE_NATURAL); };
+    {
+        // Without a layout the ink is unknown: the painting control's extent becomes unbounded (W4.10, ink escape).
+        PaintExtentAccess::NoteUnknownTextInk(host);
+        CountedDrawText(target, text.data(), static_cast<UINT32>(text.size()), format, rect, brush, options, DWRITE_MEASURING_MODE_NATURAL);
+    };
+    const auto noteInk = [&](const DWRITE_OVERHANG_METRICS& overhang) noexcept
+    {
+        PaintExtentAccess::NoteTextInk(
+            host, D2D1::RectF(rect.left - overhang.left, rect.top - overhang.top, rect.right + overhang.right, rect.bottom + overhang.bottom));
+    };
     if (host._debugTextLayoutCacheDisabled)
     {
         ++Detail::Work().text.textLayoutCacheBypasses;
@@ -5904,8 +7379,6 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
     // DrawText of an empty string draws nothing (the equivalence oracle compares it).
     if (text.empty())
         return;
-    const float width             = rect.right - rect.left;
-    const float height            = rect.bottom - rect.top;
     IDWriteFactory* const factory = host._dwriteFactory.get();
     if (host._textLayoutPaintDepth == 0u || ! factory || text.size() > kMaxRetainedTextLayoutUnits || ! (width > 0.0f) || ! (height > 0.0f) ||
         ! std::isfinite(width) || ! std::isfinite(height))
@@ -5924,13 +7397,134 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
                                    (uint64_t(format->GetTextAlignment()) << 6u) ^ (uint64_t(format->GetParagraphAlignment()) << 4u) ^
                                    (uint64_t(format->GetWordWrapping()) << 1u) ^ uint64_t(format->GetReadingDirection()) * 0x9E37u;
         const uint64_t keyHash   = HashTextLayoutKey(text, width, height, formatKey);
-        bool hit                 = false;
-        auto& entry              = FindTextLayoutEntry(host._textLayoutCache,
-                                                       keyHash,
-                                                       generation,
-                                                       kTextLayoutCacheInitialEntries,
-                                                       host._debugTextLayoutCacheLimit != 0u ? host._debugTextLayoutCacheLimit : kTextLayoutCacheMaxEntries,
-                                                       [&](const ControlHost::RetainedTextLayout& candidate)
+        // Where this draw puts the string's ink, in device pixels of the view (W9.5); the box itself before the layout's
+        // overhang is known. A target that is not the host's own context draws somewhere the host does not know.
+        const bool ownTarget = target == static_cast<ID2D1RenderTarget*>(host._d2dContext.get());
+        D2D1_MATRIX_3X2_F transform{};
+        if (ownTarget)
+            target->GetTransform(&transform);
+        // The pixels of this draw's ink that are on screen, cut to where a region paint makes the drawing control paint
+        // (ControlHost::_paintTextBoundPx): the ink a clipping control or a viewport cuts off is not on screen, and a region
+        // meeting it would not paint that control. Empty when no ink is on screen.
+        const auto inkPixels = [&](const DWRITE_OVERHANG_METRICS& overhang) noexcept
+        {
+            if (! ownTarget)
+                return RECT{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
+            const RECT ink = PaintExtentAccess::InkPixels(
+                host, transform, D2D1::RectF(rect.left - overhang.left, rect.top - overhang.top, rect.right + overhang.right, rect.bottom + overhang.bottom));
+            const RECT& bound = host._paintTextBoundPx;
+            const RECT place{
+                (std::max)(ink.left, bound.left), (std::max)(ink.top, bound.top), (std::min)(ink.right, bound.right), (std::min)(ink.bottom, bound.bottom)};
+            return place.right > place.left && place.bottom > place.top ? place : RECT{};
+        };
+        // The place of an entry that has none when a draw shows none of its ink: the visible part of the drawing control, rounded
+        // outward (PaintExtentAccess::PaintingControlPixels), or nowhere (an empty place) when it has none.
+        const auto placeUnseen = [&](RECT& placePx) noexcept
+        {
+            placePx = PaintExtentAccess::PaintingControlPixels(host);
+            NoteTextLayoutPlace(IsRectEmpty(&placePx) != FALSE ? TextLayoutPlace::Nowhere : TextLayoutPlace::Control);
+        };
+        // A hit's places (the rule of TextLayoutCacheAccess::BeginPaint): a draw that shows ink renews them when it is the first
+        // of a paint that is whole or whose region left every place gone; otherwise it is drawn at the place it lies at, or takes
+        // the second place, or joins the place it enlarges least (which then is a union). A draw that shows none keeps the places
+        // the entry has; an entry with none takes the drawing control's or stays nowhere.
+        const auto notePlace = [&](ControlHost::RetainedTextLayout& entry, const RECT& inkPx, bool unknown) noexcept
+        {
+            const bool newPaint = entry.lastPaint != host._textLayoutPaintSerial;
+            if (newPaint)
+                entry.placeFlags = static_cast<uint8_t>(entry.placeFlags & ~(kTextLayoutPlaceKept | kTextLayoutDrawnFirst | kTextLayoutDrawnSecond));
+            // The first draw of this paint, or the first that shows ink after draws that showed none.
+            const bool first  = newPaint || (entry.placeFlags & kTextLayoutPlaceKept) != 0u;
+            entry.lastPaint   = host._textLayoutPaintSerial;
+            const bool placed = IsRectEmpty(&entry.drawnPx) == FALSE;
+            if (IsRectEmpty(&inkPx) != FALSE)
+            {
+                // Drawn where it shows nothing: at whichever of its places, so neither counts an absence of this paint.
+                entry.regionAbsences = 0u;
+                SetSecondAbsences(entry, 0u);
+                entry.placeFlags |= kTextLayoutDrawnFirst | kTextLayoutDrawnSecond;
+                if (! newPaint)
+                    return; // a draw of this paint already placed it
+                if (placed)
+                    NoteTextLayoutPlace(TextLayoutPlace::Kept);
+                else
+                {
+                    placeUnseen(entry.drawnPx);
+                    entry.drawnTwice = false;
+                    ClearSecondPlace(entry);
+                    entry.placeFlags |= kTextLayoutDrawnFirst;
+                }
+                entry.placeFlags |= kTextLayoutPlaceKept; // a draw later in this paint that shows ink places it as the first would
+                return;
+            }
+            entry.placeFlags        = static_cast<uint8_t>(entry.placeFlags & ~kTextLayoutPlaceKept);
+            const bool secondPlaced = IsRectEmpty(&entry.secondPx) == FALSE;
+            const bool secondJoined = (entry.placeFlags & kTextLayoutSecondJoined) != 0u;
+            const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
+            const bool gone = ! placed || (TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region) &&
+                                           (! secondPlaced || TextLayoutPlaceGone(entry.secondPx, secondJoined, region)));
+            if (first && (! host._textLayoutPaintPartial || gone))
+            {
+                entry.drawnPx        = inkPx;
+                entry.drawnTwice     = unknown;
+                entry.regionAbsences = 0u;
+                ClearSecondPlace(entry);
+                entry.placeFlags |= kTextLayoutDrawnFirst;
+                return;
+            }
+            // Drawn at a place it has: that place's absences start again.
+            const auto at = [&](const RECT& placePx, bool joined) noexcept
+            {
+                if (unknown)
+                    return false;
+                if (EqualRect(&placePx, &inkPx) != FALSE)
+                    return true;
+                return joined && inkPx.left >= placePx.left && inkPx.top >= placePx.top && inkPx.right <= placePx.right && inkPx.bottom <= placePx.bottom;
+            };
+            if (at(entry.drawnPx, entry.drawnTwice))
+            {
+                entry.regionAbsences = 0u;
+                entry.placeFlags |= kTextLayoutDrawnFirst;
+                return;
+            }
+            if (secondPlaced && at(entry.secondPx, secondJoined))
+            {
+                SetSecondAbsences(entry, 0u);
+                entry.placeFlags |= kTextLayoutDrawnSecond;
+                return;
+            }
+            if (! secondPlaced && ! unknown)
+            {
+                entry.secondPx = inkPx;
+                SetSecondAbsences(entry, 0u);
+                entry.placeFlags = static_cast<uint8_t>((entry.placeFlags & ~kTextLayoutSecondJoined) | kTextLayoutDrawnSecond);
+                return;
+            }
+            // A third place, or one the host does not know: it joins the place it enlarges least, which only a rectangle that
+            // encloses the union paints over.
+            const auto area = [](const RECT& rect) noexcept { return int64_t(rect.right - rect.left) * int64_t(rect.bottom - rect.top); };
+            RECT withFirst{}, withSecond{};
+            static_cast<void>(UnionRect(&withFirst, &entry.drawnPx, &inkPx));
+            static_cast<void>(UnionRect(&withSecond, &entry.secondPx, &inkPx));
+            if (! secondPlaced || area(withFirst) - area(entry.drawnPx) <= area(withSecond) - area(entry.secondPx))
+            {
+                entry.drawnPx        = withFirst;
+                entry.drawnTwice     = true;
+                entry.regionAbsences = 0u;
+                entry.placeFlags |= kTextLayoutDrawnFirst;
+                return;
+            }
+            entry.secondPx = withSecond;
+            SetSecondAbsences(entry, 0u);
+            entry.placeFlags |= kTextLayoutSecondJoined | kTextLayoutDrawnSecond;
+        };
+        bool hit    = false;
+        auto& entry = FindTextLayoutEntry(host._textLayoutCache,
+                                          keyHash,
+                                          generation,
+                                          kTextLayoutCacheInitialEntries,
+                                          host._debugTextLayoutCacheLimit != 0u ? host._debugTextLayoutCacheLimit : kTextLayoutCacheMaxEntries,
+                                          [&](const ControlHost::RetainedTextLayout& candidate)
         { return candidate.format.get() == format && candidate.width == width && candidate.height == height && candidate.text == text; },
                                           hit);
         if (hit)
@@ -5943,6 +7537,8 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
 #endif
             ++Detail::Work().text.textLayoutCacheHits;
             entry.lastUse = generation;
+            notePlace(entry, inkPixels(entry.overhang), ! ownTarget);
+            noteInk(entry.overhang);
             target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
             return;
         }
@@ -5961,14 +7557,41 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
             drawText();
             return;
         }
+        // Read once per layout; a layout that cannot answer is treated as reaching everywhere.
+        DWRITE_OVERHANG_METRICS overhang{};
+        if (FAILED(layout->GetOverhangMetrics(&overhang)))
+            overhang = DWRITE_OVERHANG_METRICS{width + height, width + height, width + height, width + height};
+        RECT placePx      = inkPixels(overhang);
+        const bool unseen = IsRectEmpty(&placePx) != FALSE;
+        if (unseen)
+            placeUnseen(placePx);
+        // W9.5: the string laid out again where a region paint released it (that slot of its set still holds its key).
+        const auto ways = std::span(host._textLayoutCache).subspan(FindTextLayoutSetStart(keyHash, host._textLayoutCache.size()), kTextLayoutWays);
+        for (ControlHost::RetainedTextLayout& way : ways)
+            if (way.releasedByRegion && ! way.layout && way.keyHash == keyHash && way.width == width && way.height == height &&
+                EqualRect(&way.drawnPx, &placePx) != FALSE && way.text == text)
+            {
+                ++Detail::Work().text.textLayoutCacheRegionRemisses;
+                way.releasedByRegion = false;
+                break;
+            }
         ReserveTextStorage(entry.text, text.size());
         entry.text.assign(text);
-        entry.format  = format;
-        entry.layout  = std::move(layout);
-        entry.keyHash = keyHash;
-        entry.lastUse = generation;
-        entry.width   = width;
-        entry.height  = height;
+        entry.format           = format;
+        entry.layout           = std::move(layout);
+        entry.keyHash          = keyHash;
+        entry.lastUse          = generation;
+        entry.width            = width;
+        entry.height           = height;
+        entry.overhang         = overhang;
+        entry.drawnPx          = placePx;
+        entry.secondPx         = RECT{};
+        entry.drawnTwice       = ! ownTarget;
+        entry.lastPaint        = host._textLayoutPaintSerial;
+        entry.placeFlags       = unseen ? kTextLayoutPlaceKept | kTextLayoutDrawnFirst | kTextLayoutDrawnSecond : kTextLayoutDrawnFirst;
+        entry.releasedByRegion = false;
+        entry.regionAbsences   = 0u;
+        noteInk(entry.overhang);
         ++Detail::Work().text.textLayoutCacheMisses;
         target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
     }
@@ -5982,11 +7605,23 @@ void TextLayoutCacheAccess::Draw(ControlHost& host,
     }
 }
 
-void TextLayoutCacheAccess::BeginPaint(ControlHost& host) noexcept
+void TextLayoutCacheAccess::BeginPaint(ControlHost& host, bool partial, std::span<const RECT> region) noexcept
 {
     if (host._textLayoutPaintDepth++ != 0u)
         return;
-    ++host._textLayoutPaintGeneration;
+    ++host._textLayoutPaintSerial;
+    // A paint of a region only starts no generation: what it does not draw outside its region stays (W4.10).
+    host._textLayoutPaintPartial    = partial;
+    host._textLayoutRegionCompleted = false;
+    host._textLayoutRegionCount     = 0u;
+    if (partial)
+    {
+        const size_t count = (std::min)(region.size(), host._textLayoutRegionRects.size());
+        std::copy_n(region.begin(), count, host._textLayoutRegionRects.begin());
+        host._textLayoutRegionCount = static_cast<uint8_t>(count);
+    }
+    else
+        ++host._textLayoutPaintGeneration;
     // A new typography revision (a new DirectWrite factory) retires every layout made under the old one.
     if (host._textLayoutCacheTypography != host._typographyRevision)
     {
@@ -5995,10 +7630,36 @@ void TextLayoutCacheAccess::BeginPaint(ControlHost& host) noexcept
     }
 }
 
+void TextLayoutCacheAccess::RegionCompleted(ControlHost& host) noexcept
+{
+    if (host._textLayoutPaintDepth != 0u && host._textLayoutPaintPartial)
+        host._textLayoutRegionCompleted = true;
+}
+
+void TextLayoutCacheAccess::PaintWhole(ControlHost& host) noexcept
+{
+    if (host._textLayoutPaintDepth == 0u || ! host._textLayoutPaintPartial || ! g_textLayoutRegionRelease)
+        return;
+    // The rest of this paint is a whole paint: its own paint serial (so every string it draws renews its place) and generation.
+    ++host._textLayoutPaintSerial;
+    ++host._textLayoutPaintGeneration;
+    host._textLayoutPaintPartial    = false;
+    host._textLayoutRegionCompleted = false;
+    host._textLayoutRegionCount     = 0u;
+}
+
 void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
 {
     if (host._textLayoutPaintDepth == 0u || --host._textLayoutPaintDepth != 0u)
         return;
+    if (std::exchange(host._textLayoutPaintPartial, false))
+    {
+        // W9.5: a completed region paint releases the strings it painted over and did not draw (the embedded host: its frame is
+        // the application's to show; a window host counts after its present, RegionPresented).
+        if (std::exchange(host._textLayoutRegionCompleted, false) && g_textLayoutRegionRelease)
+            CountRegionAbsences(host);
+        return;
+    }
     EndTextLayoutPaint(host._textLayoutCache,
                        host._textLayoutPaintGeneration,
                        kTextLayoutCacheInitialEntries,
@@ -6006,11 +7667,81 @@ void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
     {
         entry.layout.reset();
         entry.format.reset();
+        // A whole paint that does not draw a string shows it nowhere: a later miss of it is not a region's early release.
+        entry.releasedByRegion = false;
     });
+}
+
+void TextLayoutCacheAccess::RegionPresented(ControlHost& host) noexcept
+{
+    // The region paint that just ended (no paint has begun since: its rectangles and paint serial are still the host's).
+    if (host._textLayoutPaintDepth == 0u && g_textLayoutRegionRelease)
+        CountRegionAbsences(host);
+}
+
+void TextLayoutCacheAccess::CountRegionAbsences(ControlHost& host) noexcept
+{
+    {
+        const std::span<const RECT> region(host._textLayoutRegionRects.data(), host._textLayoutRegionCount);
+        if (region.empty())
+            return; // it painted nothing: it says nothing about any string
+        uint64_t released = 0u;
+        for (ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
+        {
+            if (! entry.layout)
+                continue;
+            // Each place this paint painted over without drawing the string there counts an absence. An entry placed nowhere
+            // (an empty place) is absent from every completed region paint that does not draw it.
+            const bool drawn        = entry.lastPaint == host._textLayoutPaintSerial;
+            const bool secondPlaced = IsRectEmpty(&entry.secondPx) == FALSE;
+            const bool firstAbsent =
+                ! (drawn && (entry.placeFlags & kTextLayoutDrawnFirst) != 0u) && TextLayoutPlaceGone(entry.drawnPx, entry.drawnTwice, region);
+            const bool secondAbsent = secondPlaced && ! (drawn && (entry.placeFlags & kTextLayoutDrawnSecond) != 0u) &&
+                                      TextLayoutPlaceGone(entry.secondPx, (entry.placeFlags & kTextLayoutSecondJoined) != 0u, region);
+            if (! firstAbsent && ! secondAbsent)
+                continue;
+            const auto counted = [](uint8_t absences, bool absent) noexcept
+            { return absent ? static_cast<uint8_t>((std::min)(absences + 1u, unsigned{kTextLayoutRegionAbsences})) : absences; };
+            const uint8_t firstAbsences  = counted(entry.regionAbsences, firstAbsent);
+            const uint8_t secondAbsences = counted(SecondAbsences(entry), secondAbsent);
+            // Two region paints in a row over a place without drawing the string there: the place is dropped. A string absent
+            // from one frame only (a row sliding out and back, a value changed and changed back) keeps it. An entry with no
+            // place left is released.
+            const bool firstDropped  = firstAbsences >= kTextLayoutRegionAbsences;
+            const bool secondDropped = secondPlaced && secondAbsences >= kTextLayoutRegionAbsences;
+            if (firstDropped && (! secondPlaced || secondDropped) && ! drawn)
+            {
+                entry.layout.reset();
+                entry.format.reset();
+                entry.releasedByRegion = true;
+                ++released;
+                continue;
+            }
+            entry.regionAbsences = firstAbsences;
+            SetSecondAbsences(entry, secondAbsences);
+            if (secondDropped)
+                ClearSecondPlace(entry);
+            else if (firstDropped && secondPlaced)
+            {
+                // The second place becomes the only one.
+                entry.drawnPx         = entry.secondPx;
+                entry.drawnTwice      = (entry.placeFlags & kTextLayoutSecondJoined) != 0u;
+                entry.regionAbsences  = secondAbsences;
+                const bool drawnThere = (entry.placeFlags & kTextLayoutDrawnSecond) != 0u;
+                ClearSecondPlace(entry);
+                entry.placeFlags = static_cast<uint8_t>((entry.placeFlags & ~kTextLayoutDrawnFirst) | (drawnThere ? kTextLayoutDrawnFirst : 0u));
+            }
+        }
+        Detail::Work().text.textLayoutCacheRegionReleases += released;
+    }
 }
 
 void TextLayoutCacheAccess::Release(ControlHost& host) noexcept
 {
+#if defined(_WIN64) && ! defined(_DEBUG)
+    // W9.5: two places and their flags fit the entry's 128 bytes in Release (Core_PerformanceAndResources.md).
+    static_assert(sizeof(ControlHost::RetainedTextLayout) == 128u);
+#endif
     std::vector<ControlHost::RetainedTextLayout>().swap(host._textLayoutCache);
 }
 
@@ -6041,6 +7772,18 @@ void DrawHostText(ControlHost& host,
                   D2D1_DRAW_TEXT_OPTIONS options) noexcept
 {
     TextLayoutCacheAccess::Draw(host, target, text, format, rect, brush, options);
+}
+
+void DrawHostText(ControlHost& host,
+                  ID2D1RenderTarget* target,
+                  std::wstring_view text,
+                  IDWriteTextFormat* format,
+                  D2D1_POINT_2F origin,
+                  D2D1_SIZE_F size,
+                  ID2D1Brush* brush,
+                  D2D1_DRAW_TEXT_OPTIONS options) noexcept
+{
+    TextLayoutCacheAccess::Draw(host, target, text, format, origin, size, brush, options);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -6109,25 +7852,6 @@ void ControlHost::RecreateBrushCache() const
 
 // Diagnostics are fixed on (Configuration.h), so the capturing overload is the one render path.
 static_assert(DXUI_ENABLE_DIAGNOSTICS, "WindowHost renders through its capturing overload.");
-namespace
-{
-// The device pixels one native render pass clears and repaints: the dirty rectangle of a partial frame, else the window.
-[[nodiscard]] uint64_t WindowHostRenderPixels(const RECT* dirtyRectPx, UINT widthPx, UINT heightPx) noexcept
-{
-    if (dirtyRectPx)
-        return static_cast<uint64_t>((std::max)(dirtyRectPx->right - dirtyRectPx->left, 0L)) *
-               static_cast<uint64_t>((std::max)(dirtyRectPx->bottom - dirtyRectPx->top, 0L));
-    return static_cast<uint64_t>(widthPx) * heightPx;
-}
-
-// Work counters for one native render pass: the area it clears and repaints (the dirty rectangle of a partial frame).
-void CountWindowHostRender(const RECT* dirtyRectPx, UINT widthPx, UINT heightPx) noexcept
-{
-    auto& frame = Detail::Work().frame;
-    ++frame.renders;
-    frame.pixelsPainted += WindowHostRenderPixels(dirtyRectPx, widthPx, heightPx);
-}
-} // namespace
 
 void ControlHost::Render(const RECT* dirtyRectPx, bool allowHidden) noexcept
 {
@@ -6141,12 +7865,19 @@ namespace
 constexpr uint32_t kRecoveryRetryFirstDelayMs   = 16u;
 constexpr uint32_t kRecoveryRetryMaximumDelayMs = 1000u;
 // One timer on the host's own window; its procedure runs from that window's message loop, never from its window procedure.
-constexpr UINT_PTR kRecoveryRetryTimerId = 0x44785252u;
+constexpr UINT_PTR kRecoveryRetryTimerTag = 0x44785252u;
+
+[[nodiscard]] UINT_PTR NextWindowHostTimerId(UINT_PTR tag) noexcept
+{
+    const uint64_t request = Detail::FramePacerRequestCounter().fetch_add(1u, std::memory_order_relaxed) + 1u;
+    return static_cast<UINT_PTR>((request << 32u) | tag);
+}
 } // namespace
 
 void ControlHost::ScheduleRecoveryRetry() noexcept
 {
-    if (_embedded || ! _hwnd || _recoveryRetryArmedDelayMs != 0u)
+    if (_embedded || _nativeRedrawSuppressed || ! _nativePresentationVisible || ! IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx) ||
+        _recoveryRetryArmedDelayMs != 0u)
         return;
     const uint32_t delayMs    = _recoveryRetryNextDelayMs == 0u ? kRecoveryRetryFirstDelayMs : _recoveryRetryNextDelayMs;
     _recoveryRetryNextDelayMs = std::min(delayMs * 2u, kRecoveryRetryMaximumDelayMs);
@@ -6154,17 +7885,20 @@ void ControlHost::ScheduleRecoveryRetry() noexcept
     if (_debugRecoveryRetryClockMs.has_value())
     {
         _recoveryRetryArmedDelayMs = delayMs;
-        _debugRecoveryRetryDueMs   = *_debugRecoveryRetryClockMs + delayMs;
+        _debugRecoveryRetryDueMs   = SaturatingAddMs(*_debugRecoveryRetryClockMs, delayMs);
         return;
     }
 #endif
-    if (SetTimer(_hwnd, kRecoveryRetryTimerId, delayMs, &ControlHost::RecoveryRetryTimerProc) == 0u)
+    // A queued timer from an earlier attachment must not consume this one even when the HWND is reused.
+    const UINT_PTR timerId = NextWindowHostTimerId(kRecoveryRetryTimerTag);
+    if (SetTimer(_hwnd, timerId, delayMs, &ControlHost::RecoveryRetryTimerProc) == 0u)
     {
         // Without the timer the window would stay blank until something else repaints it: retry on the next paint instead.
         Debug::Error(L"DxUi::ControlHost: SetTimer for the recovery retry failed: {}", GetLastError());
         InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Recovery));
         return;
     }
+    _recoveryRetryTimerId      = timerId;
     _recoveryRetryArmedDelayMs = delayMs;
 }
 
@@ -6177,22 +7911,25 @@ void ControlHost::CancelRecoveryRetry() noexcept
     if (_debugRecoveryRetryClockMs.has_value())
         return;
 #endif
-    if (_hwnd)
-        static_cast<void>(KillTimer(_hwnd, kRecoveryRetryTimerId));
+    const UINT_PTR timerId = std::exchange(_recoveryRetryTimerId, 0u);
+    if (_hwnd && timerId != 0u)
+        static_cast<void>(KillTimer(_hwnd, timerId));
 }
 
 void ControlHost::OnRecoveryRetryDue() noexcept
 {
-    _recoveryRetryArmedDelayMs = 0u;
+    CancelRecoveryRetry();
+    if (_nativeRedrawSuppressed || ! _nativePresentationVisible || ! IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx))
+        return;
+    // A composition chain whose first frame is presented but whose content commit failed: commit again (a failure arms the next,
+    // longer retry), then ask for a frame as any retry does.
+    CommitPendingCompositionContent();
     // The retry is an ordinary paint: a hidden window waits for its show, which paints anyway.
     InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Recovery));
 }
 
 void CALLBACK ControlHost::RecoveryRetryTimerProc(HWND hwnd, UINT, UINT_PTR timerId, DWORD) noexcept
 {
-    if (timerId != kRecoveryRetryTimerId)
-        return;
-    static_cast<void>(KillTimer(hwnd, timerId));
     ControlHost* host = nullptr;
     {
         const std::scoped_lock lock(GetAttachedWindowHostsMutex());
@@ -6202,8 +7939,767 @@ void CALLBACK ControlHost::RecoveryRetryTimerProc(HWND hwnd, UINT, UINT_PTR time
             host = found->host;
     }
     // Attachment changes are owner-thread-only, so the host found here stays attached while it handles the retry.
-    if (host)
+    if (host && host->_recoveryRetryTimerId == timerId)
         host->OnRecoveryRetryDue();
+}
+
+// Native frame pacing (W3.6; Specs/Rendering/Rendering_Win32Host.md, "Frame pacing"). DxUi.FramePacer.h owns the credit and
+// the thread-pool wait; the host decides when a frame is wanted, what a frame does and how a render may present.
+void Detail::FramePacerDeleter::operator()(FramePacer* pacer) const noexcept
+{
+    delete pacer;
+}
+
+namespace
+{
+// The skip timer: a paced tick that presented nothing keeps its credit and ticks again one refresh period later.
+constexpr UINT_PTR kPacedSkipTimerTag = 0x44785053u;
+
+// The region a deferred frame must repaint: the given one, or the whole client area when there is none or it is empty. A
+// render treats an empty rcPaint as a full frame (ResolveWindowHostDirtyRectMetrics), and a window that is not on any monitor
+// receives an empty rcPaint for a full invalidation, so its deferral must keep the whole client area, not the empty rectangle.
+[[nodiscard]] RECT DeferredRegion(HWND hwnd, const RECT* dirtyRectPx) noexcept
+{
+    if (dirtyRectPx && dirtyRectPx->left < dirtyRectPx->right && dirtyRectPx->top < dirtyRectPx->bottom)
+        return *dirtyRectPx;
+    RECT client{};
+    static_cast<void>(GetClientRect(hwnd, &client));
+    return client;
+}
+
+// The result the next present on this thread reports instead of its own (Support/FramePacing.Tests.Hooks.h); S_OK: none.
+thread_local HRESULT t_nextPresentResultForTest = S_OK;
+
+// Gives a deferred paint that lost its wake one again (the pacer's invariant, DxUi.FramePacer.h): with the credit held, the
+// region goes back to the window's update region and the next WM_PAINT renders it with that credit; without it, the wait is
+// armed. A paced frame running now renders what it holds itself.
+// W4.9: the deferred region itself waits in the host's paint region; true when the caller must give the window's update
+// region its rectangles again (ControlHost::InvalidatePaintRegion).
+[[nodiscard]] bool RestoreDeferredPaintWake(Detail::FramePacer& pacer) noexcept
+{
+    if (! pacer.HasDeferred() || pacer.IsWaitArmed() || pacer.framing)
+        return false;
+    if (! pacer.HasCredit())
+    {
+        static_cast<void>(pacer.Arm());
+        return false;
+    }
+    static_cast<void>(pacer.TakeDeferred());
+    return true;
+}
+
+// Debug: after a pacer transition, a deferred paint has a wake (an armed wait, or the paced frame rendering it now).
+void CheckFramePacerInvariant([[maybe_unused]] const Detail::FramePacer& pacer) noexcept
+{
+#if defined(_DEBUG)
+    if (pacer.HasDeferred() && ! pacer.IsWaitArmed() && ! pacer.framing)
+    {
+        ++Detail::Work().frame.pacerInvariantViolations;
+        Debug::Error(L"DxUi::ControlHost: a deferred paint has no wake (no armed wait, no paced frame rendering it)");
+    }
+    // W3.7: so does a pending pointer move (or a flush posted for it).
+    if (pacer.pointerMovePending && ! pacer.IsWaitArmed() && ! pacer.framing && ! pacer.pointerFlushPosted)
+    {
+        ++Detail::Work().frame.pacerInvariantViolations;
+        Debug::Error(L"DxUi::ControlHost: a pending pointer move has no wake (no armed wait, no paced frame, no posted flush)");
+    }
+#endif
+}
+
+// A compositor target the frame can be shown at lies after now and at most this many refresh periods ahead. The frame the
+// compositor is composing (CONFIRMED) targets the next vertical blank, at most one period away, and the compositor composes
+// at most one frame ahead of that, so a genuine target is within two periods; one more period absorbs the time between the
+// clock read and the statistics read and rounding of the reported period. A latency-1 chain adds nothing: its frame is shown
+// in the frame the target names, or later. A target beyond this, or a period longer than kFramePacerMaxPeriodMs (no display
+// composes below 10 Hz), is not one the compositor could have meant: the frame samples now instead.
+constexpr uint64_t kFramePacerMaxTargetPeriods = 3u;
+constexpr uint64_t kFramePacerMaxPeriodMs      = 100u;
+} // namespace
+
+void Detail::SetNextPresentResultForTest(HRESULT result) noexcept
+{
+    t_nextPresentResultForTest = result;
+}
+
+void Detail::SetNextPresentRectOutOfBufferForTest() noexcept
+{
+    t_nextPresentRectOutOfBufferForTest = true;
+}
+
+void Detail::FailNextPacedFramePostForTest(HWND hwnd) noexcept
+{
+    g_failNextPacedFramePostWindowForTest = hwnd;
+}
+
+void ControlHost::BindFramePacer() noexcept
+{
+    if (_embedded || ! _swapChain || ! _hwnd)
+        return;
+    if (! _framePacer)
+    {
+        _framePacer.reset(new (std::nothrow) Detail::FramePacer());
+        if (! _framePacer)
+        {
+            ++Detail::Work().frame.pacerUnavailable;
+            return;
+        }
+    }
+    if ((_swapChainFlags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) == 0u || ! _framePacer->BindChain(_hwnd, _swapChain.get()))
+    {
+        ++Detail::Work().frame.pacerUnavailable;
+        Debug::Warning(L"DxUi::ControlHost: no frame-latency waitable object; presenting unpaced hwnd=0x{:X}", reinterpret_cast<uintptr_t>(_hwnd));
+        _framePacer->ReleaseChain();
+        return;
+    }
+    // A chain recreated while something animates takes the every-frame requests back from the dispatcher.
+    if (GetFrameScheduleWake().kind == FrameScheduleWake::Kind::Continuous)
+        OnFrameScheduleChanged();
+}
+
+void ControlHost::ReleaseFramePacerChain() noexcept
+{
+    if (! _framePacer)
+        return;
+    const bool wasContinuous = _framePacer->continuous;
+    StopPacedContinuous(true);
+    // Cancel, drain, close the handle: only then may the caller release the swap chain.
+    _framePacer->ReleaseChain();
+    if (_framePacer->HoldsWaitable())
+    {
+        ++Detail::Work().frame.pacerTeardownOrderViolations;
+        Debug::Error(L"DxUi::ControlHost: frame pacer still holds its wait or waitable object at swap-chain release");
+    }
+    // W3.7: a pending move lost its wait (this may run inside a render): it is dispatched from a posted flush, or dropped by a
+    // detach.
+    if (_framePacer->pointerMovePending)
+    {
+        if (_detachInProgress.load(std::memory_order_acquire) || ! _hwnd)
+            DropPendingPointerMove();
+        else
+            EnsurePendingPointerMoveWake();
+    }
+    // Until a new chain binds, every-frame requests go back to the dispatcher's periodic timer.
+    if (wasContinuous && _hwnd && ! _detachInProgress.load(std::memory_order_acquire))
+        OnFrameScheduleChanged();
+}
+
+// W4.9, native partial present (Rendering_Win32Host.md, "Partial present").
+void ControlHost::InvalidatePaintRegion() const noexcept
+{
+    if (! _hwnd)
+        return;
+    if (_paintRegion.full)
+    {
+        static_cast<void>(InvalidateRect(_hwnd, nullptr, FALSE));
+        return;
+    }
+    // A frame is asked for, but nothing visible joined the region (a change scrolled out of view): the frame still runs (layout,
+    // publication) and repaints one pixel.
+    if (_paintRegion.count == 0u)
+    {
+        constexpr RECT kOnePixel{0, 0, 1, 1};
+        static_cast<void>(InvalidateRect(_hwnd, &kOnePixel, FALSE));
+        return;
+    }
+    for (size_t index = 0u; index < _paintRegion.count; ++index)
+        static_cast<void>(InvalidateRect(_hwnd, &_paintRegion.rects[index], FALSE));
+}
+
+int ControlHost::ReadUpdateRegion(HWND hwnd) noexcept
+{
+    if (! _updateRegion)
+        _updateRegion.reset(CreateRectRgn(0, 0, 0, 0));
+    if (! _updateRegion)
+        return ERROR;
+    return GetUpdateRgn(hwnd, _updateRegion.get(), FALSE);
+}
+
+void ControlHost::FoldUpdateRegion(int updateRegionType) noexcept
+{
+    if (updateRegionType == SIMPLEREGION || updateRegionType == COMPLEXREGION)
+    {
+        // Up to 16 rectangles read without heap work; a region of more is taken as its bounding box.
+        struct RegionData final
+        {
+            RGNDATAHEADER header;
+            std::array<RECT, 16u> rects;
+        };
+        RegionData data{};
+        const DWORD needed = GetRegionData(_updateRegion.get(), 0u, nullptr);
+        if (needed != 0u && needed <= sizeof(data) && GetRegionData(_updateRegion.get(), sizeof(data), reinterpret_cast<RGNDATA*>(&data)) != 0u)
+        {
+            for (DWORD index = 0u; index < data.header.nCount && index < data.rects.size(); ++index)
+                PaintExtentAccess::AddPx(*this, data.rects[index]);
+            return;
+        }
+        RECT box{};
+        if (GetRgnBox(_updateRegion.get(), &box) != ERROR)
+        {
+            PaintExtentAccess::AddPx(*this, box);
+            return;
+        }
+        PaintExtentAccess::MarkFull(*this);
+        return;
+    }
+    // Nothing readable (a window off every monitor may see its update region clipped away): the host's own region alone, or the
+    // whole window when it holds nothing (as an empty rcPaint always did).
+    if (! _paintRegion.full && _paintRegion.count == 0u)
+        PaintExtentAccess::MarkFull(*this);
+}
+
+void ControlHost::RequireWholeFrame(uint8_t reason) noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    // W4.9: a whole-frame requirement a verifier's reference paint (or repaint) raised, such as a show delivered by a message pump
+    // a Paint ran, is dropped like its invalidations: the next frame is the region frame a program without the verifier presents.
+    if (Detail::VerifierPaintDropsRequests()) [[unlikely]]
+    {
+        Detail::g_referencePaintDroppedWholeFrames.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
+#endif
+    _forceFullPresentAfterBufferReset = true;
+    // A frame with several reasons counts the first recorded.
+    if (_wholeFrameReason == 0u)
+        _wholeFrameReason = reason;
+}
+
+bool ControlHost::PacedPaintMayRender(const RECT& paintRectPx) noexcept
+{
+    if (! _framePacer || ! _framePacer->IsPaced())
+        return true;
+    // A render that cannot present (hidden, zero-sized) needs no credit: it returns before presenting.
+    if (! _nativePresentationVisible || ! _hwnd || ! IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx))
+        return true;
+    if (_framePacer->TryAcquire())
+        return true;
+    // No credit: the region is validated now and rendered at the next paced frame. Never a wait here.
+    _framePacer->Defer(DeferredRegion(_hwnd, &paintRectPx));
+    ++Detail::Work().frame.pacerDeferredPaints;
+    static_cast<void>(_framePacer->Arm());
+    CheckFramePacerInvariant(*_framePacer);
+    return false;
+}
+
+// W3.7, pointer-move pacing (Rendering_Win32Host.md, "Pointer-move pacing").
+bool ControlHost::MayRenderOwedFrameForPointerMove() const noexcept
+{
+    // Never from inside a render, a paced frame, a tick wake or another handler of this host (one that pumps messages: a modal
+    // loop a click opened, a drag loop, a foreign pump): the move then waits with a wake instead of rendering here.
+    return _messageDepth <= 1u && ! _frameInFlight && ! _tickWakeFrame && _framePacer && ! _framePacer->framing;
+}
+
+bool ControlHost::DeferPointerMove(WPARAM wParam, LPARAM lParam) noexcept
+{
+    const uint64_t attachment = _nativeAttachmentRevision;
+    const uint64_t revision   = ++_pointerMoveRevision;
+    const bool presentable =
+        _framePacer && _framePacer->IsPaced() && _hwnd && _nativePresentationVisible && IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx);
+    if (! presentable)
+    {
+        // Unpaced, hidden or zero-sized: there is no frame to wait for. A move still pending from before goes first.
+        FlushPendingPointerMove();
+        return _nativeAttachmentRevision != attachment || _pointerMoveRevision != revision;
+    }
+    const bool merging = _framePacer->pointerMovePending;
+    // W2.9: the hit result of this move's pointer event (the walk of its cursor query) goes with the move. The owed frame
+    // rendered below (its nested WM_PAINT ends the event) and a hold until the next paced frame keep it, and the dispatch
+    // reuses it while its key (point, root, interaction and hit revisions, a live target) holds; any change a hit test reads
+    // in between moves a revision, and the dispatch then walks once more.
+    const bool eventOpen     = _pointerHitEventOpen;
+    PointerHitCache eventHit = eventOpen ? _pointerHitCache : PointerHitCache{};
+    // A move delivered while this host renders (a control's paint that pumps or sends) is never dispatched into that render.
+    const bool rendering = _frameInFlight;
+    if (! merging && ! rendering)
+    {
+        bool credit = _framePacer->TryAcquire();
+        // The credit is held, but the previous move's frame has not rendered yet (WM_PAINT ranks below input): that frame
+        // renders now, with the credit, and this move waits for the next one. At most one dispatch per presented frame.
+        if (credit && _pointerMoveOwesFrame && GetUpdateRect(_hwnd, nullptr, FALSE) != FALSE)
+        {
+            if (MayRenderOwedFrameForPointerMove())
+            {
+                ++Detail::Work().frame.pointerMoveOwedRenders;
+                const HWND hwnd = _hwnd;
+                static_cast<void>(UpdateWindow(hwnd));
+                if (! IsAttachedWindowHostRegistered(this) || _nativeAttachmentRevision != attachment || _hwnd != hwnd || _pointerMoveRevision != revision)
+                    return true; // The frame retired the attachment or dispatched a newer move.
+                if (! _framePacer || ! _framePacer->IsPaced())
+                    return false;
+                credit = _framePacer->TryAcquire();
+                if (credit && eventOpen)
+                {
+                    // Dispatched at once after all: the event the render's WM_PAINT ended is this move's again.
+                    _pointerHitEventOpen = true;
+                    _pointerHitCache     = std::move(eventHit);
+                }
+            }
+            else
+                credit = false;
+        }
+        if (credit)
+            return false;
+    }
+    ++Detail::Work().frame.pointerMovesCoalesced;
+    auto& pending  = _pendingPointerMove;
+    pending.wParam = wParam;
+    pending.lParam = lParam;
+    pending.device = _pointerDevice;
+    pending.moves  = merging ? pending.moves + 1u : 1u;
+    // The latest move's event replaces a merged one's: the dispatch is at the latest point.
+    pending.hit = std::move(eventHit);
+    if (Detail::Trace::Listening()) [[unlikely]]
+    {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        if (! merging || pending.firstArrival == 0u)
+        {
+            pending.firstInput   = _trace.inputSequence;
+            pending.firstArrival = static_cast<uint64_t>(now.QuadPart);
+        }
+        pending.lastInput   = _trace.inputSequence;
+        pending.lastArrival = static_cast<uint64_t>(now.QuadPart);
+    }
+    _framePacer->pointerMovePending = true;
+    EnsurePendingPointerMoveWake();
+    if (_framePacer)
+        CheckFramePacerInvariant(*_framePacer);
+    return true;
+}
+
+void ControlHost::DispatchPointerMove(
+    WPARAM wParam, LPARAM lParam, uint64_t firstInput, uint64_t lastInput, uint64_t firstArrivalQpc, uint64_t lastArrivalQpc, uint32_t moves) noexcept
+{
+    ++Detail::Work().frame.pointerMoveDispatches;
+    const HWND hwnd           = _hwnd;
+    const uint64_t attachment = _nativeAttachmentRevision;
+    const uint64_t revision   = _pointerMoveRevision;
+    const auto point          = D2D1::Point2F(PixelsToDip(static_cast<float>(GET_X_LPARAM(lParam))), PixelsToDip(static_cast<float>(GET_Y_LPARAM(lParam))));
+    const NativeHostCall hostCall(*this);
+    UpdateHover(point, static_cast<UINT>(wParam));
+    if (! hostCall.IsAlive() || ! hwnd || _nativeAttachmentRevision != attachment || _hwnd != hwnd || _pointerMoveRevision != revision)
+        return;
+    const bool paced     = _framePacer && _framePacer->IsPaced();
+    const bool listening = Detail::Trace::Listening();
+    if (! paced && ! listening)
+        return;
+    // Whether the move left a frame owed: the window's update region, or a paint the pacer deferred.
+    const bool owesFrame = GetUpdateRect(hwnd, nullptr, FALSE) != FALSE || (_framePacer && _framePacer->HasDeferred());
+    if (owesFrame)
+        _pointerMoveOwesFrame = true;
+    else
+        ++Detail::Work().frame.pointerMovesNoFrame;
+    if (listening) [[unlikely]]
+        Detail::Trace::InputDispatched(_trace, firstInput, lastInput, firstArrivalQpc, lastArrivalQpc, moves, owesFrame);
+}
+
+void ControlHost::FlushPendingPointerMove() noexcept
+{
+    if (! _framePacer || ! _framePacer->pointerMovePending)
+        return;
+    const NativeHostCall hostCall(*this);
+    PendingPointerMove move         = std::move(_pendingPointerMove);
+    _pendingPointerMove             = {};
+    _framePacer->pointerMovePending = false;
+    _framePacer->pointerFlushPosted = false;
+    // The move's own device while it is dispatched; then the device of the message being handled, if any, again.
+    const uint64_t attachment   = _nativeAttachmentRevision;
+    const PointerDevice current = _pointerDevice;
+    SetPointerDevice(move.device);
+    // W2.9: the move is dispatched in its own pointer event, with the hit result its cursor query left (none when it had no
+    // cursor query: an event of its own); then the event of the message being handled, if any, again.
+    const bool outerEventOpen     = _pointerHitEventOpen;
+    PointerHitCache outerEventHit = std::move(_pointerHitCache);
+    _pointerHitEventOpen          = true;
+    _pointerHitCache              = std::move(move.hit);
+    DispatchPointerMove(move.wParam, move.lParam, move.firstInput, move.lastInput, move.firstArrival, move.lastArrival, move.moves);
+    if (hostCall.IsAlive() && IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment)
+    {
+        SetPointerDevice(current);
+        _pointerHitEventOpen = outerEventOpen;
+        _pointerHitCache     = outerEventOpen ? std::move(outerEventHit) : PointerHitCache{};
+    }
+}
+
+void ControlHost::DropPendingPointerMove() noexcept
+{
+    _pendingPointerMove = {};
+    if (_framePacer)
+    {
+        _framePacer->pointerMovePending = false;
+        _framePacer->pointerFlushPosted = false;
+    }
+}
+
+void ControlHost::EnsurePendingPointerMoveWake() noexcept
+{
+    if (! _framePacer || ! _framePacer->pointerMovePending || _framePacer->IsWaitArmed() || _framePacer->pointerFlushPosted)
+        return;
+    // The next retired frame, when no credit is held; otherwise (the credit is held while this host may not render here, or the
+    // chain is gone) a posted flush.
+    if (_framePacer->IsPaced() && ! _framePacer->HasCredit() && _framePacer->Arm())
+        return;
+    PostPointerMoveFlush();
+}
+
+void ControlHost::PostPointerMoveFlush() noexcept
+{
+    const WndMsg::RegisteredMessage message = WndMsg::WindowHostPointerMoveFlush();
+    // Identities come from the pacer's process-wide counter: never reused, never 0.
+    const uint64_t request = Detail::FramePacerRequestCounter().fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (_hwnd && message && PostMessageW(_hwnd, message.value, static_cast<WPARAM>(request), 0) != FALSE)
+    {
+        _pendingPointerMove.flushRequest = request;
+        _framePacer->pointerFlushPosted  = true;
+        return;
+    }
+    // A move is never lost: without a posted wake it is dispatched now.
+    Debug::Error(L"DxUi::ControlHost: posting the pointer-move flush failed: {}", GetLastError());
+    FlushPendingPointerMove();
+}
+
+bool ControlHost::AcquirePresentCredit(const RECT* dirtyRectPx) noexcept
+{
+    if (_renderPresentMode == RenderPresentMode::CaptureOnly)
+        return false;
+    if (! _framePacer || ! _framePacer->IsPaced() || _framePacer->TryAcquire())
+        return true;
+    if (_renderPresentMode == RenderPresentMode::WaitForCredit)
+    {
+        // A caller that reads the presented result (the first frame at show, a test's render): a bounded wait, never in
+        // WM_PAINT or WM_SIZE.
+        if (_framePacer->AcquireWithin(Detail::kFramePacerSynchronousWaitMs))
+            return true;
+        ++Detail::Work().frame.pacerSynchronousTimeouts;
+    }
+    // No credit: never present into a full queue. The frame stays deferred to the next paced frame.
+    _framePacer->Defer(DeferredRegion(_hwnd, dirtyRectPx));
+    static_cast<void>(_framePacer->Arm());
+    return false;
+}
+
+void ControlHost::AfterPacedPresent() noexcept
+{
+    if (! _framePacer || ! _framePacer->IsPaced())
+        return;
+    KillPacedSkipTimer();
+    if (_framePacer->HasCredit())
+    {
+        // The present did not return S_OK and kept the credit: nothing may wait for a unit no retirement may return. A deferred
+        // paint goes back to the window's update region, and an animation ticks again a period later.
+        if (RestoreDeferredPaintWake(*_framePacer))
+            InvalidatePaintRegion();
+        if (_framePacer->continuous)
+            ArmPacedSkipTimer();
+    }
+    // The next frame: wanted while something animates or a paint waits. The present just spent the credit, so arming waits
+    // for that frame to retire.
+    else
+    {
+        // W3.7: the frame a dispatched move owed is presented; the next move waits for this one to retire.
+        _pointerMoveOwesFrame = false;
+        if (_framePacer->continuous || _framePacer->HasDeferred() || _framePacer->pointerMovePending)
+            static_cast<void>(_framePacer->Arm());
+    }
+    EnsurePendingPointerMoveWake();
+    CheckFramePacerInvariant(*_framePacer);
+}
+
+void ControlHost::StartPacedContinuous() noexcept
+{
+    if (! _framePacer || ! _framePacer->IsPaced() || _framePacer->continuous)
+        return;
+    _framePacer->continuous = true;
+    if (_framePacer->HasCredit())
+        ArmPacedSkipTimer();
+    else
+        static_cast<void>(_framePacer->Arm());
+}
+
+void ControlHost::StopPacedContinuous(bool hidden) noexcept
+{
+    if (! _framePacer)
+        return;
+    _framePacer->continuous = false;
+    KillPacedSkipTimer();
+    if (_framePacer->timelineAcquired)
+    {
+        _framePacer->timelineAcquired = false;
+        if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
+            dispatcher->EndPacedTimeline();
+    }
+    // A hidden host paints nothing; its show repaints the whole window.
+    if (hidden)
+        _framePacer->DropDeferred();
+    // Nothing wanted: nothing stays armed. A unit the wait took is kept as the credit. A pending pointer move (W3.7) wants the
+    // next frame.
+    if (! _framePacer->HasDeferred() && ! _framePacer->pointerMovePending)
+        _framePacer->Cancel();
+    CheckFramePacerInvariant(*_framePacer);
+}
+
+void ControlHost::ArmPacedSkipTimer() noexcept
+{
+    if (! _framePacer || ! _hwnd || _framePacer->skipTimerId != 0u)
+        return;
+    LARGE_INTEGER frequency{};
+    static_cast<void>(QueryPerformanceFrequency(&frequency));
+    const uint64_t periodMs =
+        (_framePacer->periodQpc != 0u && frequency.QuadPart > 0) ? (_framePacer->periodQpc * 1'000u) / static_cast<uint64_t>(frequency.QuadPart) : 16u;
+    const UINT elapseMs    = static_cast<UINT>(std::clamp<uint64_t>(periodMs, 1u, 100u));
+    const UINT_PTR timerId = NextWindowHostTimerId(kPacedSkipTimerTag);
+    if (SetCoalescableTimer(_hwnd, timerId, elapseMs, &ControlHost::PacedSkipTimerProc, TIMERV_NO_COALESCING) == 0u)
+    {
+        Debug::Error(L"DxUi::ControlHost: SetCoalescableTimer for the paced skip timer failed: {}", GetLastError());
+        return;
+    }
+    _framePacer->skipTimerId = timerId;
+}
+
+void ControlHost::KillPacedSkipTimer() noexcept
+{
+    if (! _framePacer)
+        return;
+    const UINT_PTR timerId = std::exchange(_framePacer->skipTimerId, 0u);
+    if (_hwnd && timerId != 0u)
+        static_cast<void>(KillTimer(_hwnd, timerId));
+}
+
+void CALLBACK ControlHost::PacedSkipTimerProc(HWND hwnd, UINT, UINT_PTR timerId, DWORD) noexcept
+{
+    ControlHost* host = nullptr;
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        const auto& hosts = GetAttachedWindowHosts();
+        const auto found  = std::ranges::find(hosts, hwnd, &WindowHostAttachment::hwnd);
+        if (found != hosts.end() && found->ownerThreadId == GetCurrentThreadId())
+            host = found->host;
+    }
+    if (! host || ! host->_framePacer || timerId != host->_framePacer->skipTimerId)
+        return;
+    host->KillPacedSkipTimer();
+    // As the dispatcher's timers: a timer that fires after the failure host has gone does nothing.
+    const Failure::Scope failureScope(std::nothrow);
+    if (! failureScope.IsActive())
+        return;
+    ++Detail::Work().wakes.pacerTimer;
+    if (Detail::Trace::Listening()) [[unlikely]]
+        Detail::Trace::Wake(Detail::Trace::WakeSource::PacerTimer, Detail::Trace::HostIdOf(host->_trace));
+    // The credit was spent meanwhile (a paint presented): the next frame comes from the wait instead.
+    if (! host->_framePacer->HasCredit())
+    {
+        if (host->_framePacer->continuous)
+            static_cast<void>(host->_framePacer->Arm());
+        CheckFramePacerInvariant(*host->_framePacer);
+        return;
+    }
+    host->RunPacedFrame();
+}
+
+void ControlHost::OnPacedFrameMessage(WPARAM request) noexcept
+{
+    ++Detail::Work().wakes.pacedFrame;
+    if (Detail::Trace::Listening()) [[unlikely]]
+        Detail::Trace::Wake(Detail::Trace::WakeSource::PacedFrame, Detail::Trace::HostIdOf(_trace));
+    if (! _framePacer)
+    {
+        ++Detail::Work().frame.pacerStaleFrames;
+        return;
+    }
+    switch (_framePacer->OnFrameMessage(request))
+    {
+        case Detail::FramePacer::FrameMessage::Stale: return;
+        case Detail::FramePacer::FrameMessage::TimedOut:
+        {
+            // W3.7: a pending pointer move waits at most one timeout: it is dispatched now, without a present; the frame it
+            // asks for defers like any other paint.
+            if (_framePacer->pointerMovePending)
+            {
+                const NativeHostCall hostCall(*this);
+                const uint64_t attachment       = _nativeAttachmentRevision;
+                Detail::FramePacer* const pacer = _framePacer.get();
+                const uint64_t chain            = pacer->ChainGeneration();
+                _framePacer->framing            = true;
+                FlushPendingPointerMove();
+                if (! hostCall.IsAlive() || ! IsAttachedWindowHostRegistered(this) || _nativeAttachmentRevision != attachment || _framePacer.get() != pacer ||
+                    pacer->ChainGeneration() != chain)
+                    return;
+                _framePacer->framing = false;
+            }
+            // A stalled compositor: nothing is presented into a full queue and the UI thread never waits. The frame stays
+            // deferred and the wait is armed again, so a pending frame costs one wake per timeout and nothing else does.
+            if (IsScheduleSuspended() || ! IsHostWindowEffectivelyVisible(_hwnd))
+                _framePacer->DropDeferred();
+            if (_framePacer->continuous || _framePacer->HasDeferred())
+                static_cast<void>(_framePacer->Arm());
+            CheckFramePacerInvariant(*_framePacer);
+            // A frame still deferred cannot be presented while the compositor stalls: content its render prepared is published
+            // now, so text services and UI Automation wait at most one timeout for it, not until the display composes again.
+            if (_framePacer->HasDeferred())
+                PublishPreparedContent();
+            return;
+        }
+        case Detail::FramePacer::FrameMessage::Signaled: RunPacedFrame(); return;
+    }
+}
+
+void ControlHost::RunPacedFrame() noexcept
+{
+    const HWND hwnd = _hwnd;
+    if (! hwnd || ! _framePacer || _framePacer->framing)
+        return;
+    const NativeHostCall hostCall(*this);
+    const uint64_t attachment       = _nativeAttachmentRevision;
+    Detail::FramePacer* const pacer = _framePacer.get();
+    const uint64_t chain            = pacer->ChainGeneration();
+    const auto visible              = [&]() noexcept { return _nativePresentationVisible && ! IsScheduleSuspended() && IsHostWindowEffectivelyVisible(hwnd); };
+    if (! visible())
+        _framePacer->DropDeferred();
+    // Until the deferred paint is handed to WM_PAINT below, this frame is its wake. A host or pacer gone meanwhile owns no flag.
+    _framePacer->framing = true;
+    const auto alive     = [&]() noexcept
+    {
+        return hostCall.IsAlive() && IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment && _hwnd == hwnd &&
+               _framePacer.get() == pacer && pacer->ChainGeneration() == chain;
+    };
+    // W3.7: the pointer move that waited for this frame is dispatched first, before any Tick and before the frame renders.
+    if (_framePacer->pointerMovePending)
+    {
+        FlushPendingPointerMove();
+        if (! alive())
+            return;
+    }
+    if (_framePacer->continuous)
+    {
+        ++Detail::Work().frame.pacedFrames;
+        // A hidden host is not sampled: the wake observes it hidden and stops (the frame schedule's own rule).
+        const uint64_t nowTickMs = visible() ? SamplePacedFrameTime() : GetAnimationTickMs();
+        bool hostGone            = false;
+        static_cast<void>(OnScheduledWake(nowTickMs, &hostGone));
+        if (hostGone || ! alive())
+        {
+            if (alive())
+            {
+                if (! visible())
+                    _framePacer->DropDeferred();
+                _framePacer->framing = false;
+            }
+            return;
+        }
+    }
+    if (visible())
+    {
+        if (_framePacer->HasDeferred())
+        {
+            // W4.9: the deferred region waits in the paint region; its rectangles become the update region again.
+            static_cast<void>(_framePacer->TakeDeferred());
+            InvalidatePaintRegion();
+        }
+        _framePacer->framing = false;
+        // WM_PAINT now, with the credit held: it renders and presents.
+        if (GetUpdateRect(hwnd, nullptr, FALSE) != FALSE)
+            static_cast<void>(UpdateWindow(hwnd));
+        if (! alive())
+            return;
+    }
+    else
+        _framePacer->DropDeferred();
+    _framePacer->framing = false;
+    if (_framePacer->continuous)
+    {
+        // A tick that presented nothing keeps its credit and ticks again one period later; never waits while holding it.
+        if (_framePacer->HasCredit())
+            ArmPacedSkipTimer();
+        else
+            static_cast<void>(_framePacer->Arm());
+    }
+    CheckFramePacerInvariant(*_framePacer);
+}
+
+uint64_t ControlHost::SamplePacedFrameTime() noexcept
+{
+    if (_animationClockForTest.has_value())
+    {
+        if (Detail::Trace::Listening()) [[unlikely]]
+            Detail::Trace::FramePaced(_trace, Detail::Trace::PacedSampleSource::TestClock, 0u, 0u, 0u, false);
+        return *_animationClockForTest;
+    }
+    auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance();
+    if (! dispatcher || ! _framePacer)
+        return GetAnimationTickMs();
+    if (! _framePacer->timelineAcquired)
+    {
+        _framePacer->timelineAcquired = true;
+        dispatcher->BeginPacedTimeline();
+    }
+    LARGE_INTEGER now{};
+    static_cast<void>(QueryPerformanceCounter(&now));
+    const auto nowQpc  = static_cast<uint64_t>(now.QuadPart);
+    uint64_t targetQpc = 0u;
+    uint64_t periodQpc = 0u;
+    HRESULT hrStats    = S_OK;
+    if (_debugCompositorStatsSet)
+    {
+        hrStats   = _debugCompositorStatsResult;
+        targetQpc = _debugCompositorTargetQpc;
+        periodQpc = _debugCompositorPeriodQpc;
+    }
+    else
+    {
+        // The frame the compositor is composing now (CONFIRMED; a CREATED frame has no statistics yet) names the next
+        // vertical blank it targets and the refresh period.
+        COMPOSITION_FRAME_ID frameId{};
+        COMPOSITION_FRAME_STATS stats{};
+        std::array<COMPOSITION_TARGET_ID, 4u> targets{};
+        UINT targetCount = 0u;
+        hrStats          = DCompositionGetFrameId(COMPOSITION_FRAME_ID_CONFIRMED, &frameId);
+        if (SUCCEEDED(hrStats))
+            hrStats = DCompositionGetStatistics(frameId, &stats, static_cast<UINT>(targets.size()), targets.data(), &targetCount);
+        targetQpc = stats.targetTime;
+        periodQpc = stats.framePeriod;
+    }
+    Detail::Trace::PacedSampleSource source = Detail::Trace::PacedSampleSource::Compositor;
+    uint64_t presentQpc                     = nowQpc;
+    LARGE_INTEGER frequency{};
+    static_cast<void>(QueryPerformanceFrequency(&frequency));
+    if (FAILED(hrStats) || periodQpc == 0u || targetQpc == 0u)
+    {
+        // Unavailable (some remote sessions report no period): sample the current time, with the hitch clamp.
+        ++Detail::Work().frame.pacerStatsFallbacks;
+        source    = Detail::Trace::PacedSampleSource::Fallback;
+        targetQpc = 0u;
+    }
+    else
+    {
+        // The first target time after now: the frame this present will be shown in.
+        presentQpc = targetQpc;
+        if (presentQpc <= nowQpc)
+            presentQpc += ((nowQpc - presentQpc) / periodQpc + 1u) * periodQpc;
+        // Valid only between now and kFramePacerMaxTargetPeriods periods ahead: the timeline's anchor follows the target, so a
+        // target the compositor could not have meant would hold the timeline until real time reached it. Such a frame samples
+        // now and is counted; the anchor then never lies further ahead of real time than that bound.
+        const auto maxPeriodQpc = static_cast<uint64_t>(frequency.QuadPart) * kFramePacerMaxPeriodMs / 1'000u;
+        if (periodQpc > maxPeriodQpc || presentQpc - nowQpc > kFramePacerMaxTargetPeriods * periodQpc)
+        {
+            ++Detail::Work().frame.pacerTargetsOutOfRange;
+            source     = Detail::Trace::PacedSampleSource::Fallback;
+            targetQpc  = 0u;
+            presentQpc = nowQpc;
+        }
+        else
+        {
+            targetQpc              = presentQpc;
+            _framePacer->periodQpc = periodQpc;
+        }
+    }
+    const uint64_t periodUs                           = (source == Detail::Trace::PacedSampleSource::Compositor && frequency.QuadPart > 0)
+                                                            ? periodQpc * 1'000'000u / static_cast<uint64_t>(frequency.QuadPart)
+                                                            : 0u;
+    const Ui::AnimationDispatcher::PacedSample sample = dispatcher->AdvancePacedTimeline(presentQpc, periodUs);
+    _framePacer->lastSample                           = sample.sampleQpc;
+    if (Detail::Trace::Listening()) [[unlikely]]
+        Detail::Trace::FramePaced(_trace, source, targetQpc, sample.sampleQpc, periodQpc, sample.clamped);
+    return sample.tickMs;
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -6256,31 +8752,483 @@ bool ControlHost::CaptureCurrentBackBuffer(WindowHostBitmapCapture& out) noexcep
     return true;
 }
 
+namespace
+{
+// W4.9: the window host's frame verifier keeps, per window, the whole reference of the last region frame it checked, for a test
+// that compares the presented image with it (GetLastWindowFrameReferenceForTest).
+struct WindowFrameReference final
+{
+    HWND hwnd = nullptr;
+    WindowHostBitmapCapture reference;
+};
+thread_local WindowFrameReference t_windowFrameReference;
+std::atomic<uint64_t> g_windowFramesVerified{0u};
+std::atomic<uint64_t> g_windowFrameMismatches{0u};
+// The outside check (Detail::GetWindowFrameCheckTotalsForTest): the region frames it ran in, and those in which, and the pixels
+// at which, it skipped a difference inside content animating from the clock.
+std::atomic<uint64_t> g_windowFramesOutsideChecked{0u};
+std::atomic<uint64_t> g_windowFramesTimeDependent{0u};
+std::atomic<uint64_t> g_windowPixelsTimeDependent{0u};
+
+[[nodiscard]] bool ReadTexture(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11Texture2D& texture, WindowHostBitmapCapture& out)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    texture.GetDesc(&desc);
+    desc.BindFlags      = 0u;
+    desc.MiscFlags      = 0u;
+    desc.Usage          = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    wil::com_ptr_nothrow<ID3D11Texture2D> staging;
+    if (FAILED(device.CreateTexture2D(&desc, nullptr, staging.put())) || ! staging)
+        return false;
+    context.CopyResource(staging.get(), &texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context.Map(staging.get(), 0u, D3D11_MAP_READ, 0u, &mapped)))
+        return false;
+    const auto unmap = wil::scope_exit([&]() noexcept { context.Unmap(staging.get(), 0u); });
+    out.widthPx      = desc.Width;
+    out.heightPx     = desc.Height;
+    out.bgraPixels.resize(static_cast<size_t>(desc.Width) * desc.Height * 4u);
+    for (UINT row = 0u; row < desc.Height; ++row)
+        std::copy_n(static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(mapped.RowPitch) * row,
+                    static_cast<size_t>(desc.Width) * 4u,
+                    out.bgraPixels.data() + static_cast<size_t>(row) * desc.Width * 4u);
+    return true;
+}
+} // namespace
+
+namespace Detail
+{
+bool GetLastWindowFrameReferenceForTest(HWND hwnd, WindowHostBitmapCapture& reference)
+{
+    if (! hwnd || t_windowFrameReference.hwnd != hwnd || t_windowFrameReference.reference.bgraPixels.empty())
+        return false;
+    reference = t_windowFrameReference.reference;
+    return true;
+}
+namespace
+{
+thread_local bool t_missedInvalidationCheck = true;
+}
+void SetMissedInvalidationCheckForTest(bool enabled) noexcept
+{
+    t_missedInvalidationCheck = enabled;
+}
+bool GetMissedInvalidationCheckForTest() noexcept
+{
+    return t_missedInvalidationCheck;
+}
+void GetWindowFrameVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept
+{
+    verified   = g_windowFramesVerified.load(std::memory_order_relaxed);
+    mismatches = g_windowFrameMismatches.load(std::memory_order_relaxed);
+}
+WindowFrameCheckTotals GetWindowFrameCheckTotalsForTest() noexcept
+{
+    WindowFrameCheckTotals totals;
+    totals.regionFrames        = g_windowFramesVerified.load(std::memory_order_relaxed);
+    totals.outsideChecked      = g_windowFramesOutsideChecked.load(std::memory_order_relaxed);
+    totals.timeDependentFrames = g_windowFramesTimeDependent.load(std::memory_order_relaxed);
+    totals.timeDependentPixels = g_windowPixelsTimeDependent.load(std::memory_order_relaxed);
+    return totals;
+}
+} // namespace Detail
+
+void ControlHost::VerifyRegionFrame(const WindowHostBitmapCapture& before,
+                                    std::span<const RECT> rects,
+                                    bool (*paintWhole)(void*),
+                                    bool (*paintRegion)(void*),
+                                    void* context,
+                                    WindowHostBitmapCapture& drawn) noexcept
+{
+    drawn = WindowHostBitmapCapture{};
+    if (! _swapChain || ! _d3dDevice || ! _d3dContext || ! _d2dContext || ! _targetBitmap || before.bgraPixels.empty())
+        return;
+    // Neither its allocations nor its creations are the frame's (the test program's allocation counts leave it out).
+    if (const auto observer = Detail::verificationScopeObserver)
+        observer(true);
+    const auto leave = wil::scope_exit([]() noexcept
+    {
+        if (const auto observer = Detail::verificationScopeObserver)
+            observer(false);
+    });
+    try
+    {
+        // A scratch texture of the back buffer's size and format, as a Direct2D target.
+        const auto makeScratch = [&](wil::com_ptr_nothrow<ID3D11Texture2D>& backBuffer,
+                                     wil::com_ptr_nothrow<ID3D11Texture2D>& scratch,
+                                     wil::com_ptr_nothrow<ID2D1Bitmap1>& bitmap) -> bool
+        {
+            if (FAILED(_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put()))) || ! backBuffer)
+                return false;
+            D3D11_TEXTURE2D_DESC desc{};
+            backBuffer->GetDesc(&desc);
+            desc.BindFlags      = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags      = 0u;
+            desc.Usage          = D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags = 0u;
+            if (FAILED(_d3dDevice->CreateTexture2D(&desc, nullptr, scratch.put())) || ! scratch)
+                return false;
+            wil::com_ptr_nothrow<IDXGISurface> scratchSurface;
+            if (FAILED(scratch->QueryInterface(IID_PPV_ARGS(scratchSurface.put()))))
+                return false;
+            const auto dpi = static_cast<float>(_dpi);
+            const auto properties =
+                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, _targetBitmap->GetPixelFormat(), dpi, dpi);
+            return SUCCEEDED(CountedCreateBitmapFromDxgiSurface(_d2dContext, scratchSurface.get(), &properties, bitmap.put())) && bitmap;
+        };
+        // What the reference paint draws from the animation clock (PaintExtentAccess::NoteTimeDependentPaint), per attempt.
+        const auto endRecording = wil::scope_exit([]() noexcept { t_timeDependentPaint.host = nullptr; });
+        // A frame that differs is painted again (`paintRegion`, its rectangles as it painted them) and checked once more: a
+        // difference gone then is reported as such (RetainedCaches.Tests.Hooks.h), apart from a mismatch. The repaint goes into a
+        // scratch copy of the back buffer, never into the back buffer: the verifier never changes what a frame presents.
+        std::string firstDifference;
+        WindowHostBitmapCapture presentedFrame; // the back buffer as the frame drew it, which it presents
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            WindowHostBitmapCapture frame, reference;
+            if (attempt == 0)
+            {
+                if (! CaptureCurrentBackBuffer(frame))
+                    return;
+            }
+            else
+            {
+                const PaintExtentAccess::VerificationScope repainting(*this);
+                // The frame as it painted (regions and culling on), asking nothing of the run (Detail::VerifierPaintDropsRequests).
+                Detail::g_paintVerificationActive = false;
+                Detail::g_verifierRepaintActive   = true;
+                const auto restoreVerifying       = wil::scope_exit([]() noexcept
+                {
+                    Detail::g_verifierRepaintActive   = false;
+                    Detail::g_paintVerificationActive = true;
+                });
+                wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer, scratch;
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (! makeScratch(backBuffer, scratch, bitmap))
+                    return;
+                _d3dContext->CopyResource(scratch.get(), backBuffer.get());
+                _d2dContext->SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
+                _d2dContext->BeginDraw();
+                _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = paintRegion(context);
+                if (FAILED(Detail::EndDrawNative(_d2dContext.get())) || ! painted)
+                    return;
+                if (! ReadTexture(*_d3dDevice, *_d3dContext, *scratch, frame))
+                    return;
+            }
+            t_timeDependentPaint.host = this;
+            t_timeDependentPaint.rects.clear();
+            {
+                const PaintExtentAccess::VerificationScope verifying(*this);
+                wil::com_ptr_nothrow<ID3D11Texture2D> backBuffer, scratch;
+                wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+                if (! makeScratch(backBuffer, scratch, bitmap))
+                    return;
+                _d2dContext->SetTarget(bitmap.get());
+                const auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
+                _d2dContext->BeginDraw();
+                _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+                const bool painted = paintWhole(context);
+                if (FAILED(Detail::EndDrawNative(_d2dContext.get())) || ! painted)
+                    return;
+                if (! ReadTexture(*_d3dDevice, *_d3dContext, *scratch, reference))
+                    return;
+            }
+            t_timeDependentPaint.host = nullptr;
+            if (attempt == 0)
+            {
+                Detail::NotePaintRegionVerificationForTest(nullptr);
+                g_windowFramesVerified.fetch_add(1u, std::memory_order_relaxed);
+                presentedFrame = frame;
+            }
+            if (frame.bgraPixels.size() != reference.bgraPixels.size() || frame.bgraPixels.size() != before.bgraPixels.size())
+                return;
+            const UINT width = frame.widthPx;
+            // Which pixels this frame's rectangles cover (1) and, below, the previous present's (2): the loops read plain memory, since
+            // the Debug and ASan Debug test programs check every region frame and a per-pixel walk of the rectangles costs more than
+            // the comparison itself.
+            const size_t pixelCount = static_cast<size_t>(width) * frame.heightPx;
+            std::vector<uint8_t> cover(pixelCount, uint8_t{0u});
+            const auto mark = [&](const RECT& rect, uint8_t bit) noexcept
+            {
+                const LONG l = (std::clamp)(rect.left, 0L, static_cast<LONG>(width)), r = (std::clamp)(rect.right, 0L, static_cast<LONG>(width));
+                const LONG t = (std::clamp)(rect.top, 0L, static_cast<LONG>(frame.heightPx)),
+                           b = (std::clamp)(rect.bottom, 0L, static_cast<LONG>(frame.heightPx));
+                for (LONG y = t; y < b; ++y)
+                {
+                    uint8_t* const row = cover.data() + static_cast<size_t>(y) * width;
+                    for (LONG x = l; x < r; ++x)
+                        row[x] |= bit;
+                }
+            };
+            for (const RECT& rect : rects)
+                mark(rect, 1u);
+            // Content the reference paint drew from the animation clock while it animates (4): not stale between its own frames.
+            for (const RECT& rect : t_timeDependentPaint.rects)
+                mark(rect, 4u);
+            uint64_t inside = 0u, outside = 0u;
+            UINT left = frame.widthPx, top = frame.heightPx, right = 0u, bottom = 0u;
+            size_t first = SIZE_MAX;
+            {
+                const uint8_t* const drawnPixels = frame.bgraPixels.data();
+                const uint8_t* const wholePixels = reference.bgraPixels.data();
+                const uint8_t* const foundPixels = before.bgraPixels.data();
+                const uint8_t* const regionBits  = cover.data();
+                for (size_t pixel = 0u; pixel < pixelCount; ++pixel)
+                {
+                    // Inside the rectangles the frame is the whole frame; outside them the buffer is as the frame found it.
+                    const bool inRegion = (regionBits[pixel] & 1u) != 0u;
+                    const size_t offset = pixel * 4u;
+                    if (std::memcmp(drawnPixels + offset, (inRegion ? wholePixels : foundPixels) + offset, 4u) == 0)
+                        continue;
+                    ++(inRegion ? inside : outside);
+                    if (first == SIZE_MAX)
+                        first = offset;
+                    const UINT x = static_cast<UINT>(pixel % width), y = static_cast<UINT>(pixel / width);
+                    left   = (std::min)(left, x);
+                    top    = (std::min)(top, y);
+                    right  = (std::max)(right, x + 1u);
+                    bottom = (std::max)(bottom, y + 1u);
+                }
+            }
+            // The duty to invalidate (Rendering_Win32Host.md, "Partial present"): the image this frame presents is its rectangles as
+            // drawn; outside them, where the previous present updated, the previous presented image (Present1 copies it from there);
+            // and elsewhere the back buffer as the frame found it. Outside the rectangles that image must already equal the whole
+            // frame: a pixel that does not is a visible change no invalidation reported, stale on the screen until a rectangle or a
+            // whole frame covers it. Checked where the verifier knows the previous presented image (PresentedRecord), except inside
+            // the extent of content that animates from the clock: the reference paints it at this frame's time while the screen shows
+            // its last tick, so a difference there is skipped and counted (a missed invalidation there is not seen).
+            uint64_t stale = 0u, skippedTime = 0u;
+            UINT staleLeft = frame.widthPx, staleTop = frame.heightPx, staleRight = 0u, staleBottom = 0u;
+            size_t staleFirst                            = SIZE_MAX;
+            const PresentedRecord* const presentedRecord = FindPresentedRecord(this);
+            const bool presentedKnown = presentedRecord && presentedRecord->hwnd == _hwnd && presentedRecord->chain == _swapChain.get() &&
+                                        presentedRecord->presents == _presentsSucceeded &&
+                                        presentedRecord->image.bgraPixels.size() == reference.bgraPixels.size() && presentedRecord->image.widthPx == width;
+            WindowHostBitmapCapture predicted;
+            const bool checkStale = Detail::GetMissedInvalidationCheckForTest();
+            if (presentedKnown)
+            {
+                if (presentedRecord->whole)
+                {
+                    uint8_t* const bits = cover.data();
+                    for (size_t pixel = 0u; pixel < pixelCount; ++pixel)
+                        bits[pixel] |= 2u;
+                }
+                for (size_t index = 0u; index < presentedRecord->rectCount; ++index)
+                    mark(presentedRecord->rects[index], 2u);
+                predicted                     = presentedFrame; // the back buffer as the frame drew it (a repaint never touches it)
+                uint8_t* const out            = predicted.bgraPixels.data();
+                const uint8_t* const previous = presentedRecord->image.bgraPixels.data();
+                const uint8_t* const found    = before.bgraPixels.data();
+                const uint8_t* const whole    = reference.bgraPixels.data();
+                const uint8_t* const covered  = cover.data();
+                for (size_t pixel = 0u; pixel < pixelCount; ++pixel)
+                {
+                    if ((covered[pixel] & 1u) != 0u)
+                        continue;
+                    const size_t offset        = pixel * 4u;
+                    const uint8_t* const shown = (covered[pixel] & 2u) != 0u ? previous + offset : found + offset;
+                    std::memcpy(out + offset, shown, 4u);
+                    if (! checkStale || std::memcmp(shown, whole + offset, 4u) == 0)
+                        continue;
+                    if ((covered[pixel] & 4u) != 0u)
+                    {
+                        ++skippedTime;
+                        continue;
+                    }
+                    const UINT x = static_cast<UINT>(pixel % width), y = static_cast<UINT>(pixel / width);
+                    if (stale++ == 0u)
+                        staleFirst = offset;
+                    staleLeft   = (std::min)(staleLeft, x);
+                    staleTop    = (std::min)(staleTop, y);
+                    staleRight  = (std::max)(staleRight, x + 1u);
+                    staleBottom = (std::max)(staleBottom, y + 1u);
+                }
+            }
+            if (attempt == 0)
+            {
+                if (presentedKnown && checkStale)
+                    g_windowFramesOutsideChecked.fetch_add(1u, std::memory_order_relaxed);
+                if (skippedTime != 0u)
+                {
+                    g_windowFramesTimeDependent.fetch_add(1u, std::memory_order_relaxed);
+                    g_windowPixelsTimeDependent.fetch_add(skippedTime, std::memory_order_relaxed);
+                }
+            }
+            const auto bgra = [](const std::vector<uint8_t>& pixels, size_t offset)
+            { return std::format("{:02X}{:02X}{:02X}{:02X}", pixels[offset], pixels[offset + 1u], pixels[offset + 2u], pixels[offset + 3u]); };
+            std::string list;
+            for (const RECT& rect : rects)
+                list += std::format(" [{},{},{},{})", rect.left, rect.top, rect.right, rect.bottom);
+            if (inside != 0u || outside != 0u || stale != 0u)
+            {
+                if (attempt == 0)
+                {
+                    firstDifference = std::format("W4.9 window frame verifier: {} pixels inside the region differed from the whole frame, {} outside it "
+                                                  "changed and {} outside it were stale, in a {}x{} window frame at {} DPI (rectangles{}), and none after "
+                                                  "the frame was painted again into a scratch target",
+                                                  inside,
+                                                  outside,
+                                                  stale,
+                                                  frame.widthPx,
+                                                  frame.heightPx,
+                                                  _dpi,
+                                                  list);
+                    continue;
+                }
+                g_windowFrameMismatches.fetch_add(1u, std::memory_order_relaxed);
+            }
+            else if (attempt == 1)
+                Detail::NotePaintRegionTransientForTest(Detail::DescribeDifferenceGoneAfterRepaint(firstDifference).c_str());
+            if (stale != 0u)
+            {
+                std::string under;
+                if (_root)
+                    Detail::DescribeControlAt(*_root,
+                                              D2D1::Point2F((static_cast<float>((staleFirst / 4u) % width) + 0.5f) * 96.0f / static_cast<float>(_dpi),
+                                                            (static_cast<float>((staleFirst / 4u) / width) + 0.5f) * 96.0f / static_cast<float>(_dpi)),
+                                              under);
+                const std::string description = std::format(
+                    "W4.9 window frame verifier: {} pixels outside the region are stale: the window presents them as an earlier frame painted them and "
+                    "the whole frame paints them differently (a visible change without an invalidation), inside [{},{},{},{}) of a {}x{} window frame at {} "
+                    "DPI (rectangles{}); first ({},{}) presented {} whole {}, under {}",
+                    stale,
+                    staleLeft,
+                    staleTop,
+                    staleRight,
+                    staleBottom,
+                    frame.widthPx,
+                    frame.heightPx,
+                    _dpi,
+                    list,
+                    (staleFirst / 4u) % width,
+                    (staleFirst / 4u) / width,
+                    bgra(predicted.bgraPixels, staleFirst),
+                    bgra(reference.bgraPixels, staleFirst),
+                    under.empty() ? std::string("no control") : under);
+                Detail::NotePaintRegionVerificationForTest(description.c_str());
+            }
+            t_windowFrameReference.hwnd      = _hwnd;
+            t_windowFrameReference.reference = std::move(reference);
+            drawn                            = std::move(predicted); // what this frame will present, when the verifier knows it
+            if (inside == 0u && outside == 0u)
+                return;
+            const std::string description = std::format(
+                "W4.9 window frame verifier: {} pixels inside the region differ from the whole frame and {} outside it changed, inside [{},{},{},{}) of a "
+                "{}x{} window frame at {} DPI (rectangles{}); first ({},{}) frame {} whole {} before {}",
+                inside,
+                outside,
+                left,
+                top,
+                right,
+                bottom,
+                frame.widthPx,
+                frame.heightPx,
+                _dpi,
+                list,
+                (first / 4u) % width,
+                (first / 4u) / width,
+                bgra(frame.bgraPixels, first),
+                bgra(t_windowFrameReference.reference.bgraPixels, first),
+                bgra(before.bgraPixels, first));
+            Detail::NotePaintRegionVerificationForTest(description.c_str());
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+}
+
+void ControlHost::NotePresentedForVerifier(bool presentedOk, bool whole, std::span<const RECT> rects, WindowHostBitmapCapture& drawn) noexcept
+{
+    try
+    {
+        PresentedRecord* record = FindPresentedRecord(this);
+        // A present that did not return S_OK may have queued nothing, and a frame the verifier did not read is unknown: so is the
+        // image the window presents, until the next whole frame.
+        if (! presentedOk || drawn.bgraPixels.empty() || ! _swapChain)
+        {
+            ErasePresentedRecord(this);
+            return;
+        }
+        // A region frame's `drawn` is the image VerifyRegionFrame predicted it presents, which needs the previous record: it is
+        // empty where there was none.
+        static_assert(kPaintRegionRects <= 8u, "PresentedRecord keeps a region's rectangles");
+        if (! whole && (! record || record->hwnd != _hwnd || record->chain != _swapChain.get() || record->presents + 1u != _presentsSucceeded))
+        {
+            ErasePresentedRecord(this);
+            return;
+        }
+        if (! record)
+            record = &t_presentedRecords.emplace_back();
+        record->host      = this;
+        record->hwnd      = _hwnd;
+        record->chain     = _swapChain.get();
+        record->presents  = _presentsSucceeded;
+        record->image     = std::move(drawn);
+        record->whole     = whole;
+        record->rectCount = whole ? 0u : (std::min)(rects.size(), record->rects.size());
+        std::copy_n(rects.begin(), record->rectCount, record->rects.begin());
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+}
+
 void ControlHost::Render(const RECT* dirtyRectPx, WindowHostBitmapCapture* capture, bool allowHidden) noexcept
 try
 {
     const Failure::Scope failureScope;
-    if (! _nativePresentationVisible)
-        return;
-    const auto presentationRevision = _nativePresentationRevision;
-    if (_initialRootChildBatchFrame)
+    // W9.2: a render asked for from inside this host's frame (a WM_PAINT a control's Paint delivers, a capture) begins no second
+    // frame on that frame's target: its region is painted by a frame of its own once this one has ended.
+    if (_frameInFlight)
     {
-        // A nested render cannot safely begin another D2D frame while the opted-in root batch is active.
-        InitialRootChildBatchFrame* const frame = _initialRootChildBatchFrame;
-        if (SUCCEEDED(frame->firstFlushFailure))
-            frame->firstFlushFailure = E_ABORT;
-        frame->flushesRemaining = 0u;
+        _frameEndWork |= FrameEndWork::kRepaint;
+        // A frame drawing an initial root-child batch (set only while a frame is in flight) is abandoned as well: it submits no
+        // further batch, publishes no capture and presents nothing, and the next whole frame starts a new batch sequence.
+        if (InitialRootChildBatchFrame* const frame = _initialRootChildBatchFrame)
+        {
+            if (SUCCEEDED(frame->firstFlushFailure))
+                frame->firstFlushFailure = E_ABORT;
+            frame->flushesRemaining = 0u;
+        }
         return;
     }
-    // Trim over-bound caches before any brush or format is borrowed for this paint.
-    TrimCaches();
+    _frameReadyForShow.valid = false; // W2.4: whatever this renders replaces the frame presented for the show
+    if (! _nativePresentationVisible)
+        return;
+    const NativeHostCall hostCall(*this);
+    const uint64_t attachment       = _nativeAttachmentRevision;
+    const auto presentationRevision = _nativePresentationRevision;
+    const auto frameStillCurrent    = [&]() noexcept
+    {
+        return hostCall.IsAlive() && _nativeAttachmentRevision == attachment && _nativePresentationVisible &&
+               _nativePresentationRevision == presentationRevision && (_frameEndWork & FrameEndWork::kTeardown) == 0u;
+    };
+    // W4.9: a region frame paints and presents the paint region (W4.10). WM_PAINT has folded the update region into it; a test's
+    // rectangle joins it here. nullptr is a whole frame.
+    const bool regionFrame = dirtyRectPx != nullptr;
+    if (regionFrame && dirtyRectPx != &kPaintRegionFrame)
+        PaintExtentAccess::AddPx(*this, *dirtyRectPx);
+    // Trim over-bound caches before any brush or format is borrowed for this paint. A likely region frame ordinarily keeps
+    // the cache frame; trimming brushes can expand the damage to a whole frame.
+    TrimCaches(! (regionFrame && ! _paintRegion.full && ! _forceFullPresentAfterBufferReset));
     FrameClock frameClock;
-    FrameStage frameStage       = FrameStage::Idle;
-    const auto frameStartedAt   = frameClock.Now();
-    uint64_t updateUs           = 0u;
-    uint64_t renderUs           = 0u;
-    uint64_t presentUs          = 0u;
-    const auto dirtyRectMetrics = ResolveWindowHostDirtyRectMetrics(dirtyRectPx, _widthPx, _heightPx);
+    FrameStage frameStage     = FrameStage::Idle;
+    const auto frameStartedAt = frameClock.Now();
+    uint64_t updateUs         = 0u;
+    uint64_t renderUs         = 0u;
+    uint64_t presentUs        = 0u;
+    WindowHostDirtyRectMetrics dirtyRectMetrics{};
     const auto emitFrameMetrics = wil::scope_exit([&]
     { EmitWindowHostFrameMetrics(frameClock.ElapsedUs(frameStartedAt, frameClock.Now()), updateUs, renderUs, presentUs, dirtyRectMetrics); });
 
@@ -6288,6 +9236,15 @@ try
     paintPerf.SetValue0(_widthPx);
     paintPerf.SetValue1(_heightPx);
 
+    // W9.2 (Rendering_Win32Host.md, "Video memory"): once its resources are ensured the frame is in flight until it returns. As
+    // with a whole-frame requirement raised while it runs (below), what a message delivered meanwhile asks for (a release, a
+    // discard, a resize, another render) is recorded and carried out after it, and the frame ends without presenting when its
+    // chain or target is due to go (treeStillCurrent).
+    const auto endFrameInFlight = wil::scope_exit([&]() noexcept
+    {
+        if (hostCall.IsAlive() && _frameInFlight)
+            EndFrameInFlight();
+    });
     {
         FrameStageScope updateScope(frameStage, FrameStage::Update);
         const auto updateStartedAt  = frameClock.Now();
@@ -6302,12 +9259,28 @@ try
             EmitPendingNativeTextInputPaintMetric(E_FAIL);
             return;
         }
+        _frameInFlight = true;
         if (_root)
         {
             // A root installed by a paint callback receives its bounds in this update stage.
             _root->SetBounds(GetClientBoundsDip());
         }
-        if (! PreparePendingPageLayout() || ! _nativePresentationVisible || _nativePresentationRevision != presentationRevision)
+        if (! frameStillCurrent() || ! PreparePendingPageLayout() || ! frameStillCurrent())
+        {
+            if (! hostCall.IsAlive())
+                return;
+            if (_contentPreparationContinues)
+                InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Continuation));
+            paintPerf.SetHr(E_ABORT);
+            EmitPendingNativeTextInputPaintMetric(E_ABORT);
+            return;
+        }
+        // Unseen motion shown again (a scroll, a reselected page, the host shown) is ticked to this frame's time before it
+        // paints, so the first frame that shows it is never one frame late (W3.4).
+        const auto catchUp = MotionScheduleAccess::CatchUp(*this);
+        if (catchUp == MotionScheduleAccess::CatchUpResult::HostGone || ! hostCall.IsAlive())
+            return;
+        if (catchUp == MotionScheduleAccess::CatchUpResult::LayoutPending || ! frameStillCurrent())
         {
             if (_contentPreparationContinues)
                 InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Continuation));
@@ -6323,64 +9296,149 @@ try
 
     // A changed text antialias mode or parameter set applies to the whole frame, never to a dirty rectangle alone.
     if (ApplyTextRendering())
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kTextRendering);
+    // A caller that reads the whole target (a capture) gets a whole frame (W4.9). It presents nothing, and its region waits for the
+    // next presented frame: a completed whole draw leaves the buffer at the current state outside that region, so the next
+    // frame may still be partial.
+    const bool captureOnly = _renderPresentMode == RenderPresentMode::CaptureOnly;
 
-    // Determine whether rcPaint describes a partial dirty region.
-    // A partial frame draws only the dirty rectangle into the back buffer. Present1 with that rectangle keeps the
-    // presented frame correct: the runtime copies the previous frame's updated areas into the buffer being presented.
-    // Only a reader of the back buffer before Present (a debug capture) can see older content outside the rectangle.
-    const bool forceFullPresentAfterBufferReset = _forceFullPresentAfterBufferReset;
-    const bool isPartialDirty                   = dirtyRectMetrics.isPartialDirty && ! forceFullPresentAfterBufferReset;
+    // W4.9 (Rendering_Win32Host.md, "Partial present"): with two flip-sequential buffers the buffer drawn into holds the frame
+    // before last, complete except in the rectangles the last frame presented; Present1 copies those (outside this frame's)
+    // from the last frame. So a region frame clears and repaints every pixel of each rectangle under an aliased clip, touches
+    // nothing else, and presents exactly those rectangles. Any state in which the buffer is not that frame (a new or resized
+    // chain, a draw that presented nothing, a present that did not return S_OK) makes the frame whole.
+    // The frame takes the whole-frame requirement it starts with: one raised while it runs (a nested message pump delivering a
+    // DPI change or a show) is the next frame's. The taken one returns unless this frame presents whole with S_OK.
+    const bool forceFullPresentAfterBufferReset = std::exchange(_forceFullPresentAfterBufferReset, false);
+    const uint8_t wholeFrameReason              = std::exchange(_wholeFrameReason, uint8_t{0u});
+    bool wholeFramePresented                    = false;
+    const auto keepWholeFrameRequirement        = wil::scope_exit([&]() noexcept
+    {
+        if (! forceFullPresentAfterBufferReset || wholeFramePresented)
+            return;
+        _forceFullPresentAfterBufferReset = true;
+        if (wholeFrameReason != 0u)
+            _wholeFrameReason = wholeFrameReason; // it was recorded before any raised during this frame
+    });
+    // The region this frame repaints, taken now (after layout, whose moves joined it); invalidations from here on belong to the
+    // next frame. A frame that presents nothing leaves the next one whole.
+    // A rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
+    PaintExtentAccess::GrowRegionForClipDependentDraws(*this);
+    const PaintRegion region = _paintRegion;
+    _paintRegion             = PaintRegion{.rects = {}, .count = 0u, .full = false};
+    bool isPartialDirty =
+        regionFrame && ! captureOnly && Detail::PaintRegionsEnabled() && ! forceFullPresentAfterBufferReset && ! region.full && region.count != 0u;
+    if (captureOnly)
+        ++Detail::Work().frame.wholeFramesTargetRead;
+    else if (regionFrame && ! isPartialDirty)
+    {
+        if (forceFullPresentAfterBufferReset)
+            CountWholeFrame(wholeFrameReason);
+        else
+            ++Detail::Work().frame.wholeFramesRegion;
+    }
+    else if (! regionFrame && forceFullPresentAfterBufferReset)
+        CountWholeFrame(wholeFrameReason);
+    // Whether anything reached the back buffer, and whether it was presented with S_OK: a draw that was not leaves the next
+    // frame whole, except a capture's completed whole draw, which gives its region back for the next presented frame.
+    bool drewIntoBackBuffer = false;
+    bool drawCompleted      = false;
+    bool presentedOk        = false;
+    const auto unpresented  = wil::scope_exit([&]() noexcept
+    {
+        if (! drewIntoBackBuffer || presentedOk)
+            return;
+        if (captureOnly && drawCompleted)
+        {
+            if (region.full)
+                PaintExtentAccess::MarkFull(*this);
+            for (size_t index = 0u; index < region.count && ! region.full; ++index)
+                PaintExtentAccess::AddPx(*this, region.rects[index]);
+            return;
+        }
+        RequireWholeFrame(WholeFrame::kUnpresented);
+        PaintExtentAccess::MarkFull(*this);
+    });
     paintPerf.SetDetail(isPartialDirty ? L"partial" : L"full");
 
-    D2D1_RECT_F clipDip{};
+    // The rectangles a region frame presents: the region's, clamped to the back buffer, empty ones skipped (W4.9).
+    std::array<RECT, kPaintRegionRects> presentRects{};
+    UINT presentRectCount = 0u;
     if (isPartialDirty)
     {
-        clipDip = D2D1::RectF(PixelsToDip(static_cast<float>(dirtyRectPx->left)),
-                              PixelsToDip(static_cast<float>(dirtyRectPx->top)),
-                              PixelsToDip(static_cast<float>(dirtyRectPx->right)),
-                              PixelsToDip(static_cast<float>(dirtyRectPx->bottom)));
+        const auto bufferWidth  = static_cast<LONG>(_swapChainWidthPx);
+        const auto bufferHeight = static_cast<LONG>(_swapChainHeightPx);
+        for (size_t index = 0u; index < region.count; ++index)
+        {
+            const RECT& rect = region.rects[index];
+            const RECT clamped{(std::clamp)(rect.left, 0L, bufferWidth),
+                               (std::clamp)(rect.top, 0L, bufferHeight),
+                               (std::clamp)(rect.right, 0L, bufferWidth),
+                               (std::clamp)(rect.bottom, 0L, bufferHeight)};
+            if (clamped.right > clamped.left && clamped.bottom > clamped.top)
+                presentRects[presentRectCount++] = clamped;
+        }
+        // Nothing left inside the buffer: a whole frame, never a whole Present of a buffer that holds an older frame.
+        if (presentRectCount == 0u)
+        {
+            isPartialDirty = false;
+            ++Detail::Work().frame.wholeFramesRegion;
+        }
     }
+    bool paintedWhole = ! isPartialDirty;
 
     HRESULT hrDraw       = S_OK;
     HRESULT hrCapture    = S_OK;
     HRESULT hrBatchFlush = S_OK;
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The back buffer as this frame drew it, while the verifier is on: its record of what the window presents (PresentedRecord).
+    WindowHostBitmapCapture verifyDrawn;
+#endif
+    // W9.5: the region frame painted every rectangle and its drawing ended well; its absences are counted once it is presented.
+    bool textLayoutRegionCompleted = false;
     {
         FrameStageScope renderScope(frameStage, FrameStage::Render);
         const auto renderStartedAt = frameClock.Now();
-        bool clipPushed            = false;
-        CountWindowHostRender(isPartialDirty ? dirtyRectPx : nullptr, _widthPx, _heightPx);
         // The prepare-end event pairs with this begin even if a session starts or stops in between.
         const bool tracedPrepare = Detail::Trace::Listening();
         if (tracedPrepare) [[unlikely]]
             Detail::Trace::PrepareBegin(_trace);
-        // One generation of the retained text layouts; the strings this paint does not draw release theirs when it ends.
-        const TextLayoutPaintScope textLayoutPaint(*this);
-        _d2dContext->BeginDraw();
-        auto endDrawGuard = wil::scope_exit([&]
+        // One generation of the retained text layouts; the strings this paint does not draw release theirs when it ends. A region
+        // frame starts none (W4.10) and releases only the strings inside its rectangles that it did not draw (W9.5).
+        TextLayoutPaintScope textLayoutPaint(*this, isPartialDirty, std::span<const RECT>(presentRects.data(), presentRectCount));
+        // The paint clip children are culled against (W4.10): each region rectangle in turn, or the whole window.
+        const PaintExtentAccess::ClipScope paintClip(*this);
+#if DXUI_ENABLE_DIAGNOSTICS
+        // The frame verifier (W4.9, RetainedCaches.Tests.Hooks.h): the back buffer before this frame draws, to show that a region
+        // frame touches nothing outside its rectangles.
+        const bool verifyRegion = isPartialDirty && Detail::GetPaintRegionVerificationForTest();
+        WindowHostBitmapCapture verifyBefore;
+        if (verifyRegion) [[unlikely]]
         {
-            if (clipPushed)
-            {
-                _d2dContext->PopAxisAlignedClip();
-            }
-            (void)Detail::EndDrawNative(_d2dContext.get());
-        });
-        _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
-
-        if (isPartialDirty)
-        {
-            _d2dContext->PushAxisAlignedClip(clipDip, D2D1_ANTIALIAS_MODE_ALIASED);
-            clipPushed = true;
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(true);
+            static_cast<void>(CaptureCurrentBackBuffer(verifyBefore));
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(false);
         }
+        // Between paced samples a native host's clock runs on at real time, and controls paint their motion at it: the frame and
+        // the verifier's reference paint, which comes after the read-backs, would sample different times. While a frame is
+        // verified the clock holds at the time the frame starts painting (test programs only).
+        // The hold starts at the frame's first reading, not here: reading a paced clock ratchets its floor, so an early read would
+        // move the clock where the unverified frame does not (after a stall, past the dispatcher's hitch clamp).
+        const VerifiedFrameClockHoldScope clockHold(this, verifyRegion && ! _animationClockForTest.has_value());
+#endif
+        ++Detail::Work().frame.renders;
+        _d2dContext->BeginDraw();
+        drewIntoBackBuffer = true;
+        auto endDrawGuard  = wil::scope_exit([&]() noexcept { (void)Detail::EndDrawNative(_d2dContext.get()); });
+        _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
 
         Control* const paintRoot           = _root.get();
         const auto rootLifetime            = paintRoot ? paintRoot->GetLifetimeToken() : std::weak_ptr<int>{};
         const uint64_t interactionRevision = _interactionRevision;
         const auto treeStillCurrent        = [&]() noexcept
-        {
-            return _nativePresentationVisible && _nativePresentationRevision == presentationRevision && (! paintRoot || ! rootLifetime.expired()) &&
-                   _root.get() == paintRoot && _interactionRevision == interactionRevision;
-        };
+        { return frameStillCurrent() && (! paintRoot || ! rootLifetime.expired()) && _root.get() == paintRoot && _interactionRevision == interactionRevision; };
         InitialRootChildBatchFrame initialBatchFrame{};
         const bool batchInitialFrame =
             _initialRootChildBatchPending && ! isPartialDirty && _batchInitialRootChildren && ! _embedded && _swapChain && dynamic_cast<Panel*>(paintRoot);
@@ -6396,52 +9454,117 @@ try
             if (_initialRootChildBatchFrame == &initialBatchFrame)
                 _initialRootChildBatchFrame = nullptr;
         });
-        _d2dContext->Clear(_presentationMode == PresentationMode::CompositionSwapChain ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : _palette.windowBackground);
-        if (_root)
+        // Direct2D's whole-target and clipped clears can round a fractional channel differently. Use the same
+        // representable BGRA8 color for both. Composition clears to transparent black.
+        const D2D1_COLOR_F clearColor =
+            _presentationMode == PresentationMode::CompositionSwapChain ? D2D1_COLOR_F{} : ColorFromArgb(PackColor(_palette.windowBackground));
+        // Clears `clipDip` (the whole target when not clipped) and paints the tree, the smoke overlay, the overlays and the tooltip
+        // into it; false when the tree changed under the paint.
+        const auto paintArea = [&](const D2D1_RECT_F& clipDip, bool clipped)
         {
-            Detail::NotePaintDispatch();
-            _root->Paint(*this);
-        }
-        if (_initialRootChildBatchFrame == &initialBatchFrame)
-        {
-            hrBatchFlush                = initialBatchFrame.firstFlushFailure;
-            _initialRootChildBatchFrame = nullptr;
-        }
-        if (! treeStillCurrent())
+            if (! treeStillCurrent())
+                return false;
+            if (clipped)
+                _d2dContext->PushAxisAlignedClip(clipDip, D2D1_ANTIALIAS_MODE_ALIASED);
+            const auto popClip = wil::scope_exit([&]() noexcept
+            {
+                if (clipped)
+                    _d2dContext->PopAxisAlignedClip();
+            });
+            PaintExtentAccess::SetClip(*this, clipDip);
+            _d2dContext->Clear(clearColor);
+            if (_root)
+            {
+                Detail::NotePaintDispatch();
+                const PaintExtentAccess::PaintingScope painting(*this, *_root);
+                _root->Paint(*this);
+            }
+            if (_initialRootChildBatchFrame == &initialBatchFrame)
+            {
+                hrBatchFlush                = initialBatchFrame.firstFlushFailure;
+                _initialRootChildBatchFrame = nullptr;
+            }
+            if (! treeStillCurrent())
+                return false;
+            if (_smokeOverlayVisible)
+            {
+                if (auto* brush = GetSolidBrush(_palette.smokeOverlay))
+                {
+                    _d2dContext->FillRectangle(GetClientBoundsDip(), brush);
+                }
+            }
+            if (_root)
+            {
+                const PaintExtentAccess::OverlayScope overlay(*this, *_root);
+                _root->PaintOverlay(*this);
+            }
+            if (! treeStillCurrent())
+                return false;
+            if (_tooltipLayer.HasTooltip())
+            {
+                _tooltipLayer.Paint(*this);
+            }
+            return treeStillCurrent();
+        };
+        const auto abortFrame = [&]() noexcept
         {
             if (tracedPrepare) [[unlikely]]
                 Detail::Trace::PrepareEnd(_trace, E_ABORT, 0u);
             EmitPendingNativeTextInputPaintMetric(E_ABORT);
-            return;
-        }
-        if (_smokeOverlayVisible)
+        };
+        uint64_t pixelsPainted    = 0u;
+        _paintInkEscapedNew       = false;
+        const float dipPerPx      = 96.0f / static_cast<float>(_dpi);
+        const auto rectangleInDip = [dipPerPx](const RECT& rect) noexcept
         {
-            if (auto* brush = GetSolidBrush(_palette.smokeOverlay))
+            return D2D1::RectF(static_cast<float>(rect.left) * dipPerPx,
+                               static_cast<float>(rect.top) * dipPerPx,
+                               static_cast<float>(rect.right) * dipPerPx,
+                               static_cast<float>(rect.bottom) * dipPerPx);
+        };
+        if (isPartialDirty)
+        {
+            // W4.9: each rectangle cleared and painted under its own aliased clip, the tree culled against it (W4.10).
+            _paintClipDependentCut      = false;
+            const auto unboundPaintArea = wil::scope_exit([&]() noexcept { _paintAreaBounded = false; });
+            for (UINT index = 0u; index < presentRectCount; ++index)
             {
-                _d2dContext->FillRectangle(GetClientBoundsDip(), brush);
+                PaintExtentAccess::SetPaintArea(*this, &presentRects[index]);
+                if (! paintArea(rectangleInDip(presentRects[index]), true))
+                {
+                    abortFrame();
+                    return;
+                }
+                const RECT& rect = presentRects[index];
+                pixelsPainted += static_cast<uint64_t>(rect.right - rect.left) * static_cast<uint64_t>(rect.bottom - rect.top);
+                if (_paintInkEscapedNew || _paintClipDependentCut)
+                    break;
+            }
+            // Text that newly escaped its control's extent may reach outside the region: the frame repaints and presents whole.
+            if (_paintInkEscapedNew)
+            {
+                paintedWhole = true;
+                ++Detail::Work().frame.wholeFramesInkEscape;
+            }
+            // A rectangle cut a clip-dependent drawing the region had not grown to (it drew there for the first time): whole.
+            else if (_paintClipDependentCut)
+            {
+                paintedWhole = true;
+                ++Detail::Work().frame.wholeFramesClipDependent;
             }
         }
-        if (_root)
+        if (paintedWhole)
         {
-            _root->PaintOverlay(*this);
+            textLayoutPaint.PaintWhole();
+            PaintExtentAccess::SetPaintArea(*this, nullptr);
+            if (! paintArea(GetClientBoundsDip(), false))
+            {
+                abortFrame();
+                return;
+            }
+            pixelsPainted += static_cast<uint64_t>(_widthPx) * _heightPx;
         }
-        if (! treeStillCurrent())
-        {
-            if (tracedPrepare) [[unlikely]]
-                Detail::Trace::PrepareEnd(_trace, E_ABORT, 0u);
-            EmitPendingNativeTextInputPaintMetric(E_ABORT);
-            return;
-        }
-        if (_tooltipLayer.HasTooltip())
-        {
-            _tooltipLayer.Paint(*this);
-        }
-
-        if (clipPushed)
-        {
-            _d2dContext->PopAxisAlignedClip();
-            clipPushed = false;
-        }
+        Detail::Work().frame.pixelsPainted += pixelsPainted;
 
         endDrawGuard.release();
         const HRESULT actualEndDrawResult = Detail::EndDrawNative(_d2dContext.get());
@@ -6451,8 +9574,54 @@ try
             SUCCEEDED(actualEndDrawResult) && FAILED(injectedEndDrawResult))
             hrDraw = injectedEndDrawResult;
 #endif
+        drawCompleted = hrDraw == S_OK && hrBatchFlush == S_OK;
         if (tracedPrepare) [[unlikely]]
-            Detail::Trace::PrepareEnd(_trace, hrDraw, WindowHostRenderPixels(isPartialDirty ? dirtyRectPx : nullptr, _widthPx, _heightPx));
+            Detail::Trace::PrepareEnd(_trace, hrDraw, pixelsPainted);
+#if DXUI_ENABLE_DIAGNOSTICS
+        if (verifyRegion && ! paintedWhole && SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush)) [[unlikely]]
+        {
+            // The whole reference, and the frame's own rectangles painted again (the verifier's second check of a difference).
+            const auto paintWhole  = [&]() { return paintArea(GetClientBoundsDip(), false); };
+            const auto paintRegion = [&]()
+            {
+                const auto unbound = wil::scope_exit([&]() noexcept { PaintExtentAccess::SetPaintArea(*this, nullptr); });
+                for (UINT index = 0u; index < presentRectCount; ++index)
+                {
+                    PaintExtentAccess::SetPaintArea(*this, &presentRects[index]);
+                    if (! paintArea(rectangleInDip(presentRects[index]), true))
+                        return false;
+                }
+                return true;
+            };
+            struct Painters final
+            {
+                const decltype(paintWhole)* whole;
+                const decltype(paintRegion)* region;
+            } painters{&paintWhole, &paintRegion};
+            VerifyRegionFrame(verifyBefore, std::span<const RECT>(presentRects.data(), presentRectCount), [](void* context) {
+                return (*static_cast<Painters*>(context)->whole)();
+            }, [](void* context) { return (*static_cast<Painters*>(context)->region)(); }, &painters, verifyDrawn);
+            if (! treeStillCurrent())
+            {
+                abortFrame();
+                return;
+            }
+        }
+        else if (paintedWhole && ! captureOnly && drawCompleted && Detail::GetPaintRegionVerificationForTest()) [[unlikely]]
+        {
+            // A whole frame is what the window will present: the verifier keeps it (neither the read nor its allocation is the frame's).
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(true);
+            if (! CaptureCurrentBackBuffer(verifyDrawn))
+                verifyDrawn = WindowHostBitmapCapture{};
+            if (const auto observer = Detail::verificationScopeObserver)
+                observer(false);
+        }
+#endif
+        // W9.5: only a region frame that painted every rectangle, whose drawing ended well and that was presented (S_OK, below)
+        // counts the absences of the strings it did not draw; a frame whose EndDraw or present failed, or that found no present
+        // credit, is not on screen and counts nothing.
+        textLayoutRegionCompleted = isPartialDirty && ! paintedWhole && drawCompleted;
 
         if (capture && FAILED(hrBatchFlush))
         {
@@ -6474,23 +9643,41 @@ try
         _initialRootChildBatchPending = false;
 
     HRESULT hrPresent = S_OK;
+    bool presented    = false;
     {
         FrameStageScope presentScope(frameStage, FrameStage::Present);
         const auto presentStartedAt = frameClock.Now();
-        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush))
+        // W3.6: a present that returns S_OK spends the pacer's credit and any other result keeps it; without one the frame is
+        // not presented (a capture never presents) (DxUi.FramePacer.h).
+        // A render that painted a region but finds no credit presents nothing: the scope above makes the next frame whole.
+        // W9.2: nor does a frame whose chain or target is due to go when it ends (a hide, a discard delivered during it).
+        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && frameStillCurrent() && AcquirePresentCredit(nullptr))
         {
-            if (isPartialDirty)
+            presented = true;
+            if (_framePacer)
+                _framePacer->BeforePresent();
+            const bool partialPresent = ! paintedWhole;
+            if (partialPresent)
             {
 #if DXUI_ENABLE_DIAGNOSTICS
                 ++_debugPartialPresentAttemptCount;
 #endif
-                // Tell the compositor only the dirty region changed, so it can
-                // skip recompositing the rest of the window.
-                RECT dirtyRect = *dirtyRectPx;
+                // W4.9: the rectangles this frame repainted, and nothing else, are what changed. The present parameters are the one
+                // place a scroll rectangle (pScrollRect, pScrollOffset; plan item W4.9's open clause) would join them.
+                if (std::exchange(t_nextPresentRectOutOfBufferForTest, false)) [[unlikely]]
+                    presentRects[0].right = static_cast<LONG>(_swapChainWidthPx) + 50;
                 DXGI_PRESENT_PARAMETERS params{};
-                params.DirtyRectsCount = 1;
-                params.pDirtyRects     = &dirtyRect;
-                ++Detail::Work().frame.presents;
+                params.DirtyRectsCount = presentRectCount;
+                params.pDirtyRects     = presentRects.data();
+                params.pScrollRect     = nullptr;
+                params.pScrollOffset   = nullptr;
+                auto& frameWork        = Detail::Work().frame;
+                ++frameWork.presents;
+                ++frameWork.presentsPartial;
+                frameWork.presentDirtyRects += presentRectCount;
+                for (UINT index = 0u; index < presentRectCount; ++index)
+                    frameWork.presentPixels += static_cast<uint64_t>(presentRects[index].right - presentRects[index].left) *
+                                               static_cast<uint64_t>(presentRects[index].bottom - presentRects[index].top);
                 hrPresent = _swapChain->Present1(1u, 0u, &params);
             }
             else
@@ -6499,13 +9686,71 @@ try
                 ++_debugFullPresentAttemptCount;
 #endif
                 ++Detail::Work().frame.presents;
-                hrPresent = _swapChain->Present(1u, 0u);
+                Detail::Work().frame.presentPixels += static_cast<uint64_t>(_swapChainWidthPx) * _swapChainHeightPx;
+                if (std::exchange(t_nextPresentRectOutOfBufferForTest, false)) [[unlikely]]
+                {
+                    // The test seam on a whole frame: the whole buffer as one rectangle, reaching past its right edge.
+                    RECT outside{0, 0, static_cast<LONG>(_swapChainWidthPx) + 50, static_cast<LONG>(_swapChainHeightPx)};
+                    DXGI_PRESENT_PARAMETERS params{};
+                    params.DirtyRectsCount = 1u;
+                    params.pDirtyRects     = &outside;
+                    hrPresent              = _swapChain->Present1(1u, 0u, &params);
+                }
+                else
+                    hrPresent = _swapChain->Present(1u, 0u);
             }
+            if (const HRESULT injected = std::exchange(t_nextPresentResultForTest, S_OK); injected != S_OK) [[unlikely]]
+                hrPresent = injected;
+            if (hrPresent != S_OK && SUCCEEDED(hrPresent))
+                ++Detail::Work().frame.presentStatuses;
+            if (hrPresent == S_OK)
+                ++_presentsSucceeded;
+            if (hrPresent == S_OK && _compositionContent == CompositionContent::AwaitingPresent)
+            {
+                _compositionContent = CompositionContent::AwaitingCommit;
+                CommitPendingCompositionContent();
+            }
+            else if (hrPresent == S_OK && _compositionContent == CompositionContent::AwaitingCommit && _recoveryRetryArmedDelayMs == 0u)
+            {
+                // A visibility change can cancel the timer without replacing the chain. Resume the pending commit
+                // when the same chain presents again.
+                CommitPendingCompositionContent();
+            }
+            else if (hrPresent != S_OK && ! IsDeviceLossHResult(hrPresent) && _compositionContent == CompositionContent::AwaitingPresent)
+            {
+                ScheduleRecoveryRetry();
+            }
+            if (_framePacer)
+                _framePacer->AfterPresent(hrPresent);
             if (Detail::Trace::Listening()) [[unlikely]]
-                Detail::Trace::Presented(_trace, Detail::Trace::Event::Present, isPartialDirty, hrPresent);
+                Detail::Trace::Presented(_trace, Detail::Trace::Event::Present, partialPresent, hrPresent);
+            presentedOk = hrPresent == S_OK;
+            if (presentedOk && textLayoutRegionCompleted)
+                TextLayoutCacheAccess::RegionPresented(*this);
+#if DXUI_ENABLE_DIAGNOSTICS
+            if (Detail::GetPaintRegionVerificationForTest() || FindPresentedRecord(this)) [[unlikely]]
+                NotePresentedForVerifier(presentedOk, paintedWhole, std::span<const RECT>(presentRects.data(), presentRectCount), verifyDrawn);
+#endif
+            // W4.9: a present that did not return S_OK may have queued nothing, so the buffers no longer hold what the next
+            // partial present assumes: the next frame is whole. A failed partial present (a bad rectangle) leaves a partly
+            // painted buffer and the credit kept: the whole frame is asked for now. A failed whole present only forces it.
+            if (hrPresent != S_OK && ! IsDeviceLossHResult(hrPresent))
+            {
+                RequireWholeFrame(WholeFrame::kPresentFailed);
+                PaintExtentAccess::MarkFull(*this);
+                if (FAILED(hrPresent) && partialPresent && _hwnd)
+                    static_cast<void>(InvalidateRect(_hwnd, nullptr, FALSE));
+            }
+            if (partialPresent)
+            {
+                dirtyRectMetrics = WindowHostDirtyRectMetrics{.isPartialDirty = true, .count = presentRectCount, .areaPx = 0u};
+                for (UINT index = 0u; index < presentRectCount; ++index)
+                    dirtyRectMetrics.areaPx += static_cast<uint64_t>(presentRects[index].right - presentRects[index].left) *
+                                               static_cast<uint64_t>(presentRects[index].bottom - presentRects[index].top);
+            }
         }
 #if DXUI_ENABLE_DIAGNOSTICS
-        if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush))
+        if (presented)
         {
             _debugLastPresentResult = hrPresent;
         }
@@ -6518,23 +9763,27 @@ try
         const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : hrPresent);
         paintPerf.SetHr(renderHr);
         EmitPendingNativeTextInputPaintMetric(renderHr);
+        EndFrameInFlight(); // the frame is over: its own discards below run now
         DiscardSizeDependentResources(L"render-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();
-        _forceFullPresentAfterBufferReset = true;
+        RequireWholeFrame(WholeFrame::kBufferReset);
         ScheduleRecoveryRetry();
         return;
     }
-    if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && SUCCEEDED(hrPresent))
+    // A composition content commit that failed keeps its retry armed (and its backoff): a good present is not a recovery yet.
+    // A succeeding present status such as DXGI_STATUS_OCCLUDED still proves recovery once no composition commit is pending.
+    if (presented && SUCCEEDED(hrPresent) && _compositionContent == CompositionContent::None)
     {
         // The window presents again: the next failure retries after one frame.
         _recoveryRetryNextDelayMs = 0u;
         CancelRecoveryRetry();
     }
-    if (forceFullPresentAfterBufferReset && hrBatchFlush == S_OK && hrDraw == S_OK && hrPresent == S_OK)
-    {
-        _forceFullPresentAfterBufferReset = false;
-    }
+    // The requirement this frame took is met; one raised while it ran stays for the next frame.
+    if (presented && forceFullPresentAfterBufferReset && hrBatchFlush == S_OK && hrDraw == S_OK && hrPresent == S_OK)
+        wholeFramePresented = true;
+    if (presented)
+        AfterPacedPresent();
     const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : (FAILED(hrCapture) ? hrCapture : hrPresent));
     paintPerf.SetHr(renderHr);
     EmitPendingNativeTextInputPaintMetric(renderHr);
@@ -6557,12 +9806,19 @@ try
 #endif
         Debug::Error(L"DxUi::ControlHost: Present failed: 0x{:08X}", hrPresent);
     }
-    if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && SUCCEEDED(hrPresent))
+    // Text services and UI Automation learn of content after its pixels were presented (a capture, which never presents,
+    // publishes as it did before W3.6). A render that presented nothing for want of a credit publishes nothing: its deferred
+    // paint publishes when it presents, or at the pacer's first wait timeout while the compositor stalls.
+    if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && SUCCEEDED(hrPresent) && (presented || _renderPresentMode == RenderPresentMode::CaptureOnly))
     {
         if (_pendingVisualPreparation)
             Invalidate();
         PublishPreparedContent();
     }
+}
+catch (const std::bad_alloc&)
+{
+    Failure::FailAllocation();
 }
 catch (const std::exception&)
 {
@@ -6604,14 +9860,18 @@ void ControlHost::OnSize(UINT widthPx, UINT heightPx) noexcept
                         HasActiveTextInput() ? L"true" : L"false",
                         (_hwnd && IsWindowVisible(_hwnd) != FALSE) ? L"true" : L"false");
         }
-        DiscardSizeDependentResources(L"on-size-zero");
+        // W9.2: a host that holds no chain and no target (a minimize released them, and the hide of a minimized window reports
+        // 0x0 again) has nothing to release: no discard, no ClearState and no Flush.
+        if (_swapChain || _targetBitmap)
+            DiscardSizeDependentResources(L"on-size-zero");
     }
     else if (! HasActiveNativeTextInputSession() && GetFocus() == _hwnd && _focusedControl && _focusedControl->HasFocus() &&
              _focusedControl->SupportsTextInput() && IsHostWindowEffectivelyVisible(_hwnd))
     {
         ActivateNativeTextInputSession(_focusedControl);
     }
-    if (IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx))
+    // A first show reports the size the window already had: the frame presented for it still shows that size (W2.4).
+    if (IsSwapChainActiveHostWindow(_hwnd, _widthPx, _heightPx) && ! IsFrameReadyForShowCurrent())
     {
         Invalidate();
     }
@@ -6916,6 +10176,10 @@ void ControlHost::CancelCapturedControlInteraction() noexcept
         {
             live->OnCaptureLost(*this);
         }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
         catch (const std::exception&)
         {
             Failure::FailUnexpected();
@@ -7170,6 +10434,10 @@ try
                ? target
                : nullptr;
 }
+catch (const std::bad_alloc&)
+{
+    Failure::FailAllocation();
+}
 catch (const std::exception&)
 {
     Failure::FailUnexpected();
@@ -7211,31 +10479,56 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
     // A pointer move resolves the hover itself.
     _tooltipTargetStale            = false;
     const auto interactionRevision = _interactionRevision;
+    const auto attachment          = _nativeAttachmentRevision;
+    const auto pointerRevision     = _pointerMoveRevision;
+    const NativeHostCall hostCall(*this);
+    const auto pointerTurnCurrent = [&]() noexcept
+    { return hostCall.IsAlive() && _nativeAttachmentRevision == attachment && _pointerMoveRevision == pointerRevision; };
+    const auto current         = [&]() noexcept { return pointerTurnCurrent() && _interactionRevision == interactionRevision; };
+    const auto revalidateHover = [&](Control* hovered, const std::weak_ptr<int>& life) noexcept
+    {
+        if (pointerTurnCurrent() && _hoveredControl == hovered)
+            _hoveredControl = RevalidateInteractiveDispatchedControl(life, _root.get(), hovered);
+    };
     PruneStaleInteractionState();
-    if (_interactionRevision != interactionRevision)
+    if (! current())
         return;
     Control* target = _capturedControl;
     if (! target)
     {
         target = HitTestControl(pointDip);
     }
-    if (_interactionRevision != interactionRevision)
+    if (! current())
         return;
     const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
-    bool hoverChanged                       = false;
-    if (_hoveredControl != target)
+    const bool hoverChanged                 = _hoveredControl != target;
+    const auto requestHoverFrame            = wil::scope_exit([&]() noexcept
+    {
+        // A nested move may have observed the newly published hover already and asked for no frame itself.
+        // Which control is hovered is drawn, never published: the control declares its own accessibility changes.
+        if (hoverChanged && hostCall.IsAlive() && _nativeAttachmentRevision == attachment)
+        {
+            const AttestedInvalidation hoverVisual(this);
+            RequestRegionFrame();
+        }
+    });
+    if (hoverChanged)
     {
         if (_hoveredControl)
         {
             Control* const oldHover                   = _hoveredControl;
             const std::weak_ptr<int> oldHoverLifetime = oldHover->GetLifetimeToken();
+            // W4.10: hover is painted state no control invalidates for: the region takes the old and the new hovered control.
+            PaintExtentAccess::AddHoverChange(*this, *oldHover);
             static_cast<void>(TryControlCallback([&] { oldHover->OnHoverChanged(*this, false); }));
-            if (_interactionRevision != interactionRevision)
+            revalidateHover(oldHover, oldHoverLifetime);
+            if (! current())
                 return;
             if (Control* const liveOldHover = RevalidateDispatchedControl(oldHoverLifetime, _root.get(), oldHover))
             {
                 static_cast<void>(TryControlCallback([&] { liveOldHover->OnMouseLeave(*this); }));
-                if (_interactionRevision != interactionRevision)
+                revalidateHover(oldHover, oldHoverLifetime);
+                if (! current())
                     return;
             }
         }
@@ -7244,27 +10537,23 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
         {
             Control* const newHover                   = _hoveredControl;
             const std::weak_ptr<int> newHoverLifetime = newHover->GetLifetimeToken();
+            PaintExtentAccess::AddHoverChange(*this, *newHover);
             static_cast<void>(TryControlCallback([&] { newHover->OnHoverChanged(*this, true); }));
-            _hoveredControl = RevalidateInteractiveDispatchedControl(newHoverLifetime, _root.get(), newHover);
-            if (_interactionRevision != interactionRevision)
+            revalidateHover(newHover, newHoverLifetime);
+            if (! current())
                 return;
         }
-        hoverChanged = true;
     }
     if (_hoveredControl)
     {
         Control* const moveTarget                   = _hoveredControl;
         const std::weak_ptr<int> moveTargetLifetime = moveTarget->GetLifetimeToken();
         static_cast<void>(TryControlCallback([&] { moveTarget->OnMouseMove(*this, pointDip, modifiers); }));
-        _hoveredControl = RevalidateInteractiveDispatchedControl(moveTargetLifetime, _root.get(), moveTarget);
-        if (_interactionRevision != interactionRevision)
+        revalidateHover(moveTarget, moveTargetLifetime);
+        if (! current())
             return;
     }
     UpdateSupplementalTooltipTarget(pointDip);
-    if (hoverChanged)
-    {
-        Invalidate();
-    }
 }
 
 std::wstring_view ControlHost::SupplementalTooltipText(Control* target, D2D1_POINT_2F pointDip, bool* richTitle) noexcept
@@ -7416,6 +10705,8 @@ void ControlHost::SetInputModality(InputModality modality) noexcept
     _inputModality = modality;
     if (_focusedControl)
     {
+        // Only whether a focus ring shows: nothing UI Automation publishes.
+        const AttestedInvalidation focusVisual(this);
         Invalidate();
     }
 }
@@ -7470,34 +10761,49 @@ UINT ControlHost::GetModifierState() const noexcept
 
 ControlHost::FrameScheduleWake ControlHost::OnScheduledWake(uint64_t nowTickMs, bool* hostGone) noexcept
 {
-    // Held, not run: a hidden host keeps its requests and does not wake until it is shown (ResumeScheduleAfterShow).
-    if (! _nativePresentationVisible)
+    // Held, not run: a hidden host keeps its requests and does not wake until it is shown (ResumeScheduleAfterShow). A deferred
+    // geometry-only accessibility publication is not held: it publishes now, so a hidden host holds no wake for it (W8.2).
+    if (HostPresentsNoFrame(*this))
+        SettleAccessibilityGeometry(*this, nowTickMs, true);
+    if (! _nativePresentationVisible || _nativeRedrawSuppressed)
     {
+        _motionHostUnseen = true;
         DropPendingTooltipShowWhileHidden();
         SyncDispatcherSubscription({});
         return {};
     }
     if (_hwnd && ! IsHostWindowEffectivelyVisible(_hwnd))
     {
+        // Its motion is held with it (W3.4): the first frame after the show catches it up.
+        _motionHostUnseen = true;
         // The host's own window hidden or minimized: its show (WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED, WM_SETREDRAW
         // TRUE, WM_PAINT or the next change to the schedule) releases the latch, and nothing wakes meanwhile.
         if (IsIconic(_hwnd) || (GetWindowLongPtrW(_hwnd, GWL_STYLE) & WS_VISIBLE) == 0)
         {
             _animationSuspendedWhileHidden = true;
+            RequireWholeFrame(WholeFrame::kShown);
+            PaintExtentAccess::MarkFull(*this);
+            CancelRecoveryRetry();
             DropPendingTooltipShowWhileHidden();
             TextLayoutCacheAccess::Release(*this); // hidden without WM_SHOWWINDOW (SWP_HIDEWINDOW) keeps no retained layout
             SyncDispatcherSubscription({});
             return {};
         }
+        if (! std::exchange(_hiddenThroughAncestor, true))
+        {
+            RequireWholeFrame(WholeFrame::kShown);
+            PaintExtentAccess::MarkFull(*this);
+        }
+        CancelRecoveryRetry();
         DropPendingTooltipShowWhileHidden();
         // Hidden through an ancestor (a minimized top-level, a hidden parent, a parent's redraw block): no message reached
         // this window, and it paints nothing until it shows again.
         TextLayoutCacheAccess::Release(*this);
-        _hiddenThroughAncestor = true;
         // Hidden only through an ancestor (a minimized top-level, a hidden parent, a parent's redraw block): this window
         // receives no message when the ancestor shows again, so the held schedule looks once a second (no Tick runs).
-        const FrameScheduleWake probe =
-            HasScheduledTicks() ? FrameScheduleWake{FrameScheduleWake::Kind::Deadline, nowTickMs + kHiddenAncestorProbeMs} : FrameScheduleWake{};
+        const FrameScheduleWake probe = HasScheduledTicks()
+                                            ? FrameScheduleWake{FrameScheduleWake::Kind::Deadline, SaturatingAddMs(nowTickMs, kHiddenAncestorProbeMs)}
+                                            : FrameScheduleWake{};
         SyncDispatcherSubscription(probe);
         return probe;
     }
@@ -7507,7 +10813,10 @@ ControlHost::FrameScheduleWake ControlHost::OnScheduledWake(uint64_t nowTickMs, 
     {
         RearmCaret();
         CountHeldDeadlines();
+        InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
     }
+    // A wake that runs ticks every due motion request at its time: nothing the host held is left for a frame to catch up.
+    _motionHostUnseen = false;
     if (! RunScheduledTicks(nowTickMs))
     {
         if (hostGone)
@@ -7535,7 +10844,15 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
             _tickWakeFrame = nullptr;
     });
     const uint64_t presentationRevision = _nativePresentationRevision;
-    const auto interrupted              = [&]() noexcept { return frame.abandoned || _nativePresentationRevision != presentationRevision; };
+
+    // W3.7: a pending pointer move is dispatched before any Tick (a paced frame already did; a deadline wake does it here), so
+    // every Tick and the tooltip's resolution read the latest position.
+    if (! _embedded && _framePacer && _framePacer->pointerMovePending)
+    {
+        FlushPendingPointerMove();
+        if (frame.abandoned)
+            return false;
+    }
 
     // A tooltip's target is resolved again only when a change marked it (MarkTooltipTargetStale), a Ctrl change asked for
     // the supplemental one, or the supplemental tooltip's own deadline is due: a wake for anything else, or an embedded
@@ -7561,10 +10878,17 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
             return false;
     }
 
+    // A deferred geometry-only accessibility publication whose layout settled, or whose interval passed, becomes due (W8.2).
+    SettleAccessibilityGeometry(*this, nowTickMs);
+
+    // Unseen motion (W3.4): whether each motion request's control can be seen, tested again only when something that can
+    // change it moved since the last test.
+    static_cast<void>(RefreshMotionSeen(false));
+
     // Snapshot the due requests; a request made from now on (a Tick re-arming) lands in the schedule for a later wake.
     _tickDue.clear();
     std::erase_if(_tickRequests,
-                  [this, nowTickMs](const TickRequest& request) noexcept
+                  [this, nowTickMs](TickRequest& request) noexcept
     {
         // The token is checked before the address is used: a destroyed control is dropped unread.
         if (request.lifetime.expired() || request.control->GetHost() != this)
@@ -7573,6 +10897,13 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
             return false;
         // A hidden control keeps its request without being ticked; it is ticked when it is shown again.
         if (! IsControlTickable(*request.control))
+        {
+            request.motionHeld = request.motion;
+            return false;
+        }
+        // Unseen motion waits for its control to be seen (the catch-up before the frame that shows it), or for the time it
+        // settles, when one Tick lands it; a loop never settles.
+        if (request.motion && request.motionHeld && (request.motionSettleTickMs == 0u || request.motionSettleTickMs > nowTickMs))
             return false;
         _tickDue.push_back(request);
         return true;
@@ -7586,11 +10917,7 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
     const auto holdRemaining = [&](size_t firstDue, bool treePending) noexcept
     {
         for (size_t index = firstDue; index < _tickDue.size(); ++index)
-        {
-            const TickRequest& held = _tickDue[index];
-            if (held.control && ! held.lifetime.expired() && held.control->GetHost() == this)
-                AddTickRequest(*held.control, held.kind, held.dueTickMs);
-        }
+            RestoreTickRequest(_tickDue[index]);
         _tickTreeRequested = _tickTreeRequested || treePending;
         _tickTreeDiscovery = _tickTreeDiscovery || (treePending && discover);
         _tickDue.clear();
@@ -7609,35 +10936,12 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
         }
     }
 
-    for (size_t index = 0u; index < _tickDue.size(); ++index)
+    switch (TickDueSnapshot(nowTickMs, frame, presentationRevision))
     {
-        // Copy what the Tick needs: ForgetControl may blank this entry while the Tick runs.
-        Control* const control            = _tickDue[index].control;
-        const std::weak_ptr<int> lifetime = _tickDue[index].lifetime;
-        if (! control || lifetime.expired() || control->GetHost() != this)
-            continue;
-        if (! IsControlTickable(*control))
-        {
-            // Hidden by an earlier Tick of this wake: held like any hidden control's request.
-            AddTickRequest(*control, _tickDue[index].kind, _tickDue[index].dueTickMs);
-            continue;
-        }
-        ++Detail::Work().frame.tickCalls;
-        bool again = false;
-        static_cast<void>(TryControlCallback([&] { again = control->Tick(*this, nowTickMs); }));
-        if (frame.abandoned)
-            return false;
-        // Whatever the request was, true asks for the next frame, unless the control was cancelled, forgotten or moved
-        // during its own Tick (its snapshot entry is blanked then).
-        if (again && _tickDue[index].control == control && ! lifetime.expired() && control->GetHost() == this)
-            AddTickRequest(*control, TickRequestKind::Continuous, 0u);
-        if (interrupted())
-        {
-            holdRemaining(index + 1u, false);
-            return true;
-        }
+        case DueTicksOutcome::Abandoned: return false;
+        case DueTicksOutcome::Interrupted: return true;
+        case DueTicksOutcome::Done: break;
     }
-    _tickDue.clear();
 
     // The tooltip's deadline, read now rather than at the start of the wake: a Tick above may have dismissed, replaced or
     // re-armed it, and a deadline whose waiting mode has ended is gone with it. The layer is ticked only when it is due;
@@ -7667,8 +10971,10 @@ bool ControlHost::TickTreeForSchedule(Control& control, uint64_t nowTickMs, cons
         return false;
     if (lifetime.expired() || control.GetHost() != this)
         return true;
+    // A library control states its own motion (W3.4): the walk keeps it tagged, so a held request stays held and a tree
+    // installed by SetRoot is held from its first advance. Anything else keeps a plain request.
     if (again)
-        AddTickRequest(control, TickRequestKind::Continuous, 0u);
+        RequestAfterTick(control, nowTickMs, nullptr);
     for (size_t childIndex = 0u; childIndex < control.GetLogicalChildCount(); ++childIndex)
     {
         Control* const child = const_cast<Control*>(static_cast<const Control&>(control).GetLogicalChild(childIndex));
@@ -7680,6 +10986,300 @@ bool ControlHost::TickTreeForSchedule(Control& control, uint64_t nowTickMs, cons
         if (lifetime.expired() || control.GetHost() != this)
             return true;
     }
+    return true;
+}
+
+// W2.4: the thread's shared native device stack, kept past its last native host while an EmbeddedHost is attached on the
+// thread (Rendering_Win32Host.md, "Shared device stack"). Native-host state: the embedded host never uses it.
+void NoteEmbeddedHostAttachedToThread(DWORD threadId) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    try
+    {
+        const auto [it, inserted] = GetSharedWindowHostGraphicsResourcesByThread().try_emplace(threadId);
+        if (inserted)
+            it->second.ownerThreadId = threadId;
+        ++it->second.embeddedHostCount;
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    if (threadId == GetCurrentThreadId())
+        NoteSharedDeviceStackThread();
+}
+
+void NoteEmbeddedHostDetachedFromThread(DWORD threadId) noexcept
+{
+    bool lastEmbeddedHost = false;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        const auto it           = resourcesByThread.find(threadId);
+        if (it == resourcesByThread.end() || it->second.embeddedHostCount == 0u)
+            return;
+        lastEmbeddedHost = --it->second.embeddedHostCount == 0u;
+        // The last EmbeddedHost of a thread with no native host: the retained stack (if any) goes with it.
+        if (lastEmbeddedHost && ! it->second.HasNativeUsers())
+            resourcesByThread.erase(it);
+    }
+    // Nothing is kept any more: the idle deadline (armed only on the stack's own thread) has nothing to release.
+    if (lastEmbeddedHost && threadId == GetCurrentThreadId())
+        CancelSharedDeviceStackIdleRelease();
+}
+
+size_t RetainedSharedDeviceStacks(DWORD threadId) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto it                 = resourcesByThread.find(threadId);
+    return it != resourcesByThread.end() && ! it->second.HasNativeUsers() && it->second.d3dDevice ? 1u : 0u;
+}
+
+void DropRetainedSharedDeviceStack(DWORD threadId) noexcept
+{
+    // The registry's drop and ReleaseRetainedNativeDeviceStack release now what the idle deadline would release later.
+    if (threadId == GetCurrentThreadId())
+        CancelSharedDeviceStackIdleRelease();
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    if (const auto it = resourcesByThread.find(threadId); it != resourcesByThread.end() && ! it->second.HasNativeUsers())
+    {
+        ResetSharedWindowHostGraphicsResourcesLocked(it->second);
+    }
+}
+
+bool ReleaseRetainedNativeDeviceStack() noexcept
+{
+    const DWORD thread = GetCurrentThreadId();
+    if (RetainedSharedDeviceStacks(thread) == 0u)
+    {
+        // Nothing kept now (a native host uses the stack, or there is none): no idle deadline can be pending either.
+        CancelSharedDeviceStackIdleRelease();
+        return false;
+    }
+    DropRetainedSharedDeviceStack(thread);
+    return true;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+SharedDeviceStackIdleReleaseCounts GetSharedDeviceStackIdleReleaseCountsForTest() noexcept
+{
+    return t_sharedDeviceStackIdleCounts;
+}
+
+bool IsSharedDeviceStackIdleReleaseArmedForTest() noexcept
+{
+    return t_sharedDeviceStackIdleSubscription != 0u;
+}
+
+void SetSharedDeviceStackIdleTimeForTest(uint64_t idleMs) noexcept
+{
+    t_sharedDeviceStackIdleMsForTest = idleMs;
+}
+
+void SetSharedDeviceStackIdleReleaseHookForTest(void (*hook)(void*), void* context) noexcept
+{
+    t_sharedDeviceStackIdleHookForTest        = hook;
+    t_sharedDeviceStackIdleHookContextForTest = context;
+}
+#endif
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept
+{
+    unseenVideoMemoryRelease = enabled;
+}
+#endif
+
+bool QueryNativeVideoMemory(NativeVideoMemory& memory) noexcept
+{
+    wil::com_ptr_nothrow<ID3D11Device> device;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+        if (const auto it = resourcesByThread.find(GetCurrentThreadId()); it != resourcesByThread.end())
+            device = it->second.d3dDevice;
+    }
+    wil::com_ptr_nothrow<IDXGIDevice> dxgi;
+    wil::com_ptr_nothrow<IDXGIAdapter> adapter;
+    wil::com_ptr_nothrow<IDXGIAdapter3> adapter3;
+    if (! device || FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi.addressof()))) || FAILED(dxgi->GetAdapter(adapter.addressof())) ||
+        FAILED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.addressof()))))
+        return false;
+    DXGI_ADAPTER_DESC1 description{};
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+    DXGI_QUERY_VIDEO_MEMORY_INFO nonLocal{};
+    if (FAILED(adapter3->GetDesc1(&description)) || FAILED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) ||
+        FAILED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal)))
+        return false;
+    memory.softwareAdapter     = (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u;
+    memory.localUsageBytes     = local.CurrentUsage;
+    memory.localBudgetBytes    = local.Budget;
+    memory.nonLocalUsageBytes  = nonLocal.CurrentUsage;
+    memory.nonLocalBudgetBytes = nonLocal.Budget;
+    return true;
+}
+
+bool HasSharedDeviceStackForTest(DWORD threadId) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto it                 = resourcesByThread.find(threadId);
+    return it != resourcesByThread.end() && it->second.d3dDevice != nullptr;
+}
+
+bool HasSharedDeviceBucketForTest(DWORD threadId) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    return resourcesByThread.find(threadId) != resourcesByThread.end();
+}
+
+void MarkRetainedSharedDeviceStackLostForTest(DWORD threadId) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    if (const auto it = resourcesByThread.find(threadId); it != resourcesByThread.end())
+        it->second.lostForTest = true;
+}
+
+ControlHost::DueTicksOutcome ControlHost::TickDueSnapshot(uint64_t nowTickMs, const TickWakeFrame& frame, uint64_t presentationRevision) noexcept
+{
+    for (size_t index = 0u; index < _tickDue.size(); ++index)
+    {
+        // Copy what the Tick needs: ForgetControl may blank this entry while the Tick runs.
+        Control* const control            = _tickDue[index].control;
+        const std::weak_ptr<int> lifetime = _tickDue[index].lifetime;
+        if (! control || lifetime.expired() || control->GetHost() != this)
+            continue;
+        if (! IsControlTickable(*control))
+        {
+            // Hidden by an earlier Tick of this wake: held like any hidden control's request.
+            TickRequest held = _tickDue[index];
+            held.motionHeld  = held.motion;
+            RestoreTickRequest(held);
+            continue;
+        }
+        ++Detail::Work().frame.tickCalls;
+        const bool motion = _tickDue[index].motion;
+        bool again        = false;
+        static_cast<void>(TryControlCallback([&] { again = control->Tick(*this, nowTickMs); }));
+        if (frame.abandoned)
+            return DueTicksOutcome::Abandoned;
+        // Whatever the request was, true asks for the next frame, unless the control was cancelled, forgotten or moved
+        // during its own Tick (its snapshot entry is blanked then). A motion request is put back with what the control now
+        // states (W3.4): its next transition settle time, whether it loops; a Tick that asks for more with neither (a
+        // final repaint) has landed, and that residue is held while unseen, never woken for, caught up when seen, and replaced
+        // by the next transition's settle time.
+        if (again && _tickDue[index].control == control && ! lifetime.expired() && control->GetHost() == this)
+        {
+            const bool held = motion && _tickDue[index].motionHeld;
+            if (motion)
+                RequestAfterTick(*control, nowTickMs, &held);
+            else
+                AddTickRequest(*control, TickRequestKind::Continuous, 0u);
+        }
+        if (frame.abandoned || _nativePresentationRevision != presentationRevision)
+        {
+            for (size_t remaining = index + 1u; remaining < _tickDue.size(); ++remaining)
+                RestoreTickRequest(_tickDue[remaining]);
+            _tickDue.clear();
+            return frame.abandoned ? DueTicksOutcome::Abandoned : DueTicksOutcome::Interrupted;
+        }
+    }
+    _tickDue.clear();
+    return DueTicksOutcome::Done;
+}
+
+bool ControlHost::RefreshMotionSeen(bool collectShown, bool hostShown) noexcept
+{
+    bool anyMotion = false;
+    for (const TickRequest& request : _tickRequests)
+        anyMotion = anyMotion || request.motion;
+    if (! anyMotion)
+        return false;
+    // Gated (W3.4): whether a control can be seen changes only with its bounds, visibility or parent (the interaction
+    // revision), a scroll offset, page transition, size or scale (the hit revision), the tree or a declared reach (the paint
+    // topology), or the view's size. Between such changes the last answers stand, so a frame tests nothing. A native host
+    // shown again after it could not be seen tests every request once: the window's own visibility is in no revision.
+    const MotionSeenSignature signature{_interactionRevision, _hitRevision, _paintTopologyRevision, _widthPx, _heightPx, true};
+    const MotionSeenSignature& last = _motionSeenSignature;
+    if (! hostShown && last.valid && last.interactionRevision == signature.interactionRevision && last.hitRevision == signature.hitRevision &&
+        last.topologyRevision == signature.topologyRevision && last.widthPx == signature.widthPx && last.heightPx == signature.heightPx)
+        return false;
+    _motionSeenSignature = signature;
+    ++Detail::Work().frame.motionSeenRefreshes;
+    const uint64_t nowTickMs = hostShown ? GetAnimationTickMs() : 0u;
+    bool collected           = false;
+    for (TickRequest& request : _tickRequests)
+    {
+        if (! request.motion || request.lifetime.expired() || request.control->GetHost() != this)
+            continue;
+        const bool tickable = IsControlTickable(*request.control);
+        const bool held     = ! (tickable && MotionScheduleAccess::IsSeen(*this, *request.control));
+        if (held && ! request.motionHeld && tickable)
+            ++Detail::Work().frame.tickHeldUnseen;
+        // Held by the host (its window could not be seen): a due request its control lets be seen is shown again with the
+        // window, as one its own control held is (a deadline not yet due waits for its wake).
+        const bool heldByHost = hostShown && ! (request.kind == TickRequestKind::Deadline && request.dueTickMs > nowTickMs);
+        if (! held && (request.motionHeld || heldByHost) && collectShown)
+        {
+            // Shown again by something other than its own change: ticked before the frame that shows it paints.
+            request.motionHeld = false;
+            _tickDue.push_back(request);
+            request.control = nullptr; // taken into the snapshot; erased below
+            collected       = true;
+            continue;
+        }
+        request.motionHeld = held;
+    }
+    if (collected)
+        std::erase_if(_tickRequests, [](const TickRequest& request) noexcept { return request.control == nullptr; });
+    return true;
+}
+
+bool ControlHost::CatchUpShownMotion(bool* ticked) noexcept
+{
+    if (ticked)
+        *ticked = false;
+    // A frame painted from inside a wake (a Tick that renders) leaves the shown motion to the wake's own next turn.
+    if (_tickWakeFrame || _detachInProgress.load(std::memory_order_acquire))
+        return true;
+    // A native host that presents no frame (hidden, minimized, its presentation off) holds its whole schedule, motion included:
+    // a capture of it shows what it last ticked, and its first frame after the show catches up. Whether it is visible is read
+    // now, never from a latch only a wake clears (W3.4: a host hidden through an ancestor is shown again without a
+    // message, and the frame that shows it must still catch up).
+    if (! _embedded && (! _hwnd || ! _nativePresentationVisible || ! IsHostWindowEffectivelyVisible(_hwnd) || ! Ui::AnimationDispatcher::TryGetInstance()))
+        return true;
+    // The first frame of a native host that could not be seen (minimized, hidden, hidden through an ancestor, presentation off)
+    // shows every loop at the phase the clock gives it and every transition that ended meanwhile at its end: all its motion
+    // was held with the window, so this frame ticks every due motion request it shows, before it paints.
+    const Failure::Scope failureScope;
+    const bool hostShown = std::exchange(_motionHostUnseen, false);
+    _tickDue.clear();
+    if (! RefreshMotionSeen(true, hostShown) || _tickDue.empty())
+        return true;
+    // The frame's time: the time the frame's own wake ticked at, or the clock a stamp outside a wake reads.
+    const uint64_t nowTickMs = GetAnimationTickMs();
+    // Each is a due request of this frame (W3.1's count of requesters), found shown again before it paints.
+    Detail::Work().frame.tickCatchUps += _tickDue.size();
+    Detail::Work().frame.tickRequesters += _tickDue.size();
+    if (ticked)
+        *ticked = true;
+    {
+        TickWakeFrame frame;
+        _tickWakeFrame     = &frame;
+        const auto outcome = TickDueSnapshot(nowTickMs, frame, _nativePresentationRevision);
+        if (outcome == DueTicksOutcome::Abandoned || frame.abandoned)
+            return false;
+        _tickWakeFrame = nullptr;
+    }
+    // What the shown motion asks for next reaches the scheduler now: a native host arms its dispatcher or pacer for the next
+    // frame. An embedded host tells its application from the preparation (EmbeddedHost::Prepare), never by an undeclared
+    // invalidation.
+    if (! _embedded)
+        OnFrameScheduleChanged();
     return true;
 }
 } // namespace DxUi

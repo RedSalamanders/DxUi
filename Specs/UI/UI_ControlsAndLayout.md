@@ -216,6 +216,85 @@ outside the library assigns its properties the same way: `Assign`, `RouteAffects
 subclass and add no storage, and `AssignEquality::Same` with the `SameAssignedValue` extension point is the public
 equality; `AssignEquality::Detail` and `AssignAccess` are the library's own and not API.
 
+## Painted extent
+
+A host repaints and culls each control by its painted extent: its bounds plus its reach, `Control::GetPaintOverhang`, the
+farthest its `Paint` draws outside its bounds in DIPs, on each side, in any state it can reach with its current content and
+configuration (focus ring, elevation, glow, the sampling reach of a shadow or blur). The reach is not reported state by
+state: one value covers every state, so a hover, press or focus change needs no memory of what was painted before. The
+default is the reach of the library class a control derives from (zero for a direct `Control` subclass). A library
+control declares at least 3 DIP, the outer edge of `PaintFocusRing`'s 2 DIP ring 2 DIP outside the control, and more where
+it draws farther: a `Button` of variant `Selector` draws its focus ring at its 6 DIP corner radius, whose offset and stroke
+scale by 6/4, and declares 4.5 DIP (changing the variant adds the old extent first); a `TabControl` draws the ring of its
+selected tab, which can lie far outside the control (one long title, more tabs than fit), clipped to the control's bounds
+plus 3 DIP snapped outward to whole device pixels, so a ring inside that keeps every pixel; a `PageIndicator` with more pages than its width holds draws its row of dots centred on the bounds, past
+both ends, and declares that row (with the selected dot's focus ring); a `Slider` draws its hovered thumb (20 DIP) and its
+tick marks (9 DIP from the track's centre line) centred across the track whatever its cross size, and declares what passes
+a short slider's edges; a `ColorPicker` keeps the sizes of its field, hue strip and swatches in a smaller box and declares
+them, with their captions, in both flow directions (in a box smaller than its parts the text of its R, G, B and hex rows
+also overflows their boxes, which ink-escape detection catches, so each change of such a picker repaints the whole view:
+a known cost, measured in the `W4.10` receipt). When such a reach changes with a property (the page count, the
+orientation, the labels) the control adds its painted extent to the region before the change. The reach is unbounded
+while a `ComboBox` popup is open or a `PageHost` page transition runs, when the reach is unbounded (an infinite side): the popup's
+shadow and backdrop and the translated, faded pages lie outside any fixed reach, so every invalidation of such a control,
+and the popup's close and the transition's end, repaint the whole view. So is a `TooltipLayer` placed in a control tree while it
+has text, since its tooltip is drawn at its origin anywhere in the view; every one of its methods that changes what it draws
+(`SetTooltip`, `SetTooltipDelayed`, `Clear`, `Inspect`, an inspection's scroll, a shown tooltip's hide) invalidates the tooltip it
+showed before the change and the one it shows after it, and a call that changes nothing it draws asks for no frame. A control whose value changes invalidates while the
+larger value is returned. A transform or opacity a control applies to what it paints belongs to its reach as the box of
+its transformed extent; a control that cannot bound it (an animated transform, a translated or faded subtree) returns an
+unbounded reach while it lasts and invalidates when it ends, as `PageHost` does. Text whose ink the host draws outside the
+control's bounds plus reach (a label whose wrapped lines overflow a short box, a glyph's overhang) is detected as it is
+drawn: the control's extent is unbounded from then on, until a paint draws it within, and a preparation that painted a
+region repaints the whole view in the same preparation. Text the host draws without a retained layout (a string the host's
+text layout table cannot hold, beyond its bound of 2,048) has unknown ink and counts as escaping, so on a screen of more
+distinct strings than that its controls are repainted with the whole view and not culled. The library classes that draw all
+their text under a clip inside their bounds (`Tree`, `Grid`, `TextField`, `ComboBox`, `RichTextEditor`, `TabControl`) are not
+checked.
+
+A host trusts the extent only of a declared control: a library class exactly (the same 35 classes as the hit test,
+`Control::IsHitTestReported`), or a class outside the library whose own constructor calls `DeclarePaintOverhang`. The
+declaration covers exactly that class: a subclass of `Button` that does not declare is undeclared even though it inherits
+`Button`'s reach, because its `Paint` may draw more. Declaring promises that the class's `Paint`, apart from the children
+it paints through `Panel::Paint`, draws only within its bounds plus `GetPaintOverhang`, applies no transform to those
+children, and changes its pixels only through its own invalidation (`Assign`, `Invalidate`, `RequestInvalidate`,
+`InvalidateMeasure`), and draws those children into the frame's own target. Its `Paint` therefore reads no state of another
+control (a child's hover, focus, press, value or text) that changes without invalidating it; a host-level change (focus,
+focus visibility, the default button) repaints the whole view, and the library's one reader of a child's hover, `TagPicker`
+(its field's frame follows its inner `ComboBox`'s hover), is added to the region with every hover change below it. A declared class that draws a shadow or blur, `PaintTransientSurface` included, adds the effect's
+sampling reach (its offset plus three standard deviations) to its overhang. Any invalidation of an undeclared control, or of
+a control below one, repaints the whole view; an undeclared control is never culled, and nothing below it is culled
+either (the paint clip is unbounded while its `Paint` runs, and while its `PaintOverlay` runs), because its `Paint` or
+`PaintOverlay` may draw its children into a command list,
+an effect input or another target, or at a place the world transform does not say. So an application control written
+before the declaration existed paints exactly as before, a library panel below it included. A class that draws its
+children anywhere but the frame's target must not declare: a subclass of a library panel that redirects them is
+undeclared by default and stays correct, and declaring it would let its children be culled against a clip that does not
+apply to them. The library itself draws child controls only into the frame's target (a `PageHost` transition draws its
+pages through a layer and a translation on that target, which culling maps through the world transform). A `PageHost`
+paints and overlays its pages under the same rules as a panel's children: nothing below an undeclared page is culled.
+
+Overlay content is what a control draws in the overlay pass (`PaintOverlay`): the children of a `PopupLayer` and an open
+`ComboBox` popup. The overlay pass runs after the paint pass over the whole tree, under the same transforms (a
+`ScrollPanel` translates it by its offset) but under no viewport clip, so overlay content is wherever its bounds and the
+offsets above it put it. It follows the paint pass's rules: a `PopupLayer` culls its children against the paint clip as a
+panel does, nothing is culled below an undeclared control in either pass, and overlay content belongs to the painted
+extent of every ancestor.
+
+A panel's painted extent also covers its visible descendants. A `ScrollPanel`'s `Paint` clips its viewport content to its
+viewport inside its own bounds, so its extent covers its own bounds and reach and, of its children, only those that hold
+overlay content, moved by its scroll offset (a child that holds a `PopupLayer` counts whole); a change of the offset adds
+that overlay content at the old and the new offset to the region. A panel's extent is unbounded when any descendant is
+undeclared or unbounded (an open `ComboBox` popup). A `Panel` (and so a `CardPanel`, `StackPanel`, `FlexPanel`, `FormPanel`
+and every other library panel) does not paint a visible child whose extent, mapped through the transform it is drawn with,
+misses the paint clip, and a `ScrollPanel` pushes no clip of its viewport when the paint clip is whole device pixels and
+every one of them lies inside the viewport. After an outer viewport has narrowed the clip to a fractional edge, the inner
+clip is pushed: its edge pixels are partly covered, and an inner antialiased clip covers them less again. Painting the
+children that remain under the clip reproduces exactly what painting all of them with no culling would. The device pixels
+are those of the scale the frame paints at: an embedded view's own DPI, fractional ones included (`Prepare` accepts any
+from 48 to 768). What these extents and the paint region do on each host is
+[Core_PerformanceAndResources.md](../Core/Core_PerformanceAndResources.md), "Paint region".
+
 ## Opt-in intrinsic measurement and flow
 
 `Control::Measure(MeasureContext, LayoutConstraints, DesiredSize&)` is an additive, non-pure extension point.
@@ -260,7 +339,8 @@ hidden (showing the panel measures its children once more) and by the retained-c
 The contract for every control, the library's and a consumer's: a `MeasureOverride` reads only the constraints, the
 host's typography, DPI and the control's flow direction and density through the context, and inputs whose every change
 calls `InvalidateMeasure` (which also advances every ancestor's revision, so a parent's cached result never outlives a
-child's change). A control that changes its measured size without `InvalidateMeasure` was already measured stale by
+child's change; a property assignment's invalidation reaches the ancestors at the next measurement or preparation, see
+[layout invalidation scopes](#layout-invalidation-scopes)). A control that changes its measured size without `InvalidateMeasure` was already measured stale by
 `FlexPanel` and `FormField`, which cached by the child's revision; it is now measured stale by every parent. Debug builds
 can verify the rule: while `Detail::SetMeasureCacheVerificationForTest` is on (off by default, on in the library's layout
 tests), every hit re-runs `MeasureOverride` and counts a different answer in `layout.measureCacheVerifyMismatches`.
@@ -286,6 +366,139 @@ per leaf, and hidden containers retire their children's measurements for one fre
 control asks the host for that preparation even when no layout owner sits on its own ancestor chain, so an owner
 below a plain container that was hidden (an unselected tab page) is laid out when the container is shown.
 
+#### Layout invalidation scopes
+
+Status: implemented (performance and motion plan item W6.3, 26 November 2026).
+
+A host preparation pass (the pending-layout traversal of native painting and embedded `Prepare`) enters only the controls
+that hold preparation work or have it below them: a pending intrinsic layout, a `PageHost`'s page bounds, pending content
+or visual preparation. Every request for such work marks the control and its ancestors; the pass keeps a control's mark
+while work remains below it (a hidden control's, an unfinished preparation's, one requested during the pass) and drops it
+otherwise. A control whose content preparation failed keeps its mark until a preparation succeeds: every pass visits it, as
+every pass did before the walk was pruned, so a gesture captured on or under it is still cancelled while its content is not
+ready. A resource or typography change that prepares every control enters every control. A container's logical
+children are its children (their parent is that container), as UI Automation paths already require. A `PageHost` is
+told apart by its painted-extent kind, not by a type test per control.
+
+A property assignment that affects layout (`Affects::Layout`, every library setter of measured content) advances the
+control's own measure revision and requests its own layout at once; its ancestors are resolved before the next
+preparation pass and before any measurement or measure revision is read, so a measurement made right after the
+assignment, in the same call stack, answers the new size as before. A measure revision read (`GetMeasureRevision`) resolves
+only the entries at or below its control, without a check (the eager propagation), so a read runs no application code. An
+assignment made during a preparation pass (from a content preparation, a size or layout callback, a `MeasureOverride`) is
+resolved by the next measurement of that pass, before the walk enters its next child, or when the walk ends. A branch the walk
+has not reached yet is then laid out in the same pass; one it has left is laid out by another turn, under the rule of the
+preparation pass that a measure invalidation raised during a pass is never lost
+([intrinsic measurement](#opt-in-intrinsic-measurement-and-flow)), the
+same rule as with layout scopes off; a hidden branch needs no layout. So the scoped pass takes as many turns as the eager pass,
+and fewer where a check cuts the propagation off (a `MeasureOverride` assignment that holds its size). An assignment made after
+the pass, from a paint or between passes (an animation tick, a UI Automation call), asks for the next preparation as any
+assignment does.
+
+The walk and the resolution run application code (an owner's layout, a content or visual preparation, a size callback, a
+`MeasureOverride` a cutoff check runs), which may remove or destroy any control, clear the root, move a subtree to another host
+or elsewhere in the tree, or add children. Neither keeps a pointer or reference to a control across such a call: after each one
+the control's lifetime is checked first, then the root and the host, and only then is anything of it read again.
+
+A control is a cutoff point only when its cache records what its parent consumed: its parent is exactly a library
+`FlexPanel` (not a class derived from it), which reads a child only through `Control::Measure`, inside its own
+`MeasureOverride` or its arrangement. Each cache slot records which of those computations read it: the parent slot whose
+`MeasureOverride` read it, or the parent's latest arrangement. A slot is live when the current layout consumed it: read by
+the parent's latest arrangement or by a live parent slot (every valid slot is live below a parent that records nothing,
+such as the root, a `Panel` or an application container). Below any other parent (a `FormPanel`, which reads its fields
+through `FormField::MeasureForLayout`; a `FormField`; a `NumericStepper`; any container outside the library) the control is
+never a cutoff point and the check moves to its parent. The resolution re-measures the control's live slots only: those a
+parent measure read first and, within each group, the least recently used first, which is the constraint the top-down eager
+pass asked first in the last layout. A check that finds no change measures what the eager pass would measure again; one
+that finds a change has measured once at a constraint the new layout may not ask again. That cost is measured, not
+guaranteed: over ten alternating one-line and two-line edits at the bottom of chains of 1, 2, 4, 8 and 16 nested
+`FlexPanel`s, at the root and below application-set bounds, the scoped pass ran as many `MeasureOverride` calls as the
+eager pass (`TestCutoffCheckThatFindsAChangeMeasuresNoMoreThanTheEagerPass`; checking the most recent slot first, a chain
+of four ran 110 against 100), but after an application's own measure of the root at another width the check measures each
+level of the chain once at that width, which the new layout never asks: as measured over ten edits, one measurement more per
+level, 11, 32, 74 and 158 against 10, 30, 70 and 150 for chains of 1, 2, 4 and 8 (wrapping rows 11, 32, 94 and 218 against 10,
+30, 90 and 210; `TestCheckAfterAnApplicationMeasureOfTheRootMeasuresOneMorePerLevel`), a measurement and not a guarantee. A control of which nothing the current layout consumed is on record is no cutoff point. A slot that
+answered constraints it does not store is no complete record: a slot filled while the control declared
+`MeasureDependsOnMaximum()` false answered every maximum but stores the first, so once the control depends on the maximum
+(a `Label`, `Button`, `Checkbox` or `TextField` turned multiline, a multiline `Button` turned `Standard`) the check does
+not cut off. When every live result is unchanged (size, baseline, overflow, or `E_NOTIMPL`), its ancestors keep their
+arrangement, revisions and live slots and are not laid out again: the control alone is laid out again if it is an
+intrinsic owner. The slots the check did not re-measure leave with the control's revision, and every slot of an ancestor
+(up to the first parent that records nothing) that is not live is dropped: it may have been computed from a result of an
+earlier width that was not checked, and must not answer when that width returns. When a result changed, or the record is
+incomplete (a displaced or abandoned result, a cache that emptied, a changed host, typography, DPI, flow or density), the
+parent's revision advances and the parent is checked the same way, level by level; a parent whose record is incomplete
+invalidates every control above it as before.
+
+Records are erased before the computation that replaces them: a measurement erases, in each child, the record of the cache
+slot it is about to replace, and a `FlexPanel` arrangement erases each child's record of the previous arrangement. A
+computation that then ends without its result leaves nothing servable that rested on the erased records, on every exit. A
+measurement that stores nothing (its `MeasureOverride` failed or exceeded the text budget, a callback superseded it, its
+result was refused) drops the slot it would have replaced and marks the cache's record incomplete, so the control is no
+cutoff point until its cache empties; one whose result lands in another slot (a callback replaced or reordered the cache)
+drops that slot too; an exception is fatal. An arrangement that does not succeed (a `FlexPanel`'s `ApplyLayout` that fails
+or aborts at any point, or any intrinsic owner's `PrepareIntrinsicLayout` that fails in a preparation pass) marks its owner
+until one succeeds; while it is marked nothing below it is a cutoff point, neither a child the failed arrangement never read
+nor one it read before it failed (its record is of a pass whose geometry was not applied), nor a declared-size child or a
+control further down. An edit anywhere below such an owner therefore reaches it and lays it out again, as the eager
+invalidation does: "the owner is laid out again when its content, constraints or bounds change" holds below a pruned pass
+too. A resolution that runs inside a parent's arrangement (an assignment made from a `MeasureOverride` or a size callback,
+resolved by the next measurement) cuts nothing off below it: the arrangement has marked its owner and erased its children's
+records, so the edit reaches the owner, which is laid out again.
+
+A queue entry belongs to the host that queued it. When a control leaves its host (detached, reparented into another host,
+or its host destroyed), the move invalidates it at once; the old host's entry then does nothing, and in particular never
+consumes or clears a deferral the control's new host queued since. A child that a `FlexPanel` arranges at `FlexChildOptions::explicitSizeDip`
+is a layout root: the parent reads neither axis of its measure, so its changes stop at it. A child whose size is fixed on
+one axis by its constraints is not one (its other axis comes from its measure). A control with no intrinsic owner above
+it, one not attached to a host, and every direct `InvalidateMeasure` (visibility, attachment, children added or removed,
+flow, density, DPI, and every caller outside the library) invalidate every ancestor at once, as before. A host queues at
+most 64 such controls; an assignment beyond them invalidates at once.
+
+What an application observes: a layout-affecting setter's effect reaches the ancestors when a measurement or a measure
+revision read asks for it, otherwise during the preparation that follows; nothing else changes for it. A `MeasureOverride` must read only what the measure cache
+contract above allows: the resolution trusts the recorded constraints and results.
+
+`FlexPanel::ApplyLayout` checks its siblings once after arranging every child (it checked them after each child,
+quadratic in the child count); a callback that moved, hid, replaced or retired a sibling still aborts the pass, after the
+remaining children received this pass's bounds. A `Label` keeps its prepared layout when only its position changes
+([position-only movement](UI_ThemeAndTypography.md) does not rebuild); a new size prepares it again.
+
+Debug builds verify the scopes: while `Detail::SetLayoutScopeVerificationForTest` is on (or `DXUI_LAYOUT_VERIFY=1` is
+set for a test program), every completed outermost preparation pass is followed by a whole layout from empty measure caches,
+with `FormPanel`'s column memo set aside, and compares every control's bounds, every `FlexPanel`'s content size and
+overflow, and every measure-cache slot the pruned pass left servable (measured again against the fresh caches), counting
+each difference in `layout.scopeVerifyMismatches`. Then the pruned pass's caches, memos, counters, probe observer and
+measure counts are restored, and a control whose bounds differ is put back at the pruned pass's bounds, so the staleness
+stays visible (to a pixel oracle) rather than being repaired. The whole layout is neither input nor a layout the host
+reports: it compares no captured bounds and cancels no gesture (a pass that arranges no intrinsic owner kept a capture
+before W6.3 and keeps it with the verification on), its failures add nothing to the host's layout-failure count and emit
+no diagnostic of their own, and the pending flags of the host and of every control are put back as the checked pass left
+them. It reports only what it verified. An owner whose layout failed, in the checked pass (it keeps its previous geometry
+by contract, so a fresh layout is no reference for it) or in the whole layout, is excluded with what it places: its
+descendants' bounds and slots and its own content size are not compared. Its own bounds are, and so is everything else in the
+tree, its ancestors included: they were laid out from the failed owner's measured size, as from any child's, and a
+measurement that fails fails its parent's layout too, which is then the excluded owner. Below the excluded owner, an intrinsic
+owner whose own layout succeeded in both and whose bounds the whole layout left where the checked pass had them is a reference
+again for what it places (the whole layout arranged it from the same bounds with fresh caches): its descendants are compared,
+down to the next failed owner. What a failed owner places itself has no reference, and the Debug verification cannot check
+it: a stale control there goes unreported (a `Label` the failed owner places directly, 0 mismatches, against 2 with short
+texts; `TestVerificationChecksWhatAFailedOwnerPlacesThroughAnOwnerBelowIt`). The randomized twin scenes, which compare with
+the eager pass, are the check for those scenes. A control whose servable slot cannot
+be measured again is excluded the same way. A verified pass counts the owners it excluded, a total the native runners print
+beside the verified passes and mismatches; when the whole layout does not complete, or nothing is left to compare, the pass
+counts as not verified, a total of its own, never as a pass without mismatches. In the native test runner a test whose passes produced a
+mismatch fails by name; the embedded runner, which names no tests, fails at once through
+`Detail::SetLayoutScopeMismatchObserverForTest`. Not neutral, by construction: the whole layout runs every `MeasureOverride` and arrangement again in
+the same preparation turn, so a test that counts what a measurement calls cannot run under it and turns it off for itself:
+the embedded check that visible code ink invokes at most one borrowed callback per turn (the tokenizer runs again) and
+`TestIntrinsicLayoutAllocationRetryIsBounded` (the injected allocation failure meets the extra pass), and
+`TestFailedContentPreparationStaysVisitedByEveryPass`, which counts the pass's visits. `DXUI_LAYOUT_SCOPES=0` turns the scopes off in a Debug test program for a comparison
+with the whole-tree walk and the eager invalidation. The incremental-versus-fresh oracle runs
+the `layout-scopes` script on both hosts (same-size and growing text in nested `FlexPanel`s, visibility, a `ScrollPanel`
+whose content grows, `Grid` and `Tree` data, DPI, right-to-left, a row moved between panels, a declared-size child and a
+change made while a pass arranges), with a negative control that takes a cutoff without its check.
+
 `TextField::SetFontRole` selects one valid shared `FontRole` for its text and placeholder, with `Body` as the
 default. The role is used consistently for intrinsic measurement, single- and multiline shaping/paint, selection,
 caret and hit-test geometry, scrolling, keyboard movement and native/embedded text-service geometry. Changing the
@@ -295,7 +508,15 @@ accessibility geometry. It preserves the draft, selection, undo/redo history and
 
 Intrinsic owners request work through the shared pending-layout traversal used by native painting and embedded
 `Prepare`. Layout, shaping and allocation remain outside embedded `Composite`. A superseded layout (a callback
-that changed the tree mid-pass) prevents the host from publishing that preparation and requests another one. A
+that changed the tree mid-pass) prevents the host from publishing that preparation and requests another one. A measure
+invalidation raised during a pass is never lost: when the walk ends, a visible intrinsic owner still pending (a callback of
+the pass, such as a content preparation, invalidated it in a branch the walk had already left) leaves the pass not prepared,
+and the host takes another turn (an embedded view asks for another preparation, a window host for another frame), which lays
+it out. An owner the walk reached after the invalidation was laid out by it, and one in a hidden branch needs no layout:
+neither adds a turn. The rule holds with layout scopes on and off, so a plain `Panel` root (no intrinsic owner above both
+branches) behaves as a root that is an intrinsic owner already did; before it, the pass ended prepared and the `Label` kept its
+old width (30.8 DIP against 232.8) until something else laid its branch out. A callback that invalidates again on every turn
+keeps the host asking for turns, under any root. A
 layout that fails (text beyond the shaping budget, an unsupported child without an explicit size, arithmetic
 overflow) keeps the owner's previous geometry, which the frame paints, and is reported once through the diagnostics
 sink; the owner is laid out again when its content, constraints or bounds change. An `E_OUTOFMEMORY` result receives one cooperative retry per layout request; a second failure remains latched until a new request. A failure never blanks the
@@ -819,7 +1040,7 @@ the inset, so an insertion line on the edge keeps its full 2 DIP.
 
 ### Tree expansion animation capacity
 
-Tree expansion and collapse retain their model, selection, focus, delegate and accessibility semantics at any model size. Row and chevron transitions are optional: if either visible-row snapshot would exceed 4096 rows, or animation preparation cannot allocate, the accepted change appears immediately. Admitted transitions prepare stable-ID indexes once and reuse them during painting. Reduced-motion settings also apply the change immediately.
+Tree expansion and collapse retain their model, selection, focus, delegate and accessibility semantics at any model size. Row and chevron transitions are optional: if either visible-row snapshot would exceed 4096 rows, or animation preparation cannot allocate, the accepted change appears immediately. Admitted transitions prepare stable-ID indexes once and reuse them during painting. Reduced-motion settings also apply the change immediately. A row in motion draws its label, icon, badge and expander glyph at its moved position with the box size it has at rest, so it lays no text out again while it slides ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
 
 An admitted transition reads every visible row once before the change and once after it. It keeps the ids of those rows
 (the sorted id-to-row indexes above) and whole row records only for the rows a collapse takes away: the collapsed item's
@@ -1308,23 +1529,25 @@ evidence pass in all three x64 profiles, with all ARM64 cross-builds and tooling
 The [qualification packet](../../Measurements/RichText/README.md)
 retains original failures and exact source/artifact bindings. It provides no shared
 worker, arbitrary-thread DirectWrite access or complete Markdown engine.
-The qualified positioned-line implementation seeds each noninitial layout with an invisible
-DirectWrite inline object and line break. The two private UTF-16 units never enter
-source/display maps, Unicode navigation or text-service content. DirectWrite
-accumulates real lines in document coordinates and draws every chunk at the same
-origin, preserving its mixed-font caret and color-font behavior. Reuse requires
-the same vertical origin; a height-changing edit rebuilds dependent suffixes and
-reports all that work. An inexact synthetic line or an empty displayed suffix
-retains canonical whole geometry, including terminal-font behavior.
-Source presentation with an explicit uniform line-height multiplier instead uses
-unprefixed chunk layouts and prepares each line's local/document baseline. Continuation
-origins, document height and line baselines retain DirectWrite's sequential
-single-precision accumulation; adding a chunk-local total to its origin is insufficient.
-Drawing maps the prepared baseline before target-DPI snapping, including horizontal
-skew, and shares the existing prepared font/color renderer. Hit testing, carets and
-selection rectangles use the same prepared line placement. Same-origin chunks remain reusable after
-an edit; uniform Source spacing MUST NOT force whole-document shaping. Rich v0
-uniform spacing retains its separate compatibility path for mixed styles.
+Chunks are position-independent (W7.3): each DirectWrite chunk layout is laid out
+at its own origin 0 from exactly its projection text, with no private units, and the
+document places it at the double-precision sum of the line heights of the chunks before it,
+rounded once to single precision. Carets, hit tests, selection rectangles, visible ranges and drawing add that
+placement, so every consumer of absolute positions (paint and clipping, caret and
+selection, scrolling and anchoring, find, UI Automation ranges and rectangles, IME
+candidate rectangles, drag selection) receives document coordinates, now measured from the
+exact sum of line heights (the line-top bound of
+[performance and resources](../Core/Core_PerformanceAndResources.md)). An unchanged chunk
+is reused whatever its new position, so a height-changing edit re-lays only the chunks
+containing it. An explicit line-height multiplier, in Source and in Rich v0 alike, and
+any script run space every chunk with the whole document's largest run size and script
+flag, as one whole layout would; uniform spacing MUST NOT force whole-document shaping.
+An empty displayed suffix after other chunks retains canonical whole geometry,
+including terminal-font behavior. Chunks meeting the owner's viewport are laid first and
+published first as a partial publication, every other chunk standing in as its previous or
+stale geometry or an estimated placeholder; a partial publication is not current for any
+geometry consumer and only paints its laid chunks, as stated in
+[performance and resources](../Core/Core_PerformanceAndResources.md).
 Private semantic DirectWrite preparation consumes bounded display text and runs without fabricating source identity arrays; public Projection preparation retains its strict source mapping validation. Semantic staging remains transactional, and matching public headers and library builds remain required.
 
 Semantic paint stages order-preserving viewport interval indexes for box frames, element decorations, code numbers, heading rules and table rows as part of its unpublished geometry. Draw queries them without allocation and preserves authored paint order even for overlapping bounds. The query includes a 3-DIP paint outset so strokes and antialiasing crossing a viewport edge remain visible; rebuilding an index stages its replacement before publication. Application-supplied decoration rectangles use the same order-preserving interval index to cull offscreen work. Selection normally uses the prepared union mask and draws one viewport pass; if that resource is unavailable, its per-rectangle fallback remains correct and benefits from indexed viewport culling, but may redraw a box more than once.
@@ -1528,8 +1751,13 @@ bytes, 2,048 elements, depth 64 and 65,536 aggregate path/point units; embedded
 images have a zero budget. The existing dimension, pixel-equivalent and total
 retained-byte limits still apply. XML admission belongs on a caller worker.
 Direct2D SVG document, stream and private same-device context creation occur in
-preparation. The bounded SVG raster is prepared at the authored, viewport-clamped
-size and current DPI in budgeted pixel tiles. Its logical BGRA pixel bytes and
+preparation, and one private context serves every SVG raster of a preparation. The
+bounded SVG raster is prepared at the authored, viewport-clamped
+size and current DPI in budgeted pixel tiles: each tile walks the whole document, so
+the tile size is planned at every turn from the picture's pixel count, an estimate of
+its elements and that turn's whole upload budget, so a tile never exceeds the budget
+of the turn that draws it, and one that fits the turn's budget but not what the turn
+has left waits for the next one. Its logical BGRA pixel bytes and
 source bytes share the existing candidate retained-image ceiling; identical resources share a raster
 only at the same pixel dimensions. Completed GPU bitmaps are private to the
 device generation; Draw uses the ordinary bitmap path, with no SVG parsing,
@@ -1656,62 +1884,46 @@ MUST equal a fresh parse of the same text in every published field (blocks, node
 lines, empty lines, lexemes, inlines with their resolution, diagnostics, footnotes
 and capacity refusal); only node identities differ by lineage.
 
-Incremental parse reuse (plan item W7.2). A parse with a compatible previous
-publication (same profile and extensions, no source-region request on either,
-an unchanged-prefix/suffix correlation that does not discard identities) scans
-from the start of the top-level block enclosing the edit to the next stable cut.
-A stable cut is the start of a top-level block where, in the new parse, only the
-document is open (no open container, leaf or table row), the position lies wholly
-before the edit with an unchanged document-owned blank line after the old block,
-or wholly after it at the shifted start of an old closed non-empty top-level
-block, and the document-start context is unchanged. The old block must also have
-begun fresh: the recognizer records, per publication, the top-level starts whose
-first line it processed with no document-level leaf or table row open (containers
-that line closed do not matter: a line that starts a top-level block matched none
-of them), and only those are imported. A block born from the tail of a paragraph (a table whose header was
-the paragraph's last line), from reference-definition extraction (the leftover of
-a definition followed by a lone `-`) or from a container's leftover depended on
-what was open before it and is parsed again, whatever its kind. A block that began
-with nothing open parses identically from that state, which is the state the new
-parse has at its shifted start. After an imported block the new parse continues
-with nothing open, so a block after the edit is imported only if the previous
-parse also began the line after it fresh: an unchanged document-owned blank line
-follows it, or only document-owned blank lines separate it from a next block that
-began fresh, or it reaches the end (a paragraph whose last line became a table
-header was still open at that line). That block's whole subtree is
-then imported: its nodes, lines and owned empty lines are copied with their
-source ranges shifted by the edit delta; a document-level blank line at such a
-position is copied the same way. A line before the edit counts as unchanged only
-when its line ending also precedes the edit (a final line without one, or a CR an
-LF could join, is parsed again). A subtree whose code, HTML or envelope leaf
-reaches the end of a source that ends in a line break is not imported when the
-previous parse finished with that leaf open. The edit window is the trusted
-correlation envelope with unchanged edge units trimmed, and the lexical margins
-stop at a line break. Lazy continuation, setext underlines,
-lists and block quotes that absorb the next line, open fences, unterminated HTML
-blocks and table rows all keep a container or leaf open, so they widen the window
-to the next cut; a top-level block containing a link reference definition is
-never imported. A closed front-matter envelope before the edit is a cut without a
-following blank line when its closing line, line ending included, precedes the
-edit. Each imported leaf (paragraph, heading, table cell) and opaque HTML block
-copies its inline forest, shifted, unless the document's effective link
-reference definitions (first definition per normalized label) differ from the
-previous parse, in which case every leaf is parsed again and counted, or the old
-forest holds a footnote reference. Imported nodes keep their previous identities;
-only nodes outside the imported subtrees enter identity reconciliation. A closed
-front-matter envelope imported unchanged carries its previous validation result
-and is not validated again; creating, editing, unclosing or destroying the
-envelope validates it. Node-capacity admission counts a copied leaf's previous
-staging, so the incremental and fresh parses refuse the same documents. The owned
-source copy takes the unchanged prefix and suffix from the previous publication
-and reads only the edit window from the snapshot's piece tree. Unchanged trivia
-lines between top-level blocks keep their previous root-partition entries,
-shifted. A top-level block holding a link reference definition is never imported,
-so it is scanned on every edit, and definition collection reads every definition's
-label, destination and title on every edit: a document's definitions are a
-whole-document cost per edit, counted (`rich.markdownReferenceUnitsRead`). Reused
-nodes are copied, not shared: each publication still holds dense absolute-range
-vectors.
+Incremental parse reuse (plan items W7.2 and W7.1). A parse keeps its source and records as immutable blocks, one per
+root partition entry (a top-level node or one trivia line), or the smallest run of entries whose node and inline indices
+interleave, in one store per parse. A two-level index (leaves of 32 to 64 blocks whose bases are relative to the leaf,
+and a root of one 64-byte entry per leaf with absolute bases) gives each record its absolute positions and indices when
+it is read, so every public record is exactly a fresh parse's. A parse with a compatible previous publication (same
+profile and extensions, no source-region request on either, an unchanged-prefix/suffix correlation that does not
+discard identities) parses a window of top-level blocks, not the document: from the block enclosing the edit back to a
+block the block recognizer began with nothing open, and on to the first old block where it again has nothing open (a CR
+and an LF are never split, and a document start never moves). The text before the window and the edit are read from the
+snapshot. Every other block of the new parse is the previous parse's block, shared by pointer: its text, nodes,
+inlines, lexemes, empty lines and diagnostics are not copied, and its records are stored relative to the block, so a
+shift of the edit delta changes nothing in it. A block that began with nothing open parses identically from that
+state, which is the state the new parse has at its shifted start; a block born from the tail of a paragraph (a table
+whose header was the paragraph's last line), from reference-definition extraction or from a container's leftover
+depended on what was open before it, so the window reaches back over it. Lazy continuation, setext underlines, lists
+and block quotes that absorb the next line, open fences, unterminated HTML blocks and table rows keep a container or
+leaf open and widen the window to the next cut. A closed front-matter envelope before the edit is a cut without a
+following blank line when its closing line, line ending included, precedes the edit. The edit window is the trusted
+correlation envelope with unchanged edge units trimmed, and the lexical margins stop at a line break.
+
+Link reference definitions and footnotes have a document-wide effect. A window parse resolves links and footnotes with
+the previous parse's document-wide tables (the footnote tables moved to the new indices) and is admitted only while the
+window defines the same link references and footnote definitions as the old window did, in the same order and with the
+same labels, destinations and titles, and spells its footnote references as before; any other edit of a definition, a
+label or such a spelling parses the whole text again, counted as a full inline reparse
+(`rich.markdownInlineFullReparses`). Nodes of shared blocks keep their previous identities; the window's nodes are
+paired with the old nodes of the old window, which form one contiguous index gap, by binary search on source start,
+taking the first unconsumed match in old index order, so each old identity is used once. A gap whose starts are not in
+order (a paragraph that keeps text after a link reference definition comes before the definition in node order and
+after it in source order) is first indexed: its old indices sorted by source start and old index, built over units of
+work (16 old nodes read or 64 entries moved per unit) and searched by bisection, which chooses the same twin. The
+pairing so reads at most 2 * old + 2 * new * (ceil(log2(old + 1)) + 4) old nodes per parse, whatever their order. A closed
+front-matter envelope in a shared block carries its previous validation result and is not validated again; creating,
+editing, unclosing or destroying the envelope validates it. The incremental and fresh parses refuse the same documents.
+A block keeps its parse's text buffer only if it uses at least half of it; any other block gets a store of its own (the
+copy is counted), so the text a publication keeps alive is at most twice its live text plus the text of its last full
+parse, however many edits it has had. The parse counts what it copies: `rich.markdownSourceUnitsCopied` (the window, and
+each small block's own copy) and `rich.markdownBytesCopied` (the bytes it writes into its publication beyond the blocks
+it rebuilt: index leaves, root, the storage object and the document-wide tables). It copies no node: every block outside
+the window is the previous parse's own object, which the tests compare by pointer.
 
 Prefer Begin(SourceSnapshot, ...):
 tracked source ancestry distinguishes equal paragraphs and pending sibling edits.
@@ -2008,20 +2220,44 @@ do not by themselves implement grammar-aware line joining or empty-format cleanu
 
 #### Block-incremental semantic projection
 
-A `SemanticBuilder` with a current publication prepares the next syntax from it. The two sources' common prefix and
-suffix form the edit envelope. Top-level blocks are paired by range: leading blocks with the same kind and source range
-inside the prefix, and trailing blocks with the same kind and range shifted by the length change inside the suffix.
-Paired blocks copy their elements, geometry paragraphs, display text, spans, runs, headings and native object records
-from the previous publication, shifted by the source and display deltas; only the blocks between them are built from
-syntax. Building is therefore proportional to the edited blocks, but copying is still proportional to the document:
-every unchanged element (with its name, destination and title strings), paragraph, span, run, heading and display
-unit is copied on each edit, because the published values are absolute and contiguous. Removing that copy (storage
-relative to its block, element names as display ranges) changes public types and is remaining work for API revision 6;
-the copy is counted (`semanticElementsCopied`, `semanticDisplayUnitsCopied`, `semanticBytesCopied`). Each copied element and paragraph is checked against the new syntax (kind, shifted range and block identity),
-and the trailing range is copied only when the state where it starts (last display unit, pending native HTML insertion)
-matches; otherwise that block is rebuilt and the next one is tried. Copied spans and runs are clipped at block edges and
-merged with the same rule as emitted ones. A reused-range copy is one indivisible event. Heading slugs are kept when
-the rebuilt blocks hold the same heading bases as before and are otherwise replayed in document order.
+A `SemanticBuilder` with a current publication prepares the next syntax from it. A publication stores its elements,
+geometry paragraphs, headings, navigation, diagnostics, display text, spans, style runs and source format runs as one
+immutable body per top-level syntax block (plus one for the footnote footers), every value relative to its block:
+display offsets to the block's display start, indices to its first records, source offsets to its top-level node and
+syntax indices to that node's index. A two-level index holds each block's bases: leaves of 16 to 64 blocks whose bases
+are relative to the leaf, and a root with each leaf's absolute bases (the node bases come from the publication's own list
+of top-level nodes). A reader adds the bases, so every record and every map query returns what flat absolute storage
+returned; an in-order read keeps the block it last read and any other read searches the index. The three partitions
+(spans, runs and source runs) keep their pieces merged inside each block, and the index records whether a block's first
+piece continues the previous block's last by the builder's own merge rule, so the merged records and their indices equal a
+fresh build's. An element's name, destination and title are read from its block's display text, from the current syntax's
+source or from the block's own string pool; heading slugs live in a small table per block.
+
+The two sources' common prefix and suffix form the edit envelope. Top-level blocks are paired by range: leading blocks
+with the same kind and source range inside the prefix, and trailing blocks with the same kind and range shifted by the
+length change inside the suffix. Only the blocks between them are built from syntax, into per-block staging, and turned
+into bodies at publication; every paired block is the previous publication's own body, shared by reference: no element,
+display unit, span, run or record of it is copied, so building and copying are both proportional to the edited blocks,
+not to the document. Only the leaves holding the rebuilt blocks and the first block after them are re-chunked, the other
+leaves are shared, and the root is rewritten. That is what a keystroke copies (`semanticBytesCopied`): the index entries
+of the shared blocks in the re-chunked leaves, the root and the document-level math, image and diagram records. On
+`FX8` it is at most 24 KiB (about 12 KB measured), and on a document whose index root is largest it grows with the
+number of leaves, as stated below. A trailing paired block is shared only when the state where its output starts (last
+display unit, pending native HTML insertion) matches; otherwise that block is rebuilt and the next one is tried. A
+heading edit that renumbers later slugs gives those blocks new slug tables while their bodies stay shared. Blank trivia
+that is not one unformatted source run keeps its pieces in the block after it, which is then never shared. Each rebuilt
+block is admitted with the public map rules, and a publication whose spans leave a block's range (the footnote footers)
+is admitted whole. A paired block is shared only when its top-level node lies at the same place of the same stored block
+of the parse (compared by pointer: the parser shares an unchanged stored block, which is immutable), so its whole subtree,
+every record and every block identity, is the one the old body was built from; a block of a parser's reparsed window, or
+of another parser, is built again. Debug and Release decide this with the same code. Debug then checks every element and
+paragraph of every shared block against the new syntax (kind, shifted range, subtree and block identity); that check
+decides nothing: it counts, and the test programs fail the test under way and the suite on any failure.
+
+The display obeys one rule at span edges, and so at block seams: a CR that ends a span is never followed by an LF of
+another span. A run of CRs that ends a block's display, or that another span's LF would follow, is shown as transformed
+LFs over the same source (one line break each, as its CR line ends were), so a block's display never ends with a CR and no
+CR LF pair is split between two spans, which the public whole-map admission refuses.
 
 The result must equal a fresh build of the same syntax: every element, paragraph, heading, navigation target,
 diagnostic, run, source format unit and native object record, and the map in both directions at every offset. Element
@@ -2029,21 +2265,56 @@ indices, syntax node indices and block identities are those a fresh build assign
 build the whole document and count the cause: footnotes or footnote references in either revision; a link reference
 definition, front matter or (with the extension) an abbreviation definition in an edited block; a refused object, record
 or diagram admission, or an admission or definition-list capacity margin a copy could change; a scoped source block,
-source region, native fallback or changed disclosure override; and a reused block whose syntax node or identity does not
-pair. A different profile, extension set, label set or soft-break policy has no compatible publication. Previous
-publications stay immutable: reused values are copies, except immutable formula trees, which are shared; a copied
-diagram model carries the new syntax revision, as a fresh build's does. The publication records one block cut per
-top-level block (where its output starts, and which old block it was copied from) as the old-to-new pairing later
+source region, native fallback or changed disclosure override; and blank trivia before the first shared trailing block
+that keeps format pieces (`Structure`). A parse whose stored blocks are not the previous parse's (another parser, a
+cleared parser) shares no block and builds every block again. A different profile, extension set, label set or soft-break policy has no compatible publication. Previous
+publications stay immutable: a held publication reads the same after the next edit, and a shared block is the same
+body in both. The document-level math, image and diagram records are copied into each publication (immutable formula
+trees are shared); a copied diagram model carries the new syntax revision, as a fresh build's does. The publication
+records one block cut per top-level block (where its output starts, and which old block it was shared from) as the
+old-to-new pairing later
 preparation stages follow instead of an identity map of all nodes. Pairing assumes that every node of a reused top-level
 subtree moves by the same index offset as its top-level node: an incremental parse must keep that numbering or replace
 the pairing, or every edit becomes a full build counted as `Structure`. Every publication, copied or built, is checked
 against the public map admission rules in every configuration before it is published, and a refusal is a fatal
 contract failure ([failure handling](../Core/Core_FailureHandling.md)).
 
+What a keystroke builds, shares and copies, with the limits that are stated and not met (plan item W7.1). On `FX8` (7,936
+units by default, 65,280 units in full) a one-character insert or an Enter press builds at most the edited block's elements
+plus the document root and writes at most its display units, copies no element or display unit, copies at most 24 KiB
+into the semantic publication (`semanticBytesCopied`) and parses a window of blocks that copies no node, at most the
+enclosing top-level block plus the next in source units and at most 24 KiB beyond the blocks it rebuilt
+(`markdownBytesCopied`); every block it does not rebuild is the previous publication's or parse's own, and neither side
+falls back to a whole-document build or parse on these inserts. The 24 KiB figures are committed for `FX8`, not for every
+document. They are not met in three places. (1) The index root is rewritten on every edit and grows with the number of
+blocks: a document at the editor's cap made of the smallest blocks writes 68,584 to 71,288 bytes of parser index per insert
+(about 65,500 blank lines, one block each, 1,024 leaves, mostly the 64 KiB root; the most at the document's end and on the
+last block of a leaf, where two leaves are rebuilt). The semantic root, measured at the cap over the shapes that reach the
+most top-level blocks (`TestSemanticSeamIndexAtTheCap`): a shape with paragraphs publishes at most about 4,080 top-level
+blocks (`MaximumParagraphs`), 64 leaves and a root of 5,632 to 5,720 bytes, and an insert copies at most 12,688 bytes; link
+reference definitions, which make no paragraph, publish 9,362 top-level blocks in 65,534 units, 147 leaves and a root of
+12,936 bytes, and every edit of them is a whole build (`References`). (2) A document whose list items hold the
+inserted text, such as FX8 with a list added, copies 201 source units on average and at most 222 for an insert in a
+list item against 121 to 160 for its enclosing block and the next, the price of the rule that bounds the text a publication keeps alive (a block keeps its
+parse's buffer only if it uses at least half of it). The parser's index at the cap and this list document are limits the
+developer accepted on 30 November 2026. (3) An edit that changes a link reference definition, a footnote
+label or the spelling of a footnote reference parses the whole text again and builds the whole semantic document, and the
+first open of a document parses and builds all of it.
+
 `SourceDisplayMap` stores no per-unit anchors. A semantic publication's map borrows the immutable syntax source, which
-it keeps alive, and owns its display text and spans; source-to-display lookups binary-search the primary spans, which
+it keeps alive, and reads its display text and spans from the publication's blocks, which neighbouring publications
+share; source-to-display lookups binary-search the primary spans, which
 are already in source order unless the projection reorders them (a footnote footer) or more than 16 non-primary spans
 follow one another, in which case the map also keeps their source order; a lookup visits O(log n + 16) spans. A map from the public `TryBuild` owns a copy of its source. Results equal the former dense anchors.
+Since API revision 6 (plan item W7.1) a publication's map is a `SemanticDisplayMap`, not a `SourceDisplayMap`: it has
+the same coordinate queries with the same signatures and results, but no `Source()` (the source is `Syntax()->Source()`,
+and `SourceLength()` its length); its display text is a `TextSequence` read by unit (`DisplayUnitAt`) or by range
+(`DisplayText(range, buffer)`, a view when the range lies in one stored piece), and its spans a `RecordSequence`. The
+publication's records (`Elements`, `Paragraphs`, `Headings`, `Navigation`, `Diagnostics`, `Runs`, `SourceRuns`) are
+`RecordSequence` values computed on read with absolute positions and indices; element and heading strings are views
+borrowed from the publication. An out-of-range record index, display unit or display range is a fatal contract failure
+(`E_BOUNDS`) in every configuration. Library code that needs a contiguous range of display text reads it through an
+internal window over `Display()` that assembles only when the range crosses stored pieces.
 Semantic geometry pairs previous boxes with new paragraphs by order within a bounded window (64 candidates of the kind,
 256 boxes in all), or through the block pairing when alignment is lost, and compares a candidate layout's input with the document's display text and runs in
 place before building any input copy.
@@ -3160,6 +3431,15 @@ native object's minimum and share remaining width according to their wrappable
 content. Only when the summed minima exceed the viewport are those minima reduced
 proportionally, allowing DirectWrite's emergency character breaks. Tables draw
 horizontal row rules without vertical cell borders.
+The natural and minimum measurements do not depend on the viewport width. A Subtle table keeps them from the previous
+publication, and only the column allocation and the cells' own layouts follow the new width, when the same DirectWrite
+factory and layout options equal apart from the width are used, the semantic builder reused the table's top-level block
+(so its display text, spans, runs and enclosing task state are unchanged), the table's source is the same, and no image,
+formula or diagram lies inside the table. A table is measured again otherwise: after any change of what a cell displays
+or of the typography, DPI, reading direction, alignment or presentation; when it holds an image, a formula or a diagram;
+when its top-level block was rebuilt (another item of the list that holds it, or the table becoming the first block of
+the document); and at any step after a publication that was never laid out
+([performance and resources](../Core/Core_PerformanceAndResources.md)).
 Opt-in `tableOverflow` on the editor appearance or pure layout options preserves
 those minima even when they exceed the viewport. The retained width includes the
 complete table; both reading directions use nonnegative physical coordinates so
@@ -3450,8 +3730,16 @@ zero-based edges, with explicit edge properties overriding defaults. Unsupported
 properties, colors, unknown targets/classes and widths retain exact source with
 a diagnostic.
 
+A flowchart edge's connector is one path through every point of its route, prepared
+with the diagram and stroked with one draw call, so a dashed edge's pattern runs on
+across its bends and a thick edge has a bevel join at each (flat caps; a dotted edge
+keeps its round dots), which stays inside the ink the segments drew apart; a hollow marker shortens its own
+end of that path. Arrowheads, cardinality marks and sequence lifelines are separate
+primitives.
+
 Author colors use target-bound solid brushes prepared incrementally before
-publication and recreated for a replacement render target. The chosen text and
+publication and recreated for a replacement render target. Which authored color
+reads on the page colors is decided once per pair of page colors, not at every paint. The chosen text and
 outline must contrast against the chosen fill by at least 4.5:1 and 3:1;
 edge strokes must contrast against the theme background by 3:1. Otherwise the
 corresponding theme colors are used. High contrast and selected/overlay text

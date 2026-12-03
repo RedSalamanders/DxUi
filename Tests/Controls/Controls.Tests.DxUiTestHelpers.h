@@ -1,4 +1,6 @@
 #include "Controls/TextClipboard.h"
+#include "Support.Tests.FailureReports.h"
+#include "Support.Tests.TextCopy.h"
 #pragma once
 
 #include "Controls/DxUi.Internal.h"
@@ -9,7 +11,9 @@
 #include "Support.Tests.TestWatchdog.h"
 #include "Support.Tests.TestWindowActivationGuard.h"
 #include "Support/Diagnostics.h"
+#include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/WindowMessages.h"
+#include "Support/WorkCounters.h"
 
 #include <UIAutomation.h>
 #include <imm.h>
@@ -65,7 +69,7 @@ inline void Require(bool condition, const char* message)
     if (! condition)
     {
         std::cerr << "FAILED: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -177,30 +181,38 @@ inline void NoteDxUiTestProgress()
 // Every test runs under the watchdog's deadline (--test-timeout=<seconds>, 0 turns it off): a test that outlives it ends the run
 // with "TIMEOUT: <name> after <N> s" and exit code 124 instead of holding a CI job until the job's time limit. A fixture suite
 // without named tests is one unit and is armed by the runner (see DxUi.Tests.Runner.cpp); see Tests/Support/Support.Tests.TestWatchdog.h.
+// Under the Debug layout verification (DXUI_LAYOUT_VERIFY=1, W6.3), a test whose preparation passes left a layout that differs
+// from a whole layout fails, by name, when it returns (the Debug warnings above it say which control and how).
+// What RunDxUiTest keeps across the test: its start and the layout verification count before it.
+struct DxUiTestRun
+{
+    std::chrono::steady_clock::time_point started{};
+    uint64_t layoutVerified = 0u;
+};
+
+// The parts of RunDxUiTest around the test, not inlined (DxUi.Tests.Runner.cpp): whether --test= selects `name` (always,
+// without the option; marks the name matched); the [START] line; after the test and inside its deadline, the layout
+// verification of its preparation passes, then the test name cleared; the [DONE] line.
+__declspec(noinline) bool SelectDxUiTest(const char* name);
+__declspec(noinline) void BeginDxUiTestRun(const char* name, DxUiTestRun& run);
+__declspec(noinline) void CheckDxUiTestRun(const char* name, const DxUiTestRun& run);
+__declspec(noinline) void EndDxUiTestRun(const char* name, const DxUiTestRun& run);
+
+// The frame of this function stays under the test: what it does before and after lives in the non-inlined helpers above,
+// whose formatting temporaries would otherwise sit in it (the Debug stack-headroom test of EditorControls runs below it).
 inline bool RunDxUiTest(const char* name, void (*test)())
 {
-    DxUiTestFilter& filter = GetDxUiTestFilter();
-    if (filter.active)
-    {
-        bool selected = false;
-        for (size_t index = 0u; index < filter.names.size(); ++index)
-        {
-            if (filter.names[index] == name)
-            {
-                filter.matched[index] = true;
-                selected              = true;
-            }
-        }
-        if (! selected)
-            return false;
-    }
-    std::cerr << "  [START] " << name << '\n' << std::flush;
-    const auto started = std::chrono::steady_clock::now();
+    if (! SelectDxUiTest(name))
+        return false;
+    DxUiTestRun run;
+    BeginDxUiTestRun(name, run);
     {
         const DxUi::TestSupport::ScopedTestDeadline deadline(name);
+        DxUiTestFailureReports::CurrentTestName().store(name);
         test();
+        CheckDxUiTestRun(name, run);
     }
-    std::cerr << std::format("  [DONE] {} ({:.3f} s)\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()) << std::flush;
+    EndDxUiTestRun(name, run);
     return true;
 }
 
@@ -431,7 +443,7 @@ inline void RequireColorNear(const D2D1_COLOR_F& actual, const D2D1_COLOR_F& exp
         ! nearlyEqual(actual.a, expected.a))
     {
         std::cerr << "FAILED: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -442,7 +454,7 @@ inline void RequireColorDifferent(const D2D1_COLOR_F& lhs, const D2D1_COLOR_F& r
     if (nearlyEqual(lhs.r, rhs.r) && nearlyEqual(lhs.g, rhs.g) && nearlyEqual(lhs.b, rhs.b) && nearlyEqual(lhs.a, rhs.a))
     {
         std::cerr << "FAILED: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -453,7 +465,7 @@ inline void RequirePointNear(const POINT& actual, const POINT& expected, const c
     if (! nearlyEqual(actual.x, expected.x) || ! nearlyEqual(actual.y, expected.y))
     {
         std::cerr << "FAILED: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -462,7 +474,7 @@ inline void RequirePointNear(const POINT& actual, const POINT& expected, const c
     if (FAILED(hr))
     {
         std::cerr << "FAILED: " << message << " hr=0x" << std::hex << static_cast<unsigned long>(hr) << std::dec << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 // Tests explicitly drain owner turns; production never calls a synchronous
@@ -507,7 +519,7 @@ inline void RequireRectNear(const RECT& actual, const RECT& expected, const char
         ! nearlyEqual(actual.bottom, expected.bottom))
     {
         std::cerr << "FAILED: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -516,7 +528,7 @@ inline void RequireRectHasArea(const D2D1_RECT_F& rect, const char* message)
     if (rect.right <= rect.left || rect.bottom <= rect.top)
     {
         std::cerr << "FAILED: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -525,7 +537,7 @@ inline void RequireFloatNear(float actual, float expected, float epsilon, const 
     if (std::fabs(actual - expected) > epsilon)
     {
         std::cerr << "FAILED: " << message << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -620,7 +632,7 @@ inline std::filesystem::path FindRepoRootForDxUiTests()
     }
 
     std::cerr << "FAILED: unable to locate repo root for DxUi baseline tests\n";
-    std::exit(1);
+    DxUiTestFailureReports::EndRunAfterFailedCheck();
 }
 
 inline std::filesystem::path GetDxUiBaselineDirectory()
@@ -834,7 +846,7 @@ inline void VerifyOrUpdateBaselineForTest(const char* context,
         static_cast<void>(SaveWindowHostBitmapCaptureAsPngForTest(actualPath, actual));
         std::cerr << "FAILED: " << context << " diffRatio=" << stats.DifferenceRatio() << " maxChannelDelta=" << static_cast<int>(stats.maxChannelDelta)
                   << " actual=" << actualPath.string() << '\n';
-        std::exit(1);
+        DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
 }
 
@@ -857,6 +869,33 @@ template <typename TAction> inline bool RetryClipboardSensitiveAction(TAction ac
 }
 
 inline std::optional<std::wstring> ReadClipboardUnicodeTextForTest(HWND ownerWindow);
+
+// W3.6: takes a frame-latency credit for a harness that paints with UpdateWindow and counts one render per step. The unit
+// comes back when the compositor retires the previous frame, which on a loaded machine or a slow CI runner can take far longer
+// than a frame, so the wait has no wall-time bound of its own: a credit that never comes (a pacer that lost its unit) ends the
+// run at the test watchdog, which names the test, after this has printed the pacer's state every 5 s. A wait longer than 1 s
+// is printed too, so a slow run says so. True when the host holds a credit or is unpaced.
+inline bool AwaitFrameCreditForTest(DxUi::ControlHost& host)
+{
+    const ULONGLONG started = GetTickCount64();
+    ULONGLONG reported      = started;
+    while (! host.DebugWaitForFrameCreditForTest(250u))
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (now - reported >= 5'000u)
+        {
+            reported         = now;
+            const auto state = host.DebugGetFramePacerStateForTest();
+            std::cerr << "    [W3.6] still waiting for a frame credit after " << now - started << " ms: paced " << state.paced << ", armed " << state.waitArmed
+                      << ", deferred " << state.deferred << ", continuous " << state.continuous << '\n'
+                      << std::flush;
+        }
+    }
+    if (const ULONGLONG waited = GetTickCount64() - started; waited > 1'000u)
+        std::cerr << "    [W3.6] a frame credit came after " << waited << " ms (a loaded machine); this thread's presents so far "
+                  << DxUi::Detail::Work().frame.presents << ", with a status other than S_OK " << DxUi::Detail::Work().frame.presentStatuses << '\n';
+    return true;
+}
 
 inline bool DispatchQueuedMessageForTest(const MSG& msg)
 {
@@ -1174,10 +1213,61 @@ public:
                 break;
             }
         }
+#if DXUI_ENABLE_DIAGNOSTICS
+        // W3.6: a paint that found no frame-latency credit is rendered by the host's next paced frame, a message a pool wait
+        // posts once the previous frame retires (within a refresh interval). Wait for that frame too, bounded, so a pump after
+        // UpdateWindow still leaves the window painted. A pointer move waiting for that frame (W3.7) is dispatched by it too.
+        // The drain inside the wait empties the queue as before, but within the wait's own bound (500 ms, 4096 messages): hosts
+        // that animate on every paced frame and take longer to render one than a refresh interval (the two hosts of the
+        // incremental-versus-fresh oracle with their ProgressBars, every region frame checked by the frame verifier in x64 ASan
+        // Debug) never leave the queue empty, and the unbounded drain never returned. A drain its bound stops is counted
+        // (PacedWaitsCutForTest) and printed: the pump then returns with messages still queued, which a caller that needs an
+        // idle window asserts itself (GetUpdateRect, the pacer state).
+        const ULONGLONG pacedDeadline = GetTickCount64() + 500u;
+        size_t pacedCount             = 0u;
+        const auto drainWithinBound   = [&]() noexcept { return pacedCount < 4096u && GetTickCount64() < pacedDeadline; };
+        bool cut                      = false;
+        while ((_host.DebugGetFramePacerStateForTest().deferred || _host.DebugGetFramePacerStateForTest().pointerMovePending) && ! cut &&
+               GetTickCount64() < pacedDeadline && (maximumDurationMs == INFINITE || GetTickCount64() - started < maximumDurationMs))
+        {
+            static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, 20u, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE) != FALSE)
+            {
+                if (! drainWithinBound())
+                {
+                    cut = true;
+                    break;
+                }
+                if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) == FALSE)
+                    break;
+                static_cast<void>(DispatchQueuedMessageForTest(msg));
+                ++pacedCount;
+            }
+        }
+        if (cut)
+        {
+            const uint64_t cuts = ++PacedWaitsCut();
+            std::fprintf(stderr,
+                         "    [PUMP] the paced wait stopped on its bound after %zu messages with more queued (%llu such stops in this program)\n",
+                         pacedCount,
+                         static_cast<unsigned long long>(cuts));
+        }
+#endif
+    }
+
+    // How many paced waits of PumpMessages (any window) stopped on their bound with messages still queued.
+    [[nodiscard]] static uint64_t PacedWaitsCutForTest() noexcept
+    {
+        return PacedWaitsCut();
     }
 
 private:
     static constexpr PCWSTR kWindowClassName = L"DxUiTests.AttachedHostWindow";
+    [[nodiscard]] static uint64_t& PacedWaitsCut() noexcept
+    {
+        static uint64_t cuts = 0u;
+        return cuts;
+    }
 
     static ATOM EnsureWindowClass()
     {

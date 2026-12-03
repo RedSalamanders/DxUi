@@ -2,8 +2,14 @@
 #include "Controls.Tests.Forms.h"
 #include "Controls.Tests.HostControlRegressions.h"
 #include "Controls.Tests.IntrinsicLayout.h"
+#include "Controls.Tests.LayoutScopeCallbackTwins.h"
+#include "Controls.Tests.LayoutScopeCallbacks.h"
+#include "Controls.Tests.LayoutScopeFailures.h"
+#include "Controls.Tests.LayoutScopeTreeChanges.h"
+#include "Controls.Tests.LayoutScopes.h"
 #include "Controls.Tests.LocalizedLayoutFixture.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls.Tests.PreparationPassInvalidations.h"
 #include "Support.Tests.FatalChildren.h"
 
 #include <atomic>
@@ -2109,6 +2115,9 @@ void TestThroughputGraphHonorsMotionRainbowAndHighContrastContracts()
     graph->SetRainbowMode(true);
     graph->SetPerStreamBands(true);
     host.SetRoot(std::move(root));
+    // A transition starts on the host's clock (W3.4), here pinned to the first tick below.
+    host.DebugSetAnimationClockForTest(100u);
+    const auto releaseClock = wil::scope_exit([&host]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
 
     std::array<ThroughputGraphSample, 2u> samples{};
     samples[0].value          = 10.0;
@@ -3897,6 +3906,12 @@ void RunControlTests()
     DXUI_RUN_TEST(TestExtractedRadioDoesNotUseItsFormerGroup);
     DXUI_RUN_TEST(TestCardPanelCornerRadiusChangeRepaintsTheCorner);
     RunIntrinsicLayoutTests();
+    RunLayoutScopeTests();
+    RunLayoutScopeFailureTests();
+    RunLayoutScopeCallbackTests();
+    RunLayoutScopeCallbackTwinTests();
+    RunLayoutScopeTreeChangeTests();
+    RunPreparationPassInvalidationTests();
     RunFormLayoutTests();
     DXUI_RUN_TEST(TestLocalizedActionLayout);
     DXUI_RUN_TEST(TestPanelTakeChildPreservesInheritanceAndReparentsSafely);

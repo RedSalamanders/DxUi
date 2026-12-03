@@ -746,7 +746,7 @@ static void TestRichImageRasterFailureAndBudgets()
     Check(mixedImages->placements.size() == 125u, "two formulas and a diagram leave 125 admitted image placements");
     geometry.Begin(write.get(), mixed, options, drawing.get(), {++epoch, epoch}, mixedImages, target.get());
     Hr(finish(), "complete native image raster preparation");
-    Check(geometry.HasNativeObjects() && mixed->Map().Source() == mixedSource,
+    Check(geometry.HasNativeObjects() && mixed->Syntax()->Source() == mixedSource,
           "mixed admitted native objects prepare without global capacity failure and preserve all source alternatives");
     std::size_t mixedImageElements{}, mixedMathElements{}, mixedDiagramElements{};
     for (std::size_t index = 0u; index < mixed->Elements().size(); ++index)
@@ -783,7 +783,7 @@ static void TestRichImageRasterFailureAndBudgets()
     calls.failAt                 = calls.uploads;
     geometry.Begin(write.get(), maximum, options, drawing.get(), {++epoch, epoch}, resources.Snapshot(), target.get());
     Hr(finish(), "complete native image raster preparation");
-    Check(calls.uploads - unsupportedBefore == 1u && maximum->Map().Source() == source,
+    Check(calls.uploads - unsupportedBefore == 1u && maximum->Syntax()->Source() == source,
           "unsupported upload is tried once for all duplicate image pixels while exact source remains");
     const auto fallbackGeneration = geometry.Generation();
     for (std::size_t index = 0u; index < maximum->Elements().size(); ++index)

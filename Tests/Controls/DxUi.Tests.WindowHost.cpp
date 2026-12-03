@@ -1,13 +1,25 @@
 #include "Controls.Tests.DxUiFocusEventClient.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls.Tests.FramePacing.h"
+#include "Controls.Tests.HeapRetention.h"
 #include "Controls.Tests.HostControlRegressions.h"
+#include "Controls.Tests.InvalidationDuty.h"
 #include "Controls.Tests.NativeDevicePolicy.h"
+#include "Controls.Tests.PartialPresent.h"
+#include "Controls.Tests.PartialPresentSequences.h"
+#include "Controls.Tests.PointerPacing.h"
+#include "Controls.Tests.PopupShow.h"
+#include "Controls.Tests.PresentationModes.h"
 #include "Controls.Tests.PresentedFrame.h"
+#include "Controls.Tests.SharedDeviceStack.h"
 #include "Controls.Tests.TextInputSyncOnce.h"
+#include "Controls.Tests.VideoMemory.h"
+#include "Controls.Tests.WindowFrameVerifier.h"
 #include "Controls/DxUi.Typography.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.PerformanceCapture.h"
 #include "Support/AnimationDispatcher.h"
+#include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/PostedPayload.h"
 #include "Support/WindowMessages.h"
 #include <DxUi/NativeMenuInterop.h>
@@ -337,7 +349,6 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
     }
     window.Host().SetRoot(std::move(root));
     window.Host().SetFocusControl(field, false);
-    const auto foreground = GetForegroundWindow();
     constexpr std::array<WPARAM, 3> hits{HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
     for (const UINT dpi : {96u, 144u, 192u})
     {
@@ -384,8 +395,9 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
             Require(! handled && ! buttons[i]->IsHovered(), "nonclient leave clears hover and retains native default processing");
         }
     }
-    Require(invoked == 0 && window.Host().GetFocusControl() == field && field->GetText() == L"retained editor" && GetForegroundWindow() == foreground &&
+    Require(invoked == 0 && window.Host().GetFocusControl() == field && field->GetText() == L"retained editor" && GetForegroundWindow() != window.Hwnd() &&
                 ! IsWindowVisible(window.Hwnd()),
+            // The claim is about this host: another application may change the desktop foreground while the test runs.
             "caption hover never invokes commands, rewrites text, or activates its hidden host");
 }
 
@@ -2442,6 +2454,9 @@ void TestWindowHostMouseLeaveOverForeignPopupClearsHover()
 
     constexpr LONG kHoverX = 32;
     constexpr LONG kHoverY = 32;
+    // W3.7: a move that arrives while the pump's frame is still in flight waits for the next frame; the window is idle once
+    // that frame retired, and an idle window dispatches the move at once.
+    Require(AwaitFrameCreditForTest(window.Host()), "window host mouse-leave popup test waits until no frame is in flight");
     static_cast<void>(SendMessageW(window.Hwnd(), WM_MOUSEMOVE, 0, MAKELPARAM(kHoverX, kHoverY)));
     Require(controlState.hoverEnterCount == 1u, "window host mouse-leave popup test starts with a hovered control");
 
@@ -3367,8 +3382,7 @@ void TestWindowHostLogicalEditorFocusCanAvoidNativeActivation()
 
     AttachedHostWindow window;
     static_cast<void>(ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE));
-    const HWND foregroundBefore = GetForegroundWindow();
-    const HWND focusBefore      = GetFocus();
+    const HWND focusBefore = GetFocus();
 
     window.Host().SetTextInputBackend(TextInputBackend::Native);
     auto root       = std::make_unique<Panel>();
@@ -3385,15 +3399,16 @@ void TestWindowHostLogicalEditorFocusCanAvoidNativeActivation()
     Require(window.Host().GetFocusControl() == field && field->HasFocus(), "the editor receives logical focus without native activation");
     Require(window.Host().HasActiveTextInput() && window.Host().TryReadNativeTextInputState(field, state) && state.text == L"logical focus",
             "the logically focused editor publishes its native text-input cache while remaining nonactivating");
-    Require(GetForegroundWindow() == foregroundBefore && GetFocus() == focusBefore,
-            "suppressing native focus transfer preserves the existing foreground and thread-focus windows");
+    // The claim is about this host: another application may change the desktop foreground while the test runs.
+    Require(GetForegroundWindow() != window.Hwnd() && GetFocus() == focusBefore,
+            "suppressing native focus transfer never takes the foreground and preserves the thread-focus window");
 
     window.Host().SetFocusControl(field, false);
     window.Host().SyncTextInput(field);
     Require(window.Host().GetFocusControl() == field && field->HasFocus() && window.Host().TryReadNativeTextInputState(field, state) &&
                 state.text == L"logical focus",
             "idempotent focus and explicit text synchronization retain the active editor cache");
-    Require(GetForegroundWindow() == foregroundBefore && GetFocus() == focusBefore,
+    Require(GetForegroundWindow() != window.Hwnd() && GetFocus() == focusBefore,
             "idempotent focus and text synchronization still do not activate or focus the HWND");
 
     // Native text-service setup may already have validated these observers.
@@ -6246,8 +6261,10 @@ void TestWindowHostVisibilityChangedDuringPaintRequiresFreshFrame()
                 state.paintCount == 1u,
             "a visibility change during paint prevents stale capture and presentation");
     WindowHostBitmapCapture resumed;
-    Require(host.DebugCaptureBitmap(resumed) && ! resumed.bgraPixels.empty() && host.DebugGetFullPresentAttemptCount() > presents,
-            "the next frame presents the current visible generation in full");
+    Require(host.DebugCaptureBitmap(resumed) && ! resumed.bgraPixels.empty(), "the next frame captures the current visible generation");
+    // W3.6: a capture no longer presents; the next presented frame, even one dirtying a single pixel, is still full.
+    host.DebugRenderDirtyRectForTest(RECT{0, 0, 1, 1});
+    Require(host.DebugGetFullPresentAttemptCount() > presents, "the next frame presents the current visible generation in full");
 }
 
 void TestNoninteractiveWindowActivationBlockerRejectsFocusStealing()
@@ -6297,6 +6314,8 @@ void TestNoninteractiveWindowActivationBlockerRejectsFocusStealing()
     {
         Require(localBlocker.ProtectedTopLevelWindowCount() >= 1u, "no-activation guard records protected top-level windows");
         Require(localBlocker.BlockedActivationCount() >= 1u, "no-activation guard records rejected activation attempts");
+        Require(localBlocker.RecordedEventCount() >= 1u && localBlocker.RecordedEvent(0u).window != nullptr,
+                "no-activation guard records the window of the first refused transfer");
     }
 }
 
@@ -7499,6 +7518,8 @@ void TestWindowHostRetriesAFailedRecreationWithoutInvalidation()
     window.Host().DebugSetNextSizeResourceFailureForTest(2u, E_FAIL);
     const uint64_t resizes = window.Host().DebugGetResizeCount();
     Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 360, 240, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "the window grows");
+    // W3.6: a paint renders at once only with a frame-latency credit (else it defers to the next paced frame); take one first.
+    Require(AwaitFrameCreditForTest(window.Host()), "the host takes a frame credit");
     Require(UpdateWindow(window.Hwnd()) != FALSE, "the resize paints now");
     Require(window.Host().DebugGetResizeCount() == resizes + 1u, "the paint resized the swap chain");
     const uint64_t fullPresents = window.Host().DebugGetFullPresentAttemptCount();
@@ -7565,6 +7586,25 @@ void TestWindowHostRecoveryRetryBacksOffOnTheDeclaredSchedule()
     Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 16u, "after a present the next loss retries one frame later again");
     window.Host().DebugAdvanceRecoveryRetryClockForTest(16u);
     Require(UpdateWindow(window.Hwnd()) != FALSE && SUCCEEDED(window.Host().DebugGetLastPresentResult()), "and recovers");
+
+    // A succeeding present status such as DXGI_STATUS_OCCLUDED on an HwndSwapChain still proves recovery and resets backoff.
+    const auto clearPresentSeam = wil::scope_exit([]() noexcept { DxUi::Detail::SetNextPresentResultForTest(S_OK); });
+    window.Host().DebugSimulateDeviceLoss();
+    paintIntoPersistentLoss();
+    Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 16u, "first loss before occluded recovery arms one frame");
+    window.Host().DebugAdvanceRecoveryRetryClockForTest(16u);
+    paintIntoPersistentLoss();
+    Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 32u, "second loss before occluded recovery doubles the delay");
+    window.Host().DebugAdvanceRecoveryRetryClockForTest(32u);
+    DxUi::Detail::SetNextPresentResultForTest(DXGI_STATUS_OCCLUDED);
+    Require(UpdateWindow(window.Hwnd()) != FALSE, "the retry paints under an occluded present");
+    Require(window.Host().DebugGetLastPresentResult() == DXGI_STATUS_OCCLUDED && window.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u,
+            "the occluded present completes without keeping a retry armed");
+    window.Host().DebugSimulateDeviceLoss();
+    paintIntoPersistentLoss();
+    Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 16u, "after an occluded present the next loss retries one frame later again");
+    window.Host().DebugAdvanceRecoveryRetryClockForTest(16u);
+    Require(UpdateWindow(window.Hwnd()) != FALSE && SUCCEEDED(window.Host().DebugGetLastPresentResult()), "and recovers after the occluded cycle");
 }
 
 // Brushes belong to the device context, so resizing the swap chain keeps them; only a device change clears them.
@@ -7840,6 +7880,120 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestWindowHostDeviceCreationPreservesHandledNativeExceptions);
     DXUI_RUN_TEST(TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnWarp);
     DXUI_RUN_TEST(TestWindowHostPresentedFrameAfterPartialPresentsIsCurrentOnHardware);
+    DXUI_RUN_TEST(TestPartialPresentBufferHistoryOnWarp);
+    DXUI_RUN_TEST(TestPartialPresentBufferHistoryOnHardware);
+    DXUI_RUN_TEST(TestPartialPresentFx1CaretFlipOnWarp);
+    DXUI_RUN_TEST(TestPartialPresentFx1CaretFlipOnHardware);
+    DXUI_RUN_TEST(TestPartialPresentClipIsExactAtFractionalScales);
+    DXUI_RUN_TEST(TestPartialPresentSolidShadowRegionEqualsWholeFrame);
+    DXUI_RUN_TEST(TestPartialPresentDisclosureChevronStaysInItsReach);
+    DXUI_RUN_TEST(TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameAfterAnUnseenRelease);
+    DXUI_RUN_TEST(TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation);
+    DXUI_RUN_TEST(TestPartialPresentRandomCellSequencesMatchAModel);
+    DXUI_RUN_TEST(TestPartialPresentTwoHostsOnOneThreadKeepTheirOwnImages);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameReasonsCountOnce);
+    DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives);
+    DXUI_RUN_TEST(TestPartialPresentTransparentContentInCompositionMode);
+    DXUI_RUN_TEST(TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle);
+    DXUI_RUN_TEST(TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint);
+    DXUI_RUN_TEST(TestPartialPresentVerifierLeavesThePresentedImageAsWithoutIt);
+    DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAReferencePaintIsDropped);
+    DXUI_RUN_TEST(TestPartialPresentVerifierSkipsContentAnimatingFromTheClock);
+    DXUI_RUN_TEST(TestPartialPresentScatteredClipDependentDrawingsMatchWholeFramesInHwndMode);
+    DXUI_RUN_TEST(TestPartialPresentScatteredClipDependentDrawingsMatchWholeFramesInCompositionMode);
+    DXUI_RUN_TEST(TestInvalidationDutyTreeProgrammaticChangesReachThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyGridProgrammaticChangesReachThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyUiAutomationActionsReachThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyRichTextEditorCodeTokenizerReachesThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyTooltipLayerInAControlTreeReachesThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyTooltipLayerInAControlTreeEveryMethodReachesThePresentedImage);
+    DXUI_RUN_TEST(TestInvalidationDutyUnchangedCallsPresentNoFrame);
+    DXUI_RUN_TEST(TestInvalidationDutyRichTextEditorSourceEditReenteredFromCaptureReleaseReachesThePresentedImage);
+    DXUI_RUN_TEST(TestPresentationModeAlphaRecoveryIsExact);
+    DXUI_RUN_TEST(TestPresentationModeImageComparisonClassifiesPixels);
+    DXUI_RUN_TEST(TestPresentationModeScopeAnchorsResolve);
+    DXUI_RUN_TEST(TestPresentationModeComparisonOnWarp);
+    DXUI_RUN_TEST(TestPresentationModeComparisonOnHardware);
+    DXUI_RUN_TEST(TestFramePacingWaitableSemanticsOnWarp);
+    DXUI_RUN_TEST(TestFramePacingIdleArmsNothing);
+    DXUI_RUN_TEST(TestFramePacingHideDuringArmedWaitWakesNothing);
+    DXUI_RUN_TEST(TestFramePacingTenSkippedPresentsNeverDeadlock);
+    DXUI_RUN_TEST(TestFramePacingFx10SweepPresentsOnlyWithCredit);
+    DXUI_RUN_TEST(TestFramePacingResizePresentsOnlyAtTheNewSize);
+    DXUI_RUN_TEST(TestFramePacingRejectsStaleFrames);
+    DXUI_RUN_TEST(TestFramePacingSynchronousRendersBuildNoLatency);
+    DXUI_RUN_TEST(TestFramePacingCaptureNeitherTakesNorNeedsCredit);
+    DXUI_RUN_TEST(TestFramePacingStalledCompositorDefersWithoutPresenting);
+    DXUI_RUN_TEST(TestFramePacingSampleTimeIsTheTargetTime);
+    DXUI_RUN_TEST(TestFramePacingEmbeddedHostOwnsNoPacer);
+    DXUI_RUN_TEST(TestFramePacingDetachFuzz);
+    DXUI_RUN_TEST(TestFramePacingFailedPresentKeepsTheCredit);
+    DXUI_RUN_TEST(TestFramePacingSuccessStatusKeepsTheCredit);
+    DXUI_RUN_TEST(TestFramePacingOutOfRangeTargetDoesNotFreezeTime);
+    DXUI_RUN_TEST(TestFramePacingCreditSeamKeepsDeferredPaint);
+    DXUI_RUN_TEST(TestFramePacingCancelRaceKeepsTheUnit);
+    DXUI_RUN_TEST(TestFramePacingForeignMessagePumpKeepsPainting);
+    DXUI_RUN_TEST(TestFramePacingUnpresentedRenderPublishesNothing);
+    DXUI_RUN_TEST(TestPopupShowRendersTheFirstFrameOnce);
+    DXUI_RUN_TEST(TestPopupShowRendersAgainAfterAChangeBeforeTheShow);
+    DXUI_RUN_TEST(TestPopupShowAgainAfterHideRendersAsBefore);
+    DXUI_RUN_TEST(TestSharedDeviceStackKeptAcrossEmbeddedOnlyMenuSessions);
+    DXUI_RUN_TEST(TestSharedDeviceStackReleasedAtLastDetachWithoutEmbeddedHost);
+    DXUI_RUN_TEST(TestSharedDeviceStackReleasedWithTheLastEmbeddedHost);
+    DXUI_RUN_TEST(TestSharedDeviceStackDeviceLossWhileIdle);
+    DXUI_RUN_TEST(TestSharedDeviceStackRegistryRowCountsAndDrops);
+    DXUI_RUN_TEST(TestSharedDeviceStackNativeHostUnaffected);
+    DXUI_RUN_TEST(TestSharedDeviceStackReleasedAfterIdle);
+    DXUI_RUN_TEST(TestSharedDeviceStackReopenBeforeIdleCreatesNoDevice);
+    DXUI_RUN_TEST(TestSharedDeviceStackReopenAfterIdleCreatesOneDevice);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleKeptWhileNativeHostAttached);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleDeadlineCancelled);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleArmsOncePerIdlePeriod);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleDeadlineAtNativeAttach);
+    DXUI_RUN_TEST(TestSharedDeviceStackIdleReleaseMemoryOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryMinimizedWindowWithinBudgetOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryRestorePresentsAWholeFrame);
+    DXUI_RUN_TEST(TestVideoMemoryRestoreToAnotherSize);
+    DXUI_RUN_TEST(TestVideoMemoryDpiChangeWhileMinimized);
+    DXUI_RUN_TEST(TestVideoMemoryDeviceLossWhileMinimized);
+    DXUI_RUN_TEST(TestVideoMemoryRestoreFailureRetries);
+    DXUI_RUN_TEST(TestVideoMemoryOtherHostKeepsTheDeviceUntrimmed);
+    DXUI_RUN_TEST(TestVideoMemoryPopupAfterMinimizeRendersOnce);
+    DXUI_RUN_TEST(TestVideoMemoryWarpReportsNoVideoMemory);
+    DXUI_RUN_TEST(TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryStatedLimitsOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryTextureCapAndIdleTrimOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryReleaseStepsOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryRemainderOwnerOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryKeptBySceneOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryUnseenBesideShownWindowsReturnsItsChainOnHardware);
+    DXUI_RUN_TEST(TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce);
+    DXUI_RUN_TEST(TestVideoMemoryShowAfterHideCost);
+    DXUI_RUN_TEST(TestVideoMemoryCompositionCommitFailureRetries);
+    DXUI_RUN_TEST(TestVideoMemoryMessageOrdersPresentWholeFrames);
+    DXUI_RUN_TEST(TestVideoMemoryIdleWhileUnseen);
+    DXUI_RUN_TEST(TestVideoMemoryHideFromPaintReleasesAfterTheFrame);
+    DXUI_RUN_TEST(TestVideoMemoryTeardownFromPaintWaitsForTheFrame);
+    DXUI_RUN_TEST(TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses);
+    DXUI_RUN_TEST(TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware);
+    DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnHardware);
+    DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnWarp);
+    DXUI_RUN_TEST(TestFramePacingSampleTimeIsTargetTimeOnHardware);
+    DXUI_RUN_TEST(TestPointerPacingIdleMoveDispatchesAtOnce);
+    DXUI_RUN_TEST(TestPointerPacingAtMostOneDispatchPerPresentedFrame);
+    DXUI_RUN_TEST(TestPointerPacingSecondMoveRendersTheOwedFrameFirst);
+    DXUI_RUN_TEST(TestPointerPacingPendingMoveIsDispatchedBeforeTick);
+    DXUI_RUN_TEST(TestPointerPacingEveryFlushingMessageSeesTheLatestPosition);
+    DXUI_RUN_TEST(TestPointerPacingButtonDownSeesTheLatestPosition);
+    DXUI_RUN_TEST(TestPointerPacingCursorAnswersTheLatestPoint);
+    DXUI_RUN_TEST(TestPointerPacingUnpacedHiddenAndStalledHostsBoundTheWait);
+    DXUI_RUN_TEST(TestPointerPacingNestedDeliveryNeverRendersReentrantly);
+    DXUI_RUN_TEST(TestPointerPacingReleasedChainFlushesByIdentity);
+    DXUI_RUN_TEST(TestPointerPacingKeyboardIsNotCoalesced);
+    DXUI_RUN_TEST(TestPointerPacingInputToPresentOnHardware);
     DXUI_RUN_TEST(TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLoss);
     DXUI_RUN_TEST(TestDxUiTypographyMapsFontRolesToSegoeUiVariableFamilies);
     DXUI_RUN_TEST(TestWindowHostKeyboardInputMarksFocusVisible);

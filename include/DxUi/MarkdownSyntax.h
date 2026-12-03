@@ -1,5 +1,6 @@
 #pragma once
 #include <DxUi/RichDocument.h>
+#include <DxUi/RichRecords.h>
 #include <array>
 #include <optional>
 #include <span>
@@ -149,20 +150,16 @@ enum class MarkdownInlineKind
 // Resolved inline values, with original spelling retained in Source(). Indices
 // are revision-local. source encloses delimiters and any stripped line prefixes;
 // value/destination/title are semantic values, not an editing coordinate map.
+// A record read from MarkdownSyntax::Inlines(): its views borrow from the parse.
 struct MarkdownInline
 {
-    MarkdownInline() : value(0u, L' '), destination(0u, L' '), title(0u, L' '), filteredHtmlOpeners(0u)
-    {
-    }
-    MarkdownInline(const MarkdownInline&)            = default;
-    MarkdownInline& operator=(const MarkdownInline&) = default;
     MarkdownInlineKind kind{};
     MarkdownRange source;
     std::size_t firstChild = MarkdownNoNode, nextSibling = MarkdownNoNode;
-    std::wstring value, destination, title;
+    std::wstring_view value, destination, title;
     // UTF-16 offsets in an opaque Html value whose '<' is filtered by GFM.
     // This is the tagfilter extension, not an HTML sanitizer or execution API.
-    std::vector<std::size_t> filteredHtmlOpeners;
+    RecordSequence<std::size_t> filteredHtmlOpeners;
     bool wiki = false; // Destination is an unresolved application-owned wiki target.
 };
 // Optional extension metadata does not enlarge every ordinary inline node.
@@ -170,16 +167,12 @@ struct MarkdownFootnoteReference
 {
     std::size_t inlineNode{}, footnote = MarkdownNoNode, occurrence{};
 };
+// A record read from MarkdownSyntax::Footnotes(): its views borrow from the parse.
 struct MarkdownFootnote
 {
-    MarkdownFootnote() : label(0u, L' '), references(0u)
-    {
-    }
-    MarkdownFootnote(const MarkdownFootnote&)            = default;
-    MarkdownFootnote& operator=(const MarkdownFootnote&) = default;
-    std::wstring label; // Normalized identity; exact spelling stays in Source().
+    std::wstring_view label; // Normalized identity; exact spelling stays in Source().
     std::size_t definition = MarkdownNoNode, ordinal{};
-    std::vector<std::size_t> references; // Final dense inline indexes, reachable reading order.
+    RecordSequence<std::size_t> references; // Final dense inline indexes, reachable reading order.
 };
 // Tree indices are revision-local; identities belong to DocumentIdentity().
 // Container source ranges include their prefixes and overlap their descendants.
@@ -198,20 +191,13 @@ struct MarkdownEmptyLine
     std::size_t insertion{}, owner{};
     unsigned indent{};
 };
+// A record read from MarkdownSyntax::Nodes(): its line sequence borrows from the parse.
 struct MarkdownNode
 {
-    // MSVC Debug's default/move vector constructors are noexcept but allocate
-    // iterator proxies. Empty-size/copy construction is fallible, so allocation
-    // injection can unwind staging rather than terminating the process.
-    MarkdownNode() : lines(0u)
-    {
-    }
-    MarkdownNode(const MarkdownNode&)            = default;
-    MarkdownNode& operator=(const MarkdownNode&) = default;
     MarkdownBlock block;
     std::uint64_t identity{};
     std::size_t parent = MarkdownNoNode, firstChild = MarkdownNoNode, nextSibling = MarkdownNoNode;
-    std::vector<MarkdownContentLine> lines;
+    RecordSequence<MarkdownContentLine> lines;
     MarkdownRange label, destination, title;
     unsigned listStart{}, contentIndent{}, htmlType{};
     wchar_t listMarker{};
@@ -222,6 +208,12 @@ struct MarkdownNode
     bool tableHeader{};
     MarkdownFrontMatterKind frontMatterKind{};
 };
+namespace Detail
+{
+struct MarkdownSyntaxAccess;
+// Library-private block-shared storage of a parse; the public records above are computed from it when read.
+struct MarkdownStorage;
+} // namespace Detail
 struct MarkdownBlockStatistics
 {
     // Prefix metadata/cursor visits and container closure visits. These are
@@ -285,15 +277,16 @@ public:
     static constexpr std::size_t MaximumNodeRecords  = 32768u;
     MarkdownSyntax(const MarkdownSyntax&)            = delete;
     MarkdownSyntax& operator=(const MarkdownSyntax&) = delete;
-    std::wstring_view Source() const noexcept;
+    // The exact source, read unit by unit or by range; not one contiguous string (API revision 6).
+    TextSequence Source() const noexcept;
     std::uint64_t Revision() const noexcept;
     MarkdownProfile Profile() const noexcept;
     MarkdownExtensions Extensions() const noexcept;
-    const std::vector<MarkdownBlock>& Blocks() const noexcept;
+    RecordSequence<MarkdownBlock> Blocks() const noexcept;
     // Node zero is the document. Follow firstChild/nextSibling for source order;
     // finalizing reference definitions can append nodes after their siblings.
-    const std::vector<MarkdownNode>& Nodes() const noexcept;
-    std::span<const MarkdownEmptyLine> EmptyLines() const noexcept;
+    RecordSequence<MarkdownNode> Nodes() const noexcept;
+    RecordSequence<MarkdownEmptyLine> EmptyLines() const noexcept;
     std::uint64_t DocumentIdentity() const noexcept;
     MarkdownBlockStatistics BlockStatistics() const noexcept;
     MarkdownInlineStatistics InlineStatistics() const noexcept;
@@ -301,17 +294,24 @@ public:
     // result. The effective envelope expands to complete physical lines.
     std::optional<MarkdownSourceRegion> SourceRegion() const noexcept;
     std::size_t SourceRegionNode() const noexcept;
-    const std::vector<MarkdownLexeme>& Lexemes() const noexcept;
+    RecordSequence<MarkdownLexeme> Lexemes() const noexcept;
     // Dense semantic forest rooted by each leaf's firstInline. Opaque HTML
     // blocks also have an Html value. Retired delimiter/bracket shells are gone.
-    const std::vector<MarkdownInline>& Inlines() const noexcept;
-    std::span<const MarkdownDiagnostic> Diagnostics() const noexcept;
-    std::span<const MarkdownFootnote> Footnotes() const noexcept;
-    std::span<const MarkdownFootnoteReference> FootnoteReferences() const noexcept;
-    const MarkdownFootnoteReference* FootnoteReferenceFor(std::size_t inlineNode) const noexcept;
-    std::wstring_view Slice(MarkdownRange range) const;
+    RecordSequence<MarkdownInline> Inlines() const noexcept;
+    RecordSequence<MarkdownDiagnostic> Diagnostics() const noexcept;
+    RecordSequence<MarkdownFootnote> Footnotes() const noexcept;
+    RecordSequence<MarkdownFootnoteReference> FootnoteReferences() const noexcept;
+    std::optional<MarkdownFootnoteReference> FootnoteReferenceFor(std::size_t inlineNode) const noexcept;
+    // A view into the parse when the range lies in one stored piece, otherwise assembled in buffer. Either way it stays
+    // valid while the parse and buffer do. An invalid range is a contract failure; TrySlice reports it instead.
+    std::wstring_view Slice(MarkdownRange range, std::wstring& buffer) const;
+    // A view of a range inside one top-level block (the own range of any node other than the document, of any inline,
+    // content line or lexeme): the parse stores no range across top-level blocks contiguously, so such a range is a
+    // contract failure (E_BOUNDS); use Slice(range, buffer) for a selection or any range a caller computes. An empty
+    // range is accepted at every offset in [0, Source().size()]; a reversed or out-of-range one is E_INVALIDARG.
+    std::wstring_view SliceInBlock(MarkdownRange range) const;
     std::wstring_view LexemeValue(std::size_t index) const;
-    [[nodiscard]] SourceResult TrySlice(MarkdownRange range, std::wstring_view& result) const noexcept;
+    [[nodiscard]] SourceResult TrySlice(MarkdownRange range, std::wstring& buffer, std::wstring_view& result) const noexcept;
     [[nodiscard]] SourceResult TryLexemeValue(std::size_t index, std::wstring_view& result) const noexcept;
     [[nodiscard]] SourceResult TryLexemeSourceAnchor(std::size_t index, std::size_t valueOffset, bool trailing, std::size_t& result) const noexcept;
     // Text has source-backed interior ACPs; transformed values have explicit
@@ -320,39 +320,32 @@ public:
     std::size_t LexemeSourceAnchor(std::size_t index, std::size_t valueOffset, bool trailing = false) const;
 
 private:
-    explicit MarkdownSyntax(std::wstring_view source,
+    explicit MarkdownSyntax(std::shared_ptr<const Detail::MarkdownStorage> storage,
                             std::uint64_t revision,
                             MarkdownProfile profile,
                             MarkdownExtensions extensions,
-                            std::optional<MarkdownSourceRegion> sourceRegion);
+                            std::optional<MarkdownSourceRegion> sourceRegion,
+                            std::uint64_t documentIdentity);
     explicit MarkdownSyntax(std::shared_ptr<const MarkdownSyntax> parsedDataOwner,
                             std::uint64_t revision,
                             MarkdownProfile profile,
                             MarkdownExtensions extensions,
                             std::uint64_t documentIdentity);
-    std::wstring _source;
+    // Immutable block-shared storage (W7.1); an adopted wrapper reads its owner's.
+    std::shared_ptr<const Detail::MarkdownStorage> _storage;
     std::uint64_t _revision{};
     MarkdownProfile _profile{};
     MarkdownExtensions _extensions{};
-    std::vector<MarkdownBlock> _blocks;
-    std::vector<MarkdownLexeme> _lexemes;
-    std::vector<MarkdownNode> _nodes;
-    std::vector<MarkdownEmptyLine> _emptyLines;
-    std::vector<MarkdownInline> _inlines;
-    std::vector<MarkdownDiagnostic> _diagnostics;
-    std::vector<MarkdownFootnote> _footnotes;
-    std::vector<MarkdownFootnoteReference> _footnoteReferences;
     std::uint64_t _documentIdentity{};
-    MarkdownBlockStatistics _blockStatistics;
-    MarkdownInlineStatistics _inlineStatistics;
     std::optional<MarkdownSourceRegion> _sourceRegionRequest;
     // A borrowed parse wrapper owns no AST/string data. Its sole owner is an
     // original parsed result, never another wrapper; revision and document
     // identity remain local to the adopting parser.
     std::shared_ptr<const MarkdownSyntax> _parsedDataOwner;
     [[nodiscard]] const MarkdownSyntax& ParsedData() const noexcept;
-    std::size_t _sourceRegionNode = MarkdownNoNode;
+    [[nodiscard]] const Detail::MarkdownStorage& Storage() const noexcept;
     friend class MarkdownParser;
+    friend struct Detail::MarkdownSyntaxAccess;
 };
 
 enum class MarkdownPreparationStatus

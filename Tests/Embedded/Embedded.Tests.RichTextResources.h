@@ -12,6 +12,7 @@
 #include "Support.Tests.RichTextExport.h"
 #include "Support.Tests.SemanticDiagrams.h"
 #include "Support.Tests.SemanticSourceBlock.h"
+#include "Support.Tests.TextCopy.h"
 #include <DxUi/RichSemanticDocument.h>
 #include <DxUi/RichTextCommands.h>
 #include <type_traits>
@@ -60,8 +61,9 @@ static void TestRichExportAllocationFailures()
     }
     const auto document =
         RichSemanticDocumentTests::Build(L"# Caf\u00e9\n\n1. **one**\n2. [two](https://example.test) [go](#caf%C3%A9)\n", MarkdownProfile::RichMarkdown);
-    const std::wstring source(document->Syntax()->Source());
-    const std::wstring display(document->Map().Display());
+    std::wstring source(0u, L' ');
+    document->Syntax()->Source().CopyTo(source);
+    const std::wstring display = TextCopy(document->Map().Display());
     size_t requests{};
     {
         const auto oldCounting = countAllocations;
@@ -1926,7 +1928,7 @@ static void TestFootnoteBlockAllocationFailures(bool trace = false)
             return value;
         },
             [&](auto& value) { value.Begin(syntax); },
-            [](const auto& value) { return value->Map().Source(); },
+            [](const auto& value) { return value->Syntax()->Source(); },
             source);
     }
     std::cout << "note block/binding parser/semantic scenarios=10 measuredRequests=" << total << " heldSourcePreserved=1\n";
@@ -2183,9 +2185,9 @@ static void TestSemanticDiagramAllocationFailures(bool trace = false)
         const auto old = builder.Published();
         builder.Begin(pendingSyntax);
         begin(builder);
-        Check(builder.Published() == old && old->Map().Source() == L"previous", "native semantic staging retains the previous publication");
+        Check(builder.Published() == old && old->Syntax()->Source() == L"previous", "native semantic staging retains the previous publication");
         finishSemantic(builder);
-        Check(builder.Published()->Map().Source() == source && old->Map().Source() == L"previous", "native semantic source publishes exactly");
+        Check(builder.Published()->Syntax()->Source() == source && old->Syntax()->Source() == L"previous", "native semantic source publishes exactly");
         {
             const auto oldFailure = failAllocationAfter;
             const auto restore    = wil::scope_exit([=]() noexcept { failAllocationAfter = oldFailure; });
@@ -2836,7 +2838,7 @@ static void TestRichFrontMatterAllocationFailureAtomicity(bool trace = false)
         beginProperties(builder);
         Check(builder.Published() == oldSemantic, "metadata semantic staging retains the old publication");
         finishSemantic(builder);
-        Check(builder.Published()->Syntax() == syntax && builder.Published()->Map().Source() == source && oldSemantic->Map().Source() == L"previous",
+        Check(builder.Published()->Syntax() == syntax && builder.Published()->Syntax()->Source() == source && oldSemantic->Syntax()->Source() == L"previous",
               "semantic metadata and missing-fence help preserve source and held publication");
         semanticTotal += semanticRequests;
     }
@@ -3040,7 +3042,7 @@ static void TestEmbeddedFootnoteResolutionAndSourceEdits(GraphicsFixture& gpu)
         const auto semantic = editor->GetAcknowledgedSemanticDocument(view.Controls());
         if (semantic)
             FootnoteResolutionTests::CheckSemantic(*semantic, Check);
-        return semantic && semantic->Syntax() == syntax && semantic->Map().Source() == syntax->Source() && ! view.Controls().GetHwnd();
+        return semantic && semantic->Syntax() == syntax && semantic->Syntax()->Source() == syntax->Source() && ! view.Controls().GetHwnd();
     },
                                                  Check);
     FootnoteResolutionTests::ExerciseNavigation(
@@ -3493,7 +3495,7 @@ static void TestEmbeddedFlowchartRenderingAndFallbacks(GraphicsFixture& gpu)
         Check(syntax != nullptr, "embedded diagram source preparation completes");
         NativeFlowchartTests::CheckFencedSource(*syntax, scenario, Check);
         const auto semantic = editor->GetAcknowledgedSemanticDocument(view.Controls());
-        Check(semantic && semantic->Syntax() == syntax && semantic->Map().Source() == source && editor->GetText() == source && ! editor->CanUndo() &&
+        Check(semantic && semantic->Syntax() == syntax && semantic->Syntax()->Source() == source && editor->GetText() == source && ! editor->CanUndo() &&
                   ! view.Controls().GetHwnd(),
               "embedded graph rendering/fallback preserves source and history without a control HWND");
         Check(scenario.outcome == RichText::Detail::FlowchartOutcome::Prepared ? ! RichText::Detail::SemanticExtensionAccess::Diagrams(*semantic).empty()

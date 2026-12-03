@@ -1,11 +1,10 @@
 #pragma once
 // FX12 Dense screen (plan W0.4): 2,000 controls filling 1920x1080 DIP (3840x2160 at 192 DPI in variant uhd-192dpi), a
 // 10,000-control scrolling form (variant form-10k), and the dense screen using 120 distinct text-format keys (variant
-// typography-120). Variants form-layout (200 rows) and form-layout-10k (2,000 rows) arrange the form's rows with the
-// library's FlexPanels (W6.2), with two more phases: a label that grows and shrinks, and a column width change. Full frames,
-// one hover change, one label text change and wheel scrolling. G5 (full-frame CPU and GPU
-// time at 4K) is a hardware timing verdict and stays "not measured" in WARP receipts; they record the work of each frame
-// and the scene's tracked bytes, from which per-control memory follows (G13).
+// typography-120). Variants form-layout (200 rows) and form-layout-10k (2,000 rows; form-layout-10k-uhd at 3840x2160 and
+// 192 DPI) arrange the form's rows with the library's FlexPanels (W6.2), with two more phases: a label that grows and shrinks, and a column width change. Full
+// frames, one hover change, one label text change and wheel scrolling. G5 (full-frame CPU and GPU time at 4K) is a hardware timing verdict and stays "not
+// measured" in WARP receipts; they record the work of each frame and the scene's tracked bytes, from which per-control memory follows (G13).
 #include "Embedded.Tests.PerformanceFixture.h"
 
 #include <format>
@@ -38,6 +37,8 @@ inline constexpr std::array kVariants{
     Variant{"form-layout", 1920u, 1080u, 96.0f, false, false},
     // 2,000 rows (10,000 controls) laid out by the library: G15 and the W6.2, W6.3 and W4.8 baselines at full size.
     Variant{"form-layout-10k", 1920u, 1080u, 96.0f, false, true},
+    // form-layout-10k at 3840x2160 and 192 DPI, the same DIP layout: the hardware attribution receipt (W0.7).
+    Variant{"form-layout-10k-uhd", 3840u, 2160u, 192.0f, true, true},
 };
 inline constexpr size_t kWarm  = 0u;
 inline constexpr size_t kFull  = 1u;
@@ -46,6 +47,7 @@ inline constexpr size_t kValue = 3u;
 inline constexpr size_t kWheel = 4u;
 inline constexpr size_t kSize  = 5u;
 inline constexpr size_t kWidth = 6u;
+inline constexpr size_t kMove  = 7u;
 inline constexpr std::array kPhases{
     Phase{"warm", 3u, PhaseKind::Warmup, "an unchanged frame, then the pointer moves onto the first and the second hover button"},
     Phase{"full", 4u, PhaseKind::Measured, "ControlHost::Invalidate with nothing changed: a full frame"},
@@ -57,6 +59,8 @@ inline constexpr std::array kPhases{
           "one wheel notch down over the form (form-10k); the dense screen has nothing to scroll, so its frames are unchanged"},
     Phase{"size", 4u, PhaseKind::Measured, "one Label's text grows and shrinks, moving its row (form-layout variants; elsewhere unchanged frames)"},
     Phase{"width", 4u, PhaseKind::Measured, "the form column narrows by 40 DIP and widens back (form-layout variants; elsewhere unchanged frames)"},
+    // W6.3: position-only moves. typography-120 holds 500 typed Labels: its two steps make 1,000 moves.
+    Phase{"move", 2u, PhaseKind::Measured, "every dense-screen Label moves 1 DIP right, then back, its size unchanged (form variants: unchanged frames)"},
 };
 inline constexpr std::array kSources{std::string_view("Tests/Embedded/Embedded.Tests.PerformanceFixtureFx12.h")};
 
@@ -100,7 +104,7 @@ public:
             BuildForm(*root, width, height);
         else if (context.variant.name == "form-layout")
             BuildFormLayout(*root, width, height, kFormLayoutRows);
-        else if (context.variant.name == "form-layout-10k")
+        else if (context.variant.name == "form-layout-10k" || context.variant.name == "form-layout-10k-uhd")
             BuildFormLayout(*root, width, height, kFormRows);
         else
             BuildDense(*root, width, height, context.variant.name == "typography-120");
@@ -139,6 +143,16 @@ public:
                     D2D1_RECT_F bounds = _column->GetBounds();
                     bounds.right       = _columnRight - (step % 2u == 0u ? 40.0f : 0.0f);
                     _column->SetBounds(bounds);
+                }
+                break;
+            case kMove:
+                for (DxUi::Label* label : _denseLabels)
+                {
+                    D2D1_RECT_F bounds = label->GetBounds();
+                    const float offset = step % 2u == 0u ? 1.0f : -1.0f;
+                    bounds.left += offset;
+                    bounds.right += offset;
+                    label->SetBounds(bounds);
                 }
                 break;
             default: break;
@@ -193,6 +207,7 @@ private:
                     }
                     if (! _valueLabel)
                         _valueLabel = label;
+                    _denseLabels.push_back(label);
                     control = label;
                     break;
                 }
@@ -316,6 +331,7 @@ private:
     }
 
     TinyTreeModel _tinyTree;
+    std::vector<DxUi::Label*> _denseLabels;
     DxUi::ScrollPanel* _scroll = nullptr;
     DxUi::Label* _valueLabel   = nullptr;
     DxUi::Label* _sizeLabel    = nullptr;
@@ -331,11 +347,12 @@ inline constexpr Definition kDefinition{
     .scenario   = "Variants default and uhd-192dpi: 2,000 controls (a 40 x 50 grid of cells cycling three Labels, Button, Checkbox, Toggle, ProgressBar, "
                   "Slider) filling 1920x1080 DIP, at 1920x1080 and 96 DPI or at 3840x2160 and 192 DPI. typography-120: the same screen with a two-row "
                   "Tree in place of every eighth cell's Label and every Label and Tree typed by one of 120 distinct (size, weight) typographies. form-10k: "
-                  "10,000 controls in one ScrollPanel, 2,000 rows of Label, TextField, Checkbox, Toggle and Button, absolutely positioned. form-layout and "
-                  "form-layout-10k: "
+                  "10,000 controls in one ScrollPanel, 2,000 rows of Label, TextField, Checkbox, Toggle and Button, absolutely positioned. form-layout, "
+                  "form-layout-10k and form-layout-10k-uhd (3840x2160, 192 DPI): "
                   "the same rows (200 or 2,000) arranged by the library, a column FlexPanel of 100-row section FlexPanels of row FlexPanels inside the "
                   "ScrollPanel. Reduced motion. Phases: "
-                  "full frames, one hover change, one Label text change, wheel scrolling, a Label that grows and shrinks, a column width change. Per-control "
+                  "full frames, one hover change, one Label text change, wheel scrolling, a Label that grows and shrinks, a column width change, every "
+                  "dense-screen Label moved 1 DIP and back (W6.3). Per-control "
                   "memory is the built sample's tracked live bytes over "
                   "the control count. G5 is a hardware timing verdict: not measured here.",
     .budgets    = kBudgets,

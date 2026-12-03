@@ -1,5 +1,6 @@
 #pragma once
 #include "DxUi.MarkdownLabels.h"
+#include "DxUi.MarkdownStorage.h"
 #include "DxUi.MarkdownUnicodeData.h"
 #include "DxUi.MarkdownWork.h"
 #include "DxUi.TextElements.h"
@@ -19,32 +20,6 @@ namespace DxUi::RichText::Detail
 #if DXUI_ENABLE_DIAGNOSTICS
 inline thread_local std::size_t testMathOwnershipProbeWork{};
 #endif
-// Incremental parse reuse (plan item W7.2). A link reference definition as resolution sees it: the first definition of
-// each normalized label, in label order. Two parses resolve every link alike exactly when these lists are equal.
-struct MarkdownReferenceValue
-{
-    MarkdownReferenceValue() : label(0u, L' '), destination(0u, L' '), title(0u, L' ')
-    {
-    }
-    std::wstring label, destination, title;
-    bool operator==(const MarkdownReferenceValue&) const = default;
-};
-// A closed top-level subtree the block pass imported from the previous parse: new node indices [first, first + count)
-// are old indices [oldFirst, oldFirst + count), and its source moved from oldSource to newSource.
-struct MarkdownImportedSubtree
-{
-    std::size_t first = MarkdownNoNode, count{}, oldFirst{}, oldSource{}, newSource{};
-};
-// What an incremental inline pass may copy from: the previous parse's nodes and inlines, its effective definitions and
-// the inline staging of each of its leaves, and the imported subtrees in node order.
-struct MarkdownInlineReuse
-{
-    const std::vector<MarkdownNode>* oldBlocks{};
-    const std::vector<MarkdownInline>* oldInlines{};
-    const std::vector<MarkdownReferenceValue>* oldReferences{};
-    const std::vector<std::uint32_t>* oldLeafStaging{};
-    const std::vector<MarkdownImportedSubtree>* subtrees{};
-};
 // Owned Unicode inline recognizer. The block pass must finish before global
 // references are collected. No decoding is applied inside code or raw HTML.
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
@@ -63,9 +38,9 @@ class MarkdownInlines
     std::size_t _wikiScanned = 0u;
     MarkdownProfile _profile;
     MarkdownExtensions _extensions;
-    std::vector<MarkdownNode>& _blocks;
-    std::vector<MarkdownInline>& _nodes;
-    std::vector<MarkdownFootnote>& _footnotes;
+    std::vector<Detail::MarkdownNodeStaging>& _blocks;
+    std::vector<Detail::MarkdownInlineStaging>& _nodes;
+    std::vector<Detail::MarkdownFootnoteStaging>& _footnotes;
     std::vector<MarkdownFootnoteReference>& _footnoteReferences;
     std::vector<MarkdownDiagnostic>& _diagnostics;
     ReferenceDecoder _referenceDecoder;
@@ -126,14 +101,14 @@ class MarkdownInlines
     std::vector<std::array<std::uint32_t, 9u>> _htmlNext;
     std::array<std::size_t, 4u> _htmlLast{};
     std::wstring _text;
-    // Incremental reuse (W7.2): this parse's effective definitions and per-leaf staging (both carried to the next
-    // parse), the subtree walk of a copied leaf, and the staging copied leaves stand for beyond the nodes they copy.
+    // This parse's effective definitions (carried to the next parse) and the inline records each leaf staged (its share
+    // of the capacity count, W7.1).
     std::vector<MarkdownReferenceValue> _effectiveReferences;
     std::vector<std::uint32_t> _leafStaging;
-    std::vector<std::size_t> _copyStack;
-    std::optional<MarkdownInlineReuse> _reuse;
-    std::size_t _reuseCursor{}, _virtualStaging{}, _leafStart{};
-    bool _reuseActive{};
+    std::size_t _leafStart{};
+    // W7.1 window parse: the definitions and footnote labels are the document's, given before the first Step; the
+    // document-wide footnote numbering is not this pass's.
+    bool _windowMode{};
     std::size_t _blockCursor{}, _referenceCursor{}, _cursor{}, _root = MarkdownNoNode, _tail = MarkdownNoNode;
     std::size_t _delimiterTail = MarkdownNoNode, _delimiterHead = MarkdownNoNode;
     std::size_t _lastLiteral = MarkdownNoNode, _compactCursor{}, _compactCount{};
@@ -234,7 +209,7 @@ class MarkdownInlines
         }
         return result;
     }
-    std::wstring Fragment(const MarkdownNode& block, MarkdownRange range) const
+    std::wstring Fragment(const Detail::MarkdownNodeStaging& block, MarkdownRange range) const
     {
         std::wstring result(0u, L' ');
         for (const auto& line : block.lines)
@@ -299,19 +274,18 @@ class MarkdownInlines
                                                           : 1u)
                              : _offsets[first]};
     }
-    // Staging records for node-capacity admission: the nodes staged so far plus, for each copied leaf, the shells its
-    // parse would have staged beyond the nodes it published, so a copy admits exactly what a full parse admits.
+    // Staging records for node-capacity admission.
     std::size_t Staged() const noexcept
     {
-        return _nodes.size() + _virtualStaging;
+        return _nodes.size();
     }
     void FinishLeafStaging(std::size_t staging) noexcept
     {
         if (_blockCursor < _leafStaging.size())
             _leafStaging[_blockCursor] = static_cast<std::uint32_t>(staging);
     }
-    // W7.2: once the definitions are known, copying is admitted when they resolve every label as the previous parse did.
-    void DecideReuse()
+    // The effective definitions: the first of each label, in label order.
+    void BuildEffectiveReferences()
     {
         _leafStaging.assign(_blocks.size(), 0u);
         for (const auto& reference : _references)
@@ -322,87 +296,6 @@ class MarkdownInlines
                 _effectiveReferences.back().destination = reference.destination;
                 _effectiveReferences.back().title       = reference.title;
             }
-        if (! _reuse || _reuse->subtrees->empty())
-            return;
-        _reuseActive = *_reuse->oldReferences == _effectiveReferences;
-        if (! _reuseActive)
-            ++::DxUi::Detail::Work().rich.markdownInlineFullReparses;
-    }
-    // W7.2: the current block lies in an imported subtree whose old leaf can be copied: returns its old node index.
-    std::size_t ImportedOldBlock() noexcept
-    {
-        if (! _reuseActive)
-            return MarkdownNoNode;
-        const auto& subtrees = *_reuse->subtrees;
-        while (_reuseCursor < subtrees.size() && subtrees[_reuseCursor].first + subtrees[_reuseCursor].count <= _blockCursor)
-            ++_reuseCursor;
-        if (_reuseCursor == subtrees.size() || subtrees[_reuseCursor].first > _blockCursor)
-            return MarkdownNoNode;
-        return subtrees[_reuseCursor].oldFirst + (_blockCursor - subtrees[_reuseCursor].first);
-    }
-    // W7.2: copies the unchanged leaf's inline forest from the previous parse, shifted, instead of scanning its text.
-    // Refuses (the leaf is parsed) for a forest with a footnote reference or source editor, or one that is not a single
-    // contiguous index range of the old dense forest. Indivisible, proportional to the leaf's nodes.
-    bool CopyLeaf(std::size_t oldIndex)
-    {
-        const auto& oldBlocks  = *_reuse->oldBlocks;
-        const auto& oldInlines = *_reuse->oldInlines;
-        if (oldIndex >= oldBlocks.size() || oldBlocks[oldIndex].block.kind != _blocks[_blockCursor].block.kind || oldIndex >= _reuse->oldLeafStaging->size())
-            return false;
-        const auto& subtree = (*_reuse->subtrees)[_reuseCursor];
-        const auto root     = oldBlocks[oldIndex].firstInline;
-        std::size_t low = root, high = root, count = 0u;
-        _copyStack.clear();
-        if (root != MarkdownNoNode)
-            _copyStack.push_back(root);
-        while (! _copyStack.empty())
-        {
-            const auto index = _copyStack.back();
-            _copyStack.pop_back();
-            if (index >= oldInlines.size() || count == oldInlines.size())
-                return false;
-            const auto& node = oldInlines[index];
-            if (node.kind == Kind::FootnoteReference || node.kind == Kind::SourceEditor)
-                return false;
-            ++count;
-            low  = (std::min)(low, index);
-            high = (std::max)(high, index);
-            if (node.firstChild != MarkdownNoNode)
-                _copyStack.push_back(node.firstChild);
-            if (node.nextSibling != MarkdownNoNode)
-                _copyStack.push_back(node.nextSibling);
-        }
-        if (count && high - low + 1u != count)
-            return false;
-        const std::size_t staging = (std::max)(static_cast<std::size_t>((*_reuse->oldLeafStaging)[oldIndex]), count);
-        // A full parse of this leaf stages `staging` records; it fails exactly when they do not all fit.
-        if (_blocks.size() >= MarkdownSyntax::MaximumNodeRecords || Staged() + staging > MarkdownSyntax::MaximumNodeRecords - _blocks.size())
-        {
-            _capacityExceeded = true;
-            return true;
-        }
-        const auto base  = _nodes.size();
-        const auto shift = [&](std::size_t at) noexcept { return subtree.newSource + (at - subtree.oldSource); };
-        for (std::size_t index = low; count && index <= high; ++index)
-        {
-            _nodes.push_back(oldInlines[index]);
-            _previous.push_back(MarkdownNoNode);
-            auto& node        = _nodes.back();
-            node.source.first = shift(node.source.first);
-            node.source.last  = shift(node.source.last);
-            if (node.firstChild != MarkdownNoNode)
-                node.firstChild = base + (node.firstChild - low);
-            if (node.nextSibling != MarkdownNoNode)
-                node.nextSibling = base + (node.nextSibling - low);
-        }
-        _virtualStaging += staging - count;
-        FinishLeafStaging(staging);
-        _blocks[_blockCursor].firstInline = count ? base + (root - low) : MarkdownNoNode;
-        ++_blockCursor;
-        auto& work = ::DxUi::Detail::Work().rich;
-        ++work.markdownInlineLeavesCopied;
-        work.markdownNodesCopied += count;
-        return true;
     }
     std::size_t Append(Kind kind, std::size_t first, std::size_t last, std::wstring_view value = {}, bool mergeText = true)
     {
@@ -2019,7 +1912,7 @@ class MarkdownInlines
             _footnoteReferencesFinal = true;
             return false;
         }
-        if (_footnotes.empty())
+        if (_footnotes.empty() || _windowMode)
             return true;
         if (! _footnoteWalkStarted)
         {
@@ -2094,9 +1987,9 @@ public:
                     std::optional<MarkdownSourceRegion> sourceRegion,
                     MarkdownProfile profile,
                     MarkdownExtensions extensions,
-                    std::vector<MarkdownNode>& blocks,
-                    std::vector<MarkdownInline>& inlines,
-                    std::vector<MarkdownFootnote>& footnotes,
+                    std::vector<Detail::MarkdownNodeStaging>& blocks,
+                    std::vector<Detail::MarkdownInlineStaging>& inlines,
+                    std::vector<Detail::MarkdownFootnoteStaging>& footnotes,
                     std::vector<MarkdownFootnoteReference>& footnoteReferences,
                     std::vector<MarkdownDiagnostic>& diagnostics,
                     ReferenceDecoder decoder)
@@ -2124,14 +2017,40 @@ public:
           _htmlNext(0u),
           _text(0u, L' '),
           _effectiveReferences(0u),
-          _leafStaging(0u),
-          _copyStack(0u)
+          _leafStaging(0u)
     {
     }
-    // W7.2: the previous parse this one may copy unchanged leaves from. Call before the first Step.
-    void EnableReuse(const MarkdownInlineReuse& reuse) noexcept
+    // W7.1 window parse, before the first Step: the document's effective definitions and its sorted footnote labels
+    // resolve this text's links and footnote references; this pass collects none of its own and numbers no footnote.
+    void UseDocumentDefinitions(const std::vector<MarkdownReferenceValue>& references, const std::vector<std::wstring_view>& labels)
     {
-        _reuse = reuse;
+        _windowMode = true;
+        for (const auto& value : references)
+        {
+            _references.emplace_back();
+            _references.back().label       = value.label;
+            _references.back().destination = value.destination;
+            _references.back().title       = value.title;
+        }
+        for (const auto label : labels)
+        {
+            _footnotes.emplace_back();
+            _footnotes.back().label.assign(label);
+        }
+        _referenceCursor      = _blocks.size();
+        _referencesSorted     = true;
+        _footnoteUniqueCursor = _footnoteUniqueCount = _footnotes.size();
+    }
+    // The parsed text grew (W7.1 window extension) before this pass began.
+    void Rebind(std::wstring_view source, std::wstring_view rawSource) noexcept
+    {
+        _source    = source;
+        _rawSource = rawSource;
+    }
+    // Inline records staged by each block node's leaf (0 for other nodes); valid once the pass is complete.
+    const std::vector<std::uint32_t>& LeafStaging() const noexcept
+    {
+        return _leafStaging;
     }
     // Carried to the next parse with the publication (swapped out; the parser holds no further use for them).
     void TakeReuseState(std::vector<MarkdownReferenceValue>& references, std::vector<std::uint32_t>& leafStaging) noexcept
@@ -2189,7 +2108,7 @@ public:
             else
             {
                 _footnotes.resize(_footnoteUniqueCount);
-                DecideReuse();
+                BuildEffectiveReferences();
                 _referencesComplete = true;
             }
             return false;
@@ -2296,10 +2215,6 @@ public:
             return ResolveFootnoteStep();
         }
         const auto kind = _blocks[_blockCursor].block.kind;
-        if (kind == MarkdownBlockKind::HtmlBlock || kind == MarkdownBlockKind::Paragraph || kind == MarkdownBlockKind::AtxHeading ||
-            kind == MarkdownBlockKind::SetextHeading || kind == MarkdownBlockKind::TableCell)
-            if (const auto old = ImportedOldBlock(); old != MarkdownNoNode && CopyLeaf(old))
-                return false;
         if (kind == MarkdownBlockKind::HtmlBlock)
         {
             OpaqueHtmlBlock();

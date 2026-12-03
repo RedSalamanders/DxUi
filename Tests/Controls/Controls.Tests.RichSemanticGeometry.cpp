@@ -7,6 +7,7 @@
 #include "Support.Tests.RichReuseAcrossEdits.h"
 #include "Support.Tests.RichSemanticEditor.h"
 #include "Support.Tests.RichSemanticGeometry.h"
+#include "Support.Tests.RichSvgStrips.h"
 #include "Support/Utilities.h"
 namespace
 {
@@ -91,7 +92,7 @@ void TestRichSemanticNativeFallbackSyntaxOwnership()
             const std::array htmlRanges{owner->source};
             Detail::SemanticExtensionAccess::BeginWithNativeFallbacks(builder, htmlSyntax, htmlRanges);
             const auto htmlFallback = RichSemanticDocumentTests::Complete(builder, *htmlSyntax);
-            Require(htmlFallback->Map().Source() == source && htmlFallback->Map().Display().find(source) != std::wstring::npos &&
+            Require(htmlFallback->Syntax()->Source() == source && htmlFallback->Map().Display().find(source) != std::wstring::npos &&
                         htmlFallback->Diagnostics().empty(),
                     "exact HTML leaf falls back without a diagram diagnostic");
             builder.Begin(htmlSyntax);
@@ -102,8 +103,11 @@ void TestRichSemanticNativeFallbackSyntaxOwnership()
     const auto scriptSyntax           = RichSemanticDocumentTests::Parse(markdownScript, MarkdownProfile::RichMarkdown);
     builder.Begin(scriptSyntax);
     const auto scriptOriginal = RichSemanticDocumentTests::Complete(builder, *scriptSyntax);
-    const auto scriptOwner    = std::ranges::find_if(scriptOriginal->Elements(), [&](const auto& element) {
-        return element.role == SemanticRole::Paragraph && scriptSyntax->Slice(element.source).find(L"^script^") != std::wstring_view::npos;
+    const auto scriptOwner    = std::ranges::find_if(scriptOriginal->Elements(),
+                                                     [&](const auto& element)
+    {
+        std::wstring buffer(0u, L' ');
+        return element.role == SemanticRole::Paragraph && scriptSyntax->Slice(element.source, buffer).find(L"^script^") != std::wstring_view::npos;
     });
     Require(scriptOwner != scriptOriginal->Elements().end(), "Markdown script has an exact owning paragraph");
     const std::array scriptRanges{scriptOwner->source};
@@ -124,7 +128,7 @@ void TestRichSemanticNativeFallbackSyntaxOwnership()
     const std::array fenceRanges{formula->source};
     Detail::SemanticExtensionAccess::BeginWithNativeFallbacks(builder, fenceSyntax, fenceRanges);
     const auto fenceFallback = RichSemanticDocumentTests::Complete(builder, *fenceSyntax);
-    Require(fenceFallback->Map().Source() == fenceSource && fenceFallback->Map().Display().find(fenceSource) != std::wstring::npos &&
+    Require(fenceFallback->Syntax()->Source() == fenceSource && fenceFallback->Map().Display().find(fenceSource) != std::wstring::npos &&
                 fenceFallback->Diagnostics().size() == 1u,
             "native math fence failure falls back to the complete exact source");
 }
@@ -165,6 +169,8 @@ void TestRichSemanticNativeTitleTooltips()
                          WM_MOUSEMOVE,
                          modifiers,
                          MAKELPARAM(static_cast<int>(std::lround(point.x * scale)), static_cast<int>(std::lround(point.y * scale))));
+            // W3.7: a move that arrived while a frame was in flight is dispatched once that frame retires (the frame credit).
+            Require(AwaitFrameCreditForTest(window.Host()), "the move is dispatched by the next frame");
         },
                                                       [&](bool down) { SendMessageW(window.Hwnd(), down ? WM_KEYDOWN : WM_KEYUP, VK_CONTROL, 0); });
     });
@@ -189,6 +195,8 @@ void TestRichHoverIndexNativeGate()
                          WM_MOUSEMOVE,
                          modifiers,
                          MAKELPARAM(static_cast<int>(std::lround(point.x * scale)), static_cast<int>(std::lround(point.y * scale))));
+            // W3.7: a move that arrived while a frame was in flight is dispatched once that frame retires (the frame credit).
+            Require(AwaitFrameCreditForTest(host), "the move is dispatched by the next frame");
             return host.DebugGetInvalidateCount() != before;
         },
                                        [&]
@@ -216,6 +224,8 @@ void TestRichHoverIndexNativeStaleness()
                          WM_MOUSEMOVE,
                          modifiers,
                          MAKELPARAM(static_cast<int>(std::lround(point.x * scale)), static_cast<int>(std::lround(point.y * scale))));
+            // W3.7: a move that arrived while a frame was in flight is dispatched once that frame retires (the frame credit).
+            Require(AwaitFrameCreditForTest(host), "the move is dispatched by the next frame");
             return true;
         },
                                             [&] { return host.DebugAnimationTickForTest(host.GetAnimationTickMs() + 1u); });
@@ -409,7 +419,7 @@ void TestRichSemanticQuoteInsets()
             RichSemanticGeometryTests::Complete(geometry);
             const auto narrow = geometry.SourceCaret(source.find(L"A useful"));
             Require(geometry.Height() > 0.0f && std::isfinite(narrow.x) && std::isfinite(narrow.y) && narrow.height > 0.0f &&
-                        geometry.Document().Map().Source() == source,
+                        geometry.Document().Syntax()->Source() == source,
                     "narrow quote padding retains finite positive text geometry and exact source");
         }
 }
@@ -442,8 +452,8 @@ void TestRichSemanticInsetsAndCompletedTasks()
         options.strikeCompletedTasks = true;
         completed.Begin(write.Get(), document, options);
         RichSemanticGeometryTests::Complete(completed);
-        Require(std::abs(ordinary.Height() - completed.Height()) < .01f && ordinary.Document().Map().Source() == source &&
-                    completed.Document().Map().Source() == source,
+        Require(std::abs(ordinary.Height() - completed.Height()) < .01f && ordinary.Document().Syntax()->Source() == source &&
+                    completed.Document().Syntax()->Source() == source,
                 "completion presentation keeps source and native line geometry exact");
         Require(write->layouts - firstLayouts == ordinaryLayouts * 2u, "completion styling adds no extra SDK layouts");
         const auto range = [&](std::wstring_view text)
@@ -455,8 +465,11 @@ void TestRichSemanticInsetsAndCompletedTasks()
         };
         for (const auto word : {L"title", L"draft", L"session.samples"})
         {
-            const auto cell = std::ranges::find_if(document->Elements(), [&](const auto& element) {
-                return element.role == SemanticRole::Cell && document->Syntax()->Slice(element.source).find(word) != std::wstring_view::npos;
+            const auto cell = std::ranges::find_if(document->Elements(),
+                                                   [&](const auto& element)
+            {
+                std::wstring buffer(0u, L' ');
+                return element.role == SemanticRole::Cell && document->Syntax()->Slice(element.source, buffer).find(word) != std::wstring_view::npos;
             });
             Require(cell != document->Elements().end(), "code word belongs to a source-backed table cell");
             const auto frame = ordinary.ElementBounds(static_cast<std::size_t>(cell - document->Elements().begin())).value();
@@ -616,7 +629,6 @@ void TestNativeDiagramLabelBrushRetirement()
     using namespace DxUi::RichText;
     AttachedHostWindow window;
     auto& host                = window.Host();
-    const auto foreground     = GetForegroundWindow();
     const std::wstring source = L"```mermaid\nstateDiagram-v2\ndirection LR\nDraft --> Reviewed: Review\n```\n";
     auto root                 = std::make_unique<RichTextEditor>(source);
     auto* editor              = root.get();
@@ -661,7 +673,9 @@ void TestNativeDiagramLabelBrushRetirement()
     for (std::size_t index = 0u; index + 3u < capture.bgraPixels.size(); index += 4u)
         poisonPixels += capture.bgraPixels[index] > 240u && capture.bgraPixels[index + 1u] < 16u && capture.bgraPixels[index + 2u] > 240u;
     Require(poisonPixels == 0u, "retired diagram brushes cannot paint a later source revision after host-cache eviction");
-    Require(editor->GetText() == source + L"\n" && GetForegroundWindow() == foreground, "brush retirement preserves the latest source and desktop foreground");
+    // The claim is about this host: another application may change the desktop foreground while the test runs.
+    Require(editor->GetText() == source + L"\n" && GetForegroundWindow() != window.Hwnd(),
+            "brush retirement preserves the latest source and never takes the foreground");
 }
 void TestNativeDiagramOmitsCodeBackdrop()
 {
@@ -997,6 +1011,10 @@ void TestRichSemanticGeometryLinkRasterOracle()
 #if DXUI_ENABLE_DIAGNOSTICS
 // W2.3: prepared formulas, diagrams, SVG rasters and image uploads carry across edits by content, equal a fresh preparation
 // and are released at publication.
+void TestRichSvgStripsFollowTheTurnBudget()
+{
+    RichSemanticTests::Run(RichSvgStripTests::StripsFollowTheTurnBudget);
+}
 void TestRichSemanticGeometryReuseAcrossEdits()
 {
     RichSemanticTests::Run(RichReuseAcrossEditsTests::CarryAcrossEdits);
@@ -1230,6 +1248,7 @@ void TestRichSemanticImagePlaceholderParagraphDirection()
 }
 void RunRichSemanticGeometryTests()
 {
+    DXUI_RUN_TEST(TestRichSvgStripsFollowTheTurnBudget);
     DXUI_RUN_TEST(TestRichSemanticImagePlaceholderParagraphDirection);
 #if DXUI_ENABLE_DIAGNOSTICS
     DXUI_RUN_TEST(TestRichSemanticNativeTitleTooltips);

@@ -1,9 +1,11 @@
 #include "DxUi.MarkdownLabels.h"
+#include "DxUi.TextWindow.h"
 #include <DxUi/Configuration.h>
 #include <DxUi/Failure.h>
 #include <DxUi/RichTextExport.h>
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -130,27 +132,38 @@ bool ExtensionLeaf(SemanticRole role) noexcept
 }
 class Serializer
 {
+    static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     const SemanticDocument& _document;
-    std::wstring_view _display;
+    // Records are read by value (API revision 6): the serializer keeps element and heading indices, never their addresses.
+    RecordSequence<SemanticElement> _elements;
+    RecordSequence<SemanticHeading> _headings;
+    Detail::TextWindow _display;
     MarkdownRange _selected;
-    std::vector<const SemanticElement*> _links, _objects, _abbreviations;
-    std::vector<const SemanticElement*> _blockedFragments;
+    std::vector<std::size_t> _links, _objects, _abbreviations;
+    std::vector<std::size_t> _blockedFragments;
     std::vector<std::wstring_view> _headingIds;
-    std::vector<const SemanticHeading*> _headingsBySlug;
+    std::vector<std::size_t> _headingsBySlug;
     std::vector<std::size_t> _markerEnds;
     std::wstring_view Alternative(const SemanticElement& element) const
     {
         if (element.role == SemanticRole::Rule)
             return L"---";
-        return element.role == SemanticRole::Diagram ? _document.Syntax()->Slice(element.source) : std::wstring_view(element.name);
+        return element.role == SemanticRole::Diagram ? _document.Syntax()->SliceInBlock(element.source) : std::wstring_view(element.name);
     }
-    const SemanticElement* Find(const std::vector<const SemanticElement*>& entries, std::size_t offset) const noexcept
+    // The element whose display range contains offset, from entries (element indices sorted by display start).
+    std::optional<SemanticElement> Find(const std::vector<std::size_t>& entries, std::size_t offset, std::size_t* index = nullptr) const noexcept
     {
-        auto found = std::upper_bound(entries.begin(), entries.end(), offset, [](std::size_t at, const auto* entry) { return at < entry->display.first; });
+        auto found =
+            std::upper_bound(entries.begin(), entries.end(), offset, [&](std::size_t at, std::size_t entry) { return at < _elements[entry].display.first; });
         if (found == entries.begin())
-            return nullptr;
-        const auto* entry = *--found;
-        return offset < entry->display.last ? entry : nullptr;
+            return std::nullopt;
+        const auto entry   = *--found;
+        const auto element = _elements[entry];
+        if (offset >= element.display.last)
+            return std::nullopt;
+        if (index)
+            *index = entry;
+        return element;
     }
     static std::wstring_view Tag(SemanticRole role, unsigned heading = 0u) noexcept
     {
@@ -208,10 +221,10 @@ class Serializer
             add({item->start, item->start + item->length});
         for (const auto& entries : {&_links, &_objects, &_abbreviations})
         {
-            auto item =
-                std::lower_bound(entries->begin(), entries->end(), range.first, [](const auto* entry, std::size_t at) { return entry->display.last <= at; });
-            for (; item != entries->end() && (*item)->display.first < range.last; ++item)
-                add((*item)->display);
+            auto item = std::lower_bound(
+                entries->begin(), entries->end(), range.first, [&](std::size_t entry, std::size_t at) { return _elements[entry].display.last <= at; });
+            for (; item != entries->end() && _elements[*item].display.first < range.last; ++item)
+                add(_elements[*item].display);
         }
         std::sort(boundaries.begin(), boundaries.end());
         boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
@@ -220,9 +233,10 @@ class Serializer
             const auto first = boundaries[index - 1u], last = boundaries[index];
             while (run != runs.end() && run->start + run->length <= first)
                 ++run;
-            const auto flags  = (run != runs.end() && run->start <= first ? run->flags : Regular) & (insidePre ? ~Code : ~0u);
-            const auto* link  = Find(_links, first);
-            const bool anchor = link && ! IsUnresolvedWiki(*link) && SafeLink(link->destination) && ! std::ranges::binary_search(_blockedFragments, link);
+            const auto flags = (run != runs.end() && run->start <= first ? run->flags : Regular) & (insidePre ? ~Code : ~0u);
+            std::size_t linkIndex{};
+            const auto link   = Find(_links, first, &linkIndex);
+            const bool anchor = link && ! IsUnresolvedWiki(*link) && SafeLink(link->destination) && ! std::ranges::binary_search(_blockedFragments, linkIndex);
             if (anchor)
             {
                 Append(output, L"<a href=\"");
@@ -236,7 +250,7 @@ class Serializer
                 }
                 Append(output, L">");
             }
-            const auto* abbreviation = Find(_abbreviations, first);
+            const auto abbreviation = Find(_abbreviations, first);
             if (abbreviation)
             {
                 Append(output, L"<abbr title=\"");
@@ -254,7 +268,7 @@ class Serializer
             for (const auto& style : styles)
                 if (flags & style.first)
                     Open(output, style.second);
-            const auto* object = Find(_objects, first);
+            const auto object = Find(_objects, first);
             if (object && first == object->display.first && last == object->display.last)
             {
                 if (! insidePre)
@@ -284,6 +298,8 @@ public:
     Serializer& operator=(Serializer&&)      = delete;
     explicit Serializer(const SemanticDocument& value, MarkdownRange range)
         : _document(value),
+          _elements(value.Elements()),
+          _headings(value.Headings()),
           _display(value.Map().Display()),
           _selected(range),
           _links(0u),
@@ -294,28 +310,30 @@ public:
           _headingsBySlug(0u),
           _markerEnds(value.Elements().size(), 0u)
     {
-        if (range.first > range.last || range.last > _display.size() || ! IsEditBoundary(_display, range.first) || ! IsEditBoundary(_display, range.last))
+        if (range.first > range.last || range.last > _display.size() || ! Detail::IsEditBoundary(_display, range.first) ||
+            ! Detail::IsEditBoundary(_display, range.last))
             Failure::FailContract(E_INVALIDARG);
-        for (const auto& heading : _document.Headings())
+        for (std::size_t index = 0u; index < _headings.size(); ++index)
         {
+            const auto heading = _headings[index];
             if (heading.element < _headingIds.size())
             {
                 _headingIds[heading.element] = heading.slug;
-                _headingsBySlug.push_back(&heading);
+                _headingsBySlug.push_back(index);
             }
         }
-        std::ranges::sort(_headingsBySlug, {}, [](const auto* heading) { return std::wstring_view(heading->slug); });
+        std::ranges::sort(_headingsBySlug, {}, [&](std::size_t heading) { return _headings[heading].slug; });
         for (const auto& paragraph : _document.Paragraphs())
             if (paragraph.element < _markerEnds.size())
                 _markerEnds[paragraph.element] = std::max(_markerEnds[paragraph.element], paragraph.markerEnd);
         for (std::size_t index = 0u; index < _document.Elements().size(); ++index)
         {
-            const auto& element = _document.Elements()[index];
+            const auto element = _elements[index];
             if (_document.IsSourceEditingElement(index))
                 continue;
             if (element.role == SemanticRole::Link && element.display.first < element.display.last)
             {
-                _links.push_back(&element);
+                _links.push_back(index);
                 if (element.destination.starts_with(L'#'))
                 {
                     bool included = element.destination == L"#" && _selected.first == 0u;
@@ -325,26 +343,29 @@ public:
                         if (Detail::DecodeHeadingFragment(element.destination, wanted))
                         {
                             const auto found = std::ranges::lower_bound(
-                                _headingsBySlug, std::wstring_view(wanted), {}, [](const auto* heading) { return std::wstring_view(heading->slug); });
-                            if (found != _headingsBySlug.end() && (*found)->slug == wanted)
+                                _headingsBySlug, std::wstring_view(wanted), {}, [&](std::size_t heading) { return _headings[heading].slug; });
+                            if (found != _headingsBySlug.end() && _headings[*found].slug == wanted)
                             {
-                                const auto headingDisplay = _document.Elements()[(*found)->element].display;
+                                const auto headingDisplay = _elements[_headings[*found].element].display;
                                 included                  = headingDisplay.first < _selected.last && headingDisplay.last > _selected.first;
                             }
                         }
                     }
                     if (! included)
-                        _blockedFragments.push_back(&element);
+                        _blockedFragments.push_back(index);
                 }
             }
             if ((element.role == SemanticRole::Math || element.role == SemanticRole::Diagram || element.role == SemanticRole::Rule) &&
                 element.display.last == element.display.first + 1u && element.display.last <= _display.size() && _display[element.display.first] == L'\ufffc')
-                _objects.push_back(&element);
+                _objects.push_back(index);
             if (IsAbbreviation(element.role) && ! element.title.empty() && element.display.first < element.display.last)
-                _abbreviations.push_back(&element);
+                _abbreviations.push_back(index);
         }
-        const auto order = [](const auto* left, const auto* right)
-        { return left->display.first < right->display.first || (left->display.first == right->display.first && left->display.last > right->display.last); };
+        const auto order = [&](std::size_t leftIndex, std::size_t rightIndex)
+        {
+            const auto left = _elements[leftIndex].display, right = _elements[rightIndex].display;
+            return left.first < right.first || (left.first == right.first && left.last > right.last);
+        };
         std::sort(_links.begin(), _links.end(), order);
         std::sort(_objects.begin(), _objects.end(), order);
         std::sort(_abbreviations.begin(), _abbreviations.end(), order);
@@ -353,15 +374,16 @@ public:
     void Text(BoundedOutput& result) const
     {
         std::size_t first = _selected.first;
-        for (const auto* object : _objects)
+        for (const auto objectIndex : _objects)
         {
+            const auto object = _elements[objectIndex];
             if (result.exceeded)
                 return;
-            if (object->display.last <= _selected.first || object->display.first >= _selected.last)
+            if (object.display.last <= _selected.first || object.display.first >= _selected.last)
                 continue;
-            Append(result, _display.substr(first, object->display.first - first));
-            Append(result, Alternative(*object));
-            first = object->display.last;
+            Append(result, _display.substr(first, object.display.first - first));
+            Append(result, Alternative(object));
+            first = object.display.last;
         }
         Append(result, _display.substr(first, _selected.last - first));
     }
@@ -373,7 +395,6 @@ public:
             bool close;
         };
         std::vector<Visit> pending{{0u, false}};
-        const auto elements = _document.Elements();
         if (_selected.first == _selected.last)
             return;
         // Browsers supply list markers. A partial generated marker must be
@@ -404,8 +425,8 @@ public:
         {
             const auto visit = pending.back();
             pending.pop_back();
-            const auto& element = elements[visit.element];
-            auto tag            = Tag(element.role, element.heading);
+            const auto element = _elements[visit.element];
+            auto tag           = Tag(element.role, element.heading);
             if (element.role == SemanticRole::List)
             {
                 const auto nodes = _document.Syntax()->Nodes();
@@ -442,11 +463,11 @@ public:
             if (tag == L"ol" && element.syntaxNode < _document.Syntax()->Nodes().size())
             {
                 auto start = _document.Syntax()->Nodes()[element.syntaxNode].listStart;
-                for (auto child = element.firstChild; child != MarkdownNoNode; child = elements[child].nextSibling)
+                for (auto child = element.firstChild; child != MarkdownNoNode; child = _elements[child].nextSibling)
                 {
-                    if (elements[child].display.last > _selected.first)
+                    if (_elements[child].display.last > _selected.first)
                         break;
-                    if (elements[child].role == SemanticRole::ListItem)
+                    if (_elements[child].role == SemanticRole::ListItem)
                         ++start;
                 }
                 Append(result, L"<ol start=\"");
@@ -505,7 +526,7 @@ public:
 ExportContent ExportSemanticDocument(const SemanticDocument& document)
 {
     Failure::Scope failureScope;
-    return ExportSemanticDocument(document, {0u, document.Map().Display().size()});
+    return ExportSemanticDocument(document, {0u, document.Map().DisplayLength()});
 }
 ExportContent ExportSemanticDocument(const SemanticDocument& document, MarkdownRange displayRange)
 {
@@ -560,6 +581,6 @@ SourceResult TryExportMarkdownSyntax(std::shared_ptr<const MarkdownSyntax> synta
     const auto document = builder.Published();
     if (! document)
         Failure::FailContract(E_UNEXPECTED);
-    return TryExportSemanticDocument(*document, {0u, document->Map().Display().size()}, output);
+    return TryExportSemanticDocument(*document, {0u, document->Map().DisplayLength()}, output);
 }
 } // namespace DxUi::RichText

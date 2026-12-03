@@ -105,7 +105,7 @@ static void TestRichSemanticGeometryFailureBudgets(
     {
         options.markdownPresentation = MarkdownPresentationStyle::Subtle;
         candidate =
-            RichSemanticDocumentTests::Build(std::wstring(candidate->Map().Source()) + L"\n| another | wider column |\n| --- | --- |\n| second | table |\n");
+            RichSemanticDocumentTests::Build(TextCopy(candidate->Syntax()->Source()) + L"\n| another | wider column |\n| --- | --- |\n| second | table |\n");
     }
     if (spacing)
     {
@@ -163,7 +163,7 @@ static void TestRichSemanticGeometryFailureBudgets(
               "invalid hit coordinates preserve the output");
         CaretGeometry caret{};
         caret.x = 17.0f;
-        Check(geometry.TryCaret(candidate->Map().Display().size() + 1u, caret) == E_INVALIDARG && caret.x == 17.0f,
+        Check(geometry.TryCaret(candidate->Map().DisplayLength() + 1u, caret) == E_INVALIDARG && caret.x == 17.0f,
               "invalid display caret preserves the output");
         std::vector<D2D1_RECT_F> rectangles{{1.0f, 2.0f, 3.0f, 4.0f}};
         Check(geometry.TryRange(1u, 0u, rectangles) == E_INVALIDARG && rectangles.size() == 1u && rectangles[0].left == 1.0f,

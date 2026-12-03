@@ -8,7 +8,7 @@ DxUi is a Windows C++ retained-control library delivered as one static archive, 
 The API uses namespace `DxUi`. It supports a supplied-device embedded view and an HWND-based native host.
 
 - [Getting started](getting-started.md): prerequisites, builds, exact-pin consumption and a minimal control tree.
-- [Upgrade a consumer](upgrade.md): the 2 November delivery pin, API 3/4 migration, client changes, rebuild, validation and rollback.
+- [Upgrade a consumer](upgrade.md): API 6 migration, earlier revisions, exact pins, rebuild, validation and rollback.
 - [Markdown editing tasks](rich-text-usage.md): create an editor, transform a selection, switch views/documents, paste files and handle source-preserving refusals.
 - [Unicode rich-text reference](rich-text.md): bounded source transactions, projections, Unicode 17 logical graphemes, retained editor and native/embedded source TSF/IME/UIA adapters.
 - [Hosting and lifetime](hosting.md): graphics, input, DPI, animation, native windows and recovery.

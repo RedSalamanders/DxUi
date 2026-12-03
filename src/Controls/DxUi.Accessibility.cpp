@@ -6,6 +6,7 @@
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichEditorAccessibilityAccess.h"
 #include "DxUi.RichSemanticGeometry.h"
+#include "DxUi.TextWindow.h"
 #include "Support/Diagnostics.h"
 #include "Support/LiveResourceCount.h"
 #include "Support/WindowMessages.h"
@@ -58,6 +59,31 @@ struct EmbeddedAccessibilityAccess
     static void*& Target(ControlHost& host) noexcept
     {
         return host._embeddedAccessibilityTarget;
+    }
+    // The host's record marks (W8.2), or null before its first publication.
+    [[nodiscard]] static Detail::AccessibilityRecordMarks* Marks(const ControlHost& host) noexcept
+    {
+        return host._accessibilityMarks.get();
+    }
+    // The host's frame schedule changed (a deferred geometry publication now needs a wake).
+    static void FrameScheduleChanged(ControlHost& host) noexcept
+    {
+        host.OnFrameScheduleChanged();
+    }
+    [[nodiscard]] static Detail::AccessibilityRecordMarks& EnsureMarks(ControlHost& host)
+    {
+        if (! host._accessibilityMarks)
+            host._accessibilityMarks =
+                std::unique_ptr<Detail::AccessibilityRecordMarks, Detail::AccessibilityRecordMarksDeleter>(new Detail::AccessibilityRecordMarks{});
+        return *host._accessibilityMarks;
+    }
+    [[nodiscard]] static AccessibilityRevisions Revisions(const ControlHost& host) noexcept
+    {
+        return {host._interactionRevision, host._hitRevision};
+    }
+    [[nodiscard]] static uint32_t UnreportedHitControls(const ControlHost& host) noexcept
+    {
+        return host._unreportedHitControls;
     }
     [[nodiscard]] static bool Coherent(const EmbeddedHost& host) noexcept
     {
@@ -150,7 +176,25 @@ struct EmbeddedAccessibilityAccess
                                                                                                    : host._nativeTextInputCacheSource->Length();
         return (std::min)(host._nativeTextInputStateCache.caretIndex, length);
     }
+
+    // `control`'s native text-input state without its document, and the document as the host's shared cache text (W8.3): what
+    // TryReadNativeTextInputState reports, without its copy. False when the host's text-input cache is not that control's.
+    [[nodiscard]] static bool TryReadNativeTextInputState(const ControlHost& host,
+                                                          const Control* control,
+                                                          NativeTextInputState& state,
+                                                          SharedText& text) noexcept
+    {
+        if (! host.TryReadNativeTextInputStateWithoutText(control, state))
+            return false;
+        text = host.MaterializeNativeTextInputCacheText();
+        return true;
+    }
 };
+
+Detail::AccessibilityKindTag::AccessibilityKindTag(Control& owner, AccessibilityControlKind kind) noexcept
+{
+    ControlModelQueryAccess::SetAccessibilityKind(owner, kind);
+}
 
 namespace
 {
@@ -332,6 +376,17 @@ std::atomic<HANDLE> g_accessibilityUiActionPostedEvent{nullptr};
 std::atomic<DWORD> g_accessibilityUiActionDispatchTimeoutOverrideMs{0u};
 std::atomic<uint32_t> g_accessibilityUiActionExecutionCount{0u};
 std::atomic<uint64_t> g_accessibilitySnapshotBuildCount{0u};
+// W8.2: every publication whole (the reference), and the verification of every incremental publication against a whole build.
+std::atomic<bool> g_accessibilityWholePublicationForTest{false};
+std::atomic<bool> g_accessibilityIncrementalVerificationForTest{false};
+std::atomic<uint64_t> g_accessibilityIncrementalMismatchCount{0u};
+std::atomic<uint64_t> g_accessibilityIncrementalVerificationCount{0u};
+std::atomic<uint64_t> g_accessibilityPublicationCount{0u};
+// Never reset by a test: what a test program's run verified in all (DebugGetAccessibilityIncrementalVerificationTotalsForTest).
+std::atomic<uint64_t> g_accessibilityIncrementalVerificationTotal{0u};
+std::atomic<uint64_t> g_accessibilityIncrementalMismatchTotal{0u};
+thread_local std::wstring g_accessibilityFirstIncrementalMismatch;
+thread_local std::wstring g_accessibilityFirstProgramMismatch;
 thread_local HRESULT g_richAccessibilityFontFailure = S_OK;
 thread_local size_t g_richAccessibilityFontFailureCount{};
 std::atomic<size_t> g_accessibilityOffscreenSelectedRowMaterializationLimitOverride{0u};
@@ -475,6 +530,56 @@ void NotifyPropertyEventRaisedForTest(PROPERTYID propertyId) noexcept
         hook(propertyId, g_accessibilityPropertyEventHookContext.load(std::memory_order_acquire));
 }
 
+std::atomic<AccessibilityEventRecorderForTest> g_accessibilityEventRecorder{nullptr};
+std::atomic<void*> g_accessibilityEventRecorderContext{nullptr};
+
+[[nodiscard]] std::wstring DescribeVariantForTest(const VARIANT* value)
+{
+    if (! value)
+        return {};
+    switch (value->vt)
+    {
+        case VT_EMPTY: return L"-";
+        case VT_BSTR: return value->bstrVal ? std::wstring(value->bstrVal, SysStringLen(value->bstrVal)) : std::wstring{};
+        case VT_I4: return std::to_wstring(value->lVal);
+        case VT_BOOL: return value->boolVal == VARIANT_TRUE ? L"true" : L"false";
+        case VT_R8: return std::format(L"{:.6f}", value->dblVal);
+        case VT_UNKNOWN: return L"element";
+        default: return std::format(L"vt{}", static_cast<int>(value->vt));
+    }
+}
+
+// Every event a publication raises (or, embedded, queues), with its sender's path and identity and its values, for a test
+// that compares two runs event by event (W8.2). Dormant (one load) otherwise.
+void RecordAccessibilityEventForTest(
+    AccessibilityRaisedEventKindForTest kind, long id, const ControlPath* path, uint64_t identity, const VARIANT* oldValue, const VARIANT* newValue) noexcept
+{
+    const AccessibilityEventRecorderForTest recorder = g_accessibilityEventRecorder.load(std::memory_order_acquire);
+    if (! recorder)
+        return;
+    try
+    {
+        AccessibilityRaisedEventForTest event;
+        event.kind     = kind;
+        event.id       = id;
+        event.identity = identity;
+        if (path)
+            for (uint32_t level = 0u; level < path->depth; ++level)
+                event.sender += std::format(L"/{}", path->indices[level]);
+        event.oldValue = DescribeVariantForTest(oldValue);
+        event.newValue = DescribeVariantForTest(newValue);
+        recorder(event, g_accessibilityEventRecorderContext.load(std::memory_order_acquire));
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+}
+
 [[nodiscard]] DWORD AccessibilityUiActionDispatchTimeoutMs() noexcept
 {
     const DWORD timeoutOverride = g_accessibilityUiActionDispatchTimeoutOverrideMs.load(std::memory_order_acquire);
@@ -560,6 +665,10 @@ constexpr void NotifyPropertyEventRaisedForTest(PROPERTYID) noexcept
 {
 }
 
+constexpr void RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest, long, const ControlPath*, uint64_t, const VARIANT*, const VARIANT*) noexcept
+{
+}
+
 constexpr void HoldAccessibilityPropertyDeliveryForTest(ControlHost*, bool = false) noexcept
 {
 }
@@ -571,6 +680,70 @@ constexpr bool SubmitsAccessibilityNotificationWork() noexcept
     return true;
 }
 #endif
+
+// W8.3: the record reads before W8.3, for a test that shows its gate failing on them (DebugSetAccessibilityLegacyRecordReadsForTest).
+#if DXUI_ENABLE_DIAGNOSTICS
+std::atomic<bool> g_accessibilityLegacyRecordReadsForTest{false};
+[[nodiscard]] bool AccessibilityLegacyRecordReads() noexcept
+{
+    return g_accessibilityLegacyRecordReadsForTest.load(std::memory_order_relaxed);
+}
+#else
+[[nodiscard]] constexpr bool AccessibilityLegacyRecordReads() noexcept
+{
+    return false;
+}
+#endif
+
+// The library control classes UI Automation tells apart, by the kind their constructors record (W8.3): the kinds a class
+// and the classes derived from it in the library carry, first to last (Detail::AccessibilityControlKind keeps each family
+// contiguous). A class derived outside the library carries the kind of the library class it derives from.
+template <typename T> struct AccessibilityKindRange;
+#define DXUI_ACCESSIBILITY_KIND_RANGE(Type, First, Last)                                                                                                       \
+    template <> struct AccessibilityKindRange<Type>                                                                                                            \
+    {                                                                                                                                                          \
+        static constexpr Detail::AccessibilityControlKind first = Detail::AccessibilityControlKind::First;                                                     \
+        static constexpr Detail::AccessibilityControlKind last  = Detail::AccessibilityControlKind::Last;                                                      \
+    };
+DXUI_ACCESSIBILITY_KIND_RANGE(Label, Label, Label)
+DXUI_ACCESSIBILITY_KIND_RANGE(Button, Button, RadioButton)
+DXUI_ACCESSIBILITY_KIND_RANGE(Toggle, Toggle, Checkbox)
+DXUI_ACCESSIBILITY_KIND_RANGE(Checkbox, Checkbox, Checkbox)
+DXUI_ACCESSIBILITY_KIND_RANGE(RadioButton, RadioButton, RadioButton)
+DXUI_ACCESSIBILITY_KIND_RANGE(RadioButtons, RadioButtons, RadioButtons)
+DXUI_ACCESSIBILITY_KIND_RANGE(ProgressBar, ProgressBar, ProgressBar)
+DXUI_ACCESSIBILITY_KIND_RANGE(PageIndicator, PageIndicator, PageIndicator)
+DXUI_ACCESSIBILITY_KIND_RANGE(ThroughputGraph, ThroughputGraph, ThroughputGraph)
+DXUI_ACCESSIBILITY_KIND_RANGE(Slider, Slider, Slider)
+DXUI_ACCESSIBILITY_KIND_RANGE(TabControl, TabControl, TabControl)
+DXUI_ACCESSIBILITY_KIND_RANGE(ColorSwatch, ColorSwatch, ColorSwatch)
+DXUI_ACCESSIBILITY_KIND_RANGE(RichTextEditor, RichTextEditor, RichTextEditor)
+DXUI_ACCESSIBILITY_KIND_RANGE(TextField, TextField, TextField)
+DXUI_ACCESSIBILITY_KIND_RANGE(ComboBox, ComboBox, ComboBox)
+DXUI_ACCESSIBILITY_KIND_RANGE(ScrollPanel, ScrollPanel, ScrollPanel)
+DXUI_ACCESSIBILITY_KIND_RANGE(Tree, Tree, Tree)
+DXUI_ACCESSIBILITY_KIND_RANGE(Grid, Grid, Grid)
+DXUI_ACCESSIBILITY_KIND_RANGE(Splitter, Splitter, Splitter)
+#undef DXUI_ACCESSIBILITY_KIND_RANGE
+
+// `control` as a T when it is one (a T or a class derived from it), else null: what dynamic_cast answers, from the kind its
+// constructor recorded (W8.3). A build of a 10,000-control window made about 10^5 casts this way before.
+template <typename T, typename C> [[nodiscard]] auto AccessibilityAs(C* control) noexcept -> std::conditional_t<std::is_const_v<C>, const T*, T*>
+{
+    static_assert(std::is_base_of_v<Control, T> && std::is_base_of_v<Control, std::remove_const_t<C>>);
+    using Result      = std::conditional_t<std::is_const_v<C>, const T*, T*>;
+    using Base        = std::conditional_t<std::is_const_v<C>, const Control*, Control*>;
+    const Base erased = control;
+    if (AccessibilityLegacyRecordReads())
+    {
+        ++Detail::Work().accessibility.dynamicCasts;
+        return dynamic_cast<Result>(erased);
+    }
+    if (! erased)
+        return nullptr;
+    const Detail::AccessibilityControlKind kind = ControlModelQueryAccess::AccessibilityKind(*erased);
+    return kind >= AccessibilityKindRange<T>::first && kind <= AccessibilityKindRange<T>::last ? static_cast<Result>(erased) : nullptr;
+}
 
 [[nodiscard]] bool AreControlPathsEqual(const ControlPath& left, const ControlPath& right) noexcept
 {
@@ -611,6 +784,9 @@ struct AccessibilityFocusedFragmentSnapshot
     uint64_t gridRowId      = 0u;
 };
 
+// A fragment's bounding rectangle (W8.3: container-relative). `hitRectDip` is in the content coordinates of the scroll scope
+// the fragment lies in, as its control reports it, before any scroll offset or viewport clip; the window rectangle is resolved
+// when it is read (ResolveAccessibilityHitRect), from the scope's context. So a scroll changes its scope's context alone.
 struct AccessibilityPointHitSnapshot
 {
     AccessibilityFragmentKind kind = AccessibilityFragmentKind::Control;
@@ -619,12 +795,61 @@ struct AccessibilityPointHitSnapshot
     size_t treeVisibleIndex = 0u;
     uint64_t gridRowId      = 0u;
     size_t gridColumnIndex  = 0u;
+    uint32_t scope          = 0u; // the scroll scope `hitRectDip` is relative to
+    uint32_t gate           = 0u; // a ScrollPanel's own rectangle: its content's scope, which must be on screen too (0: none)
 };
 
 struct AccessibilityPointHitBuildContext
 {
     D2D1_POINT_2F translationDip = D2D1::Point2F();
     std::optional<D2D1_RECT_F> clipRectDip;
+};
+
+// A scroll scope (W8.3): the content of a ScrollPanel. Scope 0 is the window. A scope's context takes its content to window
+// coordinates and clips it by every viewport it is drawn through; a scope that is not shown (its viewport clipped out) shows
+// nothing. An overlay scope is a PopupLayer's content: the overlay pass draws it with the offsets of the ScrollPanels around
+// it but through none of their viewports, so its context translates and does not clip, and it shows while it is drawn.
+// Rectangles inside a scope are kept relative to it, so a scroll recomputes the contexts and shares every rectangle.
+struct AccessibilityScrollScope
+{
+    ControlPath path{}; // the ScrollPanel's (the PopupLayer's), by which the owner finds it again on a scroll
+    uint32_t parent = 0u;
+    bool shown      = true;
+    bool overlay    = false;
+    AccessibilityPointHitBuildContext context{};
+};
+
+// A Label with a mnemonic target (W8.3), indexed by its target, then in tree order (`order`: the position of the visible
+// control the count pass met it at, in the high half, and its position inside a deferred subtree, in the low half). Read on
+// the owner thread only, while the label is alive.
+struct AccessibilityLabelLink
+{
+    uintptr_t target   = 0u;
+    const Label* label = nullptr;
+    std::weak_ptr<int> lifetime;
+    uint64_t order = 0u;
+};
+
+// A subtree the count pass does not enter (W8.3): below a hidden control, or a path too wide for a record. Its labels join
+// the index only when a record's name looks a label up (CompleteAccessibilityLabelIndex), so a build whose records are all
+// named reads nothing below a hidden control.
+struct AccessibilityDeferredLabelRoot
+{
+    const Control* control = nullptr;
+    std::weak_ptr<int> lifetime;
+    uint32_t depth = 0u;
+    uint64_t order = 0u;
+};
+
+// The label index a build looks names up in (W8.3). A whole build's is its snapshot's own, completed on its first lookup
+// when the count pass deferred subtrees; a successor's is the previous generation's, and a lookup in it while incomplete
+// makes the publication whole (`incompleteMet`).
+struct AccessibilityLabelIndexBuild
+{
+    std::vector<AccessibilityLabelLink>* building = nullptr; // whole build only
+    std::vector<AccessibilityDeferredLabelRoot> deferred;
+    bool complete      = true;
+    bool incompleteMet = false;
 };
 
 struct AccessibilityTreeItemSnapshotRecord
@@ -720,9 +945,11 @@ struct AccessibilityRichTextSnapshot
     std::vector<AccessibilityRichAnnotation> annotations;
     std::vector<AccessibilityAnnotationTypes> annotationTypes;
     std::vector<RichText::StyleRun> formatRuns;
-    [[nodiscard]] std::span<const RichText::StyleRun> SourceFormats() const noexcept
+    [[nodiscard]] RichText::RecordSequence<RichText::StyleRun> SourceFormats() const noexcept
     {
-        return formatRuns.empty() ? document->SourceRuns() : std::span<const RichText::StyleRun>(formatRuns);
+        return formatRuns.empty() ? document->SourceRuns()
+                                  : RichText::RecordSequence<RichText::StyleRun>(
+                                        formatRuns.data(), formatRuns.size(), &RichText::Detail::ContiguousReader<RichText::StyleRun>);
     }
     std::wstring bodyFont, codeFont, copyName;
     bool externalLinkActivationEnabled = false;
@@ -743,6 +970,159 @@ struct RadioGroupSnapshot
     std::vector<ControlPath> childPaths    = std::vector<ControlPath>(0u);
     std::vector<ControlPath> selectedPaths = std::vector<ControlPath>(0u);
 };
+// Text a record publishes (W8.3): a text control's own immutable buffer, shared with the control and with every generation
+// that holds the record, never a copy of it (SharedText, DxUi.Internal.h). Text the library composes for a record (a combo
+// box's displayed item, a rich editor's source) is one buffer of its own. Never null once assigned; reads as empty otherwise.
+class AccessibilityRecordText final
+{
+public:
+    AccessibilityRecordText() = default;
+    explicit AccessibilityRecordText(SharedText text) noexcept : _text(std::move(text))
+    {
+    }
+    [[nodiscard]] std::wstring_view View() const noexcept
+    {
+        return SharedTextView(_text);
+    }
+    operator std::wstring_view() const noexcept
+    {
+        return View();
+    }
+    [[nodiscard]] size_t size() const noexcept
+    {
+        return View().size();
+    }
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return View().empty();
+    }
+    [[nodiscard]] const wchar_t* data() const noexcept
+    {
+        return View().data();
+    }
+    [[nodiscard]] wchar_t operator[](size_t index) const noexcept
+    {
+        return View()[index];
+    }
+    [[nodiscard]] const SharedText& Shared() const noexcept
+    {
+        return _text;
+    }
+    // The heap bytes this record keeps alive beyond what its control already holds: none for a borrowed buffer.
+    [[nodiscard]] bool SharesBufferOf(const SharedText& other) const noexcept
+    {
+        return _text && _text == other;
+    }
+    [[nodiscard]] friend bool operator==(const AccessibilityRecordText& left, const AccessibilityRecordText& right) noexcept
+    {
+        return SharedTextEquals(left._text, right._text);
+    }
+    [[nodiscard]] friend bool operator==(const AccessibilityRecordText& left, std::wstring_view right) noexcept
+    {
+        return SharedTextEquals(left._text, right);
+    }
+
+private:
+    SharedText _text;
+};
+
+// The parts of a record that only some controls have (W8.3). A record holds a pointer to each part its control has, so the
+// record of a label, a button or a check box carries none of them: its hot core. Like the record, a part is written only
+// while its record is being built, and is then shared by every generation that holds the record.
+struct AccessibilityTextRecord
+{
+    AccessibilityRecordText controlAccessibleText;
+    size_t controlTextSelectionStart = 0u;
+    size_t controlTextSelectionEnd   = 0u;
+    size_t controlTextCaretIndex     = 0;
+    std::optional<std::pair<size_t, size_t>> controlTextVisibleRange;
+    // Shared immutable semantic/source-format data. A pending or failed layout
+    // publishes no semantic document; source TextPattern remains available.
+    std::shared_ptr<const AccessibilityRichTextSnapshot> controlRichText;
+    std::vector<D2D1_RECT_F> controlTextSelectionBoundsDip;
+    std::optional<size_t> controlTextCompositionStart;
+    std::optional<size_t> controlTextCompositionEnd;
+    std::optional<size_t> controlTextConversionTargetStart;
+    std::optional<size_t> controlTextConversionTargetEnd;
+    bool passwordRevealButtonEnabled = false;
+    std::wstring passwordRevealButtonAccessibleName;
+};
+struct AccessibilityRangeRecord
+{
+    double controlRangeValue       = 0.0;
+    double controlRangeMinimum     = 0.0;
+    double controlRangeMaximum     = 0.0;
+    double controlRangeSmallChange = 0.0;
+    double controlRangeLargeChange = 0.0;
+};
+struct AccessibilityGridRecord
+{
+    bool gridCanSelectMultiple             = false;
+    bool gridIsEnabled                     = false;
+    size_t gridRowCount                    = 0u;
+    size_t gridColumnCount                 = 0u;
+    const IGridModel* gridModelIdentity    = nullptr;
+    uint64_t gridModelAssignmentGeneration = 0u;
+    std::vector<AccessibilityGridHeaderSnapshotRecord> gridHeaders;
+    std::vector<AccessibilityGridRowSnapshotRecord> gridRows;
+    std::vector<AccessibilityGridCellStateSnapshotRecord> gridCells;
+    std::vector<size_t> gridVisibleColumns;
+    // Every model column at its display position: a reorder moves headers, pixels and Ctrl+C, and UI Automation with them.
+    std::vector<size_t> gridColumnDisplayOrder;
+    std::vector<size_t> gridVisibleRows;
+    std::vector<uint64_t> gridVisibleRowIds;
+    std::vector<uint64_t> selectedGridRowIds;
+};
+struct AccessibilityTreeRecord
+{
+    bool treeCanSelectMultiple  = false;
+    bool treeIsEnabled          = false;
+    size_t treeVisibleItemCount = 0u;
+    // The tree's selected (focused) item. With multi-select it is the focused item, which need not be selected:
+    // selectedTreeItemIds holds the selection, in visible order.
+    std::optional<size_t> focusedTreeVisibleIndex;
+    std::vector<uint64_t> selectedTreeItemIds;
+    std::vector<AccessibilityTreeItemSnapshotRecord> treeItems;
+    uint64_t treeBindingRevision = 0u;
+    std::shared_ptr<const IPreparedTreeAccessibilityRows> preparedTreeRows;
+};
+// A TabControl's visible tabs in header order, and the selected one's id (0 for none).
+struct AccessibilityTabRecord
+{
+    std::vector<AccessibilityTabItemSnapshotRecord> tabItems;
+    uint64_t selectedTabId = 0u;
+};
+
+// One part of a record: read through Part() (an empty part when the record has none), written through Building() while the
+// record is built, which makes the part on first use and never writes one another record holds.
+template <typename T> class AccessibilityRecordPart final
+{
+public:
+    [[nodiscard]] const T& Part() const noexcept
+    {
+        return _part ? *_part : kEmpty;
+    }
+    [[nodiscard]] T& Building()
+    {
+        if (! _part)
+            _part = std::make_shared<T>();
+        else if (_part.use_count() != 1)
+            _part = std::make_shared<T>(*_part);
+        return *_part;
+    }
+    [[nodiscard]] bool Present() const noexcept
+    {
+        return static_cast<bool>(_part);
+    }
+
+private:
+    // The part a record without one reads, made when the program starts: Part(), on any thread, then never allocates (a
+    // standard container allocates even when empty in Debug), so no read can meet an allocation failure.
+    static inline const T kEmpty{};
+
+    std::shared_ptr<T> _part;
+};
+
 struct AccessibilityControlNavigationSnapshot
 {
     ControlPath path{};
@@ -756,8 +1136,7 @@ struct AccessibilityControlNavigationSnapshot
     bool controlRequiredForForm   = false;
     bool controlDataValidForForm  = true;
     std::wstring controlAutomationId;
-    std::wstring controlAccessibleValue;
-    std::wstring controlAccessibleText;
+    AccessibilityRecordText controlAccessibleValue;
     bool controlVisible            = false;
     bool controlEnabled            = false;
     bool controlFocusable          = false;
@@ -774,105 +1153,109 @@ struct AccessibilityControlNavigationSnapshot
     // A radio button: an item of its group's single selection, selected while it is checked.
     bool controlSupportsSelectionItem = false;
     bool controlSelectionItemSelected = false;
+    bool controlValueReadOnly         = true;
+    bool isGrid                       = false;
+    bool isTree                       = false;
+    bool isTabControl                 = false;
+    bool hasPasswordRevealButton      = false;
+    ToggleState controlToggleState    = ToggleState_Off;
+    std::optional<bool> controlDisclosureExpanded;
     std::shared_ptr<const RadioGroupSnapshot> radioGroup;
     // A choice's place among its group's present choices (1-based) and their count; 0 when it belongs to no group. The
     // group exposes these values directly so a screen reader can report "2 of 3".
-    size_t controlPositionInSet    = 0u;
-    size_t controlSizeOfSet        = 0u;
-    bool controlValueReadOnly      = true;
-    ToggleState controlToggleState = ToggleState_Off;
-    std::optional<bool> controlDisclosureExpanded;
-    size_t controlTextSelectionStart = 0u;
-    size_t controlTextSelectionEnd   = 0u;
-    size_t controlTextCaretIndex     = 0;
-    std::optional<std::pair<size_t, size_t>> controlTextVisibleRange;
-    // Shared immutable semantic/source-format data. A pending or failed layout
-    // publishes no semantic document; source TextPattern remains available.
-    std::shared_ptr<const AccessibilityRichTextSnapshot> controlRichText;
+    size_t controlPositionInSet = 0u;
+    size_t controlSizeOfSet     = 0u;
+    // The parts only some controls have (W8.3).
+    AccessibilityRecordPart<AccessibilityTextRecord> text;
+    AccessibilityRecordPart<AccessibilityRangeRecord> range;
+    AccessibilityRecordPart<AccessibilityGridRecord> grid;
+    AccessibilityRecordPart<AccessibilityTreeRecord> tree;
+    AccessibilityRecordPart<AccessibilityTabRecord> tabs;
+    [[nodiscard]] const AccessibilityTextRecord& Text() const noexcept
+    {
+        return text.Part();
+    }
+    [[nodiscard]] AccessibilityTextRecord& BuildingText()
+    {
+        return text.Building();
+    }
+    [[nodiscard]] const AccessibilityRangeRecord& Range() const noexcept
+    {
+        return range.Part();
+    }
+    [[nodiscard]] AccessibilityRangeRecord& BuildingRange()
+    {
+        return range.Building();
+    }
+    [[nodiscard]] const AccessibilityGridRecord& Grid() const noexcept
+    {
+        return grid.Part();
+    }
+    [[nodiscard]] AccessibilityGridRecord& BuildingGrid()
+    {
+        return grid.Building();
+    }
+    [[nodiscard]] const AccessibilityTreeRecord& Tree() const noexcept
+    {
+        return tree.Part();
+    }
+    [[nodiscard]] AccessibilityTreeRecord& BuildingTree()
+    {
+        return tree.Building();
+    }
+    [[nodiscard]] const AccessibilityTabRecord& Tabs() const noexcept
+    {
+        return tabs.Part();
+    }
+    [[nodiscard]] AccessibilityTabRecord& BuildingTabs()
+    {
+        return tabs.Building();
+    }
     [[nodiscard]] const std::shared_ptr<const RichText::SemanticDocument>& RichSemantic() const noexcept
     {
         // Historical data stays immutable for diffs and for a query already in
         // flight. Check HasCurrentRichSemantic at the query boundary; filtering
         // this pointer dynamically would race a later dereference on a UIA thread.
         static const std::shared_ptr<const RichText::SemanticDocument> empty;
-        return controlRichText ? controlRichText->document : empty;
+        const auto& rich = Text().controlRichText;
+        return rich ? rich->document : empty;
     }
     [[nodiscard]] uint64_t RichSemanticRevision() const noexcept
     {
-        return controlRichText ? controlRichText->semanticRevision : 0u;
+        const auto& rich = Text().controlRichText;
+        return rich ? rich->semanticRevision : 0u;
     }
     [[nodiscard]] bool HasCurrentRichSemantic() const noexcept
     {
-        return controlRichText && controlRichText->document && controlRichText->IsCurrent();
+        const auto& rich = Text().controlRichText;
+        return rich && rich->document && rich->IsCurrent();
     }
-    std::vector<D2D1_RECT_F> controlTextSelectionBoundsDip;
-    std::optional<size_t> controlTextCompositionStart;
-    std::optional<size_t> controlTextCompositionEnd;
-    std::optional<size_t> controlTextConversionTargetStart;
-    std::optional<size_t> controlTextConversionTargetEnd;
-    double controlRangeValue               = 0.0;
-    double controlRangeMinimum             = 0.0;
-    double controlRangeMaximum             = 0.0;
-    double controlRangeSmallChange         = 0.0;
-    double controlRangeLargeChange         = 0.0;
-    bool isGrid                            = false;
-    bool isTree                            = false;
-    bool gridCanSelectMultiple             = false;
-    bool treeCanSelectMultiple             = false;
-    bool hasPasswordRevealButton           = false;
-    bool passwordRevealButtonEnabled       = false;
-    bool treeIsEnabled                     = false;
-    bool gridIsEnabled                     = false;
-    size_t gridRowCount                    = 0u;
-    size_t gridColumnCount                 = 0u;
-    size_t treeVisibleItemCount            = 0u;
-    const IGridModel* gridModelIdentity    = nullptr;
-    uint64_t gridModelAssignmentGeneration = 0u;
-    std::wstring passwordRevealButtonAccessibleName;
-    // The tree's selected (focused) item. With multi-select it is the focused item, which need not be selected:
-    // selectedTreeItemIds holds the selection, in visible order.
-    std::optional<size_t> focusedTreeVisibleIndex;
-    std::vector<uint64_t> selectedTreeItemIds;
-    std::vector<AccessibilityTreeItemSnapshotRecord> treeItems;
-    uint64_t treeBindingRevision = 0u;
-    std::shared_ptr<const IPreparedTreeAccessibilityRows> preparedTreeRows;
-    std::vector<AccessibilityGridHeaderSnapshotRecord> gridHeaders;
-    std::vector<AccessibilityGridRowSnapshotRecord> gridRows;
-    std::vector<AccessibilityGridCellStateSnapshotRecord> gridCells;
-    std::vector<size_t> gridVisibleColumns;
-    // Every model column at its display position: a reorder moves headers, pixels and Ctrl+C, and UI Automation with them.
-    std::vector<size_t> gridColumnDisplayOrder;
-    std::vector<size_t> gridVisibleRows;
-    std::vector<uint64_t> gridVisibleRowIds;
-    std::vector<uint64_t> selectedGridRowIds;
-    // A TabControl's visible tabs in header order, and the selected one's id (0 for none).
-    bool isTabControl = false;
-    std::vector<AccessibilityTabItemSnapshotRecord> tabItems;
-    uint64_t selectedTabId = 0u;
 };
-// Size probe (W9.1): the record measured on 2026-11-14, equal on x64 and ARM64; Debug STL containers add their proxies.
-// A ratchet against growth for the G13 memory budget (plan section 1): W9.7 splits it into a hot core and side tables.
+// Size probe (W9.1, lowered by W8.3): the hot core of a record, measured on 2026-11-24, equal on x64 and ARM64; Debug STL
+// containers add their proxies. A ratchet for the G13 memory budget (plan section 1); W9.7 holds a non-text record to 512 B.
 #if _ITERATOR_DEBUG_LEVEL != 0
-static_assert(sizeof(AccessibilityControlNavigationSnapshot) <= 1088u, "the UI Automation record grew: lower memory first, or re-measure with the reason");
+static_assert(sizeof(AccessibilityControlNavigationSnapshot) <= 408u, "the UI Automation record grew: lower memory first, or re-measure with the reason");
 #else
-static_assert(sizeof(AccessibilityControlNavigationSnapshot) <= 936u, "the UI Automation record grew: lower memory first, or re-measure with the reason");
+static_assert(sizeof(AccessibilityControlNavigationSnapshot) <= 376u, "the UI Automation record grew: lower memory first, or re-measure with the reason");
 #endif
 
 // The display position of a model column, and the model column at a display position (the identity without an order).
 [[nodiscard]] std::optional<size_t> GridDisplayIndexOfColumn(const AccessibilityControlNavigationSnapshot& record, size_t columnIndex) noexcept
 {
-    if (record.gridColumnDisplayOrder.empty())
-        return columnIndex < record.gridColumnCount ? std::optional<size_t>{columnIndex} : std::nullopt;
-    const auto found = std::ranges::find(record.gridColumnDisplayOrder, columnIndex);
-    return found != record.gridColumnDisplayOrder.end() ? std::optional<size_t>{static_cast<size_t>(found - record.gridColumnDisplayOrder.begin())}
-                                                        : std::nullopt;
+    if (record.Grid().gridColumnDisplayOrder.empty())
+        return columnIndex < record.Grid().gridColumnCount ? std::optional<size_t>{columnIndex} : std::nullopt;
+    const auto found = std::ranges::find(record.Grid().gridColumnDisplayOrder, columnIndex);
+    return found != record.Grid().gridColumnDisplayOrder.end()
+               ? std::optional<size_t>{static_cast<size_t>(found - record.Grid().gridColumnDisplayOrder.begin())}
+               : std::nullopt;
 }
 
 [[nodiscard]] std::optional<size_t> GridColumnAtDisplayIndex(const AccessibilityControlNavigationSnapshot& record, size_t displayIndex) noexcept
 {
-    if (record.gridColumnDisplayOrder.empty())
-        return displayIndex < record.gridColumnCount ? std::optional<size_t>{displayIndex} : std::nullopt;
-    return displayIndex < record.gridColumnDisplayOrder.size() ? std::optional<size_t>{record.gridColumnDisplayOrder[displayIndex]} : std::nullopt;
+    if (record.Grid().gridColumnDisplayOrder.empty())
+        return displayIndex < record.Grid().gridColumnCount ? std::optional<size_t>{displayIndex} : std::nullopt;
+    return displayIndex < record.Grid().gridColumnDisplayOrder.size() ? std::optional<size_t>{record.Grid().gridColumnDisplayOrder[displayIndex]}
+                                                                      : std::nullopt;
 }
 
 // A row's name joins its cells' texts in display order, as a sighted reader meets them.
@@ -912,33 +1295,69 @@ struct AccessibilityGridCellSnapshotRecord
     size_t columnIndex                                          = 0u;
 };
 
+// What a generation's storage asks the heap for (W8.3 accounting, RetainedAccessibilitySnapshotBytes): a standard
+// allocator's block (one of 4096 bytes or more carries MSVC's alignment header), and an object std::make_shared allocates
+// beside its reference counts. Debug containers' proxies are not counted: they are an artifact of _ITERATOR_DEBUG_LEVEL.
+[[nodiscard]] constexpr uint64_t AccessibilityAllocationBytes(uint64_t bytes) noexcept
+{
+#if defined(_DEBUG)
+    constexpr uint64_t header = 2u * sizeof(void*) + 31u;
+#else
+    constexpr uint64_t header = sizeof(void*) + 31u;
+#endif
+    return bytes == 0u ? 0u : bytes >= 4096u ? bytes + header : bytes;
+}
+constexpr uint64_t kAccessibilitySharedCountsBytes = sizeof(void*) + 2u * sizeof(long);
+[[nodiscard]] constexpr uint64_t AccessibilitySharedObjectBytes(uint64_t objectBytes) noexcept
+{
+    return kAccessibilitySharedCountsBytes + objectBytes;
+}
+[[nodiscard]] uint64_t AccessibilityStringBytes(const std::wstring& value) noexcept
+{
+    const auto* object = reinterpret_cast<const unsigned char*>(&value);
+    const auto* data   = reinterpret_cast<const unsigned char*>(value.data());
+    // A string's characters in its own object (the small-string buffer) own no allocation. std::less orders pointers into
+    // different objects, which the built-in comparisons do not.
+    constexpr std::less<const unsigned char*> before{};
+    return ! before(data, object) && before(data, object + sizeof(std::wstring))
+               ? 0u
+               : AccessibilityAllocationBytes((uint64_t(value.capacity()) + 1u) * sizeof(wchar_t));
+}
+template <typename T> [[nodiscard]] uint64_t AccessibilityVectorBytes(const std::vector<T>& value) noexcept
+{
+    return AccessibilityAllocationBytes(uint64_t(value.capacity()) * sizeof(T));
+}
+
 // A hash table of record ordinals. The caller hashes a key; probing steps from the slot that hash picks (by growing
 // strides, which visit every slot of a power-of-two table without the clusters that unit strides build) until the
 // caller's test accepts a record (its whole key matches) or a slot is empty. It is sized once, to a power of two of at
 // least four times its entries, when a snapshot is published and only read afterwards, so a lookup allocates nothing
-// and examines a slot or two however many records the snapshot holds.
+// and examines a slot or two however many records the snapshot holds. Generations that keep the same records in the same
+// places share one table (W8.2): copying an index copies a pointer.
 class AccessibilityOrdinalIndex final
 {
 public:
     void Reserve(size_t entryCount)
     {
         const size_t slotCount = std::bit_ceil((std::max)(entryCount, size_t{1u}) * 4u);
-        _slots.assign(slotCount, 0u);
-        _mask = slotCount - 1u;
+        _table                 = std::make_shared<std::vector<uint32_t>>(slotCount, 0u);
+        _mask                  = slotCount - 1u;
     }
 
-    // Places the record unless the test accepts one placed on the way: the first record of a key is the one found.
+    // Places the record unless the test accepts one placed on the way: the first record of a key is the one found. Only on a
+    // table Reserve just made, which no published generation holds yet.
     template <typename Matches> void Place(uint64_t hash, uint32_t ordinal, const Matches& matches) noexcept
     {
-        size_t stride = 0u;
+        std::vector<uint32_t>& slots = *_table;
+        size_t stride                = 0u;
         for (size_t slot = static_cast<size_t>(hash) & _mask;; slot = (slot + ++stride) & _mask)
         {
-            if (_slots[slot] == 0u)
+            if (slots[slot] == 0u)
             {
-                _slots[slot] = ordinal + 1u;
+                slots[slot] = ordinal + 1u;
                 return;
             }
-            if (matches(_slots[slot] - 1u))
+            if (matches(slots[slot] - 1u))
             {
                 return;
             }
@@ -947,20 +1366,21 @@ public:
 
     template <typename Matches> [[nodiscard]] std::optional<uint32_t> Find(uint64_t hash, const Matches& matches) const noexcept
     {
-        if (_slots.empty())
+        if (! _table || _table->empty())
         {
             return std::nullopt;
         }
+        const std::vector<uint32_t>& slots = *_table;
 
         size_t examined = 0u;
         size_t stride   = 0u;
         std::optional<uint32_t> found;
-        for (size_t slot = static_cast<size_t>(hash) & _mask; _slots[slot] != 0u; slot = (slot + ++stride) & _mask)
+        for (size_t slot = static_cast<size_t>(hash) & _mask; slots[slot] != 0u; slot = (slot + ++stride) & _mask)
         {
             ++examined;
-            if (matches(_slots[slot] - 1u))
+            if (matches(slots[slot] - 1u))
             {
-                found = _slots[slot] - 1u;
+                found = slots[slot] - 1u;
                 break;
             }
         }
@@ -968,8 +1388,18 @@ public:
         return found;
     }
 
+    [[nodiscard]] size_t SlotBytes() const noexcept
+    {
+        return _table ? _table->size() * sizeof(uint32_t) : 0u;
+    }
+    // The table's heap storage: its shared vector and the slots (W8.3 accounting).
+    [[nodiscard]] uint64_t HeapBytes() const noexcept
+    {
+        return _table ? AccessibilitySharedObjectBytes(sizeof(std::vector<uint32_t>)) + AccessibilityVectorBytes(*_table) : 0u;
+    }
+
 private:
-    std::vector<uint32_t> _slots; // A record's ordinal plus one; zero marks an empty slot.
+    std::shared_ptr<std::vector<uint32_t>> _table; // A record's ordinal plus one; zero marks an empty slot.
     size_t _mask = 0u;
 };
 
@@ -981,10 +1411,323 @@ struct AccessibilityControlAddress
     uint32_t ordinal  = 0u;
 };
 
+// A vector that generations share (W8.2): filled while its snapshot is unpublished, then only read. A successor generation
+// copies the pointer, never the elements.
+template <typename T> class AccessibilitySharedVector final
+{
+public:
+    [[nodiscard]] size_t size() const noexcept
+    {
+        return _items ? _items->size() : 0u;
+    }
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return size() == 0u;
+    }
+    [[nodiscard]] size_t capacity() const noexcept
+    {
+        return _items ? _items->capacity() : 0u;
+    }
+    [[nodiscard]] const T& operator[](size_t index) const noexcept
+    {
+        return (*_items)[index];
+    }
+    [[nodiscard]] const T& front() const noexcept
+    {
+        return _items->front();
+    }
+    [[nodiscard]] const T* begin() const noexcept
+    {
+        return _items ? _items->data() : nullptr;
+    }
+    [[nodiscard]] const T* end() const noexcept
+    {
+        return _items ? _items->data() + _items->size() : nullptr;
+    }
+    // The builder's vector, made on first use. A vector another generation holds is never written: a UI Automation thread may
+    // be reading it.
+    [[nodiscard]] std::vector<T>& Building()
+    {
+        if (! _items)
+            _items = std::make_shared<std::vector<T>>();
+        else if (_items.use_count() != 1)
+            Failure::FailContract(E_UNEXPECTED);
+        return *_items;
+    }
+    [[nodiscard]] bool SharedWith(const AccessibilitySharedVector& other) const noexcept
+    {
+        return _items && _items == other._items;
+    }
+    // The shared vector and its elements' storage; `element` adds what each element owns (W8.3 accounting).
+    template <typename ElementBytes> [[nodiscard]] uint64_t HeapBytes(const ElementBytes& element) const noexcept
+    {
+        if (! _items)
+            return 0u;
+        uint64_t bytes = AccessibilitySharedObjectBytes(sizeof(std::vector<T>)) + AccessibilityVectorBytes(*_items);
+        for (const T& item : *_items)
+            bytes += element(item);
+        return bytes;
+    }
+    [[nodiscard]] uint64_t HeapBytes() const noexcept
+    {
+        return HeapBytes([](const T&) noexcept { return uint64_t{0u}; });
+    }
+
+private:
+    std::shared_ptr<std::vector<T>> _items;
+};
+
+// The records of a snapshot (W8.2). While its snapshot is built they are one vector the builder writes. Sealed for
+// publication, the vector moves whole into one shared block, and the snapshot reaches each record through a chunked spine of
+// pointers into it: a successor generation copies the spine (one pointer per chunk), clones the chunk of each replaced record
+// and allocates only the replaced records, sharing every other record and chunk with the generations before it. Nothing
+// reachable from a sealed array is ever written.
+class AccessibilityRecordArray final
+{
+public:
+    using Record                       = AccessibilityControlNavigationSnapshot;
+    static constexpr size_t kChunkSize = 32u;
+    struct Chunk final
+    {
+        std::array<std::shared_ptr<const Record>, kChunkSize> records{};
+    };
+    struct Replacement final
+    {
+        size_t ordinal = 0u;
+        std::shared_ptr<const Record> record;
+    };
+    // What a successor cost: records allocated, chunks cloned, and bytes of spine and chunks copied.
+    struct SuccessorCost final
+    {
+        size_t records = 0u;
+        size_t chunks  = 0u;
+        size_t bytes   = 0u;
+    };
+
+    class Iterator final
+    {
+    public:
+        using iterator_concept  = std::forward_iterator_tag;
+        using iterator_category = std::forward_iterator_tag;
+        using value_type        = Record;
+        using difference_type   = std::ptrdiff_t;
+        using pointer           = const Record*;
+        using reference         = const Record&;
+        Iterator() noexcept     = default;
+        Iterator(const AccessibilityRecordArray* array, size_t index) noexcept : _array(array), _index(index)
+        {
+        }
+        [[nodiscard]] reference operator*() const noexcept
+        {
+            return (*_array)[_index];
+        }
+        [[nodiscard]] pointer operator->() const noexcept
+        {
+            return &(*_array)[_index];
+        }
+        Iterator& operator++() noexcept
+        {
+            ++_index;
+            return *this;
+        }
+        Iterator operator++(int) noexcept
+        {
+            Iterator before = *this;
+            ++_index;
+            return before;
+        }
+        [[nodiscard]] bool operator==(const Iterator& other) const noexcept
+        {
+            return _index == other._index;
+        }
+
+    private:
+        const AccessibilityRecordArray* _array = nullptr;
+        size_t _index                          = 0u;
+    };
+
+    [[nodiscard]] size_t size() const noexcept
+    {
+        return _sealed ? _size : _building.size();
+    }
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return size() == 0u;
+    }
+    [[nodiscard]] size_t capacity() const noexcept
+    {
+        return _sealed ? _size : _building.capacity();
+    }
+    [[nodiscard]] const Record& operator[](size_t ordinal) const noexcept
+    {
+        return _sealed ? *_chunks[ordinal / kChunkSize]->records[ordinal % kChunkSize] : _building[ordinal];
+    }
+    [[nodiscard]] const Record& front() const noexcept
+    {
+        return (*this)[0u];
+    }
+    [[nodiscard]] Iterator begin() const noexcept
+    {
+        return {this, 0u};
+    }
+    [[nodiscard]] Iterator end() const noexcept
+    {
+        return {this, size()};
+    }
+    [[nodiscard]] bool IsSealed() const noexcept
+    {
+        return _sealed;
+    }
+    // The builder's records, before the array is sealed.
+    [[nodiscard]] std::vector<Record>& Building()
+    {
+        if (_sealed)
+            Failure::FailContract(E_UNEXPECTED);
+        return _building;
+    }
+    // Whether a record owns storage that a stale copy must not pin (W9.7): a text, grid, tree or tab part, a shared text buffer or a
+    // string of more than 256 units. The block of a whole build lives as long as any record in it is shared, so a record
+    // replaced by a successor stays in it, with everything it owns, until the next whole build; such a record is allocated on
+    // its own, and goes with the last generation that reads it.
+    [[nodiscard]] static bool OwnsHeavyStorage(const Record& record) noexcept
+    {
+        constexpr size_t kLightUnits = 256u;
+        return record.text.Present() || record.grid.Present() || record.tree.Present() || record.tabs.Present() ||
+               record.controlAccessibleValue.Shared() != nullptr || record.controlAccessibleValue.View().size() > kLightUnits ||
+               record.controlAccessibleName.capacity() > kLightUnits || record.controlAccessibleHelpText.capacity() > kLightUnits ||
+               record.controlAccessibleItemStatus.capacity() > kLightUnits || record.controlAutomationId.capacity() > kLightUnits;
+    }
+    // One allocation for the light records' block, one for each record that owns heavy storage, one per chunk of the spine; the
+    // records do not move.
+    void Seal()
+    {
+        if (_sealed)
+            return;
+        const size_t total = _building.size();
+        size_t light       = 0u;
+        for (const Record& record : _building)
+            light += OwnsHeavyStorage(record) ? 0u : 1u;
+        std::vector<Record> lightRecords;
+        lightRecords.reserve(light);
+        std::vector<std::shared_ptr<const Record>> heavyRecords(total);
+        for (size_t ordinal = 0u; ordinal < total; ++ordinal)
+            if (OwnsHeavyStorage(_building[ordinal]))
+                heavyRecords[ordinal] = std::make_shared<const Record>(std::move(_building[ordinal]));
+            else
+                lightRecords.push_back(std::move(_building[ordinal]));
+        std::vector<Record>().swap(_building); // not `= {}`, which empties the vector and keeps its storage
+        const auto block = std::make_shared<const std::vector<Record>>(std::move(lightRecords));
+        _block           = block;
+        _size            = total;
+        _chunks.reserve((_size + kChunkSize - 1u) / kChunkSize);
+        size_t nextLight = 0u;
+        for (size_t first = 0u; first < _size; first += kChunkSize)
+        {
+            auto chunk = std::make_shared<Chunk>();
+            for (size_t ordinal = first; ordinal < _size && ordinal < first + kChunkSize; ++ordinal)
+                chunk->records[ordinal - first] =
+                    heavyRecords[ordinal] ? std::move(heavyRecords[ordinal]) : std::shared_ptr<const Record>(block, &(*block)[nextLight++]);
+            _chunks.push_back(std::move(chunk));
+        }
+        _sealed = true;
+    }
+    // A successor of a sealed array with `replacements` (ascending ordinals) in place of its records.
+    [[nodiscard]] AccessibilityRecordArray WithReplaced(std::span<const Replacement> replacements, SuccessorCost& cost) const
+    {
+        if (! _sealed)
+            Failure::FailContract(E_UNEXPECTED);
+        AccessibilityRecordArray successor;
+        successor._sealed = true;
+        successor._size   = _size;
+        successor._chunks = _chunks;
+        successor._block  = _block;
+        cost.bytes += _chunks.size() * sizeof(std::shared_ptr<const Chunk>);
+        size_t clonedIndex = (std::numeric_limits<size_t>::max)();
+        std::shared_ptr<Chunk> cloned; // Owned by the successor alone until it is published.
+        for (const Replacement& replacement : replacements)
+        {
+            const size_t chunkIndex = replacement.ordinal / kChunkSize;
+            if (chunkIndex != clonedIndex)
+            {
+                cloned                        = std::make_shared<Chunk>(*_chunks[chunkIndex]);
+                successor._chunks[chunkIndex] = cloned;
+                clonedIndex                   = chunkIndex;
+                ++cost.chunks;
+                cost.bytes += sizeof(Chunk);
+            }
+            cloned->records[replacement.ordinal % kChunkSize] = replacement.record;
+            ++cost.records;
+        }
+        return successor;
+    }
+    [[nodiscard]] bool SameRecord(const AccessibilityRecordArray& other, size_t ordinal) const noexcept
+    {
+        return _sealed && other._sealed && ordinal < _size && ordinal < other._size &&
+               _chunks[ordinal / kChunkSize]->records[ordinal % kChunkSize] == other._chunks[ordinal / kChunkSize]->records[ordinal % kChunkSize];
+    }
+    [[nodiscard]] bool SameChunk(const AccessibilityRecordArray& other, size_t chunk) const noexcept
+    {
+        return _sealed && other._sealed && chunk < _chunks.size() && chunk < other._chunks.size() && _chunks[chunk] == other._chunks[chunk];
+    }
+    [[nodiscard]] size_t ChunkCount() const noexcept
+    {
+        return _sealed ? _chunks.size() : 0u;
+    }
+    [[nodiscard]] size_t SpineBytes() const noexcept
+    {
+        return _chunks.capacity() * sizeof(std::shared_ptr<const Chunk>) + _chunks.size() * sizeof(Chunk);
+    }
+    // A sealed array's heap storage (W8.3 accounting), each block once: the spine, every chunk, the whole build's block of
+    // records and each record a successor allocated on its own; `record` adds what each record owns.
+    template <typename RecordBytes> [[nodiscard]] uint64_t HeapBytes(const RecordBytes& record) const noexcept
+    {
+        if (! _sealed)
+            return 0u;
+        uint64_t bytes                 = AccessibilityVectorBytes(_chunks);
+        const auto block               = _block.lock();
+        const Record* const blockBegin = block ? block->data() : nullptr;
+        const Record* const blockEnd   = block && ! block->empty() ? blockBegin + block->size() : blockBegin;
+        bool countedBlock              = false;
+        for (const std::shared_ptr<const Chunk>& chunk : _chunks)
+        {
+            bytes += AccessibilitySharedObjectBytes(sizeof(Chunk));
+            for (const std::shared_ptr<const Record>& held : chunk->records)
+            {
+                if (! held)
+                    continue;
+                if (block && ! std::less<const Record*>{}(held.get(), blockBegin) && std::less<const Record*>{}(held.get(), blockEnd))
+                {
+                    if (! std::exchange(countedBlock, true))
+                    {
+                        bytes += AccessibilitySharedObjectBytes(sizeof(std::vector<Record>)) + AccessibilityVectorBytes(*block);
+                        // Any alias keeps the entire original block and its records' storage alive.
+                        for (const Record& original : *block)
+                            bytes += record(original);
+                    }
+                }
+                else
+                    bytes += AccessibilitySharedObjectBytes(sizeof(Record)) + record(*held);
+            }
+        }
+        return bytes;
+    }
+
+private:
+    std::vector<Record> _building;
+    std::vector<std::shared_ptr<const Chunk>> _chunks;
+    // The records' aliasing shared_ptrs own this block. Keeping only a weak descriptor here lets a successor
+    // release the whole-build allocation as soon as its last unchanged light record is replaced.
+    std::weak_ptr<const std::vector<Record>> _block;
+    size_t _size = 0u;
+    bool _sealed = false;
+};
+
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626)
+// A published snapshot never changes (W8.2): UI Automation threads read it through a shared_ptr<const> without a lock. A later
+// generation is a new object; it may share records, chunks and tables with this one, all immutable once published.
 struct AccessibilitySnapshot
 {
     HWND hwnd     = nullptr;
@@ -996,23 +1739,61 @@ struct AccessibilitySnapshot
     bool hasRetainedRoot          = false;
     bool hasCollapsedSemanticRoot = false;
     float pixelsToDipScale        = 1.0f;
+    // A process-wide serial: the generation a host's record marks apply to (0 for a stand-in).
+    uint64_t generation = 0u;
+    // Geometry-only successors can keep the same semantic event state as their predecessor.
+    uint64_t semanticEventGeneration = 0u;
     std::wstring windowName;
     std::optional<AccessibilityFocusedFragmentSnapshot> focusedFragment;
-    std::vector<AccessibilityPointHitSnapshot> pointHitRecords;
+    // Every fragment's rectangle relative to its scroll scope, in hit-test order (W8.3), and the scopes (scope 0, the window,
+    // first; a scope after the one around it). A scroll replaces the scopes alone.
+    AccessibilitySharedVector<AccessibilityPointHitSnapshot> pointHitRecords;
+    AccessibilitySharedVector<AccessibilityScrollScope> scrollScopes;
+    // The mnemonic labels a build looked names up in (W8.3), by target address: owner thread only. Incomplete when the count
+    // pass deferred subtrees and no record's name looked a label up: their labels are not in it.
+    AccessibilitySharedVector<AccessibilityLabelLink> labelLinks;
+    bool labelIndexComplete = true;
     // semanticControlOrder[i] is the path of controlNavigationRecords[i], both in tree order.
-    std::vector<ControlPath> semanticControlOrder;
-    std::vector<AccessibilityControlNavigationSnapshot> controlNavigationRecords;
+    AccessibilitySharedVector<ControlPath> semanticControlOrder;
+    AccessibilityRecordArray controlNavigationRecords;
     // Resolving what a provider or an event names costs a probe or two whatever the size of the tree: these tables
     // over the records above are filled once when the snapshot is published (IndexAccessibilitySnapshot) and only read
     // afterwards. A control's record is found by its path, a fragment's hit rectangle by its kind, path and item, and a
     // control's record by its address (sorted, so a search takes about log2 of the records).
     AccessibilityOrdinalIndex controlRecordsByPath;
     AccessibilityOrdinalIndex pointHitsByFragment;
-    std::vector<AccessibilityControlAddress> controlsByAddress;
+    AccessibilitySharedVector<AccessibilityControlAddress> controlsByAddress;
     // What DebugGetContextMenuResources reports for a snapshot of a menu popup while anything still holds it.
     Detail::LiveResourceCount liveMenuRecords;
 };
 #pragma warning(pop)
+
+// Two generations that share their structure (W8.2) hold the same controls, at the same places, in the same order: a record
+// at an ordinal of one is the other's record at that ordinal, and one they share is the same record, which no diff needs to
+// read. Only a successor shares its predecessor's structure; a whole build makes its own.
+[[nodiscard]] bool SharesAccessibilityStructure(const AccessibilitySnapshot& before, const AccessibilitySnapshot& after) noexcept
+{
+    return after.semanticControlOrder.SharedWith(before.semanticControlOrder) && after.controlNavigationRecords.IsSealed() &&
+           before.controlNavigationRecords.IsSealed() && after.controlNavigationRecords.size() == before.controlNavigationRecords.size();
+}
+
+// For a loop over ordinals: whether `ordinal` names a record the two generations share. At the start of a chunk they share,
+// it moves `ordinal` to that chunk's last record, so the loop's increment steps over the whole chunk.
+[[nodiscard]] bool SkipsSharedAccessibilityRecord(const AccessibilitySnapshot& before,
+                                                  const AccessibilitySnapshot& after,
+                                                  bool sharedStructure,
+                                                  size_t& ordinal) noexcept
+{
+    if (! sharedStructure)
+        return false;
+    constexpr size_t chunkSize = AccessibilityRecordArray::kChunkSize;
+    if (ordinal % chunkSize == 0u && after.controlNavigationRecords.SameChunk(before.controlNavigationRecords, ordinal / chunkSize))
+    {
+        ordinal = (std::min)(ordinal + chunkSize, after.controlNavigationRecords.size()) - 1u;
+        return true;
+    }
+    return after.controlNavigationRecords.SameRecord(before.controlNavigationRecords, ordinal);
+}
 
 [[nodiscard]] bool IsSemanticAccessibilityControl(const Control* control) noexcept;
 [[nodiscard]] bool TryResolveSingleSemanticRootControlPath(const Control* root, ControlPath& outPath) noexcept;
@@ -1020,8 +1801,11 @@ struct AccessibilitySnapshot
 [[nodiscard]] const AccessibilityControlNavigationSnapshot* FindControlNavigationRecord(const AccessibilitySnapshot& snapshot,
                                                                                         const ControlPath& path) noexcept;
 [[nodiscard]] std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySnapshot& snapshot, const Control* control) noexcept;
+[[nodiscard]] std::optional<uint32_t> FindControlRecordOrdinal(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept;
 void IndexAccessibilitySnapshot(AccessibilitySnapshot& snapshot);
-[[nodiscard]] std::wstring_view GetControlAccessibleName(const Control* root, const Control* control) noexcept;
+void IndexAccessibilityPointHits(AccessibilitySnapshot& snapshot);
+struct AccessibilitySnapshotBuild;
+[[nodiscard]] std::wstring_view GetControlAccessibleName(const AccessibilitySnapshotBuild& build, const Control* root, const Control* control);
 [[nodiscard]] std::wstring_view GetControlAccessibleValue(const Control* control) noexcept;
 [[nodiscard]] std::wstring GetControlAccessibleTextRangeText(const Control* control);
 [[nodiscard]] TextRangeSpan GetControlAccessibleSelectionRange(const ControlHost* host, const Control* control, size_t textLength) noexcept;
@@ -1054,9 +1838,16 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
                                                         const Control* current,
                                                         const ControlPath& basePath,
                                                         AccessibilitySnapshot& snapshot,
-                                                        const AccessibilityPointHitBuildContext& context,
+                                                        uint32_t scope,
                                                         const AccessibilitySnapshotBuild& build);
-[[nodiscard]] size_t CountAccessibilitySnapshotNavigation(const Control* current, const ControlPath& basePath) noexcept;
+[[nodiscard]] std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapshot& snapshot, const AccessibilityPointHitSnapshot& hit) noexcept;
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityScrollScope(const AccessibilityScrollScope& outer,
+                                                                    uint32_t parent,
+                                                                    const ScrollPanel& panel,
+                                                                    const ControlPath& path) noexcept;
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityOverlayScope(const AccessibilityScrollScope& outer, uint32_t parent, const ControlPath& path) noexcept;
+[[nodiscard]] size_t CountAccessibilitySnapshotNavigation(
+    const Control* current, const ControlPath& basePath, uint32_t depth, AccessibilityLabelIndexBuild& labels, uint64_t& sequence);
 [[nodiscard]] bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                                                          const Control* root,
                                                          const Control* current,
@@ -1064,6 +1855,13 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
                                                          AccessibilitySnapshot& snapshot,
                                                          const AccessibilitySnapshotBuild& build,
                                                          bool ancestorsEnabled = true);
+[[nodiscard]] bool FillAccessibilityControlRecord(ControlHost& host,
+                                                  const Control* root,
+                                                  const Control* current,
+                                                  const ControlPath& basePath,
+                                                  const AccessibilitySnapshotBuild& build,
+                                                  bool effectiveEnabled,
+                                                  AccessibilityControlNavigationSnapshot& record);
 [[nodiscard]] const AccessibilityPointHitSnapshot* FindSnapshotPointHit(const AccessibilitySnapshot& snapshot, D2D1_POINT_2F pointDip) noexcept;
 [[nodiscard]] std::optional<D2D1_RECT_F> FindSnapshotFragmentBounds(const AccessibilitySnapshot& snapshot,
                                                                     AccessibilityFragmentKind kind,
@@ -1264,12 +2062,21 @@ struct WindowHostAccessibilityTarget final
     // A window host's immutable stand-in for a detached or swapped root, made at registration so that publishing it from
     // the noexcept retirement paths allocates nothing.
     std::shared_ptr<const AccessibilitySnapshot> emptySnapshot;
-    // Native revisions and event baselines are confined to the owner thread. Worker queries read only snapshots.
+    // Native revisions and event baselines are confined to the owner thread. The attachment registry lock also guards
+    // the cookie and query request when read or changed by a worker.
     uint64_t dirtyRevision     = 1u;
     uint64_t publishedRevision = 0u;
     uintptr_t attachmentCookie = 0u;
     bool flushPosted           = false;
     bool publishing            = false;
+    // W8.2: a native window's geometry-only publication is deferred (set and cleared on the owner thread), and a client's
+    // query off the owner thread posted the flush that publishes it (set by the query, cleared when the flush runs), so a
+    // burst of queries posts once.
+    std::atomic<bool> geometryDeferredForQuery{false};
+    std::atomic<bool> queryFlushPosted{false}; // Read unlocked as a hint only; the registry lock guards every change.
+    // A native window's mutations since its last publication that a client could hear (interest at the time) or not (W8.2).
+    bool heardChanges   = false;
+    bool unheardChanges = false;
     std::atomic<bool> providerRequested{false};
     // An embedded view (owner thread): no provider call has reached it during this attachment yet, and its last changed
     // UpdateAccessibility only recorded its preparation and placement (deferredPlacement), since no client had asked and
@@ -1365,6 +2172,10 @@ struct AccessibilitySnapshotBuild
     std::weak_ptr<int> rootLifetime;
     uint64_t revision;
     HRESULT& failure;
+    // The label index a record's name is looked up in (W8.3): the whole build's own, or the one a successor shares, and its
+    // completion state.
+    const AccessibilitySharedVector<AccessibilityLabelLink>* labels = nullptr;
+    AccessibilityLabelIndexBuild* labelIndex                        = nullptr;
 
     [[nodiscard]] bool IsCurrent() const noexcept
     {
@@ -1387,7 +2198,10 @@ struct AccessibilitySnapshotBuild
 }
 
 HRESULT FlushNativeAccessibilitySnapshot(WindowHostAccessibilityTarget& target) noexcept;
+// Set only on the owner thread while a native snapshot build may invoke a model or window callback.
+thread_local bool g_buildingNativeAccessibilitySnapshot = false;
 void DrainNativeAccessibilityPublication(WindowHostAccessibilityTarget& target) noexcept;
+void FlushForClientRequest(WindowHostAccessibilityTarget& target) noexcept;
 [[nodiscard]] bool AppendRequestedGridRows(ControlHost& host,
                                            WindowHostAccessibilityTarget& target,
                                            AccessibilitySnapshot& snapshot,
@@ -1515,32 +2329,104 @@ struct WindowHostSnapshotChanges
 {
     if (before.controlNavigationRecords.size() != after.controlNavigationRecords.size())
         return false;
+    const bool sharedStructure = SharesAccessibilityStructure(before, after);
     for (size_t index = 0u; index < after.controlNavigationRecords.size(); ++index)
     {
+        if (SkipsSharedAccessibilityRecord(before, after, sharedStructure, index))
+            continue;
         const AccessibilityControlNavigationSnapshot& old = before.controlNavigationRecords[index];
         const AccessibilityControlNavigationSnapshot& now = after.controlNavigationRecords[index];
         if (! AreControlPathsEqual(old.path, now.path) || ! SameControlLifetime(old.controlLifetime, now.controlLifetime))
             return false;
         if (old.RichSemantic() != now.RichSemantic() || old.RichSemanticRevision() != now.RichSemanticRevision())
             return false;
-        if ((old.preparedTreeRows || now.preparedTreeRows) && old.preparedTreeRows != now.preparedTreeRows)
+        if ((old.Tree().preparedTreeRows || now.Tree().preparedTreeRows) && old.Tree().preparedTreeRows != now.Tree().preparedTreeRows)
             return false; // A complete immutable row source is also the Tree's semantic epoch.
     }
     return true;
 }
 
-WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAccessibilityTarget& target, ControlHost& host)
+// The focused element of `snapshot`, from the host's focused control: a control, or the item a focused tree, grid or tab
+// control focuses. False when a model callback changed the tree under the build.
+[[nodiscard]] bool ResolveAccessibilityFocusedFragment(ControlHost& host,
+                                                       const Control* root,
+                                                       AccessibilitySnapshot& snapshot,
+                                                       const AccessibilitySnapshotBuild& build)
 {
-    const uint64_t revision = target.dirtyRevision;
-    // WM_GETTEXT can run application code. Read it before borrowing any control/model, then revalidate the attachment.
-    wchar_t windowText[128]{};
-    const int length = target.hwnd ? GetWindowTextW(target.hwnd, windowText, static_cast<int>(std::size(windowText))) : 0;
-    if (target.ResolveHost() != &host || (! target.embedded && revision != target.dirtyRevision))
-        return {};
+    snapshot.focusedFragment.reset();
+    // The host prunes a focused control that left the tree only at its next message, so find it by pointer before
+    // touching it: one removed with its panel's children in the meantime is gone, not focused. The records are the
+    // semantic controls the tree holds, and their addresses are only compared.
+    Control* const focused = host.GetFocusControl();
+    if (! root || ! focused)
+        return true;
+    const std::optional<uint32_t> focusedOrdinal = FindControlRecordOrdinalByAddress(snapshot, focused);
+    if (! focusedOrdinal)
+        return true;
+    AccessibilityFocusedFragmentSnapshot focusedFragment{};
+    focusedFragment.path = snapshot.controlNavigationRecords[focusedOrdinal.value()].path;
+    if (const auto* tree = AccessibilityAs<Tree>(focused))
+    {
+        if (const auto* model = tree->GetModel(); model && tree->GetFocusedItemId())
+        {
+            const auto lifetime = GetControlLifetimeToken(*tree);
+            const BorrowedControlModelGuard<Tree, ITreeModel> modelGuard(*tree, lifetime, model);
+            const auto itemId                        = tree->GetFocusedItemId().value();
+            const std::optional<size_t> visibleIndex = model->FindVisibleItemById(itemId);
+            if (! modelGuard.IsCurrent() || ! build.IsCurrent(tree, lifetime, focusedFragment.path))
+                return false;
+            if (visibleIndex)
+            {
+                focusedFragment.kind             = AccessibilityFragmentKind::TreeItem;
+                focusedFragment.treeVisibleIndex = visibleIndex.value();
+                focusedFragment.treeItemId       = itemId;
+            }
+        }
+    }
+    else if (const auto* grid = AccessibilityAs<Grid>(focused))
+    {
+        if (const auto* model = grid->GetModel(); model)
+        {
+            if (const std::optional<uint64_t> focusedRow = grid->GetFocusedRowId())
+            {
+                focusedFragment.kind      = AccessibilityFragmentKind::GridRow;
+                focusedFragment.gridRowId = focusedRow.value();
+            }
+        }
+    }
+    else if (const auto* tabs = AccessibilityAs<TabControl>(focused))
+    {
+        // A focused tab control's focus is its selected tab, which its arrow keys move.
+        const auto items = ControlModelQueryAccess::Tabs(*tabs);
+        if (const std::optional<size_t> selected = tabs->GetSelectedIndex(); selected && *selected < items.size() && items[*selected].visible)
+        {
+            focusedFragment.kind      = AccessibilityFragmentKind::TabItem;
+            focusedFragment.gridRowId = items[*selected].id;
+        }
+    }
+    snapshot.focusedFragment = focusedFragment;
+    return true;
+}
+
+[[nodiscard]] uint64_t NextAccessibilitySnapshotGeneration() noexcept
+{
+    static std::atomic<uint64_t> serial{0u};
+    return serial.fetch_add(1u, std::memory_order_relaxed) + 1u;
+}
+
+// Builds the whole window's snapshot from the tree, unpublished and not yet sealed. Null when the build stopped: `failure` says
+// why when it failed, and stays S_OK when a callback changed the tree under it. `counted` false for the verification build of
+// a test (DebugSetAccessibilityIncrementalVerificationForTest), which no counter sees.
+[[nodiscard]] std::shared_ptr<AccessibilitySnapshot> BuildWholeAccessibilitySnapshot(
+    WindowHostAccessibilityTarget& target, ControlHost& host, uint64_t revision, std::wstring_view windowText, bool counted, HRESULT& buildFailure)
+{
+    if (counted)
+    {
 #if DXUI_ENABLE_DIAGNOSTICS
-    g_accessibilitySnapshotBuildCount.fetch_add(1u, std::memory_order_relaxed);
+        g_accessibilitySnapshotBuildCount.fetch_add(1u, std::memory_order_relaxed);
 #endif
-    ++Detail::Work().accessibility.snapshotBuilds;
+        ++Detail::Work().accessibility.snapshotBuilds;
+    }
     auto snapshot              = std::make_shared<AccessibilitySnapshot>();
     snapshot->hwnd             = target.hwnd;
     snapshot->buildThreadId    = GetCurrentThreadId();
@@ -1550,22 +2436,27 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
     snapshot->placement        = target.placement;
     snapshot->pixelsToDipScale = USER_DEFAULT_SCREEN_DPI / host.GetDpi();
     const Control* const root  = host.GetRoot();
-    HRESULT buildFailure       = S_OK;
-    const AccessibilitySnapshotBuild build{target, host, root, root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{}, revision, buildFailure};
-    snapshot->hasRetainedRoot = root != nullptr;
-    // Sized once: a menu's rows make thousands of records, which growing vectors would move again and again.
-    const size_t semanticControls = CountAccessibilitySnapshotNavigation(root, ControlPath{});
-    snapshot->semanticControlOrder.reserve(semanticControls);
-    snapshot->controlsByAddress.reserve(semanticControls);
-    snapshot->controlNavigationRecords.reserve(semanticControls);
+    buildFailure               = S_OK;
+    snapshot->hasRetainedRoot  = root != nullptr;
+    // Sized once: a menu's rows make thousands of records, which growing vectors would move again and again. The same walk
+    // indexes the mnemonic labels every record's name is looked up in (W8.3), in tree order, then by target.
+    AccessibilityLabelIndexBuild labels{.building = &snapshot->labelLinks.Building()};
+    uint64_t sequence             = 0u;
+    const size_t semanticControls = CountAccessibilitySnapshotNavigation(root, ControlPath{}, 0u, labels, sequence);
+    labels.complete               = labels.deferred.empty();
+    std::ranges::stable_sort(*labels.building, {}, &AccessibilityLabelLink::target);
+    // Runs after "return snapshot" has moved the pointer out: it writes through the object, which the result then owns.
+    AccessibilitySnapshot* const built = snapshot.get();
+    const auto keepCompletion          = wil::scope_exit([&]() noexcept { built->labelIndexComplete = labels.complete; });
+    const AccessibilitySnapshotBuild build{
+        target, host, root, root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{}, revision, buildFailure, &snapshot->labelLinks, &labels};
+    snapshot->semanticControlOrder.Building().reserve(semanticControls);
+    snapshot->controlsByAddress.Building().reserve(semanticControls);
+    snapshot->controlNavigationRecords.Building().reserve(semanticControls);
     if (! AppendAccessibilitySnapshotNavigation(host, root, root, ControlPath{}, *snapshot, build))
-    {
-        WindowHostSnapshotChanges failure;
-        failure.result = buildFailure;
-        return failure;
-    }
+        return nullptr;
     if (! AppendRequestedGridRows(host, target, *snapshot, build))
-        return {};
+        return nullptr;
     if (root && ! target.embedded)
     {
         ControlPath collapsedRootPath{};
@@ -1576,84 +2467,645 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
                                              AreControlPathsEqual(snapshot->semanticControlOrder.front(), collapsedRootPath);
     }
     if (! AppendAccessibilitySnapshotPointHits(host, root, ControlPath{}, *snapshot, build))
-        return {};
+        return nullptr;
     IndexAccessibilitySnapshot(*snapshot);
-    auto& accessibilityWork = Detail::Work().accessibility;
-    accessibilityWork.snapshotNodes += snapshot->controlNavigationRecords.size();
-    accessibilityWork.snapshotBytes += snapshot->controlNavigationRecords.capacity() * sizeof(AccessibilityControlNavigationSnapshot) +
-                                       snapshot->semanticControlOrder.capacity() * sizeof(ControlPath) +
-                                       snapshot->controlsByAddress.capacity() * sizeof(AccessibilityControlAddress);
-
-    // The host prunes a focused control that left the tree only at its next message, so find it by pointer before
-    // touching it: one removed with its panel's children in the meantime is gone, not focused. The records are the
-    // semantic controls the tree holds, and their addresses are only compared.
-    Control* const focused = host.GetFocusControl();
-    if (root && focused)
+    if (counted)
     {
-        if (const std::optional<uint32_t> focusedOrdinal = FindControlRecordOrdinalByAddress(*snapshot, focused))
-        {
-            AccessibilityFocusedFragmentSnapshot focusedFragment{};
-            focusedFragment.path = snapshot->controlNavigationRecords[focusedOrdinal.value()].path;
-
-            if (const auto* tree = dynamic_cast<const Tree*>(focused))
-            {
-                if (const auto* model = tree->GetModel(); model && tree->GetFocusedItemId())
-                {
-                    const auto lifetime = GetControlLifetimeToken(*tree);
-                    const BorrowedControlModelGuard<Tree, ITreeModel> modelGuard(*tree, lifetime, model);
-                    const auto itemId                        = tree->GetFocusedItemId().value();
-                    const std::optional<size_t> visibleIndex = model->FindVisibleItemById(itemId);
-                    if (! modelGuard.IsCurrent() || ! build.IsCurrent(tree, lifetime, focusedFragment.path))
-                        return {};
-                    if (visibleIndex)
-                    {
-                        focusedFragment.kind             = AccessibilityFragmentKind::TreeItem;
-                        focusedFragment.treeVisibleIndex = visibleIndex.value();
-                        focusedFragment.treeItemId       = itemId;
-                    }
-                }
-            }
-            else if (const auto* grid = dynamic_cast<const Grid*>(focused))
-            {
-                if (const auto* model = grid->GetModel(); model)
-                {
-                    if (const std::optional<uint64_t> focusedRow = grid->GetFocusedRowId())
-                    {
-                        focusedFragment.kind      = AccessibilityFragmentKind::GridRow;
-                        focusedFragment.gridRowId = focusedRow.value();
-                    }
-                }
-            }
-            else if (const auto* tabs = dynamic_cast<const TabControl*>(focused))
-            {
-                // A focused tab control's focus is its selected tab, which its arrow keys move.
-                const auto items = ControlModelQueryAccess::Tabs(*tabs);
-                if (const std::optional<size_t> selected = tabs->GetSelectedIndex(); selected && *selected < items.size() && items[*selected].visible)
-                {
-                    focusedFragment.kind      = AccessibilityFragmentKind::TabItem;
-                    focusedFragment.gridRowId = items[*selected].id;
-                }
-            }
-
-            snapshot->focusedFragment = focusedFragment;
-        }
+        auto& accessibilityWork = Detail::Work().accessibility;
+        accessibilityWork.snapshotNodes += snapshot->controlNavigationRecords.size();
     }
-
-    snapshot->windowName.assign(windowText, static_cast<size_t>((std::max)(0, length)));
+    if (! ResolveAccessibilityFocusedFragment(host, root, *snapshot, build))
+        return nullptr;
+    snapshot->windowName.assign(windowText);
     if (target.embedded)
         snapshot->windowName = root && ! root->GetAccessibleName().empty() ? root->GetAccessibleName() : L"Embedded controls";
 
     if (target.embedded && ! target.placement.hasKeyboardFocus)
     {
         snapshot->focusedFragment.reset();
-        for (auto& record : snapshot->controlNavigationRecords)
+        for (auto& record : snapshot->controlNavigationRecords.Building())
             record.controlHasFocus = false;
     }
     if (target.menuPopup)
         snapshot->liveMenuRecords = Detail::LiveResourceCount(Detail::LiveResource::MenuAccessibilityRecord, snapshot->controlNavigationRecords.size());
-    WindowHostSnapshotChanges changes{};
     if (! build.IsCurrent())
+        return nullptr;
+    return snapshot;
+}
+
+// Everything a generation holds on the heap (W8.3), each block once: the snapshot object, its records (the whole build's
+// block, each record a successor allocated, the chunks and spine) with every string and part a record owns and the parts'
+// own storage, the rectangles, the scope table, the label index, the paths, the address and ordinal tables and the window's
+// name. A text buffer counts only where this generation alone holds it: one its control still shows is the control's, and a
+// value and a text that are the same buffer count once. A rich editor's semantic document and a tree's prepared rows belong
+// to their controls; a rich record's own tables count.
+[[nodiscard]] uint64_t AccessibilitySnapshotHeapBytes(const AccessibilitySnapshot& snapshot) noexcept
+{
+    const auto shared = [](const SharedText& buffer, long holders) noexcept -> uint64_t
+    {
+        if (! buffer || buffer.use_count() != holders)
+            return 0u;
+        return 3u * sizeof(void*) + sizeof(std::wstring) + AccessibilityStringBytes(*buffer);
+    };
+    const auto record = [&](const AccessibilityControlNavigationSnapshot& held) noexcept
+    {
+        uint64_t bytes          = AccessibilityStringBytes(held.controlAccessibleName) + AccessibilityStringBytes(held.controlAccessibleHelpText) +
+                                  AccessibilityStringBytes(held.controlAccessibleItemStatus) + AccessibilityStringBytes(held.controlAutomationId);
+        const SharedText& value = held.controlAccessibleValue.Shared();
+        const SharedText& text  = held.Text().controlAccessibleText.Shared();
+        if (value && value == text)
+            bytes += shared(value, 2);
+        else
+            bytes += shared(value, 1) + shared(text, 1);
+        if (held.radioGroup)
+            bytes += AccessibilitySharedObjectBytes(sizeof(RadioGroupSnapshot)) + AccessibilityVectorBytes(held.radioGroup->childPaths) +
+                     AccessibilityVectorBytes(held.radioGroup->selectedPaths);
+        if (held.text.Present())
+        {
+            const AccessibilityTextRecord& part = held.Text();
+            bytes += AccessibilitySharedObjectBytes(sizeof(AccessibilityTextRecord)) + AccessibilityVectorBytes(part.controlTextSelectionBoundsDip) +
+                     AccessibilityStringBytes(part.passwordRevealButtonAccessibleName);
+            if (const auto& rich = part.controlRichText)
+                bytes += AccessibilitySharedObjectBytes(sizeof(AccessibilityRichTextSnapshot)) + AccessibilityVectorBytes(rich->bounds) +
+                         AccessibilityVectorBytes(rich->copyBounds) + AccessibilityVectorBytes(rich->underlinedLinks) +
+                         AccessibilityVectorBytes(rich->annotations) + AccessibilityVectorBytes(rich->annotationTypes) +
+                         AccessibilityVectorBytes(rich->formatRuns) + AccessibilityStringBytes(rich->bodyFont) + AccessibilityStringBytes(rich->codeFont) +
+                         AccessibilityStringBytes(rich->copyName);
+        }
+        if (held.range.Present())
+            bytes += AccessibilitySharedObjectBytes(sizeof(AccessibilityRangeRecord));
+        if (held.grid.Present())
+        {
+            const AccessibilityGridRecord& part = held.Grid();
+            bytes += AccessibilitySharedObjectBytes(sizeof(AccessibilityGridRecord)) + AccessibilityVectorBytes(part.gridHeaders) +
+                     AccessibilityVectorBytes(part.gridRows) + AccessibilityVectorBytes(part.gridCells) + AccessibilityVectorBytes(part.gridVisibleColumns) +
+                     AccessibilityVectorBytes(part.gridColumnDisplayOrder) + AccessibilityVectorBytes(part.gridVisibleRows) +
+                     AccessibilityVectorBytes(part.gridVisibleRowIds) + AccessibilityVectorBytes(part.selectedGridRowIds);
+            for (const auto& header : part.gridHeaders)
+                bytes += AccessibilityStringBytes(header.gridHeaderName);
+            for (const auto& row : part.gridRows)
+                bytes += AccessibilityStringBytes(row.gridRowAccessibleName);
+            for (const auto& cell : part.gridCells)
+                bytes += AccessibilityStringBytes(cell.gridCellAccessibleText) + AccessibilityStringBytes(cell.gridCellHelpText);
+        }
+        if (held.tree.Present())
+        {
+            const AccessibilityTreeRecord& part = held.Tree();
+            bytes += AccessibilitySharedObjectBytes(sizeof(AccessibilityTreeRecord)) + AccessibilityVectorBytes(part.selectedTreeItemIds) +
+                     AccessibilityVectorBytes(part.treeItems);
+            for (const auto& item : part.treeItems)
+                bytes += AccessibilityStringBytes(item.text) + AccessibilityStringBytes(item.badgeText);
+        }
+        if (held.tabs.Present())
+        {
+            const AccessibilityTabRecord& part = held.Tabs();
+            bytes += AccessibilitySharedObjectBytes(sizeof(AccessibilityTabRecord)) + AccessibilityVectorBytes(part.tabItems);
+            for (const auto& item : part.tabItems)
+                bytes += AccessibilityStringBytes(item.title);
+        }
+        return bytes;
+    };
+    return AccessibilitySharedObjectBytes(sizeof(AccessibilitySnapshot)) + AccessibilityStringBytes(snapshot.windowName) +
+           snapshot.controlNavigationRecords.HeapBytes(record) + snapshot.pointHitRecords.HeapBytes() + snapshot.scrollScopes.HeapBytes() +
+           snapshot.labelLinks.HeapBytes() + snapshot.semanticControlOrder.HeapBytes() + snapshot.controlsByAddress.HeapBytes() +
+           snapshot.controlRecordsByPath.HeapBytes() + snapshot.pointHitsByFragment.HeapBytes();
+}
+
+// Whether the next publication may be a successor of `previous` that shares its unmarked records (W8.2): the host's marks
+// apply to that very generation, no whole-window mutation and no undeclared invalidation came since, every move of the
+// interaction and hit revisions was a marked one, the host can see every attached control's hit testing (so a structure
+// change would have moved a revision), and the scale and placement are those `previous` was built at.
+[[nodiscard]] bool MayPublishAccessibilitySuccessor(const WindowHostAccessibilityTarget& target,
+                                                    const ControlHost& host,
+                                                    const AccessibilitySnapshot* previous,
+                                                    const Detail::AccessibilityRecordMarks& marks) noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (g_accessibilityWholePublicationForTest.load(std::memory_order_acquire))
+        return false;
+#endif
+    if (marks.wholeOwed || marks.overflow || marks.unattested || ! previous || ! previous->alive || ! previous->hasRetainedRoot ||
+        ! previous->controlNavigationRecords.IsSealed() || previous->generation == 0u || previous->generation != marks.baseGeneration || ! host.GetRoot())
+        return false;
+    const AccessibilityRevisions revisions = ReadAccessibilityRevisions(host);
+    if (revisions.interaction != marks.interactionRevision || revisions.hit != marks.hitRevision ||
+        EmbeddedAccessibilityAccess::UnreportedHitControls(host) != 0u)
+        return false;
+    if (previous->pixelsToDipScale != USER_DEFAULT_SCREEN_DPI / host.GetDpi())
+        return false;
+    const auto& was = previous->placement;
+    const auto& now = target.placement;
+    return ! target.embedded || (was.viewport.left == now.viewport.left && was.viewport.top == now.viewport.top && was.viewport.width == now.viewport.width &&
+                                 was.viewport.height == now.viewport.height && was.hasKeyboardFocus == now.hasKeyboardFocus);
+}
+
+// A publication that was not deferred: one that carried a geometry mark is the host's last geometry publication (the interval
+// runs from it), and it spends any deferral it published.
+void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAccessibilityTarget& target, uint64_t now, bool anyGeometry) noexcept
+{
+    if (anyGeometry)
+    {
+        marks.geometryPublished         = true;
+        marks.lastGeometryPublicationMs = now;
+    }
+    marks.geometryDeferred = false;
+    target.geometryDeferredForQuery.store(false, std::memory_order_release);
+}
+
+// Coalescing of geometry-only publications (W8.2): called where a publication is about to follow from marks (a window host's
+// posted flush, an embedded UpdateAccessibility), never for a client's query. A publication whose marks are all geometry
+// and that would be incremental waits when the last geometry publication is less than kGeometryPublicationIntervalMs old on
+// the host's clock, unless the layout settled (no geometry mark since it was last deferred) or a wake made it due. The
+// deferral asks the host's frame schedule for a wake (AccessibilityGeometryWakeDueTickMs, SettleAccessibilityGeometry).
+[[nodiscard]] bool DeferGeometryOnlyPublication(WindowHostAccessibilityTarget& target, ControlHost& host) noexcept
+{
+    Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
+    if (! marks || marks->count == 0u)
+        return false;
+    // A provider query can publish geometry ahead of the event baseline without creating a semantic event. Drain
+    // any semantic delta and explicit caret/conversion events before coalescing later geometry.
+    const auto published     = target.snapshot.load(std::memory_order_acquire);
+    const bool eventsPending = target.pendingTextEventCount != 0u ||
+                               (target.eventBaseline && published && target.eventBaseline->semanticEventGeneration != published->semanticEventGeneration);
+    // A scroll (W8.3) is not coalesced: its publication re-reads nothing, and a client reads where content scrolled at once.
+    constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
+    bool geometryOnly = true, anyGeometry = false;
+    for (size_t index = 0u; index < marks->count; ++index)
+    {
+        geometryOnly = geometryOnly && marks->marks[index].aspects == geometry;
+        anyGeometry  = anyGeometry || (marks->marks[index].aspects & geometry) != 0u;
+    }
+    // A window host that presents no frame (hidden, minimized, presentation off, hidden through an ancestor: the frame
+    // schedule's own predicate) holds its schedule, so nothing would publish a deferral: it publishes at once.
+    if (HostPresentsNoFrame(host))
+    {
+        marks->geometryDeferred = false;
+        marks->geometryDue      = false;
+        target.geometryDeferredForQuery.store(false, std::memory_order_release);
+        return false;
+    }
+    const uint64_t now = host.GetAnimationTickMs();
+    if (target.embedded && target.ResolveHost() != &host)
+        return false; // The application clock can retire the attachment before we use its marks again.
+    const bool due    = std::exchange(marks->geometryDue, false);
+    const bool recent = marks->geometryPublished && (now < marks->lastGeometryPublicationMs ||
+                                                     now - marks->lastGeometryPublicationMs < Detail::AccessibilityRecordMarks::kGeometryPublicationIntervalMs);
+    const bool settled = marks->geometryDeferred && marks->geometryMarks == marks->geometryMarksAtDeferral;
+    if (geometryOnly && ! eventsPending && ! due && recent && ! settled && MayPublishAccessibilitySuccessor(target, host, published.get(), *marks))
+    {
+        const bool wasDeferred         = std::exchange(marks->geometryDeferred, true);
+        marks->geometryMarksAtDeferral = marks->geometryMarks;
+        marks->geometryDeferredAtMs    = now;
+        // A clock still at the time of the host's last wake, or of the dispatcher's last periodic tick, holds a frame's time:
+        // the deferral is later than it reads, so the next wake dates it (SettleAccessibilityGeometry).
+        marks->geometryDeferralUndated = now == marks->geometryWakeMs || AnimationClockHoldsAtTick(now);
+        ++Detail::Work().accessibility.geometryPublicationsDeferred;
+        // A client's query off the owner thread reads the published snapshot: it asks the owner for a publication instead.
+        if (! target.embedded)
+            target.geometryDeferredForQuery.store(true, std::memory_order_release);
+        if (! wasDeferred)
+        {
+            // An embedded view's schedule change invalidates it so the application prepares again; that repaint is declared.
+            const AttestedInvalidation attested(&host);
+            EmbeddedAccessibilityAccess::FrameScheduleChanged(host);
+        }
+        return true;
+    }
+    NoteGeometryPublished(*marks, target, now, anyGeometry);
+    return false;
+}
+
+// A client's request (a root provider request, a query on the owner thread, a query from another thread that asked the owner to publish) publishes the pending
+// marks at once: such a publication is never coalesced (W8.2) and is counted apart (accessibility.queryPublications). One that carried a geometry change is the
+// host's last geometry publication, so the interval runs from it, and it spends a deferral it published (the publication itself also ends the deferral and the
+// due flag; the schedule needs no notice, as on the flush side).
+void FlushForClientRequest(WindowHostAccessibilityTarget& target) noexcept
+{
+    ControlHost* const host                       = target.embedded ? nullptr : target.ResolveHost();
+    Detail::AccessibilityRecordMarks* const marks = host ? EmbeddedAccessibilityAccess::Marks(*host) : nullptr;
+    bool anyGeometry                              = false;
+    if (marks && host)
+        for (size_t index = 0u; index < marks->count; ++index)
+            anyGeometry = anyGeometry || (marks->marks[index].aspects & static_cast<uint8_t>(AccessibilityRecordAspect::Geometry)) != 0u;
+    const uint64_t published = target.publishedRevision;
+    static_cast<void>(FlushNativeAccessibilitySnapshot(target));
+    if (target.publishedRevision == published)
+        return;
+    ++Detail::Work().accessibility.queryPublications;
+    if (marks && host && target.ResolveHost() == host)
+        NoteGeometryPublished(*marks, target, host->GetAnimationTickMs(), anyGeometry);
+}
+
+// The path of `control` below `root` through the live tree, and whether every ancestor is enabled. False when it is not there.
+[[nodiscard]] bool LiveAccessibilityPathOf(const Control* root, const Control& control, ControlPath& path, bool& ancestorsEnabled) noexcept
+{
+    std::array<uint16_t, kAccessibilityMaxDepth> reversed{};
+    uint32_t depth   = 0u;
+    ancestorsEnabled = true;
+    for (const Control* child = &control; child != root;)
+    {
+        const Control* const parent = ControlModelQueryAccess::LogicalParent(*child);
+        if (! parent || depth >= kAccessibilityMaxDepth)
+            return false;
+        size_t index = (std::numeric_limits<size_t>::max)();
+        size_t read  = 0u;
+        for (size_t candidate = 0u; candidate < parent->GetLogicalChildCount(); ++candidate)
+        {
+            ++read;
+            if (parent->GetLogicalChild(candidate) == child)
+            {
+                index = candidate;
+                break;
+            }
+        }
+        Detail::Work().accessibility.pathChildReads += read;
+        if (index > (std::numeric_limits<uint16_t>::max)())
+            return false;
+        reversed[depth++] = static_cast<uint16_t>(index);
+        ancestorsEnabled  = ancestorsEnabled && parent->IsEnabled();
+        child             = parent;
+    }
+    path.depth = depth;
+    for (uint32_t level = 0u; level < depth; ++level)
+        path.indices[level] = reversed[depth - 1u - level];
+    return true;
+}
+
+// The control a record's path names, reached as the whole build reaches it: down from `root` by child index, every control on
+// the way visible, with whether all of them are enabled. O(depth): the upward LiveAccessibilityPathOf searches each parent's
+// children for the index, which costs a re-read record the size of its siblings (W8.3: 2,000 fields of one 10,000-control
+// panel made 10^7 child reads, more than a whole build). Null when the path no longer leads to a visible control.
+[[nodiscard]] const Control* ResolveAccessibilityRecordControl(const Control* root, const ControlPath& path, bool& ancestorsEnabled) noexcept
+{
+    CountAccessibilityResolutionVisits(path.depth + 1u);
+    Detail::Work().accessibility.pathChildReads += path.depth;
+    ancestorsEnabled       = true;
+    const Control* current = root;
+    for (uint32_t depth = 0u; depth < path.depth; ++depth)
+    {
+        if (! current || ! current->IsVisible() || path.indices[depth] >= current->GetLogicalChildCount())
+            return nullptr;
+        ancestorsEnabled = ancestorsEnabled && current->IsEnabled();
+        current          = current->GetLogicalChild(path.indices[depth]);
+    }
+    return current && current->IsVisible() ? current : nullptr;
+}
+
+std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySnapshot& snapshot, const Control* control) noexcept;
+
+// The live path of a marked control (W8.3): a control `previous` holds a record of is still at that record's path when the
+// path leads to it (the same control, the same lifetime), found in O(depth); any other control (a panel holding no record,
+// one moved) is found by the upward walk. False when it is no longer below `root`.
+[[nodiscard]] bool MarkedAccessibilityPath(const Control* root, const AccessibilitySnapshot& previous, const Control& control, ControlPath& path) noexcept
+{
+    if (! AccessibilityLegacyRecordReads())
+        if (const std::optional<uint32_t> ordinal = FindControlRecordOrdinalByAddress(previous, &control))
+        {
+            const AccessibilityControlNavigationSnapshot& held = previous.controlNavigationRecords[ordinal.value()];
+            bool ancestorsEnabled                              = true;
+            if (ResolveAccessibilityRecordControl(root, held.path, ancestorsEnabled) == &control &&
+                SameControlLifetime(held.controlLifetime, GetControlLifetimeToken(control)))
+            {
+                path = held.path;
+                return true;
+            }
+        }
+    bool ancestorsEnabled = true;
+    return LiveAccessibilityPathOf(root, control, path, ancestorsEnabled);
+}
+
+// Tree order is the order of paths compared index by index, a path before its extensions: the order of a snapshot's records.
+[[nodiscard]] bool AccessibilityPathPrecedes(const ControlPath& first, const ControlPath& second) noexcept
+{
+    const uint32_t shared = (std::min)(first.depth, second.depth);
+    for (uint32_t level = 0u; level < shared; ++level)
+        if (first.indices[level] != second.indices[level])
+            return first.indices[level] < second.indices[level];
+    return first.depth < second.depth;
+}
+
+[[nodiscard]] bool AccessibilityPathStartsWith(const ControlPath& path, const ControlPath& prefix) noexcept
+{
+    if (path.depth < prefix.depth)
+        return false;
+    for (uint32_t level = 0u; level < prefix.depth; ++level)
+        if (path.indices[level] != prefix.indices[level])
+            return false;
+    return true;
+}
+
+// Whether `path` names a ScrollPanel that is a scroll scope of `snapshot` (W8.3).
+[[nodiscard]] bool FindAccessibilityScrollScope(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
+{
+    for (size_t index = 1u; index < snapshot.scrollScopes.size(); ++index)
+        if (AreControlPathsEqual(snapshot.scrollScopes[index].path, path))
+            return true;
+    return false;
+}
+
+// The scroll scopes of `previous` with their contexts read again from their panels (W8.3), as the rectangle walk computes
+// them: a scope after the one around it. False when a panel is no longer at its path; the publication then builds whole.
+[[nodiscard]] bool RecomputeAccessibilityScrollScopes(const Control* root, const AccessibilitySnapshot& previous, AccessibilitySnapshot& successor)
+{
+    std::vector<AccessibilityScrollScope>& scopes = successor.scrollScopes.Building();
+    scopes.reserve(previous.scrollScopes.size());
+    for (size_t index = 0u; index < previous.scrollScopes.size(); ++index)
+    {
+        const AccessibilityScrollScope& was = previous.scrollScopes[index];
+        if (index == 0u)
+        {
+            scopes.push_back(was);
+            continue;
+        }
+        if (was.parent >= index)
+            return false;
+        if (was.overlay)
+        {
+            const Control* const layer = ResolveControlAtPath(root, was.path);
+            if (! layer || PaintExtentAccess::Kind(*layer) != PaintKind::PopupLayer)
+                return false;
+            scopes.push_back(MakeAccessibilityOverlayScope(scopes[was.parent], was.parent, was.path));
+            continue;
+        }
+        const auto* panel = AccessibilityAs<ScrollPanel>(ResolveControlAtPath(root, was.path));
+        if (! panel)
+            return false;
+        scopes.push_back(MakeAccessibilityScrollScope(scopes[was.parent], was.parent, *panel, was.path));
+    }
+    return true;
+}
+
+// The successor of `previous` for the host's marks (W8.2): each marked record, and every record of a marked geometry's subtree,
+// re-read from its control; every bounding rectangle again when geometry moved; everything else shared. Null with `whole` set
+// when the marks cannot be followed (a control no longer at its place, too many records), so the caller builds the whole
+// window; null with `whole` clear when the build stopped as a whole build would (a failure, a callback changing the tree).
+[[nodiscard]] std::shared_ptr<AccessibilitySnapshot> BuildAccessibilitySuccessor(WindowHostAccessibilityTarget& target,
+                                                                                 ControlHost& host,
+                                                                                 const AccessibilitySnapshot& previous,
+                                                                                 const Detail::AccessibilityRecordMarks& marks,
+                                                                                 uint64_t revision,
+                                                                                 std::wstring_view windowText,
+                                                                                 HRESULT& buildFailure,
+                                                                                 bool& whole,
+                                                                                 AccessibilityRecordArray::SuccessorCost& cost)
+{
+    whole                     = true;
+    buildFailure              = S_OK;
+    const Control* const root = host.GetRoot();
+    // The label index is the previous generation's: a successor shares its structure, and a label's new target builds whole.
+    AccessibilityLabelIndexBuild labels{.complete = previous.labelIndexComplete};
+    const AccessibilitySnapshotBuild build{target, host, root, GetControlLifetimeToken(*root), revision, buildFailure, &previous.labelLinks, &labels};
+    const auto& records = previous.controlNavigationRecords;
+    std::vector<uint32_t> ordinals;
+    ordinals.reserve(marks.count * 2u);
+    bool geometry      = false;
+    bool scrolled      = false;
+    bool geometryOnly  = marks.count != 0u;
+    const auto addPath = [&](const ControlPath& path)
+    {
+        if (const std::optional<uint32_t> ordinal = FindControlRecordOrdinal(previous, path))
+            ordinals.push_back(ordinal.value());
+    };
+    for (size_t index = 0u; index < marks.count; ++index)
+    {
+        const Detail::AccessibilityRecordMark& mark = marks.marks[index];
+        ControlPath path{};
+        if (! mark.control || mark.lifetime.expired() || ! MarkedAccessibilityPath(root, previous, *mark.control, path))
+            return nullptr;
+        constexpr auto geometryAspect = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
+        constexpr auto scrollAspect   = static_cast<uint8_t>(AccessibilityRecordAspect::Scroll);
+        uint8_t aspects               = mark.aspects;
+        geometryOnly                  = geometryOnly && aspects == geometryAspect;
+        // A scroll of a ScrollPanel that is a scroll scope of the previous generation moves that scope alone (W8.3): nothing
+        // in its content changed. Any other scroll mark, or one with a geometry change besides, is a geometry change.
+        if ((aspects & scrollAspect) != 0u)
+        {
+            if ((aspects & geometryAspect) == 0u && FindAccessibilityScrollScope(previous, path))
+                scrolled = true;
+            else
+                aspects = static_cast<uint8_t>(aspects | geometryAspect);
+            aspects = static_cast<uint8_t>(aspects & ~scrollAspect);
+        }
+        if ((aspects & geometryAspect) != 0u)
+        {
+            // Every rectangle is rebuilt. Of the subtree's records (contiguous in tree order: the first at or after the path,
+            // then while it is a prefix) only those whose published content follows their bounds through the library's own
+            // geometry are read again: a text control's selection rectangles and visible range, a grid's visible rows and
+            // columns, a tree's rows, and the marked tab control's own headers (its header offset follows its width). A
+            // control whose record otherwise changes with its bounds marks it itself (a Splitter's range and clamped position,
+            // in its OnBoundsChanged). A button, a label, a slider or a panel holds none: what a panel's resize changes
+            // reaches its children through their own SetBounds.
+            geometry   = true;
+            auto first = std::ranges::lower_bound(previous.semanticControlOrder, path, AccessibilityPathPrecedes);
+            for (; first != previous.semanticControlOrder.end() && AccessibilityPathStartsWith(*first, path); ++first)
+            {
+                const size_t ordinal                               = static_cast<size_t>(first - previous.semanticControlOrder.begin());
+                const AccessibilityControlNavigationSnapshot& held = records[ordinal];
+                const bool marked                                  = first->depth == path.depth;
+                if (held.controlSupportsText || held.isGrid || held.isTree || held.Text().controlRichText || held.hasPasswordRevealButton ||
+                    (marked && held.isTabControl))
+                    ordinals.push_back(static_cast<uint32_t>(ordinal));
+            }
+        }
+        if (aspects != 0u && (aspects & geometryAspect) != aspects)
+        {
+            addPath(path);
+            // A control that publishes rectangles of its own parts (a tab control's headers, a grid's or tree's rows and cells,
+            // a field's reveal button, a combo box's open popup) can move them when its name or value changes, without any
+            // bounds change (a longer tab title widens its header and moves the next ones): its rectangles are rebuilt too.
+            if (const std::optional<uint32_t> ordinal = FindControlRecordOrdinal(previous, path))
+            {
+                const AccessibilityControlNavigationSnapshot& held = records[ordinal.value()];
+                if (held.isTabControl || held.isGrid || held.isTree || held.hasPasswordRevealButton || AccessibilityAs<ComboBox>(mark.control))
+                    geometry = true;
+            }
+        }
+        // A label's text names its mnemonic target too. Resolve that target from the previous immutable
+        // generation: Label keeps only the consumer's raw pointer, which can already name a retired object.
+        if ((mark.aspects & static_cast<uint8_t>(AccessibilityRecordAspect::Name)) != 0u)
+            if (const auto* label = AccessibilityAs<Label>(mark.control))
+            {
+                const uintptr_t currentTarget = reinterpret_cast<uintptr_t>(label->GetMnemonicTarget());
+                const auto link               = std::ranges::find_if(previous.labelLinks, [&](const AccessibilityLabelLink& candidate) noexcept {
+                    return candidate.label == label && SameControlLifetime(candidate.lifetime, mark.lifetime);
+                });
+                // Binding changes publish whole. Keep that fail-closed here too, so a target added or rebound after
+                // the previous generation can never be mistaken for that generation's address-only association.
+                if ((link == previous.labelLinks.end() && currentTarget != 0u) || (link != previous.labelLinks.end() && link->target != currentTarget))
+                    return nullptr;
+                if (link != previous.labelLinks.end())
+                {
+                    const auto address = std::ranges::lower_bound(previous.controlsByAddress, link->target, {}, &AccessibilityControlAddress::address);
+                    if (address != previous.controlsByAddress.end() && address->address == link->target)
+                        ordinals.push_back(address->ordinal);
+                }
+            }
+    }
+    std::ranges::sort(ordinals);
+    ordinals.erase(std::ranges::unique(ordinals).begin(), ordinals.end());
+    if (ordinals.size() > (std::max)(size_t{16u}, records.size() / 4u))
+        return nullptr;
+    std::vector<AccessibilityRecordArray::Replacement> replacements;
+    replacements.reserve(ordinals.size());
+    for (const uint32_t ordinal : ordinals)
+    {
+        const AccessibilityControlNavigationSnapshot& old = records[ordinal];
+        // A grid's record also carries the rows clients asked for (AppendRequestedGridRows): the whole build adds them.
+        if (old.isGrid && target.requestedGridRowCount != 0u)
+            return nullptr;
+        // The control at the record's path, the same one (its lifetime) and still a record: then its path is the record's.
+        bool ancestorsEnabled        = true;
+        const Control* const control = ResolveAccessibilityRecordControl(root, old.path, ancestorsEnabled);
+        if (! control || ! SameControlLifetime(old.controlLifetime, GetControlLifetimeToken(*control)) || ! IsSemanticAccessibilityControl(control))
+            return nullptr;
+        // Before W8.3 the path was also found upward, searching each parent's children (the test seam keeps that read).
+        if (ControlPath live{};
+            AccessibilityLegacyRecordReads() && (! LiveAccessibilityPathOf(root, *control, live, ancestorsEnabled) || ! AreControlPathsEqual(live, old.path)))
+            return nullptr;
+        auto record = std::make_shared<AccessibilityControlNavigationSnapshot>();
+        if (! FillAccessibilityControlRecord(host, root, control, old.path, build, ancestorsEnabled && control->IsEnabled(), *record))
+        {
+            whole = false;
+            return nullptr;
+        }
+        // Its name looked a label up in an index without the deferred subtrees' labels: the whole build completes it.
+        if (labels.incompleteMet)
+            return nullptr;
+        if (target.embedded && ! target.placement.hasKeyboardFocus)
+            record->controlHasFocus = false;
+        geometryOnly = geometryOnly && old.controlHasFocus == record->controlHasFocus;
+        replacements.push_back({ordinal, std::move(record)});
+    }
+
+    auto successor                      = std::make_shared<AccessibilitySnapshot>();
+    successor->hwnd                     = previous.hwnd;
+    successor->embedded                 = previous.embedded;
+    successor->placement                = target.placement;
+    successor->buildThreadId            = GetCurrentThreadId();
+    successor->windowThreadId           = previous.windowThreadId;
+    successor->alive                    = true;
+    successor->hasRetainedRoot          = true;
+    successor->hasCollapsedSemanticRoot = previous.hasCollapsedSemanticRoot;
+    successor->pixelsToDipScale         = previous.pixelsToDipScale;
+    successor->semanticControlOrder     = previous.semanticControlOrder;
+    successor->controlsByAddress        = previous.controlsByAddress;
+    successor->controlRecordsByPath     = previous.controlRecordsByPath;
+    successor->controlNavigationRecords = records.WithReplaced(replacements, cost);
+    successor->labelLinks               = previous.labelLinks;
+    successor->labelIndexComplete       = previous.labelIndexComplete;
+    if (geometry)
+    {
+        // A move rebuilds every rectangle and scroll scope, once, with no record.
+        ++Detail::Work().accessibility.pointHitRebuilds;
+        if (! AppendAccessibilitySnapshotPointHits(host, root, ControlPath{}, *successor, build))
+        {
+            whole = false;
+            return nullptr;
+        }
+        IndexAccessibilityPointHits(*successor);
+    }
+    else
+    {
+        // Rectangles are relative to their scroll scopes (W8.3): a scroll recomputes the scopes' contexts and shares them all.
+        successor->pointHitRecords     = previous.pointHitRecords;
+        successor->pointHitsByFragment = previous.pointHitsByFragment;
+        if (! scrolled)
+            successor->scrollScopes = previous.scrollScopes;
+        else if (RecomputeAccessibilityScrollScopes(root, previous, *successor))
+            ++Detail::Work().accessibility.scrollScopeUpdates;
+        else
+            return nullptr;
+    }
+    if (! ResolveAccessibilityFocusedFragment(host, root, *successor, build))
+    {
+        whole = false;
+        return nullptr;
+    }
+    successor->windowName.assign(windowText);
+    if (target.embedded)
+    {
+        successor->windowName = ! root->GetAccessibleName().empty() ? root->GetAccessibleName() : L"Embedded controls";
+        if (! target.placement.hasKeyboardFocus)
+            successor->focusedFragment.reset();
+    }
+    if (target.menuPopup)
+        successor->liveMenuRecords = Detail::LiveResourceCount(Detail::LiveResource::MenuAccessibilityRecord, successor->controlNavigationRecords.size());
+    whole = false;
+    if (! build.IsCurrent())
+        return nullptr;
+    // This path inherits the event state only for marks recording bounds changes alone. A focus change found while
+    // rebuilding the geometry starts its own generation too.
+    if (geometryOnly && SameFocusedElement(previous, *successor))
+        successor->semanticEventGeneration = previous.semanticEventGeneration;
+    return successor;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void VerifyAccessibilitySuccessor(
+    WindowHostAccessibilityTarget& target, ControlHost& host, uint64_t revision, std::wstring_view windowText, const AccessibilitySnapshot& successor);
+#endif
+
+WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAccessibilityTarget& target, ControlHost& host)
+{
+    const uint64_t revision = target.dirtyRevision;
+    // WM_GETTEXT can run application code. Read it before borrowing any control/model, then revalidate the attachment.
+    wchar_t windowText[128]{};
+    const int length = target.hwnd ? GetWindowTextW(target.hwnd, windowText, static_cast<int>(std::size(windowText))) : 0;
+    if (target.ResolveHost() != &host || (! target.embedded && revision != target.dirtyRevision))
         return {};
+    const std::wstring_view text(windowText, static_cast<size_t>((std::max)(0, length)));
+    // What the host noted since the publication its marks apply to, read before the build: a note the build's callbacks make
+    // moves the epoch, and the next publication is then whole.
+    Detail::AccessibilityRecordMarks& marks = EmbeddedAccessibilityAccess::EnsureMarks(host);
+    const uint64_t epoch                    = marks.epoch;
+    const AccessibilityRevisions revisions  = ReadAccessibilityRevisions(host);
+    const auto published                    = target.snapshot.load(std::memory_order_acquire);
+    HRESULT buildFailure                    = S_OK;
+    bool whole                              = true;
+    AccessibilityRecordArray::SuccessorCost cost{};
+    std::shared_ptr<AccessibilitySnapshot> snapshot;
+    if (MayPublishAccessibilitySuccessor(target, host, published.get(), marks))
+    {
+        snapshot = BuildAccessibilitySuccessor(target, host, *published, marks, revision, text, buildFailure, whole, cost);
+        // A failed successor may have called a model that retired the attachment. Its old host cannot build a fallback.
+        if (! snapshot && whole && (target.ResolveHost() != &host || revision != target.dirtyRevision))
+            return WindowHostSnapshotChanges{.result = buildFailure};
+    }
+    if (! snapshot && whole)
+        snapshot = BuildWholeAccessibilitySnapshot(target, host, revision, text, true, buildFailure);
+    if (! snapshot)
+    {
+        WindowHostSnapshotChanges failure;
+        failure.result = buildFailure;
+        return failure;
+    }
+    snapshot->controlNavigationRecords.Seal();
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (! whole)
+    {
+        VerifyAccessibilitySuccessor(target, host, revision, text, *snapshot);
+        // The verification build also reads application models. Keep any mutation it observed for the next turn.
+        if (target.ResolveHost() != &host || target.dirtyRevision != revision)
+            return {};
+    }
+#endif
+    snapshot->generation = NextAccessibilitySnapshotGeneration();
+    if (snapshot->semanticEventGeneration == 0u)
+        snapshot->semanticEventGeneration = snapshot->generation;
+    if (whole)
+        Detail::Work().accessibility.snapshotBytes += AccessibilitySnapshotHeapBytes(*snapshot);
+#if DXUI_ENABLE_DIAGNOSTICS
+    g_accessibilityPublicationCount.fetch_add(1u, std::memory_order_relaxed);
+#endif
+    if (! whole)
+    {
+        auto& accessibilityWork = Detail::Work().accessibility;
+        ++accessibilityWork.incrementalPublications;
+        accessibilityWork.recordsCloned += cost.records;
+        accessibilityWork.chunksCloned += cost.chunks;
+        accessibilityWork.spineBytes += cost.bytes;
+    }
+    WindowHostSnapshotChanges changes{};
     // An embedded view diffs against the snapshot its last UpdateAccessibility raised events for, so a publication made in
     // between (an uncached GetItem row) leaves the changes since then to be raised.
     std::shared_ptr<const AccessibilitySnapshot> previous =
@@ -1666,15 +3118,315 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
         changes.focusMoved = ! SameFocusedElement(*previous, *snapshot);
         changes.selections = CollectSelectionChanges(*previous, *snapshot);
     }
+    const uint64_t generation = snapshot->generation;
     PublishAccessibilitySnapshot(target, std::move(snapshot));
+    // The marks are spent: the next ones apply to this generation. A note made during the build may not be in it.
+    for (size_t index = 0u; index < marks.count; ++index)
+        marks.marks[index] = {};
+    marks.count            = 0u;
+    marks.overflow         = false;
+    marks.unattested       = false;
+    marks.flushRequested   = false;
+    marks.dormant          = false;
+    marks.geometryDeferred = false; // Whatever published carried the deferred geometry too.
+    marks.geometryDue      = false;
+    target.geometryDeferredForQuery.store(false, std::memory_order_release);
+    marks.wholeOwed           = marks.epoch != epoch;
+    marks.baseGeneration      = generation;
+    marks.interactionRevision = revisions.interaction;
+    marks.hitRevision         = revisions.hit;
     if (! target.embedded)
     {
         target.publishedRevision = revision;
-        if (! target.eventBaseline)
+        // A publication only unheard changes led to (made while no client listened, and published by a later query) becomes
+        // the event baseline: nobody is owed their events, and a client that then queried reads them. Left in place, the
+        // baseline would hold a state no client saw last, and a change back to it would raise nothing.
+        if (! target.eventBaseline || (target.unheardChanges && ! target.heardChanges))
             target.eventBaseline = target.snapshot.load(std::memory_order_acquire);
+        target.heardChanges   = false;
+        target.unheardChanges = false;
     }
     return changes;
 }
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// The verification of an incremental publication (W8.2, test only): a whole build of the same tree at the same moment, never
+// published and never counted, compared field by field with the successor. The first difference names the field.
+[[nodiscard]] bool SameAccessibilityRect(const D2D1_RECT_F& first, const D2D1_RECT_F& second) noexcept
+{
+    return std::memcmp(&first, &second, sizeof(D2D1_RECT_F)) == 0;
+}
+
+[[nodiscard]] bool SameAccessibilityRects(std::span<const D2D1_RECT_F> first, std::span<const D2D1_RECT_F> second) noexcept
+{
+    return std::ranges::equal(first, second, SameAccessibilityRect);
+}
+
+[[nodiscard]] bool SameOptionalAccessibilityRects(std::span<const std::optional<D2D1_RECT_F>> first,
+                                                  std::span<const std::optional<D2D1_RECT_F>> second) noexcept
+{
+    return std::ranges::equal(first, second, [](const std::optional<D2D1_RECT_F>& a, const std::optional<D2D1_RECT_F>& b) noexcept {
+        return a.has_value() == b.has_value() && (! a || SameAccessibilityRect(*a, *b));
+    });
+}
+
+// A rich text record's links, annotations, annotation types and format runs, element by element.
+[[nodiscard]] bool SameAccessibilityRichContent(const AccessibilityRichTextSnapshot& x, const AccessibilityRichTextSnapshot& y) noexcept
+{
+    const auto sameAnnotation = [](const AccessibilityRichAnnotation& first, const AccessibilityRichAnnotation& second) noexcept
+    {
+        return first.source == second.source && first.kind == second.kind && first.bounds.has_value() == second.bounds.has_value() &&
+               (! first.bounds || SameAccessibilityRect(*first.bounds, *second.bounds));
+    };
+    const auto sameTypes = [](const AccessibilityAnnotationTypes& first, const AccessibilityAnnotationTypes& second) noexcept
+    { return first.source == second.source && first.mask == second.mask; };
+    const auto sameRun = [](const RichText::StyleRun& first, const RichText::StyleRun& second) noexcept
+    { return first.start == second.start && first.length == second.length && first.flags == second.flags && first.heading == second.heading; };
+    return x.underlinedLinks == y.underlinedLinks && std::ranges::equal(x.annotations, y.annotations, sameAnnotation) &&
+           std::ranges::equal(x.annotationTypes, y.annotationTypes, sameTypes) && std::ranges::equal(x.formatRuns, y.formatRuns, sameRun);
+}
+
+[[nodiscard]] const char* FirstAccessibilityRecordDifference(const AccessibilityControlNavigationSnapshot& a,
+                                                             const AccessibilityControlNavigationSnapshot& b) noexcept
+{
+#define DXUI_SAME_FIELD(field)                                                                                                                                 \
+    if (! (a.field == b.field))                                                                                                                                \
+        return #field;
+#define DXUI_SAME_PART_FIELD(part, field)                                                                                                                      \
+    if (! (a.part().field == b.part().field))                                                                                                                  \
+        return #field;
+    if (! AreControlPathsEqual(a.path, b.path))
+        return "path";
+    if (! SameControlLifetime(a.controlLifetime, b.controlLifetime))
+        return "controlLifetime";
+    DXUI_SAME_FIELD(controlIdentity)
+    DXUI_SAME_FIELD(controlTypeId)
+    DXUI_SAME_FIELD(controlAccessibleName)
+    DXUI_SAME_FIELD(controlAccessibleHelpText)
+    DXUI_SAME_FIELD(controlAccessibleItemStatus)
+    DXUI_SAME_FIELD(controlLabelIdentity)
+    DXUI_SAME_FIELD(controlRequiredForForm)
+    DXUI_SAME_FIELD(controlDataValidForForm)
+    DXUI_SAME_FIELD(controlAutomationId)
+    DXUI_SAME_FIELD(controlAccessibleValue)
+    DXUI_SAME_PART_FIELD(Text, controlAccessibleText)
+    DXUI_SAME_FIELD(controlVisible)
+    DXUI_SAME_FIELD(controlEnabled)
+    DXUI_SAME_FIELD(controlFocusable)
+    DXUI_SAME_FIELD(controlHasFocus)
+    DXUI_SAME_FIELD(controlIsPassword)
+    DXUI_SAME_FIELD(controlSupportsInvoke)
+    DXUI_SAME_FIELD(controlSupportsToggle)
+    DXUI_SAME_FIELD(controlSupportsValue)
+    DXUI_SAME_FIELD(controlSupportsText)
+    DXUI_SAME_FIELD(controlSupportsText2)
+    DXUI_SAME_FIELD(controlSupportsRangeValue)
+    DXUI_SAME_FIELD(controlSupportsSelection)
+    DXUI_SAME_FIELD(controlSupportsTable)
+    DXUI_SAME_FIELD(controlSupportsSelectionItem)
+    DXUI_SAME_FIELD(controlSelectionItemSelected)
+    if (bool(a.radioGroup) != bool(b.radioGroup) ||
+        (a.radioGroup && (! std::ranges::equal(a.radioGroup->childPaths, b.radioGroup->childPaths, AreControlPathsEqual) ||
+                          ! std::ranges::equal(a.radioGroup->selectedPaths, b.radioGroup->selectedPaths, AreControlPathsEqual))))
+        return "radioGroup";
+    DXUI_SAME_FIELD(controlPositionInSet)
+    DXUI_SAME_FIELD(controlSizeOfSet)
+    DXUI_SAME_FIELD(controlValueReadOnly)
+    DXUI_SAME_FIELD(controlToggleState)
+    DXUI_SAME_FIELD(controlDisclosureExpanded)
+    DXUI_SAME_PART_FIELD(Text, controlTextSelectionStart)
+    DXUI_SAME_PART_FIELD(Text, controlTextSelectionEnd)
+    DXUI_SAME_PART_FIELD(Text, controlTextCaretIndex)
+    DXUI_SAME_PART_FIELD(Text, controlTextVisibleRange)
+    if (bool(a.Text().controlRichText) != bool(b.Text().controlRichText))
+        return "controlRichText";
+    if (a.Text().controlRichText)
+    {
+        const auto& x = *a.Text().controlRichText;
+        const auto& y = *b.Text().controlRichText;
+        if (x.document != y.document || x.epoch != y.epoch || x.semanticRevision != y.semanticRevision || x.bindingRevision != y.bindingRevision ||
+            ! SameOptionalAccessibilityRects(x.bounds, y.bounds) || ! SameOptionalAccessibilityRects(x.copyBounds, y.copyBounds) ||
+            ! SameAccessibilityRichContent(x, y) || x.bodyFont != y.bodyFont || x.codeFont != y.codeFont || x.copyName != y.copyName ||
+            x.externalLinkActivationEnabled != y.externalLinkActivationEnabled || x.readOnlyTasksInteractive != y.readOnlyTasksInteractive ||
+            x.fontSizePoints != y.fontSizePoints || x.codeFontSizePoints != y.codeFontSizePoints || x.headingScaleStep != y.headingScaleStep ||
+            x.headingFontSizeDip != y.headingFontSizeDip)
+            return "controlRichText";
+    }
+    if (! SameAccessibilityRects(a.Text().controlTextSelectionBoundsDip, b.Text().controlTextSelectionBoundsDip))
+        return "controlTextSelectionBoundsDip";
+    DXUI_SAME_PART_FIELD(Text, controlTextCompositionStart)
+    DXUI_SAME_PART_FIELD(Text, controlTextCompositionEnd)
+    DXUI_SAME_PART_FIELD(Text, controlTextConversionTargetStart)
+    DXUI_SAME_PART_FIELD(Text, controlTextConversionTargetEnd)
+    DXUI_SAME_PART_FIELD(Range, controlRangeValue)
+    DXUI_SAME_PART_FIELD(Range, controlRangeMinimum)
+    DXUI_SAME_PART_FIELD(Range, controlRangeMaximum)
+    DXUI_SAME_PART_FIELD(Range, controlRangeSmallChange)
+    DXUI_SAME_PART_FIELD(Range, controlRangeLargeChange)
+    DXUI_SAME_FIELD(isGrid)
+    DXUI_SAME_FIELD(isTree)
+    DXUI_SAME_PART_FIELD(Grid, gridCanSelectMultiple)
+    DXUI_SAME_PART_FIELD(Tree, treeCanSelectMultiple)
+    DXUI_SAME_FIELD(hasPasswordRevealButton)
+    DXUI_SAME_PART_FIELD(Text, passwordRevealButtonEnabled)
+    DXUI_SAME_PART_FIELD(Tree, treeIsEnabled)
+    DXUI_SAME_PART_FIELD(Grid, gridIsEnabled)
+    DXUI_SAME_PART_FIELD(Grid, gridRowCount)
+    DXUI_SAME_PART_FIELD(Grid, gridColumnCount)
+    DXUI_SAME_PART_FIELD(Tree, treeVisibleItemCount)
+    DXUI_SAME_PART_FIELD(Grid, gridModelIdentity)
+    DXUI_SAME_PART_FIELD(Grid, gridModelAssignmentGeneration)
+    DXUI_SAME_PART_FIELD(Text, passwordRevealButtonAccessibleName)
+    DXUI_SAME_PART_FIELD(Tree, focusedTreeVisibleIndex)
+    DXUI_SAME_PART_FIELD(Tree, selectedTreeItemIds)
+    if (! std::ranges::equal(a.Tree().treeItems,
+                             b.Tree().treeItems,
+                             [](const AccessibilityTreeItemSnapshotRecord& x, const AccessibilityTreeItemSnapshotRecord& y)
+    {
+        return x.visibleIndex == y.visibleIndex && x.itemId == y.itemId && x.text == y.text && x.badgeText == y.badgeText && x.depth == y.depth &&
+               x.hasChildren == y.hasChildren && x.expanded == y.expanded;
+    }))
+        return "treeItems";
+    DXUI_SAME_PART_FIELD(Tree, treeBindingRevision)
+    DXUI_SAME_PART_FIELD(Tree, preparedTreeRows)
+    if (! std::ranges::equal(a.Grid().gridHeaders, b.Grid().gridHeaders, [](const auto& x, const auto& y) {
+        return x.columnIndex == y.columnIndex && x.gridHeaderName == y.gridHeaderName;
+    }))
+        return "gridHeaders";
+    if (! std::ranges::equal(a.Grid().gridRows, b.Grid().gridRows, [](const auto& x, const auto& y) {
+        return x.rowIndex == y.rowIndex && x.rowId == y.rowId && x.gridRowAccessibleName == y.gridRowAccessibleName;
+    }))
+        return "gridRows";
+    if (! std::ranges::equal(a.Grid().gridCells,
+                             b.Grid().gridCells,
+                             [](const AccessibilityGridCellStateSnapshotRecord& x, const AccessibilityGridCellStateSnapshotRecord& y)
+    {
+        return x.rowIndex == y.rowIndex && x.rowId == y.rowId && x.columnIndex == y.columnIndex && x.gridCellControlTypeId == y.gridCellControlTypeId &&
+               x.gridCellAccessibleText == y.gridCellAccessibleText && x.gridCellHelpText == y.gridCellHelpText && x.gridCellEnabled == y.gridCellEnabled &&
+               x.gridCellChecked == y.gridCellChecked && x.gridCellSupportsToggle == y.gridCellSupportsToggle &&
+               x.gridCellSupportsValue == y.gridCellSupportsValue && x.gridCellSupportsRangeValue == y.gridCellSupportsRangeValue &&
+               x.gridCellRangeValue == y.gridCellRangeValue;
+    }))
+        return "gridCells";
+    DXUI_SAME_PART_FIELD(Grid, gridVisibleColumns)
+    DXUI_SAME_PART_FIELD(Grid, gridColumnDisplayOrder)
+    DXUI_SAME_PART_FIELD(Grid, gridVisibleRows)
+    DXUI_SAME_PART_FIELD(Grid, gridVisibleRowIds)
+    DXUI_SAME_PART_FIELD(Grid, selectedGridRowIds)
+    DXUI_SAME_FIELD(isTabControl)
+    if (! std::ranges::equal(a.Tabs().tabItems, b.Tabs().tabItems, [](const auto& x, const auto& y) { return x.tabId == y.tabId && x.title == y.title; }))
+        return "tabItems";
+    DXUI_SAME_PART_FIELD(Tabs, selectedTabId)
+#undef DXUI_SAME_PART_FIELD
+#undef DXUI_SAME_FIELD
+    return nullptr;
+}
+
+[[nodiscard]] std::wstring DescribeAccessibilitySnapshotDifference(const AccessibilitySnapshot& successor, const AccessibilitySnapshot& whole)
+{
+    const auto widen = [](const char* text) { return std::wstring(text, text + std::strlen(text)); };
+    if (successor.controlNavigationRecords.size() != whole.controlNavigationRecords.size())
+        return std::format(L"{} records, whole build {}", successor.controlNavigationRecords.size(), whole.controlNavigationRecords.size());
+    for (size_t ordinal = 0u; ordinal < whole.controlNavigationRecords.size(); ++ordinal)
+        if (const char* field = FirstAccessibilityRecordDifference(successor.controlNavigationRecords[ordinal], whole.controlNavigationRecords[ordinal]))
+            return std::format(L"record {} ({}): {}", ordinal, whole.controlNavigationRecords[ordinal].controlAccessibleName, widen(field));
+    if (! std::ranges::equal(successor.semanticControlOrder, whole.semanticControlOrder, AreControlPathsEqual))
+        return L"semanticControlOrder";
+    // Rectangles relative to their scopes (W8.3), the scopes, and the window rectangles they resolve to: a successor that kept
+    // a scope's rectangles while it scrolled must resolve each to what the whole build reads.
+    if (! std::ranges::equal(successor.pointHitRecords,
+                             whole.pointHitRecords,
+                             [](const AccessibilityPointHitSnapshot& x, const AccessibilityPointHitSnapshot& y)
+    {
+        return x.kind == y.kind && AreControlPathsEqual(x.path, y.path) && SameAccessibilityRect(x.hitRectDip, y.hitRectDip) &&
+               x.treeVisibleIndex == y.treeVisibleIndex && x.gridRowId == y.gridRowId && x.gridColumnIndex == y.gridColumnIndex && x.scope == y.scope &&
+               x.gate == y.gate;
+    }))
+        return L"pointHitRecords (bounding rectangles)";
+    const auto sameContext = [](const AccessibilityPointHitBuildContext& x, const AccessibilityPointHitBuildContext& y) noexcept
+    {
+        return x.translationDip.x == y.translationDip.x && x.translationDip.y == y.translationDip.y && x.clipRectDip.has_value() == y.clipRectDip.has_value() &&
+               (! x.clipRectDip || SameAccessibilityRect(*x.clipRectDip, *y.clipRectDip));
+    };
+    if (! std::ranges::equal(successor.scrollScopes, whole.scrollScopes, [&](const AccessibilityScrollScope& x, const AccessibilityScrollScope& y) {
+        return AreControlPathsEqual(x.path, y.path) && x.parent == y.parent && x.shown == y.shown && x.overlay == y.overlay &&
+               sameContext(x.context, y.context);
+    }))
+        return L"scrollScopes";
+    for (size_t index = 0u; index < whole.pointHitRecords.size(); ++index)
+    {
+        const std::optional<D2D1_RECT_F> x = ResolveAccessibilityHitRect(successor, successor.pointHitRecords[index]);
+        const std::optional<D2D1_RECT_F> y = ResolveAccessibilityHitRect(whole, whole.pointHitRecords[index]);
+        if (x.has_value() != y.has_value() || (x && ! SameAccessibilityRect(*x, *y)))
+            return std::format(L"bounding rectangle {} (resolved)", index);
+    }
+    // The same labels in the same order; a successor sharing a completed index may hold the deferred subtrees' labels a whole
+    // build of a tree whose names need no label leaves out (W8.3), never fewer.
+    const auto sameLink = [](const AccessibilityLabelLink& x, const AccessibilityLabelLink& y) noexcept
+    { return x.target == y.target && x.label == y.label && x.order == y.order; };
+    const auto linkPrecedes = [](const AccessibilityLabelLink& x, const AccessibilityLabelLink& y) noexcept
+    { return x.target != y.target ? x.target < y.target : x.order < y.order; };
+    if (successor.labelIndexComplete == whole.labelIndexComplete
+            ? ! std::ranges::equal(successor.labelLinks, whole.labelLinks, sameLink)
+            : ! successor.labelIndexComplete || ! std::ranges::includes(successor.labelLinks, whole.labelLinks, linkPrecedes))
+        return L"labelLinks";
+    if (! std::ranges::equal(successor.controlsByAddress, whole.controlsByAddress, [](const auto& x, const auto& y) {
+        return x.address == y.address && x.ordinal == y.ordinal;
+    }))
+        return L"controlsByAddress";
+    const auto& f = successor.focusedFragment;
+    const auto& g = whole.focusedFragment;
+    if (f.has_value() != g.has_value() || (f && (f->kind != g->kind || ! AreControlPathsEqual(f->path, g->path) || f->treeVisibleIndex != g->treeVisibleIndex ||
+                                                 f->treeItemId != g->treeItemId || f->gridRowId != g->gridRowId)))
+        return L"focusedFragment";
+    if (successor.windowName != whole.windowName)
+        return L"windowName";
+    if (successor.hasCollapsedSemanticRoot != whole.hasCollapsedSemanticRoot || successor.hasRetainedRoot != whole.hasRetainedRoot ||
+        successor.pixelsToDipScale != whole.pixelsToDipScale || successor.embedded != whole.embedded)
+        return L"snapshot header";
+    return {};
+}
+
+void VerifyAccessibilitySuccessor(
+    WindowHostAccessibilityTarget& target, ControlHost& host, uint64_t revision, std::wstring_view windowText, const AccessibilitySnapshot& successor)
+{
+    if (! g_accessibilityIncrementalVerificationForTest.load(std::memory_order_acquire))
+        return;
+    // Neither its counters, its build count nor (through the observer) a test program's allocation counts are the
+    // publication's.
+    if (const auto observer = Detail::verificationScopeObserver)
+        observer(true);
+    const Detail::WorkCounters saved = Detail::Work();
+    std::wstring difference;
+    bool verified = false;
+    {
+        HRESULT failure = S_OK;
+        auto whole      = BuildWholeAccessibilitySnapshot(target, host, revision, windowText, false, failure);
+        if (whole)
+        {
+            whole->controlNavigationRecords.Seal();
+            verified   = true;
+            difference = DescribeAccessibilitySnapshotDifference(successor, *whole);
+        }
+    }
+    Detail::Work() = saved;
+    if (verified)
+    {
+        g_accessibilityIncrementalVerificationCount.fetch_add(1u, std::memory_order_relaxed);
+        g_accessibilityIncrementalVerificationTotal.fetch_add(1u, std::memory_order_relaxed);
+        if (! difference.empty())
+        {
+            g_accessibilityIncrementalMismatchTotal.fetch_add(1u, std::memory_order_relaxed);
+            if (g_accessibilityFirstProgramMismatch.empty())
+                g_accessibilityFirstProgramMismatch = difference;
+            if (g_accessibilityIncrementalMismatchCount.fetch_add(1u, std::memory_order_relaxed) == 0u || g_accessibilityFirstIncrementalMismatch.empty())
+                g_accessibilityFirstIncrementalMismatch = std::move(difference);
+        }
+    }
+    if (const auto observer = Detail::verificationScopeObserver)
+        observer(false);
+}
+#endif
 
 // The build gate's system half: whether any UI Automation client of the desktop listens for events. A host builds a snapshot
 // on a mutation (or an embedded update) when a client requested its provider during this attachment, or when this answers
@@ -1689,6 +3441,26 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
     return InvokeNativeUia(UiaClientsAreListening) != FALSE;
 }
 
+// W9.7: when no client of the desktop listens any more (UI Automation announces no departure, so this is read where an embedded
+// view next acts: a provider call or UpdateAccessibility), an embedded view's event baseline stops being an older generation.
+// What it was kept for, the events from it to the published snapshot, is owed to a listener, and none is left; a listener that
+// arrives later reads the state through its queries and hears what changes after it, as it does after a view that no client
+// ever listened to. So the baseline becomes the published generation itself, which holds no bytes of its own, and an owed raise
+// (embeddedRaisePending) is dropped. The older generation then lives only as long as a provider, a text range or a queued
+// notification of a client still holds it. Owner thread only, like the baseline: UI Automation threads read the published
+// snapshot through the atomic pointer, which this never touches, and a reference they hold is theirs. A window host is not
+// collapsed here: its baseline is advanced by the drain of the publication that made it, which raises from it.
+void ReleaseUnheardEmbeddedBaseline(WindowHostAccessibilityTarget& target) noexcept
+{
+    if (! target.embedded || target.threadId != GetCurrentThreadId() || (! target.eventBaseline && ! target.embeddedRaisePending))
+        return;
+    if (SystemClientsAreListening())
+        return;
+    target.embeddedRaisePending = false;
+    if (target.eventBaseline)
+        target.eventBaseline = target.snapshot.load(std::memory_order_acquire);
+}
+
 // An embedded view's first provider call latches it as requested for the attachment, and builds the update its last changed
 // UpdateAccessibility only recorded, when the view's geometry is still prepared at that update's placement (a pure check: a
 // query never cancels a gesture). Without a listener that snapshot becomes the event baseline silently: nobody had asked or
@@ -1700,7 +3472,10 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
     if (! target.embedded || target.threadId != GetCurrentThreadId() || ! target.embeddedOwner || target.embeddedRaising)
         return;
     target.embeddedRequested = true;
-    if (! target.embeddedPublicationDeferred || target.publishing ||
+    if (target.publishing)
+        return;
+    ReleaseUnheardEmbeddedBaseline(target);
+    if (! target.embeddedPublicationDeferred || ! target.embeddedOwner ||
         ! EmbeddedAccessibilityAccess::GeometryIsPreparedAt(*target.embeddedOwner, target.deferredPlacement))
         return;
     ControlHost* const host = target.ResolveHost();
@@ -1714,7 +3489,9 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
         const auto published = target.placement;
         target.placement     = target.deferredPlacement;
         const auto changes   = PublishWindowHostAccessibilitySnapshot(target, *host);
-        const auto current   = target.snapshot.load(std::memory_order_acquire);
+        if (target.host.load(std::memory_order_acquire) != host)
+            return;
+        const auto current = target.snapshot.load(std::memory_order_acquire);
         if (FAILED(changes.result) || current == before)
         {
             target.placement = published; // Still the placement of the snapshot that stays published.
@@ -1749,7 +3526,20 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
     if (target->embedded)
         RequestEmbeddedAccessibility(*target);
     else if (target->threadId == GetCurrentThreadId())
-        FlushNativeAccessibilitySnapshot(*target);
+        FlushForClientRequest(*target);
+    else if (target->geometryDeferredForQuery.load(std::memory_order_acquire) && ! target->queryFlushPosted.load(std::memory_order_relaxed))
+    {
+        // W8.2: this query reads the bounds published before a deferred geometry-only publication; it asks the owner thread
+        // to publish now. Keep the cookie, the post and its pending flag in the same registered attachment.
+        const std::scoped_lock lock(GetAccessibilityTargetMutex());
+        if (FindRegisteredAccessibilityTarget(target->hwnd) == target && target->geometryDeferredForQuery.load(std::memory_order_acquire) &&
+            ! target->queryFlushPosted.load(std::memory_order_relaxed))
+        {
+            const auto message = WndMsg::AccessibilityFlush();
+            if (message && PostMessageW(target->hwnd, message.value, static_cast<WPARAM>(target->attachmentCookie), 0) != FALSE)
+                target->queryFlushPosted.store(true, std::memory_order_relaxed);
+        }
+    }
 
     // Sequentially consistent, for a GetFocus that counted itself just before: see PublishAccessibilitySnapshot.
     if (auto snapshot = target->snapshot.load(std::memory_order_seq_cst))
@@ -1858,20 +3648,18 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
 // A page indicator with pages to choose between: one with fewer is hidden and inert, and no element.
 [[nodiscard]] bool IsPagedPageIndicator(const Control* control) noexcept
 {
-    const auto* const indicator = dynamic_cast<const PageIndicator*>(control);
+    const auto* const indicator = AccessibilityAs<PageIndicator>(control);
     return indicator && indicator->GetPageCount() >= 2u;
 }
 
 [[nodiscard]] bool IsSemanticAccessibilityControl(const Control* control) noexcept
 {
-    return Detail::RichEditorAccessibilityAccess::As(control) != nullptr || (control && control->GetAccessibilityRole() != AccessibilityRole::Default) ||
-           dynamic_cast<const Label*>(control) != nullptr || dynamic_cast<const Button*>(control) != nullptr ||
-           dynamic_cast<const RadioButtons*>(control) != nullptr || dynamic_cast<const TextField*>(control) != nullptr ||
-           dynamic_cast<const ComboBox*>(control) != nullptr || dynamic_cast<const Tree*>(control) != nullptr ||
-           dynamic_cast<const Grid*>(control) != nullptr || dynamic_cast<const Slider*>(control) != nullptr ||
-           dynamic_cast<const ProgressBar*>(control) != nullptr || dynamic_cast<const ThroughputGraph*>(control) != nullptr ||
-           dynamic_cast<const ColorSwatch*>(control) != nullptr || dynamic_cast<const Splitter*>(control) != nullptr ||
-           dynamic_cast<const TabControl*>(control) != nullptr || IsPagedPageIndicator(control);
+    return AccessibilityAs<RichTextEditor>(control) != nullptr || (control && control->GetAccessibilityRole() != AccessibilityRole::Default) ||
+           AccessibilityAs<Label>(control) != nullptr || AccessibilityAs<Button>(control) != nullptr || AccessibilityAs<RadioButtons>(control) != nullptr ||
+           AccessibilityAs<TextField>(control) != nullptr || AccessibilityAs<ComboBox>(control) != nullptr || AccessibilityAs<Tree>(control) != nullptr ||
+           AccessibilityAs<Grid>(control) != nullptr || AccessibilityAs<Slider>(control) != nullptr || AccessibilityAs<ProgressBar>(control) != nullptr ||
+           AccessibilityAs<ThroughputGraph>(control) != nullptr || AccessibilityAs<ColorSwatch>(control) != nullptr ||
+           AccessibilityAs<Splitter>(control) != nullptr || AccessibilityAs<TabControl>(control) != nullptr || IsPagedPageIndicator(control);
 }
 
 [[nodiscard]] bool FindFirstSemanticControl(const Control* current, const ControlPath& basePath, ControlPath& outPath) noexcept
@@ -1958,16 +3746,15 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
 
 [[nodiscard]] bool ShouldExposeSingleSemanticRootControl(const Control* control) noexcept
 {
-    return Detail::RichEditorAccessibilityAccess::As(control) != nullptr || dynamic_cast<const Checkbox*>(control) != nullptr ||
-           dynamic_cast<const Toggle*>(control) != nullptr || dynamic_cast<const Button*>(control) != nullptr ||
-           dynamic_cast<const TextField*>(control) != nullptr || dynamic_cast<const ComboBox*>(control) != nullptr ||
-           dynamic_cast<const Tree*>(control) != nullptr || dynamic_cast<const Slider*>(control) != nullptr || dynamic_cast<const Grid*>(control) != nullptr ||
-           dynamic_cast<const ColorSwatch*>(control) != nullptr;
+    return AccessibilityAs<RichTextEditor>(control) != nullptr || AccessibilityAs<Checkbox>(control) != nullptr ||
+           AccessibilityAs<Toggle>(control) != nullptr || AccessibilityAs<Button>(control) != nullptr || AccessibilityAs<TextField>(control) != nullptr ||
+           AccessibilityAs<ComboBox>(control) != nullptr || AccessibilityAs<Tree>(control) != nullptr || AccessibilityAs<Slider>(control) != nullptr ||
+           AccessibilityAs<Grid>(control) != nullptr || AccessibilityAs<ColorSwatch>(control) != nullptr;
 }
 
 [[nodiscard]] bool TryResolveSingleSemanticRootControlPath(const Control* root, ControlPath& outPath) noexcept
 {
-    if (root && (root->GetAccessibilityRole() == AccessibilityRole::Status || dynamic_cast<const RadioButtons*>(root)))
+    if (root && (root->GetAccessibilityRole() == AccessibilityRole::Status || AccessibilityAs<RadioButtons>(root)))
     {
         outPath = {};
         return true;
@@ -2034,47 +3821,74 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
     return translated;
 }
 
+// A fragment's rectangle, relative to the scroll scope it lies in (W8.3). `gate`: a ScrollPanel's own rectangle shows only
+// while its content's scope does, as before a rectangle of a panel whose viewport was clipped out was left out.
 void AppendAccessibilityPointHit(AccessibilitySnapshot& snapshot,
                                  AccessibilityFragmentKind kind,
                                  const ControlPath& path,
                                  const D2D1_RECT_F& hitRectDip,
+                                 uint32_t scope,
                                  size_t treeVisibleIndex = 0u,
                                  uint64_t gridRowId      = 0u,
-                                 size_t gridColumnIndex  = 0u)
+                                 size_t gridColumnIndex  = 0u,
+                                 uint32_t gate           = 0u)
 {
+    // An empty rectangle stays empty wherever its scope moves it.
     if (! IsNonEmptyAccessibilityRect(hitRectDip))
     {
         return;
     }
 
-    snapshot.pointHitRecords.push_back(AccessibilityPointHitSnapshot{.kind             = kind,
-                                                                     .path             = path,
-                                                                     .hitRectDip       = hitRectDip,
-                                                                     .treeVisibleIndex = treeVisibleIndex,
-                                                                     .gridRowId        = gridRowId,
-                                                                     .gridColumnIndex  = gridColumnIndex});
+    snapshot.pointHitRecords.Building().push_back(AccessibilityPointHitSnapshot{.kind             = kind,
+                                                                                .path             = path,
+                                                                                .hitRectDip       = hitRectDip,
+                                                                                .treeVisibleIndex = treeVisibleIndex,
+                                                                                .gridRowId        = gridRowId,
+                                                                                .gridColumnIndex  = gridColumnIndex,
+                                                                                .scope            = scope,
+                                                                                .gate             = gate});
 }
 
-void AppendTransformedAccessibilityPointHit(AccessibilitySnapshot& snapshot,
-                                            AccessibilityFragmentKind kind,
-                                            const ControlPath& path,
-                                            const D2D1_RECT_F& hitRectDip,
-                                            const AccessibilityPointHitBuildContext& context,
-                                            size_t treeVisibleIndex = 0u,
-                                            uint64_t gridRowId      = 0u,
-                                            size_t gridColumnIndex  = 0u)
+// The window rectangle of a fragment: its scope's translation and clip applied to its relative rectangle, exactly as a build
+// applied them before W8.3; none while the fragment is scrolled or clipped out of view.
+std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapshot& snapshot, const AccessibilityPointHitSnapshot& hit) noexcept
 {
-    if (const std::optional<D2D1_RECT_F> transformed = ApplyAccessibilityPointHitContext(hitRectDip, context))
-    {
-        AppendAccessibilityPointHit(snapshot, kind, path, transformed.value(), treeVisibleIndex, gridRowId, gridColumnIndex);
-    }
+    const auto& scopes = snapshot.scrollScopes;
+    if (hit.scope >= scopes.size() || ! scopes[hit.scope].shown || (hit.gate != 0u && (hit.gate >= scopes.size() || ! scopes[hit.gate].shown)))
+        return std::nullopt;
+    return ApplyAccessibilityPointHitContext(hit.hitRectDip, scopes[hit.scope].context);
 }
 
-[[nodiscard]] bool AppendTreeAccessibilityPointHits(const Tree& tree,
-                                                    const ControlPath& path,
-                                                    AccessibilitySnapshot& snapshot,
-                                                    const AccessibilityPointHitBuildContext& context,
-                                                    const AccessibilitySnapshotBuild& build)
+// The context of a ScrollPanel's content inside `outer`: its offset added to the translation, its viewport (as `outer` shows
+// it) the clip. The translation is kept for a scope not shown, which an overlay scope inside it still draws through.
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityScrollScope(const AccessibilityScrollScope& outer,
+                                                                    uint32_t parent,
+                                                                    const ScrollPanel& panel,
+                                                                    const ControlPath& path) noexcept
+{
+    AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = false};
+    scope.context.translationDip = outer.context.translationDip;
+    scope.context.translationDip.y -= panel.GetScrollOffset();
+    if (! outer.shown)
+        return scope;
+    const std::optional<D2D1_RECT_F> viewport = ApplyAccessibilityPointHitContext(panel.GetViewportRect(), outer.context);
+    if (! viewport)
+        return scope;
+    scope.shown               = true;
+    scope.context.clipRectDip = viewport.value();
+    return scope;
+}
+
+// The context of a PopupLayer's content inside `outer` (W8.3): the translation of every ScrollPanel around it and no clip, as
+// the overlay pass draws it (PaintExtentAccess maps overlay content the same way).
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityOverlayScope(const AccessibilityScrollScope& outer, uint32_t parent, const ControlPath& path) noexcept
+{
+    AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = true, .overlay = true};
+    scope.context.translationDip = outer.context.translationDip;
+    return scope;
+}
+[[nodiscard]] bool AppendTreeAccessibilityPointHits(
+    const Tree& tree, const ControlPath& path, AccessibilitySnapshot& snapshot, uint32_t scope, const AccessibilitySnapshotBuild& build)
 {
     const auto* model = tree.GetModel();
     if (! model)
@@ -2113,16 +3927,13 @@ void AppendTransformedAccessibilityPointHit(AccessibilitySnapshot& snapshot,
             break;
         }
 
-        AppendTransformedAccessibilityPointHit(snapshot, AccessibilityFragmentKind::TreeItem, path, rowRect.value(), context, visibleIndex);
+        AppendAccessibilityPointHit(snapshot, AccessibilityFragmentKind::TreeItem, path, rowRect.value(), scope, visibleIndex);
     }
     return true;
 }
 
-[[nodiscard]] bool AppendGridAccessibilityPointHits(const Grid& grid,
-                                                    const ControlPath& path,
-                                                    AccessibilitySnapshot& snapshot,
-                                                    const AccessibilityPointHitBuildContext& context,
-                                                    const AccessibilitySnapshotBuild& build)
+[[nodiscard]] bool AppendGridAccessibilityPointHits(
+    const Grid& grid, const ControlPath& path, AccessibilitySnapshot& snapshot, uint32_t scope, const AccessibilitySnapshotBuild& build)
 {
     const auto* model = grid.GetModel();
     if (! model)
@@ -2155,8 +3966,7 @@ void AppendTransformedAccessibilityPointHit(AccessibilitySnapshot& snapshot,
             return false;
         if (headerRect)
         {
-            AppendTransformedAccessibilityPointHit(
-                snapshot, AccessibilityFragmentKind::GridHeader, path, headerRect.value(), context, 0u, 0u, columnIndex.value());
+            AppendAccessibilityPointHit(snapshot, AccessibilityFragmentKind::GridHeader, path, headerRect.value(), scope, 0u, 0u, columnIndex.value());
         }
     }
 
@@ -2183,7 +3993,7 @@ void AppendTransformedAccessibilityPointHit(AccessibilitySnapshot& snapshot,
                 return false;
             if (cellRect)
             {
-                AppendTransformedAccessibilityPointHit(snapshot, AccessibilityFragmentKind::GridCell, path, cellRect.value(), context, 0u, rowId, columnIndex);
+                AppendAccessibilityPointHit(snapshot, AccessibilityFragmentKind::GridCell, path, cellRect.value(), scope, 0u, rowId, columnIndex);
             }
         }
 
@@ -2192,18 +4002,20 @@ void AppendTransformedAccessibilityPointHit(AccessibilitySnapshot& snapshot,
             return false;
         if (rowRect)
         {
-            AppendTransformedAccessibilityPointHit(snapshot, AccessibilityFragmentKind::GridRow, path, rowRect.value(), context, 0u, rowId);
+            AppendAccessibilityPointHit(snapshot, AccessibilityFragmentKind::GridRow, path, rowRect.value(), scope, 0u, rowId);
         }
     }
     return true;
 }
 
+// Every fragment's rectangle and every scroll scope of the window, from scope 0 (the window itself) on.
 bool AppendAccessibilitySnapshotPointHits(
     ControlHost& host, const Control* current, const ControlPath& basePath, AccessibilitySnapshot& snapshot, const AccessibilitySnapshotBuild& build)
 {
-    if (! AppendAccessibilitySnapshotPointHits(host, current, basePath, snapshot, AccessibilityPointHitBuildContext{}, build))
+    snapshot.scrollScopes.Building().push_back(AccessibilityScrollScope{});
+    if (! AppendAccessibilitySnapshotPointHits(host, current, basePath, snapshot, 0u, build))
         return false;
-    AppendAccessibilityPointHit(snapshot, AccessibilityFragmentKind::Root, ControlPath{}, host.GetClientBoundsDip());
+    AppendAccessibilityPointHit(snapshot, AccessibilityFragmentKind::Root, ControlPath{}, host.GetClientBoundsDip(), 0u);
     return true;
 }
 
@@ -2211,7 +4023,7 @@ bool AppendAccessibilitySnapshotPointHits(ControlHost& host,
                                           const Control* current,
                                           const ControlPath& basePath,
                                           AccessibilitySnapshot& snapshot,
-                                          const AccessibilityPointHitBuildContext& context,
+                                          uint32_t scope,
                                           const AccessibilitySnapshotBuild& build)
 {
     if (! current || ! current->IsVisible())
@@ -2219,17 +4031,24 @@ bool AppendAccessibilitySnapshotPointHits(ControlHost& host,
         return true;
     }
 
-    AccessibilityPointHitBuildContext childContext = context;
-    if (const auto* scrollPanel = dynamic_cast<const ScrollPanel*>(current))
+    // A ScrollPanel's content is a scroll scope of its own (W8.3): its rectangles stay in content coordinates, and the scope
+    // holds the scroll offset and the viewport clip, so a scroll moves the scope alone. A scope scrolled or clipped out of
+    // view still holds its rectangles, which then resolve to none, as the build left them out before.
+    uint32_t childScope = scope;
+    if (const auto* scrollPanel = AccessibilityAs<ScrollPanel>(current))
     {
-        const std::optional<D2D1_RECT_F> viewport = ApplyAccessibilityPointHitContext(scrollPanel->GetViewportRect(), context);
-        if (! viewport)
-        {
-            return true;
-        }
-
-        childContext.clipRectDip = viewport.value();
-        childContext.translationDip.y -= scrollPanel->GetScrollOffset();
+        std::vector<AccessibilityScrollScope>& scopes = snapshot.scrollScopes.Building();
+        const AccessibilityScrollScope inner          = MakeAccessibilityScrollScope(scopes[scope], scope, *scrollPanel, basePath);
+        childScope                                    = static_cast<uint32_t>(scopes.size());
+        scopes.push_back(inner);
+    }
+    else if (PaintExtentAccess::Kind(*current) == PaintKind::PopupLayer && scope != 0u)
+    {
+        // Overlay content inside a ScrollPanel: drawn through none of the viewports around it (outside any, it is scope 0's).
+        std::vector<AccessibilityScrollScope>& scopes = snapshot.scrollScopes.Building();
+        const AccessibilityScrollScope overlay        = MakeAccessibilityOverlayScope(scopes[scope], scope, basePath);
+        childScope                                    = static_cast<uint32_t>(scopes.size());
+        scopes.push_back(overlay);
     }
 
     for (size_t index = current->GetLogicalChildCount(); index-- > 0u;)
@@ -2242,7 +4061,7 @@ bool AppendAccessibilitySnapshotPointHits(ControlHost& host,
         ControlPath childPath{};
         if (! TryAppendPathIndex(basePath, index, childPath))
             continue;
-        if (! AppendAccessibilitySnapshotPointHits(host, child, childPath, snapshot, childContext, build))
+        if (! AppendAccessibilitySnapshotPointHits(host, child, childPath, snapshot, childScope, build))
             return false;
     }
 
@@ -2251,22 +4070,22 @@ bool AppendAccessibilitySnapshotPointHits(ControlHost& host,
         return true;
     }
 
-    if (const auto* textField = dynamic_cast<const TextField*>(current); textField && textField->IsPasswordRevealButtonVisibleForAccessibility())
+    if (const auto* textField = AccessibilityAs<TextField>(current); textField && textField->IsPasswordRevealButtonVisibleForAccessibility())
     {
-        AppendTransformedAccessibilityPointHit(
-            snapshot, AccessibilityFragmentKind::TextFieldPasswordRevealButton, basePath, textField->GetPasswordRevealButtonAccessibilityRect(), context);
+        AppendAccessibilityPointHit(
+            snapshot, AccessibilityFragmentKind::TextFieldPasswordRevealButton, basePath, textField->GetPasswordRevealButtonAccessibilityRect(), scope);
     }
-    if (const auto* tree = dynamic_cast<const Tree*>(current))
+    if (const auto* tree = AccessibilityAs<Tree>(current))
     {
-        if (! AppendTreeAccessibilityPointHits(*tree, basePath, snapshot, context, build))
+        if (! AppendTreeAccessibilityPointHits(*tree, basePath, snapshot, scope, build))
             return false;
     }
-    else if (const auto* grid = dynamic_cast<const Grid*>(current))
+    else if (const auto* grid = AccessibilityAs<Grid>(current))
     {
-        if (! AppendGridAccessibilityPointHits(*grid, basePath, snapshot, context, build))
+        if (! AppendGridAccessibilityPointHits(*grid, basePath, snapshot, scope, build))
             return false;
     }
-    else if (const auto* tabs = dynamic_cast<const TabControl*>(current))
+    else if (const auto* tabs = AccessibilityAs<TabControl>(current))
     {
         // The headers the strip shows, in front of the tab control's own bounds.
         const auto items = ControlModelQueryAccess::Tabs(*tabs);
@@ -2274,11 +4093,12 @@ bool AppendAccessibilitySnapshotPointHits(ControlHost& host,
         {
             const D2D1_RECT_F header = items[index].visible ? ControlModelQueryAccess::TabHeaderVisibleRect(*tabs, index) : D2D1::RectF();
             if (header.right > header.left)
-                AppendTransformedAccessibilityPointHit(snapshot, AccessibilityFragmentKind::TabItem, basePath, header, context, 0u, items[index].id);
+                AppendAccessibilityPointHit(snapshot, AccessibilityFragmentKind::TabItem, basePath, header, scope, 0u, items[index].id);
         }
     }
 
-    AppendTransformedAccessibilityPointHit(snapshot, AccessibilityFragmentKind::Control, basePath, current->GetHitBounds(), context);
+    AppendAccessibilityPointHit(
+        snapshot, AccessibilityFragmentKind::Control, basePath, current->GetHitBounds(), scope, 0u, 0u, 0u, childScope != scope ? childScope : 0u);
     return true;
 }
 
@@ -2288,7 +4108,7 @@ const AccessibilityPointHitSnapshot* FindSnapshotPointHit(const AccessibilitySna
     for (const AccessibilityPointHitSnapshot& hit : snapshot.pointHitRecords)
     {
         ++visited;
-        if (PointInRect(hit.hitRectDip, pointDip))
+        if (const std::optional<D2D1_RECT_F> rect = ResolveAccessibilityHitRect(snapshot, hit); rect && PointInRect(*rect, pointDip))
         {
             CountAccessibilityResolutionVisits(visited);
             return &hit;
@@ -2381,6 +4201,16 @@ void IndexAccessibilitySnapshot(AccessibilitySnapshot& snapshot)
             HashControlPath(path), static_cast<uint32_t>(ordinal), [&](uint32_t placed) noexcept { return AreControlPathsEqual(records[placed].path, path); });
     }
 
+    IndexAccessibilityPointHits(snapshot);
+
+    std::ranges::sort(snapshot.controlsByAddress.Building(), [](const AccessibilityControlAddress& first, const AccessibilityControlAddress& second) noexcept {
+        return first.address != second.address ? first.address < second.address : first.ordinal < second.ordinal;
+    });
+}
+
+// The point-hit table alone: a successor whose geometry moved (W8.2) rebuilds its hits and this table, and shares the rest.
+void IndexAccessibilityPointHits(AccessibilitySnapshot& snapshot)
+{
     const auto& hits = snapshot.pointHitRecords;
     snapshot.pointHitsByFragment.Reserve(hits.size());
     for (size_t ordinal = 0u; ordinal < hits.size(); ++ordinal)
@@ -2396,10 +4226,6 @@ void IndexAccessibilitySnapshot(AccessibilitySnapshot& snapshot)
                                            [&](uint32_t placed) noexcept
         { return SnapshotPointHitMatchesFragment(hits[placed], hit.kind, hit.path, hit.treeVisibleIndex, hit.gridRowId, hit.gridColumnIndex); });
     }
-
-    std::ranges::sort(snapshot.controlsByAddress, [](const AccessibilityControlAddress& first, const AccessibilityControlAddress& second) noexcept {
-        return first.address != second.address ? first.address < second.address : first.ordinal < second.ordinal;
-    });
 }
 
 std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySnapshot& snapshot, const Control* control) noexcept
@@ -2437,7 +4263,7 @@ std::optional<D2D1_RECT_F> FindSnapshotFragmentBounds(const AccessibilitySnapsho
     const std::optional<uint32_t> ordinal = snapshot.pointHitsByFragment.Find(HashPointHitKey(kind, path, treeVisibleIndex, gridRowId, gridColumnIndex),
                                                                               [&](uint32_t placed) noexcept
     { return SnapshotPointHitMatchesFragment(snapshot.pointHitRecords[placed], kind, path, treeVisibleIndex, gridRowId, gridColumnIndex); });
-    return ordinal ? std::optional<D2D1_RECT_F>(snapshot.pointHitRecords[ordinal.value()].hitRectDip) : std::nullopt;
+    return ordinal ? ResolveAccessibilityHitRect(snapshot, snapshot.pointHitRecords[ordinal.value()]) : std::nullopt;
 }
 
 // A control's identity in runtime ids: a process-wide serial kept in its lifetime token (whose value is otherwise
@@ -2459,25 +4285,85 @@ std::optional<D2D1_RECT_F> FindSnapshotFragmentBounds(const AccessibilitySnapsho
     return static_cast<uint32_t>(*token);
 }
 
-// The records AppendAccessibilitySnapshotNavigation makes: the same visibility, semantic and path-depth rules.
-size_t CountAccessibilitySnapshotNavigation(const Control* current, const ControlPath& basePath) noexcept
+// The records AppendAccessibilitySnapshotNavigation makes: the same visibility, semantic and path-depth rules. The same walk
+// indexes every Label with a mnemonic target (W8.3) among the controls it enters, in tree order. A hidden control, or a child
+// whose path is too wide for a record, is not entered: it is kept as a deferred root, with its tree-order position, when it
+// is less than kAccessibilityMaxDepth levels below the root, where the label lookup the index replaced also looked
+// (hidden controls included). `sequence` numbers the controls met, in tree order.
+size_t CountAccessibilitySnapshotNavigation(
+    const Control* current, const ControlPath& basePath, uint32_t depth, AccessibilityLabelIndexBuild& labels, uint64_t& sequence)
 {
-    if (! current || ! current->IsVisible())
+    if (! current)
+        return 0u;
+    const uint64_t order = ++sequence << 32u;
+    if (! current->IsVisible())
     {
+        if (depth < kAccessibilityMaxDepth)
+            labels.deferred.push_back(AccessibilityDeferredLabelRoot{current, GetControlLifetimeToken(*current), depth, order});
         return 0u;
     }
-
+    if (depth < kAccessibilityMaxDepth)
+        if (const auto* label = AccessibilityAs<Label>(current); label && label->GetMnemonicTarget())
+            labels.building->push_back(
+                AccessibilityLabelLink{reinterpret_cast<uintptr_t>(label->GetMnemonicTarget()), label, GetControlLifetimeToken(*label), order});
     size_t count = IsSemanticAccessibilityControl(current) ? 1u : 0u;
     for (size_t index = 0u; index < current->GetLogicalChildCount(); ++index)
     {
         const Control* child = current->GetLogicalChild(index);
+        if (! child)
+            continue;
         ControlPath childPath{};
-        if (child && TryAppendPathIndex(basePath, index, childPath))
-        {
-            count += CountAccessibilitySnapshotNavigation(child, childPath);
-        }
+        if (TryAppendPathIndex(basePath, index, childPath))
+            count += CountAccessibilitySnapshotNavigation(child, childPath, depth + 1u, labels, sequence);
+        else if (depth + 1u < kAccessibilityMaxDepth)
+            labels.deferred.push_back(AccessibilityDeferredLabelRoot{child, GetControlLifetimeToken(*child), depth + 1u, ++sequence << 32u});
     }
     return count;
+}
+
+// The labels of a deferred subtree, in tree order below its root's position, read the first time a record's name looks a
+// label up (W8.3); each control read counts in accessibility.hiddenLabelReads.
+void IndexDeferredAccessibilityLabels(const Control* current, uint32_t depth, uint64_t major, uint64_t& minor, std::vector<AccessibilityLabelLink>& links)
+{
+    if (! current)
+        return;
+    ++Detail::Work().accessibility.hiddenLabelReads;
+    const uint64_t order = major | minor++;
+    if (const auto* label = AccessibilityAs<Label>(current); label && label->GetMnemonicTarget())
+        links.push_back(AccessibilityLabelLink{reinterpret_cast<uintptr_t>(label->GetMnemonicTarget()), label, GetControlLifetimeToken(*label), order});
+    if (depth + 1u >= kAccessibilityMaxDepth)
+        return;
+    for (size_t index = 0u; index < current->GetLogicalChildCount(); ++index)
+        IndexDeferredAccessibilityLabels(current->GetLogicalChild(index), depth + 1u, major, minor, links);
+}
+
+void CompleteAccessibilityLabelIndex(AccessibilityLabelIndexBuild& labels)
+{
+    for (const AccessibilityDeferredLabelRoot& root : labels.deferred)
+    {
+        if (root.lifetime.expired())
+            continue; // A callback changed the tree: the build is not current and is dropped.
+        uint64_t minor = 0u;
+        IndexDeferredAccessibilityLabels(root.control, root.depth, root.order, minor, *labels.building);
+    }
+    labels.deferred.clear();
+    std::ranges::sort(*labels.building, [](const AccessibilityLabelLink& x, const AccessibilityLabelLink& y) noexcept {
+        return x.target != y.target ? x.target < y.target : x.order < y.order;
+    });
+    labels.complete = true;
+}
+// The text of `target`'s mnemonic label: the first Label in tree order whose target it is and whose text is not empty, as
+// the label index of the build holds them (W8.3). Owner thread; a label is read only while it is alive.
+[[nodiscard]] std::wstring_view FindIndexedLabelText(const AccessibilitySharedVector<AccessibilityLabelLink>& labels, const Control* target) noexcept
+{
+    const auto address = reinterpret_cast<uintptr_t>(target);
+    const auto* link   = std::lower_bound(
+        labels.begin(), labels.end(), address, [](const AccessibilityLabelLink& entry, uintptr_t value) noexcept { return entry.target < value; });
+    for (; link != labels.end() && link->target == address; ++link)
+        if (! link->lifetime.expired())
+            if (const std::wstring_view text = link->label->GetText(); ! text.empty())
+                return text;
+    return {};
 }
 
 bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
@@ -2497,18 +4383,90 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
 
     if (IsSemanticAccessibilityControl(current))
     {
-        snapshot.semanticControlOrder.push_back(basePath);
-        snapshot.controlsByAddress.push_back(AccessibilityControlAddress{.address = reinterpret_cast<uintptr_t>(current),
-                                                                         .ordinal = static_cast<uint32_t>(snapshot.controlNavigationRecords.size())});
+        snapshot.semanticControlOrder.Building().push_back(basePath);
+        snapshot.controlsByAddress.Building().push_back(AccessibilityControlAddress{
+            .address = reinterpret_cast<uintptr_t>(current), .ordinal = static_cast<uint32_t>(snapshot.controlNavigationRecords.size())});
 
         // Made in place, and complete before the children below add theirs.
-        AccessibilityControlNavigationSnapshot& record = snapshot.controlNavigationRecords.emplace_back();
+        if (! FillAccessibilityControlRecord(
+                host, root, current, basePath, build, effectiveEnabled, snapshot.controlNavigationRecords.Building().emplace_back()))
+            return false;
+    }
 
+    for (size_t index = 0u; index < current->GetLogicalChildCount(); ++index)
+    {
+        const Control* child = current->GetLogicalChild(index);
+        if (! child)
+        {
+            continue;
+        }
+        ControlPath childPath{};
+        if (! TryAppendPathIndex(basePath, index, childPath))
+            continue;
+        if (! AppendAccessibilitySnapshotNavigation(host, root, child, childPath, snapshot, build, effectiveEnabled))
+            return false;
+    }
+    return true;
+}
+
+// A text control's document copied into a record (W8.3: counted). A build makes one only for a rich editor, whose source is a
+// piece tree, and on the legacy test path, which copies as every build did before.
+[[nodiscard]] AccessibilityRecordText CopyAccessibleText(std::wstring_view text)
+{
+    if (text.empty())
+        return {};
+    ++Detail::Work().accessibility.textCopies;
+    return AccessibilityRecordText(MakeSharedText(std::wstring(text)));
+}
+
+// The value a record publishes (W8.3): a field's or an editable combo box's own buffer, shared, never copied.
+[[nodiscard]] AccessibilityRecordText ReadAccessibleValueText(const Control* control)
+{
+    if (AccessibilityLegacyRecordReads())
+        return CopyAccessibleText(GetControlAccessibleValue(control));
+    if (const auto* field = AccessibilityAs<TextField>(control))
+        return field->IsMasked() ? AccessibilityRecordText{} : AccessibilityRecordText(SharedTextInputAccess::Text(*field));
+    if (const auto* comboBox = AccessibilityAs<ComboBox>(control))
+    {
+        if (comboBox->IsEditable())
+            return AccessibilityRecordText(SharedTextInputAccess::Text(*comboBox));
+        // A chosen item's display text: a label of the list, not a document.
+        const std::wstring_view displayed = comboBox->GetDisplayedText();
+        return displayed.empty() ? AccessibilityRecordText{} : AccessibilityRecordText(MakeSharedText(std::wstring(displayed)));
+    }
+    return {};
+}
+
+// The text a record's TextPattern reads when the host's text-input cache is not its control's (W8.3): the control's own
+// buffer, shared; a rich editor's source flattened, a copy.
+[[nodiscard]] AccessibilityRecordText ReadAccessibleRangeText(const Control* control)
+{
+    if (AccessibilityLegacyRecordReads())
+        return CopyAccessibleText(GetControlAccessibleTextRangeText(control));
+    if (const auto* editor = AccessibilityAs<RichTextEditor>(control))
+        return CopyAccessibleText(editor->GetText());
+    if (const auto* field = AccessibilityAs<TextField>(control))
+        return field->IsMasked() ? AccessibilityRecordText{} : AccessibilityRecordText(SharedTextInputAccess::Text(*field));
+    if (const auto* comboBox = AccessibilityAs<ComboBox>(control))
+        return comboBox->IsEditable() ? AccessibilityRecordText(SharedTextInputAccess::Text(*comboBox)) : AccessibilityRecordText{};
+    return {};
+}
+// Everything a semantic control's record holds, read from the control as it is now: a whole build fills one per control, an
+// incremental publication (W8.2) one per marked control. `effectiveEnabled` is the control's enabled state with its ancestors'.
+bool FillAccessibilityControlRecord(ControlHost& host,
+                                    const Control* root,
+                                    const Control* current,
+                                    const ControlPath& basePath,
+                                    const AccessibilitySnapshotBuild& build,
+                                    bool effectiveEnabled,
+                                    AccessibilityControlNavigationSnapshot& record)
+{
+    {
         record.path                        = basePath;
         record.controlLifetime             = GetControlLifetimeToken(*current);
         record.controlIdentity             = ControlIdentityOf(record.controlLifetime);
         record.controlTypeId               = GetControlTypeId(current);
-        record.controlAccessibleName       = std::wstring(GetControlAccessibleName(root, current));
+        record.controlAccessibleName       = std::wstring(GetControlAccessibleName(build, root, current));
         record.controlAccessibleHelpText   = current->GetAccessibleHelpText();
         record.controlAccessibleItemStatus = current->GetAccessibleItemStatus();
         if (const auto* label = current->GetAccessibleLabelledBy())
@@ -2520,18 +4478,18 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
         record.controlEnabled          = effectiveEnabled;
         record.controlFocusable        = current->IsFocusable();
         record.controlHasFocus         = current->HasFocus();
-        if (const auto* textField = dynamic_cast<const TextField*>(current))
+        if (const auto* textField = AccessibilityAs<TextField>(current))
         {
             record.controlIsPassword = textField->IsMasked();
         }
         record.controlSupportsInvoke = SupportsInvokePattern(current);
         record.controlSupportsToggle = SupportsTogglePattern(current);
-        if (const auto* group = dynamic_cast<const RadioButtons*>(current))
+        if (const auto* group = AccessibilityAs<RadioButtons>(current))
         {
             auto radioGroup = std::make_shared<RadioGroupSnapshot>();
             for (size_t index = 0u; index < group->GetLogicalChildCount(); ++index)
             {
-                const auto* choice = dynamic_cast<const RadioButton*>(group->GetLogicalChild(index));
+                const auto* choice = AccessibilityAs<RadioButton>(group->GetLogicalChild(index));
                 ControlPath childPath{};
                 if (choice && choice->IsVisible() && TryAppendPathIndex(basePath, index, childPath))
                 {
@@ -2542,15 +4500,15 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
             }
             record.radioGroup = std::move(radioGroup);
         }
-        if (const auto* radio = dynamic_cast<const RadioButton*>(current))
+        if (const auto* radio = AccessibilityAs<RadioButton>(current))
         {
             record.controlSupportsSelectionItem = true;
             record.controlSelectionItemSelected = radio->IsChecked();
-            if (const auto* group = dynamic_cast<const RadioButtons*>(ControlModelQueryAccess::LogicalParent(*radio)))
+            if (const auto* group = AccessibilityAs<RadioButtons>(ControlModelQueryAccess::LogicalParent(*radio)))
             {
                 for (size_t index = 0u; index < group->GetLogicalChildCount(); ++index)
                 {
-                    const auto* choice = dynamic_cast<const RadioButton*>(group->GetLogicalChild(index));
+                    const auto* choice = AccessibilityAs<RadioButton>(group->GetLogicalChild(index));
                     if (! choice || ! choice->IsVisible())
                         continue;
                     ++record.controlSizeOfSet;
@@ -2561,51 +4519,57 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                     record.controlSizeOfSet = 0u;
             }
         }
-        if (const auto* button = dynamic_cast<const Button*>(current))
+        if (const auto* button = AccessibilityAs<Button>(current))
         {
             record.controlDisclosureExpanded = button->GetDisclosureExpanded();
         }
         record.controlSupportsValue      = SupportsValuePattern(current);
         record.controlSupportsText       = SupportsTextPattern(current);
-        record.controlSupportsText2      = Detail::RichEditorAccessibilityAccess::As(current) != nullptr;
+        record.controlSupportsText2      = AccessibilityAs<RichTextEditor>(current) != nullptr;
         record.controlSupportsRangeValue = SupportsRangeValuePattern(current);
         record.controlValueReadOnly      = IsValueReadOnly(current);
         if (record.controlSupportsValue)
         {
-            record.controlAccessibleValue = std::wstring(GetControlAccessibleValue(current));
+            record.controlAccessibleValue = ReadAccessibleValueText(current);
         }
         if (record.controlSupportsText)
         {
             TextRangeSpan selectionRange{};
             bool hasSelectionRange = false;
             NativeTextInputState nativeState{};
-            if (host.TryReadNativeTextInputState(current, nativeState))
+            SharedText nativeText;
+            const bool legacy = AccessibilityLegacyRecordReads();
+            if (legacy ? host.TryReadNativeTextInputState(current, nativeState)
+                       : EmbeddedAccessibilityAccess::TryReadNativeTextInputState(host, current, nativeState, nativeText))
             {
-                record.controlAccessibleText = nativeState.text;
-                record.controlTextCaretIndex = nativeState.caretIndex;
-                selectionRange    = GetTextRangeSpanFromState(nativeState.caretIndex, nativeState.selectionAnchorIndex, record.controlAccessibleText.size());
+                AccessibilityTextRecord& text = record.BuildingText();
+                // The host's shared cache text (W8.3); before, a copy of it.
+                text.controlAccessibleText = legacy ? CopyAccessibleText(nativeState.text) : AccessibilityRecordText(std::move(nativeText));
+                text.controlTextCaretIndex = nativeState.caretIndex;
+                selectionRange    = GetTextRangeSpanFromState(nativeState.caretIndex, nativeState.selectionAnchorIndex, text.controlAccessibleText.size());
                 hasSelectionRange = true;
-                record.controlTextSelectionStart        = selectionRange.start;
-                record.controlTextSelectionEnd          = selectionRange.end;
-                record.controlTextCompositionStart      = nativeState.compositionStartIndex;
-                record.controlTextCompositionEnd        = nativeState.compositionEndIndex;
-                record.controlTextConversionTargetStart = nativeState.conversionTargetStartIndex;
-                record.controlTextConversionTargetEnd   = nativeState.conversionTargetEndIndex;
+                text.controlTextSelectionStart        = selectionRange.start;
+                text.controlTextSelectionEnd          = selectionRange.end;
+                text.controlTextCompositionStart      = nativeState.compositionStartIndex;
+                text.controlTextCompositionEnd        = nativeState.compositionEndIndex;
+                text.controlTextConversionTargetStart = nativeState.conversionTargetStartIndex;
+                text.controlTextConversionTargetEnd   = nativeState.conversionTargetEndIndex;
             }
             else
             {
-                record.controlAccessibleText     = GetControlAccessibleTextRangeText(current);
-                selectionRange                   = GetControlAccessibleSelectionRange(&host, current, record.controlAccessibleText.size());
-                hasSelectionRange                = true;
-                record.controlTextSelectionStart = selectionRange.start;
-                record.controlTextSelectionEnd   = selectionRange.end;
+                AccessibilityTextRecord& text  = record.BuildingText();
+                text.controlAccessibleText     = ReadAccessibleRangeText(current);
+                selectionRange                 = GetControlAccessibleSelectionRange(&host, current, text.controlAccessibleText.size());
+                hasSelectionRange              = true;
+                text.controlTextSelectionStart = selectionRange.start;
+                text.controlTextSelectionEnd   = selectionRange.end;
             }
 
-            if (const auto* editor = Detail::RichEditorAccessibilityAccess::As(current))
+            if (const auto* editor = AccessibilityAs<RichTextEditor>(current))
             {
-                const auto view                = Detail::RichEditorAccessibilityAccess::Capture(*editor, host);
-                record.controlTextCaretIndex   = view.selection.caret;
-                record.controlTextVisibleRange = view.visibleRange;
+                const auto view                               = Detail::RichEditorAccessibilityAccess::Capture(*editor, host);
+                record.BuildingText().controlTextCaretIndex   = view.selection.caret;
+                record.BuildingText().controlTextVisibleRange = view.visibleRange;
                 if (const auto& document = view.document)
                 {
                     const auto epoch            = EmbeddedAccessibilityAccess::RichSemanticEpoch(*editor);
@@ -2684,7 +4648,7 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                         std::vector<size_t> boundaries(0u);
                         boundaries.reserve(rich->annotations.size() * 2u + 2u);
                         boundaries.push_back(0u);
-                        boundaries.push_back(document->Map().Source().size());
+                        boundaries.push_back(document->Map().SourceLength());
                         for (const auto& annotation : rich->annotations)
                         {
                             boundaries.push_back(annotation.source.first);
@@ -2750,199 +4714,199 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                              nodes[value.syntaxNode].block.kind == RichText::MarkdownBlockKind::IndentedCode))
                             rich->copyBounds[element] = editor->GetSemanticCodeCopyBounds(host, element);
                     }
-                    record.controlRichText = std::move(rich);
+                    record.BuildingText().controlRichText = std::move(rich);
                 }
             }
 
             if (hasSelectionRange && selectionRange.start != selectionRange.end)
             {
                 if (std::optional<std::vector<D2D1_RECT_F>> bounds =
-                        TryResolveTextRangeCaretRects(host, *current, record.controlAccessibleText, selectionRange);
+                        TryResolveTextRangeCaretRects(host, *current, record.BuildingText().controlAccessibleText, selectionRange);
                     bounds.has_value() && ! bounds->empty())
                 {
-                    record.controlTextSelectionBoundsDip = std::move(bounds.value());
+                    record.BuildingText().controlTextSelectionBoundsDip = std::move(bounds.value());
                 }
-                else if (! Detail::RichEditorAccessibilityAccess::As(current))
+                else if (! AccessibilityAs<RichTextEditor>(current))
                 {
-                    record.controlTextSelectionBoundsDip.push_back(ResolveTextPatternViewportRect(current));
+                    record.BuildingText().controlTextSelectionBoundsDip.push_back(ResolveTextPatternViewportRect(current));
                 }
             }
         }
-        if (const auto* toggle = dynamic_cast<const Toggle*>(current))
+        if (const auto* toggle = AccessibilityAs<Toggle>(current))
         {
-            const auto* const checkbox = dynamic_cast<const Checkbox*>(toggle);
+            const auto* const checkbox = AccessibilityAs<Checkbox>(toggle);
             record.controlToggleState =
                 checkbox && checkbox->IsIndeterminate() ? ToggleState_Indeterminate : (toggle->IsChecked() ? ToggleState_On : ToggleState_Off);
         }
-        else if (const auto* button = dynamic_cast<const Button*>(current); button && button->GetToggleState().has_value())
+        else if (const auto* button = AccessibilityAs<Button>(current); button && button->GetToggleState().has_value())
         {
             record.controlToggleState = button->GetToggleState().value() ? ToggleState_On : ToggleState_Off;
         }
-        if (const auto* slider = dynamic_cast<const Slider*>(current))
+        if (const auto* slider = AccessibilityAs<Slider>(current))
         {
-            record.controlRangeValue       = slider->GetValue();
-            record.controlRangeMinimum     = slider->GetMinimum();
-            record.controlRangeMaximum     = slider->GetMaximum();
-            record.controlRangeSmallChange = slider->GetStep();
-            record.controlRangeLargeChange = slider->GetLargeStep();
+            record.BuildingRange().controlRangeValue       = slider->GetValue();
+            record.BuildingRange().controlRangeMinimum     = slider->GetMinimum();
+            record.BuildingRange().controlRangeMaximum     = slider->GetMaximum();
+            record.BuildingRange().controlRangeSmallChange = slider->GetStep();
+            record.BuildingRange().controlRangeLargeChange = slider->GetLargeStep();
         }
-        else if (const auto* progress = dynamic_cast<const ProgressBar*>(current))
+        else if (const auto* progress = AccessibilityAs<ProgressBar>(current))
         {
-            record.controlRangeValue       = progress->GetValue();
-            record.controlRangeMinimum     = progress->GetMinimum();
-            record.controlRangeMaximum     = progress->GetMaximum();
-            record.controlRangeSmallChange = 0.0;
-            record.controlRangeLargeChange = 0.0;
+            record.BuildingRange().controlRangeValue       = progress->GetValue();
+            record.BuildingRange().controlRangeMinimum     = progress->GetMinimum();
+            record.BuildingRange().controlRangeMaximum     = progress->GetMaximum();
+            record.BuildingRange().controlRangeSmallChange = 0.0;
+            record.BuildingRange().controlRangeLargeChange = 0.0;
         }
-        else if (const auto* splitter = dynamic_cast<const Splitter*>(current))
+        else if (const auto* splitter = AccessibilityAs<Splitter>(current))
         {
             // The separator position in DIPs between the limits the pane minimums allow, stepped like the keyboard.
-            record.controlRangeValue       = splitter->GetPosition();
-            record.controlRangeMinimum     = splitter->ClampPosition(std::numeric_limits<float>::lowest());
-            record.controlRangeMaximum     = splitter->ClampPosition((std::numeric_limits<float>::max)());
-            record.controlRangeSmallChange = Splitter::kKeyboardStepDip;
-            record.controlRangeLargeChange = Splitter::kKeyboardLargeStepDip;
+            record.BuildingRange().controlRangeValue       = splitter->GetPosition();
+            record.BuildingRange().controlRangeMinimum     = splitter->ClampPosition(std::numeric_limits<float>::lowest());
+            record.BuildingRange().controlRangeMaximum     = splitter->ClampPosition((std::numeric_limits<float>::max)());
+            record.BuildingRange().controlRangeSmallChange = Splitter::kKeyboardStepDip;
+            record.BuildingRange().controlRangeLargeChange = Splitter::kKeyboardLargeStepDip;
         }
-        else if (const auto* indicator = dynamic_cast<const PageIndicator*>(current))
+        else if (const auto* indicator = AccessibilityAs<PageIndicator>(current))
         {
             // The page counted from 1 among the indicator's pages, one page a step.
-            record.controlRangeValue       = static_cast<double>(indicator->GetSelectedIndex()) + 1.0;
-            record.controlRangeMinimum     = 1.0;
-            record.controlRangeMaximum     = static_cast<double>((std::max)(indicator->GetPageCount(), 1u));
-            record.controlRangeSmallChange = 1.0;
-            record.controlRangeLargeChange = 1.0;
+            record.BuildingRange().controlRangeValue       = static_cast<double>(indicator->GetSelectedIndex()) + 1.0;
+            record.BuildingRange().controlRangeMinimum     = 1.0;
+            record.BuildingRange().controlRangeMaximum     = static_cast<double>((std::max)(indicator->GetPageCount(), 1u));
+            record.BuildingRange().controlRangeSmallChange = 1.0;
+            record.BuildingRange().controlRangeLargeChange = 1.0;
         }
-        if (const auto* textField = dynamic_cast<const TextField*>(current))
+        if (const auto* textField = AccessibilityAs<TextField>(current))
         {
             record.hasPasswordRevealButton = textField->IsPasswordRevealButtonVisibleForAccessibility();
             if (record.hasPasswordRevealButton)
             {
-                record.passwordRevealButtonAccessibleName = textField->GetPasswordRevealAccessibleName();
-                record.passwordRevealButtonEnabled        = effectiveEnabled;
+                record.BuildingText().passwordRevealButtonAccessibleName = textField->GetPasswordRevealAccessibleName();
+                record.BuildingText().passwordRevealButtonEnabled        = effectiveEnabled;
             }
         }
-        else if (const auto* tree = dynamic_cast<const Tree*>(current))
+        else if (const auto* tree = AccessibilityAs<Tree>(current))
         {
-            record.isTree                = true;
-            record.treeBindingRevision   = ControlModelQueryAccess::BindingRevision(*tree);
-            record.treeIsEnabled         = effectiveEnabled;
-            record.treeCanSelectMultiple = tree->MultiSelectEnabled();
+            record.isTree                               = true;
+            record.BuildingTree().treeBindingRevision   = ControlModelQueryAccess::BindingRevision(*tree);
+            record.BuildingTree().treeIsEnabled         = effectiveEnabled;
+            record.BuildingTree().treeCanSelectMultiple = tree->MultiSelectEnabled();
             if (const auto* model = tree->GetModel())
             {
                 const BorrowedControlModelGuard<Tree, ITreeModel> modelGuard(*tree, record.controlLifetime, model);
-                const auto isCurrent        = [&]() noexcept { return modelGuard.IsCurrent() && build.IsCurrent(tree, record.controlLifetime, basePath); };
-                record.treeVisibleItemCount = model->GetVisibleItemCount();
+                const auto isCurrent = [&]() noexcept { return modelGuard.IsCurrent() && build.IsCurrent(tree, record.controlLifetime, basePath); };
+                record.BuildingTree().treeVisibleItemCount = model->GetVisibleItemCount();
                 if (! isCurrent())
                     return false;
-                record.preparedTreeRows = model->CapturePreparedAccessibilityRows();
+                record.BuildingTree().preparedTreeRows = model->CapturePreparedAccessibilityRows();
                 if (! isCurrent())
                     return false;
-                if (record.preparedTreeRows && record.preparedTreeRows->GetCount() != record.treeVisibleItemCount)
-                    record.preparedTreeRows.reset();
+                if (record.BuildingTree().preparedTreeRows && record.BuildingTree().preparedTreeRows->GetCount() != record.BuildingTree().treeVisibleItemCount)
+                    record.BuildingTree().preparedTreeRows.reset();
                 if (! isCurrent())
                     return false;
-                if (! record.preparedTreeRows)
-                    record.treeItems.reserve(record.treeVisibleItemCount);
+                if (! record.BuildingTree().preparedTreeRows)
+                    record.BuildingTree().treeItems.reserve(record.BuildingTree().treeVisibleItemCount);
                 const std::optional<uint64_t> focusedItemId = tree->GetFocusedItemId();
                 // With multi-select the selection is the tree's set, reported for the rows that are visible. A single
                 // selection builds no set.
                 std::optional<std::unordered_set<uint64_t>> selectedItemIds;
-                if (record.treeCanSelectMultiple && ! record.preparedTreeRows)
+                if (record.BuildingTree().treeCanSelectMultiple && ! record.BuildingTree().preparedTreeRows)
                 {
                     const std::vector<uint64_t> selection = tree->GetSelectedItemIds();
                     selectedItemIds.emplace(selection.begin(), selection.end());
                 }
-                if (record.preparedTreeRows)
+                if (record.BuildingTree().preparedTreeRows)
                 {
                     const auto selection = tree->GetSelectedItemIds();
                     if (focusedItemId)
                     {
-                        const auto focused = record.preparedTreeRows->FindItem(*focusedItemId);
-                        if (focused && focused->itemId == *focusedItemId && focused->visibleIndex < record.treeVisibleItemCount)
-                            record.focusedTreeVisibleIndex = focused->visibleIndex;
+                        const auto focused = record.BuildingTree().preparedTreeRows->FindItem(*focusedItemId);
+                        if (focused && focused->itemId == *focusedItemId && focused->visibleIndex < record.BuildingTree().treeVisibleItemCount)
+                            record.BuildingTree().focusedTreeVisibleIndex = focused->visibleIndex;
                         if (! isCurrent())
                             return false;
                     }
                     for (const auto id : selection)
                     {
-                        const auto item = record.preparedTreeRows->FindItem(id);
+                        const auto item = record.BuildingTree().preparedTreeRows->FindItem(id);
                         if (! isCurrent())
                             return false;
-                        if (item && item->itemId == id && item->visibleIndex < record.treeVisibleItemCount)
-                            record.selectedTreeItemIds.push_back(id);
+                        if (item && item->itemId == id && item->visibleIndex < record.BuildingTree().treeVisibleItemCount)
+                            record.BuildingTree().selectedTreeItemIds.push_back(id);
                     }
                     if (! isCurrent())
                         return false;
                 }
                 else
                 {
-                    for (size_t visibleIndex = 0u; visibleIndex < record.treeVisibleItemCount; ++visibleIndex)
+                    for (size_t visibleIndex = 0u; visibleIndex < record.BuildingTree().treeVisibleItemCount; ++visibleIndex)
                     {
                         TreeItemData item{};
                         model->GetVisibleItem(visibleIndex, item);
                         if (! isCurrent())
                             return false;
-                        record.treeItems.push_back(AccessibilityTreeItemSnapshotRecord{.visibleIndex = visibleIndex,
-                                                                                       .itemId       = item.id,
-                                                                                       .text         = item.text,
-                                                                                       .badgeText    = item.badgeText,
-                                                                                       .depth        = item.depth,
-                                                                                       .hasChildren  = item.hasChildren,
-                                                                                       .expanded     = item.expanded});
+                        record.BuildingTree().treeItems.push_back(AccessibilityTreeItemSnapshotRecord{.visibleIndex = visibleIndex,
+                                                                                                      .itemId       = item.id,
+                                                                                                      .text         = item.text,
+                                                                                                      .badgeText    = item.badgeText,
+                                                                                                      .depth        = item.depth,
+                                                                                                      .hasChildren  = item.hasChildren,
+                                                                                                      .expanded     = item.expanded});
                         if (focusedItemId && focusedItemId.value() == item.id)
                         {
-                            record.focusedTreeVisibleIndex = visibleIndex;
+                            record.BuildingTree().focusedTreeVisibleIndex = visibleIndex;
                         }
                         if (selectedItemIds ? selectedItemIds->contains(item.id) : tree->IsItemSelected(item.id))
                         {
-                            record.selectedTreeItemIds.push_back(item.id);
+                            record.BuildingTree().selectedTreeItemIds.push_back(item.id);
                         }
                     }
                 }
             }
         }
-        else if (const auto* grid = dynamic_cast<const Grid*>(current))
+        else if (const auto* grid = AccessibilityAs<Grid>(current))
         {
-            const bool captureGridSnapshotPerf   = Debug::Perf::IsCaptureEnabled();
-            const auto gridSnapshotStartedAt     = std::chrono::steady_clock::now();
-            size_t materializedOffscreenRowCount = 0u;
-            record.isGrid                        = true;
-            record.gridCanSelectMultiple         = grid->GetSelectionMode() != GridSelectionMode::Single;
-            record.gridIsEnabled                 = effectiveEnabled;
+            const bool captureGridSnapshotPerf          = Debug::Perf::IsCaptureEnabled();
+            const auto gridSnapshotStartedAt            = std::chrono::steady_clock::now();
+            size_t materializedOffscreenRowCount        = 0u;
+            record.isGrid                               = true;
+            record.BuildingGrid().gridCanSelectMultiple = grid->GetSelectionMode() != GridSelectionMode::Single;
+            record.BuildingGrid().gridIsEnabled         = effectiveEnabled;
             if (const auto* model = grid->GetModel())
             {
-                record.gridModelIdentity             = model;
-                record.gridModelAssignmentGeneration = grid->GetModelAssignmentGeneration();
+                record.BuildingGrid().gridModelIdentity             = model;
+                record.BuildingGrid().gridModelAssignmentGeneration = grid->GetModelAssignmentGeneration();
                 const BorrowedControlModelGuard<Grid, IGridModel> modelGuard(*grid, record.controlLifetime, model);
                 const auto isCurrent = [&]() noexcept { return modelGuard.IsCurrent() && build.IsCurrent(grid, record.controlLifetime, basePath); };
-                record.gridRowCount  = model->GetRowCount();
+                record.BuildingGrid().gridRowCount = model->GetRowCount();
                 if (! isCurrent())
                     return false;
-                record.gridColumnCount = model->GetColumnCount();
+                record.BuildingGrid().gridColumnCount = model->GetColumnCount();
                 if (! isCurrent())
                     return false;
 
                 const size_t visibleColumnCount = grid->GetVisibleColumnCount();
                 if (! isCurrent())
                     return false;
-                record.gridVisibleColumns.reserve(visibleColumnCount);
+                record.BuildingGrid().gridVisibleColumns.reserve(visibleColumnCount);
                 for (size_t visibleColumnIndex = 0u; visibleColumnIndex < visibleColumnCount; ++visibleColumnIndex)
                 {
                     const std::optional<size_t> columnIndex = grid->GetVisibleColumnAt(visibleColumnIndex);
                     if (! isCurrent())
                         return false;
                     if (columnIndex)
-                        record.gridVisibleColumns.push_back(columnIndex.value());
+                        record.BuildingGrid().gridVisibleColumns.push_back(columnIndex.value());
                 }
                 // Every column has its header element, in display order, so a cell of a scrolled-out column names its header.
-                record.gridColumnDisplayOrder = ControlModelQueryAccess::GridColumnDisplayOrder(*grid);
+                record.BuildingGrid().gridColumnDisplayOrder = ControlModelQueryAccess::GridColumnDisplayOrder(*grid);
                 if (! isCurrent())
                     return false;
                 {
-                    std::vector<bool> seen(record.gridColumnCount, false);
-                    const bool permutation =
-                        record.gridColumnDisplayOrder.size() == record.gridColumnCount && std::ranges::all_of(record.gridColumnDisplayOrder,
-                                                                                                              [&](size_t column)
+                    std::vector<bool> seen(record.BuildingGrid().gridColumnCount, false);
+                    const bool permutation = record.BuildingGrid().gridColumnDisplayOrder.size() == record.BuildingGrid().gridColumnCount &&
+                                             std::ranges::all_of(record.BuildingGrid().gridColumnDisplayOrder,
+                                                                 [&](size_t column)
                     {
                         if (column >= seen.size() || seen[column])
                             return false;
@@ -2951,26 +4915,26 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                     });
                     if (! permutation)
                     {
-                        record.gridColumnDisplayOrder.resize(record.gridColumnCount);
-                        std::iota(record.gridColumnDisplayOrder.begin(), record.gridColumnDisplayOrder.end(), size_t{0u});
+                        record.BuildingGrid().gridColumnDisplayOrder.resize(record.BuildingGrid().gridColumnCount);
+                        std::iota(record.BuildingGrid().gridColumnDisplayOrder.begin(), record.BuildingGrid().gridColumnDisplayOrder.end(), size_t{0u});
                     }
                 }
-                record.gridHeaders.reserve(record.gridColumnCount);
-                for (const size_t columnIndex : record.gridColumnDisplayOrder)
+                record.BuildingGrid().gridHeaders.reserve(record.BuildingGrid().gridColumnCount);
+                for (const size_t columnIndex : record.BuildingGrid().gridColumnDisplayOrder)
                 {
                     const GridColumnDesc columnDesc = model->GetColumn(columnIndex);
                     if (! isCurrent())
                         return false;
-                    record.gridHeaders.push_back(AccessibilityGridHeaderSnapshotRecord{
+                    record.BuildingGrid().gridHeaders.push_back(AccessibilityGridHeaderSnapshotRecord{
                         .columnIndex = columnIndex, .gridHeaderName = std::wstring(GetGridHeaderAccessibleName(columnDesc))});
                 }
 
                 const size_t visibleRowCount = grid->GetVisibleRowCount();
                 if (! isCurrent())
                     return false;
-                record.gridVisibleRows.reserve(visibleRowCount);
-                record.gridVisibleRowIds.reserve(visibleRowCount);
-                record.gridRows.reserve(visibleRowCount);
+                record.BuildingGrid().gridVisibleRows.reserve(visibleRowCount);
+                record.BuildingGrid().gridVisibleRowIds.reserve(visibleRowCount);
+                record.BuildingGrid().gridRows.reserve(visibleRowCount);
                 for (size_t visibleRowIndex = 0u; visibleRowIndex < visibleRowCount; ++visibleRowIndex)
                 {
                     const std::optional<size_t> rowIndex = grid->GetVisibleRowAt(visibleRowIndex);
@@ -2981,19 +4945,19 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                         const uint64_t rowId = model->GetStableRowId(rowIndex.value());
                         if (! isCurrent())
                             return false;
-                        record.gridVisibleRows.push_back(rowIndex.value());
-                        record.gridVisibleRowIds.push_back(rowId);
-                        record.gridRows.push_back(AccessibilityGridRowSnapshotRecord{.rowIndex = rowIndex.value(), .rowId = rowId});
+                        record.BuildingGrid().gridVisibleRows.push_back(rowIndex.value());
+                        record.BuildingGrid().gridVisibleRowIds.push_back(rowId);
+                        record.BuildingGrid().gridRows.push_back(AccessibilityGridRowSnapshotRecord{.rowIndex = rowIndex.value(), .rowId = rowId});
                     }
                 }
 
-                record.gridCells.reserve(record.gridVisibleRows.size() * record.gridColumnCount);
-                for (size_t rowOrdinal = 0u; rowOrdinal < record.gridVisibleRows.size(); ++rowOrdinal)
+                record.BuildingGrid().gridCells.reserve(record.BuildingGrid().gridVisibleRows.size() * record.BuildingGrid().gridColumnCount);
+                for (size_t rowOrdinal = 0u; rowOrdinal < record.BuildingGrid().gridVisibleRows.size(); ++rowOrdinal)
                 {
-                    const size_t rowIndex      = record.gridVisibleRows[rowOrdinal];
-                    const uint64_t rowId       = record.gridVisibleRowIds[rowOrdinal];
-                    const size_t rowCellsBegin = record.gridCells.size();
-                    for (size_t columnIndex = 0u; columnIndex < record.gridColumnCount; ++columnIndex)
+                    const size_t rowIndex      = record.BuildingGrid().gridVisibleRows[rowOrdinal];
+                    const uint64_t rowId       = record.BuildingGrid().gridVisibleRowIds[rowOrdinal];
+                    const size_t rowCellsBegin = record.BuildingGrid().gridCells.size();
+                    for (size_t columnIndex = 0u; columnIndex < record.BuildingGrid().gridColumnCount; ++columnIndex)
                     {
                         GridCellData cellData{};
                         model->GetCellData(rowIndex, columnIndex, cellData);
@@ -3007,7 +4971,7 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                             helpText = cellData.tooltipText;
                         }
 
-                        record.gridCells.push_back(
+                        record.BuildingGrid().gridCells.push_back(
                             AccessibilityGridCellStateSnapshotRecord{.rowIndex                   = rowIndex,
                                                                      .rowId                      = rowId,
                                                                      .columnIndex                = columnIndex,
@@ -3021,22 +4985,23 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                                                                      .gridCellSupportsRangeValue = GridCellSupportsRangeValuePattern(cellData),
                                                                      .gridCellRangeValue         = GetGridCellRangeValue(cellData)});
                     }
-                    if (rowOrdinal < record.gridRows.size())
+                    if (rowOrdinal < record.BuildingGrid().gridRows.size())
                     {
-                        record.gridRows[rowOrdinal].gridRowAccessibleName = ComposeGridRowAccessibleName(record,
-                                                                                                         record.gridColumnCount,
-                                                                                                         [&](size_t column) noexcept -> std::wstring_view
+                        record.BuildingGrid().gridRows[rowOrdinal].gridRowAccessibleName =
+                            ComposeGridRowAccessibleName(record,
+                                                         record.BuildingGrid().gridColumnCount,
+                                                         [&](size_t column) noexcept -> std::wstring_view
                         {
-                            return rowCellsBegin + column < record.gridCells.size()
-                                       ? std::wstring_view(record.gridCells[rowCellsBegin + column].gridCellAccessibleText)
+                            return rowCellsBegin + column < record.BuildingGrid().gridCells.size()
+                                       ? std::wstring_view(record.BuildingGrid().gridCells[rowCellsBegin + column].gridCellAccessibleText)
                                        : std::wstring_view{};
                         });
                     }
                 }
 
                 const auto selection = grid->GetSelectionModel().GetOrderedSelection();
-                record.selectedGridRowIds.reserve(selection.size());
-                std::unordered_set<uint64_t> visibleRowIds(record.gridVisibleRowIds.begin(), record.gridVisibleRowIds.end());
+                record.BuildingGrid().selectedGridRowIds.reserve(selection.size());
+                std::unordered_set<uint64_t> visibleRowIds(record.BuildingGrid().gridVisibleRowIds.begin(), record.BuildingGrid().gridVisibleRowIds.end());
                 for (const uint64_t rowId : selection)
                 {
                     const std::optional<size_t> selectedRowIndex = model->FindRowByStableId(rowId);
@@ -3044,14 +5009,14 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                         return false;
                     if (selectedRowIndex)
                     {
-                        record.selectedGridRowIds.push_back(rowId);
+                        record.BuildingGrid().selectedGridRowIds.push_back(rowId);
                         if (! visibleRowIds.contains(rowId) && materializedOffscreenRowCount < AccessibilityOffscreenSelectedRowMaterializationLimit())
                         {
                             ++materializedOffscreenRowCount;
                             AccessibilityGridRowSnapshotRecord rowRecord{.rowIndex = selectedRowIndex.value(), .rowId = rowId};
                             std::vector<std::wstring> cellTexts;
-                            cellTexts.reserve(record.gridColumnCount);
-                            for (size_t columnIndex = 0u; columnIndex < record.gridColumnCount; ++columnIndex)
+                            cellTexts.reserve(record.BuildingGrid().gridColumnCount);
+                            for (size_t columnIndex = 0u; columnIndex < record.BuildingGrid().gridColumnCount; ++columnIndex)
                             {
                                 GridCellData cellData{};
                                 model->GetCellData(selectedRowIndex.value(), columnIndex, cellData);
@@ -3063,7 +5028,7 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                                 ComposeGridRowAccessibleName(record, cellTexts.size(), [&](size_t column) noexcept -> std::wstring_view {
                                 return column < cellTexts.size() ? std::wstring_view(cellTexts[column]) : std::wstring_view{};
                             });
-                            record.gridRows.push_back(std::move(rowRecord));
+                            record.BuildingGrid().gridRows.push_back(std::move(rowRecord));
                         }
                     }
                 }
@@ -3073,52 +5038,43 @@ bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
                 Debug::Perf::Emit(L"dxui.accessibility.grid_snapshot_rebuild_us",
                                   AccessibilityGridSnapshotPerfDetail(),
                                   Debug::Perf::ElapsedUs(gridSnapshotStartedAt),
-                                  record.selectedGridRowIds.size(),
+                                  record.BuildingGrid().selectedGridRowIds.size(),
                                   materializedOffscreenRowCount,
                                   S_OK);
             }
         }
 
-        if (const auto* tabs = dynamic_cast<const TabControl*>(current))
+        if (const auto* tabs = AccessibilityAs<TabControl>(current))
         {
             // The tabs a user can choose: hidden ones are none, and the selected one is the tab control's selection.
             record.isTabControl                  = true;
             const auto items                     = ControlModelQueryAccess::Tabs(*tabs);
             const std::optional<size_t> selected = tabs->GetSelectedIndex();
-            record.tabItems.reserve(items.size());
+            record.BuildingTabs().tabItems.reserve(items.size());
             for (size_t index = 0u; index < items.size(); ++index)
             {
                 if (! items[index].visible)
                     continue;
-                record.tabItems.push_back(AccessibilityTabItemSnapshotRecord{.tabId = items[index].id, .title = items[index].title});
+                record.BuildingTabs().tabItems.push_back(AccessibilityTabItemSnapshotRecord{.tabId = items[index].id, .title = items[index].title});
                 if (selected == index)
-                    record.selectedTabId = items[index].id;
+                    record.BuildingTabs().selectedTabId = items[index].id;
             }
         }
         record.controlSupportsSelection = record.isTree || record.isGrid || record.isTabControl || static_cast<bool>(record.radioGroup);
-        record.controlSupportsTable     = record.isGrid && record.gridColumnCount > 0u;
-    }
-
-    for (size_t index = 0u; index < current->GetLogicalChildCount(); ++index)
-    {
-        const Control* child = current->GetLogicalChild(index);
-        if (! child)
-        {
-            continue;
-        }
-        ControlPath childPath{};
-        if (! TryAppendPathIndex(basePath, index, childPath))
-            continue;
-        if (! AppendAccessibilitySnapshotNavigation(host, root, child, childPath, snapshot, build, effectiveEnabled))
-            return false;
+        record.controlSupportsTable     = record.isGrid && record.Grid().gridColumnCount > 0u;
     }
     return true;
 }
 
+std::optional<uint32_t> FindControlRecordOrdinal(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
+{
+    return snapshot.controlRecordsByPath.Find(
+        HashControlPath(path), [&](uint32_t placed) noexcept { return AreControlPathsEqual(snapshot.controlNavigationRecords[placed].path, path); });
+}
+
 const AccessibilityControlNavigationSnapshot* FindControlNavigationRecord(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
 {
-    const std::optional<uint32_t> ordinal = snapshot.controlRecordsByPath.Find(
-        HashControlPath(path), [&](uint32_t placed) noexcept { return AreControlPathsEqual(snapshot.controlNavigationRecords[placed].path, path); });
+    const std::optional<uint32_t> ordinal = FindControlRecordOrdinal(snapshot, path);
     return ordinal ? &snapshot.controlNavigationRecords[ordinal.value()] : nullptr;
 }
 
@@ -3161,8 +5117,8 @@ const AccessibilityControlNavigationSnapshot* ResolveSnapshotControlRecord(const
 std::optional<size_t> FindSemanticControlOrderIndex(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
 {
     // The order lists the records' paths, so a record's place in it is its ordinal.
-    const AccessibilityControlNavigationSnapshot* const record = FindControlNavigationRecord(snapshot, path);
-    return record ? std::optional<size_t>(static_cast<size_t>(record - snapshot.controlNavigationRecords.data())) : std::nullopt;
+    const std::optional<uint32_t> ordinal = FindControlRecordOrdinal(snapshot, path);
+    return ordinal ? std::optional<size_t>(ordinal.value()) : std::nullopt;
 }
 
 bool SnapshotHasCollapsedSemanticRoot(const AccessibilitySnapshot& snapshot) noexcept
@@ -3190,7 +5146,7 @@ std::optional<size_t> FindU64ValueIndex(std::span<const uint64_t> values, uint64
 
 bool SnapshotContainsGridRow(const AccessibilityControlNavigationSnapshot& record, uint64_t rowId) noexcept
 {
-    return FindU64ValueIndex(record.gridVisibleRowIds, rowId).has_value();
+    return FindU64ValueIndex(record.Grid().gridVisibleRowIds, rowId).has_value();
 }
 
 // A row whose cells the snapshot holds: a row on screen, or one materialized offscreen for GridPattern.GetItem. Its cells
@@ -3198,13 +5154,13 @@ bool SnapshotContainsGridRow(const AccessibilityControlNavigationSnapshot& recor
 bool SnapshotGridRowHasCells(const AccessibilityControlNavigationSnapshot& record, uint64_t rowId) noexcept
 {
     return SnapshotContainsGridRow(record, rowId) ||
-           std::ranges::any_of(record.gridCells, [rowId](const AccessibilityGridCellStateSnapshotRecord& cell) noexcept { return cell.rowId == rowId; });
+           std::ranges::any_of(record.Grid().gridCells, [rowId](const AccessibilityGridCellStateSnapshotRecord& cell) noexcept { return cell.rowId == rowId; });
 }
 
 [[nodiscard]] const AccessibilityTabItemSnapshotRecord* FindSnapshotTabItemRecord(const AccessibilityControlNavigationSnapshot& record, uint64_t tabId) noexcept
 {
-    const auto item = std::ranges::find(record.tabItems, tabId, &AccessibilityTabItemSnapshotRecord::tabId);
-    return record.isTabControl && item != record.tabItems.end() ? &*item : nullptr;
+    const auto item = std::ranges::find(record.Tabs().tabItems, tabId, &AccessibilityTabItemSnapshotRecord::tabId);
+    return record.isTabControl && item != record.Tabs().tabItems.end() ? &*item : nullptr;
 }
 
 const AccessibilityGridRowSnapshotRecord* FindSnapshotGridRowRecord(const AccessibilityControlNavigationSnapshot& record, uint64_t rowId) noexcept
@@ -3214,7 +5170,7 @@ const AccessibilityGridRowSnapshotRecord* FindSnapshotGridRowRecord(const Access
         return nullptr;
     }
 
-    for (const AccessibilityGridRowSnapshotRecord& row : record.gridRows)
+    for (const AccessibilityGridRowSnapshotRecord& row : record.Grid().gridRows)
     {
         if (row.rowId == rowId)
         {
@@ -3246,6 +5202,10 @@ void RememberRequestedGridRow(WindowHostAccessibilityTarget& target,
                               uint64_t modelAssignmentGeneration,
                               uint64_t rowId) noexcept
 {
+    // The requested row joins the grid's record at the next publication, which a successor would not re-read (W8.2).
+    if (ControlHost* const owner = target.ResolveHost())
+        if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*owner))
+            marks->wholeOwed = true;
     size_t existingIndex = target.requestedGridRowCount;
     for (size_t index = 0u; index < target.requestedGridRowCount; ++index)
     {
@@ -3300,12 +5260,13 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
     while (requestIndex < target.requestedGridRowCount)
     {
         const RequestedGridRow request = target.requestedGridRows[requestIndex];
-        const auto recordIterator      = std::ranges::find_if(snapshot.controlNavigationRecords, [&](const AccessibilityControlNavigationSnapshot& record) {
-            return AreControlPathsEqual(record.path, request.path);
-        });
-        AccessibilityControlNavigationSnapshot* const record = recordIterator != snapshot.controlNavigationRecords.end() ? &*recordIterator : nullptr;
+        auto& building                 = snapshot.controlNavigationRecords.Building();
+        const auto recordIterator      = std::ranges::find_if(
+            building, [&](const AccessibilityControlNavigationSnapshot& record) { return AreControlPathsEqual(record.path, request.path); });
+        AccessibilityControlNavigationSnapshot* const record = recordIterator != building.end() ? &*recordIterator : nullptr;
         if (! record || ! record->isGrid || record->controlIdentity != request.controlIdentity || ! request.modelIdentity ||
-            record->gridModelIdentity != request.modelIdentity || record->gridModelAssignmentGeneration != request.modelAssignmentGeneration)
+            record->BuildingGrid().gridModelIdentity != request.modelIdentity ||
+            record->BuildingGrid().gridModelAssignmentGeneration != request.modelAssignmentGeneration)
         {
             RemoveRequestedGridRow(target, requestIndex);
             continue;
@@ -3322,7 +5283,7 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
                 return nullptr;
             }
             Control* const currentRoot = const_cast<Control*>(currentHost->GetRoot());
-            Grid* const currentGrid    = currentRoot ? dynamic_cast<Grid*>(ResolveControlAtPath(currentRoot, request.path)) : nullptr;
+            Grid* const currentGrid    = currentRoot ? AccessibilityAs<Grid>(ResolveControlAtPath(currentRoot, request.path)) : nullptr;
             if (! currentGrid || currentGrid->GetModel() != request.modelIdentity ||
                 currentGrid->GetModelAssignmentGeneration() != request.modelAssignmentGeneration)
             {
@@ -3351,7 +5312,7 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
         }
         const size_t currentRowCount = model->GetRowCount();
         grid                         = resolveLiveGrid();
-        if (! grid || currentRowCount != record->gridRowCount)
+        if (! grid || currentRowCount != record->BuildingGrid().gridRowCount)
         {
             // The grid or its model changed while this snapshot was being built: abandon the whole build.
             RemoveRequestedGridRow(target, requestIndex);
@@ -3365,19 +5326,19 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
             continue;
         }
 
-        const size_t existingCellCount = static_cast<size_t>(
-            std::ranges::count_if(record->gridCells, [&](const AccessibilityGridCellStateSnapshotRecord& cell) { return cell.rowId == request.rowId; }));
-        if (FindSnapshotGridRowRecord(*record, request.rowId) && existingCellCount == record->gridColumnCount)
+        const size_t existingCellCount = static_cast<size_t>(std::ranges::count_if(
+            record->BuildingGrid().gridCells, [&](const AccessibilityGridCellStateSnapshotRecord& cell) { return cell.rowId == request.rowId; }));
+        if (FindSnapshotGridRowRecord(*record, request.rowId) && existingCellCount == record->BuildingGrid().gridColumnCount)
         {
             ++requestIndex;
             continue;
         }
-        std::erase_if(record->gridCells, [&](const AccessibilityGridCellStateSnapshotRecord& cell) { return cell.rowId == request.rowId; });
-        std::erase_if(record->gridRows, [&](const AccessibilityGridRowSnapshotRecord& row) { return row.rowId == request.rowId; });
+        std::erase_if(record->BuildingGrid().gridCells, [&](const AccessibilityGridCellStateSnapshotRecord& cell) { return cell.rowId == request.rowId; });
+        std::erase_if(record->BuildingGrid().gridRows, [&](const AccessibilityGridRowSnapshotRecord& row) { return row.rowId == request.rowId; });
 
         const size_t currentColumnCount = model->GetColumnCount();
         grid                            = resolveLiveGrid();
-        if (! grid || currentColumnCount != record->gridColumnCount)
+        if (! grid || currentColumnCount != record->BuildingGrid().gridColumnCount)
         {
             RemoveRequestedGridRow(target, requestIndex);
             return false;
@@ -3403,7 +5364,7 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
             {
                 const size_t rowCountBeforeRead = model->GetRowCount();
                 grid                            = resolveLiveGrid();
-                if (! grid || rowCountBeforeRead != record->gridRowCount || rowIndex.value() >= rowCountBeforeRead)
+                if (! grid || rowCountBeforeRead != record->BuildingGrid().gridRowCount || rowIndex.value() >= rowCountBeforeRead)
                 {
                     rowReadSucceeded = false;
                     break;
@@ -3425,7 +5386,7 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
                 }
                 const size_t rowCountAfterRead = model->GetRowCount();
                 grid                           = resolveLiveGrid();
-                if (! grid || rowCountAfterRead != record->gridRowCount || rowIndex.value() >= rowCountAfterRead)
+                if (! grid || rowCountAfterRead != record->BuildingGrid().gridRowCount || rowIndex.value() >= rowCountAfterRead)
                 {
                     rowReadSucceeded = false;
                     break;
@@ -3476,12 +5437,12 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
         rowRecord.gridRowAccessibleName = ComposeGridRowAccessibleName(*record, requestedCells.size(), [&](size_t column) noexcept -> std::wstring_view {
             return column < requestedCells.size() ? std::wstring_view(requestedCells[column].gridCellAccessibleText) : std::wstring_view{};
         });
-        record->gridCells.reserve(record->gridCells.size() + requestedCells.size());
+        record->BuildingGrid().gridCells.reserve(record->BuildingGrid().gridCells.size() + requestedCells.size());
         for (AccessibilityGridCellStateSnapshotRecord& cell : requestedCells)
         {
-            record->gridCells.push_back(std::move(cell));
+            record->BuildingGrid().gridCells.push_back(std::move(cell));
         }
-        record->gridRows.push_back(std::move(rowRecord));
+        record->BuildingGrid().gridRows.push_back(std::move(rowRecord));
         ++requestIndex;
     }
     return rootStillCurrent();
@@ -3490,16 +5451,16 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
 std::optional<TreeAccessibilityItemView> FindSnapshotTreeItemRecordByVisibleIndex(const AccessibilityControlNavigationSnapshot& record,
                                                                                   size_t treeVisibleIndex) noexcept
 {
-    if (! record.isTree || treeVisibleIndex >= record.treeVisibleItemCount)
+    if (! record.isTree || treeVisibleIndex >= record.Tree().treeVisibleItemCount)
     {
         return std::nullopt;
     }
-    if (record.preparedTreeRows)
+    if (record.Tree().preparedTreeRows)
     {
-        const auto item = record.preparedTreeRows->GetItem(treeVisibleIndex);
+        const auto item = record.Tree().preparedTreeRows->GetItem(treeVisibleIndex);
         return item && item->visibleIndex == treeVisibleIndex ? item : std::nullopt;
     }
-    const AccessibilityTreeItemSnapshotRecord& item = record.treeItems[treeVisibleIndex];
+    const AccessibilityTreeItemSnapshotRecord& item = record.Tree().treeItems[treeVisibleIndex];
     return item.visibleIndex == treeVisibleIndex ? std::optional<TreeAccessibilityItemView>{{item.visibleIndex,
                                                                                              item.itemId,
                                                                                              item.text,
@@ -3516,20 +5477,20 @@ std::optional<TreeAccessibilityItemView> FindSnapshotTreeItemRecord(const Access
     {
         return std::nullopt;
     }
-    if (record.preparedTreeRows)
+    if (record.Tree().preparedTreeRows)
     {
-        const auto item = record.preparedTreeRows->FindItem(itemId);
-        return item && item->itemId == itemId && item->visibleIndex < record.treeVisibleItemCount ? item : std::nullopt;
+        const auto item = record.Tree().preparedTreeRows->FindItem(itemId);
+        return item && item->itemId == itemId && item->visibleIndex < record.Tree().treeVisibleItemCount ? item : std::nullopt;
     }
-    const auto item = std::ranges::find(record.treeItems, itemId, &AccessibilityTreeItemSnapshotRecord::itemId);
-    return item != record.treeItems.end() ? FindSnapshotTreeItemRecordByVisibleIndex(record, item->visibleIndex) : std::nullopt;
+    const auto item = std::ranges::find(record.Tree().treeItems, itemId, &AccessibilityTreeItemSnapshotRecord::itemId);
+    return item != record.Tree().treeItems.end() ? FindSnapshotTreeItemRecordByVisibleIndex(record, item->visibleIndex) : std::nullopt;
 }
 
 // A header's place among the grid's headers, which follow the display order.
 [[nodiscard]] std::optional<size_t> FindGridHeaderOrdinal(const AccessibilityControlNavigationSnapshot& record, size_t gridColumnIndex) noexcept
 {
-    const auto found = std::ranges::find(record.gridHeaders, gridColumnIndex, &AccessibilityGridHeaderSnapshotRecord::columnIndex);
-    return found != record.gridHeaders.end() ? std::optional<size_t>{static_cast<size_t>(found - record.gridHeaders.begin())} : std::nullopt;
+    const auto found = std::ranges::find(record.Grid().gridHeaders, gridColumnIndex, &AccessibilityGridHeaderSnapshotRecord::columnIndex);
+    return found != record.Grid().gridHeaders.end() ? std::optional<size_t>{static_cast<size_t>(found - record.Grid().gridHeaders.begin())} : std::nullopt;
 }
 
 const AccessibilityGridHeaderSnapshotRecord* FindSnapshotGridHeaderRecord(const AccessibilityControlNavigationSnapshot& record, size_t gridColumnIndex) noexcept
@@ -3539,7 +5500,7 @@ const AccessibilityGridHeaderSnapshotRecord* FindSnapshotGridHeaderRecord(const 
         return nullptr;
     }
 
-    for (const AccessibilityGridHeaderSnapshotRecord& header : record.gridHeaders)
+    for (const AccessibilityGridHeaderSnapshotRecord& header : record.Grid().gridHeaders)
     {
         if (header.columnIndex == gridColumnIndex)
         {
@@ -3563,23 +5524,23 @@ bool SnapshotSupportsSelectionProvider(const AccessibilityControlNavigationSnaps
 // Focus is independent from membership in both single- and multiple-selection trees.
 bool SnapshotTreeItemIsFocused(const AccessibilityControlNavigationSnapshot& record, uint64_t itemId) noexcept
 {
-    if (! record.focusedTreeVisibleIndex)
+    if (! record.Tree().focusedTreeVisibleIndex)
     {
         return false;
     }
 
-    const auto focused = FindSnapshotTreeItemRecordByVisibleIndex(record, record.focusedTreeVisibleIndex.value());
+    const auto focused = FindSnapshotTreeItemRecordByVisibleIndex(record, record.Tree().focusedTreeVisibleIndex.value());
     return focused && focused->itemId == itemId;
 }
 
 bool SnapshotTreeItemIsSelected(const AccessibilityControlNavigationSnapshot& record, uint64_t itemId) noexcept
 {
-    return FindU64ValueIndex(record.selectedTreeItemIds, itemId).has_value();
+    return FindU64ValueIndex(record.Tree().selectedTreeItemIds, itemId).has_value();
 }
 
 bool SnapshotGridRowIsSelected(const AccessibilityControlNavigationSnapshot& record, uint64_t rowId) noexcept
 {
-    return FindU64ValueIndex(record.selectedGridRowIds, rowId).has_value();
+    return FindU64ValueIndex(record.Grid().selectedGridRowIds, rowId).has_value();
 }
 
 bool SnapshotSupportsGridSelectionItem(const AccessibilityControlNavigationSnapshot& record, uint64_t rowId) noexcept
@@ -3593,9 +5554,9 @@ bool SnapshotSupportsGridSelectionItem(const AccessibilityControlNavigationSnaps
 {
     if (record.isGrid)
     {
-        return record.selectedGridRowIds;
+        return record.Grid().selectedGridRowIds;
     }
-    return record.selectedTreeItemIds;
+    return record.Tree().selectedTreeItemIds;
 }
 
 // Membership in one side of a selection change: a scan of a few ids, or a binary search of a sorted copy of many, so that two
@@ -3626,29 +5587,34 @@ private:
 std::vector<SelectionChange> CollectSelectionChanges(const AccessibilitySnapshot& before, const AccessibilitySnapshot& after)
 {
     std::vector<SelectionChange> changes;
-    for (const AccessibilityControlNavigationSnapshot& record : after.controlNavigationRecords)
+    const bool sharedStructure = SharesAccessibilityStructure(before, after);
+    for (size_t ordinal = 0u; ordinal < after.controlNavigationRecords.size(); ++ordinal)
     {
+        // A record both generations share selects what it selected (W8.2).
+        if (SkipsSharedAccessibilityRecord(before, after, sharedStructure, ordinal))
+            continue;
+        const AccessibilityControlNavigationSnapshot& record = after.controlNavigationRecords[ordinal];
         if (record.isTabControl)
         {
             // A tab control holds one selected tab: a new one is that tab being selected, which says the old one left.
             const AccessibilityControlNavigationSnapshot* const previous = FindControlNavigationRecord(before, record.path);
             if (! previous || ! previous->isTabControl || previous->controlIdentity != record.controlIdentity ||
-                previous->selectedTabId == record.selectedTabId)
+                previous->Tabs().selectedTabId == record.Tabs().selectedTabId)
                 continue;
             SelectionChange change;
             change.path            = record.path;
             change.controlIdentity = record.controlIdentity;
             change.itemKind        = AccessibilityFragmentKind::TabItem;
-            if (record.selectedTabId != 0u)
+            if (record.Tabs().selectedTabId != 0u)
             {
-                change.added.push_back(record.selectedTabId);
+                change.added.push_back(record.Tabs().selectedTabId);
                 change.replaced = true;
             }
-            if (previous->selectedTabId != 0u)
+            if (previous->Tabs().selectedTabId != 0u)
             {
-                if (FindSnapshotTabItemRecord(record, previous->selectedTabId))
-                    change.removed.push_back(previous->selectedTabId);
-                else if (record.selectedTabId == 0u)
+                if (FindSnapshotTabItemRecord(record, previous->Tabs().selectedTabId))
+                    change.removed.push_back(previous->Tabs().selectedTabId);
+                else if (record.Tabs().selectedTabId == 0u)
                     change.invalidated = true;
             }
             changes.push_back(std::move(change));
@@ -3781,15 +5747,15 @@ std::optional<AccessibilityGridCellSnapshotRecord> FindSnapshotGridCellRecord(co
                                                                               size_t columnIndex) noexcept
 {
     const AccessibilityControlNavigationSnapshot* record = FindControlNavigationRecord(snapshot, path);
-    if (! record || ! record->isGrid || columnIndex >= record->gridColumnCount)
+    if (! record || ! record->isGrid || columnIndex >= record->Grid().gridColumnCount)
     {
         return std::nullopt;
     }
 
-    const auto it = std::ranges::find_if(record->gridCells, [&](const AccessibilityGridCellStateSnapshotRecord& cell) noexcept {
+    const auto it = std::ranges::find_if(record->Grid().gridCells, [&](const AccessibilityGridCellStateSnapshotRecord& cell) noexcept {
         return cell.rowId == rowId && cell.columnIndex == columnIndex;
     });
-    if (it == record->gridCells.end())
+    if (it == record->Grid().gridCells.end())
     {
         return std::nullopt;
     }
@@ -3949,23 +5915,23 @@ std::optional<AccessibilityNavigationTarget> FirstControlFragmentTarget(const Ac
 {
     if (controlRecord.radioGroup && ! controlRecord.radioGroup->childPaths.empty())
         return MakeControlNavigationTarget(controlRecord.radioGroup->childPaths.front());
-    if (! controlRecord.tabItems.empty())
+    if (! controlRecord.Tabs().tabItems.empty())
     {
-        return MakeNavigationTarget(AccessibilityFragmentKind::TabItem, controlRecord.path, 0u, controlRecord.tabItems.front().tabId);
+        return MakeNavigationTarget(AccessibilityFragmentKind::TabItem, controlRecord.path, 0u, controlRecord.Tabs().tabItems.front().tabId);
     }
-    if (controlRecord.treeVisibleItemCount != 0u)
+    if (controlRecord.Tree().treeVisibleItemCount != 0u)
     {
         const auto item = FindSnapshotTreeItemRecordByVisibleIndex(controlRecord, 0u);
         return item ? std::optional<AccessibilityNavigationTarget>{MakeNavigationTarget(AccessibilityFragmentKind::TreeItem, controlRecord.path, item->itemId)}
                     : std::nullopt;
     }
-    if (! controlRecord.gridHeaders.empty())
+    if (! controlRecord.Grid().gridHeaders.empty())
     {
-        return MakeNavigationTarget(AccessibilityFragmentKind::GridHeader, controlRecord.path, 0u, 0u, controlRecord.gridHeaders.front().columnIndex);
+        return MakeNavigationTarget(AccessibilityFragmentKind::GridHeader, controlRecord.path, 0u, 0u, controlRecord.Grid().gridHeaders.front().columnIndex);
     }
-    if (! controlRecord.gridVisibleRowIds.empty())
+    if (! controlRecord.Grid().gridVisibleRowIds.empty())
     {
-        return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, controlRecord.path, 0u, controlRecord.gridVisibleRowIds.front());
+        return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, controlRecord.path, 0u, controlRecord.Grid().gridVisibleRowIds.front());
     }
     if (controlRecord.hasPasswordRevealButton)
     {
@@ -3978,23 +5944,23 @@ std::optional<AccessibilityNavigationTarget> LastControlFragmentTarget(const Acc
 {
     if (controlRecord.radioGroup && ! controlRecord.radioGroup->childPaths.empty())
         return MakeControlNavigationTarget(controlRecord.radioGroup->childPaths.back());
-    if (! controlRecord.tabItems.empty())
+    if (! controlRecord.Tabs().tabItems.empty())
     {
-        return MakeNavigationTarget(AccessibilityFragmentKind::TabItem, controlRecord.path, 0u, controlRecord.tabItems.back().tabId);
+        return MakeNavigationTarget(AccessibilityFragmentKind::TabItem, controlRecord.path, 0u, controlRecord.Tabs().tabItems.back().tabId);
     }
-    if (controlRecord.treeVisibleItemCount != 0u)
+    if (controlRecord.Tree().treeVisibleItemCount != 0u)
     {
-        const auto item = FindSnapshotTreeItemRecordByVisibleIndex(controlRecord, controlRecord.treeVisibleItemCount - 1u);
+        const auto item = FindSnapshotTreeItemRecordByVisibleIndex(controlRecord, controlRecord.Tree().treeVisibleItemCount - 1u);
         return item ? std::optional<AccessibilityNavigationTarget>{MakeNavigationTarget(AccessibilityFragmentKind::TreeItem, controlRecord.path, item->itemId)}
                     : std::nullopt;
     }
-    if (! controlRecord.gridVisibleRowIds.empty())
+    if (! controlRecord.Grid().gridVisibleRowIds.empty())
     {
-        return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, controlRecord.path, 0u, controlRecord.gridVisibleRowIds.back());
+        return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, controlRecord.path, 0u, controlRecord.Grid().gridVisibleRowIds.back());
     }
-    if (! controlRecord.gridHeaders.empty())
+    if (! controlRecord.Grid().gridHeaders.empty())
     {
-        return MakeNavigationTarget(AccessibilityFragmentKind::GridHeader, controlRecord.path, 0u, 0u, controlRecord.gridHeaders.back().columnIndex);
+        return MakeNavigationTarget(AccessibilityFragmentKind::GridHeader, controlRecord.path, 0u, 0u, controlRecord.Grid().gridHeaders.back().columnIndex);
     }
     if (controlRecord.hasPasswordRevealButton)
     {
@@ -4060,7 +6026,7 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
                 return FirstControlFragmentTarget(*controlRecord);
             }
             if (kind == AccessibilityFragmentKind::GridRow && controlRecord && SnapshotGridRowHasCells(*controlRecord, gridRowId) &&
-                controlRecord->gridColumnCount > 0u)
+                controlRecord->Grid().gridColumnCount > 0u)
             {
                 return MakeNavigationTarget(
                     AccessibilityFragmentKind::GridCell, path, 0u, gridRowId, GridColumnAtDisplayIndex(*controlRecord, 0u).value_or(0u));
@@ -4097,9 +6063,9 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
                 return LastControlFragmentTarget(*controlRecord);
             }
             if (kind == AccessibilityFragmentKind::GridRow && controlRecord && SnapshotGridRowHasCells(*controlRecord, gridRowId) &&
-                controlRecord->gridColumnCount > 0u)
+                controlRecord->Grid().gridColumnCount > 0u)
             {
-                const size_t lastDisplayIndex = controlRecord->gridColumnCount - 1u;
+                const size_t lastDisplayIndex = controlRecord->Grid().gridColumnCount - 1u;
                 return MakeNavigationTarget(AccessibilityFragmentKind::GridCell,
                                             path,
                                             0u,
@@ -4148,7 +6114,7 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
                         if (! radioParent(snapshot.semanticControlOrder[index]))
                             return MakeControlNavigationTarget(snapshot.semanticControlOrder[index]);
             }
-            else if (treeItem && (treeItem->visibleIndex + 1u) < controlRecord->treeVisibleItemCount)
+            else if (treeItem && (treeItem->visibleIndex + 1u) < controlRecord->Tree().treeVisibleItemCount)
             {
                 const auto next = FindSnapshotTreeItemRecordByVisibleIndex(*controlRecord, treeItem->visibleIndex + 1u);
                 return next ? std::optional<AccessibilityNavigationTarget>{MakeNavigationTarget(AccessibilityFragmentKind::TreeItem, path, next->itemId)}
@@ -4157,29 +6123,29 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
             else if (kind == AccessibilityFragmentKind::GridHeader && controlRecord)
             {
                 const std::optional<size_t> ordinal = FindGridHeaderOrdinal(*controlRecord, gridColumnIndex);
-                if (ordinal && (ordinal.value() + 1u) < controlRecord->gridHeaders.size())
+                if (ordinal && (ordinal.value() + 1u) < controlRecord->Grid().gridHeaders.size())
                 {
                     return MakeNavigationTarget(
-                        AccessibilityFragmentKind::GridHeader, path, 0u, 0u, controlRecord->gridHeaders[ordinal.value() + 1u].columnIndex);
+                        AccessibilityFragmentKind::GridHeader, path, 0u, 0u, controlRecord->Grid().gridHeaders[ordinal.value() + 1u].columnIndex);
                 }
-                if (ordinal && ! controlRecord->gridVisibleRowIds.empty())
+                if (ordinal && ! controlRecord->Grid().gridVisibleRowIds.empty())
                 {
-                    return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, path, 0u, controlRecord->gridVisibleRowIds.front());
+                    return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, path, 0u, controlRecord->Grid().gridVisibleRowIds.front());
                 }
             }
             else if (kind == AccessibilityFragmentKind::TabItem && controlRecord)
             {
-                const auto& items = controlRecord->tabItems;
+                const auto& items = controlRecord->Tabs().tabItems;
                 const auto item   = std::ranges::find(items, gridRowId, &AccessibilityTabItemSnapshotRecord::tabId);
                 if (item != items.end() && std::next(item) != items.end())
                     return MakeNavigationTarget(AccessibilityFragmentKind::TabItem, path, 0u, std::next(item)->tabId);
             }
             else if (kind == AccessibilityFragmentKind::GridRow && controlRecord)
             {
-                const std::optional<size_t> ordinal = FindU64ValueIndex(controlRecord->gridVisibleRowIds, gridRowId);
-                if (ordinal && (ordinal.value() + 1u) < controlRecord->gridVisibleRowIds.size())
+                const std::optional<size_t> ordinal = FindU64ValueIndex(controlRecord->Grid().gridVisibleRowIds, gridRowId);
+                if (ordinal && (ordinal.value() + 1u) < controlRecord->Grid().gridVisibleRowIds.size())
                 {
-                    return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, path, 0u, controlRecord->gridVisibleRowIds[ordinal.value() + 1u]);
+                    return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, path, 0u, controlRecord->Grid().gridVisibleRowIds[ordinal.value() + 1u]);
                 }
             }
             else if (kind == AccessibilityFragmentKind::GridCell && controlRecord && SnapshotGridRowHasCells(*controlRecord, gridRowId))
@@ -4226,26 +6192,26 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
                 if (ordinal && ordinal.value() > 0u)
                 {
                     return MakeNavigationTarget(
-                        AccessibilityFragmentKind::GridHeader, path, 0u, 0u, controlRecord->gridHeaders[ordinal.value() - 1u].columnIndex);
+                        AccessibilityFragmentKind::GridHeader, path, 0u, 0u, controlRecord->Grid().gridHeaders[ordinal.value() - 1u].columnIndex);
                 }
             }
             else if (kind == AccessibilityFragmentKind::TabItem && controlRecord)
             {
-                const auto& items = controlRecord->tabItems;
+                const auto& items = controlRecord->Tabs().tabItems;
                 const auto item   = std::ranges::find(items, gridRowId, &AccessibilityTabItemSnapshotRecord::tabId);
                 if (item != items.end() && item != items.begin())
                     return MakeNavigationTarget(AccessibilityFragmentKind::TabItem, path, 0u, std::prev(item)->tabId);
             }
             else if (kind == AccessibilityFragmentKind::GridRow && controlRecord)
             {
-                const std::optional<size_t> ordinal = FindU64ValueIndex(controlRecord->gridVisibleRowIds, gridRowId);
+                const std::optional<size_t> ordinal = FindU64ValueIndex(controlRecord->Grid().gridVisibleRowIds, gridRowId);
                 if (ordinal && ordinal.value() > 0u)
                 {
-                    return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, path, 0u, controlRecord->gridVisibleRowIds[ordinal.value() - 1u]);
+                    return MakeNavigationTarget(AccessibilityFragmentKind::GridRow, path, 0u, controlRecord->Grid().gridVisibleRowIds[ordinal.value() - 1u]);
                 }
-                if (ordinal && ! controlRecord->gridHeaders.empty())
+                if (ordinal && ! controlRecord->Grid().gridHeaders.empty())
                 {
-                    return MakeNavigationTarget(AccessibilityFragmentKind::GridHeader, path, 0u, 0u, controlRecord->gridHeaders.back().columnIndex);
+                    return MakeNavigationTarget(AccessibilityFragmentKind::GridHeader, path, 0u, 0u, controlRecord->Grid().gridHeaders.back().columnIndex);
                 }
             }
             else if (kind == AccessibilityFragmentKind::GridCell && controlRecord && SnapshotGridRowHasCells(*controlRecord, gridRowId))
@@ -4270,7 +6236,7 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
         return {};
     }
 
-    if (const auto* label = dynamic_cast<const Label*>(root))
+    if (const auto* label = AccessibilityAs<Label>(root))
     {
         if (label->GetMnemonicTarget() == target)
         {
@@ -4294,7 +6260,30 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
     return {};
 }
 
-[[nodiscard]] std::wstring_view GetControlAccessibleName(const Control* root, const Control* control) noexcept
+// A control's label text: from the build's label index (W8.3), or, on the legacy test path or with no index, by the tree walk
+// the index replaced, counted.
+// A whole build's index is completed with its deferred subtrees' labels at its first lookup; a successor whose shared index is
+// incomplete notes that its publication must be whole.
+[[nodiscard]] std::wstring_view FindLabelText(const AccessibilitySnapshotBuild& build, const Control* root, const Control* target)
+{
+    if (! build.labels || AccessibilityLegacyRecordReads())
+    {
+        ++Detail::Work().accessibility.labelLookupWalks;
+        return FindAssociatedLabelText(root, target);
+    }
+    if (AccessibilityLabelIndexBuild* const index = build.labelIndex; index && ! index->complete)
+    {
+        if (! index->building)
+        {
+            index->incompleteMet = true;
+            return {};
+        }
+        CompleteAccessibilityLabelIndex(*index);
+    }
+    return FindIndexedLabelText(*build.labels, target);
+}
+
+[[nodiscard]] std::wstring_view GetControlAccessibleName(const AccessibilitySnapshotBuild& build, const Control* root, const Control* control)
 {
     if (! control)
     {
@@ -4306,42 +6295,42 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
         return explicitName;
     }
 
-    if (const auto* group = dynamic_cast<const RadioButtons*>(control))
+    if (const auto* group = AccessibilityAs<RadioButtons>(control))
     {
         if (const auto header = ControlModelQueryAccess::RadioGroupHeader(*group); ! header.empty())
             return header;
     }
-    if (const auto* toggle = dynamic_cast<const Toggle*>(control))
+    if (const auto* toggle = AccessibilityAs<Toggle>(control))
     {
-        if (const std::wstring_view labelText = FindAssociatedLabelText(root, toggle); ! labelText.empty())
+        if (const std::wstring_view labelText = FindLabelText(build, root, toggle); ! labelText.empty())
         {
             return labelText;
         }
         return toggle->GetDisplayedText();
     }
-    if (const auto* button = dynamic_cast<const Button*>(control))
+    if (const auto* button = AccessibilityAs<Button>(control))
     {
         return button->GetText();
     }
-    if (const auto* label = dynamic_cast<const Label*>(control))
+    if (const auto* label = AccessibilityAs<Label>(control))
     {
         return label->GetText();
     }
     // A TextField or ComboBox is named by its label or stays unnamed: its content is its Value and Text, never its Name.
-    if (const auto* slider = dynamic_cast<const Slider*>(control))
+    if (const auto* slider = AccessibilityAs<Slider>(control))
     {
-        if (const std::wstring_view labelText = FindAssociatedLabelText(root, slider); ! labelText.empty())
+        if (const std::wstring_view labelText = FindLabelText(build, root, slider); ! labelText.empty())
         {
             return labelText;
         }
     }
 
-    return FindAssociatedLabelText(root, control);
+    return FindLabelText(build, root, control);
 }
 
 [[nodiscard]] std::wstring_view GetControlAccessibleValue(const Control* control) noexcept
 {
-    if (const auto* textField = dynamic_cast<const TextField*>(control))
+    if (const auto* textField = AccessibilityAs<TextField>(control))
     {
         if (textField->IsMasked())
         {
@@ -4349,7 +6338,7 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
         }
         return textField->GetText();
     }
-    if (const auto* comboBox = dynamic_cast<const ComboBox*>(control))
+    if (const auto* comboBox = AccessibilityAs<ComboBox>(control))
     {
         return comboBox->GetDisplayedText();
     }
@@ -4358,13 +6347,13 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
 
 [[nodiscard]] bool SupportsTextPattern(const Control* control) noexcept
 {
-    if (Detail::RichEditorAccessibilityAccess::As(control))
+    if (AccessibilityAs<RichTextEditor>(control))
         return true;
-    if (const auto* textField = dynamic_cast<const TextField*>(control))
+    if (const auto* textField = AccessibilityAs<TextField>(control))
     {
         return ! textField->IsMasked();
     }
-    if (const auto* comboBox = dynamic_cast<const ComboBox*>(control))
+    if (const auto* comboBox = AccessibilityAs<ComboBox>(control))
     {
         return comboBox->IsEditable();
     }
@@ -4375,9 +6364,9 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
 {
     // ACP, TextPattern and application selections share source UTF-16 offsets.
     // The control maps them to its prepared rich projection for geometry.
-    if (const auto* editor = Detail::RichEditorAccessibilityAccess::As(control))
+    if (const auto* editor = AccessibilityAs<RichTextEditor>(control))
         return editor->GetText();
-    if (const auto* textField = dynamic_cast<const TextField*>(control))
+    if (const auto* textField = AccessibilityAs<TextField>(control))
     {
         if (textField->IsMasked())
         {
@@ -4385,7 +6374,7 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
         }
         return std::wstring(textField->GetText());
     }
-    if (const auto* comboBox = dynamic_cast<const ComboBox*>(control))
+    if (const auto* comboBox = AccessibilityAs<ComboBox>(control))
     {
         if (! comboBox->IsEditable())
         {
@@ -4502,7 +6491,7 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
                                                                                     std::wstring_view text,
                                                                                     const TextRangeSpan& range)
 {
-    if (Detail::RichEditorAccessibilityAccess::As(&control))
+    if (AccessibilityAs<RichTextEditor>(&control))
     {
         auto rectangles = control.TryGetTextInputRangeRects(host, range.start, range.end);
         if (! rectangles)
@@ -5038,7 +7027,7 @@ struct TextRangeSpanMoveResult
                                                                                            const Control& control,
                                                                                            std::wstring_view text)
 {
-    if (const auto* editor = Detail::RichEditorAccessibilityAccess::As(&control))
+    if (const auto* editor = AccessibilityAs<RichTextEditor>(&control))
     {
         const auto ranges = EmbeddedAccessibilityAccess::SourceLines(*editor, host);
         if (! ranges)
@@ -5266,7 +7255,7 @@ struct TextRangeSpanMoveResult
 
 [[nodiscard]] TextRangeSpan GetControlAccessibleSelectionRange(const ControlHost* host, const Control* control, size_t textLength) noexcept
 {
-    if (const auto* editor = Detail::RichEditorAccessibilityAccess::As(control))
+    if (const auto* editor = AccessibilityAs<RichTextEditor>(control))
     {
         const auto selection = editor->GetSelection();
         return ClampTextRangeSpan(selection.anchor, selection.caret, textLength);
@@ -5286,14 +7275,14 @@ struct TextRangeSpanMoveResult
         }
     }
 
-    if (const auto* textField = dynamic_cast<const TextField*>(control))
+    if (const auto* textField = AccessibilityAs<TextField>(control))
     {
         if (const std::optional<std::pair<size_t, size_t>> selectionRange = textField->GetSelectionRange())
         {
             return ClampTextRangeSpan(selectionRange->first, selectionRange->second, textLength);
         }
     }
-    if (const auto* comboBox = dynamic_cast<const ComboBox*>(control); comboBox && comboBox->IsEditable())
+    if (const auto* comboBox = AccessibilityAs<ComboBox>(control); comboBox && comboBox->IsEditable())
     {
         if (const std::optional<std::pair<size_t, size_t>> selectionRange = comboBox->GetEditableSelectionRange())
         {
@@ -5411,68 +7400,68 @@ struct TextRangeSpanMoveResult
         return UIA_SeparatorControlTypeId;
     }
 
-    if (Detail::RichEditorAccessibilityAccess::As(control))
+    if (AccessibilityAs<RichTextEditor>(control))
         return UIA_DocumentControlTypeId;
 
-    if (dynamic_cast<const Checkbox*>(control) != nullptr)
+    if (AccessibilityAs<Checkbox>(control) != nullptr)
     {
         return UIA_CheckBoxControlTypeId;
     }
-    if (dynamic_cast<const RadioButton*>(control) != nullptr)
+    if (AccessibilityAs<RadioButton>(control) != nullptr)
     {
         return UIA_RadioButtonControlTypeId;
     }
-    if (dynamic_cast<const RadioButtons*>(control) != nullptr)
+    if (AccessibilityAs<RadioButtons>(control) != nullptr)
     {
         return UIA_GroupControlTypeId;
     }
-    if (dynamic_cast<const Toggle*>(control) != nullptr || dynamic_cast<const Button*>(control) != nullptr)
+    if (AccessibilityAs<Toggle>(control) != nullptr || AccessibilityAs<Button>(control) != nullptr)
     {
         return UIA_ButtonControlTypeId;
     }
-    if (dynamic_cast<const TextField*>(control) != nullptr)
+    if (AccessibilityAs<TextField>(control) != nullptr)
     {
         return UIA_EditControlTypeId;
     }
-    if (dynamic_cast<const ComboBox*>(control) != nullptr)
+    if (AccessibilityAs<ComboBox>(control) != nullptr)
     {
         return UIA_ComboBoxControlTypeId;
     }
-    if (dynamic_cast<const Slider*>(control) != nullptr)
+    if (AccessibilityAs<Slider>(control) != nullptr)
     {
         return UIA_SliderControlTypeId;
     }
-    if (dynamic_cast<const ProgressBar*>(control) != nullptr)
+    if (AccessibilityAs<ProgressBar>(control) != nullptr)
     {
         return UIA_ProgressBarControlTypeId;
     }
-    if (dynamic_cast<const PageIndicator*>(control) != nullptr)
+    if (AccessibilityAs<PageIndicator>(control) != nullptr)
     {
         // The page within 1 to the page count, chosen with the arrow keys or SetValue as on a slider.
         return UIA_SliderControlTypeId;
     }
-    if (dynamic_cast<const Splitter*>(control) != nullptr)
+    if (AccessibilityAs<Splitter>(control) != nullptr)
     {
         // A focusable separator maps to a Thumb with RangeValue (Core-AAM), which screen readers speak with its position.
         return UIA_ThumbControlTypeId;
     }
-    if (dynamic_cast<const ThroughputGraph*>(control) != nullptr)
+    if (AccessibilityAs<ThroughputGraph>(control) != nullptr)
     {
         return UIA_CustomControlTypeId;
     }
-    if (dynamic_cast<const TabControl*>(control) != nullptr)
+    if (AccessibilityAs<TabControl>(control) != nullptr)
     {
         return UIA_TabControlTypeId;
     }
-    if (dynamic_cast<const Tree*>(control) != nullptr)
+    if (AccessibilityAs<Tree>(control) != nullptr)
     {
         return UIA_TreeControlTypeId;
     }
-    if (dynamic_cast<const Grid*>(control) != nullptr)
+    if (AccessibilityAs<Grid>(control) != nullptr)
     {
         return UIA_DataGridControlTypeId;
     }
-    if (dynamic_cast<const ColorSwatch*>(control) != nullptr)
+    if (AccessibilityAs<ColorSwatch>(control) != nullptr)
     {
         return UIA_ImageControlTypeId;
     }
@@ -5483,54 +7472,52 @@ struct TextRangeSpanMoveResult
 {
     // A radio button is selected, not invoked (UI Automation's RadioButton control type): SelectionItem stands for it. A
     // button with a toggle state is toggled: a button supports Invoke or Toggle but not both (Button control type).
-    if (const auto* button = dynamic_cast<const Button*>(control); button && button->GetToggleState().has_value())
+    if (const auto* button = AccessibilityAs<Button>(control); button && button->GetToggleState().has_value())
         return false;
     return (control && control->SupportsAccessibleInvoke()) ||
-           (dynamic_cast<const Button*>(control) != nullptr && dynamic_cast<const Toggle*>(control) == nullptr &&
-            dynamic_cast<const RadioButton*>(control) == nullptr);
+           (AccessibilityAs<Button>(control) != nullptr && AccessibilityAs<Toggle>(control) == nullptr && AccessibilityAs<RadioButton>(control) == nullptr);
 }
 
 [[nodiscard]] bool SupportsTogglePattern(const Control* control) noexcept
 {
-    if (dynamic_cast<const Toggle*>(control) != nullptr)
+    if (AccessibilityAs<Toggle>(control) != nullptr)
         return true;
-    const auto* button = dynamic_cast<const Button*>(control);
+    const auto* button = AccessibilityAs<Button>(control);
     return button && button->GetToggleState().has_value();
 }
 
 [[nodiscard]] bool SupportsValuePattern(const Control* control) noexcept
 {
-    if (const auto* textField = dynamic_cast<const TextField*>(control))
+    if (const auto* textField = AccessibilityAs<TextField>(control))
     {
         return ! textField->IsMultiline();
     }
-    return dynamic_cast<const ComboBox*>(control) != nullptr;
+    return AccessibilityAs<ComboBox>(control) != nullptr;
 }
 
 [[nodiscard]] bool SupportsRangeValuePattern(const Control* control) noexcept
 {
-    return dynamic_cast<const Slider*>(control) != nullptr || dynamic_cast<const ProgressBar*>(control) != nullptr ||
-           dynamic_cast<const Splitter*>(control) != nullptr || dynamic_cast<const PageIndicator*>(control) != nullptr;
+    return AccessibilityAs<Slider>(control) != nullptr || AccessibilityAs<ProgressBar>(control) != nullptr || AccessibilityAs<Splitter>(control) != nullptr ||
+           AccessibilityAs<PageIndicator>(control) != nullptr;
 }
 
 [[nodiscard]] bool IsValueReadOnly(const Control* control) noexcept
 {
-    if (const auto* editor = Detail::RichEditorAccessibilityAccess::As(control))
+    if (const auto* editor = AccessibilityAs<RichTextEditor>(control))
         return editor->IsReadOnly();
-    if (const auto* textField = dynamic_cast<const TextField*>(control))
+    if (const auto* textField = AccessibilityAs<TextField>(control))
     {
         return textField->IsReadOnly();
     }
-    if (const auto* comboBox = dynamic_cast<const ComboBox*>(control))
+    if (const auto* comboBox = AccessibilityAs<ComboBox>(control))
     {
         return ! comboBox->IsEditable();
     }
-    if (dynamic_cast<const Slider*>(control) != nullptr || dynamic_cast<const Splitter*>(control) != nullptr ||
-        dynamic_cast<const PageIndicator*>(control) != nullptr)
+    if (AccessibilityAs<Slider>(control) != nullptr || AccessibilityAs<Splitter>(control) != nullptr || AccessibilityAs<PageIndicator>(control) != nullptr)
     {
         return false;
     }
-    if (dynamic_cast<const ProgressBar*>(control) != nullptr)
+    if (AccessibilityAs<ProgressBar>(control) != nullptr)
     {
         return true;
     }
@@ -6597,13 +8584,21 @@ private:
         return root;
     }
 
-    target->providerRequested.store(true, std::memory_order_release);
+    const bool firstRequest = ! target->providerRequested.exchange(true, std::memory_order_acq_rel);
     if (! target->embedded && target->threadId == GetCurrentThreadId())
     {
+        // Marks left dormant while nobody listened (NoteAccessibilityRecordChange) now have a client. Wake them before the
+        // flush: if it cannot publish, the next mark still requests one instead of waiting for an owner-thread query. A first
+        // request off the owner thread cannot happen (CreateWindowHostAccessibilityProvider marshals to the owner, and every
+        // other caller holds a provider already), and the marks are confined to the owner thread.
+        if (firstRequest)
+            if (ControlHost* const owner = target->ResolveHost())
+                if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*owner))
+                    marks->dormant = false;
         // A flush that cannot finish (a throwing model getter, allocation failure, or state that changes during every
         // attempt) keeps the last coherent snapshot published. The root reads the published snapshot at each call, so it
         // still answers from that snapshot; the next state change or queued flush publishes again.
-        static_cast<void>(FlushNativeAccessibilitySnapshot(*target));
+        FlushForClientRequest(*target);
     }
     wil::com_ptr_nothrow<IRawElementProviderSimple> cached;
     {
@@ -6883,7 +8878,7 @@ struct RichSourceAttribute
         case UIA_FontWeightAttributeId: return {VT_I4, (flags & RichText::Bold) ? 700.0 : run.heading ? 600.0 : 400.0};
         case UIA_UnderlineStyleAttributeId:
         {
-            const auto& ranges   = record.controlRichText->underlinedLinks;
+            const auto& ranges   = record.Text().controlRichText->underlinedLinks;
             const auto found     = std::lower_bound(ranges.begin(), ranges.end(), run.start, [](const auto& range, auto start) { return range.last <= start; });
             const bool underline = (flags & RichText::Underline) || ((flags & RichText::Link) && found != ranges.end() && found->first <= run.start);
             return {VT_I4, static_cast<double>(underline ? TextDecorationLineStyle_Single : TextDecorationLineStyle_None)};
@@ -6891,29 +8886,30 @@ struct RichSourceAttribute
         case UIA_StrikethroughStyleAttributeId:
             return {VT_I4, static_cast<double>((flags & RichText::Strike) ? TextDecorationLineStyle_Single : TextDecorationLineStyle_None)};
         case UIA_StyleIdAttributeId: return {VT_I4, run.heading ? StyleId_Heading1 + static_cast<double>(run.heading - 1u) : StyleId_Normal};
-        case UIA_FontNameAttributeId: return {VT_BSTR, 0.0, (flags & RichText::Code) ? record.controlRichText->codeFont : record.controlRichText->bodyFont};
+        case UIA_FontNameAttributeId:
+            return {VT_BSTR, 0.0, (flags & RichText::Code) ? record.Text().controlRichText->codeFont : record.Text().controlRichText->bodyFont};
         case UIA_FontSizeAttributeId:
         {
             const auto scale = flags & (RichText::Superscript | RichText::Subscript) ? .75 : 1.0;
-            if (run.heading && record.controlRichText->headingFontSizeDip[run.heading - 1u] > 0.0f)
-                return {VT_R8, scale * static_cast<double>(record.controlRichText->headingFontSizeDip[run.heading - 1u]) * 72.0 / 96.0};
+            if (run.heading && record.Text().controlRichText->headingFontSizeDip[run.heading - 1u] > 0.0f)
+                return {VT_R8, scale * static_cast<double>(record.Text().controlRichText->headingFontSizeDip[run.heading - 1u]) * 72.0 / 96.0};
             return {VT_R8,
-                    scale * ((flags & RichText::Code) ? record.controlRichText->codeFontSizePoints : record.controlRichText->fontSizePoints) *
-                        (run.heading ? (1.0 + record.controlRichText->headingScaleStep * static_cast<double>(7u - run.heading)) : 1.0)};
+                    scale * ((flags & RichText::Code) ? record.Text().controlRichText->codeFontSizePoints : record.Text().controlRichText->fontSizePoints) *
+                        (run.heading ? (1.0 + record.Text().controlRichText->headingScaleStep * static_cast<double>(7u - run.heading)) : 1.0)};
         }
         default: return {};
     }
 }
 [[nodiscard]] size_t SourceFormatIndex(const AccessibilityControlNavigationSnapshot& record, size_t offset) noexcept
 {
-    const auto runs     = record.controlRichText->SourceFormats();
-    const auto position = std::min(offset, record.controlAccessibleText.empty() ? 0u : record.controlAccessibleText.size() - 1u);
+    const auto runs     = record.Text().controlRichText->SourceFormats();
+    const auto position = std::min(offset, record.Text().controlAccessibleText.empty() ? 0u : record.Text().controlAccessibleText.size() - 1u);
     const auto found    = std::lower_bound(runs.begin(), runs.end(), position, [](const auto& run, auto value) { return run.start + run.length <= value; });
     return static_cast<size_t>(found - runs.begin());
 }
 [[nodiscard]] RichText::StyleRun SourceFormatAt(const AccessibilityControlNavigationSnapshot& record, size_t offset) noexcept
 {
-    const auto runs  = record.controlRichText->SourceFormats();
+    const auto runs  = record.Text().controlRichText->SourceFormats();
     const auto index = SourceFormatIndex(record, offset);
     return index < runs.size() ? runs[index] : RichText::StyleRun{};
 }
@@ -6948,10 +8944,10 @@ HRESULT SetSourceAttribute(VARIANT* result, const RichSourceAttribute& value) no
                                                        int count,
                                                        bool nondegenerate = false) noexcept
 {
-    const auto runs = record.controlRichText->SourceFormats();
+    const auto runs = record.Text().controlRichText->SourceFormats();
     if (runs.empty() || count == 0)
         return {position, 0};
-    size_t index         = position == record.controlAccessibleText.size() && ! nondegenerate ? runs.size() : SourceFormatIndex(record, position);
+    size_t index         = position == record.Text().controlAccessibleText.size() && ! nondegenerate ? runs.size() : SourceFormatIndex(record, position);
     const size_t maximum = nondegenerate ? runs.size() - 1u : runs.size();
     index                = std::min(index, maximum);
     // Moving an endpoint backwards from inside a unit first reaches that
@@ -6961,7 +8957,8 @@ HRESULT SetSourceAttribute(VARIANT* result, const RichSourceAttribute& value) no
     const auto step   = count > 0 ? std::min(static_cast<uint64_t>(count), static_cast<uint64_t>(maximum - index))
                                   : std::min(static_cast<uint64_t>(-static_cast<int64_t>(count)), static_cast<uint64_t>(index));
     const auto target = count > 0 ? index + static_cast<size_t>(step) : index - static_cast<size_t>(step);
-    return {target == runs.size() ? record.controlAccessibleText.size() : runs[target].start, count > 0 ? static_cast<int>(step) : -static_cast<int>(step)};
+    return {target == runs.size() ? record.Text().controlAccessibleText.size() : runs[target].start,
+            count > 0 ? static_cast<int>(step) : -static_cast<int>(step)};
 }
 
 HRESULT AccessibilityTextRangeProvider::ExpandToEnclosingUnit(TextUnit unit) noexcept
@@ -6981,7 +8978,7 @@ try
             return UIA_E_ELEMENTNOTAVAILABLE;
         if (record->HasCurrentRichSemantic())
         {
-            const auto format = SourceFormatAt(*record, ClampCurrentRange(record->controlAccessibleText.size()).start);
+            const auto format = SourceFormatAt(*record, ClampCurrentRange(record->Text().controlAccessibleText.size()).start);
             _rangeStart       = format.start;
             _rangeEnd         = format.start + format.length;
             _boundsOverrideDip.reset();
@@ -7117,9 +9114,9 @@ HRESULT AccessibilityTextRangeProvider::FindAttribute(TEXTATTRIBUTEID attributeI
                 const auto count = AnnotationTypesAt(*record, position, actual);
                 return count == static_cast<size_t>(length) && std::equal(actual.begin(), actual.begin() + static_cast<ptrdiff_t>(count), expected.begin());
             };
-            const auto range = ClampCurrentRange(record->controlAccessibleText.size());
+            const auto range = ClampCurrentRange(record->Text().controlAccessibleText.size());
             std::optional<TextRangeSpan> found;
-            for (const auto& run : record->controlRichText->annotationTypes)
+            for (const auto& run : record->Text().controlRichText->annotationTypes)
             {
                 const auto first = std::max(range.start, run.source.first), last = std::min(range.end, run.source.last);
                 if (first >= last)
@@ -7134,7 +9131,7 @@ HRESULT AccessibilityTextRangeProvider::FindAttribute(TEXTATTRIBUTEID attributeI
                 else if (found && ! backward)
                     break;
             }
-            if (record->controlRichText->annotationTypes.empty() && matches(range.start))
+            if (record->Text().controlRichText->annotationTypes.empty() && matches(range.start))
                 found = range;
             if (range.start == range.end && matches(range.start))
                 found = range;
@@ -7148,9 +9145,9 @@ HRESULT AccessibilityTextRangeProvider::FindAttribute(TEXTATTRIBUTEID attributeI
             return UIA_E_NOTSUPPORTED;
         if (value.vt != expected.type)
             return E_INVALIDARG;
-        const auto range = ClampCurrentRange(record->controlAccessibleText.size());
+        const auto range = ClampCurrentRange(record->Text().controlAccessibleText.size());
         std::optional<TextRangeSpan> found;
-        for (const auto& run : record->controlRichText->SourceFormats())
+        for (const auto& run : record->Text().controlRichText->SourceFormats())
         {
             const auto first = std::max(range.start, run.start), last = std::min(range.end, run.start + run.length);
             if (first >= last)
@@ -7178,7 +9175,7 @@ HRESULT AccessibilityTextRangeProvider::FindAttribute(TEXTATTRIBUTEID attributeI
         return E_INVALIDARG;
     if ((value.boolVal != VARIANT_FALSE) != (record->controlValueReadOnly || ! record->controlEnabled))
         return S_OK;
-    const auto range = ClampCurrentRange(record->controlAccessibleText.size());
+    const auto range = ClampCurrentRange(record->Text().controlAccessibleText.size());
     *outRange        = CreateRange(range.start, range.end);
     if (! *outRange)
         return E_OUTOFMEMORY;
@@ -7211,7 +9208,7 @@ HRESULT AccessibilityTextRangeProvider::FindText(BSTR text, BOOL backward, BOOL 
     if (! record->controlSupportsText2 && ! RichText::IsValidUtf16(needle))
         return E_INVALIDARG;
     const std::wstring_view source =
-        HasTextOverride() && ! record->controlSupportsText2 ? _textOverride.text : std::wstring_view(record->controlAccessibleText);
+        HasTextOverride() && ! record->controlSupportsText2 ? _textOverride.text : std::wstring_view(record->Text().controlAccessibleText);
     const auto range = ClampCurrentRange(source.size());
     size_t first     = range.start;
     size_t last      = range.end;
@@ -7264,11 +9261,11 @@ HRESULT AccessibilityTextRangeProvider::GetAttributeValue(TEXTATTRIBUTEID attrib
     const auto* semanticRecord = FindControlNavigationRecord(*snapshot, _path);
     if (semanticRecord && semanticRecord->HasCurrentRichSemantic())
     {
-        const auto range = ClampCurrentRange(semanticRecord->controlAccessibleText.size());
+        const auto range = ClampCurrentRange(semanticRecord->Text().controlAccessibleText.size());
         if (attributeId == UIA_AnnotationTypesAttributeId || attributeId == UIA_AnnotationObjectsAttributeId)
             return AnnotationAttribute(_target, _hwnd, *semanticRecord, range, attributeId, outValue);
         const auto first = SourceAttribute(*semanticRecord, SourceFormatAt(*semanticRecord, range.start), attributeId);
-        for (const auto& run : semanticRecord->controlRichText->SourceFormats())
+        for (const auto& run : semanticRecord->Text().controlRichText->SourceFormats())
         {
             if (run.start >= range.end)
                 break;
@@ -7382,13 +9379,13 @@ try
     }
 
     auto resolved = TryResolveTextRangeCaretRects(*host, *control, text, range);
-    if (Detail::RichEditorAccessibilityAccess::As(control))
+    if (AccessibilityAs<RichTextEditor>(control))
     {
         const auto snapshot = CaptureSnapshot();
         const auto* record  = snapshot ? FindControlNavigationRecord(*snapshot, _path) : nullptr;
         // Generic viewport bounds are not measured rich-text extents. A held
         // embedded range may still describe its last acknowledged source.
-        if (! resolved || ! record || record->controlAccessibleText != text)
+        if (! resolved || ! record || record->Text().controlAccessibleText != text)
             return SetDoubleArray(outRectangles, {});
     }
     std::vector<D2D1_RECT_F> boundsDip(0u);
@@ -7432,7 +9429,7 @@ HRESULT AccessibilityTextRangeProvider::GetEnclosingElement(IRawElementProviderS
     const std::scoped_lock lock(AccessibilitySnapshotMutex(_target));
     if (record->HasCurrentRichSemantic())
     {
-        const auto enclosing = SemanticEnclosing(*record, ClampCurrentRange(record->controlAccessibleText.size()));
+        const auto enclosing = SemanticEnclosing(*record, ClampCurrentRange(record->Text().controlAccessibleText.size()));
         if (enclosing != 0u)
         {
             HRESULT failure{};
@@ -7528,7 +9525,7 @@ try
         {
             if (count == 0)
                 return S_OK;
-            const auto range  = ClampCurrentRange(record->controlAccessibleText.size());
+            const auto range  = ClampCurrentRange(record->Text().controlAccessibleText.size());
             const auto result = MoveSourceFormat(*record, range.start, count, range.start != range.end);
             _rangeStart = _rangeEnd = result.position;
             if (range.start != range.end)
@@ -7688,7 +9685,7 @@ try
         {
             if (count == 0)
                 return S_OK;
-            const auto range  = ClampCurrentRange(record->controlAccessibleText.size());
+            const auto range  = ClampCurrentRange(record->Text().controlAccessibleText.size());
             const auto result = MoveSourceFormat(*record, GetTextRangeEndpointPosition(range, endpoint), count);
             if (endpoint == TextPatternRangeEndpoint_Start)
             {
@@ -7811,11 +9808,11 @@ HRESULT AccessibilityTextRangeProvider::MoveEndpointByRange(TextPatternRangeEndp
     if (! other->CaptureSnapshot())
         return UIA_E_ELEMENTNOTAVAILABLE;
     const std::scoped_lock lock(AccessibilitySnapshotMutex(_target));
-    const auto* record = FindControlNavigationRecord(*snapshot, _path);
-    const size_t textLength =
-        HasTextOverride() && (! record || ! record->controlSupportsText2) ? _textOverride.text.size() : (record ? record->controlAccessibleText.size() : 0);
-    const auto current  = ClampCurrentRange(textLength);
-    const auto position = GetTextRangeEndpointPosition(other->ClampCurrentRange(textLength), targetEndpoint);
+    const auto* record      = FindControlNavigationRecord(*snapshot, _path);
+    const size_t textLength = HasTextOverride() && (! record || ! record->controlSupportsText2) ? _textOverride.text.size()
+                                                                                                : (record ? record->Text().controlAccessibleText.size() : 0);
+    const auto current      = ClampCurrentRange(textLength);
+    const auto position     = GetTextRangeEndpointPosition(other->ClampCurrentRange(textLength), targetEndpoint);
     _boundsOverrideDip.reset();
     if (endpoint == TextPatternRangeEndpoint_Start)
     {
@@ -7933,7 +9930,7 @@ HRESULT AccessibilityTextRangeProvider::ExecuteSelectOnWindowThread(Accessibilit
     bool backwards = false;
     if (kind != AccessibilityUiActionKind::Select)
     {
-        auto* editor = Detail::RichEditorAccessibilityAccess::As(control);
+        auto* editor = AccessibilityAs<RichTextEditor>(control);
         if (! editor)
             return UIA_E_NOTSUPPORTED;
         const auto selection = editor->GetSelection();
@@ -7962,7 +9959,7 @@ HRESULT AccessibilityTextRangeProvider::ExecuteSelectOnWindowThread(Accessibilit
                 range = {current.start, range.start};
         }
     }
-    if (auto* editor = Detail::RichEditorAccessibilityAccess::As(control))
+    if (auto* editor = AccessibilityAs<RichTextEditor>(control))
     {
         try
         {
@@ -7980,7 +9977,7 @@ HRESULT AccessibilityTextRangeProvider::ExecuteSelectOnWindowThread(Accessibilit
         host->Invalidate();
         return S_OK;
     }
-    if (auto* textField = dynamic_cast<TextField*>(control))
+    if (auto* textField = AccessibilityAs<TextField>(control))
     {
         textField->SetSelectionRange(range.start, range.end);
         if (! stillCurrent())
@@ -7992,7 +9989,7 @@ HRESULT AccessibilityTextRangeProvider::ExecuteSelectOnWindowThread(Accessibilit
         Debug::Perf::Emit(L"dxui.uia.text_range_us", L"select", Debug::Perf::ElapsedUs(startedAt), range.end - range.start, text.size(), S_OK);
         return S_OK;
     }
-    if (auto* comboBox = dynamic_cast<ComboBox*>(control); comboBox && comboBox->IsEditable())
+    if (auto* comboBox = AccessibilityAs<ComboBox>(control); comboBox && comboBox->IsEditable())
     {
         comboBox->SetEditableSelectionRange(range.start, range.end);
         if (! stillCurrent())
@@ -8112,11 +10109,11 @@ HRESULT AccessibilityTextRangeProvider::ExecuteResolveBoundsOnWindowThread(size_
     }
 
     auto resolved = TryResolveTextRangeCaretRects(*host, *control, text, range);
-    if (Detail::RichEditorAccessibilityAccess::As(control))
+    if (AccessibilityAs<RichTextEditor>(control))
     {
         const auto snapshot = CaptureSnapshot();
         const auto* record  = snapshot ? FindControlNavigationRecord(*snapshot, _path) : nullptr;
-        if (! resolved || ! record || record->controlAccessibleText != text)
+        if (! resolved || ! record || record->Text().controlAccessibleText != text)
             return S_OK; // Output was cleared; never fabricate pending geometry.
     }
     outBoundsDip = resolved.value_or(std::vector<D2D1_RECT_F>{ResolveTextPatternViewportRect(control)});
@@ -8168,7 +10165,7 @@ HRESULT AccessibilityTextRangeProvider::ExecuteScrollIntoViewOnWindowThread(bool
         return UIA_E_ELEMENTNOTAVAILABLE;
     if (! IsControlEffectivelyInteractive(host->GetRoot(), control))
         return UIA_E_ELEMENTNOTENABLED;
-    auto* editor = Detail::RichEditorAccessibilityAccess::As(control);
+    auto* editor = AccessibilityAs<RichTextEditor>(control);
     if (! editor)
         return UIA_E_NOTSUPPORTED;
     const auto lifetime = GetControlLifetimeToken(*control);
@@ -8203,7 +10200,7 @@ HRESULT AccessibilityTextRangeProvider::GetChildren(SAFEARRAY** outChildren) noe
     const auto* record = FindControlNavigationRecord(*snapshot, _path);
     if (! record || ! record->HasCurrentRichSemantic())
         return SetProviderArray(outChildren, {});
-    const auto range     = ClampCurrentRange(record->controlAccessibleText.size());
+    const auto range     = ClampCurrentRange(record->Text().controlAccessibleText.size());
     const auto elements  = record->RichSemantic()->Elements();
     const auto enclosing = SemanticEnclosing(*record, range);
     try
@@ -8495,8 +10492,8 @@ std::shared_ptr<const AccessibilitySnapshot> AccessibilityProvider::CaptureSnaps
         {
             const AccessibilityControlNavigationSnapshot* const record = FindControlNavigationRecord(*snapshot, _path);
             if (! record || ! record->isGrid || _gridModelAssignmentGeneration == 0u ||
-                record->gridModelAssignmentGeneration != _gridModelAssignmentGeneration ||
-                (_kind == AccessibilityFragmentKind::GridCell && record->gridModelIdentity != _gridModelIdentity))
+                record->Grid().gridModelAssignmentGeneration != _gridModelAssignmentGeneration ||
+                (_kind == AccessibilityFragmentKind::GridCell && record->Grid().gridModelIdentity != _gridModelIdentity))
             {
                 return nullptr;
             }
@@ -8562,7 +10559,7 @@ PinnedRangeText AccessibilityTextRangeProvider::ResolveText() const noexcept
     // Rich source ranges retain bounded offsets in the current published
     // document. Never combine an old text view with a new projection's pixels.
     if (record && (record->controlSupportsText2 || (! HasTextOverride() && record->controlSupportsText)))
-        pinned = PinnedRangeText{std::move(snapshot), record->controlAccessibleText};
+        pinned = PinnedRangeText{std::move(snapshot), record->Text().controlAccessibleText};
     else if (HasTextOverride())
         pinned = _textOverride;
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -8573,7 +10570,7 @@ PinnedRangeText AccessibilityTextRangeProvider::ResolveText() const noexcept
 }
 std::wstring AccessibilityTextRangeProvider::ResolveControlText(const Control* control) const
 {
-    if (Detail::RichEditorAccessibilityAccess::As(control))
+    if (AccessibilityAs<RichTextEditor>(control))
         return GetControlAccessibleTextRangeText(control);
     return HasTextOverride() ? std::wstring(_textOverride.text) : GetControlAccessibleTextRangeText(control);
 }
@@ -8590,7 +10587,8 @@ HRESULT AccessibilityTextRangeProvider::CommitDispatchedRange(
     if (! record || ! record->controlSupportsText)
         return UIA_E_ELEMENTNOTAVAILABLE;
     // Dispatch must not hold the range lock while waiting for its owner. A concurrent range mutation wins.
-    const std::wstring_view text = HasTextOverride() && ! record->controlSupportsText2 ? _textOverride.text : std::wstring_view(record->controlAccessibleText);
+    const std::wstring_view text =
+        HasTextOverride() && ! record->controlSupportsText2 ? _textOverride.text : std::wstring_view(record->Text().controlAccessibleText);
     if (_rangeStart != expectedStart || _rangeEnd != expectedEnd || text != expectedText)
         return UIA_E_INVALIDOPERATION;
     const auto range = ClampTextRangeSpan(resultStart, resultEnd, text.size());
@@ -8605,9 +10603,9 @@ TextRangeSpan AccessibilityTextRangeProvider::ClampCurrentRange(size_t textLengt
     auto range          = ClampTextRangeSpan(_rangeStart, _rangeEnd, textLength);
     const auto snapshot = CaptureSnapshot();
     const auto* record  = snapshot ? FindControlNavigationRecord(*snapshot, _path) : nullptr;
-    if (record && record->controlSupportsText2 && record->controlAccessibleText.size() == textLength)
+    if (record && record->controlSupportsText2 && record->Text().controlAccessibleText.size() == textLength)
     {
-        const auto& text     = record->controlAccessibleText;
+        const auto& text     = record->Text().controlAccessibleText;
         const bool collapsed = range.start == range.end;
         while (range.start && ! RichText::IsEditBoundary(text, range.start))
             --range.start;
@@ -8744,8 +10742,8 @@ AccessibilityPatternQueryResult AccessibilityProvider::QueryPattern(Accessibilit
             case AccessibilityPatternKind::GridItem: return makeResult(static_cast<IGridItemProvider*>(this));
             case AccessibilityPatternKind::ScrollItem: return makeResult(static_cast<IScrollItemProvider*>(this));
             case AccessibilityPatternKind::TableItem:
-                return (cell->controlRecord && cell->controlRecord->gridColumnCount > 0u) ? makeResult(static_cast<ITableItemProvider*>(this))
-                                                                                          : AccessibilityPatternQueryResult{};
+                return (cell->controlRecord && cell->controlRecord->Grid().gridColumnCount > 0u) ? makeResult(static_cast<ITableItemProvider*>(this))
+                                                                                                 : AccessibilityPatternQueryResult{};
             case AccessibilityPatternKind::Text2: break;
         }
         return {};
@@ -8945,13 +10943,13 @@ HRESULT AccessibilityProvider::GetItem(int row, int column, IRawElementProviderS
         {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
-        if (row < 0 || column < 0 || static_cast<size_t>(row) >= record->gridRowCount || static_cast<size_t>(column) >= record->gridColumnCount)
+        if (row < 0 || column < 0 || static_cast<size_t>(row) >= record->Grid().gridRowCount || static_cast<size_t>(column) >= record->Grid().gridColumnCount)
         {
             return E_INVALIDARG;
         }
         // `column` counts displayed columns, as headers, pixels and Ctrl+C do; the cell is the model column shown there.
         const std::optional<size_t> displayedColumn = GridColumnAtDisplayIndex(*record, static_cast<size_t>(column));
-        if (! displayedColumn || displayedColumn.value() >= record->gridColumnCount)
+        if (! displayedColumn || displayedColumn.value() >= record->Grid().gridColumnCount)
         {
             return E_INVALIDARG;
         }
@@ -8959,15 +10957,15 @@ HRESULT AccessibilityProvider::GetItem(int row, int column, IRawElementProviderS
 
         const ControlPath gridPath                   = record->path;
         const uint64_t gridControlIdentity           = record->controlIdentity;
-        const IGridModel* const gridModelIdentity    = record->gridModelIdentity;
-        const uint64_t gridModelAssignmentGeneration = record->gridModelAssignmentGeneration;
+        const IGridModel* const gridModelIdentity    = record->Grid().gridModelIdentity;
+        const uint64_t gridModelAssignmentGeneration = record->Grid().gridModelAssignmentGeneration;
         if (! gridModelIdentity)
         {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
-        const auto cachedRow  = std::ranges::find(record->gridRows, static_cast<size_t>(row), &AccessibilityGridRowSnapshotRecord::rowIndex);
-        uint64_t rowId        = cachedRow != record->gridRows.end() ? cachedRow->rowId : 0u;
-        const bool cellCached = cachedRow != record->gridRows.end() && FindSnapshotGridCellRecord(*snapshot, gridPath, rowId, modelColumn).has_value();
+        const auto cachedRow  = std::ranges::find(record->Grid().gridRows, static_cast<size_t>(row), &AccessibilityGridRowSnapshotRecord::rowIndex);
+        uint64_t rowId        = cachedRow != record->Grid().gridRows.end() ? cachedRow->rowId : 0u;
+        const bool cellCached = cachedRow != record->Grid().gridRows.end() && FindSnapshotGridCellRecord(*snapshot, gridPath, rowId, modelColumn).has_value();
         if (! cellCached)
         {
             if (_target && _target->embedded && ! IsCurrentThreadWindowThread())
@@ -8996,8 +10994,9 @@ HRESULT AccessibilityProvider::GetItem(int row, int column, IRawElementProviderS
                 return UIA_E_ELEMENTNOTAVAILABLE;
             }
             record = FindControlNavigationRecord(*snapshot, gridPath);
-            if (! record || ! record->isGrid || record->controlIdentity != gridControlIdentity || record->gridModelIdentity != gridModelIdentity ||
-                record->gridModelAssignmentGeneration != gridModelAssignmentGeneration || ! FindSnapshotGridCellRecord(*snapshot, gridPath, rowId, modelColumn))
+            if (! record || ! record->isGrid || record->controlIdentity != gridControlIdentity || record->Grid().gridModelIdentity != gridModelIdentity ||
+                record->Grid().gridModelAssignmentGeneration != gridModelAssignmentGeneration ||
+                ! FindSnapshotGridCellRecord(*snapshot, gridPath, rowId, modelColumn))
             {
                 return UIA_E_ELEMENTNOTAVAILABLE;
             }
@@ -9036,7 +11035,7 @@ HRESULT AccessibilityProvider::get_RowCount(int* outCount) noexcept
     {
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
-    *outCount = static_cast<int>((std::min)(record->gridRowCount, static_cast<size_t>((std::numeric_limits<int>::max)())));
+    *outCount = static_cast<int>((std::min)(record->Grid().gridRowCount, static_cast<size_t>((std::numeric_limits<int>::max)())));
     return S_OK;
 }
 
@@ -9058,7 +11057,7 @@ HRESULT AccessibilityProvider::get_ColumnCount(int* outCount) noexcept
     {
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
-    *outCount = static_cast<int>((std::min)(record->gridColumnCount, static_cast<size_t>((std::numeric_limits<int>::max)())));
+    *outCount = static_cast<int>((std::min)(record->Grid().gridColumnCount, static_cast<size_t>((std::numeric_limits<int>::max)())));
     return S_OK;
 }
 
@@ -9088,12 +11087,12 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_ControlTypePropertyId: *outValue = VariantFromInt(UIA_ButtonControlTypeId); return S_OK;
             case UIA_NamePropertyId:
             {
-                const std::wstring_view name = buttonVisible ? std::wstring_view(record->passwordRevealButtonAccessibleName) : std::wstring_view{};
+                const std::wstring_view name = buttonVisible ? std::wstring_view(record->Text().passwordRevealButtonAccessibleName) : std::wstring_view{};
                 return SetVariantFromString(outValue, name);
             }
             case UIA_IsControlElementPropertyId:
             case UIA_IsContentElementPropertyId: *outValue = VariantFromBool(buttonVisible); return S_OK;
-            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(buttonVisible && record->passwordRevealButtonEnabled); return S_OK;
+            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(buttonVisible && record->Text().passwordRevealButtonEnabled); return S_OK;
             case UIA_IsKeyboardFocusablePropertyId: *outValue = VariantFromBool(buttonVisible); return S_OK;
             case UIA_HasKeyboardFocusPropertyId: *outValue = VariantFromBool(false); return S_OK;
             case UIA_IsOffscreenPropertyId: *outValue = VariantFromBool(! buttonVisible); return S_OK;
@@ -9141,17 +11140,20 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_IsContentElementPropertyId: *outValue = VariantFromBool(true); return S_OK;
             case UIA_IsKeyboardFocusablePropertyId: *outValue = VariantFromBool(record->controlFocusable); return S_OK;
             case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(record->controlEnabled); return S_OK;
-            case UIA_HasKeyboardFocusPropertyId: *outValue = VariantFromBool(record->controlHasFocus && record->selectedTabId == _gridRowId); return S_OK;
+            case UIA_HasKeyboardFocusPropertyId:
+                *outValue = VariantFromBool(record->controlHasFocus && record->Tabs().selectedTabId == _gridRowId);
+                return S_OK;
             case UIA_IsOffscreenPropertyId:
                 *outValue = VariantFromBool(! FindSnapshotFragmentBounds(*snapshot, _kind, _path, 0u, _gridRowId, 0u).has_value());
                 return S_OK;
-            case UIA_SelectionItemIsSelectedPropertyId: *outValue = VariantFromBool(record->selectedTabId == _gridRowId); return S_OK;
+            case UIA_SelectionItemIsSelectedPropertyId: *outValue = VariantFromBool(record->Tabs().selectedTabId == _gridRowId); return S_OK;
             case UIA_PositionInSetPropertyId:
                 *outValue = VariantFromInt(static_cast<LONG>(
-                    (std::min)(static_cast<size_t>(tab - record->tabItems.data()) + 1u, static_cast<size_t>((std::numeric_limits<LONG>::max)()))));
+                    (std::min)(static_cast<size_t>(tab - record->Tabs().tabItems.data()) + 1u, static_cast<size_t>((std::numeric_limits<LONG>::max)()))));
                 return S_OK;
             case UIA_SizeOfSetPropertyId:
-                *outValue = VariantFromInt(static_cast<LONG>((std::min)(record->tabItems.size(), static_cast<size_t>((std::numeric_limits<LONG>::max)()))));
+                *outValue =
+                    VariantFromInt(static_cast<LONG>((std::min)(record->Tabs().tabItems.size(), static_cast<size_t>((std::numeric_limits<LONG>::max)()))));
                 return S_OK;
             default: return S_OK;
         }
@@ -9174,7 +11176,7 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_IsControlElementPropertyId:
             case UIA_IsContentElementPropertyId:
             case UIA_IsKeyboardFocusablePropertyId: *outValue = VariantFromBool(true); return S_OK;
-            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(record->gridIsEnabled); return S_OK;
+            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(record->Grid().gridIsEnabled); return S_OK;
             case UIA_HasKeyboardFocusPropertyId:
                 *outValue = VariantFromBool(record->controlHasFocus && snapshot->focusedFragment.has_value() &&
                                             snapshot->focusedFragment->kind == AccessibilityFragmentKind::GridRow &&
@@ -9206,7 +11208,7 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_IsControlElementPropertyId:
             case UIA_IsContentElementPropertyId:
             case UIA_IsKeyboardFocusablePropertyId: *outValue = VariantFromBool(true); return S_OK;
-            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(record->treeIsEnabled); return S_OK;
+            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(record->Tree().treeIsEnabled); return S_OK;
             case UIA_HasKeyboardFocusPropertyId:
                 *outValue = VariantFromBool(record->controlHasFocus && SnapshotTreeItemIsFocused(*record, _treeItemId));
                 return S_OK;
@@ -9235,7 +11237,7 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             return S_OK;
         }
 
-        const size_t count = propertyId == UIA_GridRowCountPropertyId ? record->gridRowCount : record->gridColumnCount;
+        const size_t count = propertyId == UIA_GridRowCountPropertyId ? record->Grid().gridRowCount : record->Grid().gridColumnCount;
         *outValue          = VariantFromInt(static_cast<LONG>((std::min)(count, static_cast<size_t>((std::numeric_limits<LONG>::max)()))));
         return S_OK;
     }
@@ -9256,7 +11258,7 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_NamePropertyId: return SetVariantFromString(outValue, header->gridHeaderName);
             case UIA_IsControlElementPropertyId:
             case UIA_IsContentElementPropertyId: *outValue = VariantFromBool(true); return S_OK;
-            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(record->gridIsEnabled); return S_OK;
+            case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(record->Grid().gridIsEnabled); return S_OK;
             case UIA_IsKeyboardFocusablePropertyId:
             case UIA_HasKeyboardFocusPropertyId: *outValue = VariantFromBool(false); return S_OK;
             case UIA_IsOffscreenPropertyId:
@@ -9290,7 +11292,7 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_IsControlElementPropertyId:
             case UIA_IsContentElementPropertyId: *outValue = VariantFromBool(true); return S_OK;
             case UIA_IsEnabledPropertyId:
-                *outValue = VariantFromBool(cell->controlRecord && cell->controlRecord->gridIsEnabled && cellRecord->gridCellEnabled);
+                *outValue = VariantFromBool(cell->controlRecord && cell->controlRecord->Grid().gridIsEnabled && cellRecord->gridCellEnabled);
                 return S_OK;
             case UIA_IsKeyboardFocusablePropertyId:
             case UIA_HasKeyboardFocusPropertyId: *outValue = VariantFromBool(false); return S_OK;
@@ -9445,31 +11447,31 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
         case UIA_RangeValueValuePropertyId:
             if (record->controlVisible && record->controlSupportsRangeValue)
             {
-                *outValue = VariantFromDouble(record->controlRangeValue);
+                *outValue = VariantFromDouble(record->Range().controlRangeValue);
             }
             return S_OK;
         case UIA_RangeValueMinimumPropertyId:
             if (record->controlVisible && record->controlSupportsRangeValue)
             {
-                *outValue = VariantFromDouble(record->controlRangeMinimum);
+                *outValue = VariantFromDouble(record->Range().controlRangeMinimum);
             }
             return S_OK;
         case UIA_RangeValueMaximumPropertyId:
             if (record->controlVisible && record->controlSupportsRangeValue)
             {
-                *outValue = VariantFromDouble(record->controlRangeMaximum);
+                *outValue = VariantFromDouble(record->Range().controlRangeMaximum);
             }
             return S_OK;
         case UIA_RangeValueSmallChangePropertyId:
             if (record->controlVisible && record->controlSupportsRangeValue)
             {
-                *outValue = VariantFromDouble(record->controlRangeSmallChange);
+                *outValue = VariantFromDouble(record->Range().controlRangeSmallChange);
             }
             return S_OK;
         case UIA_RangeValueLargeChangePropertyId:
             if (record->controlVisible && record->controlSupportsRangeValue)
             {
-                *outValue = VariantFromDouble(record->controlRangeLargeChange);
+                *outValue = VariantFromDouble(record->Range().controlRangeLargeChange);
             }
             return S_OK;
         default: return S_OK;
@@ -9544,7 +11546,7 @@ HRESULT AccessibilityProvider::Navigate(NavigateDirection direction, IRawElement
         {
             const auto elements = record->RichSemantic()->Elements();
             auto child          = elements[0u].firstChild;
-            const auto count    = record->controlRichText->annotations.size();
+            const auto count    = record->Text().controlRichText->annotations.size();
             if (count && (direction == NavigateDirection_LastChild || child == RichText::MarkdownNoNode))
             {
                 auto peer = RichAnnotationProvider::Create(_target, _hwnd, *record, direction == NavigateDirection_LastChild ? count - 1u : 0u);
@@ -9882,12 +11884,12 @@ HRESULT AccessibilityProvider::ElementProviderFromPoint(double x, double y, IRaw
                                                          ? RootIdentityForSnapshot(*snapshot)
                                                          : (hitRecord ? CaptureControlIdentity(*hitRecord) : AccessibilityControlIdentity{});
     if (hitRecord && hitRecord->HasCurrentRichSemantic())
-        for (size_t index = hitRecord->controlRichText->bounds.size(); index > 1u; --index)
-            if (const auto& bounds = hitRecord->controlRichText->bounds[index - 1u]; bounds && PointInRect(*bounds, pointDip))
+        for (size_t index = hitRecord->Text().controlRichText->bounds.size(); index > 1u; --index)
+            if (const auto& bounds = hitRecord->Text().controlRichText->bounds[index - 1u]; bounds && PointInRect(*bounds, pointDip))
             {
                 const auto element = index - 1u;
-                const bool copy    = element < hitRecord->controlRichText->copyBounds.size() && hitRecord->controlRichText->copyBounds[element] &&
-                                     PointInRect(*hitRecord->controlRichText->copyBounds[element], pointDip);
+                const bool copy    = element < hitRecord->Text().controlRichText->copyBounds.size() && hitRecord->Text().controlRichText->copyBounds[element] &&
+                                     PointInRect(*hitRecord->Text().controlRichText->copyBounds[element], pointDip);
                 auto peer          = RichSemanticElementProvider::Create(_target, _hwnd, *hitRecord, element, copy);
                 return peer ? peer.query_to(outProvider) : S_OK;
             }
@@ -10097,9 +12099,9 @@ HRESULT AccessibilityProvider::GetVisibleRanges(SAFEARRAY** outRanges) noexcept
     wil::com_ptr_nothrow<ITextRangeProvider> range;
     if (record->controlSupportsText2)
     {
-        if (! record->controlTextVisibleRange)
+        if (! record->Text().controlTextVisibleRange)
             return SetTextRangeProviderArray(outRanges, {});
-        const auto [first, last] = *record->controlTextVisibleRange;
+        const auto [first, last] = *record->Text().controlTextVisibleRange;
         range.attach(CreateTextRangeProvider(record->path, first, last, CaptureControlIdentity(*record)));
     }
     else
@@ -10111,7 +12113,7 @@ HRESULT AccessibilityProvider::GetVisibleRanges(SAFEARRAY** outRanges) noexcept
 
     ITextRangeProvider* rawRanges[] = {range.get()};
     const HRESULT hr                = SetTextRangeProviderArray(outRanges, rawRanges);
-    Debug::Perf::Emit(L"dxui.uia.text_range_us", L"visible-ranges", Debug::Perf::ElapsedUs(startedAt), 1u, record->controlAccessibleText.size(), hr);
+    Debug::Perf::Emit(L"dxui.uia.text_range_us", L"visible-ranges", Debug::Perf::ElapsedUs(startedAt), 1u, record->Text().controlAccessibleText.size(), hr);
     return hr;
 }
 
@@ -10227,7 +12229,7 @@ HRESULT AccessibilityProvider::ExecuteResolveTextRangeFromPointOnWindowThread(Ui
     {
         caretIndex = (std::min)(hitIndex.value(), text.size());
     }
-    else if (const auto* comboBox = dynamic_cast<const ComboBox*>(control); comboBox && comboBox->IsEditable())
+    else if (const auto* comboBox = AccessibilityAs<ComboBox>(control); comboBox && comboBox->IsEditable())
     {
         caretIndex = comboBox->HitTestEditableCaretIndex(*host, hitPoint);
     }
@@ -10266,7 +12268,7 @@ HRESULT AccessibilityProvider::get_DocumentRange(ITextRangeProvider** outRange) 
 
     *outRange        = CreateTextDocumentRangeProvider(*record);
     const HRESULT hr = *outRange ? S_OK : E_OUTOFMEMORY;
-    Debug::Perf::Emit(L"dxui.uia.text_range_us", L"document-range", Debug::Perf::ElapsedUs(startedAt), record->controlAccessibleText.size(), 0u, hr);
+    Debug::Perf::Emit(L"dxui.uia.text_range_us", L"document-range", Debug::Perf::ElapsedUs(startedAt), record->Text().controlAccessibleText.size(), 0u, hr);
     return hr;
 }
 
@@ -10335,21 +12337,25 @@ HRESULT AccessibilityProvider::GetActiveComposition(ITextRangeProvider** outRang
         return UIA_E_NOTSUPPORTED;
     }
 
-    if (! record->controlTextCompositionStart || ! record->controlTextCompositionEnd)
+    if (! record->Text().controlTextCompositionStart || ! record->Text().controlTextCompositionEnd)
     {
         Debug::Perf::Emit(L"dxui.uia.text_range_us", L"active-composition", Debug::Perf::ElapsedUs(startedAt), 0u, 0u, S_OK);
         return S_OK;
     }
 
-    const TextRangeSpan range =
-        ClampTextRangeSpan(record->controlTextCompositionStart.value(), record->controlTextCompositionEnd.value(), record->controlAccessibleText.size());
-    *outRange        = record->controlSupportsText2
-                           ? CreateTextRangeProvider(record->path, range.start, range.end, CaptureControlIdentity(*record))
-                           : CreateTextRangeProvider(
-                                 record->path, range.start, range.end, CopyRangeTextOverride(record->controlAccessibleText), CaptureControlIdentity(*record));
+    const TextRangeSpan range = ClampTextRangeSpan(
+        record->Text().controlTextCompositionStart.value(), record->Text().controlTextCompositionEnd.value(), record->Text().controlAccessibleText.size());
+    *outRange = record->controlSupportsText2
+                    ? CreateTextRangeProvider(record->path, range.start, range.end, CaptureControlIdentity(*record))
+                    : CreateTextRangeProvider(
+                          record->path, range.start, range.end, CopyRangeTextOverride(record->Text().controlAccessibleText), CaptureControlIdentity(*record));
     const HRESULT hr = *outRange ? S_OK : E_OUTOFMEMORY;
-    Debug::Perf::Emit(
-        L"dxui.uia.text_range_us", L"active-composition", Debug::Perf::ElapsedUs(startedAt), range.end - range.start, record->controlAccessibleText.size(), hr);
+    Debug::Perf::Emit(L"dxui.uia.text_range_us",
+                      L"active-composition",
+                      Debug::Perf::ElapsedUs(startedAt),
+                      range.end - range.start,
+                      record->Text().controlAccessibleText.size(),
+                      hr);
     return hr;
 }
 
@@ -10376,21 +12382,26 @@ HRESULT AccessibilityProvider::GetConversionTarget(ITextRangeProvider** outRange
         return UIA_E_NOTSUPPORTED;
     }
 
-    if (! record->controlTextConversionTargetStart || ! record->controlTextConversionTargetEnd)
+    if (! record->Text().controlTextConversionTargetStart || ! record->Text().controlTextConversionTargetEnd)
     {
         Debug::Perf::Emit(L"dxui.uia.text_range_us", L"conversion-target", Debug::Perf::ElapsedUs(startedAt), 0u, 0u, S_OK);
         return S_OK;
     }
 
-    const TextRangeSpan range = ClampTextRangeSpan(
-        record->controlTextConversionTargetStart.value(), record->controlTextConversionTargetEnd.value(), record->controlAccessibleText.size());
-    *outRange        = record->controlSupportsText2
-                           ? CreateTextRangeProvider(record->path, range.start, range.end, CaptureControlIdentity(*record))
-                           : CreateTextRangeProvider(
-                                 record->path, range.start, range.end, CopyRangeTextOverride(record->controlAccessibleText), CaptureControlIdentity(*record));
+    const TextRangeSpan range = ClampTextRangeSpan(record->Text().controlTextConversionTargetStart.value(),
+                                                   record->Text().controlTextConversionTargetEnd.value(),
+                                                   record->Text().controlAccessibleText.size());
+    *outRange = record->controlSupportsText2
+                    ? CreateTextRangeProvider(record->path, range.start, range.end, CaptureControlIdentity(*record))
+                    : CreateTextRangeProvider(
+                          record->path, range.start, range.end, CopyRangeTextOverride(record->Text().controlAccessibleText), CaptureControlIdentity(*record));
     const HRESULT hr = *outRange ? S_OK : E_OUTOFMEMORY;
-    Debug::Perf::Emit(
-        L"dxui.uia.text_range_us", L"conversion-target", Debug::Perf::ElapsedUs(startedAt), range.end - range.start, record->controlAccessibleText.size(), hr);
+    Debug::Perf::Emit(L"dxui.uia.text_range_us",
+                      L"conversion-target",
+                      Debug::Perf::ElapsedUs(startedAt),
+                      range.end - range.start,
+                      record->Text().controlAccessibleText.size(),
+                      hr);
     return hr;
 }
 
@@ -10410,7 +12421,7 @@ HRESULT AccessibilityProvider::GetCaretRange(BOOL* active, ITextRangeProvider** 
     if (! record || ! record->controlSupportsText2)
         return UIA_E_NOTSUPPORTED;
     *active          = record->controlHasFocus && record->controlEnabled;
-    const auto caret = std::min(record->controlTextCaretIndex, record->controlAccessibleText.size());
+    const auto caret = std::min(record->Text().controlTextCaretIndex, record->Text().controlAccessibleText.size());
     // Rich ranges retain offsets and identity; their source already belongs to
     // the immutable published record. No full-document copy per caret query.
     *range = CreateTextRangeProvider(record->path, caret, caret, CaptureControlIdentity(*record));
@@ -10567,7 +12578,7 @@ HRESULT AccessibilityProvider::get_Value(double* outValue) noexcept
         (snapshot && snapshot->alive && snapshot->hasRetainedRoot) ? ResolveSnapshotControlRecord(*snapshot, _kind, _path) : nullptr;
     if (record && record->controlSupportsRangeValue)
     {
-        *outValue = record->controlRangeValue;
+        *outValue = record->Range().controlRangeValue;
         return S_OK;
     }
     return UIA_E_NOTSUPPORTED;
@@ -10646,7 +12657,7 @@ HRESULT AccessibilityProvider::get_Maximum(double* outMaximum) noexcept
         (snapshot && snapshot->alive && snapshot->hasRetainedRoot) ? ResolveSnapshotControlRecord(*snapshot, _kind, _path) : nullptr;
     if (record && record->controlSupportsRangeValue)
     {
-        *outMaximum = record->controlRangeMaximum;
+        *outMaximum = record->Range().controlRangeMaximum;
         return S_OK;
     }
 
@@ -10686,7 +12697,7 @@ HRESULT AccessibilityProvider::get_Minimum(double* outMinimum) noexcept
         (snapshot && snapshot->alive && snapshot->hasRetainedRoot) ? ResolveSnapshotControlRecord(*snapshot, _kind, _path) : nullptr;
     if (record && record->controlSupportsRangeValue)
     {
-        *outMinimum = record->controlRangeMinimum;
+        *outMinimum = record->Range().controlRangeMinimum;
         return S_OK;
     }
 
@@ -10726,7 +12737,7 @@ HRESULT AccessibilityProvider::get_LargeChange(double* outLargeChange) noexcept
         (snapshot && snapshot->alive && snapshot->hasRetainedRoot) ? ResolveSnapshotControlRecord(*snapshot, _kind, _path) : nullptr;
     if (record && record->controlSupportsRangeValue)
     {
-        *outLargeChange = record->controlRangeLargeChange;
+        *outLargeChange = record->Range().controlRangeLargeChange;
         return S_OK;
     }
 
@@ -10766,7 +12777,7 @@ HRESULT AccessibilityProvider::get_SmallChange(double* outSmallChange) noexcept
         (snapshot && snapshot->alive && snapshot->hasRetainedRoot) ? ResolveSnapshotControlRecord(*snapshot, _kind, _path) : nullptr;
     if (record && record->controlSupportsRangeValue)
     {
-        *outSmallChange = record->controlRangeSmallChange;
+        *outSmallChange = record->Range().controlRangeSmallChange;
         return S_OK;
     }
 
@@ -10796,11 +12807,11 @@ try
         std::vector<wil::com_ptr_nothrow<IRawElementProviderSimple>> selectionProviders(0u);
         if (record->isTree)
         {
-            if (! record->selectedTreeItemIds.empty())
+            if (! record->Tree().selectedTreeItemIds.empty())
             {
                 // Every selected item that is a visible row, in visible order.
-                selectionProviders.reserve(record->selectedTreeItemIds.size());
-                for (const uint64_t itemId : record->selectedTreeItemIds)
+                selectionProviders.reserve(record->Tree().selectedTreeItemIds.size());
+                for (const uint64_t itemId : record->Tree().selectedTreeItemIds)
                 {
                     wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
                     fragment.attach(CreateTreeItemProvider(record->path, itemId, CaptureControlIdentity(*record)));
@@ -10815,8 +12826,8 @@ try
         }
         else if (record->isGrid)
         {
-            selectionProviders.reserve(record->selectedGridRowIds.size());
-            for (const uint64_t rowId : record->selectedGridRowIds)
+            selectionProviders.reserve(record->Grid().selectedGridRowIds.size());
+            for (const uint64_t rowId : record->Grid().selectedGridRowIds)
             {
                 wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
                 fragment.attach(CreateGridRowProvider(*snapshot, record->path, rowId, CaptureControlIdentity(*record)));
@@ -10828,10 +12839,10 @@ try
                 selectionProviders.push_back(std::move(simple));
             }
         }
-        else if (record->isTabControl && record->selectedTabId != 0u)
+        else if (record->isTabControl && record->Tabs().selectedTabId != 0u)
         {
             wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
-            fragment.attach(CreateTabItemProvider(record->path, record->selectedTabId, CaptureControlIdentity(*record)));
+            fragment.attach(CreateTabItemProvider(record->path, record->Tabs().selectedTabId, CaptureControlIdentity(*record)));
             wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
             if (! fragment || FAILED(fragment.query_to(simple.put())))
             {
@@ -10869,18 +12880,20 @@ try
     if (textRecord && textRecord->controlSupportsText)
     {
         wil::com_ptr_nothrow<ITextRangeProvider> range;
-        if (! textRecord->controlSupportsText2 && ! textRecord->controlTextSelectionBoundsDip.empty())
+        if (! textRecord->controlSupportsText2 && ! textRecord->Text().controlTextSelectionBoundsDip.empty())
         {
             range.attach(CreateTextRangeProvider(textRecord->path,
-                                                 textRecord->controlTextSelectionStart,
-                                                 textRecord->controlTextSelectionEnd,
-                                                 textRecord->controlTextSelectionBoundsDip,
+                                                 textRecord->Text().controlTextSelectionStart,
+                                                 textRecord->Text().controlTextSelectionEnd,
+                                                 textRecord->Text().controlTextSelectionBoundsDip,
                                                  CaptureControlIdentity(*textRecord)));
         }
         else
         {
-            range.attach(CreateTextRangeProvider(
-                textRecord->path, textRecord->controlTextSelectionStart, textRecord->controlTextSelectionEnd, CaptureControlIdentity(*textRecord)));
+            range.attach(CreateTextRangeProvider(textRecord->path,
+                                                 textRecord->Text().controlTextSelectionStart,
+                                                 textRecord->Text().controlTextSelectionEnd,
+                                                 CaptureControlIdentity(*textRecord)));
         }
         if (! range)
         {
@@ -10921,12 +12934,12 @@ HRESULT AccessibilityProvider::get_CanSelectMultiple(BOOL* outCanSelectMultiple)
 
     if (record->isTree)
     {
-        *outCanSelectMultiple = record->treeCanSelectMultiple ? TRUE : FALSE;
+        *outCanSelectMultiple = record->Tree().treeCanSelectMultiple ? TRUE : FALSE;
         return S_OK;
     }
     if (record->isGrid)
     {
-        *outCanSelectMultiple = record->gridCanSelectMultiple ? TRUE : FALSE;
+        *outCanSelectMultiple = record->Grid().gridCanSelectMultiple ? TRUE : FALSE;
         return S_OK;
     }
     if (record->isTabControl || static_cast<bool>(record->radioGroup))
@@ -11011,8 +13024,8 @@ HRESULT AccessibilityProvider::GetColumnHeaders(SAFEARRAY** outColumnHeaders) no
     }
 
     std::vector<wil::com_ptr_nothrow<IRawElementProviderSimple>> headerProviders;
-    headerProviders.reserve(record->gridHeaders.size());
-    for (const AccessibilityGridHeaderSnapshotRecord& header : record->gridHeaders)
+    headerProviders.reserve(record->Grid().gridHeaders.size());
+    for (const AccessibilityGridHeaderSnapshotRecord& header : record->Grid().gridHeaders)
     {
         const size_t columnIndex = header.columnIndex;
         wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
@@ -11166,7 +13179,7 @@ HRESULT AccessibilityProvider::get_IsSelected(BOOL* outSelected) noexcept
     {
         if (! record || ! FindSnapshotTabItemRecord(*record, _gridRowId))
             return UIA_E_ELEMENTNOTAVAILABLE;
-        *outSelected = record->selectedTabId == _gridRowId ? TRUE : FALSE;
+        *outSelected = record->Tabs().selectedTabId == _gridRowId ? TRUE : FALSE;
         return S_OK;
     }
 
@@ -11483,7 +13496,7 @@ HRESULT AccessibilityProvider::GetRowHeaderItems(SAFEARRAY** outRowHeaderItems) 
     const std::shared_ptr<const AccessibilitySnapshot> snapshot = CaptureSnapshot();
     const std::optional<AccessibilityGridCellSnapshotRecord> cell =
         (snapshot && snapshot->alive && snapshot->hasRetainedRoot) ? FindSnapshotGridCellRecord(*snapshot, _path, _gridRowId, _gridColumnIndex) : std::nullopt;
-    if (! cell || cell->controlRecord->gridHeaders.empty())
+    if (! cell || cell->controlRecord->Grid().gridHeaders.empty())
     {
         return UIA_E_NOTSUPPORTED;
     }
@@ -11508,7 +13521,7 @@ HRESULT AccessibilityProvider::GetColumnHeaderItems(SAFEARRAY** outColumnHeaderI
     const std::shared_ptr<const AccessibilitySnapshot> snapshot = CaptureSnapshot();
     const std::optional<AccessibilityGridCellSnapshotRecord> cell =
         (snapshot && snapshot->alive && snapshot->hasRetainedRoot) ? FindSnapshotGridCellRecord(*snapshot, _path, _gridRowId, _gridColumnIndex) : std::nullopt;
-    if (! cell || cell->controlRecord->gridHeaders.empty())
+    if (! cell || cell->controlRecord->Grid().gridHeaders.empty())
     {
         return UIA_E_NOTSUPPORTED;
     }
@@ -11651,7 +13664,7 @@ const Tree* AccessibilityProvider::ResolveTreeControl() const noexcept
     }
 
     ControlHost* host = ResolveHost();
-    return host ? dynamic_cast<const Tree*>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
+    return host ? AccessibilityAs<Tree>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
 }
 
 Tree* AccessibilityProvider::ResolveMutableTreeControl() const noexcept
@@ -11667,7 +13680,7 @@ Tree* AccessibilityProvider::ResolveMutableTreeControl() const noexcept
     }
 
     ControlHost* host = ResolveHost();
-    return host ? dynamic_cast<Tree*>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
+    return host ? AccessibilityAs<Tree>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
 }
 
 const Grid* AccessibilityProvider::ResolveGridControl() const noexcept
@@ -11683,7 +13696,7 @@ const Grid* AccessibilityProvider::ResolveGridControl() const noexcept
     }
 
     ControlHost* host = ResolveHost();
-    return host ? dynamic_cast<const Grid*>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
+    return host ? AccessibilityAs<Grid>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
 }
 
 Grid* AccessibilityProvider::ResolveMutableGridControl() const noexcept
@@ -11699,7 +13712,7 @@ Grid* AccessibilityProvider::ResolveMutableGridControl() const noexcept
     }
 
     ControlHost* host = ResolveHost();
-    return host ? dynamic_cast<Grid*>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
+    return host ? AccessibilityAs<Grid>(ResolveIdentifiedControlAtPath(host->GetRoot(), path, _identity)) : nullptr;
 }
 
 bool AccessibilityProvider::ResolveTreeVisibleIndex(size_t& outVisibleIndex) const noexcept
@@ -11833,9 +13846,11 @@ HRESULT AccessibilityProvider::ExecuteGetGridItemOnWindowThread(AccessibilityUiA
         }
 
         const AccessibilityControlNavigationSnapshot* const record = FindControlNavigationRecord(*snapshot, request.gridControlPath);
-        if (! record || ! record->isGrid || record->controlIdentity != request.gridControlIdentity || record->gridModelIdentity != request.gridModelIdentity ||
-            record->gridModelAssignmentGeneration != request.gridModelAssignmentGeneration ||
-            static_cast<size_t>(request.gridRowIndex) >= record->gridRowCount || static_cast<size_t>(request.gridColumnIndex) >= record->gridColumnCount)
+        if (! record || ! record->isGrid || record->controlIdentity != request.gridControlIdentity ||
+            record->Grid().gridModelIdentity != request.gridModelIdentity ||
+            record->Grid().gridModelAssignmentGeneration != request.gridModelAssignmentGeneration ||
+            static_cast<size_t>(request.gridRowIndex) >= record->Grid().gridRowCount ||
+            static_cast<size_t>(request.gridColumnIndex) >= record->Grid().gridColumnCount)
         {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
@@ -11868,7 +13883,7 @@ HRESULT AccessibilityProvider::ExecuteGetGridItemOnWindowThread(AccessibilityUiA
                 return nullptr;
             }
             Control* const root = const_cast<Control*>(host->GetRoot());
-            Grid* const grid    = root ? dynamic_cast<Grid*>(ResolveIdentifiedControlAtPath(root, request.gridControlPath, identity)) : nullptr;
+            Grid* const grid    = root ? AccessibilityAs<Grid>(ResolveIdentifiedControlAtPath(root, request.gridControlPath, identity)) : nullptr;
             return grid && grid->GetModel() == request.gridModelIdentity && grid->GetModelAssignmentGeneration() == request.gridModelAssignmentGeneration
                        ? grid
                        : nullptr;
@@ -11889,7 +13904,7 @@ HRESULT AccessibilityProvider::ExecuteGetGridItemOnWindowThread(AccessibilityUiA
         }
         const size_t columnCount = model->GetColumnCount();
         grid                     = resolveLiveGrid();
-        if (! grid || static_cast<size_t>(request.gridColumnIndex) >= columnCount || columnCount != record->gridColumnCount)
+        if (! grid || static_cast<size_t>(request.gridColumnIndex) >= columnCount || columnCount != record->Grid().gridColumnCount)
         {
             return UIA_E_ELEMENTNOTAVAILABLE;
         }
@@ -11956,8 +13971,8 @@ HRESULT AccessibilityProvider::ExecuteGetGridItemOnWindowThread(AccessibilityUiA
         const auto cell =
             published ? FindSnapshotGridCellRecord(*published, request.gridControlPath, rowId, static_cast<size_t>(request.gridColumnIndex)) : std::nullopt;
         if (! publishedRecord || ! publishedRecord->isGrid || publishedRecord->controlIdentity != request.gridControlIdentity ||
-            ! SameControlLifetime(record->controlLifetime, publishedRecord->controlLifetime) || publishedRecord->gridModelIdentity != model ||
-            publishedRecord->gridModelAssignmentGeneration != request.gridModelAssignmentGeneration || ! cell ||
+            ! SameControlLifetime(record->controlLifetime, publishedRecord->controlLifetime) || publishedRecord->Grid().gridModelIdentity != model ||
+            publishedRecord->Grid().gridModelAssignmentGeneration != request.gridModelAssignmentGeneration || ! cell ||
             cell->rowIndex != static_cast<size_t>(request.gridRowIndex))
         {
             return UIA_E_ELEMENTNOTAVAILABLE;
@@ -12267,7 +14282,7 @@ HRESULT AccessibilityProvider::ExecuteSetFocusOnWindowThread()
 
     if (_kind == AccessibilityFragmentKind::TextFieldPasswordRevealButton)
     {
-        auto* textField = dynamic_cast<TextField*>(ResolveMutableControl());
+        auto* textField = AccessibilityAs<TextField>(ResolveMutableControl());
         if (textField && textField->IsPasswordRevealButtonVisibleForAccessibility())
         {
             host->SetFocusControl(textField);
@@ -12327,7 +14342,7 @@ HRESULT AccessibilityProvider::ExecuteInvokeOnWindowThread()
         // the application callback after releasing the accessibility mutex.
         if (_kind == AccessibilityFragmentKind::TextFieldPasswordRevealButton)
         {
-            revealTextField = dynamic_cast<TextField*>(ResolveMutableControl());
+            revealTextField = AccessibilityAs<TextField>(ResolveMutableControl());
             if (! revealTextField || ! revealTextField->IsPasswordRevealButtonVisibleForAccessibility())
             {
                 return UIA_E_NOTSUPPORTED;
@@ -12341,7 +14356,7 @@ HRESULT AccessibilityProvider::ExecuteInvokeOnWindowThread()
             {
                 return UIA_E_NOTSUPPORTED;
             }
-            button = dynamic_cast<Button*>(accessibleControl);
+            button = AccessibilityAs<Button>(accessibleControl);
             owner  = accessibleControl;
         }
         lifetime = GetControlLifetimeToken(*owner);
@@ -12425,8 +14440,8 @@ HRESULT AccessibilityProvider::ExecuteToggleOnWindowThread()
         else
         {
             Control* const control = ResolveMutableControl();
-            toggle                 = dynamic_cast<DxUi::Toggle*>(control);
-            button                 = toggle ? nullptr : dynamic_cast<DxUi::Button*>(control);
+            toggle                 = AccessibilityAs<DxUi::Toggle>(control);
+            button                 = toggle ? nullptr : AccessibilityAs<DxUi::Button>(control);
             if (! toggle && (! button || ! button->GetToggleState().has_value()))
                 return UIA_E_NOTSUPPORTED;
             if (toggle && ! toggle->IsEnabled())
@@ -12510,9 +14525,9 @@ HRESULT AccessibilityProvider::ExecuteSetStringValueOnWindowThread(LPCWSTR value
     }
     try
     {
-        if (auto* field = dynamic_cast<TextField*>(control))
+        if (auto* field = AccessibilityAs<TextField>(control))
             field->SetTextAndNotify(value ? value : L"");
-        else if (auto* combo = dynamic_cast<ComboBox*>(control))
+        else if (auto* combo = AccessibilityAs<ComboBox>(control))
             combo->SetTextAndNotify(value ? value : L"");
         else
             return UIA_E_NOTSUPPORTED;
@@ -12561,9 +14576,9 @@ HRESULT AccessibilityProvider::ExecuteSetRangeValueOnWindowThread(double value)
         control = ResolveMutableControl();
         if (! host || ! control || ! control->IsEnabled() || ! SupportsRangeValuePattern(control) || IsValueReadOnly(control))
             return UIA_E_NOTSUPPORTED;
-        slider    = dynamic_cast<Slider*>(control);
-        splitter  = dynamic_cast<Splitter*>(control);
-        indicator = dynamic_cast<PageIndicator*>(control);
+        slider    = AccessibilityAs<Slider>(control);
+        splitter  = AccessibilityAs<Splitter>(control);
+        indicator = AccessibilityAs<PageIndicator>(control);
         if (! slider && ! splitter && ! indicator)
             return UIA_E_NOTSUPPORTED;
         lifetime = GetControlLifetimeToken(*control);
@@ -12869,7 +14884,7 @@ HRESULT AccessibilityProvider::ExecuteTabSelectionOnWindowThread(AccessibilityUi
 {
     const Failure::Scope outerFailureScope;
     ControlHost* const host = ResolveHost();
-    auto* const tabs        = dynamic_cast<TabControl*>(ResolveMutableControl());
+    auto* const tabs        = AccessibilityAs<TabControl>(ResolveMutableControl());
     if (! host || ! tabs)
         return UIA_E_ELEMENTNOTAVAILABLE;
     if (! tabs->IsEnabled())
@@ -12906,7 +14921,7 @@ HRESULT AccessibilityProvider::ExecuteRadioSelectionOnWindowThread(Accessibility
 {
     const Failure::Scope outerFailureScope;
     ControlHost* const host = ResolveHost();
-    auto* const radio       = dynamic_cast<RadioButton*>(ResolveMutableControl());
+    auto* const radio       = AccessibilityAs<RadioButton>(ResolveMutableControl());
     if (! host || ! radio)
         return UIA_E_NOTSUPPORTED;
     if (! radio->IsEnabled())
@@ -12917,11 +14932,11 @@ HRESULT AccessibilityProvider::ExecuteRadioSelectionOnWindowThread(Accessibility
         return S_OK;
     if (kind == AccessibilityUiActionKind::AddToSelection)
     {
-        if (const auto* const group = dynamic_cast<const RadioButtons*>(ControlModelQueryAccess::LogicalParent(*radio)))
+        if (const auto* const group = AccessibilityAs<RadioButtons>(ControlModelQueryAccess::LogicalParent(*radio)))
         {
             for (size_t index = 0u; index < group->GetLogicalChildCount(); ++index)
             {
-                const auto* const sibling = dynamic_cast<const RadioButton*>(group->GetLogicalChild(index));
+                const auto* const sibling = AccessibilityAs<RadioButton>(group->GetLogicalChild(index));
                 if (sibling && sibling != radio && sibling->IsChecked())
                     return UIA_E_INVALIDOPERATION;
             }
@@ -12961,7 +14976,7 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
         std::weak_ptr<int> lifetime;
         {
             host   = ResolveHost();
-            button = dynamic_cast<Button*>(ResolveMutableControl());
+            button = AccessibilityAs<Button>(ResolveMutableControl());
             if (! host || ! button)
             {
                 return UIA_E_ELEMENTNOTAVAILABLE;
@@ -13014,17 +15029,17 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
     }
     const bool stateChanged = item.expanded != expanded;
     const auto* treeRecord  = FindControlNavigationRecord(*beforeSnapshot, _path);
-    if (! treeRecord || treeRecord->treeBindingRevision != ControlModelQueryAccess::BindingRevision(*tree))
+    if (! treeRecord || treeRecord->Tree().treeBindingRevision != ControlModelQueryAccess::BindingRevision(*tree))
         return UIA_E_ELEMENTNOTAVAILABLE;
     uint64_t insertedHint = 0u;
     if (_target && _target->embedded)
     {
         const auto* record = treeRecord;
-        if (record && record->preparedTreeRows)
+        if (record && record->Tree().preparedTreeRows)
         {
             size_t index = 0u;
             while (index < _target->pendingTreeExpansionCount && (_target->pendingTreeExpansions[index].identity != record->controlIdentity ||
-                                                                  _target->pendingTreeExpansions[index].binding != record->treeBindingRevision ||
+                                                                  _target->pendingTreeExpansions[index].binding != record->Tree().treeBindingRevision ||
                                                                   _target->pendingTreeExpansions[index].itemId != _treeItemId))
                 ++index;
             // A no-op cannot cancel an earlier accepted asynchronous request.
@@ -13041,7 +15056,7 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
                     ++_target->pendingTreeExpansionSerial;
                 insertedHint                                                         = _target->pendingTreeExpansionSerial;
                 _target->pendingTreeExpansions[_target->pendingTreeExpansionCount++] = {
-                    record->controlIdentity, record->treeBindingRevision, _treeItemId, insertedHint, expanded};
+                    record->controlIdentity, record->Tree().treeBindingRevision, _treeItemId, insertedHint, expanded};
             }
         }
     }
@@ -13079,15 +15094,16 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
         const auto afterSnapshot = CaptureSnapshot();
         const auto* before       = FindControlNavigationRecord(*beforeSnapshot, _path);
         const auto* after        = afterSnapshot ? FindControlNavigationRecord(*afterSnapshot, _path) : nullptr;
-        if (before && after && before->treeBindingRevision == after->treeBindingRevision && before->preparedTreeRows && after->preparedTreeRows &&
-            before->preparedTreeRows != after->preparedTreeRows)
+        if (before && after && before->Tree().treeBindingRevision == after->Tree().treeBindingRevision && before->Tree().preparedTreeRows &&
+            after->Tree().preparedTreeRows && before->Tree().preparedTreeRows != after->Tree().preparedTreeRows)
         {
             const auto oldItem = FindSnapshotTreeItemRecord(*before, _treeItemId);
             const auto newItem = FindSnapshotTreeItemRecord(*after, _treeItemId);
             const auto focused = [](const AccessibilityControlNavigationSnapshot& record, uint64_t id)
             {
-                const auto item =
-                    record.focusedTreeVisibleIndex ? FindSnapshotTreeItemRecordByVisibleIndex(record, *record.focusedTreeVisibleIndex) : std::nullopt;
+                const auto item = record.Tree().focusedTreeVisibleIndex
+                                      ? FindSnapshotTreeItemRecordByVisibleIndex(record, *record.Tree().focusedTreeVisibleIndex)
+                                      : std::nullopt;
                 return item && item->itemId == id;
             };
             if (oldItem && newItem && oldItem->hasChildren && newItem->hasChildren && oldItem->expanded != newItem->expanded &&
@@ -13102,7 +15118,7 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
     // The expansion animates in the Tree that changed: it asks for its own ticks.
     if (stateChanged && ! host->GetTheme().reducedMotion && ! lifetime.expired())
     {
-        host->RequestAnimation(*tree);
+        MotionScheduleAccess::RequestTree(*host, *tree);
     }
     if (lifetime.expired())
         return UIA_E_ELEMENTNOTAVAILABLE;
@@ -13190,14 +15206,14 @@ IRawElementProviderFragment* AccessibilityProvider::CreateGridRowProvider(const 
                                                                           const AccessibilityControlIdentity& expectedIdentity) noexcept
 {
     const auto* record = FindControlNavigationRecord(sourceSnapshot, path);
-    if (! record || ! record->isGrid || ! record->gridModelIdentity || record->gridModelAssignmentGeneration == 0u)
+    if (! record || ! record->isGrid || ! record->Grid().gridModelIdentity || record->Grid().gridModelAssignmentGeneration == 0u)
     {
         return nullptr;
     }
     // The row id and assignment must come from the same query snapshot, even if the owner publishes a replacement
     // before the peer is constructed. A peer for the retired assignment then disconnects instead of aliasing it.
     return MakeIdentifiedProvider<IRawElementProviderFragment, AccessibilityProvider>(
-        expectedIdentity, _hwnd, path, rowId, AccessibilityFragmentKind::GridRow, record->gridModelAssignmentGeneration);
+        expectedIdentity, _hwnd, path, rowId, AccessibilityFragmentKind::GridRow, record->Grid().gridModelAssignmentGeneration);
 }
 
 IRawElementProviderFragment* AccessibilityProvider::CreateGridCellProvider(const AccessibilitySnapshot& sourceSnapshot,
@@ -13207,12 +15223,17 @@ IRawElementProviderFragment* AccessibilityProvider::CreateGridCellProvider(const
                                                                            const AccessibilityControlIdentity& expectedIdentity) noexcept
 {
     const auto cell = FindSnapshotGridCellRecord(sourceSnapshot, path, rowId, columnIndex);
-    if (! cell || ! cell->controlRecord->gridModelIdentity || cell->controlRecord->gridModelAssignmentGeneration == 0u)
+    if (! cell || ! cell->controlRecord->Grid().gridModelIdentity || cell->controlRecord->Grid().gridModelAssignmentGeneration == 0u)
     {
         return nullptr;
     }
-    return MakeIdentifiedProvider<IRawElementProviderFragment, AccessibilityProvider>(
-        expectedIdentity, _hwnd, path, rowId, columnIndex, cell->controlRecord->gridModelIdentity, cell->controlRecord->gridModelAssignmentGeneration);
+    return MakeIdentifiedProvider<IRawElementProviderFragment, AccessibilityProvider>(expectedIdentity,
+                                                                                      _hwnd,
+                                                                                      path,
+                                                                                      rowId,
+                                                                                      columnIndex,
+                                                                                      cell->controlRecord->Grid().gridModelIdentity,
+                                                                                      cell->controlRecord->Grid().gridModelAssignmentGeneration);
 }
 
 IRawElementProviderFragment* AccessibilityProvider::CreateProviderFromNavigationTarget(const AccessibilitySnapshot& sourceSnapshot,
@@ -13272,7 +15293,7 @@ ITextRangeProvider* AccessibilityProvider::CreateTextDocumentRangeProvider(const
         return nullptr;
     }
 
-    return CreateTextRangeProvider(record.path, 0u, record.controlAccessibleText.size(), CaptureControlIdentity(record));
+    return CreateTextRangeProvider(record.path, 0u, record.Text().controlAccessibleText.size(), CaptureControlIdentity(record));
 }
 
 [[nodiscard]] bool SearchAccessibilityPathForTarget(
@@ -13475,10 +15496,10 @@ bool AnnounceWindowHostFocus(HWND hwnd) noexcept
             case AccessibilityFragmentKind::GridRow:
             {
                 const auto* record = FindControlNavigationRecord(*snapshot, fragment->path);
-                if (! record || ! record->isGrid || record->gridModelAssignmentGeneration == 0u)
+                if (! record || ! record->isGrid || record->Grid().gridModelAssignmentGeneration == 0u)
                     return false;
                 raw = new (std::nothrow) AccessibilityProvider(
-                    target.get(), hwnd, fragment->path, fragment->gridRowId, AccessibilityFragmentKind::GridRow, record->gridModelAssignmentGeneration);
+                    target.get(), hwnd, fragment->path, fragment->gridRowId, AccessibilityFragmentKind::GridRow, record->Grid().gridModelAssignmentGeneration);
                 break;
             }
             case AccessibilityFragmentKind::TabItem:
@@ -13529,7 +15550,7 @@ void RaiseSelectionEvents(WindowHostAccessibilityTarget& target, HWND hwnd, cons
     const auto makeItemProvider = [&](const SelectionChange& change, uint64_t id) noexcept -> wil::com_ptr_nothrow<IRawElementProviderSimple>
     {
         const auto* record = expectedSnapshot ? FindControlNavigationRecord(*expectedSnapshot, change.path) : nullptr;
-        if (change.itemKind == AccessibilityFragmentKind::GridRow && (! record || ! record->isGrid || record->gridModelAssignmentGeneration == 0u))
+        if (change.itemKind == AccessibilityFragmentKind::GridRow && (! record || ! record->isGrid || record->Grid().gridModelAssignmentGeneration == 0u))
             return {};
         static_cast<void>(target.AddRef());
         AccessibilityProvider* const raw =
@@ -13537,7 +15558,7 @@ void RaiseSelectionEvents(WindowHostAccessibilityTarget& target, HWND hwnd, cons
                 ? new (std::nothrow) AccessibilityProvider(&target, hwnd, change.path, id, AccessibilityFragmentKind::TabItem, uint64_t{0u})
             : change.itemKind == AccessibilityFragmentKind::GridRow
                 ? new (std::nothrow)
-                      AccessibilityProvider(&target, hwnd, change.path, id, AccessibilityFragmentKind::GridRow, record->gridModelAssignmentGeneration)
+                      AccessibilityProvider(&target, hwnd, change.path, id, AccessibilityFragmentKind::GridRow, record->Grid().gridModelAssignmentGeneration)
             : record
                 ? new (std::nothrow) AccessibilityProvider(
                       &target, hwnd, change.path, id, CaptureControlIdentity(*record), AccessibilityProvider::TreeItemTag{}, AccessibilityProvider::EventTag{})
@@ -13655,8 +15676,8 @@ template <typename Connected>
                                              const AccessibilityControlNavigationSnapshot& record,
                                              const Connected& connected) noexcept
 {
-    const auto& previousItems = before.treeItems;
-    const auto& currentItems  = record.treeItems;
+    const auto& previousItems = before.Tree().treeItems;
+    const auto& currentItems  = record.Tree().treeItems;
     const auto findPrevious   = [&](size_t index) noexcept -> const AccessibilityTreeItemSnapshotRecord*
     {
         const uint64_t itemId = currentItems[index].itemId;
@@ -13691,17 +15712,17 @@ template <typename Connected>
                                               const Connected& connected) noexcept
 {
     const Failure::Scope failureScope;
-    if (before.treeItems.size() != record.treeItems.size() ||
+    if (before.Tree().treeItems.size() != record.Tree().treeItems.size() ||
         ! std::ranges::equal(
-            before.treeItems, record.treeItems, {}, &AccessibilityTreeItemSnapshotRecord::itemId, &AccessibilityTreeItemSnapshotRecord::itemId))
+            before.Tree().treeItems, record.Tree().treeItems, {}, &AccessibilityTreeItemSnapshotRecord::itemId, &AccessibilityTreeItemSnapshotRecord::itemId))
         return true;
 
     constexpr size_t maximumItemEvents = 20u;
     size_t changed{};
-    for (size_t index = 0u; index < record.treeItems.size(); ++index)
+    for (size_t index = 0u; index < record.Tree().treeItems.size(); ++index)
     {
-        changed += before.treeItems[index].badgeText != record.treeItems[index].badgeText ? 1u : 0u;
-        changed += before.treeItems[index].text != record.treeItems[index].text ? 1u : 0u;
+        changed += before.Tree().treeItems[index].badgeText != record.Tree().treeItems[index].badgeText ? 1u : 0u;
+        changed += before.Tree().treeItems[index].text != record.Tree().treeItems[index].text ? 1u : 0u;
         if (changed > maximumItemEvents)
         {
             structureChanged = true;
@@ -13709,10 +15730,10 @@ template <typename Connected>
         }
     }
 
-    for (size_t index = 0u; index < record.treeItems.size(); ++index)
+    for (size_t index = 0u; index < record.Tree().treeItems.size(); ++index)
     {
-        const auto& previousItem = before.treeItems[index];
-        const auto& currentItem  = record.treeItems[index];
+        const auto& previousItem = before.Tree().treeItems[index];
+        const auto& currentItem  = record.Tree().treeItems[index];
         if (previousItem.badgeText == currentItem.badgeText && previousItem.text == currentItem.text)
             continue;
         if (! connected())
@@ -13772,14 +15793,15 @@ template <typename Connected>
                                                      const AccessibilityControlNavigationSnapshot& record,
                                                      const Connected& connected) noexcept
 {
-    if (before.treeBindingRevision != record.treeBindingRevision)
+    if (before.Tree().treeBindingRevision != record.Tree().treeBindingRevision)
         return true; // Rows from a replaced model do not carry the old model's expansion events.
     std::array<uint64_t, 2> candidates{};
     size_t count = 0u;
     for (const AccessibilityControlNavigationSnapshot* snapshot : {&before, &record})
     {
-        const auto focused =
-            snapshot->focusedTreeVisibleIndex ? FindSnapshotTreeItemRecordByVisibleIndex(*snapshot, *snapshot->focusedTreeVisibleIndex) : std::nullopt;
+        const auto focused = snapshot->Tree().focusedTreeVisibleIndex
+                                 ? FindSnapshotTreeItemRecordByVisibleIndex(*snapshot, *snapshot->Tree().focusedTreeVisibleIndex)
+                                 : std::nullopt;
         if (focused && (count == 0u || candidates[0] != focused->itemId))
             candidates[count++] = focused->itemId;
     }
@@ -13801,7 +15823,7 @@ template <typename Connected>
         while (index < target.pendingTreeExpansionCount)
         {
             const auto hint = target.pendingTreeExpansions[index];
-            if (hint.identity != record.controlIdentity || hint.binding != record.treeBindingRevision)
+            if (hint.identity != record.controlIdentity || hint.binding != record.Tree().treeBindingRevision)
             {
                 ++index;
                 continue;
@@ -13838,11 +15860,11 @@ struct RangePropertyChange
 [[nodiscard]] std::array<RangePropertyChange, 5> GetRangePropertyChanges(const AccessibilityControlNavigationSnapshot& previous,
                                                                          const AccessibilityControlNavigationSnapshot& current) noexcept
 {
-    return {{{UIA_RangeValueValuePropertyId, previous.controlRangeValue, current.controlRangeValue},
-             {UIA_RangeValueMinimumPropertyId, previous.controlRangeMinimum, current.controlRangeMinimum},
-             {UIA_RangeValueMaximumPropertyId, previous.controlRangeMaximum, current.controlRangeMaximum},
-             {UIA_RangeValueSmallChangePropertyId, previous.controlRangeSmallChange, current.controlRangeSmallChange},
-             {UIA_RangeValueLargeChangePropertyId, previous.controlRangeLargeChange, current.controlRangeLargeChange}}};
+    return {{{UIA_RangeValueValuePropertyId, previous.Range().controlRangeValue, current.Range().controlRangeValue},
+             {UIA_RangeValueMinimumPropertyId, previous.Range().controlRangeMinimum, current.Range().controlRangeMinimum},
+             {UIA_RangeValueMaximumPropertyId, previous.Range().controlRangeMaximum, current.Range().controlRangeMaximum},
+             {UIA_RangeValueSmallChangePropertyId, previous.Range().controlRangeSmallChange, current.Range().controlRangeSmallChange},
+             {UIA_RangeValueLargeChangePropertyId, previous.Range().controlRangeLargeChange, current.Range().controlRangeLargeChange}}};
 }
 
 } // namespace
@@ -13915,15 +15937,34 @@ bool RaiseWindowHostTextInputAutomationEvent(HWND hwnd, const Control* control, 
     RefreshWindowHostAccessibilitySnapshot(hwnd, host);
     return true;
 }
+
+void ResetAccessibilityTargetPendingPublication(WindowHostAccessibilityTarget& target) noexcept
+{
+    target.flushPosted = false;
+    target.geometryDeferredForQuery.store(false, std::memory_order_release);
+    target.queryFlushPosted.store(false, std::memory_order_relaxed);
+    target.pendingFocusReporter.reset();
+    target.pendingTextEventCount = 0u;
+    for (auto& pending : target.pendingTextEvents)
+        pending = {};
+    target.heardChanges   = false;
+    target.unheardChanges = false;
+}
+
 void RegisterWindowHostAccessibilityTarget(HWND hwnd, ControlHost* host) noexcept
 {
     const Failure::Scope failureScope;
+    if (host)
+        ResetAccessibilityRecordMarks(*host); // a new attachment: no mark or flush of an earlier one rides on it (W8.2)
     if (hwnd && host)
     {
         const std::scoped_lock lock(GetAccessibilityTargetMutex());
+        static std::atomic<uintptr_t> nextCookie{1u};
         if (auto* target = FindRegisteredAccessibilityTarget(hwnd))
         {
+            ResetAccessibilityTargetPendingPublication(*target);
             target->host.store(host, std::memory_order_release);
+            target->attachmentCookie = nextCookie.fetch_add(1u, std::memory_order_relaxed);
             ++target->dirtyRevision;
             return;
         }
@@ -13953,7 +15994,6 @@ void RegisterWindowHostAccessibilityTarget(HWND hwnd, ControlHost* host) noexcep
             return;
         }
 
-        static std::atomic<uintptr_t> nextCookie{1u};
         target->attachmentCookie = nextCookie.fetch_add(1u, std::memory_order_relaxed);
     }
 }
@@ -13982,7 +16022,11 @@ void UnregisterWindowHostAccessibilityTarget(HWND hwnd, ControlHost* host) noexc
 
         target->diffBaseline.reset();
         target->eventBaseline.reset();
+        ResetAccessibilityTargetPendingPublication(*target);
         PublishEmptyAccessibilitySnapshot(*target);
+        // A flush posted for this attachment carries its cookie and is ignored after it: no later mark may wait on it (W8.2).
+        if (current)
+            ResetAccessibilityRecordMarks(*current);
         target->host.store(nullptr, std::memory_order_release);
         {
             const std::scoped_lock cacheLock(target->providerMutex);
@@ -14015,11 +16059,313 @@ void NotifyWindowHostAccessibilityDestroyed(HWND hwnd) noexcept
     }
 }
 
+namespace
+{
+// The innermost AttestedInvalidation alive on this thread; each links to the one alive before it.
+thread_local constinit AttestedInvalidation* g_innermostAttestation = nullptr;
+} // namespace
+
+void Detail::AccessibilityRecordMarksDeleter::operator()(AccessibilityRecordMarks* marks) const noexcept
+{
+    // An attestation outlives its host when application code its invalidation ran (a preparation request, a control
+    // callback) destroyed the host: it must not write to the deleted marks when it ends.
+    AttestedInvalidation::ForgetMarks(marks);
+    delete marks;
+}
+
+AccessibilityRevisions ReadAccessibilityRevisions(const ControlHost& host) noexcept
+{
+    return EmbeddedAccessibilityAccess::Revisions(host);
+}
+
+AttestedInvalidation::AttestedInvalidation(const ControlHost* host, bool attest) noexcept : _outer(g_innermostAttestation)
+{
+    g_innermostAttestation = this;
+    if (attest && host)
+        if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*host))
+        {
+            marks->attestNextInvalidate = true;
+            _marks                      = marks;
+        }
+}
+
+AttestedInvalidation::~AttestedInvalidation()
+{
+    if (_marks)
+        _marks->attestNextInvalidate = false; // Unconsumed: it never declares a later, unrelated invalidation.
+    g_innermostAttestation = _outer;
+}
+
+void ControlModelQueryAccess::DeclaredGeometryInvalidate(const Control& owner) noexcept
+{
+    const AttestedInvalidation declared(ControlModelQueryAccess::Host(owner)); // the geometry move is marked
+    owner.RequestInvalidate();
+}
+
+void AttestedInvalidation::ForgetMarks(const Detail::AccessibilityRecordMarks* marks) noexcept
+{
+    for (AttestedInvalidation* attestation = g_innermostAttestation; attestation; attestation = attestation->_outer)
+        if (attestation->_marks == marks)
+            attestation->_marks = nullptr;
+}
+
+bool ReportsOwnAccessibilityChanges(const Control& control) noexcept
+{
+    // Exact types: a derived class may change what its overrides publish without marking it.
+    const std::type_info& type = typeid(control);
+    return type == typeid(Slider) || type == typeid(Splitter) || type == typeid(ProgressBar);
+}
+
+namespace
+{
+// Adds `aspect` to `control`'s mark, merging with a mark it already has. Owner thread.
+void AddAccessibilityRecordMark(Detail::AccessibilityRecordMarks& marks, const Control& control, AccessibilityRecordAspect aspect) noexcept
+{
+    ++marks.epoch;
+    ++Detail::Work().accessibility.recordsMarked;
+    for (size_t index = 0u; index < marks.count; ++index)
+        if (marks.marks[index].control == &control && ! marks.marks[index].lifetime.expired())
+        {
+            marks.marks[index].aspects = static_cast<uint8_t>(marks.marks[index].aspects | static_cast<uint8_t>(aspect));
+            return;
+        }
+    // A scroll collapses as geometry does (W8.3): the common ancestor's geometry mark covers it. Its Scroll bit
+    // survives so the publication gate still knows not to defer client-visible scroll movement.
+    constexpr auto moved = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry) | static_cast<uint8_t>(AccessibilityRecordAspect::Scroll);
+    if (marks.count == marks.marks.size() && (static_cast<uint8_t>(aspect) & moved) != 0u)
+    {
+        // A layout that moves many controls: their geometry marks become one on their nearest common ancestor, whose subtree
+        // they all lie in (a geometry mark already covers its subtree), so a pane laid out again stays one incremental
+        // publication instead of overflowing into a whole build.
+        constexpr size_t kDepth = 64u;
+        std::array<const Control*, kDepth> chain{};
+        size_t chainLength = 0u;
+        for (const Control* ancestor = &control; ancestor && chainLength < kDepth; ancestor = ControlModelQueryAccess::LogicalParent(*ancestor))
+            chain[chainLength++] = ancestor;
+        size_t common                          = 0u; // chain[common] is the deepest ancestor every geometry mark lies under
+        const unsigned int initialMovedAspects = static_cast<unsigned int>(aspect) & static_cast<unsigned int>(moved);
+        uint8_t collapsedAspects               = static_cast<uint8_t>(initialMovedAspects);
+        for (size_t index = 0u; index < marks.count && common < chainLength; ++index)
+        {
+            const Detail::AccessibilityRecordMark& mark = marks.marks[index];
+            if ((mark.aspects & moved) == 0u)
+                continue;
+            const unsigned int markMovedAspects = static_cast<unsigned int>(mark.aspects) & static_cast<unsigned int>(moved);
+            collapsedAspects                    = static_cast<uint8_t>(static_cast<unsigned int>(collapsedAspects) | markMovedAspects);
+            if (mark.lifetime.expired())
+            {
+                common = chainLength; // a removed control: the structure changed, and the publication is whole anyway
+                break;
+            }
+            size_t found = chainLength;
+            for (const Control* ancestor = mark.control; ancestor && found == chainLength; ancestor = ControlModelQueryAccess::LogicalParent(*ancestor))
+                for (size_t level = common; level < chainLength; ++level)
+                    if (chain[level] == ancestor)
+                    {
+                        found = level;
+                        break;
+                    }
+            common = found;
+        }
+        if (common < chainLength)
+        {
+            size_t kept = 0u;
+            for (size_t index = 0u; index < marks.count; ++index)
+            {
+                Detail::AccessibilityRecordMark mark = std::move(marks.marks[index]);
+                mark.aspects                         = static_cast<uint8_t>(mark.aspects & ~moved);
+                if (mark.aspects != 0u)
+                    marks.marks[kept++] = std::move(mark);
+            }
+            for (size_t index = kept; index < marks.count; ++index)
+                marks.marks[index] = {};
+            marks.count = kept;
+            // Only marks that moved free a slot: when none did, nothing collapsed and the marks overflow below.
+            if (marks.count < marks.marks.size())
+            {
+                ++Detail::Work().accessibility.geometryMarksCollapsed;
+                const Control& ancestor = *chain[common];
+                const unsigned int commonMovedAspects =
+                    static_cast<unsigned int>(AccessibilityRecordAspect::Geometry) |
+                    (static_cast<unsigned int>(collapsedAspects) & static_cast<unsigned int>(AccessibilityRecordAspect::Scroll));
+                const uint8_t commonAspects = static_cast<uint8_t>(commonMovedAspects);
+                // The common ancestor may keep a mark of its own (a name, a value): its geometry joins that slot.
+                for (size_t index = 0u; index < marks.count; ++index)
+                    if (marks.marks[index].control == &ancestor && ! marks.marks[index].lifetime.expired())
+                    {
+                        marks.marks[index].aspects = static_cast<uint8_t>(marks.marks[index].aspects | commonAspects);
+                        return;
+                    }
+                marks.marks[marks.count++] = Detail::AccessibilityRecordMark{&ancestor, GetControlLifetimeToken(ancestor), commonAspects};
+                return;
+            }
+        }
+    }
+    if (marks.count == marks.marks.size())
+    {
+        marks.overflow = true;
+        return;
+    }
+    marks.marks[marks.count++] = Detail::AccessibilityRecordMark{&control, GetControlLifetimeToken(control), static_cast<uint8_t>(aspect)};
+}
+} // namespace
+
+void ResetAccessibilityRecordMarks(const ControlHost& host) noexcept
+{
+    Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
+    if (! marks)
+        return;
+    for (size_t index = 0u; index < marks->count; ++index)
+        marks->marks[index] = {};
+    marks->count                     = 0u;
+    marks->overflow                  = false;
+    marks->wholeOwed                 = true;
+    marks->flushRequested            = false;
+    marks->dormant                   = false;
+    marks->baseGeneration            = 0u;
+    marks->geometryPublished         = false;
+    marks->geometryDeferred          = false;
+    marks->geometryDue               = false;
+    marks->geometryMarks             = 0u;
+    marks->geometryMarksAtDeferral   = 0u;
+    marks->geometryDeferredAtMs      = 0u;
+    marks->geometryWakeMs            = 0u;
+    marks->geometryDeferralUndated   = false;
+    marks->lastGeometryPublicationMs = 0u;
+    ++marks->epoch;
+}
+
+std::optional<uint64_t> AccessibilityGeometryWakeDueTickMs(const ControlHost& host) noexcept
+{
+    const Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
+    if (! marks || ! marks->geometryDeferred)
+        return std::nullopt;
+    if (host.IsEmbedded())
+        return 0u;
+    using Marks = Detail::AccessibilityRecordMarks;
+    return (std::min)(marks->geometryDeferredAtMs + Marks::kGeometrySettleMs, marks->lastGeometryPublicationMs + Marks::kGeometryPublicationIntervalMs);
+}
+
+void SettleAccessibilityGeometry(ControlHost& host, uint64_t nowTickMs, bool now) noexcept
+{
+    Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(host);
+    HWND const hwnd                               = host.GetHwnd();
+    if (! marks || host.IsEmbedded() || ! hwnd)
+        return;
+    if (! now)
+    {
+        // A deferral that read a held clock happened after that reading, at most at this wake: it is dated here, so the settle
+        // counts from a time no earlier than the deferral's (between periodic ticks, a deferral read at the earlier tick
+        // settled at the next tick 32 ms later while the layout still moved every few milliseconds).
+        if (marks->geometryDeferred && marks->geometryDeferralUndated && nowTickMs > marks->geometryDeferredAtMs)
+        {
+            marks->geometryDeferredAtMs    = nowTickMs;
+            marks->geometryDeferralUndated = false;
+        }
+        marks->geometryWakeMs = (std::max)(marks->geometryWakeMs, nowTickMs);
+    }
+    if (! marks->geometryDeferred)
+        return;
+    const std::optional<uint64_t> due = AccessibilityGeometryWakeDueTickMs(host);
+    if (! now && (! due || nowTickMs < *due))
+        return; // Still moving: the schedule wakes again at the due time.
+    marks->geometryDeferred = false;
+    marks->geometryDue      = true;
+    marks->flushRequested   = false;
+    RefreshWindowHostAccessibilitySnapshot(hwnd, &host, AccessibilityMutationKind::Marked);
+}
+
+void NoteAccessibilityRecordChange(const Control& control, AccessibilityRecordAspect aspect) noexcept
+{
+    ControlHost* const host = const_cast<ControlHost*>(ControlModelQueryAccess::Host(control));
+    if (! host)
+        return;
+    Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*host);
+    if (! marks)
+    {
+        // Nothing published yet: the first publication builds the whole window. A name or value still dirties a native
+        // window's snapshot as it did before W8.2; a geometry never did, and a host that never published pays nothing for it.
+        if (aspect == AccessibilityRecordAspect::Name || aspect == AccessibilityRecordAspect::Value)
+            RefreshWindowHostAccessibilitySnapshot(host->GetHwnd(), host, AccessibilityMutationKind::ContentOnly);
+        return;
+    }
+    AddAccessibilityRecordMark(*marks, control, aspect);
+    if (aspect == AccessibilityRecordAspect::Geometry)
+        ++marks->geometryMarks;
+    // A focus move raises its own mutation once both records are marked (ControlHost::SetFocusControl).
+    if (aspect == AccessibilityRecordAspect::Focus)
+        return;
+    // A native window is dirtied once per publication: later marks ride on the flush already requested, and a layout pass that
+    // moves a thousand controls takes the window's target once, not once per control.
+    // A native build can already have read the mutated record. While it runs, a mark must advance the revision so the
+    // build rejects that stale read and the flush retries against the latest state.
+    if (! g_buildingNativeAccessibilitySnapshot && marks->flushRequested && ! host->IsEmbedded())
+        return;
+    // A native window already dirtied for an earlier mark that no client was interested in needs no second refresh (the
+    // window's target, its registry lock and a dirty revision) for every SetBounds of a layout. Whether a client now listens
+    // is asked again each time, so one that starts listening gets the next mark's flush; one that only queries latches the
+    // window and publishes on its query, which builds from these marks or whole.
+    if (! g_buildingNativeAccessibilitySnapshot && marks->dormant && ! host->IsEmbedded() && ! SystemClientsAreListening())
+    {
+        ++Detail::Work().accessibility.marksWhileDormant;
+        return;
+    }
+    RefreshWindowHostAccessibilitySnapshot(host->GetHwnd(), host, AccessibilityMutationKind::Marked);
+}
+
+void NoteAccessibilityGeometryMove(const Control& control, uint64_t interactionBefore, uint64_t hitBefore) noexcept
+{
+    const ControlHost* const host                 = ControlModelQueryAccess::Host(control);
+    Detail::AccessibilityRecordMarks* const marks = host ? EmbeddedAccessibilityAccess::Marks(*host) : nullptr;
+    if (! marks)
+        return;
+    // The move is accounted for only when the revisions were where the marks expected them: an unmarked move before it
+    // keeps the chain broken, and the next publication is whole.
+    const AccessibilityRevisions now = EmbeddedAccessibilityAccess::Revisions(*host);
+    if (marks->interactionRevision == interactionBefore && marks->hitRevision == hitBefore)
+    {
+        marks->interactionRevision = now.interaction;
+        marks->hitRevision         = now.hit;
+    }
+    NoteAccessibilityRecordChange(control, AccessibilityRecordAspect::Geometry);
+}
+
+void NoteAccessibilityScrollMove(const Control& control, uint64_t interactionBefore, uint64_t hitBefore) noexcept
+{
+    const ControlHost* const host                 = ControlModelQueryAccess::Host(control);
+    Detail::AccessibilityRecordMarks* const marks = host ? EmbeddedAccessibilityAccess::Marks(*host) : nullptr;
+    if (! marks)
+        return;
+    // Accounted for as a geometry move is (NoteAccessibilityGeometryMove).
+    const AccessibilityRevisions now = EmbeddedAccessibilityAccess::Revisions(*host);
+    if (marks->interactionRevision == interactionBefore && marks->hitRevision == hitBefore)
+    {
+        marks->interactionRevision = now.interaction;
+        marks->hitRevision         = now.hit;
+    }
+    // A scroll of a control that is no scroll scope (not a ScrollPanel) is published as a geometry change of that control.
+    NoteAccessibilityRecordChange(control, AccessibilityRecordAspect::Scroll);
+}
+
+void NoteAccessibilityWholeChange(const ControlHost& host) noexcept
+{
+    RefreshWindowHostAccessibilitySnapshot(host.GetHwnd(), const_cast<ControlHost*>(&host), AccessibilityMutationKind::General);
+}
+
 void RefreshWindowHostAccessibilitySnapshot(HWND hwnd, ControlHost* host, AccessibilityMutationKind mutation) noexcept
 {
     if (! host)
         return;
     ++Detail::Work().accessibility.mutations;
+    const bool marked                             = mutation == AccessibilityMutationKind::Marked || mutation == AccessibilityMutationKind::MarkedFocus;
+    Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*host);
+    if (marks)
+    {
+        // A mutation that marked nothing can change anything: the next publication builds the whole window (W8.2).
+        if (! marked)
+            marks->wholeOwed = true;
+        ++marks->epoch;
+    }
     if (! hwnd)
         return; // EmbeddedHost::UpdateAccessibility publishes after coherent preparation.
 
@@ -14029,9 +16375,15 @@ void RefreshWindowHostAccessibilitySnapshot(HWND hwnd, ControlHost* host, Access
     if (! target || target->ResolveHost() != host)
         return;
     ++target->dirtyRevision;
-    // The already-posted flush will publish content changes. Focus-capable mutations keep the general path below.
-    if (mutation == AccessibilityMutationKind::ContentOnly && target->flushPosted)
+    // The already-posted flush will publish content changes, and was posted for a listener. Focus-capable mutations keep the
+    // general path below.
+    if ((mutation == AccessibilityMutationKind::ContentOnly || mutation == AccessibilityMutationKind::Marked) && target->flushPosted)
+    {
+        target->heardChanges = true;
+        if (marks)
+            marks->flushRequested = true;
         return;
+    }
     bool interested = target->providerRequested.load(std::memory_order_acquire) || SystemClientsAreListening();
 #if DXUI_ENABLE_DIAGNOSTICS
     // Tests override only this attachment's owner-thread mutation decision, never global UIA interest.
@@ -14040,8 +16392,19 @@ void RefreshWindowHostAccessibilitySnapshot(HWND hwnd, ControlHost* host, Access
         interestOverride.interested.has_value())
         interested = interestOverride.interested.value();
 #endif
+    // Whether anyone could hear this change: a publication that only unheard changes led to becomes the event baseline
+    // silently, since nobody is owed their events (PublishWindowHostAccessibilitySnapshot).
+    if (interested)
+        target->heardChanges = true;
+    else
+        target->unheardChanges = true;
     if (! interested)
+    {
+        // The window is dirty and nobody listens: further marks can wait for an interested mutation or a query.
+        if (marks && mutation == AccessibilityMutationKind::Marked)
+            marks->dormant = true;
         return;
+    }
     const auto before = target->snapshot.load(std::memory_order_acquire);
     // Windows' first focus event calls GetFocus on a worker. Only actual focus transitions publish synchronously.
     Control* focused = host->GetFocusControl();
@@ -14057,11 +16420,11 @@ void RefreshWindowHostAccessibilitySnapshot(HWND hwnd, ControlHost* host, Access
                     : before->focusedFragment.has_value();
         if (focused && ! focusChanged)
         {
-            if (const auto* tree = dynamic_cast<const Tree*>(focused))
+            if (const auto* tree = AccessibilityAs<Tree>(focused))
                 focusChanged = before->focusedFragment->treeItemId != tree->GetFocusedItemId().value_or(0u);
-            else if (const auto* grid = dynamic_cast<const Grid*>(focused))
+            else if (const auto* grid = AccessibilityAs<Grid>(focused))
                 focusChanged = before->focusedFragment->gridRowId != grid->GetFocusedRowId().value_or(0u);
-            else if (const auto* tabs = dynamic_cast<const TabControl*>(focused))
+            else if (const auto* tabs = AccessibilityAs<TabControl>(focused))
             {
                 const auto items                     = ControlModelQueryAccess::Tabs(*tabs);
                 const std::optional<size_t> selected = tabs->GetSelectedIndex();
@@ -14069,7 +16432,9 @@ void RefreshWindowHostAccessibilitySnapshot(HWND hwnd, ControlHost* host, Access
             }
         }
     }
-    if (focusChanged && ! target->publishing)
+    // A content mark never publishes on the stack of its change: the change may still be under way (a SetBounds before it
+    // stores the bounds, a hit-test site before it moves its popup), and the publication would spend the mark on the old state.
+    if (focusChanged && ! target->publishing && mutation != AccessibilityMutationKind::Marked)
     {
         FlushNativeAccessibilitySnapshot(*target);
         const auto current = target->snapshot.load(std::memory_order_acquire);
@@ -14083,13 +16448,19 @@ void RefreshWindowHostAccessibilitySnapshot(HWND hwnd, ControlHost* host, Access
                 EmbeddedAccessibilityAccess::CountFocusMoveLeftToSystem(*host);
         }
     }
-    if (target->flushPosted)
-        return;
-    const auto message = WndMsg::AccessibilityFlush();
-    if (message && PostMessageW(hwnd, message.value, static_cast<WPARAM>(target->attachmentCookie), 0) != FALSE)
-        target->flushPosted = true;
-    else
-        OutputDebugStringW(L"DxUi: accessibility publication remains dirty after failed post.\n");
+    if (! target->flushPosted)
+    {
+        const auto message = WndMsg::AccessibilityFlush();
+        if (message && PostMessageW(hwnd, message.value, static_cast<WPARAM>(target->attachmentCookie), 0) != FALSE)
+            target->flushPosted = true;
+        else
+            OutputDebugStringW(L"DxUi: accessibility publication remains dirty after failed post.\n");
+    }
+    // Later marks ride on this flush (NoteAccessibilityRecordChange) while it still has a revision to publish: not after the
+    // focus path above published synchronously, since that flush would then find nothing to publish and drop the marks.
+    if (target->flushPosted && target->publishedRevision != target->dirtyRevision && target->ResolveHost() == host)
+        if (Detail::AccessibilityRecordMarks* const current = EmbeddedAccessibilityAccess::Marks(*host))
+            current->flushRequested = true;
 }
 
 void BeginWindowHostFocusGain(HWND hwnd, ControlHost* host) noexcept
@@ -14164,6 +16535,7 @@ void PublishEmptyWindowHostAccessibilitySnapshot(HWND hwnd, ControlHost* host) n
 }
 void DropRetainedAccessibilitySnapshot(ControlHost& host) noexcept
 {
+    ResetAccessibilityRecordMarks(host); // the next publication builds the tree again (W8.2)
     if (HWND const hwnd = host.GetHwnd())
     {
         const std::scoped_lock lock(GetAccessibilityTargetMutex());
@@ -14208,16 +16580,7 @@ uint64_t RetainedAccessibilitySnapshotBytes(const ControlHost& host) noexcept
         snapshot = target->snapshot.load(std::memory_order_acquire);
     if (! snapshot)
         return 0u;
-    // MSVC keeps up to 7 UTF-16 units inside a std::wstring; a longer one owns capacity() + 1 units on the heap.
-    const auto text = [](const std::wstring& value) noexcept { return value.capacity() > 7u ? uint64_t(value.capacity() + 1u) * sizeof(wchar_t) : 0u; };
-    uint64_t bytes  = uint64_t(snapshot->controlNavigationRecords.capacity()) * sizeof(AccessibilityControlNavigationSnapshot) +
-                      uint64_t(snapshot->pointHitRecords.capacity()) * sizeof(AccessibilityPointHitSnapshot) +
-                      uint64_t(snapshot->semanticControlOrder.capacity()) * sizeof(ControlPath);
-    for (const AccessibilityControlNavigationSnapshot& record : snapshot->controlNavigationRecords)
-        bytes += text(record.controlAccessibleName) + text(record.controlAccessibleHelpText) + text(record.controlAccessibleItemStatus) +
-                 text(record.controlAutomationId) + text(record.controlAccessibleValue) + text(record.controlAccessibleText) +
-                 text(record.passwordRevealButtonAccessibleName);
-    return bytes;
+    return AccessibilitySnapshotHeapBytes(*snapshot);
 }
 
 LRESULT ReturnWindowHostAccessibilityProvider(HWND hwnd, WPARAM wp, LPARAM lp) noexcept
@@ -14248,11 +16611,39 @@ bool TryHandleWindowHostAccessibilityMessage(HWND hwnd, UINT msg, WPARAM wp, LPA
     if (WndMsg::AccessibilityFlush().Matches(msg))
     {
         constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
-        wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> target(AcquireWindowHostAccessibilityTarget(hwnd));
-        if (target && target.get()->attachmentCookie == static_cast<uintptr_t>(wp))
+        bool queried                 = false;
+        const auto takeFlush         = [&]() noexcept -> WindowHostAccessibilityTarget*
+        {
+            const std::scoped_lock lock(GetAccessibilityTargetMutex());
+            auto* const current = FindRegisteredAccessibilityTarget(hwnd);
+            if (! current || current->attachmentCookie != static_cast<uintptr_t>(wp))
+                return nullptr;
+            queried = current->queryFlushPosted.exchange(false, std::memory_order_relaxed);
+            static_cast<void>(current->AddRef());
+            return current;
+        };
+        wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> target(takeFlush());
+        if (target)
         {
             target.get()->flushPosted = false;
+            // No mark rides on a flush that is no longer posted (W8.2).
+            ControlHost* const owner = target.get()->ResolveHost();
+            // A client's query asked for this flush while a geometry-only publication waited: it publishes now (W8.2).
+            if (owner)
+                if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*owner))
+                {
+                    marks->flushRequested = false;
+                    if (queried && marks->geometryDeferred)
+                        marks->geometryDue = true;
+                }
+            // A geometry-only publication within the interval waits for the host's next frame (W8.2 coalescing).
+            const uint64_t publishedBefore = target.get()->publishedRevision;
+            if (owner && target.get()->threadId == GetCurrentThreadId() && DeferGeometryOnlyPublication(*target.get(), *owner))
+                return true;
             DrainNativeAccessibilityPublication(*target.get());
+            // A publication a client's query from another thread asked the owner for is counted like the other requests.
+            if (queried && target.get()->publishedRevision != publishedBefore)
+                ++Detail::Work().accessibility.queryPublications;
         }
         return true;
     }
@@ -14691,7 +17082,7 @@ void ErasePendingRichSemanticState(WindowHostAccessibilityTarget& target, size_t
         hint.serial = ++target.pendingSemanticStateSerial;
     hint.sourceRevision  = sourceRevision;
     hint.blockIdentity   = semantic.blockIdentity;
-    hint.bindingRevision = record.controlRichText->bindingRevision;
+    hint.bindingRevision = record.Text().controlRichText->bindingRevision;
     hint.source          = semantic.source;
     hint.role            = semantic.role;
     hint.property        = property;
@@ -14742,7 +17133,7 @@ void FlushRichSemanticStateChanges(WindowHostAccessibilityTarget& target) noexce
         }
         ErasePendingRichSemanticState(target, index); // Consume before any UIA callback can reenter.
         const auto& document = record->RichSemantic();
-        if (document->Syntax()->Revision() != hint.sourceRevision || record->controlRichText->bindingRevision != hint.bindingRevision)
+        if (document->Syntax()->Revision() != hint.sourceRevision || record->Text().controlRichText->bindingRevision != hint.bindingRevision)
             continue; // A later source edit supersedes the action; never match an unrelated spelling.
         const auto elements = document->Elements();
         const auto found    = std::ranges::find_if(elements,
@@ -14823,11 +17214,11 @@ void PruneEmbeddedPropertyChanges(WindowHostAccessibilityTarget& target, const A
 // The composition string a record publishes while its control composes.
 [[nodiscard]] std::optional<std::wstring_view> CompositionText(const AccessibilityControlNavigationSnapshot& record) noexcept
 {
-    if (! record.controlTextCompositionStart || ! record.controlTextCompositionEnd)
+    if (! record.Text().controlTextCompositionStart || ! record.Text().controlTextCompositionEnd)
         return std::nullopt;
-    const std::wstring_view text = record.controlAccessibleText;
-    const size_t start           = (std::min)(record.controlTextCompositionStart.value(), text.size());
-    const size_t end             = std::clamp(record.controlTextCompositionEnd.value(), start, text.size());
+    const std::wstring_view text = record.Text().controlAccessibleText;
+    const size_t start           = (std::min)(record.Text().controlTextCompositionStart.value(), text.size());
+    const size_t end             = std::clamp(record.Text().controlTextCompositionEnd.value(), start, text.size());
     return text.substr(start, end - start);
 }
 
@@ -14835,10 +17226,10 @@ void PruneEmbeddedPropertyChanges(WindowHostAccessibilityTarget& target, const A
 [[nodiscard]] std::wstring_view CommittedCompositionText(const AccessibilityControlNavigationSnapshot& composing,
                                                          const AccessibilityControlNavigationSnapshot& committed) noexcept
 {
-    const std::wstring_view before = composing.controlAccessibleText;
-    const std::wstring_view after  = committed.controlAccessibleText;
-    const size_t start             = (std::min)(composing.controlTextCompositionStart.value_or(0u), before.size());
-    const size_t end               = std::clamp(composing.controlTextCompositionEnd.value_or(start), start, before.size());
+    const std::wstring_view before = composing.Text().controlAccessibleText;
+    const std::wstring_view after  = committed.Text().controlAccessibleText;
+    const size_t start             = (std::min)(composing.Text().controlTextCompositionStart.value_or(0u), before.size());
+    const size_t end               = std::clamp(composing.Text().controlTextCompositionEnd.value_or(start), start, before.size());
     const size_t outside           = before.size() - (end - start);
     if (after.size() < outside || start > after.size())
         return {};
@@ -14880,7 +17271,8 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
         {
             const auto hint     = target.pendingTreeExpansions[index];
             const bool retained = std::ranges::any_of(current->controlNavigationRecords, [&](const AccessibilityControlNavigationSnapshot& record) {
-                return record.controlIdentity == hint.identity && record.treeBindingRevision == hint.binding && record.isTree && record.preparedTreeRows;
+                return record.controlIdentity == hint.identity && record.Tree().treeBindingRevision == hint.binding && record.isTree &&
+                       record.Tree().preparedTreeRows;
             });
             if (! retained)
                 target.pendingTreeExpansions[index] = target.pendingTreeExpansions[--target.pendingTreeExpansionCount];
@@ -14906,8 +17298,14 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
     FlushRichSemanticStateChanges(target);
     if (! connected())
         return;
-    for (const auto& record : current->controlNavigationRecords)
+    // Generations that share their structure are compared by record (W8.2): a record both hold raises nothing, exactly as the
+    // equal record a whole build would make, and the others are compared in the same order as before.
+    const bool sharedStructure = SharesAccessibilityStructure(*previous, *current);
+    for (size_t ordinal = 0u; ordinal < current->controlNavigationRecords.size(); ++ordinal)
     {
+        if (SkipsSharedAccessibilityRecord(*previous, *current, sharedStructure, ordinal))
+            continue;
+        const auto& record = current->controlNavigationRecords[ordinal];
         if (! connected())
             return;
         if (record.controlLifetime.expired())
@@ -14918,26 +17316,29 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
             structureChanged = true;
             continue;
         }
-        if ((before->preparedTreeRows || record.preparedTreeRows) && before->preparedTreeRows != record.preparedTreeRows)
+        if ((before->Tree().preparedTreeRows || record.Tree().preparedTreeRows) && before->Tree().preparedTreeRows != record.Tree().preparedTreeRows)
         {
             structureChanged = true;
-            if (record.isTree && before->isTree && before->preparedTreeRows && record.preparedTreeRows &&
+            if (record.isTree && before->isTree && before->Tree().preparedTreeRows && record.Tree().preparedTreeRows &&
                 ! RaisePreparedTreeExpansionChanges(target, *before, record, connected))
                 return;
         }
         // A tab added, closed, hidden, moved or renamed: the tab control's children changed for clients that hold them.
         if (record.isTabControl && before->isTabControl &&
             ! std::ranges::equal(
-                before->tabItems, record.tabItems, [](const AccessibilityTabItemSnapshotRecord& a, const AccessibilityTabItemSnapshotRecord& b) {
+                before->Tabs().tabItems, record.Tabs().tabItems, [](const AccessibilityTabItemSnapshotRecord& a, const AccessibilityTabItemSnapshotRecord& b) {
             return a.tabId == b.tabId && a.title == b.title;
         }))
             structureChanged = true;
-        if (record.isTree && before->isTree && ! record.preparedTreeRows && ! before->preparedTreeRows)
+        if (record.isTree && before->isTree && ! record.Tree().preparedTreeRows && ! before->Tree().preparedTreeRows)
         {
             // An expansion or a collapse shows or hides rows: the tree's children changed for clients that hold them,
             // and each item that expanded or collapsed says so from its own element.
-            if (! std::ranges::equal(
-                    before->treeItems, record.treeItems, {}, &AccessibilityTreeItemSnapshotRecord::itemId, &AccessibilityTreeItemSnapshotRecord::itemId))
+            if (! std::ranges::equal(before->Tree().treeItems,
+                                     record.Tree().treeItems,
+                                     {},
+                                     &AccessibilityTreeItemSnapshotRecord::itemId,
+                                     &AccessibilityTreeItemSnapshotRecord::itemId))
                 structureChanged = true;
             if (! RaiseTreeExpansionChanges(target, *before, record, connected))
                 return;
@@ -14946,21 +17347,21 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
         }
         if (before->RichSemantic() != record.RichSemantic() || before->RichSemanticRevision() != record.RichSemanticRevision())
             structureChanged = true;
-        const bool nameChanged   = before->controlAccessibleName != record.controlAccessibleName;
-        const bool helpChanged   = before->controlAccessibleHelpText != record.controlAccessibleHelpText;
-        const auto* beforeLabel  = FindSnapshotFormLabel(*previous, before->controlLabelIdentity);
-        const auto* currentLabel = FindSnapshotFormLabel(*current, record.controlLabelIdentity);
-        const bool labelChanged  = (beforeLabel ? beforeLabel->controlIdentity : 0u) != (currentLabel ? currentLabel->controlIdentity : 0u);
-        const bool formChanged   = before->controlAccessibleItemStatus != record.controlAccessibleItemStatus ||
-                                   before->controlRequiredForForm != record.controlRequiredForForm ||
-                                   before->controlDataValidForForm != record.controlDataValidForForm || labelChanged;
-        const bool textChanged   = before->controlAccessibleText != record.controlAccessibleText;
-        const bool valueChanged  = before->controlAccessibleValue != record.controlAccessibleValue;
-        const bool selectionChanged =
-            before->controlTextSelectionStart != record.controlTextSelectionStart || before->controlTextSelectionEnd != record.controlTextSelectionEnd;
+        const bool nameChanged      = before->controlAccessibleName != record.controlAccessibleName;
+        const bool helpChanged      = before->controlAccessibleHelpText != record.controlAccessibleHelpText;
+        const auto* beforeLabel     = FindSnapshotFormLabel(*previous, before->controlLabelIdentity);
+        const auto* currentLabel    = FindSnapshotFormLabel(*current, record.controlLabelIdentity);
+        const bool labelChanged     = (beforeLabel ? beforeLabel->controlIdentity : 0u) != (currentLabel ? currentLabel->controlIdentity : 0u);
+        const bool formChanged      = before->controlAccessibleItemStatus != record.controlAccessibleItemStatus ||
+                                      before->controlRequiredForForm != record.controlRequiredForForm ||
+                                      before->controlDataValidForForm != record.controlDataValidForForm || labelChanged;
+        const bool textChanged      = before->Text().controlAccessibleText != record.Text().controlAccessibleText;
+        const bool valueChanged     = before->controlAccessibleValue != record.controlAccessibleValue;
+        const bool selectionChanged = before->Text().controlTextSelectionStart != record.Text().controlTextSelectionStart ||
+                                      before->Text().controlTextSelectionEnd != record.Text().controlTextSelectionEnd;
         // A conversion can replace the composition string in place, leaving its offsets unchanged.
-        const bool compositionChanged = before->controlTextCompositionStart != record.controlTextCompositionStart ||
-                                        before->controlTextCompositionEnd != record.controlTextCompositionEnd ||
+        const bool compositionChanged = before->Text().controlTextCompositionStart != record.Text().controlTextCompositionStart ||
+                                        before->Text().controlTextCompositionEnd != record.Text().controlTextCompositionEnd ||
                                         CompositionText(*before) != CompositionText(record);
         const auto rangeProperties    = GetRangePropertyChanges(*before, record);
         const bool rangeChanged = record.controlSupportsRangeValue && std::ranges::any_of(rangeProperties, [](const RangePropertyChange& property) noexcept {
@@ -14985,9 +17386,10 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
                 // Test retirement stays on the owner. Embedded delivery occurs later on the work item's MTA;
                 // this hook denotes queue-time publication there, never a foreign-thread control callback.
                 NotifyPropertyEventRaisedForTest(id);
+                RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Property, id, &record.path, record.controlIdentity, &oldValue, &newValue);
             }
         };
-        const auto stringProperty = [&](PROPERTYID id, const std::wstring& oldText, const std::wstring& newText)
+        const auto stringProperty = [&](PROPERTYID id, std::wstring_view oldText, std::wstring_view newText)
         {
             wil::unique_bstr oldValue(SysAllocStringLen(oldText.data(), static_cast<UINT>(oldText.size())));
             wil::unique_bstr newValue(SysAllocStringLen(newText.data(), static_cast<UINT>(newText.size())));
@@ -15050,7 +17452,15 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
                      VariantFromBool(before->controlSelectionItemSelected),
                      VariantFromBool(record.controlSelectionItemSelected));
             if (record.controlSelectionItemSelected && connected() && ! record.controlLifetime.expired())
+            {
                 static_cast<void>(InvokeNativeUia(UiaRaiseAutomationEvent, provider.get(), UIA_SelectionItem_ElementSelectedEventId));
+                RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Automation,
+                                                UIA_SelectionItem_ElementSelectedEventId,
+                                                &record.path,
+                                                record.controlIdentity,
+                                                nullptr,
+                                                nullptr);
+            }
         }
         if (record.controlDisclosureExpanded.has_value() && before->controlDisclosureExpanded.has_value() &&
             record.controlDisclosureExpanded != before->controlDisclosureExpanded)
@@ -15066,9 +17476,17 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
             property(UIA_HasKeyboardFocusPropertyId, VariantFromBool(before->controlHasFocus), VariantFromBool(record.controlHasFocus));
         }
         if (connected() && ! record.controlLifetime.expired() && record.controlSupportsText && textChanged)
+        {
             static_cast<void>(InvokeNativeUia(UiaRaiseAutomationEvent, provider.get(), UIA_Text_TextChangedEventId));
+            RecordAccessibilityEventForTest(
+                AccessibilityRaisedEventKindForTest::Automation, UIA_Text_TextChangedEventId, &record.path, record.controlIdentity, nullptr, nullptr);
+        }
         if (connected() && ! record.controlLifetime.expired() && record.controlSupportsText && selectionChanged)
+        {
             static_cast<void>(InvokeNativeUia(UiaRaiseAutomationEvent, provider.get(), UIA_Text_TextSelectionChangedEventId));
+            RecordAccessibilityEventForTest(
+                AccessibilityRaisedEventKindForTest::Automation, UIA_Text_TextSelectionChangedEventId, &record.path, record.controlIdentity, nullptr, nullptr);
+        }
         if (connected() && ! record.controlLifetime.expired() && record.controlSupportsText && compositionChanged)
         {
             // UiaRaiseTextEditTextChangedEvent: Composition carries the part of the composition string that changed,
@@ -15103,13 +17521,25 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
                 wil::unique_bstr text(SysAllocStringLen(changedText.data(), static_cast<UINT>(changedText.size())));
                 LONG index = 0;
                 if (changed && text && SUCCEEDED(SafeArrayPutElement(changed.get(), &index, text.get())))
+                {
                     static_cast<void>(InvokeNativeUia(UiaRaiseTextEditTextChangedEvent, provider.get(), change, changed.get()));
+                    VARIANT changedValue{};
+                    changedValue.vt      = VT_BSTR;
+                    changedValue.bstrVal = text.get();
+                    RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Automation,
+                                                    UIA_TextEdit_TextChangedEventId,
+                                                    &record.path,
+                                                    record.controlIdentity,
+                                                    nullptr,
+                                                    &changedValue);
+                }
             }
         }
     }
     if (connected() && structureChanged)
     {
         QueueStructureInvalidation(target);
+        RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Structure, StructureChangeType_ChildrenInvalidated, nullptr, 0u, nullptr, nullptr);
     }
     if (target.embedded && connected() && changes.focusMoved && target.snapshot.load(std::memory_order_acquire) == current && current->focusedFragment)
     {
@@ -15117,7 +17547,17 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
         wil::com_ptr_nothrow<IRawElementProviderFragment> focused;
         wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
         if (fragmentRoot && SUCCEEDED(fragmentRoot->GetFocus(focused.put())) && focused && SUCCEEDED(focused.query_to(provider.put())) && connected())
+        {
             static_cast<void>(InvokeNativeUia(UiaRaiseAutomationEvent, provider.get(), UIA_AutomationFocusChangedEventId));
+            const AccessibilityFocusedFragmentSnapshot& fragment              = current->focusedFragment.value();
+            const AccessibilityControlNavigationSnapshot* const focusedRecord = FindControlNavigationRecord(*current, fragment.path);
+            RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Focus,
+                                            UIA_AutomationFocusChangedEventId,
+                                            &fragment.path,
+                                            focusedRecord ? focusedRecord->controlIdentity : 0u,
+                                            nullptr,
+                                            nullptr);
+        }
     }
     if (connected())
         RaiseSelectionEvents(target, target.hwnd, changes.selections);
@@ -15127,8 +17567,13 @@ HRESULT FlushNativeAccessibilitySnapshot(WindowHostAccessibilityTarget& target) 
 {
     if (target.embedded || target.threadId != GetCurrentThreadId() || target.publishing || target.publishedRevision == target.dirtyRevision)
         return S_FALSE;
-    target.publishing = true;
-    const auto finish = wil::scope_exit([&] { target.publishing = false; });
+    target.publishing     = true;
+    const bool outerBuild = std::exchange(g_buildingNativeAccessibilitySnapshot, true);
+    const auto finish     = wil::scope_exit([&]
+    {
+        g_buildingNativeAccessibilitySnapshot = outerBuild;
+        target.publishing                     = false;
+    });
     try
     {
         // A caption callback can replace the root. Retry once; never publish its predecessor.
@@ -15253,14 +17698,21 @@ HRESULT EmbeddedHost::AttachAccessibility(std::shared_ptr<EmbeddedAccessibilityS
     auto* target = new (std::nothrow) WindowHostAccessibilityTarget(nullptr, &_host);
     if (! target)
         return E_OUTOFMEMORY;
-    target->embedded                           = true;
+    target->embedded = true;
+    ResetAccessibilityRecordMarks(_host);
     target->embeddedOwner                      = this;
     target->runtimeId                          = runtimeId;
     target->rootLifetime                       = GetControlLifetimeToken(*_host.GetRoot());
     target->site                               = std::move(site);
     EmbeddedAccessibilityAccess::Target(_host) = target;
-    const HRESULT hr                           = UpdateAccessibility(placement);
-    if (hr != S_OK)
+    // A model callback during the first update may disconnect this attachment and attach another, which then stays: only the
+    // target this call registered is disconnected. The reference held here keeps its address from being reused meanwhile.
+    static_cast<void>(target->AddRef());
+    constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
+    const wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(target);
+    ControlHost* const host = &_host;
+    const HRESULT hr        = UpdateAccessibility(placement);
+    if (hr != S_OK && target->host.load(std::memory_order_acquire) == host && EmbeddedAccessibilityAccess::Target(*host) == target)
         DisconnectAccessibility();
     return hr;
 }
@@ -15272,34 +17724,54 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
         return S_FALSE;
     if (target->threadId != GetCurrentThreadId())
         return RPC_E_WRONG_THREAD;
-    const auto& box = placement.viewport;
+    if (target->publishing)
+        return S_FALSE; // A provider or model callback cannot publish recursively on the same target.
+    // A model callback during the publication may disconnect the attachment, whose release would free a target no provider
+    // holds: the update keeps its own reference until it returns.
+    static_cast<void>(target->AddRef());
+    constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
+    const wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(target);
+    ControlHost* const host  = &_host;
+    const auto stillAttached = [target, host]() noexcept
+    { return target->host.load(std::memory_order_acquire) == host && EmbeddedAccessibilityAccess::Target(*host) == target; };
+    // A deferred geometry-only publication keeps the view's animation request due only while this update deferred it again
+    // (W8.2): an update that published it, or that returns for any other reason (nobody listens or asked, input not coherent,
+    // a failure, a detach from a callback), leaves no request due with nothing to publish. Its marks stay for the next one.
+    bool deferredAgain       = false;
+    auto endDeferral         = wil::scope_exit([host, &stillAttached, &deferredAgain]() noexcept
+    {
+        if (! deferredAgain && stillAttached())
+            if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*host))
+                marks->geometryDeferred = false;
+    });
+    const bool geometryWaits = AccessibilityGeometryWakeDueTickMs(*host).has_value();
+    const auto& box          = placement.viewport;
     if (! std::isfinite(box.left) || ! std::isfinite(box.top) || ! std::isfinite(box.width) || ! std::isfinite(box.height) || box.width <= 0 ||
         box.height <= 0 || box.left < LONG_MIN || box.top < LONG_MIN || box.left + box.width > LONG_MAX || box.top + box.height > LONG_MAX)
         return E_INVALIDARG;
     if (! InputIsCoherent(false) || ! target->ResolveHost())
         return S_FALSE;
-    if (std::abs(box.width - _host._widthPx) > 0.01 || std::abs(box.height - _host._heightPx) > 0.01)
+    if (std::abs(box.width - host->_widthPx) > 0.01 || std::abs(box.height - host->_heightPx) > 0.01)
         return E_INVALIDARG;
     const auto preparation = PreparationCount(); // Not GetStatistics(): it walks the whole tree.
-    // Raises the events of target's snapshot against `previous` with the changes the publish computed. A client callback during
-    // the raise may disconnect the target: the reference kept here lets the caller read whether it is still this view's.
-    const auto raise = [this](WindowHostAccessibilityTarget& raised,
-                              const std::shared_ptr<const AccessibilitySnapshot>& previous,
-                              const WindowHostSnapshotChanges& changes) noexcept
+    // The update retains the target if a client disconnects it while an event is delivered.
+    const auto raise = [&stillAttached](WindowHostAccessibilityTarget& raised,
+                                        const std::shared_ptr<const AccessibilitySnapshot>& previous,
+                                        const WindowHostSnapshotChanges& changes) noexcept
     {
-        static_cast<void>(raised.AddRef());
-        raised.embeddedRaising = true;
+        const bool alreadyRaising = std::exchange(raised.embeddedRaising, true);
         RaiseAccessibilitySnapshotChanges(raised, previous, changes);
-        raised.embeddedRaising = false;
-        const bool attached    = EmbeddedAccessibilityAccess::Target(_host) == &raised;
-        static_cast<void>(raised.Release());
-        return attached;
+        raised.embeddedRaising = alreadyRaising;
+        return stillAttached();
     };
     try
     {
         // A first request built a recorded update while a client listened and raised nothing on its provider call's stack:
         // the events it owes, from the event baseline to the snapshot it published, are raised here, before anything else.
         bool raisedOwed = false;
+        ReleaseUnheardEmbeddedBaseline(*target); // Nobody listens any more: nothing is owed, and the baseline is the published generation.
+        if (! stillAttached())
+            return S_FALSE;
         if (std::exchange(target->embeddedRaisePending, false))
         {
             const auto published = target->snapshot.load(std::memory_order_acquire);
@@ -15314,15 +17786,18 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
                 }
                 target->eventBaseline = published;
                 raisedOwed            = true;
-                if (! raise(*target, baseline, owed))
+                if (! raise(*target, baseline, owed) || target->snapshot.load(std::memory_order_acquire) != published)
+                {
+                    endDeferral.release(); // A replacement or a nested publication owns its own geometry now.
                     return S_OK;
+                }
             }
         }
         const auto& latest      = target->embeddedPublicationDeferred ? target->deferredPlacement : target->placement;
         const auto& previousBox = latest.viewport;
         if (target->snapshot.load(std::memory_order_acquire) && target->preparation == preparation && previousBox.left == box.left &&
             previousBox.top == box.top && previousBox.width == box.width && previousBox.height == box.height &&
-            latest.hasKeyboardFocus == placement.hasKeyboardFocus)
+            latest.hasKeyboardFocus == placement.hasKeyboardFocus && ! geometryWaits)
             return raisedOwed ? S_OK : S_FALSE;
         // Until a client requests a provider of this view, and while no client of the desktop listens, a changed update only
         // records its preparation and placement: no snapshot is built. The first update (attachment) builds, and so does an
@@ -15334,18 +17809,46 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
             target->embeddedPublicationDeferred = true;
             return S_OK;
         }
+        // A geometry-only publication within the interval waits for a later update (W8.2 coalescing): the view's animation
+        // request asks the application back on its next frame. The preparation stays unrecorded, so that update publishes.
+        target->publishing        = true;
+        auto finish               = wil::scope_exit([target]() noexcept { target->publishing = false; });
+        const auto before         = target->snapshot.load(std::memory_order_acquire);
+        const auto publishedPlace = target->placement; // The placement of the snapshot published now.
+        const bool deferredBefore = target->embeddedPublicationDeferred;
+        target->placement         = placement;
+        const bool defer          = DeferGeometryOnlyPublication(*target, *host);
+        if (! stillAttached())
+            return S_FALSE;
+        if (defer)
+        {
+            target->placement = publishedPlace;
+            deferredAgain     = true;
+            return S_OK;
+        }
         target->embeddedPublicationDeferred = false;
         // The events raised here cover everything since the last update, including what a publication between the two
         // (an uncached GetItem row) already showed: it diffs against the event baseline, not the latest snapshot.
         const auto previous = target->eventBaseline ? target->eventBaseline : target->snapshot.load(std::memory_order_acquire);
-        target->placement   = placement;
         // The publish diffs the selections against `previous` while clients listen.
-        const WindowHostSnapshotChanges changes = PublishWindowHostAccessibilitySnapshot(*target, _host);
-        if (FAILED(changes.result))
-            return changes.result;
+        const WindowHostSnapshotChanges changes = PublishWindowHostAccessibilitySnapshot(*target, *host);
+        target->publishing                      = false;
+        finish.release();
+        // A model callback during the build disconnected this attachment (and may have attached another): neither is written.
+        if (! stillAttached())
+            return FAILED(changes.result) ? changes.result : S_FALSE;
+        // Nothing published (a failure, or a build a model callback superseded): the snapshot that stays published keeps its
+        // placement, the preparation stays unrecorded so the next update builds again, and no event is owed.
+        if (FAILED(changes.result) || target->snapshot.load(std::memory_order_acquire) == before)
+        {
+            target->placement                   = publishedPlace;
+            target->embeddedPublicationDeferred = deferredBefore;
+            return FAILED(changes.result) ? changes.result : S_FALSE;
+        }
         target->preparation = preparation;
         // Before raising: a client callback during the raise may disconnect and destroy the target.
         target->eventBaseline = target->snapshot.load(std::memory_order_acquire);
+        endDeferral.release(); // Publication cleared its marks. Event callbacks can now publish or defer newer work.
         static_cast<void>(raise(*target, previous, changes));
         return S_OK;
     }
@@ -15385,11 +17888,13 @@ void EmbeddedHost::DisconnectAccessibility() noexcept
         return;
     const Failure::Scope failureScope;
     EmbeddedAccessibilityAccess::Target(_host) = nullptr;
-    target->embeddedOwner                      = nullptr;
+    ResetAccessibilityRecordMarks(_host); // W8.2: no mark outlives the attachment
+    target->embeddedOwner = nullptr;
     target->host.store(nullptr, std::memory_order_release);
     target->snapshot.store(nullptr, std::memory_order_release);
     target->eventBaseline.reset();
     target->diffBaseline.reset();
+    ResetAccessibilityTargetPendingPublication(*target);
     target->site.reset();
     std::shared_ptr<AccessibilityPropertyRegistration> structureRegistration;
     std::vector<AccessibilityPendingProperty> properties;
@@ -15547,6 +18052,9 @@ bool DebugSetAccessibilityMutationInterestForTest(HWND hwnd, std::optional<bool>
     wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> retained(AcquireWindowHostAccessibilityTarget(hwnd));
     if (! retained || retained.get()->embedded || retained.get()->threadId != GetCurrentThreadId() || ! retained.get()->ResolveHost())
         return false;
+    // The interest decision changes: marks no longer wait on a decision made under the old one (W8.2).
+    if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*retained.get()->ResolveHost()))
+        marks->dormant = false;
     auto& interestOverride = g_accessibilityMutationInterestOverride;
     if (! interested.has_value())
     {
@@ -15574,6 +18082,196 @@ std::optional<bool> DebugGetAccessibilitySystemListenersForTest() noexcept
 uint64_t DebugGetAccessibilitySnapshotBuildCountForTest() noexcept
 {
     return g_accessibilitySnapshotBuildCount.load(std::memory_order_relaxed);
+}
+
+uint64_t DebugGetAccessibilityPublicationCountForTest() noexcept
+{
+    return g_accessibilityPublicationCount.load(std::memory_order_relaxed);
+}
+
+void DebugSetAccessibilityEventRecorderForTest(AccessibilityEventRecorderForTest recorder, void* context) noexcept
+{
+    if (! recorder)
+    {
+        g_accessibilityEventRecorder.store(nullptr, std::memory_order_release);
+        g_accessibilityEventRecorderContext.store(nullptr, std::memory_order_release);
+        return;
+    }
+    g_accessibilityEventRecorderContext.store(context, std::memory_order_release);
+    g_accessibilityEventRecorder.store(recorder, std::memory_order_release);
+}
+
+void DebugSetAccessibilityWholePublicationForTest(bool whole) noexcept
+{
+    g_accessibilityWholePublicationForTest.store(whole, std::memory_order_release);
+}
+
+void DebugSetAccessibilityLegacyRecordReadsForTest(bool legacy) noexcept
+{
+    g_accessibilityLegacyRecordReadsForTest.store(legacy, std::memory_order_relaxed);
+}
+
+AccessibilityRecordBytesForTest DebugGetAccessibilityRecordBytesForTest() noexcept
+{
+    return {sizeof(AccessibilityControlNavigationSnapshot),
+            sizeof(AccessibilityTextRecord),
+            sizeof(AccessibilityRangeRecord),
+            sizeof(AccessibilityGridRecord),
+            sizeof(AccessibilityTreeRecord),
+            sizeof(AccessibilityTabRecord)};
+}
+
+void DebugSetAccessibilityIncrementalVerificationForTest(bool verify) noexcept
+{
+    g_accessibilityIncrementalVerificationForTest.store(verify, std::memory_order_release);
+}
+
+bool DebugGetAccessibilityIncrementalVerificationForTest() noexcept
+{
+    return g_accessibilityIncrementalVerificationForTest.load(std::memory_order_acquire);
+}
+
+void DebugGetAccessibilityIncrementalVerificationTotalsForTest(uint64_t& verified, uint64_t& mismatches) noexcept
+{
+    verified   = g_accessibilityIncrementalVerificationTotal.load(std::memory_order_relaxed);
+    mismatches = g_accessibilityIncrementalMismatchTotal.load(std::memory_order_relaxed);
+}
+
+uint64_t DebugGetAccessibilityIncrementalVerificationCountForTest() noexcept
+{
+    return g_accessibilityIncrementalVerificationCount.load(std::memory_order_relaxed);
+}
+
+uint64_t DebugGetAccessibilityIncrementalMismatchCountForTest() noexcept
+{
+    return g_accessibilityIncrementalMismatchCount.load(std::memory_order_relaxed);
+}
+
+std::wstring DebugGetAccessibilityFirstIncrementalMismatchForTest()
+{
+    return g_accessibilityFirstIncrementalMismatch;
+}
+
+std::wstring DebugGetAccessibilityFirstProgramMismatchForTest()
+{
+    return g_accessibilityFirstProgramMismatch;
+}
+
+void DebugResetAccessibilityIncrementalVerificationForTest() noexcept
+{
+    g_accessibilityIncrementalMismatchCount.store(0u, std::memory_order_relaxed);
+    g_accessibilityIncrementalVerificationCount.store(0u, std::memory_order_relaxed);
+    g_accessibilityFirstIncrementalMismatch.clear();
+}
+
+std::shared_ptr<const void> DebugHoldAccessibilitySnapshotForTest(ControlHost& host) noexcept
+{
+    if (HWND const hwnd = host.GetHwnd())
+    {
+        const std::scoped_lock lock(GetAccessibilityTargetMutex());
+        if (auto* const target = FindRegisteredAccessibilityTarget(hwnd); target && target->host.load(std::memory_order_acquire) == &host)
+            return target->snapshot.load(std::memory_order_acquire);
+        return nullptr;
+    }
+    auto* const target = static_cast<WindowHostAccessibilityTarget*>(EmbeddedAccessibilityAccess::Target(host));
+    return target ? std::shared_ptr<const void>(target->snapshot.load(std::memory_order_acquire)) : nullptr;
+}
+
+AccessibilityHeldGenerationsForTest DebugGetAccessibilityHeldGenerationsForTest(ControlHost& host)
+{
+    AccessibilityHeldGenerationsForTest held;
+    auto* const target = static_cast<WindowHostAccessibilityTarget*>(EmbeddedAccessibilityAccess::Target(host));
+    if (! target)
+        return held;
+    held.current       = target->snapshot.load(std::memory_order_acquire);
+    held.eventBaseline = target->eventBaseline;
+    held.diffBaseline  = target->diffBaseline;
+    {
+        const std::scoped_lock lock(target->structureNotificationMutex);
+        held.structureNotification = target->structureNotificationSnapshot;
+    }
+    return held;
+}
+
+uint64_t DebugGetAccessibilityGenerationBytesForTest(const std::shared_ptr<const void>& held) noexcept
+{
+    const auto* const snapshot = static_cast<const AccessibilitySnapshot*>(held.get());
+    return snapshot ? AccessibilitySnapshotHeapBytes(*snapshot) : 0u;
+}
+
+AccessibilityGenerationBreakdownForTest DebugGetAccessibilityGenerationBreakdownForTest(const std::shared_ptr<const void>& held) noexcept
+{
+    AccessibilityGenerationBreakdownForTest parts;
+    const auto* const snapshot = static_cast<const AccessibilitySnapshot*>(held.get());
+    if (! snapshot)
+        return parts;
+    parts.total             = AccessibilitySnapshotHeapBytes(*snapshot);
+    parts.rectangles        = snapshot->pointHitRecords.HeapBytes() + snapshot->scrollScopes.HeapBytes();
+    parts.paths             = snapshot->controlRecordsByPath.HeapBytes();
+    parts.addressAndOrdinal = snapshot->controlsByAddress.HeapBytes() + snapshot->pointHitsByFragment.HeapBytes() + snapshot->semanticControlOrder.HeapBytes();
+    parts.labelIndex        = snapshot->labelLinks.HeapBytes();
+    for (const AccessibilityControlNavigationSnapshot& record : snapshot->controlNavigationRecords)
+        parts.strings += AccessibilityStringBytes(record.controlAccessibleName) + AccessibilityStringBytes(record.controlAccessibleHelpText) +
+                         AccessibilityStringBytes(record.controlAccessibleItemStatus) + AccessibilityStringBytes(record.controlAutomationId);
+    const uint64_t others = parts.rectangles + parts.paths + parts.addressAndOrdinal + parts.labelIndex + parts.strings;
+    parts.records         = parts.total > others ? parts.total - others : 0u; // the records, their parts, spine and chunks, the snapshot object
+    return parts;
+}
+
+void DebugDescribeAccessibilitySnapshotForTest(const std::shared_ptr<const void>& held, std::vector<std::wstring>& lines)
+{
+    lines.clear();
+    const auto* const snapshot = static_cast<const AccessibilitySnapshot*>(held.get());
+    if (! snapshot)
+        return;
+    for (const AccessibilityControlNavigationSnapshot& record : snapshot->controlNavigationRecords)
+        lines.push_back(std::format(
+            L"{}|{}|{}|{}", record.controlAccessibleName, record.controlAccessibleValue.View(), record.Range().controlRangeValue, record.controlHasFocus));
+    // The window rectangles clients read (W8.3: resolved through the scroll scopes); one scrolled or clipped out of view is none.
+    for (const AccessibilityPointHitSnapshot& hit : snapshot->pointHitRecords)
+        if (const std::optional<D2D1_RECT_F> rect = ResolveAccessibilityHitRect(*snapshot, hit))
+            lines.push_back(std::format(L"hit {:.2f},{:.2f},{:.2f},{:.2f}", rect->left, rect->top, rect->right, rect->bottom));
+}
+
+std::shared_ptr<const void> DebugBuildUnpublishedAccessibilitySnapshotForTest(ControlHost& host, uint64_t& reportedBytes)
+{
+    reportedBytes      = 0u;
+    auto* const target = static_cast<WindowHostAccessibilityTarget*>(EmbeddedAccessibilityAccess::Target(host));
+    if (! target)
+        return nullptr;
+    HRESULT failure = S_OK;
+    auto snapshot   = BuildWholeAccessibilitySnapshot(*target, host, target->dirtyRevision, {}, false, failure);
+    if (! snapshot)
+        return nullptr;
+    snapshot->controlNavigationRecords.Seal();
+    reportedBytes = AccessibilitySnapshotHeapBytes(*snapshot);
+    return snapshot;
+}
+std::shared_ptr<const void> DebugMakeEmptyAccessibilityRecordForTest()
+{
+    return std::make_shared<const AccessibilityControlNavigationSnapshot>();
+}
+
+size_t DebugReadAccessibilityRecordPartsForTest(const std::shared_ptr<const void>& record) noexcept
+{
+    const auto* const held = static_cast<const AccessibilityControlNavigationSnapshot*>(record.get());
+    if (! held)
+        return 0u;
+    return held->Text().controlTextSelectionBoundsDip.size() + held->Grid().gridRows.size() + held->Tree().treeItems.size() + held->Tabs().tabItems.size() +
+           (held->Range().controlRangeMaximum != 0.0 ? 1u : 0u);
+}
+
+size_t DebugCountSharedAccessibilityRecordsForTest(const std::shared_ptr<const void>& first, const std::shared_ptr<const void>& second) noexcept
+{
+    const auto* const a = static_cast<const AccessibilitySnapshot*>(first.get());
+    const auto* const b = static_cast<const AccessibilitySnapshot*>(second.get());
+    if (! a || ! b || a->controlNavigationRecords.size() != b->controlNavigationRecords.size())
+        return 0u;
+    size_t shared = 0u;
+    for (size_t ordinal = 0u; ordinal < a->controlNavigationRecords.size(); ++ordinal)
+        if (a->controlNavigationRecords.SameRecord(b->controlNavigationRecords, ordinal))
+            ++shared;
+    return shared;
 }
 
 uint32_t DebugGetAccessibilityUiActionExecutionCountForTest() noexcept
@@ -15840,7 +18538,7 @@ size_t DebugCountAccessibilityIndexMismatchesForTest(HWND hwnd) noexcept
         {
             if (SnapshotPointHitMatchesFragment(hit, key.kind, key.path, treeVisibleIndex, gridRowId, gridColumnIndex))
             {
-                expected = hit.hitRectDip;
+                expected = ResolveAccessibilityHitRect(*snapshot, hit);
                 break;
             }
         }

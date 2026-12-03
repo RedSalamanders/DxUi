@@ -776,6 +776,67 @@ void TestTooltipPendingOriginMovesDoNotInvalidateEmbeddedHost()
 using DxUi::Detail::WorkCounters;
 using DxUi::Detail::WorkCounterScope;
 
+void TestTooltipLayerStopsAfterPreparationDetachesIt()
+{
+    using namespace DxUi;
+
+    GraphicsFixture gpu;
+    RequireSucceeded(gpu.Create(), "create the tooltip reentry WARP device");
+    std::shared_ptr<GraphicsDevice> pool;
+    RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), pool), "share the tooltip reentry graphics");
+
+    for (const bool hide : {false, true})
+    {
+        const WorkCounterScope work;
+        auto root         = std::make_unique<Panel>();
+        auto* const layer = root->AddChild<TooltipLayer>();
+        layer->SetVisible(false);
+        std::unique_ptr<Control> detached;
+
+        struct State
+        {
+            Panel* root;
+            const WorkCounterScope* work;
+            std::unique_ptr<Control>* detached;
+            uint64_t invalidationsAtDetach = 0u;
+            bool armed                     = false;
+        } state{root.get(), &work, &detached};
+
+        EmbeddedHost view;
+        const auto requestPreparation = [](void* context) noexcept
+        {
+            auto& current = *static_cast<State*>(context);
+            if (std::exchange(current.armed, false))
+            {
+                *current.detached             = current.root->TakeChild(0u);
+                current.invalidationsAtDetach = current.work->Delta().frame.invalidations;
+            }
+        };
+        RequireSucceeded(view.Attach(pool, StoppedTestClock({.context = &state, .requestPreparation = requestPreparation})), "attach the tooltip reentry view");
+        ControlHost& host = view.Controls();
+        host.SetRoot(std::move(root));
+        const auto origin           = D2D1::Point2F(40.0f, 50.0f);
+        constexpr uint64_t hideTick = 100u;
+        if (hide)
+        {
+            Require(layer->SetTooltip(L"Visible help", origin), "show the layer before scheduling its hide");
+            Require(layer->BeginHideDelay(0u, hideTick), "schedule the layer's hide");
+        }
+        RequireSucceeded(view.Prepare(320u, 180u), "prepare before arming the reentrant callback");
+        Require(! view.NeedsPreparation(), "the layer's next invalidation can request preparation");
+        state.armed = true;
+
+        if (hide)
+            static_cast<void>(layer->Tick(host, hideTick));
+        else
+            Require(! layer->Inspect(L"Inspectable help", origin), "inspection stops when preparation removes the layer");
+
+        Require(detached.get() == layer, "the preparation callback detached and retained the original layer");
+        Require(! layer->IsInspecting(), "the detached layer did not enter inspection mode");
+        Require(work.Delta().frame.invalidations == state.invalidationsAtDetach, "the detached layer did not further invalidate its old host");
+    }
+}
+
 // A control whose Tick runs a test's function, so a test can act on the tooltip from inside a wake.
 class TooltipTickProbe final : public DxUi::Control
 {
@@ -1627,6 +1688,7 @@ void RunTooltipTests()
     DXUI_RUN_TEST(TestPassiveSupplementalTooltipUsesHostHitTestingDelayLifetimeAndClickThrough);
     DXUI_RUN_TEST(TestTooltipPendingOriginMovesDoNotInvalidateNativeHost);
     DXUI_RUN_TEST(TestTooltipPendingOriginMovesDoNotInvalidateEmbeddedHost);
+    DXUI_RUN_TEST(TestTooltipLayerStopsAfterPreparationDetachesIt);
     DXUI_RUN_TEST(TestTooltipDeadlinesFollowTheWaitingModes);
     DXUI_RUN_TEST(TestTooltipDeadlinesAreSafeAcrossLifetimeChanges);
     DXUI_RUN_TEST(TestTooltipDeadlinesOnHiddenHosts);

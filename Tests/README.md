@@ -127,6 +127,11 @@ UI-thread cycles and late-read GPU timestamps, equivalence against 3%/5% margins
 `DxUi.EmbeddedTests.exe --test-frame-timing` checks its native mechanics on WARP and runs in the ordinary `Embedded`
 suite; `Tools/tests/Test-FrameTiming.ps1` checks its statistics and machine-state restoration with fakes. Neither
 supplies a timing value or a calibration.
+`performance-attribution.ps1` runs the hardware attribution method (plan `W0.7`: timing, phases and sampling passes per
+fixture, size and frame, and the window host's `Present`); see [performance](../docs/performance.md#where-a-frames-time-goes).
+`DxUi.EmbeddedTests.exe --test-frame-attribution` checks its native mechanics on WARP (module classes, every pass on
+`FX5`, wrapped-call time inside preparation, samples inside a frame's work) and runs in the ordinary `Embedded` suite;
+`Tools/tests/Test-FrameAttribution.ps1` checks its summaries, the decision reading and the runner's admissions with fakes.
 UIA client regressions fail a quiet-wait timeout and retain client/provider timelines for the unchanged Grid selection
 case. A quiet interval and a passing repeat do not establish the cause of a previously delayed event.
 The shared UIA client's owner waits wake for incoming COM messages with a bounded message wait. Sender caching and
@@ -337,7 +342,10 @@ interactive entry points, both under the desktop lease and only after the person
 The runner fails, and writes no receipt, when the activation was blocked (the application window cannot take the
 foreground; a popup that is 1 by 1 pixels, differs from its layout rectangle, or is not the foreground window with focus
 and capture) or when the person's input reached the menu (a hovered row, an unexpected keyboard row, a dismissed menu).
-It never moves the pointer. The run sheet is
+It never moves the pointer. A popup is a paced native host (W3.6): every step renders its popup within the step, an open
+on the new popup's first credit and each keyboard step on the credit the runner takes before the step, outside its counters
+(`DebugWaitForContextMenuPopupFrameCreditForTest`), so the popup's `WM_PAINT` never defers to a paced frame; a run in
+which a step deferred a popup paint or a keyboard step rendered nothing fails as unmeasured. The run sheet is
 [`Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md`](../Measurements/PerformanceAndMotion_2026-11-13/FX4/README.md).
 
 **Building a declared fixture.** Every fixture already has its header and catalog line, so fixtures built at the same
@@ -429,11 +437,61 @@ sense of a `receiptOnly` variant (its receipt command runs it, the determinism g
 `FX13` application on a WARP `WindowHost` shown without activation off every monitor, and stamps its entry and its first
 present from the trace provider's test sink; the presented image must show a drawn frame. Its numbers are never a verdict.
 
+Every memory sample of both runners carries a heap walk (`Support.Tests.HeapWalk.h`, plan item `W9.5`): live, listed
+free, free-but-committed, committed and reserved heap bytes, taken after a sweep of the run's resource tracker, with the
+unswept walk beside each phase sample. Ordinary samples walk the process heap. A test may also admit a private serialized
+heap it owns. The probe lists the other heaps as skipped and records walk faults, bounds and errors.
+Every sample and every walk between samples carries those counts, whether
+a debugger was attached and the identity of the skipped heaps. It is advisory, like private bytes, and never compared by
+the determinism gate. The heap gate is judged on the hardware adapter and its memory figures are printed verdicts that fail
+no test; WARP's are recorded, not judged. What fails a test and the commands below is a measurement that is not valid: a
+walk that faulted, was bounded or failed, more heaps than the probe lists, a debugger attached, or a set of skipped heaps
+that changed during the run (from the device stack on, for the window children).
+The heap retention gates ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.5/README.md)):
+
+```powershell
+./.build/x64/Release/DxUi.EmbeddedTests.exe --test-heap-retention                       # probe validation, FX9 and FX3 growth after warm-up (WARP)
+./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX9 # one fixture per process, as a receipt with its heap trace
+./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX9 TableLimit=64 # experiment: a smaller host layout table
+./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX5 RegionKeep # any embedded fixture; baseline: region paints release nothing (before W9.5)
+./.build/x64/Release/DxUi.ControlTests.exe --fixture-receipt FX1 <out.json> RegionKeep  # the window host's receipt with the same baseline
+./.build/x64/Release/DxUi.EmbeddedTests.exe --heap-retention-receipt Hardware <directory> FX11 DerivedBox # baseline: Tree rows' text boxes sized from moved positions (before the stable box); RegionKeep+DerivedBox combines both
+./.build/x64/Release/DxUi.ControlTests.exe --fixture-receipt FX11 <out.json> DerivedBox  # the window host's receipt with the same baseline
+./.build/x64/Release/DxUi.EmbeddedTests.exe --grid-hide-release Hardware Runs FX9          # the Grid cell probe's swept hide figure
+./.build/x64/Release/DxUi.ControlTests.exe --heap-retention <out.json> 5 5 --no-activate   # fresh FX13 window processes, hardware and WARP
+./.build/x64/Release/DxUi.ControlTests.exe --heap-retention-bare <out.json> 5 5 --no-activate # attribution: a device stack without DxUi, released and created again twice
+```
+
+The last command starts each child as `--heap-retention-child`; process entry is recorded by the first statement of the
+runner's `wmain`, before any DxUi call. The children's windows are shown off every monitor with `SW_SHOWNOACTIVATE` and
+hidden with `SW_HIDE`, under the activation guard, as the `W9.2` video memory tests do.
+
 The ordinary Embedded and Rendering suites run the self-tests and the determinism gate. The receipt script records
 provenance (source commit and dirty flag, build profile, compiler, OS build, adapter and driver or WARP version, display
 refresh rates, power plan and a host-idle observation), changes nothing on the machine, never overwrites a receipt
 without `-Replace`, and regenerates the fixture directory's README. Timing fields stay "not measured" unless
 `-TimingReceipt` names a hardware calibration or comparison from `performance-timing.ps1`.
+
+**Presentation-mode comparison (`W0.9`).** `FX5` (its window form: `ComplexUiScene::BuildRoot` under the host's own `ControlHost`, the
+definition still embedded-only) and `FX1`'s multiline page, read as the text-heavy page, run on a `WindowHost` in `HwndSwapChain` and in
+`CompositionSwapChain`, on WARP and on the default hardware adapter. `DxUi.ControlTests.exe --presentation-modes <out.json> <FX5|FX1>
+Warp|Hardware hwnd-first|composition-first <timing frames> <judged 0|1>` runs one case in one process (both modes, each on a fresh thread
+through `OpenWindowFixtureSession`, the one `WindowInstance` the fixture runners use, in a non-activating off-screen window), and
+`performance-presentation.ps1` runs every case in both orders, adds provenance and writes
+`Measurements/PerformanceAndMotion_2026-11-13/W0.9/presentation-mode.json` (checked by `Tools/PresentationModes.psm1`, tested by
+`Tools/tests/Test-PresentationModes.ps1`). Pixels come from the presented image (`Support.Tests.PresentedWindowCapture.h`): the alpha every pixel
+presents is recovered exactly from the window read over a black and over a white backdrop, and the capture is calibrated each run against the
+back buffer. Counters and pixels decide; frame time and input to present are recorded and marked "not judged, machine busy" unless the
+script runs with `-Judged`, which takes at least 1,000 frames per mode and only when the idle preflight of the W0.2 harness admits the host.
+The script never runs `performance-timing.ps1`, never switches the power plan and shows nothing that takes focus. A monitor move that changes
+DPI and a remote session cannot be driven from the test program: the receipt lists them as not run with the manual steps, and its DPI case is
+the host's `WM_DPICHANGED` seam, labelled a simulation.
+
+```powershell
+./performance-presentation.ps1                                   # the receipt: both adapters, both fixtures, both orders (timing not judged)
+./performance-presentation.ps1 -Adapter Hardware -Judged -TimingFrames 2000 -OutputRoot Measurements/PerformanceAndMotion_2026-11-13/W0.9/judged -Replace   # a quiet machine
+./test.ps1 -Suites WindowHost -Tests TestPresentationModeComparisonOnWarp,TestPresentationModeComparisonOnHardware
+```
 
 Generated output is retained per invocation under `.build/evidence/test-runs/<id>/payload`. Read the
 [retention contract](../Specs/Testing/Testing_RunEvidence.md) for failed/interrupted runs and verification.

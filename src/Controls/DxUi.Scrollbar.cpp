@@ -66,8 +66,12 @@ void UpdateScrollbarAnimation(
     const ScrollbarAnimationTargets targets = ResolveScrollbarAnimationTargets(trackHovered, thumbHovered, thumbDragging);
     const bool targetTrackChanged           = std::fabs(animation.targetTrack - targets.track) > epsilon;
     const bool targetThumbChanged           = std::fabs(animation.targetThumb - targets.thumb) > epsilon;
-    animation.targetTrack                   = targets.track;
-    animation.targetThumb                   = targets.thumb;
+    // A transition retargeted while it runs is first brought to where the clock puts it, as Button and Slider do: one held
+    // while unseen was not ticked (W3.4).
+    if ((targetTrackChanged || targetThumbChanged) && animation.active && animation.anchored && ! host.GetTheme().reducedMotion)
+        static_cast<void>(AdvanceScrollbarAnimation(host, animation, host.GetAnimationTickMs()));
+    animation.targetTrack = targets.track;
+    animation.targetThumb = targets.thumb;
 
     const bool trackAtTarget = std::fabs(animation.trackProgress - animation.targetTrack) <= epsilon;
     const bool thumbAtTarget = std::fabs(animation.thumbProgress - animation.targetThumb) <= epsilon;
@@ -86,10 +90,23 @@ void UpdateScrollbarAnimation(
         return;
     }
 
-    animation.lastTickMs = 0u;
-    animation.anchored   = false;
+    // Anchored now on the host's clock (W3.4): a transition that waits unseen lands where the clock says, not later.
+    animation.lastTickMs = host.GetAnimationTickMs();
+    animation.anchored   = true;
     animation.active     = true;
-    host.RequestAnimation(owner);
+    MotionScheduleAccess::Request(host, owner, ScrollbarAnimationSettleTickMs(host, animation));
+}
+
+uint64_t ScrollbarAnimationSettleTickMs(const ControlHost& host, const ScrollbarAnimationState& animation) noexcept
+{
+    // Linear at one full span per duration from its last tick: it settles when the longer distance left has run, a
+    // millisecond later for rounding.
+    if (! animation.active)
+        return host.GetAnimationTickMs();
+    const float distance   = (std::max)(std::fabs(animation.targetTrack - animation.trackProgress), std::fabs(animation.targetThumb - animation.thumbProgress));
+    const auto remainingMs = static_cast<uint64_t>(std::ceil(distance * static_cast<float>(kScrollbarInteractionAnimationDurationMs))) + 1u;
+    const uint64_t fromMs  = animation.anchored ? animation.lastTickMs : host.GetAnimationTickMs();
+    return fromMs + remainingMs;
 }
 
 [[nodiscard]] bool AdvanceScrollbarAnimation(const ControlHost& host, ScrollbarAnimationState& animation, uint64_t nowTickMs) noexcept

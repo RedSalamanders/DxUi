@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 
+#include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
 #include "Support/Diagnostics.h"
 
@@ -22,9 +23,21 @@
 
 namespace DxUi
 {
+void Detail::CellGlyphRunsDeleter::operator()(CellGlyphRuns* runs) const noexcept
+{
+    delete runs;
+}
+
 namespace
 {
 using GridModelQueryGuard = BorrowedControlModelGuard<Grid, IGridModel>;
+
+// Test seam (Grid::DebugSetGlyphRunCellsEnabled): false draws every single-line cell from its retained layout, as before
+// W9.4, so one binary can compare both draws, their work and their memory.
+thread_local bool g_glyphRunCellsEnabled = true;
+// Cleared run storage a Grid keeps for its next captures (Grid::_cellGlyphRunSpares): a scroll frame releases about as
+// many entries as it captures, so a few dozen let it capture without allocating; more would only hold memory.
+constexpr size_t kCellGlyphRunSpareLimit = 64u;
 
 constexpr float kHeaderResizeHitDip          = 4.0f;
 constexpr float kHeaderReorderStartDip       = 6.0f;
@@ -1460,6 +1473,7 @@ GridSelectionBufferDebugState GridSelectionModel::DebugGetBuffers() const noexce
 
 Grid::Grid()
 {
+    ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Grid);
     SetFocusable(true);
 }
 
@@ -1702,6 +1716,7 @@ void Grid::ReleaseCellTextResources() noexcept
 {
     std::vector<CellTextLayoutCache>().swap(_cellTextLayouts);
     std::vector<CellDisplayLayoutCache>().swap(_cellDisplayLayouts);
+    decltype(_cellGlyphRunSpares)().swap(_cellGlyphRunSpares);
     std::wstring().swap(_cellVisibleText);
     _cellEllipsis.reset();
     _cellEllipsisFormat.reset();
@@ -1981,10 +1996,18 @@ void Grid::ApplyColumnLayout(std::span<const GridColumnLayoutEntry> layout) noex
         {
             return;
         }
+        // The layout the grid already has changes nothing: no frame.
+        if (widths == _columnWidths && displayOrder == _columnDisplayOrder)
+        {
+            return;
+        }
         _columnWidths       = std::move(widths);
         _columnDisplayOrder = std::move(displayOrder);
         RebuildColumnDisplayIndexLookup();
         ClampScrollOffsets();
+        if (! guard.IsCurrent())
+            return;
+        RequestInvalidate(); // the columns are drawn at their new widths and places
         if (guard.IsCurrent())
         {
             RefreshAccessibilitySnapshot();
@@ -2654,6 +2677,7 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
         const float viewportHeight = std::max(0.0f, contentRect.bottom - contentRect.top);
         const float rowTop         = GetRowTopDip(groups, rowIndex);
         const float rowBottom      = rowTop + _rowHeightDip;
+        const float scrollBefore   = _verticalScrollDip;
         if (rowTop < _verticalScrollDip)
         {
             _verticalScrollDip = rowTop;
@@ -2664,6 +2688,9 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
         }
 
         ClampScrollOffsets();
+        // A scroll repaints the rows whoever asked for it (a programmatic or UI Automation scroll into view).
+        if (guard.IsCurrent() && _verticalScrollDip != scrollBefore)
+            RequestInvalidate();
     }
     catch (const std::bad_alloc&)
     {
@@ -3508,6 +3535,9 @@ bool Grid::RequestRemoveRowSelection(size_t rowIndex)
         _selectionModel.Toggle(rowId);
     }
     _selectionModel.SetAnchor(previousAnchor);
+    RequestInvalidate(); // the row's highlight goes (see SelectRow)
+    if (! guard.ResumeAfterCallback())
+        return false;
 
     // The delegate may rebuild the controls and destroy this grid; the caller revalidates its element.
     if (! NotifySelectionAndFocusChanges(previousSelection, _currentRowId) || ! guard.ResumeAfterCallback())
@@ -3653,6 +3683,14 @@ bool Grid::RequestFocusCell(size_t rowIndex, size_t columnIndex)
     return true;
 }
 
+void ControlModelQueryAccess::RevealGridItem(Grid& grid, size_t rowIndex, std::optional<size_t> columnIndex)
+{
+    const GridModelQueryGuard guard(grid, grid.GetLifetimeToken(), grid.GetModel());
+    grid.EnsureRowVisible(rowIndex);
+    if (columnIndex && guard.IsCurrent())
+        static_cast<void>(grid.RevealColumn(*columnIndex));
+}
+
 bool Grid::RevealColumn(size_t columnIndex)
 {
     const Failure::Scope outerFailureScope;
@@ -3698,7 +3736,14 @@ bool Grid::RevealColumn(size_t columnIndex)
     {
         return false;
     }
-    _horizontalScrollDip = ClampScroll(scrollDip, horizontalExtent);
+    const float scrollBefore = _horizontalScrollDip;
+    _horizontalScrollDip     = ClampScroll(scrollDip, horizontalExtent);
+    // A scroll repaints the columns whoever asked for it (a UI Automation cell's ScrollIntoView, see EnsureRowVisible).
+    if (_horizontalScrollDip != scrollBefore)
+    {
+        RequestInvalidate();
+        return guard.IsCurrent();
+    }
     return true;
 }
 
@@ -4013,6 +4058,7 @@ const Grid::CellTextLayoutCache* Grid::PrepareCellTextLayout(
         cache.lastUse    = _cellTextPaintGeneration;
         cache.prefixOnly = measuredLength < content.size();
         cache.breakShape = cache.prefixOnly ? CellTextBreakShapeAt(content, measuredLength) : 0u;
+        RecycleCellGlyphRuns(cache);
     }
     cache.layout      = std::move(measured);
     cache.format      = format;
@@ -4164,10 +4210,50 @@ const Grid::CellTextLayoutCache* Grid::PrepareCellTextLayout(
     return &cache;
 }
 
-const Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& host,
-                                                                   const GridCellData& cellData,
-                                                                   const D2D1_RECT_F& textRect,
-                                                                   std::optional<CellTextLayoutCache>& temporary) const
+void Grid::RecycleCellGlyphRuns(CellTextLayoutCache& entry) const noexcept
+{
+    entry.glyphRunsCaptured = false;
+    entry.glyphRunsRefused  = false;
+    if (! entry.glyphRuns)
+        return;
+    entry.glyphRuns->Clear();
+    // The spares' storage is reserved at the first capture, so keeping one never allocates; beyond it the runs are freed.
+    if (_cellGlyphRunSpares.size() < _cellGlyphRunSpares.capacity())
+        _cellGlyphRunSpares.push_back(std::move(entry.glyphRuns));
+    entry.glyphRuns.reset();
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void Grid::DebugSetGlyphRunCellsEnabled(bool enabled) noexcept
+{
+    g_glyphRunCellsEnabled = enabled;
+}
+
+bool Grid::DebugGlyphRunCellsEnabled() noexcept
+{
+    return g_glyphRunCellsEnabled;
+}
+#endif
+
+wil::com_ptr<IDWriteTextLayout> Grid::RebuildSingleLineCellLayout(const ControlHost& host, const CellTextLayoutCache& entry) const
+{
+    // Keep the text, format and box that produced the retained glyph runs.
+    auto* const factory = host.GetWriteFactory();
+    wil::com_ptr<IDWriteTextLayout> layout;
+    if (! factory || ! entry.format || ! entry.glyphRuns || entry.shapedUnits == 0u)
+        return layout;
+    ++_debugTextLayoutCreations;
+    _debugTextLayoutShapedUnits += entry.shapedUnits;
+    if (FAILED(CountedCreateTextLayout(
+            factory, entry.text.data(), entry.shapedUnits, entry.format.get(), entry.glyphRuns->boxWidth, entry.glyphRuns->boxHeight, layout.put())))
+        layout.reset();
+    return layout;
+}
+
+Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& host,
+                                                             const GridCellData& cellData,
+                                                             const D2D1_RECT_F& textRect,
+                                                             std::optional<CellTextLayoutCache>& temporary) const
 {
     const std::wstring_view text = cellData.text;
     const float width            = textRect.right - textRect.left;
@@ -4214,6 +4300,7 @@ const Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const Control
     // clipped at the other, so a prefix that already overflows the cell, with no text that could reorder what shows
     // first, paints what the whole caption paints. Centred or trailing text overflows by the whole line, and several
     // paragraphs centre together, so they shape everything, as does a prefix still inside the cell after two doublings.
+    uint32_t shapedUnits = static_cast<uint32_t>(text.size());
     wil::com_ptr<IDWriteTextLayout> layout;
     if (cellData.textAlignment == DWRITE_TEXT_ALIGNMENT_LEADING && text.find_first_of(L"\r\n\x85\v\f\x2028\x2029") == std::wstring_view::npos)
     {
@@ -4232,6 +4319,8 @@ const Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const Control
             {
                 if (std::ranges::any_of(text.substr(0u, measured), MayReorderCellText))
                     layout.reset(); // Right-to-left text orders its whole line: shape all of it.
+                else
+                    shapedUnits = static_cast<uint32_t>(measured);
                 break;
             }
             layout.reset();
@@ -4254,12 +4343,14 @@ const Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const Control
         cache.lastUse    = _cellTextPaintGeneration;
         cache.prefixOnly = false;
         cache.breakShape = 0u;
+        RecycleCellGlyphRuns(cache);
     }
     cache.layout      = std::move(layout);
     cache.format      = format;
     cache.width       = keyWidth;
     cache.height      = keyHeight;
     cache.lineClamp   = 0u;
+    cache.shapedUnits = shapedUnits;
     cache.paintHeight = height;
     cache.truncated   = false;
     return &cache;
@@ -4281,10 +4372,21 @@ bool Grid::IsSingleLineCellTextClipped(const ControlHost& host,
     // Paint's own layout: a prefix shaped for a caption the cell cannot hold is already wider than the cell.
     std::optional<CellTextLayoutCache> temporary;
     const CellTextLayoutCache* prepared = PrepareSingleLineCellLayout(host, cellData, textRect, temporary);
-    DWRITE_TEXT_METRICS metrics{};
-    if (! prepared || FAILED(prepared->layout->GetMetrics(&metrics)))
+    if (! prepared)
         return false;
-    const float textWidthDip = metrics.widthIncludingTrailingWhitespace;
+    // A cell drawn from its glyph runs answers with the width its layout measured when they were captured (W9.4).
+    float textWidthDip = 0.0f;
+    if (prepared->glyphRunsCaptured)
+    {
+        textWidthDip = prepared->glyphRuns->width;
+    }
+    else
+    {
+        DWRITE_TEXT_METRICS metrics{};
+        if (! prepared->layout || FAILED(prepared->layout->GetMetrics(&metrics)))
+            return false;
+        textWidthDip = metrics.widthIncludingTrailingWhitespace;
+    }
     if (textWidthDip > availableWidthDip + 0.5f)
         return true;
     // Paint places the caption inside the full text rectangle by its alignment; a scrolled viewport can hide either end.
@@ -4329,9 +4431,61 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
     if (! cellData.multiline)
     {
         std::optional<CellTextLayoutCache> temporary;
-        const CellTextLayoutCache* prepared = PrepareSingleLineCellLayout(host, cellData, bounds, temporary);
-        if (auto* brush = prepared ? host.GetSolidBrush(color) : nullptr)
-            dc->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), prepared->layout.get(), brush, kTextDrawOptions);
+        CellTextLayoutCache* prepared = PrepareSingleLineCellLayout(host, cellData, bounds, temporary);
+        auto* brush                   = prepared ? host.GetSolidBrush(color) : nullptr;
+        if (! brush)
+            return;
+        const D2D1_POINT_2F origin = D2D1::Point2F(bounds.left, bounds.top);
+        // A retained entry's first paint captures its layout's glyph runs and releases the layout (W9.4); this paint and
+        // the later ones draw the runs. A temporary layout (a caption over the retained bound), a refused capture and
+        // the test seam keep today's DrawTextLayout.
+        const bool retained = ! temporary.has_value();
+        if (retained && g_glyphRunCellsEnabled && ! prepared->glyphRunsCaptured && ! prepared->glyphRunsRefused && prepared->layout)
+        {
+            // Run storage comes from the spares released entries left, else is made; the spares are bounded here, once.
+            if (_cellGlyphRunSpares.capacity() == 0u)
+                _cellGlyphRunSpares.reserve(kCellGlyphRunSpareLimit);
+            if (! prepared->glyphRuns && ! _cellGlyphRunSpares.empty())
+            {
+                prepared->glyphRuns = std::move(_cellGlyphRunSpares.back());
+                _cellGlyphRunSpares.pop_back();
+            }
+            if (! prepared->glyphRuns)
+                prepared->glyphRuns.reset(new Detail::CellGlyphRuns());
+            ++Detail::Work().text.gridCellGlyphRunCaptures;
+            if (Detail::CaptureCellGlyphRuns(*prepared->layout, *prepared->glyphRuns, prepared->shapedUnits))
+            {
+                prepared->glyphRunsCaptured = true;
+                prepared->layout.reset();
+            }
+            else
+            {
+                // A refused entry keeps its layout and its refusal; its run storage goes back to the spares.
+                RecycleCellGlyphRuns(*prepared);
+                prepared->glyphRunsRefused = true;
+            }
+        }
+        if (prepared->glyphRunsCaptured)
+        {
+            if (Detail::DrawCellGlyphRuns(*dc, *prepared->glyphRuns, origin, brush))
+            {
+                Detail::Work().text.gridCellGlyphRunDraws += prepared->glyphRuns->runCount;
+                return;
+            }
+            // A transform the runs' snapping cannot reproduce (rotation, skew): the layout is rebuilt for this draw.
+            const wil::com_ptr<IDWriteTextLayout> rebuilt = RebuildSingleLineCellLayout(host, *prepared);
+            if (rebuilt)
+            {
+                ++Detail::Work().text.gridCellLayoutDraws;
+                dc->DrawTextLayout(origin, rebuilt.get(), brush, kTextDrawOptions);
+            }
+            return;
+        }
+        if (prepared->layout)
+        {
+            ++Detail::Work().text.gridCellLayoutDraws;
+            dc->DrawTextLayout(origin, prepared->layout.get(), brush, kTextDrawOptions);
+        }
         return;
     }
     const float height = bounds.bottom - bounds.top;
@@ -4375,10 +4529,11 @@ void Grid::Paint(ControlHost& host) const
             EndTextLayoutPaint(_cellTextLayouts,
                                _cellTextPaintGeneration,
                                kCellTextLayoutInitialEntries,
-                               [](CellTextLayoutCache& entry) noexcept
+                               [this](CellTextLayoutCache& entry) noexcept
             {
                 entry.layout.reset();
                 entry.format.reset();
+                RecycleCellGlyphRuns(entry);
             });
             EndTextLayoutPaint(_cellDisplayLayouts,
                                _cellTextPaintGeneration,
@@ -4934,7 +5089,8 @@ void Grid::Paint(ControlHost& host) const
 
         if (needsAnimation)
         {
-            host.RequestAnimation(*this);
+            // Spinners and busy headers loop (W3.4): an unseen Grid asks for no frames; the frame that shows it catches up.
+            MotionScheduleAccess::Request(host, *this, kMotionLoop);
         }
 
         const D2D1_RECT_F verticalScrollbar = GetVerticalScrollbarRect();
@@ -4999,6 +5155,19 @@ Grid::GridDebugTextLayoutStatistics Grid::DebugGetTextLayoutStatistics() const n
     statistics.retainedLayouts =
         static_cast<size_t>(std::ranges::count_if(_cellTextLayouts, [](const CellTextLayoutCache& entry) { return entry.layout != nullptr; }));
     statistics.capacity = _cellTextLayouts.size();
+    for (const CellTextLayoutCache& entry : _cellTextLayouts)
+    {
+        if (entry.glyphRunsCaptured && entry.glyphRuns)
+            ++statistics.glyphRunCells;
+        if (entry.glyphRunsRefused && entry.layout)
+            ++statistics.glyphRunRefusals;
+        if (entry.glyphRuns)
+            statistics.glyphRunBytes += entry.glyphRuns->ResidentBytes();
+    }
+    statistics.glyphRunSpares = _cellGlyphRunSpares.size();
+    for (const auto& spare : _cellGlyphRunSpares)
+        statistics.glyphRunBytes += spare->ResidentBytes();
+    statistics.tableBytes += _cellGlyphRunSpares.capacity() * sizeof(void*);
     statistics.displayLayouts =
         static_cast<size_t>(std::ranges::count_if(_cellDisplayLayouts, [](const CellDisplayLayoutCache& entry) { return entry.layout != nullptr; }));
     statistics.displayCapacity = _cellDisplayLayouts.size();
@@ -5008,8 +5177,8 @@ Grid::GridDebugTextLayoutStatistics Grid::DebugGetTextLayoutStatistics() const n
     for (const CellDisplayLayoutCache& entry : _cellDisplayLayouts)
         statistics.textUnits += heapUnits(entry.text);
     statistics.textUnits += heapUnits(_cellVisibleText);
-    statistics.tableBytes = (_cellTextLayouts.capacity() * sizeof(CellTextLayoutCache)) + (_cellDisplayLayouts.capacity() * sizeof(CellDisplayLayoutCache));
-    statistics.ellipsis   = _cellEllipsis != nullptr || _cellEllipsisFormat != nullptr;
+    statistics.tableBytes += (_cellTextLayouts.capacity() * sizeof(CellTextLayoutCache)) + (_cellDisplayLayouts.capacity() * sizeof(CellDisplayLayoutCache));
+    statistics.ellipsis = _cellEllipsis != nullptr || _cellEllipsisFormat != nullptr;
     return statistics;
 }
 
@@ -5048,6 +5217,19 @@ void Grid::DebugSetScrollOffsets(float verticalScrollDip, float horizontalScroll
 }
 #endif
 
+void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // What the last Tick found looping (spinners, busy headers, the sort glyph), and the scrollbar transitions' settle time.
+    loop         = _motionLooping && ! host.GetTheme().reducedMotion;
+    settleTickMs = 0u;
+    if (host.GetTheme().reducedMotion)
+        return;
+    if (_verticalScrollbarAnimation.active)
+        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
+    if (_horizontalScrollbarAnimation.active)
+        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _horizontalScrollbarAnimation));
+}
+
 bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     const Failure::Scope outerFailureScope;
@@ -5074,6 +5256,8 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     }
     const bool ticking = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    // Spinners, busy headers and the sort glyph loop; the scrollbars are transitions (StateMotion, W3.4).
+    _motionLooping = headerBusy || animatedVisibleCells || sortGlyphAnimating;
     // Spinners, busy headers, the sort glyph and scrollbar transitions paint from the tick time. A sort glyph that
     // settles on this tick still needs its final frame, and this is the last tick the host issues for it.
     if (ticking || _sortGlyphTransition.active)
@@ -5449,7 +5633,8 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         {
             return true;
         }
-        const float available = std::max(0.0f, (track.bottom - track.top) - (thumb.bottom - thumb.top));
+        const float available   = std::max(0.0f, (track.bottom - track.top) - (thumb.bottom - thumb.top));
+        const float scrollStart = _verticalScrollDip;
         if (available > 0.0f)
         {
             const float thumbTop = std::clamp(point.y - _dragThumbOffsetDip, track.top, track.bottom - (thumb.bottom - thumb.top));
@@ -5463,7 +5648,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         }
         UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = true});
         SyncScrollbarAnimation(host);
-        Invalidate(host);
+        InvalidateScrollbar(host, _verticalScrollDip != scrollStart);
         return true;
     }
 
@@ -5479,7 +5664,8 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         {
             return true;
         }
-        const float available = std::max(0.0f, (track.right - track.left) - (thumb.right - thumb.left));
+        const float available   = std::max(0.0f, (track.right - track.left) - (thumb.right - thumb.left));
+        const float scrollStart = _horizontalScrollDip;
         if (available > 0.0f)
         {
             const float thumbLeft     = std::clamp(point.x - _dragThumbOffsetDip, track.left, track.right - (thumb.right - thumb.left));
@@ -5494,7 +5680,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         }
         UpdateScrollbarHotState(HitInfo{.zone = HitZone::HorizontalScrollbar, .onScrollbarThumb = true});
         SyncScrollbarAnimation(host);
-        Invalidate(host);
+        InvalidateScrollbar(host, _horizontalScrollDip != scrollStart);
         return true;
     }
 
@@ -5875,7 +6061,7 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                     _dragThumbOffsetDip = point.y - thumb.top;
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = true});
                     SyncScrollbarAnimation(host);
-                    Invalidate(host);
+                    InvalidateScrollbar(host, false);
                 }
                 else
                 {
@@ -5886,12 +6072,13 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                     {
                         return true;
                     }
-                    const float pageStep = ComputeScrollbarPageStepDip(hit.rectDip, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent);
+                    const float pageStep    = ComputeScrollbarPageStepDip(hit.rectDip, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent);
+                    const float scrollStart = _verticalScrollDip;
                     _verticalScrollDip += (point.y < thumb.top) ? -pageStep : pageStep;
                     ClampScrollOffsets();
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = false});
                     SyncScrollbarAnimation(host);
-                    Invalidate(host);
+                    InvalidateScrollbar(host, _verticalScrollDip != scrollStart);
                 }
                 return true;
             }
@@ -5910,7 +6097,7 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                     _dragThumbOffsetDip  = point.x - thumb.left;
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::HorizontalScrollbar, .onScrollbarThumb = true});
                     SyncScrollbarAnimation(host);
-                    Invalidate(host);
+                    InvalidateScrollbar(host, false);
                 }
                 else
                 {
@@ -5923,11 +6110,12 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                     }
                     const float pageStep       = ComputeScrollbarPageStepDip(hit.rectDip, ScrollbarOrientation::Horizontal, viewportDip, viewportDip + extent);
                     const bool pageTowardStart = IsRightToLeft() ? point.x > thumb.right : point.x < thumb.left;
+                    const float scrollStart    = _horizontalScrollDip;
                     _horizontalScrollDip += pageTowardStart ? -pageStep : pageStep;
                     ClampScrollOffsets();
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::HorizontalScrollbar, .onScrollbarThumb = false});
                     SyncScrollbarAnimation(host);
-                    Invalidate(host);
+                    InvalidateScrollbar(host, _horizontalScrollDip != scrollStart);
                 }
                 return true;
             }
@@ -6190,12 +6378,13 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     SyncScrollbarAnimation(host);
     if (hadThumbDrag)
     {
+        const float verticalStart = _verticalScrollDip, horizontalStart = _horizontalScrollDip;
         ClampScrollOffsets();
         if (! guard.IsCurrent())
         {
             return true;
         }
-        Invalidate(host);
+        InvalidateScrollbar(host, _verticalScrollDip != verticalStart || _horizontalScrollDip != horizontalStart);
     }
 
     if (_dragReorderColumn)
@@ -6270,6 +6459,17 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     return hadDrag;
 }
 
+// A repaint of the scrollbars (W8.3): a moved offset is marked as this Grid's scroll, whose record and rectangles the next
+// publication reads again at once; the scrollbar's own hot, pressed and dragging state is not published. Either way the
+// repaint is declared, so a scrollbar gesture never builds the whole window.
+void Grid::InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept
+{
+    if (scrolled)
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
+    const AttestedInvalidation declared(&host);
+    Invalidate(host);
+}
+
 bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelDelta, UINT /*modifiers*/)
 {
     const Failure::Scope outerFailureScope;
@@ -6311,6 +6511,11 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
     _wheelDrawnScrollDip = _verticalScrollDip;
     if (std::fabs(_verticalScrollDip - beforeScrollDip) > kVisibleBoundaryEpsilonDip)
     {
+        // The rows on screen are the Grid's UI Automation rows and cells: its own record and rectangles follow the scroll, marked
+        // as this Grid's scroll (W8.3), so the repaint is a declared one and the next publication, at once, re-reads this one
+        // record and rebuilds the rectangles instead of building the whole window.
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
+        const AttestedInvalidation declared(&host);
         Invalidate(host);
     }
     return true;
@@ -7075,11 +7280,12 @@ void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
         {
             return;
         }
-        _verticalScrollDip = ClampScroll(_verticalScrollDip, GetVerticalScrollableExtent(groups));
+        const float verticalExtent = GetVerticalScrollableExtent(groups);
         if (! guard.IsCurrent())
         {
             return;
         }
+        _verticalScrollDip = ClampScroll(_verticalScrollDip, verticalExtent);
         if (normalizeVertical)
         {
             _verticalScrollDip = NormalizeVerticalScrollOffset(_verticalScrollDip, groups);
@@ -7175,7 +7381,7 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
     const Failure::Scope outerFailureScope;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     IGridModel* const model           = _model;
-    const GridModelQueryGuard guard(*this, lifetime, model);
+    GridModelQueryGuard guard(*this, lifetime, model);
     if (! model)
     {
         return true;
@@ -7190,9 +7396,10 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
         return true;
     }
 
-    const SelectionSnapshot previousSelection   = CaptureSelection();
-    const std::optional<uint64_t> previousFocus = _currentRowId;
-    const uint64_t rowId                        = model->GetStableRowId(rowIndex);
+    const SelectionSnapshot previousSelection           = CaptureSelection();
+    const std::optional<uint64_t> previousFocus         = _currentRowId;
+    const std::optional<size_t> previousFocusedRowIndex = _focusedRowIndex;
+    const uint64_t rowId                                = model->GetStableRowId(rowIndex);
     if (! guard.IsCurrent())
     {
         return false;
@@ -7373,6 +7580,15 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
         _selectionModel.SetSingle(rowId);
         _currentRowId    = rowId;
         _focusedRowIndex = rowIndex;
+    }
+    // The selection and focus shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection has no
+    // input handler that repaints after it, and under partial present nothing else would repaint them). A request that changed
+    // neither (the selected row selected again; the epoch moves exactly when the ordered selection changes) asks for no frame.
+    if (previousSelection.epoch != _selectionModel.GetEpoch() || previousFocus != _currentRowId || previousFocusedRowIndex != _focusedRowIndex)
+    {
+        RequestInvalidate();
+        if (! guard.ResumeAfterCallback())
+            return false;
     }
 
     if (! NotifySelectionAndFocusChanges(previousSelection, previousFocus))

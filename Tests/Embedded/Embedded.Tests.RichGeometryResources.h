@@ -216,14 +216,19 @@ static void TestRichDocumentGeometryFailureAtomicity(bool trace = false, bool re
     std::wstring seed;
     for (size_t line = 0u; line < 96u; ++line)
         seed += L"line **bold** \U0001f600\r\n";
+    if (requireWhole)
+        seed = std::wstring(1024u, L'\n') + L"# ";
     Document document(seed);
     const auto before   = document.Snapshot();
     const auto revision = document.Revision();
-    document.Replace(seed.size() / 2u, seed.size() / 2u + 1u, L"# changed\n", {0u, 0u});
-    LayoutOptions options;
-    options.widthDip = 310.0f;
+    // W7.3: chunks carry no origin, so only an empty displayed suffix after a full chunk still takes the whole-layout
+    // path: 1,024 empty lines then an empty heading, edited without moving the chunk boundary.
     if (requireWhole)
-        options.fontSizeDip = 0.0001f; // The minimum private prefix font dominates this tiny document origin.
+        document.Replace(512u, 513u, L"x", {0u, 0u});
+    else
+        document.Replace(seed.size() / 2u, seed.size() / 2u + 1u, L"# changed\n", {0u, 0u});
+    LayoutOptions options;
+    options.widthDip          = 310.0f;
     const auto prepareChanged = [&](PreparedDocumentLayout& prepared)
     {
         prepared.BeginPreparation(factory.get(), document.Snapshot(), document.Revision(), ViewMode::Rich, options);
@@ -607,9 +612,11 @@ static void TestSourceGuideAllocationAtomicity(bool fatalChild = false)
     RichSourceGuides windowed;
     for (const auto offset : {std::size_t{0u}, std::size_t{32768u}, std::size_t{65535u}})
     {
-        const auto caret   = largeGeometry.SourceCaret(offset);
-        const auto bottom  = caret.y + caret.height * 3.0f;
-        const auto visible = largeGeometry.VisibleSourceRange(caret.y, bottom);
+        const auto caret  = largeGeometry.SourceCaret(offset);
+        const auto bottom = caret.y + caret.height * 3.0f;
+        // From inside the line: at its exact top, the line above can reach an ulp below it once both are rounded from the
+        // double-precision placement, and a placed caret box that meets the viewport is visible (W7.3).
+        const auto visible = largeGeometry.VisibleSourceRange(caret.y + caret.height * 0.5f, bottom);
         const RichSourceGuides::Window window{visible.first, visible.second, caret.y, bottom, -8.0f, 40.0f};
         const auto oldNumbers = windowed.Numbers().size(), oldMarks = windowed.Marks().size();
         windowed.Begin(manyLines.Snapshot(), manyLines.Revision(), largeGeometry.Generation(), true, true, options, 44.0f, window);
@@ -713,6 +720,12 @@ static void TestEmbeddedCosmeticsDoNotWithholdContent(GraphicsFixture& gpu)
         return true;
     });
     view.Controls().SetRoot(std::move(richOwned));
+    // The Debug layout verification (W6.3) lays the tree out again in the same turn, which tokenizes a second time: this count
+    // cannot run under it.
+    const bool verifyingLayout = DxUi::Detail::LayoutScopeVerificationEnabled();
+    static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(false));
+    const auto restoreVerification =
+        wil::scope_exit([verifyingLayout] noexcept { static_cast<void>(DxUi::Detail::SetLayoutScopeVerificationForTest(verifyingLayout)); });
     const auto finish = [&]
     {
         unsigned turns = 0u;

@@ -88,7 +88,8 @@ embedded `Embedded.Tests.IncrementalParity.h`). Two identical scenes run one see
 the incremental scene draws with what it retained; the fresh scene first calls `DebugDropRetainedStateForTest()` (on
 `ControlHost` and `EmbeddedHost`), every registered cache MUST then report 0 entries, and it draws from scratch. Its
 build, steps and captures also run with the private fresh-preparation seam (`SetFreshPreparationForTest`), under which
-preparation never reuses a previous publication's values (the semantic builder's unchanged blocks). The
+preparation never reuses a previous publication's values (the semantic builder's unchanged blocks), and with paint regions
+and culling off (`SetPaintRegionsEnabledForTest(false)`), so a cull that is wrong even in a whole frame differs. The
 two frames MUST agree exactly in premultiplied BGRA on WARP, in the bounds, visibility, enabled, focus and hover state of
 every control, and in the UI Automation tree (control type, name, automation id, state, value, toggle, expand, selection,
 range value, help text and bounding rectangle per element). A failure names the script, seed, step, first differing
@@ -109,11 +110,75 @@ effects run at the library's own optimization mode in both scenes. The negative 
 through a private test seam (`src/Support/RetainedCaches.Tests.Hooks.h`, declared in no public header) and MUST yield a
 nonzero BGRA difference at that label.
 
+A step ends with its input complete: the native scene dispatches the `WM_MOUSELEAVE` that Windows posts after a
+synthesized move (the host tracks the leave, and the real cursor is never over the off-screen window) before the step
+returns, so a capture's time-bounded pump never decides whether a scene still shows a hover.
+
 The embedded oracle reads the view's surface texture (`EmbeddedHost::DebugReadSurfaceForTest`). The native oracle reads the
 back buffer of a full frame (`DebugCaptureBitmap`), which equals the presented frame only while every native frame is full.
 A partial native frame leaves older pixels outside its dirty rectangle in the back buffer until `Present1`, so partial-frame
 scripts MUST read the presented image of the presented-frame truth test (`W0.6`) through the reader seam in
 `Controls.Tests.IncrementalParity.cpp`; until it exists, the oracle does not qualify native partial frames.
+
+### Frame verifier
+
+Plan item `W4.10`. The oracle checks the scripts written for it; the frame verifier makes every embedded test the oracle of
+paint regions and culling. While a test program turns it on (`SetPaintRegionVerificationForTest`, private, in
+`src/Support/RetainedCaches.Tests.Hooks.h`), every `EmbeddedHost::Prepare` that painted a region, culled a child or skipped a
+viewport clip paints the same scene again at the same time, whole and with regions and culling off, into a scratch surface it
+creates and releases on the spot, and compares the two frames exactly in premultiplied BGRA. The reference paint changes
+nothing a test reads, with one exception: the work counters, the host's brush, format and text layout caches and their ages,
+the paint observer, ink escape, the paint region and the program's allocation counts (through `verificationScopeObserver`) are
+as the frame left them, and the invalidations, schedule requests and whole-frame requirements a `Paint` raises while it runs
+are dropped and counted (`GetReferencePaintDropsForTest`, `GetReferencePaintDroppedWholeFramesForTest`); the exception is a
+`Paint` with a side effect on its own control's state, which runs again in a verified frame. A difference fails the running test at once with the count and bounding box of the differing pixels,
+the region's rectangles and the first pixel (`Tests/Support/Support.Tests.FrameVerifier.h`). It is on in every suite of
+the Debug and ASan Debug test programs (`DxUi.EmbeddedTests.exe`, and per suite in `DxUi.ControlTests.exe`), which
+report `[W4.10-VERIFY] <program or suite>: verified N, mismatches M`; `DXUI_FRAME_VERIFY=report` logs every difference and
+runs on, `DXUI_FRAME_VERIFY=0` turns it off. Release builds the hook dormant, and outside a test program the embedded host
+owns nothing more. On the same switch, every native frame that paints and presents a region (plan item `W4.9`) is checked
+after it drew and before it presents: the back buffer is read before the frame draws and after, the scene is painted whole with
+regions and culling off into a scratch texture of the back buffer's format, and inside the region's rectangles the back buffer
+must equal that reference while outside them it must equal what it held before (the clip is exact; nothing there was touched).
+Outside the rectangles it also predicts the image the frame will present from the swap chain's buffer history (the previous
+presented image where the previous present updated, the back buffer as the frame found it elsewhere) and requires it to equal
+the reference: a pixel that does not is reported as stale, with the control under it, because something changed what it shows
+without an invalidation ([the duty to invalidate](../Rendering/Rendering_Win32Host.md#partial-present)). The report comes in the
+first region frame presented after the change while the verifier knows the presented image; a whole frame repaints it and
+nothing is reported. To know the previous presented image the verifier reads the back buffer of every whole frame while it is
+on, and it starts again after any present that did not return `S_OK`, a frame it did not read or a chain made again: until then
+a region frame is checked inside only, and a change followed only by such frames is not seen. Content that draws from the
+animation clock is not stale between its own frames: a control whose `Paint` reads the clock in the reference paint while it
+holds a request on its host's frame schedule has its own extent recorded as time-dependent for that frame, and a difference of
+the outside check there is skipped and counted, never reported, so a missed invalidation inside the extent of animating content
+is not seen (`TestPartialPresentVerifierSkipsContentAnimatingFromTheClock`: a `Grid` busy spinner, an indeterminate
+`ProgressBar` and a `Slider` value animation report nothing over 24 region frames elsewhere, and a cell changed without an
+invalidation in the same frame is still reported). A difference goes to the same observer and the same totals, and fails the
+running test like the inside check (`TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation` is its negative
+control). Both verifiers check a frame that differs once more: the frame is painted again as it was (its rectangles, regions
+and culling on, asking nothing of the run, as the reference paint) into a scratch copy of the frame, never into what the host
+presents, so a verifier never changes what a frame presents (`TestPartialPresentVerifierLeavesThePresentedImageAsWithoutIt`, a
+control whose paint shows its previous value, on both hosts), and compared with a new reference. A difference that survives is
+a mismatch. A difference gone after the repaint is a failure too, with a report of its own that names its two known causes, a
+`Paint` that changes what the next paint draws and a font face and size first used moments before, counted apart
+(`GetPaintRegionTransientsForTest`); both test programs print the count per suite (the Embedded program for the whole program)
+in their `[W4.9-VERIFY]` line, with the window region frames, the share in which the outside check ran, the frames and pixels
+skipped as time-dependent and what reference paints dropped, and fail on a count above zero
+(`TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint` is its negative control). The font cause is an observation,
+not reproduced on demand: on 30 November 2026 one `TestRichTableMeasurementsAreNeverStale` run under ASan drew some faces
+(Arial among them) differently for 0.35 to 0.6 s after a face and size was first used on the machine (plan item `W7.5`), and an
+attempt to provoke it with Palatino Linotype at a size chosen afresh for each run never did in its runs. A test that draws a
+face in verified frames soon after its first use paints it once first. While a frame is checked the host's animation clock holds at
+the frame's first reading of it (between paced samples a native clock runs on at real time, and the reference paint comes
+after the read-backs, so it would otherwise paint motion at a later time). The reference is kept per window (`GetLastWindowFrameReferenceForTest`)
+for the second check, which a test makes after the present with the presented-image capture: the image the compositor shows
+equals the reference. The first check costs three full-window read-backs and one whole paint per region frame; the second one
+`PrintWindow` per checked present and runs only in the `W4.9` tests (`Controls.Tests.PartialPresent.cpp`). The outside check
+adds one read-back of every whole frame presented while the verifier is on. Measured on 30 November 2026 with the outside
+check (x64 Debug, a shared, busy machine, so a rough figure; the `W4.9` receipt): over the Rendering, Control, NewControls,
+Tree, Grid, WindowHost and Animation suites 798 s with the verifier and 796 s with `DXUI_FRAME_VERIFY=0`; no suite doubles,
+and the Control suite grows most, 72.5 s against 41.7 s, in tests that present many whole frames. Whole native frames
+are checked by the incremental-versus-fresh oracle, whose fresh scene paints with culling off.
 
 ## Earlier review regression contracts
 
@@ -478,6 +543,14 @@ FX3 replaying its 100 declared wheel notches from a rebuilt scene with every fra
 choice, and the per-frame running share and interference records. None of these
 supplies a timing value or a calibration.
 
+`performance-attribution.ps1` runs the hardware attribution method of the performance contract.
+`Tools/tests/Test-FrameAttribution.ps1` covers its case matrix, the timing, phases, sampling and present summaries, the
+reading of the decision rule in each region (and the regions it leaves open), and runs the public runner in isolated
+children with shimmed executables, `powercfg`, `wpr`, identity helpers and host observer: the power scheme is only read,
+a receipt is refused on WARP, with short passes, without a required preflight or without High performance already
+active, before any work, and a busy host is refused before any measurement. The ordinary `Embedded` suite and its
+isolated `--test-frame-attribution` entry check the native mechanics on WARP. None of these supplies a timing value.
+
 Offline UIA investigation replay MUST check the declared process/test inventory, complete child failure and
 truncation flags, exact log bindings, quiet intervals and matching callback/provider snapshot cutoffs. Callback
 entry order may differ from completion order; late or in-flight callbacks MUST remain explicit observations.
@@ -578,6 +651,9 @@ per campaign and cannot be inferred from local scheduler controls or the earlier
 Use the [performance contract](../Core/Core_PerformanceAndResources.md) for before/after acceptance and regression advice.
 Long paired studies use the explicit manual benchmark.yml action; a required passing verdict remains the acceptance gate.
 PRs run compiler-free formatting/tooling/security. Main batches retain normal Full native suites and consumer/gallery checks.
+The [exact capability allowances](../../Tests/capability-skip-allowlist.json) cover the named hardware-only presentation
+cases on GitHub-hosted Windows without a hardware Direct3D adapter, and the two Debug-only layout verifier cases in
+hosted Release. The WARP presentation cases remain required. Debug and ASan Debug exercise the layout verifier.
 Tools/tests/Test-BenchmarkGate.ps1 still runs in complete local validation and the main tooling phase.
 The short WARP benchmark reports completed offscreen throughput, not display refresh or hardware acceptance.
 `DxUi.ControlTests.exe --suite=<Suite> --test=<Name>[,<Name>...]` (`test.ps1 -Suites <Suite> -Tests <Name>[,<Name>]`) runs
@@ -1515,8 +1591,35 @@ fixture clock, `HostPort::AdvanceTime`), no sleep, no randomness and no dependen
 counter is recorded per step and summarized per phase; the embedded runner adds the C++ allocation sink and the W0.3
 memory fields (live tracked bytes from the scene build, retained-resource statistics, process memory, video memory on
 hardware, hidden residency), the retained-cache rows and every `G13` memory budget line (W9.1; see
-[memory metrics](../Core/Core_PerformanceAndResources.md#g13-budget-lines)). Warm-up phases settle process first-use
-state; they are recorded but not compared.
+[memory metrics](../Core/Core_PerformanceAndResources.md#g13-budget-lines)). Both runners add a heap walk to each memory
+sample (W9.5, `Tests/Support/Support.Tests.HeapWalk.h`; see
+[heap retention](../Core/Core_PerformanceAndResources.md#heap-retention)), taken after the run's resource tracker was
+swept, with the walk taken before the sweep beside each phase sample. Ordinary samples lock and walk the process heap.
+A test may additionally supply a private serialized heap it owns. The probe lists other heaps in `skipped` and leaves their
+bytes out of its figures. Low-fragmentation compatibility is diagnostic because the hosted ARM64 replay reported it for a
+heap created with `HEAP_NO_SERIALIZE`. Each admitted heap's query, lock, walk and unlock run under a
+structured exception handler that catches access faults, and each walk is bounded: a heap whose query, lock or walk faults
+(one destroyed under the walk) or whose walk does not end is counted in `faulted` or `bounded`, its figures are dropped,
+its lock is released if it was taken, and the other heaps are still walked. The probe's test raises an access violation in
+the middle of the walk of a locked heap of its own and shows exactly that. It also checks that the same private heap is skipped
+until its owner supplies the handle. What the probe guarantees: the figures of a
+walked heap are those of a heap no other thread changed during its walk, and every listed heap is walked, skipped, faulted
+or bounded, which each sample states. What it does not: bytes in a skipped heap are in no figure, so a receipt states the
+heaps skipped beside every figure; a heap destroyed while it is walked may be read without a fault (its memory reused);
+and a heap the system's own heap code finds corrupt ends the process by its fail-fast report, which no handler catches.
+Like private bytes and working set, the heap figures
+are advisory: the determinism gate never compares them and no counted field depends on them. Warm-up phases settle process
+first-use state; they are recorded but not compared.
+
+The W9.5 heap retention gate is judged on the hardware adapter (the developer's decision of 30 November 2026): clause 1 (the
+growth of free-but-committed heap bytes after warm-up on `FX9` and `FX3`, 2 MB), the second hide (1 MB) and the idle native
+window (at most 10 MB, 10,000,000 B, private above its device stack at 1080p, by the developer's decision of 2 December 2026;
+9 MB from 30 November until then). WARP's figures are printed and recorded with the words "recorded, not judged" and carry no
+verdict. Those three memory figures are printed verdicts, met or NOT MET, and never fail a suite test: on a shared machine
+their margins are 1 % to 25 % of the bounds. What fails a test, the judged receipt command and the suite's gate check is a measurement that is not valid: a heap that
+faulted, was bounded or whose walk failed in any walk of the run (the walks taken between two samples included), a change of
+the set of skipped heaps during a run, more heaps than the probe lists, or a debugger attached to the process
+(`IsDebuggerPresent`).
 
 The determinism gate runs every built fixture twice on each of its hosts at every WARP variant (the embedded host in
 the Embedded suite, the window host in the Rendering suite) except a variant declared receipt-only: a full-size scene too

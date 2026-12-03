@@ -5,7 +5,8 @@ namespace DxUi::RichText::Detail
 {
 // The block parser and source commands share the exact escape/edge-pipe rules.
 // Raw slots retain cell whitespace so structural edits need not serialize rows.
-inline std::vector<MarkdownRange> MarkdownTableCells(std::wstring_view source, MarkdownRange line, bool trimCells = true)
+// Text is a std::wstring_view or a TextWindow over a parse's source: only units are read.
+template <class Text> std::vector<MarkdownRange> MarkdownTableCells(const Text& source, MarkdownRange line, bool trimCells = true)
 {
     const auto space = [](wchar_t c) noexcept { return c == L' ' || c == L'\t'; };
     while (line.last > line.first && (source[line.last - 1u] == L'\n' || source[line.last - 1u] == L'\r'))

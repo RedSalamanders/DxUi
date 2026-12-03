@@ -17,7 +17,7 @@ void CompleteRichSemanticStateChange(WindowHostAccessibilityTarget&, uint64_t, b
                                                                 const AccessibilityControlNavigationSnapshot& record,
                                                                 size_t element) noexcept
 {
-    auto bounds     = record.controlRichText->bounds[element];
+    auto bounds     = record.Text().controlRichText->bounds[element];
     const auto clip = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, record.path, 0u, 0u, 0u);
     if (! bounds || ! clip)
         return std::nullopt;
@@ -31,7 +31,7 @@ void CompleteRichSemanticStateChange(WindowHostAccessibilityTarget&, uint64_t, b
 [[nodiscard]] size_t EnclosingSemanticElement(const RichText::SemanticDocument& document, TextRangeSpan range) noexcept
 {
     const auto elements = document.Elements();
-    if (range.start == 0u && range.end == document.Map().Source().size())
+    if (range.start == 0u && range.end == document.Map().SourceLength())
         return 0u; // DocumentRange always encloses the text provider itself.
     size_t enclosing = 0u;
     std::optional<RichText::MarkdownRange> displayEnvelope;
@@ -133,7 +133,7 @@ public:
             *failure = UIA_E_ELEMENTNOTAVAILABLE;
         HoldAccessibilityPeerCreationForTest(hwnd);
         if (! target || ! record.HasCurrentRichSemantic() || element == 0u || element >= record.RichSemantic()->Elements().size() ||
-            (codeCopy && (element >= record.controlRichText->copyBounds.size() || ! record.controlRichText->copyBounds[element])))
+            (codeCopy && (element >= record.Text().controlRichText->copyBounds.size() || ! record.Text().controlRichText->copyBounds[element])))
             return result;
         if (failure)
             *failure = E_OUTOFMEMORY;
@@ -228,7 +228,7 @@ public:
         const auto& semantic  = record->RichSemantic()->Elements()[_element];
         const auto role       = semantic.role;
         const bool linkAction = role == RichText::SemanticRole::Link && ! record->RichSemantic()->IsSourceEditingElement(_element) &&
-                                ((! semantic.wiki && semantic.destination.starts_with(L'#')) || record->controlRichText->externalLinkActivationEnabled);
+                                ((! semantic.wiki && semantic.destination.starts_with(L'#')) || record->Text().controlRichText->externalLinkActivationEnabled);
         const bool inlineSource =
             (role == RichText::SemanticRole::Link || role == RichText::SemanticRole::Image) && record->RichSemantic()->SourceEditingRange(_element).has_value();
         if (id == UIA_InvokePatternId && (_codeCopy || linkAction || record->RichSemantic()->NavigationTarget(_element) ||
@@ -268,7 +268,7 @@ public:
             switch (id)
             {
                 case UIA_ControlTypePropertyId: *result = VariantFromInt(UIA_ButtonControlTypeId); return S_OK;
-                case UIA_NamePropertyId: return SetVariantFromString(result, record->controlRichText->copyName);
+                case UIA_NamePropertyId: return SetVariantFromString(result, record->Text().controlRichText->copyName);
                 case UIA_AcceleratorKeyPropertyId: return SetVariantFromString(result, L"Ctrl+Shift+C");
                 case UIA_IsControlElementPropertyId:
                 case UIA_IsContentElementPropertyId: *result = VariantFromBool(true); return S_OK;
@@ -302,9 +302,20 @@ public:
             case UIA_NamePropertyId:
             {
                 const auto& named = element.role == Task && element.parent != RichText::MarkdownNoNode ? document.Elements()[element.parent] : element;
-                const auto name   = ! named.name.empty() ? std::wstring_view(named.name)
-                                                         : document.Map().Display().substr(named.display.first, named.display.last - named.display.first);
-                return SetVariantFromString(result, name);
+                if (! named.name.empty())
+                    return SetVariantFromString(result, named.name);
+                const RichText::Detail::TextUnits display(document.Map().Display());
+                if (named.display.first > named.display.last || named.display.last > display.size())
+                    return E_UNEXPECTED;
+                const auto length = named.display.last - named.display.first;
+                BSTR name         = SysAllocStringLen(nullptr, static_cast<UINT>(length));
+                if (! name && length)
+                    return E_OUTOFMEMORY;
+                for (std::size_t index = 0u; index < length; ++index)
+                    name[index] = display[named.display.first + index];
+                result->vt      = VT_BSTR;
+                result->bstrVal = name;
+                return S_OK;
             }
             case UIA_HelpTextPropertyId:
                 if (const auto source = document.SourceEditingRange(_element);
@@ -355,7 +366,7 @@ public:
         size_t target       = RichText::MarkdownNoNode;
         bool targetCopy     = false;
         const auto hasCopy  = [&](size_t owner)
-        { return owner < record->controlRichText->copyBounds.size() && bool(record->controlRichText->copyBounds[owner]); };
+        { return owner < record->Text().controlRichText->copyBounds.size() && bool(record->Text().controlRichText->copyBounds[owner]); };
         if (_codeCopy)
         {
             if (direction == NavigateDirection_Parent)
@@ -404,7 +415,7 @@ public:
                 default: return E_INVALIDARG;
             }
         if (target == RichText::MarkdownNoNode && ! _codeCopy && direction == NavigateDirection_NextSibling && element.parent == 0u &&
-            ! record->controlRichText->annotations.empty())
+            ! record->Text().controlRichText->annotations.empty())
         {
             auto peer = CreateFirstAnnotation(_target, _hwnd, *record);
             return peer ? peer.query_to(result) : static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE);
@@ -520,7 +531,7 @@ public:
             return UIA_E_NOTSUPPORTED;
         if (! record->controlEnabled)
             return UIA_E_ELEMENTNOTENABLED;
-        if (record->controlValueReadOnly && ! record->controlRichText->readOnlyTasksInteractive)
+        if (record->controlValueReadOnly && ! record->Text().controlRichText->readOnlyTasksInteractive)
             return UIA_E_INVALIDOPERATION;
         auto* host   = _target->ResolveHost();
         auto* editor = host ? Detail::RichEditorAccessibilityAccess::As(ResolveIdentifiedControlAtPath(host->GetRoot(), _path, _identity)) : nullptr;
@@ -574,9 +585,9 @@ public:
         const auto* record = Record(snapshot);
         if (! record)
             return UIA_E_ELEMENTNOTAVAILABLE;
-        const auto& semantic    = record->RichSemantic()->Elements()[_element];
-        const bool linkAction   = semantic.role == RichText::SemanticRole::Link && ! record->RichSemantic()->IsSourceEditingElement(_element) &&
-                                  ((! semantic.wiki && semantic.destination.starts_with(L'#')) || record->controlRichText->externalLinkActivationEnabled);
+        const auto& semantic  = record->RichSemantic()->Elements()[_element];
+        const bool linkAction = semantic.role == RichText::SemanticRole::Link && ! record->RichSemantic()->IsSourceEditingElement(_element) &&
+                                ((! semantic.wiki && semantic.destination.starts_with(L'#')) || record->Text().controlRichText->externalLinkActivationEnabled);
         const bool inlineSource = (semantic.role == RichText::SemanticRole::Link || semantic.role == RichText::SemanticRole::Image) &&
                                   record->RichSemantic()->SourceEditingRange(_element).has_value();
         if (! _codeCopy && ! linkAction && ! record->RichSemantic()->NavigationTarget(_element) &&
@@ -870,11 +881,11 @@ private:
     [[nodiscard]] std::optional<D2D1_RECT_F> CopyBounds(const AccessibilitySnapshot& snapshot,
                                                         const AccessibilityControlNavigationSnapshot& record) const noexcept
     {
-        if (_element >= record.controlRichText->copyBounds.size())
+        if (_element >= record.Text().controlRichText->copyBounds.size())
             return std::nullopt;
-        auto bounds      = record.controlRichText->copyBounds[_element];
+        auto bounds      = record.Text().controlRichText->copyBounds[_element];
         const auto clip  = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, record.path, 0u, 0u, 0u);
-        const auto frame = record.controlRichText->bounds[_element];
+        const auto frame = record.Text().controlRichText->bounds[_element];
         if (! bounds || ! clip || ! frame)
             return std::nullopt;
         bounds->left   = std::max({bounds->left, clip->left, frame->left});
@@ -887,8 +898,8 @@ private:
     {
         const auto snapshot = GuardedElementSnapshot(_target, _hwnd, {}, &_path, _identity);
         const auto* record  = snapshot ? FindControlNavigationRecord(*snapshot, _path) : nullptr;
-        return record && Matches(*record) && _element < record->controlRichText->bounds.size() &&
-                       (! _codeCopy || (_element < record->controlRichText->copyBounds.size() && record->controlRichText->copyBounds[_element]))
+        return record && Matches(*record) && _element < record->Text().controlRichText->bounds.size() &&
+                       (! _codeCopy || (_element < record->Text().controlRichText->copyBounds.size() && record->Text().controlRichText->copyBounds[_element]))
                    ? snapshot
                    : nullptr;
     }

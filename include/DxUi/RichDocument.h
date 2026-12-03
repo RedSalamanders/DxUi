@@ -71,6 +71,7 @@ struct SourceChangeRange
 };
 
 class Document;
+class TextSequence;
 
 // A revision shares immutable buffers and balanced piece-tree paths with background
 // jobs. Editing never changes an earlier snapshot. No HWND, graphics or worker
@@ -84,6 +85,9 @@ public:
     // Compare against caller-owned text without flattening this immutable tree.
     // Used for exact admission of an already parsed result; does not allocate.
     bool MatchesText(std::wstring_view text) const noexcept;
+    // The same comparison against a publication's text sequence (a parse's Source()): linear in the length, reading both
+    // texts' units in place, stopping at the first difference (a length difference costs nothing); does not allocate.
+    bool MatchesText(const TextSequence& text) const noexcept;
     // Exact immutable revision identity, stronger than equal spelling/revision
     // counters from different documents. Does not walk or materialize source.
     bool IsSameRevision(const SourceSnapshot& other) const noexcept

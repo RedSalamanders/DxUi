@@ -1,5 +1,6 @@
 #include "Controls.Tests.RichTextAccessibility.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls/DxUi.MarkdownSyntaxAccess.h"
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Embedded.Tests.EmbeddedUiaBridge.h"
 #include "GraphicsFixture.h"
@@ -14,6 +15,11 @@ namespace
 {
 using namespace DxUi;
 constexpr std::wstring_view EditorId = L"rich.source";
+// The parse whose storage a publication reads: two publications share their parse exactly when it is the same.
+const void* ParsedStorage(const RichText::MarkdownSyntax& syntax) noexcept
+{
+    return RichText::Detail::MarkdownSyntaxAccess::ParsedStorage(syntax);
+}
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -1508,7 +1514,7 @@ void ReadOnlyParsedSnapshotAdoption(bool embedded)
     const auto independent = mirror->GetMarkdownSyntax();
     const auto lines       = mirror->GetSourceVisualLineRanges(*fixture.controls);
     const auto before      = mirror->DebugGetState();
-    Require(independent && &independent->Nodes() != &owner->Nodes() && before.scrollOffsetDip > 0.0f && before.sourceInkRangeCount > 0u,
+    Require(independent && ParsedStorage(*independent) != ParsedStorage(*owner) && before.scrollOffsetDip > 0.0f && before.sourceInkRangeCount > 0u,
             "ordinary fallback independently parses and colors a scrolled source view");
     WindowHostBitmapCapture oracle;
     if (! embedded)
@@ -1528,7 +1534,7 @@ void ReadOnlyParsedSnapshotAdoption(bool embedded)
     Require(mirror->TryAdoptReadOnlyMarkdownSyntax(source, owner) == S_OK, "compatible completed syntax is adopted");
     const auto adopted = mirror->GetMarkdownSyntax();
     const auto staged  = mirror->DebugGetState();
-    Require(adopted && adopted != owner && &adopted->Nodes() == &owner->Nodes() && adopted->Revision() == revision &&
+    Require(adopted && adopted != owner && ParsedStorage(*adopted) == ParsedStorage(*owner) && adopted->Revision() == revision &&
                 adopted->DocumentIdentity() != owner->DocumentIdentity(),
             "target shares the immutable AST with its own local revision and document namespace");
     Require(staged.layoutReady && staged.preparationAdvances == before.preparationAdvances && staged.scrollOffsetDip == before.scrollOffsetDip &&
@@ -1567,7 +1573,7 @@ void ReadOnlyParsedSnapshotAdoption(bool embedded)
     mirror->SetOnSelectionChanged({});
     mirror->SetText(L"**ordinary fallback**");
     fixture.PublishVisuals();
-    Require(mirror->GetMarkdownSyntax() && &mirror->GetMarkdownSyntax()->Nodes() != &adopted->Nodes() &&
+    Require(mirror->GetMarkdownSyntax() && ParsedStorage(*mirror->GetMarkdownSyntax()) != ParsedStorage(*adopted) &&
                 mirror->GetMarkdownSyntax()->DocumentIdentity() != adopted->DocumentIdentity() && mirror->DebugGetState().sourceInkRangeCount > 0u,
             "a later unrelated source independently parses with a new identity and full source coloring");
 }
@@ -1634,6 +1640,19 @@ void RichEditorPresentationAndLinkCues(bool embedded)
     const std::wstring source = L"lead \U0001f600 before [alpha **bold** omega](local) after.\r\n\r\n"
                                 L"<a href=\"local\"><u>marked</u> label</a>\r\n\r\n# Heading\r\n\r\n`code`\r\n\r\nlast paragraph";
     fixture.editor->SetText(source);
+    // Georgia, drawn below at 16 DIP in frames the frame verifier checks, is rasterized differently for about half a second
+    // after its first use on the machine (Testing_Validation.md, "Frame verifier"): it is painted once here, and the frames that
+    // use it come at least a second later.
+    const auto warmAppearance = fixture.editor->GetAppearance();
+    {
+        auto georgia            = warmAppearance;
+        georgia.bodyFontFamily  = L"Georgia";
+        georgia.bodyFontSizeDip = 16.0f;
+        fixture.editor->SetAppearance(georgia);
+        fixture.Publish();
+        fixture.editor->SetAppearance(warmAppearance);
+    }
+    const uint64_t georgiaWarmedAt = GetTickCount64();
     fixture.Publish();
     auto* editor     = static_cast<RichAccessibilityEditor*>(fixture.editor);
     const auto alpha = source.find(L"alpha"), bold = source.find(L"bold"), marked = source.find(L"marked");
@@ -1707,6 +1726,8 @@ void RichEditorPresentationAndLinkCues(bool embedded)
     appearance.useAccentLinkColor             = true;
     auto heldLink                             = FindSemanticPart(*fixture.Simple().get(), UIA_HyperlinkControlTypeId);
     Require(heldLink != nullptr, "hold a reachable hyperlink before typography reflow");
+    while (GetTickCount64() - georgiaWarmedAt < 1000u) // a bounded wait, messages pumped: Georgia's first-use window is past
+        fixture.Pump();
     editor->SetAppearance(appearance);
     Require(! editor->DebugGetState().layoutReady, "typography/column changes retire old native geometry");
     fixture.Publish();
@@ -2888,7 +2909,7 @@ void SemanticOptionalDefinitionsAndAbbreviations(bool embedded)
     fixture.editor->SetText(source);
     fixture.Publish();
     const auto document = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
-    Require(document && document->Map().Source() == source && document->Map().Display().find(L"*[HTML]:") == std::wstring::npos,
+    Require(document && document->Syntax()->Source() == source && document->Map().Display().find(L"*[HTML]:") == std::wstring::npos,
             "optional semantic extensions retain the exact source while hiding the abbreviation declaration");
     auto root         = fixture.Simple();
     auto abbreviation = FindNamedSemanticPart(*root.get(), L"HTML");
@@ -2921,7 +2942,7 @@ void SemanticOptionalDefinitionsAndAbbreviations(bool embedded)
     fixture.editor->SetMarkdownAnalysisExtensions(std::nullopt);
     fixture.Publish();
     const auto ordinary = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
-    Require(ordinary && ordinary->Map().Source() == source && ordinary->Map().Display().find(L"*[HTML]:") != std::wstring::npos &&
+    Require(ordinary && ordinary->Syntax()->Source() == source && ordinary->Map().Display().find(L"*[HTML]:") != std::wstring::npos &&
                 fixture.editor->Revision() == revision && ! fixture.editor->CanUndo(),
             "disabling the optional extensions restores ordinary presentation without changing source or history");
     wil::unique_variant retired;
@@ -2954,7 +2975,7 @@ void SemanticProperties(bool embedded)
         RequireSucceeded(expansion->get_ExpandCollapseState(&state), "read properties state");
         const auto original = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
         Require(state == ExpandCollapseState_Collapsed && original && original->Map().Display().find(L"name") == std::wstring::npos &&
-                    original->Map().Display().ends_with(L"After\n"),
+                    TextCopy(original->Map().Display()).ends_with(L"After\n"),
                 "validated properties start collapsed without hiding adjacent content");
         const auto revision = fixture.editor->Revision();
         RequireSucceeded(expansion->Expand(), "expand validated properties");
@@ -3036,8 +3057,8 @@ void SemanticHtmlScriptFallback(bool embedded)
     RichText::Detail::testRichScriptTargetUnsupported = true;
     fixture.Publish();
     const auto fallback = fixture.editor->GetAcknowledgedSemanticDocument(*fixture.controls);
-    Require(fallback && fallback->Map().Source() == source && fallback->Map().Display().find(L"<p>x<sup>emoji</sup></p>") != std::wstring::npos &&
-                fallback->Map().Display().ends_with(L"After\n") && fallback->Diagnostics().empty(),
+    Require(fallback && fallback->Syntax()->Source() == source && fallback->Map().Display().find(L"<p>x<sup>emoji</sup></p>") != std::wstring::npos &&
+                TextCopy(fallback->Map().Display()).ends_with(L"After\n") && fallback->Diagnostics().empty(),
             "native and embedded unsupported targets retain only the exact HTML leaf as source");
     const auto advances = fixture.editor->DebugGetState().preparationAdvances;
     fixture.Publish();

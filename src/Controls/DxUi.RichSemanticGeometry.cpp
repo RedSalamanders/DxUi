@@ -3,9 +3,11 @@
 #include "DxUi.PreparedLayoutAccess.h"
 #include "DxUi.PreparedMath.h"
 #include "DxUi.RichBidi.h"
+#include "DxUi.RichCodeLayoutCache.h"
 #include "DxUi.RichImageResources.h"
 #include "DxUi.RichLayoutOptions.h"
 #include "DxUi.SemanticExtensions.h"
+#include "DxUi.TextWindow.h"
 #include "Support/CountedCreation.h"
 #include "Support/Diagnostics.h"
 #include "Support/NativeRendering.h"
@@ -51,31 +53,85 @@ thread_local std::size_t testRichMathConstantReads{};
 thread_local std::size_t testRichMathPreparations{};
 thread_local std::size_t testRichLiveMathPreparations{};
 thread_local bool testRichMathCarryIgnoresSource{};
+thread_local bool testRichTableCarryIgnoresOptions{};
 thread_local std::size_t testRichMathTextFormats{};
 thread_local std::span<const std::uint8_t> testRichMathTableOverride{};
+thread_local IDWriteFontCollection* testRichMathCollection{};
 #endif
+SvgStripPlan PlanSvgStrips(std::uint32_t width, std::uint32_t height, std::size_t elements, std::size_t turnBytes) noexcept
+{
+    constexpr std::size_t pixelsPerElement = 64u;
+    const std::size_t turnPixels           = std::max<std::size_t>(1u, turnBytes / 4u);
+    const std::size_t walk                 = elements * pixelsPerElement;
+    const std::size_t capacity             = std::max(turnPixels > walk ? turnPixels - walk : std::size_t{}, std::max<std::size_t>(1u, turnPixels / 2u));
+    if (width == 0u || height == 0u)
+        return {width, height};
+    if (capacity < width)
+        return {static_cast<std::uint32_t>(capacity), 1u};
+    return {width, static_cast<std::uint32_t>(std::min<std::size_t>(height, capacity / width))};
+}
+std::size_t SvgElementEstimate(std::span<const std::byte> document) noexcept
+{
+    std::size_t elements{};
+    for (std::size_t index = 0u; index + 1u < document.size(); ++index)
+    {
+        if (document[index] != std::byte{'<'})
+            continue;
+        const auto next = static_cast<unsigned char>(document[index + 1u]);
+        if ((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || next == '_' || next == ':')
+            ++elements;
+    }
+    return elements;
+}
 namespace
 {
 DWRITE_READING_DIRECTION ParagraphDirection(const SemanticDocument& document, const SemanticParagraph& paragraph, const LayoutOptions& options) noexcept
 {
     if (! options.autoParagraphDirection)
         return options.readingDirection;
-    const auto text = document.Map().Display();
+    const ::DxUi::RichText::Detail::TextUnits text(document.Map().Display());
     const auto first =
         paragraph.markerEnd > paragraph.display.first && paragraph.markerEnd <= paragraph.display.last ? paragraph.markerEnd : paragraph.display.first;
     if (first > paragraph.display.last || paragraph.display.last > text.size())
         return options.readingDirection;
     const auto spans = document.Map().Spans();
     auto span        = std::lower_bound(spans.begin(), spans.end(), first, [](const auto& value, auto at) { return value.display.last <= at; });
-    return FirstStrongDirection(text.substr(first, paragraph.display.last - first),
-                                options.readingDirection,
-                                [&](std::size_t relative) noexcept
+    std::size_t isolateDepth{};
+    for (auto at = first; at < paragraph.display.last;)
     {
-        const auto at = first + relative;
         while (span != spans.end() && span->display.last <= at)
             ++span;
-        return span == spans.end() || at < span->display.first || IsAuthoredSemanticSpan(span->kind);
-    });
+        const auto unit = text[at];
+        std::uint32_t scalar{static_cast<std::uint16_t>(unit)};
+        auto next = at + 1u;
+        if (IsUtf16LeadSurrogate(unit) && next < paragraph.display.last && IsUtf16TrailSurrogate(text[next]))
+        {
+            scalar = 0x10000u + ((static_cast<std::uint32_t>(unit) - 0xd800u) << 10u) + (static_cast<std::uint32_t>(text[next]) - 0xdc00u);
+            ++next;
+        }
+        const bool included = span == spans.end() || at < span->display.first || IsAuthoredSemanticSpan(span->kind);
+        at                  = next;
+        if (! included)
+            continue;
+        if (scalar >= 0x2066u && scalar <= 0x2068u)
+        {
+            ++isolateDepth;
+            continue;
+        }
+        if (scalar == 0x2069u)
+        {
+            if (isolateDepth)
+                --isolateDepth;
+            continue;
+        }
+        if (isolateDepth)
+            continue;
+        if (BidiRangeContains(MarkdownUnicodeData::kBidiL, scalar))
+            return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+        if (BidiRangeContains(MarkdownUnicodeData::kBidiR, scalar))
+            return DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
+    }
+    return options.readingDirection;
 }
 HRESULT UploadImageBitmap(
     ID2D1RenderTarget* target, D2D1_SIZE_U size, const void* pixels, UINT32 stride, const D2D1_BITMAP_PROPERTIES& properties, ID2D1Bitmap** bitmap) noexcept
@@ -190,7 +246,6 @@ struct NativeImagePlacement
     MarkdownRange display;
     std::shared_ptr<const RichImage> pixels;
     wil::com_ptr<ID2D1Bitmap> bitmap;
-    wil::com_ptr<ID2D1DeviceContext5> svgContext;
     wil::com_ptr<ID2D1SvgDocument> svgDocument;
     wil::com_ptr<ID2D1Bitmap1> svgTarget;
     std::shared_ptr<PreparedMath> math;
@@ -269,6 +324,7 @@ struct NativeImagePlacement
     bool hasMathCaret{};
     UINT32 uploadedX{}, uploadedY{}; // Staging only; never published partially.
     UINT32 svgWidth{}, svgHeight{};
+    std::size_t svgElements{}; // SvgElementEstimate of this SVG, for the strip plan of each turn (PlanSvgStrips).
 };
 #pragma warning(pop)
 struct NativeImageGeometry
@@ -446,6 +502,10 @@ struct NativeImageGeometry
     }
     std::vector<NativeImagePlacement> placements;
     std::vector<const RichImage*> unsupportedPixels;
+    // The one private same-device context every SVG placement of this preparation rasterizes through (W7.7): created at the
+    // first SVG that needs a raster, retargeted to each placement's bitmap at each strip and released when the preparation's
+    // images are done.
+    wil::com_ptr<ID2D1DeviceContext5> svgContext;
     std::size_t retainedImageBytes{};
     HRESULT nativeResult = S_OK;
     ID2D1RenderTarget* targetIdentity; // Identity only after staging; never dereferenced here.
@@ -458,7 +518,8 @@ struct NativeImageGeometry
         std::size_t bytes{};
         HRESULT result = S_OK;
     };
-    UploadProgress PrepareOne(std::size_t index, ID2D1RenderTarget* target, std::size_t maximumBytes)
+    // `maximumBytes` is what this turn has left of its upload budget and `turnBytes` the whole of it.
+    UploadProgress PrepareOne(std::size_t index, ID2D1RenderTarget* target, std::size_t maximumBytes, std::size_t turnBytes)
     {
         auto& placement = placements[index];
         if (std::ranges::find(unsupportedPixels, placement.pixels.get()) != unsupportedPixels.end())
@@ -496,33 +557,40 @@ struct NativeImageGeometry
                     retainedImageBytes += pixelBytes;
                     return {true, false, false, 0u};
                 }
-                wil::com_ptr<ID2D1DeviceContext> ownerContext;
-                const auto query = target->QueryInterface(IID_PPV_ARGS(ownerContext.put()));
-                if (query == E_NOINTERFACE || query == E_NOTIMPL || query == D2DERR_UNSUPPORTED_OPERATION)
-                    return reject();
-                if (FAILED(query))
-                    return {false, true, false, 0u, query};
-                wil::com_ptr<ID2D1Device> device;
-                ownerContext->GetDevice(device.put());
-                if (! device)
-                    return reject();
-                wil::com_ptr<ID2D1DeviceContext> privateContext;
-                const auto contextResult = CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, privateContext.put());
-                if (contextResult == E_NOTIMPL || contextResult == D2DERR_UNSUPPORTED_OPERATION)
-                    return reject();
-                if (FAILED(contextResult))
-                    return {false, true, false, 0u, contextResult};
-                const auto svgQuery = privateContext->QueryInterface(IID_PPV_ARGS(placement.svgContext.put()));
-                if (svgQuery == E_NOINTERFACE || svgQuery == E_NOTIMPL || svgQuery == D2DERR_UNSUPPORTED_OPERATION)
-                    return reject();
-                if (FAILED(svgQuery))
-                    return {false, true, false, 0u, svgQuery};
+                if (! svgContext)
+                {
+                    // The preparation's one private context, shared by every SVG placement (W7.7).
+                    wil::com_ptr<ID2D1DeviceContext> ownerContext;
+                    const auto query = target->QueryInterface(IID_PPV_ARGS(ownerContext.put()));
+                    if (query == E_NOINTERFACE || query == E_NOTIMPL || query == D2DERR_UNSUPPORTED_OPERATION)
+                        return reject();
+                    if (FAILED(query))
+                        return {false, true, false, 0u, query};
+                    wil::com_ptr<ID2D1Device> device;
+                    ownerContext->GetDevice(device.put());
+                    if (! device)
+                        return reject();
+                    wil::com_ptr<ID2D1DeviceContext> privateContext;
+                    const auto contextResult = CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, privateContext.put());
+                    if (contextResult == E_NOTIMPL || contextResult == D2DERR_UNSUPPORTED_OPERATION)
+                        return reject();
+                    if (FAILED(contextResult))
+                        return {false, true, false, 0u, contextResult};
+                    wil::com_ptr<ID2D1DeviceContext5> svgCapable;
+                    const auto svgQuery = privateContext->QueryInterface(IID_PPV_ARGS(svgCapable.put()));
+                    if (svgQuery == E_NOINTERFACE || svgQuery == E_NOTIMPL || svgQuery == D2DERR_UNSUPPORTED_OPERATION)
+                        return reject();
+                    if (FAILED(svgQuery))
+                        return {false, true, false, 0u, svgQuery};
+                    svgCapable->SetDpi(96.f, 96.f);
+                    svgContext = std::move(svgCapable);
+                }
                 const auto bytes = placement.pixels->SvgBytes();
                 wil::com_ptr<IStream> stream;
                 stream.attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<UINT>(bytes.size())));
                 if (! stream)
                     return {false, true, false, 0u, E_OUTOFMEMORY};
-                const auto create = placement.svgContext->CreateSvgDocument(
+                const auto create = svgContext->CreateSvgDocument(
                     stream.get(), D2D1::SizeF(static_cast<float>(width), static_cast<float>(height)), placement.svgDocument.put());
                 if (FAILED(create) && create != E_OUTOFMEMORY && create != D2DERR_RECREATE_TARGET)
                     return reject();
@@ -530,22 +598,25 @@ struct NativeImageGeometry
                     return {false, true, false, 0u, create};
                 const auto properties = D2D1::BitmapProperties1(
                     D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
-                const auto bitmapResult = CountedCreateBitmap(
-                    placement.svgContext, D2D1::SizeU(placement.svgWidth, placement.svgHeight), nullptr, 0u, &properties, placement.svgTarget.put());
+                const auto bitmapResult =
+                    CountedCreateBitmap(svgContext, D2D1::SizeU(placement.svgWidth, placement.svgHeight), nullptr, 0u, &properties, placement.svgTarget.put());
                 if (bitmapResult == E_NOTIMPL || bitmapResult == D2DERR_UNSUPPORTED_OPERATION)
                     return reject();
                 if (FAILED(bitmapResult))
                     return {false, true, false, 0u, bitmapResult};
                 retainedImageBytes += pixelBytes;
-                placement.svgContext->SetTarget(placement.svgTarget.get());
-                placement.svgContext->SetDpi(96.f, 96.f);
+                placement.svgElements = SvgElementEstimate(bytes);
             }
-            const auto columns = static_cast<UINT32>(std::min(static_cast<std::size_t>(placement.svgWidth - placement.uploadedX), maximumBytes / 4u));
-            const auto rows    = placement.uploadedX == 0u && columns == placement.svgWidth
-                                     ? static_cast<UINT32>(std::min(static_cast<std::size_t>(placement.svgHeight - placement.uploadedY),
-                                                                    maximumBytes / (static_cast<std::size_t>(placement.svgWidth) * 4u)))
-                                     : 1u;
-            auto* context      = placement.svgContext.get();
+            // The strip is planned again at every turn from that turn's whole budget (PlanSvgStrips), so it never exceeds the
+            // budget of the turn that draws it, whatever the budgets of the turns before it. One that fits this turn's whole
+            // budget but not what the turn has left waits for the next turn, which has the whole of it.
+            const auto plan    = PlanSvgStrips(placement.svgWidth, placement.svgHeight, placement.svgElements, turnBytes);
+            const auto columns = std::min(placement.svgWidth - placement.uploadedX, plan.columns);
+            const auto rows = placement.uploadedX == 0u && columns == placement.svgWidth ? std::min(placement.svgHeight - placement.uploadedY, plan.rows) : 1u;
+            if (static_cast<std::size_t>(columns) * rows * 4u > maximumBytes)
+                return {false, true, false, 0u};
+            auto* context = svgContext.get();
+            context->SetTarget(placement.svgTarget.get());
             context->BeginDraw();
             context->SetTransform(D2D1::Matrix3x2F::Identity());
             context->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(placement.uploadedX),
@@ -578,7 +649,6 @@ struct NativeImageGeometry
                 placement.bitmap = placement.svgTarget.get();
                 placement.svgTarget.reset();
                 placement.svgDocument.reset();
-                placement.svgContext.reset();
             }
             return {complete, true, false, static_cast<std::size_t>(columns) * rows * 4u};
         }
@@ -834,19 +904,49 @@ float AddHeight(float y, float height, HRESULT& failure)
     return next;
 }
 #pragma warning(pop)
+// The first style run that ends after offset (std::lower_bound by run end), located with one index search: a binary search
+// through the sequence would search the block index at every probe (plan item W7.1).
+RecordSequence<StyleRun>::iterator FirstRunEndingAfter(const SemanticDocument& document, const RecordSequence<StyleRun>& runs, std::size_t offset) noexcept
+{
+    auto run = runs.begin() + static_cast<std::ptrdiff_t>(RunAtDisplay(document, offset));
+    while (run != runs.end() && run->start + run->length <= offset)
+        ++run;
+    return run;
+}
 void SemanticDisplayInput(const SemanticDocument& document, MarkdownRange range, PreparedLayoutAccess::SemanticInput& projection)
 {
-    const auto text     = document.Map().Display().substr(range.first, range.last - range.first);
+    const ::DxUi::RichText::Detail::TextWindow display(document.Map().Display());
+    const auto text     = display.substr(range.first, range.last - range.first);
     projection.revision = document.Syntax()->Revision();
     projection.text.assign(text);
-    const auto runs  = document.Runs();
-    const auto first = std::lower_bound(runs.begin(), runs.end(), range.first, [](const auto& run, auto offset) { return run.start + run.length <= offset; });
-    for (auto run = first; run != runs.end() && run->start < range.last; ++run)
+    const auto runs = document.Runs();
+    for (auto run = FirstRunEndingAfter(document, runs, range.first); run != runs.end() && run->start < range.last; ++run)
     {
         const auto begin = std::max(run->start, range.first), end = std::min(run->start + run->length, range.last);
         projection.runs.push_back({begin - range.first, end - begin, run->flags, run->heading});
     }
 }
+// A Subtle table's column sizing (W7.5). The natural and minimum width of each column and the widest leading-aligned
+// cell's layout (its probe) are measured at a width no table reaches, so they do not depend on the document's width;
+// only the allocated widths do. The published geometry keeps the measurements, and the next preparation carries them
+// when nothing they are made from changed (Preparation::CarryTableSizing).
+struct TableSizing
+{
+    TableSizing() : preferred(0u), minimum(0u), widths(0u), probeWidths(0u), probeParagraphs(0u), probes(0u)
+    {
+    }
+    std::size_t table{}, columns{};
+    std::size_t widthIndex{};
+    std::size_t firstParagraph{}; // The paragraph of the table's first cell.
+    float indent{}, preferredTotal{}, minimumTotal{}, scale{};
+    bool compressMinimum{};
+    bool objects{}; // An image, formula or diagram lies in the table: its measurements are never carried.
+    bool carried{}; // Measurements carried from the published geometry: no cell is measured.
+    SemanticParagraph firstContent;
+    std::vector<float> preferred, minimum, widths, probeWidths;
+    std::vector<std::size_t> probeParagraphs;
+    std::vector<std::unique_ptr<SemanticBox>> probes;
+};
 } // namespace
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
@@ -883,7 +983,7 @@ struct PreparedSemanticGeometry::State
         {
             decorations = std::make_unique<MarkdownDecorations>();
             if (! document->Syntax()->SourceRegion())
-                codeLabels = std::make_unique<std::vector<std::unique_ptr<PreparedLayout>>>(document->Elements().size());
+                codeLabels = std::make_unique<std::vector<std::shared_ptr<const PreparedLayout>>>(document->Elements().size());
         }
         if ((imageResources && ! imageResources->placements.empty()) || ! SemanticExtensionAccess::Maths(*document).empty())
         {
@@ -928,10 +1028,13 @@ struct PreparedSemanticGeometry::State
     std::unique_ptr<NativeDiagramGeometry> native;
     std::vector<std::unique_ptr<SemanticBox>> boxes;
     std::unique_ptr<MarkdownDecorations> decorations;
-    std::unique_ptr<std::vector<std::unique_ptr<PreparedLayout>>> codeLabels;
+    std::unique_ptr<std::vector<std::shared_ptr<const PreparedLayout>>> codeLabels; // Badges are shared through CodeLayoutCache (W7.6).
+    // The Subtle presentation's table sizing of this generation, in document order, which the next preparation may carry
+    // (W7.5): at most one natural and minimum width and one probe layout per column of each table. Null in Default.
+    std::unique_ptr<std::vector<std::unique_ptr<TableSizing>>> tableSizing;
     struct CodeNumber
     {
-        std::unique_ptr<PreparedLayout> layout;
+        std::shared_ptr<const PreparedLayout> layout; // Shared through CodeLayoutCache (W7.6): never prepared again.
         D2D1_POINT_2F origin{};
         D2D1_RECT_F clip{};
     };
@@ -972,7 +1075,7 @@ struct PreparedSemanticGeometry::State
     std::size_t reusedBoxes{};
     const SemanticBox& BoxAt(std::size_t position) const
     {
-        if (position > document->Map().Display().size() || boxes.empty())
+        if (position > document->Map().DisplayLength() || boxes.empty())
             Failure::FailContract(E_INVALIDARG);
         if (glyphBoxes.empty())
             return *boxes.front();
@@ -1008,7 +1111,7 @@ struct PreparedSemanticGeometry::State
     }
     std::size_t SourceBox(std::size_t source, std::size_t site) const
     {
-        if (! IsEditBoundary(document->Map().Source(), source))
+        if (! IsEditBoundary(document->Syntax()->Source(), source))
             Failure::FailContract(E_INVALIDARG);
         if (site < boxes.size() && Belongs(*boxes[site], source))
             return site;
@@ -1147,6 +1250,11 @@ struct PreparedSemanticGeometry::Preparation
         if (options.paragraphSpacingAfterLines && options.lineHeightMultiplier > 0.0f)
             SetBodyLineHeight(options.fontSizeDip * options.lineHeightMultiplier);
     }
+    ~Preparation()
+    {
+        if (codeLayouts)
+            codeLayouts->Cancel();
+    }
     std::unique_ptr<State> state;
     wil::com_ptr<ID2D1RenderTarget> raster; // Retained only across cooperative staging; released before publication.
     bool scriptColorTargetAvailable{};
@@ -1166,6 +1274,11 @@ struct PreparedSemanticGeometry::Preparation
     std::size_t nativeIndex{}, codeLabelIndex{}, codeNumberBox{}, codeNumberLine{}, codeNumberOffset{}, codeNumberValue = 1u;
     float codeNumberY{};
     bool codeNumberNeeded = true;
+    // The shared line number and badge layouts (W7.6); null while the oracle's fresh scene prepares, which builds them all.
+    CodeLayoutCache* codeLayouts{};
+    // The options every number layout of the fence in hand is made with, and every badge layout of the document.
+    LayoutOptions codeNumberOptions, codeBadgeOptions;
+    bool codeNumberOptionsReady{}, codeBadgeOptionsReady{};
     std::size_t imageIndex{};
     std::vector<std::unique_ptr<SemanticBox>> markers;
     std::vector<float> gutters;
@@ -1189,20 +1302,6 @@ struct PreparedSemanticGeometry::Preparation
     std::vector<CaretAnchor> caretAnchors;
     std::vector<CaretSite> caretSites;
     std::vector<std::size_t> sourceBoxes;
-    struct TableSizing
-    {
-        TableSizing() : preferred(0u), minimum(0u), widths(0u), probeWidths(0u), probeParagraphs(0u), probes(0u)
-        {
-        }
-        std::size_t table{}, columns{};
-        std::size_t widthIndex{};
-        float indent{}, preferredTotal{}, minimumTotal{}, scale{};
-        bool compressMinimum{};
-        SemanticParagraph firstContent;
-        std::vector<float> preferred, minimum, widths, probeWidths;
-        std::vector<std::size_t> probeParagraphs;
-        std::vector<std::unique_ptr<SemanticBox>> probes;
-    };
     // Stable owners avoid MSVC Debug's allocating noexcept vector moves when
     // another table grows this collection during an allocation sweep.
     std::unique_ptr<std::vector<std::unique_ptr<TableSizing>>> tableSizing;
@@ -1336,7 +1435,7 @@ struct PreparedSemanticGeometry::Preparation
     {
         return caretSites.empty() ? index : caretSites[index].index;
     }
-    const MarkdownEmptyLine& EmptyLine(std::size_t index) const noexcept
+    MarkdownEmptyLine EmptyLine(std::size_t index) const noexcept
     {
         return state->document->Syntax()->EmptyLines()[EmptyIndex(index)];
     }
@@ -1352,7 +1451,7 @@ struct PreparedSemanticGeometry::Preparation
     std::size_t CaretSection(const MarkdownEmptyLine& line) const noexcept
     {
         auto section    = nodeSections[line.owner];
-        const auto size = state->document->Map().Source().size();
+        const auto size = state->document->Map().SourceLength();
         if (! section && line.source.first == size && size)
             section = SectionAt(size - 1u);
         return section;
@@ -1416,15 +1515,16 @@ struct PreparedSemanticGeometry::Preparation
     }
     float Gutter(const SemanticParagraph& content)
     {
-        float result      = 0.0f;
-        const auto& nodes = state->document->Syntax()->Nodes();
-        auto node         = content.syntaxNode;
+        float result        = 0.0f;
+        const auto& nodes   = state->document->Syntax()->Nodes();
+        const auto elements = state->document->Elements(); // One reader for the walk: the ancestors share its block.
+        auto node           = content.syntaxNode;
         // Container indentation already caps at 64 levels. Marker columns use
         // the same bounded ancestor walk and are clamped again to the viewport.
         for (unsigned depth = 0u; node != MarkdownNoNode && depth < 64u; ++depth, node = nodes[node].parent)
         {
             const auto element = state->nodeElements[node];
-            if (element != MarkdownNoNode && state->document->Elements()[element].role == SemanticRole::Footnote)
+            if (element != MarkdownNoNode && elements[element].role == SemanticRole::Footnote)
                 break;
             if (nodes[node].block.kind == MarkdownBlockKind::ListItem)
                 result += gutters[nodes[node].parent];
@@ -1441,9 +1541,13 @@ struct PreparedSemanticGeometry::Preparation
         unsigned quotes{};
         const auto elements = state->document->Elements();
         auto owner          = content.element;
-        for (unsigned depth = 0u; owner != MarkdownNoNode && depth < 64u; ++depth, owner = elements[owner].parent)
-            if (elements[owner].role == SemanticRole::Quote || elements[owner].role == SemanticRole::Callout)
+        for (unsigned depth = 0u; owner != MarkdownNoNode && depth < 64u; ++depth)
+        {
+            const auto element = elements[owner]; // One read per level.
+            if (element.role == SemanticRole::Quote || element.role == SemanticRole::Callout)
                 ++quotes;
+            owner = element.parent;
+        }
         // The frame expansion in ParentBounds mirrors this content reservation.
         // Keep one DIP of text even inside deeply nested, narrow containers.
         return std::min(6.0f * static_cast<float>(quotes), std::max(0.0f, (available - 1.0f) * 0.5f));
@@ -1476,14 +1580,23 @@ struct PreparedSemanticGeometry::Preparation
     bool SameDisplayInput(MarkdownRange range, unsigned extraFlags, const Projection& prior) const noexcept
     {
         const auto& document = *state->document;
-        if (std::wstring_view(prior.text) != document.Map().Display().substr(range.first, range.last - range.first))
+        // In place: the range as a view of its stored piece when it lies in one (one comparison), otherwise unit by unit;
+        // this check never assembles a range of the display text.
+        const auto display = document.Map().Display();
+        if (prior.text.size() != range.last - range.first)
             return false;
+        if (std::wstring_view piece; TextUnits(display).Piece(range.first, range.last, piece))
+        {
+            if (piece != std::wstring_view(prior.text))
+                return false;
+        }
+        else
+            for (std::size_t index = 0u; index < prior.text.size(); ++index)
+                if (prior.text[index] != display[range.first + index])
+                    return false;
         const auto runs  = document.Runs();
         std::size_t used = 0u;
-        for (auto run =
-                 std::lower_bound(runs.begin(), runs.end(), range.first, [](const auto& item, auto offset) { return item.start + item.length <= offset; });
-             run != runs.end() && run->start < range.last;
-             ++run, ++used)
+        for (auto run = FirstRunEndingAfter(document, runs, range.first); run != runs.end() && run->start < range.last; ++run, ++used)
         {
             const auto begin = std::max(run->start, range.first), end = std::min(run->start + run->length, range.last);
             if (used == prior.runs.size())
@@ -1506,14 +1619,15 @@ struct PreparedSemanticGeometry::Preparation
     {
         const auto* index    = SemanticExtensionAccess::ProjectionIndex(*state->document);
         const auto* oldIndex = SemanticExtensionAccess::ProjectionIndex(*previousState->document);
-        if (! index || ! oldIndex || index->previousIdentity != previousState->document->Identity() || index->blocks.empty())
+        if (! index || ! oldIndex || index->previousIdentity != previousState->document->Identity())
             return MarkdownNoNode;
-        const auto block =
-            std::upper_bound(index->blocks.begin(), index->blocks.end(), newParagraph, [](auto value, const auto& cut) { return value < cut.paragraph; });
-        if (block == index->blocks.begin() || std::prev(block)->reusedFrom >= oldIndex->blocks.size())
+        const auto blocks    = index->Blocks();
+        const auto oldBlocks = oldIndex->Blocks();
+        const auto block     = std::upper_bound(blocks.begin(), blocks.end(), newParagraph, [](auto value, const auto& cut) { return value < cut.paragraph; });
+        if (block == blocks.begin() || std::prev(block)->reusedFrom >= oldBlocks.size())
             return MarkdownNoNode;
-        const auto& cut          = *std::prev(block);
-        const auto oldParagraph  = newParagraph - cut.paragraph + oldIndex->blocks[cut.reusedFrom].paragraph;
+        const auto cut           = *std::prev(block);
+        const auto oldParagraph  = newParagraph - cut.paragraph + oldBlocks[cut.reusedFrom].paragraph;
         const auto oldParagraphs = previousState->document->Paragraphs();
         if (oldParagraph >= oldParagraphs.size())
             return MarkdownNoNode;
@@ -1565,9 +1679,8 @@ struct PreparedSemanticGeometry::Preparation
         const auto& content = paragraphs[index];
         if (state->options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.table != MarkdownNoNode && ! markerTableMeasured)
         {
-            MeasureTableOne(index, content);
             markerTableMeasured = true;
-            return true;
+            return MeasureTableOne(index, content);
         }
         markerTableMeasured = false;
         ++markerIndex;
@@ -1585,8 +1698,8 @@ struct PreparedSemanticGeometry::Preparation
         // cached metrics retain the natural advance even for an unusual font.
         options.widthDip      = std::max(options.widthDip, options.fontSizeDip * 32.0f);
         options.textAlignment = DWRITE_TEXT_ALIGNMENT_LEADING;
-        const auto markerText =
-            state->document->Map().Display().substr(box->paragraph.display.first, box->paragraph.display.last - box->paragraph.display.first);
+        const ::DxUi::RichText::Detail::TextWindow markerDisplay(state->document->Map().Display());
+        const auto markerText = markerDisplay.substr(box->paragraph.display.first, box->paragraph.display.last - box->paragraph.display.first);
         // SemanticBuilder emits the owned checkbox followed by one generated
         // space, after any ordered-list number. Authored body glyphs never
         // enter this marker-only input.
@@ -1606,8 +1719,8 @@ struct PreparedSemanticGeometry::Preparation
                 oldNodes[old.paragraph.markerOwner].identity != state->document->Syntax()->Nodes()[content.markerOwner].identity)
                 return false;
             if (! SameDisplayInput(box->paragraph.display, 0u, old.layout.Content()) ||
-                previousState->document->Syntax()->Slice(oldNodes[old.paragraph.syntaxNode].block.source) !=
-                    state->document->Syntax()->Slice(node.block.source))
+                previousState->document->Syntax()->SliceInBlock(oldNodes[old.paragraph.syntaxNode].block.source) !=
+                    state->document->Syntax()->SliceInBlock(node.block.source))
                 return false;
             box->layout = old.layout;
             ++state->reusedBoxes;
@@ -1662,7 +1775,149 @@ struct PreparedSemanticGeometry::Preparation
         const auto found   = std::ranges::find_if(tables, [table](const auto& sizing) { return sizing->table == table; });
         return found == tables.end() ? nullptr : found->get();
     }
-    void MeasureTableOne(std::size_t paragraphIndex, const SemanticParagraph& content)
+    // The published generation tables are carried from (W7.5): set by Begin only when it was prepared with the same factory,
+    // in the Subtle presentation, outside the oracle's fresh scene. Its options may differ from this preparation's.
+    const State* previousTableState{};
+    // A table's source is compared with the previous generation's once per preparation, and the result is recorded here
+    // for every cell's reuse check and for the carry of its sizing (W7.5). In table order.
+    struct TableMatch
+    {
+        std::size_t table = MarkdownNoNode, previous = MarkdownNoNode;
+        bool same{};
+    };
+    std::vector<TableMatch> tableMatches = std::vector<TableMatch>(0u);
+    const State* TablePrevious() const noexcept
+    {
+        return previousState ? previousState : previousTableState;
+    }
+    // Whether table `previous` of the previous generation and `table` of this one are the same table with the same source:
+    // the role, block identity and shape, then one comparison of the table's whole source, recorded on the table.
+    bool SameTableSource(std::size_t previous, std::size_t table)
+    {
+        const auto* old = TablePrevious();
+        if (! old || previous >= old->document->Elements().size() || table >= state->document->Elements().size())
+            return false;
+        const auto found = std::ranges::lower_bound(tableMatches, table, {}, &TableMatch::table);
+        if (found != tableMatches.end() && found->table == table && found->previous == previous)
+            return found->same;
+        const auto& left  = old->document->Elements()[previous];
+        const auto& right = state->document->Elements()[table];
+        bool same         = left.role == SemanticRole::Table && right.role == SemanticRole::Table && left.blockIdentity != 0u &&
+                            left.blockIdentity == right.blockIdentity && left.rows == right.rows && left.columns == right.columns;
+        // The same document holds the same table at the same index: nothing to compare.
+        if (same && (old->document != state->document || previous != table))
+        {
+            if (left.source.last - left.source.first == right.source.last - right.source.first)
+                DxUi::Detail::Work().rich.tableReuseUnitsCompared += right.source.last - right.source.first;
+            // A table element's source is its table node's own range, inside one top-level block: views, no copy.
+            same = old->document->Syntax()->SliceInBlock(left.source) == state->document->Syntax()->SliceInBlock(right.source);
+        }
+        if (found != tableMatches.end() && found->table == table)
+            *found = {table, previous, same};
+        else
+            tableMatches.insert(found, {table, previous, same});
+        return same;
+    }
+    // The previous generation's element of `table` when the semantic builder took the top-level block holding it from the
+    // previous publication unchanged (W7.1), or MarkdownNoNode. The carry of a table's sizing (W7.5) rests on exactly this
+    // fact from the builder, and this function is the only place that grants a carry (PairedBoxCursor reads the same reuse
+    // fact, but only as a search hint: a starting position that accept() then checks). A block the projection index marks
+    // as reused from block `b` of the previous publication has the display text, the spans (their kinds decide the
+    // first-strong direction), the style runs and the enclosing list items' task states of that block, shifted only; its
+    // element indices move by the difference of the two cuts. The builder shares the block's body by reference
+    // (SemanticBuilder ShareBlocks); whatever its storage becomes, this function must keep returning an element only when
+    // that holds, or the carried measurements could be stale.
+    std::size_t CopiedTable(std::size_t table) const noexcept
+    {
+        const auto* old = previousTableState;
+        if (old->document == state->document)
+            return table;
+        const auto* index    = SemanticExtensionAccess::ProjectionIndex(*state->document);
+        const auto* oldIndex = SemanticExtensionAccess::ProjectionIndex(*old->document);
+        if (! index || ! oldIndex || index->previousIdentity != old->document->Identity())
+            return MarkdownNoNode;
+        const auto blocks    = index->Blocks();
+        const auto oldBlocks = oldIndex->Blocks();
+        const auto block     = std::upper_bound(blocks.begin(), blocks.end(), table, [](auto value, const auto& cut) { return value < cut.element; });
+        if (block == blocks.begin() || block == blocks.end() || std::prev(block)->reusedFrom >= oldBlocks.size())
+            return MarkdownNoNode;
+        const auto cut      = *std::prev(block);
+        const auto previous = table - cut.element + oldBlocks[cut.reusedFrom].element;
+        return previous < old->document->Elements().size() ? previous : MarkdownNoNode;
+    }
+    // Whether an image, formula or diagram lies in the table's display: their sizes enter the measurement.
+    bool TableHasObjects(std::size_t table) const noexcept
+    {
+        const auto display = state->document->Elements()[table].display;
+        const auto inside  = [&](MarkdownRange range) noexcept { return range.first < display.last && range.last > display.first; };
+        if (state->images && std::ranges::any_of(state->images->placements, [&](const auto& image) { return inside(image.display); }))
+            return true;
+        return state->native && std::ranges::any_of(state->native->placements, [&](const auto& placement) {
+            return placement.display >= display.first && placement.display < display.last;
+        });
+    }
+    // Carries a table's sizing from the published generation (W7.5) when every input of its measurements is unchanged:
+    // the same factory (Begin), the same layout options apart from the width while both are below the measuring width,
+    // the same table source (recorded), a display copied unchanged by the semantic builder, and no inline object.
+    // Only the allocated widths and the drawn cells depend on the width; they are computed and laid again.
+    void CarryTableSizing(TableSizing& sizing)
+    {
+        const auto* old = previousTableState;
+        if (! old || ! old->tableSizing || sizing.objects)
+            return;
+        auto prior = old->options;
+        if (std::max(prior.widthDip, MeasuringWidth) != std::max(state->options.widthDip, MeasuringWidth))
+            return;
+        prior.widthDip   = state->options.widthDip;
+        bool sameOptions = SameOptions(prior, state->options);
+#if DXUI_ENABLE_DIAGNOSTICS
+        sameOptions = sameOptions || testRichTableCarryIgnoresOptions;
+#endif
+        if (! sameOptions)
+            return;
+        const auto previous = CopiedTable(sizing.table);
+        if (previous == MarkdownNoNode || ! SameTableSource(previous, sizing.table))
+            return;
+        const auto& tables = *old->tableSizing;
+        const auto found   = std::ranges::lower_bound(tables, previous, {}, [](const auto& entry) { return entry->table; });
+        if (found == tables.end() || (*found)->table != previous || (*found)->objects || (*found)->columns != sizing.columns)
+            return;
+        const auto& from      = **found;
+        const auto paragraphs = state->document->Paragraphs();
+        std::vector<std::size_t> probeParagraphs(sizing.columns, MarkdownNoNode);
+        for (std::size_t column = 0u; column < sizing.columns; ++column)
+        {
+            if (from.probeParagraphs[column] == MarkdownNoNode)
+                continue;
+            if (! from.probes[column] || from.probeParagraphs[column] < from.firstParagraph)
+                return;
+            const auto owner = from.probeParagraphs[column] - from.firstParagraph + sizing.firstParagraph;
+            if (owner >= paragraphs.size() || paragraphs[owner].table != sizing.table || paragraphs[owner].column != column)
+                return;
+            probeParagraphs[column] = owner;
+        }
+        sizing.preferred       = from.preferred;
+        sizing.minimum         = from.minimum;
+        sizing.preferredTotal  = from.preferredTotal;
+        sizing.minimumTotal    = from.minimumTotal;
+        sizing.probeWidths     = from.probeWidths;
+        sizing.probeParagraphs = std::move(probeParagraphs);
+        for (std::size_t column = 0u; column < sizing.columns; ++column)
+            if (sizing.probeParagraphs[column] != MarkdownNoNode)
+            {
+                auto probe            = std::make_unique<SemanticBox>();
+                probe->paragraph      = paragraphs[sizing.probeParagraphs[column]];
+                probe->width          = from.probes[column]->width;
+                probe->layout         = from.probes[column]->layout;
+                sizing.probes[column] = std::move(probe);
+            }
+        sizing.carried = true;
+    }
+    // Cells are measured unwrapped at this width (or the document's, if wider).
+    static constexpr float MeasuringWidth = 1048576.0f;
+    // Measures one cell for its table's column sizing; true when a layout was prepared. A carried table's cells take one
+    // block step each and prepare nothing.
+    bool MeasureTableOne(std::size_t paragraphIndex, const SemanticParagraph& content)
     {
         if (! content.columns || content.column >= content.columns || content.columns > SemanticDocument::MaximumParagraphs)
             Failure::FailContract(E_UNEXPECTED);
@@ -1672,10 +1927,11 @@ struct PreparedSemanticGeometry::Preparation
             if (! tableSizing)
                 Failure::FailContract(E_UNEXPECTED);
             tableSizing->push_back(std::make_unique<TableSizing>());
-            sizing               = tableSizing->back().get();
-            sizing->table        = content.table;
-            sizing->columns      = content.columns;
-            sizing->firstContent = content;
+            sizing                 = tableSizing->back().get();
+            sizing->table          = content.table;
+            sizing->columns        = content.columns;
+            sizing->firstContent   = content;
+            sizing->firstParagraph = paragraphIndex;
             sizing->preferred.assign(content.columns, 24.0f);
             sizing->preferredTotal = 24.0f * static_cast<float>(content.columns);
             sizing->minimum.assign(content.columns, 24.0f);
@@ -1683,19 +1939,24 @@ struct PreparedSemanticGeometry::Preparation
             sizing->probeWidths.assign(content.columns, -1.0f);
             sizing->probeParagraphs.assign(content.columns, MarkdownNoNode);
             sizing->probes.resize(content.columns);
+            sizing->objects = TableHasObjects(content.table);
+            CarryTableSizing(*sizing);
         }
         if (sizing->columns != content.columns)
             Failure::FailContract(E_UNEXPECTED);
+        if (sizing->carried)
+            return false;
         LayoutOptions options    = state->options;
         options.readingDirection = ParagraphDirection(*state->document, content, state->options);
-        options.widthDip         = std::max(state->options.widthDip, 1048576.0f);
+        options.widthDip         = std::max(state->options.widthDip, MeasuringWidth);
         options.textAlignment    = DWRITE_TEXT_ALIGNMENT_LEADING;
         PreparedLayoutAccess::SemanticInput projection;
         PrepareBodyInput(content, projection);
         PreparedLayout measured;
         nativeFailure = PreparedLayoutAccess::PrepareSemantic(measured, state->factory.get(), projection, options, true);
         if (FAILED(nativeFailure))
-            return;
+            return false;
+        ++DxUi::Detail::Work().rich.tableProbeLayouts;
         const auto textBounds         = PreparedLayoutAccess::HorizontalTextBounds(measured);
         float textWidth               = std::max(0.0f, textBounds.second);
         float minimumWidth            = PreparedLayoutAccess::MinimumTextWidth(measured);
@@ -1725,13 +1986,13 @@ struct PreparedSemanticGeometry::Preparation
             includeObjectWidth(state->document->Elements()[diagram->element].display, static_cast<float>(extent.width));
         }
         if (FAILED(nativeFailure))
-            return;
+            return false;
         const auto minimum = minimumWidth + 20.0f;
         const auto width   = std::max(textWidth + 20.0f, minimum);
         if (! std::isfinite(width) || ! std::isfinite(minimum) || width <= 0.0f)
         {
             nativeFailure = E_BOUNDS;
-            return;
+            return false;
         }
         const auto previous               = sizing->preferred[content.column];
         sizing->preferred[content.column] = std::max(previous, width);
@@ -1756,6 +2017,7 @@ struct PreparedSemanticGeometry::Preparation
             sizing->probeParagraphs[content.column] = paragraphIndex;
             sizing->probes[content.column]          = std::move(probe);
         }
+        return true;
     }
     void AllocateTableOne()
     {
@@ -1831,7 +2093,7 @@ struct PreparedSemanticGeometry::Preparation
         {
             // A definitions-only document still has a real source insertion
             // site even though it contributes neither a paragraph nor glyphs.
-            caretLine = MarkdownEmptyLine{{0u, next.document->Map().Source().size()}, next.document->Map().Source().size(), 0u, 0u};
+            caretLine = MarkdownEmptyLine{{0u, next.document->Map().SourceLength()}, next.document->Map().SourceLength(), 0u, 0u};
             caretOnly = true;
         }
         if (paragraph < paragraphs.size())
@@ -1915,7 +2177,7 @@ struct PreparedSemanticGeometry::Preparation
                 // that EOL, never on the following physical source line.
                 if (insertion == row.last)
                     while (insertion > row.first &&
-                           (next.document->Map().Source()[insertion - 1u] == L'\r' || next.document->Map().Source()[insertion - 1u] == L'\n'))
+                           (next.document->Syntax()->Source()[insertion - 1u] == L'\r' || next.document->Syntax()->Source()[insertion - 1u] == L'\n'))
                         --insertion;
                 box->sourceCaret->source    = {insertion, insertion};
                 box->sourceCaret->insertion = insertion;
@@ -2035,14 +2297,13 @@ struct PreparedSemanticGeometry::Preparation
                 return image.display.first >= content.display.first && image.display.last <= content.display.last;
             }));
             const bool ownsProbe        = sizing->probeParagraphs[content.column] == paragraph;
+            // The probe stays with the sizing, which the published generation keeps for the next one to carry (W7.5).
             if (ownsProbe && measured && measured->paragraph.display == content.display && ! hasInlineObjects && ! localRtl &&
                 options.textAlignment == DWRITE_TEXT_ALIGNMENT_LEADING && measured->width <= options.widthDip)
             {
-                box->layout = std::move(measured->layout);
+                box->layout = measured->layout;
                 box->height = box->layout.Height();
             }
-            if (ownsProbe)
-                measured.reset();
         }
         if (! box->layout.Ready())
         {
@@ -2118,16 +2379,10 @@ struct PreparedSemanticGeometry::Preparation
                                                       : right != MarkdownNoNode && left < oldNodes.size() && right < newNodes.size() &&
                                                             oldNodes[left].identity != 0u && oldNodes[left].identity == newNodes[right].identity;
                     };
+                    // The table's source is compared once per preparation, not once per cell (W7.5).
                     bool sameTable = old.paragraph.table == MarkdownNoNode && content.table == MarkdownNoNode;
-                    if (old.paragraph.table != MarkdownNoNode && content.table != MarkdownNoNode &&
-                        old.paragraph.table < previousState->document->Elements().size() && content.table < next.document->Elements().size())
-                    {
-                        const auto& left  = previousState->document->Elements()[old.paragraph.table];
-                        const auto& right = next.document->Elements()[content.table];
-                        sameTable         = left.role == SemanticRole::Table && right.role == SemanticRole::Table && left.blockIdentity != 0u &&
-                                            left.blockIdentity == right.blockIdentity && left.rows == right.rows && left.columns == right.columns &&
-                                            previousState->document->Syntax()->Slice(left.source) == next.document->Syntax()->Slice(right.source);
-                    }
+                    if (old.paragraph.table != MarkdownNoNode && content.table != MarkdownNoNode)
+                        sameTable = SameTableSource(old.paragraph.table, content.table);
                     bool sameNative = (! old.native && ! native);
                     if (old.native && native)
                     {
@@ -2168,7 +2423,7 @@ struct PreparedSemanticGeometry::Preparation
                         old.paragraph.row == content.row && old.paragraph.column == content.column && old.paragraph.columns == content.columns &&
                         old.width == box->width && old.paragraph.indent == content.indent && old.paragraph.flags == content.flags &&
                         old.paragraph.heading == content.heading && old.paragraph.alignment == content.alignment &&
-                        previousState->document->Syntax()->Slice(priorNode.block.source) == next.document->Syntax()->Slice(node.block.source) &&
+                        previousState->document->Syntax()->SliceInBlock(priorNode.block.source) == next.document->Syntax()->SliceInBlock(node.block.source) &&
                         SameDisplayInput(content.display, CompletedStrike(content), prior))
                     {
                         box->layout = old.layout;
@@ -2206,6 +2461,8 @@ struct PreparedSemanticGeometry::Preparation
                 if (FAILED(nativeFailure))
                     return;
                 lastLayoutCalls = 1u;
+                if (table)
+                    ++DxUi::Detail::Work().rich.tableCellLayouts;
                 if (emptySite)
                 {
                     auto cached       = std::make_unique<EmptyLayout>();
@@ -2560,17 +2817,19 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
         return LayoutPreparationStatus::Failed;
     }
     _rejectedNativeObjects.clear();
-    const auto same = [&](const State& state)
+    const bool carry = ! IsFreshPreparationForTest();
+    const auto same  = [&](const State& state)
     {
         return state.factory.get() == factory && state.document == document && SameOptions(state.options, options) && state.imageResources == images &&
+               state.imageEpochs.typography == epochs.typography &&
                (! state.images || (state.images->targetIdentity == raster && state.imageEpochs == epochs)) &&
                (! state.hasScripts || state.scriptTarget.get() == raster) &&
                (! state.native || (state.native->drawing.get() == drawing && state.native->epochs == epochs &&
                                    (! state.native->targetBound || state.native->targetIdentity == raster)));
     };
-    if (_next && same(*_next->state))
+    if (carry && _next && same(*_next->state))
         return LayoutPreparationStatus::Pending;
-    if (_state && same(*_state))
+    if (carry && _state && same(*_state))
     {
         _next.reset();
         _valid = true;
@@ -2584,7 +2843,6 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     // options stay compatible. Placement geometry is rebuilt for the new
     // snapshot, and what the new one does not claim is released when it is
     // published. The oracle's fresh scene carries nothing.
-    const bool carry                          = ! IsFreshPreparationForTest();
     const NativeImageGeometry* previousImages = nullptr;
     if (carry && _state && _state->images && _state->factory.get() == factory && _state->images->targetIdentity == raster && _state->imageEpochs == epochs)
     {
@@ -2598,7 +2856,7 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
     if (previousImages && previousImages->owner != _state->document.get())
         Failure::FailContract(E_UNEXPECTED);
     const auto* previous =
-        _state && _state->factory.get() == factory && _state->imageEpochs == epochs && SameOptions(_state->options, options) ? _state.get() : nullptr;
+        carry && _state && _state->factory.get() == factory && _state->imageEpochs == epochs && SameOptions(_state->options, options) ? _state.get() : nullptr;
     const auto* previousNative = carry && _state && _state->factory.get() == factory && _state->native && _state->native->drawing.get() == drawing &&
                                          _state->native->epochs == epochs && _state->options.fontFamily == options.fontFamily &&
                                          _state->options.fontSizeDip == options.fontSizeDip && _state->options.locale == options.locale &&
@@ -2610,6 +2868,22 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
                                      : nullptr;
     auto next                  = std::make_unique<Preparation>(
         std::move(document), factory, options, drawing, epochs, std::move(images), raster, previousImages, previous, previousNative);
+    // The line number and badge layouts are shared with the published geometry (W7.6). The oracle's fresh scene builds them
+    // all: IsFreshPreparationForTest is the seam W2.3 added for carrying (above), a thread-local flag read in every
+    // configuration and set only by Detail::SetFreshPreparationForTest (not a public API, called by the oracle alone), so a
+    // shipping process always uses the cache.
+    // A Subtle table's column sizing carries from the published generation, as the prepared objects above do (W7.5): with
+    // the same factory, never into the oracle's fresh scene; the options are compared per table, apart from the width.
+    if (carry && _state && _state->factory.get() == factory && _state->tableSizing && _state->imageEpochs.typography == epochs.typography &&
+        options.markdownPresentation == MarkdownPresentationStyle::Subtle)
+        next->previousTableState = _state.get();
+    if (carry && options.markdownPresentation == MarkdownPresentationStyle::Subtle)
+    {
+        if (! _codeLayouts)
+            _codeLayouts = std::make_unique<CodeLayoutCache>();
+        _codeLayouts->Bind(factory, epochs.typography);
+        next->codeLayouts = _codeLayouts.get();
+    }
     _next.swap(next);
     return LayoutPreparationStatus::Pending;
 }
@@ -2927,6 +3201,8 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
             {
                 if (! work.state->images || work.imageIndex == work.state->images->placements.size())
                 {
+                    if (work.state->images)
+                        work.state->images->svgContext.reset();
                     work.raster.reset();
                     work.phase = Preparation::Phase::CodeLabels;
                     continue;
@@ -2961,7 +3237,8 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                 }
                 if (budget.maximumUploadBytes - result.uploadedBytes < 4u)
                     break;
-                const auto upload = work.state->images->PrepareOne(work.imageIndex, work.raster.get(), budget.maximumUploadBytes - result.uploadedBytes);
+                const auto upload = work.state->images->PrepareOne(
+                    work.imageIndex, work.raster.get(), budget.maximumUploadBytes - result.uploadedBytes, budget.maximumUploadBytes);
                 if (FAILED(upload.result))
                 {
                     result.status = LayoutPreparationStatus::Failed;
@@ -2999,7 +3276,7 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                 if (element.role == SemanticRole::Code && element.syntaxNode < nodes.size() &&
                     nodes[element.syntaxNode].block.kind == MarkdownBlockKind::FencedCode)
                 {
-                    auto language = work.state->document->Syntax()->Slice(nodes[element.syntaxNode].block.info);
+                    auto language = work.state->document->Syntax()->SliceInBlock(nodes[element.syntaxNode].block.info);
                     while (! language.empty() && (language.front() == L' ' || language.front() == L'\t'))
                         language.remove_prefix(1u);
                     const auto end = language.find_first_of(L" \t\r\n");
@@ -3007,23 +3284,39 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                         language = language.substr(0u, end);
                     if (! language.empty() && language.size() <= 128u)
                     {
-                        ::DxUi::RichText::Document labelSource{std::wstring(language)};
-                        auto projection              = Project(labelSource.Snapshot(), labelSource.Revision(), ViewMode::Source);
-                        auto options                 = work.state->options;
-                        options.widthDip             = std::max(1.0f, options.widthDip - 12.0f);
-                        options.fontSizeDip          = std::max(1.0f, options.fontSizeDip * 0.75f);
-                        options.lineHeightMultiplier = 0.0f;
-                        auto label                   = std::make_unique<PreparedLayout>();
-                        const HRESULT prepareResult  = PreparedLayoutAccess::Prepare(*label, work.state->factory.get(), projection, options);
-                        if (FAILED(prepareResult))
+                        // One badge per language (W7.6): fences of the same language share one layout, and so does
+                        // the next generation of the geometry.
+                        if (! work.codeBadgeOptionsReady)
                         {
-                            result.status = LayoutPreparationStatus::Failed;
-                            result.result = prepareResult;
-                            _next.reset();
-                            return result;
+                            work.codeBadgeOptions                      = work.state->options;
+                            work.codeBadgeOptions.widthDip             = std::max(1.0f, work.codeBadgeOptions.widthDip - 12.0f);
+                            work.codeBadgeOptions.fontSizeDip          = std::max(1.0f, work.codeBadgeOptions.fontSizeDip * 0.75f);
+                            work.codeBadgeOptions.lineHeightMultiplier = 0.0f;
+                            work.codeBadgeOptionsReady                 = true;
+                        }
+                        auto label = work.codeLayouts ? work.codeLayouts->Find(CodeLayoutCache::Kind::Badge, language, work.codeBadgeOptions)
+                                                      : std::shared_ptr<const PreparedLayout>{};
+                        if (! label)
+                        {
+                            ::DxUi::RichText::Document labelSource{std::wstring(language)};
+                            auto projection = Project(labelSource.Snapshot(), labelSource.Revision(), ViewMode::Source);
+                            auto prepared   = std::make_shared<PreparedLayout>();
+                            const HRESULT prepareResult =
+                                PreparedLayoutAccess::Prepare(*prepared, work.state->factory.get(), projection, work.codeBadgeOptions);
+                            if (FAILED(prepareResult))
+                            {
+                                result.status = LayoutPreparationStatus::Failed;
+                                result.result = prepareResult;
+                                _next.reset();
+                                return result;
+                            }
+                            ++DxUi::Detail::Work().rich.codeBadgeLayouts;
+                            ++result.layoutsPrepared;
+                            label = std::move(prepared);
+                            if (work.codeLayouts)
+                                work.codeLayouts->Insert(CodeLayoutCache::Kind::Badge, language, work.codeBadgeOptions, label);
                         }
                         (*work.state->codeLabels)[index] = std::move(label);
-                        ++result.layoutsPrepared;
                     }
                 }
             }
@@ -3074,35 +3367,52 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                     work.codeNumberValue                        = 1u;
                     work.codeNumberY                            = 0.0f;
                     work.codeNumberNeeded                       = true;
+                    work.codeNumberOptionsReady                 = false;
                     continue;
                 }
                 const auto line  = lines[work.codeNumberLine];
                 const auto& text = box.layout.Content().text;
                 if (work.codeNumberNeeded && line.length > 0u)
                 {
-                    if (result.layoutsPrepared == budget.maximumLayouts)
-                        break;
-                    ::DxUi::RichText::Document labelSource{std::to_wstring(work.codeNumberValue)};
-                    auto projection             = Project(labelSource.Snapshot(), labelSource.Revision(), ViewMode::Source);
-                    auto options                = work.state->options;
-                    options.widthDip            = box.codeGutter - 8.0f;
-                    options.fontFamily          = options.codeFontFamily;
-                    options.fontSizeDip         = options.codeFontSizeDip > 0.0f ? options.codeFontSizeDip : options.fontSizeDip;
-                    options.textAlignment       = DWRITE_TEXT_ALIGNMENT_TRAILING;
-                    options.readingDirection    = box.rtl ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
-                    auto layout                 = std::make_unique<PreparedLayout>();
-                    const HRESULT prepareResult = PreparedLayoutAccess::Prepare(*layout, work.state->factory.get(), projection, options);
-                    if (FAILED(prepareResult))
+                    // The options of a fence's numbers: its gutter format and reading direction (W7.6).
+                    if (! work.codeNumberOptionsReady)
                     {
-                        result.status = LayoutPreparationStatus::Failed;
-                        result.result = prepareResult;
-                        _next.reset();
-                        return result;
+                        auto& options               = work.codeNumberOptions;
+                        options                     = work.state->options;
+                        options.widthDip            = box.codeGutter - 8.0f;
+                        options.fontFamily          = options.codeFontFamily;
+                        options.fontSizeDip         = options.codeFontSizeDip > 0.0f ? options.codeFontSizeDip : options.fontSizeDip;
+                        options.textAlignment       = DWRITE_TEXT_ALIGNMENT_TRAILING;
+                        options.readingDirection    = box.rtl ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+                        work.codeNumberOptionsReady = true;
+                    }
+                    const std::wstring digits = std::to_wstring(work.codeNumberValue);
+                    auto layout               = work.codeLayouts ? work.codeLayouts->Find(CodeLayoutCache::Kind::Number, digits, work.codeNumberOptions)
+                                                                 : std::shared_ptr<const PreparedLayout>{};
+                    if (! layout)
+                    {
+                        if (result.layoutsPrepared == budget.maximumLayouts)
+                            break;
+                        ::DxUi::RichText::Document labelSource{digits};
+                        auto projection             = Project(labelSource.Snapshot(), labelSource.Revision(), ViewMode::Source);
+                        auto prepared               = std::make_shared<PreparedLayout>();
+                        const HRESULT prepareResult = PreparedLayoutAccess::Prepare(*prepared, work.state->factory.get(), projection, work.codeNumberOptions);
+                        if (FAILED(prepareResult))
+                        {
+                            result.status = LayoutPreparationStatus::Failed;
+                            result.result = prepareResult;
+                            _next.reset();
+                            return result;
+                        }
+                        ++DxUi::Detail::Work().rich.codeNumberLayouts;
+                        ++result.layoutsPrepared;
+                        layout = std::move(prepared);
+                        if (work.codeLayouts)
+                            work.codeLayouts->Insert(CodeLayoutCache::Kind::Number, digits, work.codeNumberOptions, layout);
                     }
                     const bool rtl = box.rtl;
                     const float x  = rtl ? box.x + box.width + 4.0f : box.x - box.codeGutter + 4.0f;
                     work.state->codeNumbers.push_back({std::move(layout), D2D1::Point2F(x, box.y + work.codeNumberY), box.frame});
-                    ++result.layoutsPrepared;
                 }
                 const auto end        = std::min(text.size(), work.codeNumberOffset + static_cast<std::size_t>(line.length));
                 work.codeNumberNeeded = end > work.codeNumberOffset && (text[end - 1u] == L'\r' || text[end - 1u] == L'\n');
@@ -3143,12 +3453,13 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                 if (work.lineBox == prepared.boxes.size())
                 {
                     if (prepared.sourceLines.empty())
-                        prepared.sourceLines.emplace_back(0u, map.Source().size());
+                        prepared.sourceLines.emplace_back(0u, map.SourceLength());
                     else
-                        prepared.sourceLines.back().second = map.Source().size();
-                    if (! map.Source().empty() && (map.Source().back() == L'\n' || map.Source().back() == L'\r') &&
-                        prepared.sourceLines.back() != std::pair{map.Source().size(), map.Source().size()})
-                        prepared.sourceLines.emplace_back(map.Source().size(), map.Source().size());
+                        prepared.sourceLines.back().second = map.SourceLength();
+                    if (const auto source = prepared.document->Syntax()->Source();
+                        ! source.empty() && (source.back() == L'\n' || source.back() == L'\r') &&
+                        prepared.sourceLines.back() != std::pair{map.SourceLength(), map.SourceLength()})
+                        prepared.sourceLines.emplace_back(map.SourceLength(), map.SourceLength());
                     work.phase = Preparation::Phase::InlineBounds;
                     continue;
                 }
@@ -3172,12 +3483,12 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                         prepared.sourceLines.back().second = line.source.first;
                         work.sourceLineStart               = line.source.first;
                     }
-                    if (line.source.first == map.Source().size() && line.source.last == map.Source().size())
+                    if (line.source.first == map.SourceLength() && line.source.last == map.SourceLength())
                     {
                         if (prepared.sourceLines.empty())
-                            prepared.sourceLines.emplace_back(0u, map.Source().size());
+                            prepared.sourceLines.emplace_back(0u, map.SourceLength());
                         else
-                            prepared.sourceLines.back().second = map.Source().size();
+                            prepared.sourceLines.back().second = map.SourceLength();
                         // Finalization adds the single empty EOF unit below.
                     }
                     else if (line.source.last > work.sourceLineStart)
@@ -3360,7 +3671,13 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                     return result;
                 }
                 work.state->BuildHoverIndex();
-                _state = std::move(work.state);
+                work.state->tableSizing = std::move(work.tableSizing); // Carried by the next preparation (W7.5).
+                _state                  = std::move(work.state);
+                if (_codeLayouts)
+                {
+                    _codeLayouts->Publish();
+                    work.codeLayouts = nullptr;
+                }
                 _next.reset();
                 _valid = true;
                 ++_generation;
@@ -3404,6 +3721,7 @@ void PreparedSemanticGeometry::Clear() noexcept
 {
     Cancel();
     _state.reset();
+    _codeLayouts.reset();
     _valid = false;
 }
 bool PreparedSemanticGeometry::Ready() const noexcept
@@ -3530,7 +3848,7 @@ HRESULT PreparedSemanticGeometry::TryCaret(std::size_t offset, CaretGeometry& ou
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box = state.BoxAt(offset);
     CaretGeometry result{};
@@ -3582,7 +3900,7 @@ HRESULT PreparedSemanticGeometry::TrySourceCaret(std::size_t source, std::size_t
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box    = *state.boxes[state.SourceBox(source, site)];
     const auto display = box.sourceCaret ? (box.caretOnly ? box.paragraph.display.first
@@ -3645,7 +3963,7 @@ HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(std::size_t source, std:
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     if (! std::isfinite(x))
         return E_INVALIDARG;
@@ -3711,7 +4029,7 @@ HRESULT PreparedSemanticGeometry::TryStepSource(std::size_t source, std::size_t 
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     const auto index = state.SourceBox(source, site);
     const auto& box  = *state.boxes[index];
@@ -3827,7 +4145,7 @@ HRESULT PreparedSemanticGeometry::TrySourceLineBoundary(std::size_t source, std:
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (! IsEditBoundary(state.document->Map().Source(), source) || state.boxes.empty())
+    if (! IsEditBoundary(state.document->Syntax()->Source(), source) || state.boxes.empty())
         return E_INVALIDARG;
     const auto index = state.SourceBox(source, site);
     const auto& box  = *state.boxes[index];
@@ -3880,6 +4198,17 @@ std::size_t PreparedSemanticGeometry::SourceSiteForSyntaxNode(std::size_t node) 
 }
 HRESULT PreparedSemanticGeometry::TryVisibleSourceRange(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
 {
+    return VisibleSourceRangeOf(top, bottom, output, false);
+}
+HRESULT PreparedSemanticGeometry::TryVisibleSourceRangeByFullScan(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
+{
+    return VisibleSourceRangeOf(top, bottom, output, true);
+}
+// The boxes whose frame meets the window are found through the paint index (W7.6), whose leaves are each box's frame and
+// ink, so a superset of them, visited in box order; the frame test below is the same test the full scan applies to every
+// box. Whether a box's own lines meet the window is decided by its layout.
+HRESULT PreparedSemanticGeometry::VisibleSourceRangeOf(float top, float bottom, std::pair<std::size_t, std::size_t>& output, bool fullScan) const
+{
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
@@ -3887,29 +4216,42 @@ HRESULT PreparedSemanticGeometry::TryVisibleSourceRange(float top, float bottom,
     if (! std::isfinite(top) || ! std::isfinite(bottom) || top > bottom)
         return E_INVALIDARG;
     const auto& map   = state.document->Map();
-    std::size_t first = map.Source().size(), last = 0u;
-    for (const auto& box : state.boxes)
-        if (box->frame.bottom > top && box->frame.top < bottom)
+    std::size_t first = map.SourceLength(), last = 0u;
+    HRESULT failure  = S_OK;
+    const auto visit = [&](std::size_t index)
+    {
+        const auto& box = state.boxes[index];
+        if (FAILED(failure) || ! (box->frame.bottom > top && box->frame.top < bottom))
+            return;
+        if (box->sourceCaret)
         {
-            if (box->sourceCaret)
-            {
-                if (box->y >= bottom || box->y + box->height <= top)
-                    continue; // Empty source sites still require an intersecting caret line.
-                first = std::min(first, box->sourceCaret->source.first);
-                last  = std::max(last, box->sourceCaret->source.last);
-            }
-            else
-            {
-                std::pair<std::size_t, std::size_t> range{};
-                const HRESULT hr = box->layout.TryVisibleRange(top - box->y, bottom - box->y, range);
-                if (FAILED(hr))
-                    return hr;
-                if (range.first == range.second && (range.first != box->layout.Content().text.size() || box->y >= bottom || box->y + box->height <= top))
-                    continue; // A padded frame may intersect even though none of its text lines do.
-                first = std::min(first, map.ToSource(box->paragraph.display.first + range.first));
-                last  = std::max(last, map.ToSource(box->paragraph.display.first + range.second, MappingAffinity::Trailing));
-            }
+            if (box->y >= bottom || box->y + box->height <= top)
+                return; // Empty source sites still require an intersecting caret line.
+            first = std::min(first, box->sourceCaret->source.first);
+            last  = std::max(last, box->sourceCaret->source.last);
         }
+        else
+        {
+            std::pair<std::size_t, std::size_t> range{};
+            const HRESULT hr = box->layout.TryVisibleRange(top - box->y, bottom - box->y, range);
+            if (FAILED(hr))
+            {
+                failure = hr;
+                return;
+            }
+            if (range.first == range.second && (range.first != box->layout.Content().text.size() || box->y >= bottom || box->y + box->height <= top))
+                return; // A padded frame may intersect even though none of its text lines do.
+            first = std::min(first, map.ToSource(box->paragraph.display.first + range.first));
+            last  = std::max(last, map.ToSource(box->paragraph.display.first + range.second, MappingAffinity::Trailing));
+        }
+    };
+    if (fullScan)
+        for (std::size_t index = 0u; index < state.boxes.size(); ++index)
+            visit(index);
+    else
+        state.paintBoxes.ForEach(top, bottom, visit);
+    if (FAILED(failure))
+        return failure;
     output = first <= last ? std::pair{first, last} : std::pair{std::size_t{0u}, std::size_t{0u}};
     return S_OK;
 }
@@ -3924,7 +4266,7 @@ std::pair<std::size_t, std::size_t> PreparedSemanticGeometry::VisibleSourceRange
 HRESULT PreparedSemanticGeometry::TryRangeFromState(const State& state, std::size_t first, std::size_t last, std::vector<D2D1_RECT_F>& output)
 {
     const Failure::Scope failureScope;
-    if (first > last || last > state.document->Map().Display().size())
+    if (first > last || last > state.document->Map().DisplayLength())
         return E_INVALIDARG;
     std::vector<D2D1_RECT_F> result(0u);
     const auto initial = std::lower_bound(
@@ -3996,7 +4338,7 @@ HRESULT PreparedSemanticGeometry::TrySourceRange(MarkdownRange source, std::vect
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    const auto& text  = state.document->Map().Source();
+    const auto& text  = state.document->Syntax()->Source();
     if (source.first > source.last || ! IsEditBoundary(text, source.first) || ! IsEditBoundary(text, source.last))
         return E_INVALIDARG;
     std::vector<D2D1_RECT_F> result(0u);
@@ -4048,7 +4390,7 @@ HRESULT PreparedSemanticGeometry::TryPreviousCluster(std::size_t offset, std::si
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box      = state.BoxAt(offset);
     const auto local     = std::clamp(offset, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
@@ -4106,11 +4448,11 @@ HRESULT PreparedSemanticGeometry::TryNextCluster(std::size_t offset, std::size_t
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box  = state.BoxAt(offset);
     const auto local = std::clamp(offset, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
-    auto next        = std::min(state.document->Map().Display().size(), offset + 1u);
+    auto next        = std::min(state.document->Map().DisplayLength(), offset + 1u);
     if (local < box.paragraph.display.last - box.paragraph.display.first)
     {
         const HRESULT hr = box.layout.TryNextCluster(local, next);
@@ -4135,7 +4477,7 @@ HRESULT PreparedSemanticGeometry::TryDeletionRange(std::size_t offset, bool back
     if (! Ready())
         return E_UNEXPECTED;
     const auto& map = _state->document->Map();
-    if (offset > map.Display().size())
+    if (offset > map.DisplayLength())
         return E_INVALIDARG;
     const auto leading  = map.SnapDisplayBoundary(offset, MappingAffinity::Leading);
     const auto trailing = map.SnapDisplayBoundary(offset, MappingAffinity::Trailing);
@@ -4165,7 +4507,7 @@ HRESULT PreparedSemanticGeometry::TryLineBoundary(std::size_t offset, bool end, 
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
-    if (offset > state.document->Map().Display().size() || state.boxes.empty())
+    if (offset > state.document->Map().DisplayLength() || state.boxes.empty())
         return E_INVALIDARG;
     const auto& box  = state.BoxAt(offset);
     const auto local = std::clamp(offset, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
@@ -4186,27 +4528,77 @@ std::size_t PreparedSemanticGeometry::LineBoundary(std::size_t offset, bool end)
 }
 HRESULT PreparedSemanticGeometry::TryVisibleRange(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
 {
+    return VisibleRangeOf(top, bottom, output, false);
+}
+HRESULT PreparedSemanticGeometry::TryVisibleRangeByFullScan(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
+{
+    return VisibleRangeOf(top, bottom, output, true);
+}
+HRESULT PreparedSemanticGeometry::VisibleRangeOf(float top, float bottom, std::pair<std::size_t, std::size_t>& output, bool fullScan) const
+{
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
     const auto& state = *_state;
     if (! std::isfinite(top) || ! std::isfinite(bottom) || top > bottom)
         return E_INVALIDARG;
-    std::size_t first = state.document->Map().Display().size(), last = 0u;
-    for (const auto& box : state.boxes)
-        if (box->frame.bottom > top && box->frame.top < bottom)
+    std::size_t first = state.document->Map().DisplayLength(), last = 0u;
+    HRESULT failure  = S_OK;
+    const auto visit = [&](std::size_t index)
+    {
+        const auto& box = state.boxes[index];
+        if (FAILED(failure) || ! (box->frame.bottom > top && box->frame.top < bottom))
+            return;
+        std::pair<std::size_t, std::size_t> range{};
+        const HRESULT hr = box->layout.TryVisibleRange(top - box->y, bottom - box->y, range);
+        if (FAILED(hr))
         {
-            std::pair<std::size_t, std::size_t> range{};
-            const HRESULT hr = box->layout.TryVisibleRange(top - box->y, bottom - box->y, range);
-            if (FAILED(hr))
-                return hr;
-            if (range.first == range.second && (range.first != box->layout.Content().text.size() || box->y >= bottom || box->y + box->height <= top))
-                continue; // Do not broaden visibility to an offscreen cell's first ACP.
-            first = std::min(first, box->paragraph.display.first + range.first);
-            last  = std::max(last, box->paragraph.display.first + range.second);
+            failure = hr;
+            return;
         }
+        if (range.first == range.second && (range.first != box->layout.Content().text.size() || box->y >= bottom || box->y + box->height <= top))
+            return; // Do not broaden visibility to an offscreen cell's first ACP.
+        first = std::min(first, box->paragraph.display.first + range.first);
+        last  = std::max(last, box->paragraph.display.first + range.second);
+    };
+    if (fullScan)
+        for (std::size_t index = 0u; index < state.boxes.size(); ++index)
+            visit(index);
+    else
+        state.paintBoxes.ForEach(top, bottom, visit);
+    if (FAILED(failure))
+        return failure;
     output = first <= last ? std::pair{first, last} : std::pair{std::size_t{0u}, std::size_t{0u}};
     return S_OK;
+}
+std::size_t PreparedSemanticGeometry::CodeNumberCount() const noexcept
+{
+    return _state ? _state->codeNumbers.size() : 0u;
+}
+const PreparedLayout& PreparedSemanticGeometry::CodeNumberLayout(std::size_t index) const
+{
+    if (! _state || index >= _state->codeNumbers.size())
+        Failure::FailContract(E_INVALIDARG);
+    return *_state->codeNumbers[index].layout;
+}
+D2D1_POINT_2F PreparedSemanticGeometry::CodeNumberOrigin(std::size_t index) const
+{
+    if (! _state || index >= _state->codeNumbers.size())
+        Failure::FailContract(E_INVALIDARG);
+    return _state->codeNumbers[index].origin;
+}
+std::size_t PreparedSemanticGeometry::CodeLayoutCacheEntries() const noexcept
+{
+    return _codeLayouts ? _codeLayouts->Entries() : 0u;
+}
+std::uint64_t PreparedSemanticGeometry::CodeLayoutCacheBytes() const noexcept
+{
+    return _codeLayouts ? _codeLayouts->ResidentBytes() : 0u;
+}
+void PreparedSemanticGeometry::ReleaseCodeLayoutCache() noexcept
+{
+    if (_codeLayouts)
+        _codeLayouts->Clear();
 }
 std::pair<std::size_t, std::size_t> PreparedSemanticGeometry::VisibleRange(float top, float bottom) const
 {

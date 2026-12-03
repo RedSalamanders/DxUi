@@ -60,6 +60,20 @@ Share an explicit GraphicsDevice pool among views using the same device generati
 focus/capture, drafts and surface. Release old-generation graphics references on device loss while retaining logical
 state. Graphics recovery must not execute unrelated application operations. Surface loss, hiding and zero-size suspension cancel composition and retire old text-session and dispatch tokens while retaining a still-owned logical focus. A successful visible sized preparation creates a fresh input session for that focus; explicit CancelTextInput on OS focus loss still clears it.
 
+A native popup the application opens on the view's thread (a `ContextMenu` on its own window) is a native host: it renders
+with that thread's shared native device stack, never with the view's device, as the
+[Win32 host contract](Rendering_Win32Host.md#shared-device-stack) states. While at least one `EmbeddedHost` is attached on
+the thread, that stack is kept after the popup closes, so later menus create no device; it is released when the last such
+view detaches and no native host is attached, at thread exit, by the retained-resource drop and
+`ReleaseRetainedNativeDeviceStack()`, and 30 seconds after the last native popup or host of the thread closed, on a thread
+that dispatches messages. Nothing listens for a device loss while it is kept: a stack whose device was removed is released
+at that idle deadline at the latest, and the next native popup that finds it earlier replaces it. Nothing is created early:
+a thread that never opens a native popup never has one. The idle deadline is a one-shot timer of the native hosts' own wake
+source on the thread (armed when the last native popup closes, never periodic), not the view's. The stack stays
+native-host state: the view creates no device, swap chain, window, timer or thread for it, never draws its own surface with
+it, and the stack never touches the application's device or immediate context; the view's `ReplaceDevice` does not affect
+it.
+
 Device replacement and detach release the view's owned targets, surfaces and graphics references without calling
 ClearState or Flush on the application's supplied immediate context. Native swap-chain retirement owns that
 cleanup separately. This preserves application bindings during retirement; Composite still binds its documented
@@ -72,6 +86,25 @@ geometry reuse and ordinary paragraphs need no admission query. Composition stil
 without semantic preparation. Native script drawing retains its existing target-interface use and resource
 contract. Unsupported targets keep exact-leaf fallback; other query failures preserve the prior publication
 and return their native HRESULT through the checked preparation result.
+
+### Video memory
+
+The application owns its device, so the application decides when to trim it. DxUi never calls `IDXGIDevice3::Trim`,
+`ClearState` or `Flush` on the application's device or immediate context, in any preparation, composition, hide, device
+replacement or hint (plan item `W9.2`; every embedded fixture run asserts it with the `memory.deviceTrims` and
+`memory.immediateContextFlushes` work counters). A hidden or zero-extent view already releases its surface
+(`surfaceBytes` 0).
+
+`GraphicsDevice::ClearCachedResources()` is the hint for an application that trims: it calls
+`ID2D1Device::ClearResources(0)` on DxUi's own Direct2D device of that pool, which releases the rendering resources
+Direct2D caches and nothing references. It calls nothing on the application's device or context. The views keep their
+surfaces and caches; the next preparation that needs a released resource creates it again. Call it on the pool's thread
+(`RPC_E_WRONG_THREAD` otherwise), typically when the application's window is minimized, then call `ClearState` and
+`IDXGIDevice3::Trim` on your own device. The embedded fixtures do exactly that after hiding the view and record the local
+video memory before the hint, after it and after the application's trim; what remains belongs to the application (its own
+render target and its device's baseline) ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md)).
+A native popup the application opens uses the thread's native stack, which the
+[Win32 host contract](Rendering_Win32Host.md#video-memory) trims on its own.
 
 ### Preparation and composition
 
@@ -253,6 +286,22 @@ The view owns no timer or worker; the application decides when to call. Rules:
    An application that sleeps until the last request it read is therefore never left asleep; it reads the request after
    the callback. A callback raised inside an advance sees the due requests being ticked and uses the request that
    advance returns.
+6. Unseen motion ([Win32 host contract](Rendering_Win32Host.md#unseen-motion)): library motion that cannot be seen (scrolled
+   out of every viewport, hidden) is held. A held transition is a `Deadline` at its settle time; a held loop requests
+   nothing, so a view whose only motion is held reports `None` and the application sleeps. `Prepare` may advance held library
+   motion to the view's time: the preparation that shows it again ticks it first, before it paints, and when that makes the
+   schedule need the application sooner than the request it last reported, the preparation calls `requestPreparation` once
+   it returns (no invalidation that declares nothing to UI Automation); the next request is then a new start, whose first
+   advance takes the baseline.
+7. The view's clock is its timeline, and the application's clock is the motion clock: every library transition and loop
+   is computed from its start on that timeline. The timeline moves only with the advances the view asked for and with the
+   stamps taken between them at the application's current time (rule 3). The preparation that shows held motion again
+   catches it up to the clock: a loop that was the view's only motion shows, when it is seen again, the phase the
+   application's clock gives at that preparation (the catch-up's stamp moves the timeline to it), unless a baseline is
+   pending (after a hidden period, a zero size, a new attachment, or a request that started again after nothing was
+   requested), when it continues from where the timeline stood. The view clamps no hitch: a
+   long delta between two advances moves every transition, the disclosure chevron included, by the whole delta. An
+   application that wants hitch protection clamps the deltas it passes.
 
 A new root gets one `Continuous` request for its discovery tick of the whole visible tree. A hidden view holds its
 requests and its timeline does not count the hidden time; a held deadline therefore keeps its remaining time across a
@@ -281,7 +330,7 @@ replacement peak, allocation/preparation/composition counts and the per-view cac
 nothing and never runs inside Composite, the text layouts the view's controls and tooltip keep between preparations
 (`retainedTextLayouts`, with the UTF-16 units they shape in `retainedTextLayoutUnits`) and their retained bitmaps and
 decoded images other than the surface (`retainedBitmaps`, `retainedBitmapBytes`). It covers Label, Button and its
-derived controls, TextField, ComboBox, Grid (an omitted tail shared by several cells counts once), RichTextEditor
+derived controls, TextField, ComboBox, Grid (an omitted tail shared by several cells counts once; a single-line cell drawn from its captured glyph runs keeps no layout and is counted in `retainedGlyphRunCells` instead, `DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), RichTextEditor
 images and the tooltip; RichTextEditor text layouts are not yet counted. In the same walk, which visits each control
 once, it sums every registered retained cache of the view, its controls and its tooltip (`retainedCacheEntries`, and
 `retainedCacheBytes`: the heap storage DxUi holds for them, never DirectWrite or Direct2D object storage and nothing for
