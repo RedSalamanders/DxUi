@@ -34,6 +34,7 @@ void TestAccessibilityIncrementalPublicationInsideSliderCallback();
 void TestAccessibilityIncrementalFlushRequestAcrossReattach();
 void TestAccessibilityIncrementalMarksWithoutClientStayCurrent();
 void TestAccessibilityIncrementalFailedFirstRequestWakesDormantMarks();
+void TestAccessibilityIncrementalNameMarksDoNotCountACollapse();
 void TestAccessibilityIncrementalSplitterResizeRange();
 void TestAccessibilityIncrementalResizeOfEveryBoundsOverride();
 void TestAccessibilityRecordSweepEveryControl();

@@ -1316,7 +1316,12 @@ constexpr uint64_t kAccessibilitySharedCountsBytes = sizeof(void*) + 2u * sizeof
 {
     const auto* object = reinterpret_cast<const unsigned char*>(&value);
     const auto* data   = reinterpret_cast<const unsigned char*>(value.data());
-    return data >= object && data < object + sizeof(std::wstring) ? 0u : AccessibilityAllocationBytes((uint64_t(value.capacity()) + 1u) * sizeof(wchar_t));
+    // A string's characters in its own object (the small-string buffer) own no allocation. std::less orders pointers into
+    // different objects, which the built-in comparisons do not.
+    constexpr std::less<const unsigned char*> before{};
+    return ! before(data, object) && before(data, object + sizeof(std::wstring))
+               ? 0u
+               : AccessibilityAllocationBytes((uint64_t(value.capacity()) + 1u) * sizeof(wchar_t));
 }
 template <typename T> [[nodiscard]] uint64_t AccessibilityVectorBytes(const std::vector<T>& value) noexcept
 {
@@ -16164,15 +16169,23 @@ void AddAccessibilityRecordMark(Detail::AccessibilityRecordMarks& marks, const C
             for (size_t index = kept; index < marks.count; ++index)
                 marks.marks[index] = {};
             marks.count = kept;
-            ++Detail::Work().accessibility.geometryMarksCollapsed;
+            // Only marks that moved free a slot: when none did, nothing collapsed and the marks overflow below.
             if (marks.count < marks.marks.size())
             {
+                ++Detail::Work().accessibility.geometryMarksCollapsed;
                 const Control& ancestor = *chain[common];
                 const unsigned int commonMovedAspects =
                     static_cast<unsigned int>(AccessibilityRecordAspect::Geometry) |
                     (static_cast<unsigned int>(collapsedAspects) & static_cast<unsigned int>(AccessibilityRecordAspect::Scroll));
                 const uint8_t commonAspects = static_cast<uint8_t>(commonMovedAspects);
-                marks.marks[marks.count++]  = Detail::AccessibilityRecordMark{&ancestor, GetControlLifetimeToken(ancestor), commonAspects};
+                // The common ancestor may keep a mark of its own (a name, a value): its geometry joins that slot.
+                for (size_t index = 0u; index < marks.count; ++index)
+                    if (marks.marks[index].control == &ancestor && ! marks.marks[index].lifetime.expired())
+                    {
+                        marks.marks[index].aspects = static_cast<uint8_t>(marks.marks[index].aspects | commonAspects);
+                        return;
+                    }
+                marks.marks[marks.count++] = Detail::AccessibilityRecordMark{&ancestor, GetControlLifetimeToken(ancestor), commonAspects};
                 return;
             }
         }

@@ -1951,6 +1951,31 @@ void TestAccessibilityIncrementalFailedFirstRequestWakesDormantMarks()
     Require(Publications() > before && renamed, "a mark after the client's failed first request publishes without waiting for an owner-thread query");
 }
 
+// Marks of names fill every slot, then a control moves: no mark moved before it, so nothing collapses and the marks overflow
+// into a whole build. The collapse counter must not count one (W8.2).
+void TestAccessibilityIncrementalNameMarksDoNotCountACollapse()
+{
+    auto root = std::make_unique<DxUi::Panel>();
+    std::array<DxUi::Button*, DxUi::Detail::AccessibilityRecordMarks::kCapacity + 1u> buttons{};
+    for (size_t index = 0u; index < buttons.size(); ++index)
+    {
+        buttons[index] = root->AddChild<DxUi::Button>(L"Row");
+        buttons[index]->SetBounds(D2D1::RectF(0.0f, 4.0f * static_cast<float>(index), 60.0f, 4.0f * static_cast<float>(index) + 3.0f));
+    }
+    InterestedWindow interested(std::move(root));
+    const uint64_t marked = DxUi::Detail::Work().accessibility.recordsMarked;
+    for (size_t index = 0u; index + 1u < buttons.size(); ++index)
+        buttons[index]->SetAccessibleName(L"Renamed row " + std::to_wstring(index));
+    const uint64_t collapsed = DxUi::Detail::Work().accessibility.geometryMarksCollapsed;
+    buttons.back()->SetBounds(D2D1::RectF(1.0f, 128.0f, 61.0f, 131.0f));
+    const uint64_t marks   = DxUi::Detail::Work().accessibility.recordsMarked - marked;
+    const uint64_t counted = DxUi::Detail::Work().accessibility.geometryMarksCollapsed - collapsed;
+    interested.Window().PumpMessages();
+    std::cerr << "    [W8.2] marks " << marks << ", collapses counted for a full array of names: " << counted << '\n';
+    Require(marks > DxUi::Detail::AccessibilityRecordMarks::kCapacity, "each rename and the move mark their records");
+    Require(counted == 0u, "a geometry mark meeting a full array of names collapses nothing");
+}
+
 // A Splitter laid out narrower clamps its position in OnBoundsChanged, and its range maximum follows its extent: a
 // SetBounds marks only its geometry, so its record must be read again (W8.2 finding A1: the successor kept position 400
 // where a whole build has 146).
