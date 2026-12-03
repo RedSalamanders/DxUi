@@ -928,6 +928,83 @@ void TestFramePacingEmbeddedHostOwnsNoPacer()
 void TestFramePacingDetachFuzz()
 {
     {
+        auto popup = std::make_unique<PacedWindow>();
+        popup->Settle();
+        auto& host               = popup->Host();
+        const HWND hwnd          = popup->window.Hwnd();
+        const auto closeFromTick = [&popup](DxUi::ControlHost&, uint64_t)
+        {
+            popup.reset();
+            return false;
+        };
+        popup->probe->onTick = closeFromTick;
+        wil::unique_handle units(CreateSemaphoreW(nullptr, 0, 8, nullptr));
+        host.DebugSetFramePacerWaitableForTest(units.get(), 5'000u);
+        const WorkCounterScope close;
+        host.RequestAnimation(*popup->probe);
+        Require(host.DebugGetFramePacerStateForTest().waitArmed, "the self-closing Tick waits for a paced message");
+        Require(ReleaseSemaphore(units.get(), 1, nullptr) != FALSE, "the paced Tick gets a frame credit");
+        Require(PumpUntil(2'000u, [&popup] { return ! popup; }), "the paced Tick destroys its host while the message is dispatching");
+        Require(IsWindow(hwnd) == FALSE && close.Delta().wakes.pacedFrame != 0u, "the paced message has unwound after the popup closed");
+    }
+    {
+        class ClosingGridModel final : public DxUi::IGridModel
+        {
+        public:
+            [[nodiscard]] size_t GetRowCount() const noexcept override
+            {
+                return 1u;
+            }
+            [[nodiscard]] size_t GetColumnCount() const noexcept override
+            {
+                if (onColumnCount)
+                    onColumnCount();
+                return 1u;
+            }
+            [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t) const override
+            {
+                return {.id = L"status", .title = L"Status", .widthDip = 160.0f};
+            }
+            void GetCellData(size_t, size_t, DxUi::GridCellData& outCell) const override
+            {
+                outCell = {};
+            }
+            [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+            {
+                return rowId == 0u ? std::optional<size_t>{0u} : std::nullopt;
+            }
+
+            std::function<void()> onColumnCount;
+        } model;
+
+        auto popup      = std::make_unique<PacedWindow>();
+        auto& host      = popup->Host();
+        const HWND hwnd = popup->window.Hwnd();
+        host.DebugSetAnimationClockForTest(10'000u);
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 250.0f, 120.0f));
+        grid->SetModel(&model);
+        grid->SetHeaderBusy(true);
+        host.SetRoot(std::move(root));
+        Require(host.RenderInitialFrameForShow() && host.DebugGetFrameScheduleWakeForTest().kind == 1u, "a painted busy header asks for motion ticks");
+        Require(host.SetNativePresentationVisible(false) == S_OK, "an unseen presentation holds its busy header animation");
+        Require(host.SetNativePresentationVisible(true) == S_OK, "showing the presentation asks for a paint with motion catch-up");
+        Require(host.DebugWaitForFrameCreditForTest(1'000u), "the show paint can render immediately");
+        const WorkCounterScope close;
+        bool closedFromCatchUp = false;
+        model.onColumnCount    = [&]() noexcept
+        {
+            if (! closedFromCatchUp && close.Delta().frame.tickCatchUps != 0u)
+            {
+                closedFromCatchUp = true;
+                popup.reset();
+            }
+        };
+        static_cast<void>(UpdateWindow(hwnd));
+        Require(closedFromCatchUp && ! popup && IsWindow(hwnd) == FALSE, "the model's catch-up Tick destroys the native host inside its paint message");
+    }
+    {
         PacedWindow paced;
         paced.Settle();
         auto& host          = paced.Host();

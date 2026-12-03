@@ -176,6 +176,42 @@ constexpr uint64_t kTooltipFallbackShowDelayMs = 500u;
 constexpr uint64_t kTooltipMinShowDelayMs      = 100u;
 constexpr uint64_t kTooltipMaxShowDelayMs      = 2500u;
 
+// Native callbacks can destroy their host before the operation that invoked them unwinds. Keep the
+// retirement marker on the owner thread's stack so a detach or a new object at the same address cannot reset it.
+class NativeHostCall final
+{
+public:
+    explicit NativeHostCall(const ControlHost& host) noexcept : _host(&host), _previous(_active)
+    {
+        _active = this;
+    }
+    NativeHostCall(const NativeHostCall&)            = delete;
+    NativeHostCall(NativeHostCall&&)                 = delete;
+    NativeHostCall& operator=(const NativeHostCall&) = delete;
+    NativeHostCall& operator=(NativeHostCall&&)      = delete;
+    ~NativeHostCall()
+    {
+        _active = _previous;
+    }
+
+    [[nodiscard]] bool IsAlive() const noexcept
+    {
+        return _host != nullptr;
+    }
+
+    static void Abandon(const ControlHost& host) noexcept
+    {
+        for (auto* call = _active; call; call = call->_previous)
+            if (call->_host == &host)
+                call->_host = nullptr;
+    }
+
+private:
+    static inline thread_local NativeHostCall* _active = nullptr;
+    const ControlHost* _host;
+    NativeHostCall* const _previous;
+};
+
 // W9.2 (Rendering_Win32Host.md, "Video memory"): the cap of Direct2D's texture caches on the thread's native device.
 constexpr UINT64 kNativeDirect2DTextureMemoryBytes = 32ull * 1024ull * 1024ull;
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -1730,9 +1766,13 @@ struct ControlHost::FileDropState
 ControlHost::ControlHost() = default;
 ControlHost::~ControlHost()
 {
+    NativeHostCall::Abandon(*this);
     if (_fileDropState)
         _fileDropState->live = false;
     Detach();
+    // In a render catch-up, Detach leaves device and tree retirement to the frame. The abandoned frame cannot run it.
+    if (_frameInFlight)
+        EndFrameInFlight();
 }
 
 bool ControlHost::Attach(HWND hwnd) noexcept
@@ -4927,11 +4967,16 @@ try
         return 0;
     }
     const uint64_t attachment = _nativeAttachmentRevision;
+    const NativeHostCall hostCall(*this);
     if (Detail::Trace::Listening()) [[unlikely]]
         TraceWindowHostInput(_trace, msg);
     // W3.7: whether a handler of this host is pumping messages (a pending move then never renders its owed frame from here).
     ++_messageDepth;
-    const auto leaveMessage = wil::scope_exit([this]() noexcept { --_messageDepth; });
+    const auto leaveMessage = wil::scope_exit([&]() noexcept
+    {
+        if (hostCall.IsAlive())
+            --_messageDepth;
+    });
 
     // A pointer event lasts from a client-area WM_SETCURSOR for this window to the end of the next message this host
     // handles, which is the client mouse message Windows delivers with it: any other message this host handles, and that one
@@ -4954,9 +4999,9 @@ try
         if (msg == WM_NCHITTEST)
             _nonClientHitPoint = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     }
-    const auto endPointerHitEvent = wil::scope_exit([this, pointerHitMessage]() noexcept
+    const auto endPointerHitEvent = wil::scope_exit([&]() noexcept
     {
-        if (pointerHitMessage)
+        if (pointerHitMessage && hostCall.IsAlive())
             EndPointerHitEvent();
     });
 
@@ -5062,7 +5107,7 @@ try
     if (_framePacer && _framePacer->pointerMovePending && FlushesPendingPointerMove(msg, wp))
     {
         FlushPendingPointerMove();
-        if (_nativeAttachmentRevision != attachment || _hwnd != hwnd)
+        if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment || _hwnd != hwnd)
         {
             return 0;
         }
@@ -5192,6 +5237,8 @@ try
                 if (missedFrame != 0u)
                 {
                     OnPacedFrameMessage(missedFrame);
+                    if (! hostCall.IsAlive())
+                        return 0;
                     if (! IsAttachedWindowHostRegistered(this) || _nativeAttachmentRevision != attachment || _hwnd != hwnd)
                     {
                         handled = false;
@@ -5217,7 +5264,7 @@ try
                 const int updateRegionType = ReadUpdateRegion(hwnd);
                 PAINTSTRUCT paint{};
                 wil::unique_hdc_paint paintHdc = wil::BeginPaint(hwnd, &paint);
-                if (_nativeAttachmentRevision != attachment)
+                if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
                     return 0;
                 // W2.4: the frame presented for this show is still current: validated, nothing renders and no credit is taken.
                 if (paintHdc && IsFrameReadyForShowCurrent())
@@ -5239,22 +5286,30 @@ try
             return 0;
         case WM_ERASEBKGND: handled = true; return 1;
         case WM_SIZE:
-            handled = true;
+        {
+            handled                  = true;
+            const bool minimize      = wp == SIZE_MINIMIZED;
+            const bool firstMinimize = minimize && ! std::exchange(_animationSuspendedWhileHidden, true);
             // W9.2: a minimized window releases its swap chain and trims its device; the restore's WM_SIZE invalidates whole.
-            if (wp == SIZE_MINIMIZED && IsIconic(hwnd) != FALSE)
+            if (minimize && IsIconic(hwnd) != FALSE)
                 ReleaseVideoMemoryWhileUnseen(L"minimized");
+            if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                return 0;
             OnSize(static_cast<UINT>(LOWORD(lp)), static_cast<UINT>(HIWORD(lp)));
-            if (wp == SIZE_MINIMIZED)
+            if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                return 0;
+            if (minimize)
             {
                 TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
                 _motionHostUnseen = true;              // its motion is caught up by the first frame after the restore (W3.4)
             }
-            if (wp == SIZE_MINIMIZED && ! _animationSuspendedWhileHidden)
+            if (firstMinimize)
             {
                 // A minimized host holds its schedule and does not wake until it is restored. A deferred geometry-only
                 // accessibility publication is not held: it publishes now (W8.2).
                 SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
-                _animationSuspendedWhileHidden = true;
+                if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment)
+                    return 0;
                 DropPendingTooltipShowWhileHidden();
                 OnFrameScheduleChanged();
             }
@@ -5264,6 +5319,7 @@ try
                 ReleaseHiddenLatch();
             }
             return 0;
+        }
         case WM_SHOWWINDOW:
             Debug::Warning(L"DxUi::ControlHost: WM_SHOWWINDOW hwnd=0x{:X}  show={}", reinterpret_cast<uintptr_t>(hwnd), static_cast<int>(wp));
             // Do NOT discard the swap chain when the window is hidden.
@@ -8179,8 +8235,9 @@ void ControlHost::DispatchPointerMove(
     const uint64_t attachment = _nativeAttachmentRevision;
     const uint64_t revision   = _pointerMoveRevision;
     const auto point          = D2D1::Point2F(PixelsToDip(static_cast<float>(GET_X_LPARAM(lParam))), PixelsToDip(static_cast<float>(GET_Y_LPARAM(lParam))));
+    const NativeHostCall hostCall(*this);
     UpdateHover(point, static_cast<UINT>(wParam));
-    if (! hwnd || _nativeAttachmentRevision != attachment || _hwnd != hwnd || _pointerMoveRevision != revision)
+    if (! hostCall.IsAlive() || ! hwnd || _nativeAttachmentRevision != attachment || _hwnd != hwnd || _pointerMoveRevision != revision)
         return;
     const bool paced     = _framePacer && _framePacer->IsPaced();
     const bool listening = Detail::Trace::Listening();
@@ -8200,6 +8257,7 @@ void ControlHost::FlushPendingPointerMove() noexcept
 {
     if (! _framePacer || ! _framePacer->pointerMovePending)
         return;
+    const NativeHostCall hostCall(*this);
     PendingPointerMove move         = std::move(_pendingPointerMove);
     _pendingPointerMove             = {};
     _framePacer->pointerMovePending = false;
@@ -8215,7 +8273,7 @@ void ControlHost::FlushPendingPointerMove() noexcept
     _pointerHitEventOpen          = true;
     _pointerHitCache              = std::move(move.hit);
     DispatchPointerMove(move.wParam, move.lParam, move.firstInput, move.lastInput, move.firstArrival, move.lastArrival, move.moves);
-    if (IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment)
+    if (hostCall.IsAlive() && IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment)
     {
         SetPointerDevice(current);
         _pointerHitEventOpen = outerEventOpen;
@@ -8417,12 +8475,13 @@ void ControlHost::OnPacedFrameMessage(WPARAM request) noexcept
             // asks for defers like any other paint.
             if (_framePacer->pointerMovePending)
             {
+                const NativeHostCall hostCall(*this);
                 const uint64_t attachment       = _nativeAttachmentRevision;
                 Detail::FramePacer* const pacer = _framePacer.get();
                 const uint64_t chain            = pacer->ChainGeneration();
                 _framePacer->framing            = true;
                 FlushPendingPointerMove();
-                if (! IsAttachedWindowHostRegistered(this) || _nativeAttachmentRevision != attachment || _framePacer.get() != pacer ||
+                if (! hostCall.IsAlive() || ! IsAttachedWindowHostRegistered(this) || _nativeAttachmentRevision != attachment || _framePacer.get() != pacer ||
                     pacer->ChainGeneration() != chain)
                     return;
                 _framePacer->framing = false;
@@ -8447,6 +8506,7 @@ void ControlHost::RunPacedFrame() noexcept
     const HWND hwnd = _hwnd;
     if (! hwnd || ! _framePacer || _framePacer->framing)
         return;
+    const NativeHostCall hostCall(*this);
     const uint64_t attachment       = _nativeAttachmentRevision;
     Detail::FramePacer* const pacer = _framePacer.get();
     const uint64_t chain            = pacer->ChainGeneration();
@@ -8457,8 +8517,8 @@ void ControlHost::RunPacedFrame() noexcept
     _framePacer->framing = true;
     const auto alive     = [&]() noexcept
     {
-        return IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment && _hwnd == hwnd && _framePacer.get() == pacer &&
-               pacer->ChainGeneration() == chain;
+        return hostCall.IsAlive() && IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment && _hwnd == hwnd &&
+               _framePacer.get() == pacer && pacer->ChainGeneration() == chain;
     };
     // W3.7: the pointer move that waited for this frame is dispatched first, before any Tick and before the frame renders.
     if (_framePacer->pointerMovePending)
@@ -9098,12 +9158,13 @@ try
     _frameReadyForShow.valid = false; // W2.4: whatever this renders replaces the frame presented for the show
     if (! _nativePresentationVisible)
         return;
+    const NativeHostCall hostCall(*this);
     const uint64_t attachment       = _nativeAttachmentRevision;
     const auto presentationRevision = _nativePresentationRevision;
     const auto frameStillCurrent    = [&]() noexcept
     {
-        return _nativeAttachmentRevision == attachment && _nativePresentationVisible && _nativePresentationRevision == presentationRevision &&
-               (_frameEndWork & FrameEndWork::kTeardown) == 0u;
+        return hostCall.IsAlive() && _nativeAttachmentRevision == attachment && _nativePresentationVisible &&
+               _nativePresentationRevision == presentationRevision && (_frameEndWork & FrameEndWork::kTeardown) == 0u;
     };
     // W4.9: a region frame paints and presents the paint region (W4.10). WM_PAINT has folded the update region into it; a test's
     // rectangle joins it here. nullptr is a whole frame.
@@ -9132,9 +9193,9 @@ try
     // with a whole-frame requirement raised while it runs (below), what a message delivered meanwhile asks for (a release, a
     // discard, a resize, another render) is recorded and carried out after it, and the frame ends without presenting when its
     // chain or target is due to go (treeStillCurrent).
-    const auto endFrameInFlight = wil::scope_exit([this]() noexcept
+    const auto endFrameInFlight = wil::scope_exit([&]() noexcept
     {
-        if (_frameInFlight)
+        if (hostCall.IsAlive() && _frameInFlight)
             EndFrameInFlight();
     });
     {
@@ -9159,6 +9220,8 @@ try
         }
         if (! frameStillCurrent() || ! PreparePendingPageLayout() || ! frameStillCurrent())
         {
+            if (! hostCall.IsAlive())
+                return;
             if (_contentPreparationContinues)
                 InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Continuation));
             paintPerf.SetHr(E_ABORT);
@@ -9168,7 +9231,7 @@ try
         // Unseen motion shown again (a scroll, a reselected page, the host shown) is ticked to this frame's time before it
         // paints, so the first frame that shows it is never one frame late (W3.4).
         const auto catchUp = MotionScheduleAccess::CatchUp(*this);
-        if (catchUp == MotionScheduleAccess::CatchUpResult::HostGone)
+        if (catchUp == MotionScheduleAccess::CatchUpResult::HostGone || ! hostCall.IsAlive())
             return;
         if (catchUp == MotionScheduleAccess::CatchUpResult::LayoutPending || ! frameStillCurrent())
         {
@@ -10366,8 +10429,12 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
     const auto interactionRevision = _interactionRevision;
     const auto attachment          = _nativeAttachmentRevision;
     const auto pointerRevision     = _pointerMoveRevision;
-    const auto current             = [&]() noexcept
-    { return _interactionRevision == interactionRevision && _nativeAttachmentRevision == attachment && _pointerMoveRevision == pointerRevision; };
+    const NativeHostCall hostCall(*this);
+    const auto current = [&]() noexcept
+    {
+        return hostCall.IsAlive() && _interactionRevision == interactionRevision && _nativeAttachmentRevision == attachment &&
+               _pointerMoveRevision == pointerRevision;
+    };
     PruneStaleInteractionState();
     if (! current())
         return;
@@ -10379,8 +10446,18 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
     if (! current())
         return;
     const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
-    bool hoverChanged                       = false;
-    if (_hoveredControl != target)
+    const bool hoverChanged                 = _hoveredControl != target;
+    const auto requestHoverFrame            = wil::scope_exit([&]() noexcept
+    {
+        // A nested move may have observed the newly published hover already and asked for no frame itself.
+        // Which control is hovered is drawn, never published: the control declares its own accessibility changes.
+        if (hoverChanged && hostCall.IsAlive() && _nativeAttachmentRevision == attachment)
+        {
+            const AttestedInvalidation hoverVisual(this);
+            RequestRegionFrame();
+        }
+    });
+    if (hoverChanged)
     {
         if (_hoveredControl)
         {
@@ -10403,14 +10480,12 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
         {
             Control* const newHover                   = _hoveredControl;
             const std::weak_ptr<int> newHoverLifetime = newHover->GetLifetimeToken();
+            PaintExtentAccess::AddHoverChange(*this, *newHover);
             static_cast<void>(TryControlCallback([&] { newHover->OnHoverChanged(*this, true); }));
             if (! current())
                 return;
             _hoveredControl = RevalidateInteractiveDispatchedControl(newHoverLifetime, _root.get(), newHover);
-            if (_hoveredControl)
-                PaintExtentAccess::AddHoverChange(*this, *_hoveredControl);
         }
-        hoverChanged = true;
     }
     if (_hoveredControl)
     {
@@ -10422,12 +10497,6 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
         _hoveredControl = RevalidateInteractiveDispatchedControl(moveTargetLifetime, _root.get(), moveTarget);
     }
     UpdateSupplementalTooltipTarget(pointDip);
-    if (hoverChanged && current())
-    {
-        // Which control is hovered is drawn, never published: a control's own hover handling declares what it changes.
-        const AttestedInvalidation hoverVisual(this);
-        RequestRegionFrame();
-    }
 }
 
 std::wstring_view ControlHost::SupplementalTooltipText(Control* target, D2D1_POINT_2F pointDip, bool* richTitle) noexcept

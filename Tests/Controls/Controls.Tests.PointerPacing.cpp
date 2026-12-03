@@ -100,7 +100,8 @@ public:
         ++moves;
         lastMove = point;
         log.push_back({Kind::Move, point, point});
-        Invalidate(host); // every move changes what the probe shows: each dispatched move owes a frame
+        if (repaintOnMove)
+            Invalidate(host); // a dispatched move that changes what the probe shows owes a frame
         auto move = std::move(onMove);
         if (move)
             move(host);
@@ -144,8 +145,9 @@ public:
         return point.x < 100.0f ? DxUi::WindowHostCursorKind::Hand : DxUi::WindowHostCursorKind::IBeam;
     }
 
-    size_t moves = 0u;
-    size_t keys  = 0u;
+    size_t moves       = 0u;
+    size_t keys        = 0u;
+    bool repaintOnMove = true;
     D2D1_POINT_2F lastMove{-1.0f, -1.0f};
     std::vector<Entry> log;
     std::function<void(DxUi::ControlHost&)> onDown;
@@ -588,6 +590,17 @@ void TestPointerPacingUnpacedHiddenAndStalledHostsBoundTheWait()
 // while the host renders never renders the owed frame from there: it waits with a wake and is dispatched afterwards, not lost.
 void TestPointerPacingNestedDeliveryNeverRendersReentrantly()
 {
+    {
+        PacedProbeWindow paced;
+        paced.Host().DebugSetFramePacerWaitableForTest(nullptr);
+        paced.probe->repaintOnMove = false;
+        Require(paced.Host().DebugGetHoveredControl() == nullptr, "the first dispatched move enters the probe");
+        const uint64_t before = paced.Host().DebugGetInvalidateCount();
+        paced.probe->onMove   = [&paced](DxUi::ControlHost&) { paced.Move(31, 30); };
+        paced.Move(30, 30);
+        Require(paced.probe->moves == 2u && paced.Host().DebugGetHoveredControl() == paced.probe, "the nested move sees the hover already published");
+        Require(paced.Host().DebugGetInvalidateCount() > before, "the outer hover transition still requests a frame");
+    }
     {
         PacedProbeWindow paced;
         paced.TakeFrameLatencyObject();
