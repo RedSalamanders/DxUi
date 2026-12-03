@@ -2558,21 +2558,39 @@ void TestRichTextEditorCodeFenceColorsFirstTokenBudget()
     auto* editor = owned.get();
     editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
     editor->SetMarkdownRenderingEnabled(true);
-    editor->SetCodeTokenizer([](std::wstring_view language, std::wstring_view text, std::vector<CodeToken>& output)
-    { return TokenizeBuiltinCode(language, text, output); });
+    static thread_local bool keepOneToken = false;
+    const auto restorePolicy              = wil::scope_exit([]() noexcept { keepOneToken = false; });
+    const auto tokenize                   = +[](std::wstring_view language, std::wstring_view text, std::vector<CodeToken>& output)
+    {
+        if (! TokenizeBuiltinCode(language, text, output))
+            return false;
+        if (keepOneToken && output.size() > 1u)
+            output.resize(1u);
+        return true;
+    };
+    editor->SetCodeTokenizer(tokenize);
     window.Host().SetRoot(std::move(owned));
     editor->SetText(L"```cpp\n" + code + L"\n```\n");
-    // Code ink is optional visual preparation; drain it as pixel assertions do.
-    for (unsigned turn = 0u; turn < 1024u; ++turn)
+    const auto prepareCodeInk = [&]
     {
-        RenderEditor(window);
-        window.PumpMessages();
-        if (! editor->DebugGetState().codeInkPreparationPending)
-            break;
-    }
+        for (unsigned turn = 0u; turn < 1024u; ++turn)
+        {
+            RenderEditor(window);
+            window.PumpMessages();
+            if (! editor->DebugGetState().codeInkPreparationPending)
+                break;
+        }
+    };
+    prepareCodeInk();
     const auto debug = editor->DebugGetState();
     Require(! debug.codeInkPreparationPending && debug.codeInkRangeCount == MaximumCodeTokens,
             "the editor colors the first 4,096 tokens of an oversized fence");
+    keepOneToken = true;
+    editor->SetCodeTokenizer(tokenize);
+    prepareCodeInk();
+    const auto refreshed = editor->DebugGetState();
+    Require(! refreshed.codeInkPreparationPending && refreshed.codeInkRangeCount == 1u,
+            "setting the same function again recolors the fence with its updated rules");
 }
 } // namespace
 

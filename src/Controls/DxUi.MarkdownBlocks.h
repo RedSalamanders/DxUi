@@ -921,7 +921,9 @@ class MarkdownBlocks
             node.block.content = node.block.source;
             node.label         = {offsets[reference.labelFirst], offsets[reference.labelEnd]};
             node.destination   = {offsets[reference.destinationFirst], offsets[reference.destinationEnd]};
-            node.title         = {offsets[reference.titleFirst], offsets[reference.titleEnd]};
+            // An absent title starts at this definition, even when the paragraph contained earlier definitions.
+            node.title = reference.titleFirst == 0u ? MarkdownRange{node.block.source.first, node.block.source.first}
+                                                    : MarkdownRange{offsets[reference.titleFirst], offsets[reference.titleEnd]};
             while (lineCursor < _nodes[paragraph].lines.size() && _nodes[paragraph].lines[lineCursor].source.last <= node.block.source.first)
                 ++lineCursor;
             while (lineCursor < _nodes[paragraph].lines.size() && _nodes[paragraph].lines[lineCursor].source.first < node.block.source.last)

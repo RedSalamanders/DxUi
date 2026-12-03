@@ -57,6 +57,76 @@ void TestMarkdownBlockStorageRetiredReferenceShells()
     checkStaging(*whole);
     Require(MarkdownParseReuseTests::FirstDifference(*updated, *whole).empty(), "duplicate reference definitions retain fresh parse parity after an edit");
 }
+void TestMarkdownBlockStorageReferenceTitles()
+{
+    using namespace DxUi::RichText;
+    constexpr std::wstring_view source = L"Before\n\n[a]: https://a\n[b]: https://b\n[c]: https://c \"\"\n[d]: https://d \"named\"\n\nUse [a] and [b].\n";
+    Document document(source);
+    MarkdownParser incremental;
+    const auto checkTitles = [](const MarkdownSyntax& syntax)
+    {
+        const auto nodes = syntax.Nodes();
+        const auto find  = [&](std::wstring_view label)
+        {
+            const auto match = std::find_if(nodes.begin(), nodes.end(), [&](const auto& node) {
+                return node.block.kind == MarkdownBlockKind::ReferenceDefinition && syntax.SliceInBlock(node.label) == label;
+            });
+            Require(match != nodes.end(), "the reference definition publishes");
+            return *match;
+        };
+        const auto absent = find(L"b"), empty = find(L"c"), named = find(L"d");
+        std::wstring buffer;
+        std::wstring_view value;
+        const auto quotes = syntax.Source().find(L"\"\"");
+        Require(quotes != TextSequence::npos, "the explicitly empty title's quotes are present in source");
+        const auto emptyTitle = quotes + 1u;
+        Require(absent.title == MarkdownRange{absent.block.source.first, absent.block.source.first} &&
+                    syntax.TrySlice(absent.title, buffer, value) == SourceResult::Success && value.empty(),
+                "the second reference's absent title is a valid empty range at its own definition");
+        Require(empty.title == MarkdownRange{emptyTitle, emptyTitle} && syntax.TrySlice(empty.title, buffer, value) == SourceResult::Success && value.empty(),
+                "an explicitly empty title still points between its quotes");
+        Require(syntax.TrySlice(named.title, buffer, value) == SourceResult::Success && value == L"named", "an authored title retains its full range");
+    };
+    const auto before = MarkdownBlockStorageTests::Parse(incremental, document, Require);
+    checkTitles(*before);
+
+    // The paragraph is still open before its closing blank line. Editing that line reparses the unchanged definitions.
+    const auto first = source.find(L"\n\nUse") + 1u;
+    document.Replace(first, first, L" ", {first + 1u, first + 1u});
+    MarkdownBlockStorageTests::PairingProbe probe;
+    const auto updated = MarkdownBlockStorageTests::Parse(incremental, document, Require);
+    const auto reuse   = MarkdownBlockStorageTests::CheckOutsideWindow(*before, *updated, probe.window);
+    Require(reuse.failure.empty() && reuse.shared != 0u, "unchanged reference definitions do not force the edit to reparse the whole document");
+    checkTitles(*updated);
+    MarkdownParser fresh;
+    const auto whole = MarkdownBlockStorageTests::Parse(fresh, document, Require);
+    Require(MarkdownParseReuseTests::FirstDifference(*updated, *whole).empty(), "reference title ranges match a fresh parse after the edit");
+}
+void TestMarkdownBlockStorageMiddleDeletion()
+{
+    using namespace DxUi::RichText;
+    using MarkdownBlockStorageTests::Access;
+    Document document(L"a\n\nb\n\nc\n\nd\n");
+    MarkdownParser incremental;
+    auto before = MarkdownBlockStorageTests::Parse(incremental, document, Require);
+    for (std::size_t edit = 0u; edit < 2u; ++edit)
+    {
+        document.Replace(3u, 6u, L"", {3u, 3u});
+        MarkdownBlockStorageTests::PairingProbe probe;
+        const auto updated = MarkdownBlockStorageTests::Parse(incremental, document, Require);
+        const auto reuse   = MarkdownBlockStorageTests::CheckOutsideWindow(*before, *updated, probe.window);
+        Require(reuse.failure.empty() && reuse.shared != 0u, "removing the middle paragraph keeps the unedited blocks");
+        MarkdownParser fresh;
+        const auto whole = MarkdownBlockStorageTests::Parse(fresh, document, Require);
+        Require(Access::Blocks(*updated).size() == Access::Blocks(*whole).size(), "an empty middle window leaves no storage block behind");
+        Require(MarkdownParseReuseTests::FirstDifference(*updated, *whole).empty(), "a deletion across whole middle blocks matches a fresh parse");
+        before = updated;
+    }
+    document.Replace(0u, before->Source().size(), L"", {0u, 0u});
+    const auto empty = MarkdownBlockStorageTests::Parse(incremental, document, Require);
+    Require(empty->EmptyLines().size() == 1u && empty->EmptyLines().front().source == MarkdownRange{0u, 0u},
+            "deleting to an empty document retains its insertion line");
+}
 void TestMarkdownBlockStorageTextAcrossPieces()
 {
     MarkdownBlockStorageTests::TextSequenceAcrossPieces(Require);
@@ -274,6 +344,8 @@ __declspec(noinline) void RunMarkdownBlockStorageTests()
 {
     DXUI_RUN_TEST(TestMarkdownBlockStorageSharesUneditedBlocks);
     DXUI_RUN_TEST(TestMarkdownBlockStorageRetiredReferenceShells);
+    DXUI_RUN_TEST(TestMarkdownBlockStorageReferenceTitles);
+    DXUI_RUN_TEST(TestMarkdownBlockStorageMiddleDeletion);
     DXUI_RUN_TEST(TestMarkdownBlockStorageTextAcrossPieces);
     DXUI_RUN_TEST(TestMarkdownBlockStorageIndexShape);
     DXUI_RUN_TEST(TestMarkdownCommandReadersAtPieceEdges);

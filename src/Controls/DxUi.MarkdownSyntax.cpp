@@ -1764,7 +1764,9 @@ struct MarkdownParser::Preparation
                      suffixMinInline[entry + 1u] == none ? (anyInline ? (std::max)(inlineFirst, prefixMaxInline + 1u) : inlineFirst)
                                                          : suffixMinInline[entry + 1u]);
         }
-        emit(entries, count, inlines.size());
+        // A deletion can leave an empty window before a shared suffix. Only EOF can have records with no root entry.
+        if (entries || documentEnd)
+            emit(entries, count, inlines.size());
         // A retired paragraph still counts toward block staging. Its source start belongs to one partition block;
         // place each shell once, including duplicate starts, with positions at the end assigned to the last block.
         for (const auto start : blocks->RetiredShells())
@@ -1831,7 +1833,7 @@ struct MarkdownParser::Preparation
     }
     // Optional ranges are {0, 0} when a parse leaves them unset. In a parsed text that starts after the document's first
     // unit, a range that is set never reads {0, 0} there (list markers and footnote labels are not empty; fence info
-    // follows its fence) except a reference definition's absent title, which sits empty at its paragraph's start:
+    // follows its fence) except a reference definition's absent title, which sits empty at the definition's start:
     // definitions always store theirs.
     static Detail::StoredRange Optional(MarkdownRange range, std::size_t base, bool present) noexcept
     {

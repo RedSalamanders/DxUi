@@ -1432,6 +1432,25 @@ HRESULT Detail::PreparedDocumentLayoutAccess::VisibleRange(
     output = {first.value_or(0u), last};
     return S_OK;
 }
+namespace
+{
+[[nodiscard]] std::optional<float> ChunkCullPadding(ID2D1RenderTarget& target) noexcept
+{
+    D2D1_MATRIX_3X2_F transform{};
+    target.GetTransform(&transform);
+    float dpiX = 0.0f, dpiY = 0.0f;
+    target.GetDpi(&dpiX, &dpiY);
+    const auto scale   = dpiY / 96.0f * transform._22;
+    const bool canCull = transform._12 == 0.0f && transform._21 == 0.0f && transform._11 > 0.0f && std::isfinite(scale) && scale > 0.0f;
+    // Public DirectWrite overhang metrics include glyph ink, but not hinting or
+    // strikethrough. Union with logical metrics, allow two target pixels plus
+    // float cancellation, and draw all bounded chunks for non-axis transforms.
+    if (! canCull)
+        return std::nullopt;
+    return 2.0f / scale + 0.125f;
+}
+} // namespace
+
 void PreparedDocumentLayout::Draw(ID2D1RenderTarget* target, ID2D1Brush* brush, D2D1_POINT_2F origin, float top, float bottom, const LinkDrawing* links) const
 {
     if (const auto status = TryDraw(target, brush, origin, top, bottom, links); FAILED(status))
@@ -1446,28 +1465,19 @@ HRESULT PreparedDocumentLayout::TryDraw(
     const auto& state = *_state;
     if (! target || ! brush || ! std::isfinite(top) || ! std::isfinite(bottom) || bottom < top)
         return E_INVALIDARG;
-    D2D1_MATRIX_3X2_F transform{};
-    target->GetTransform(&transform);
-    float dpiX = 0.0f, dpiY = 0.0f;
-    target->GetDpi(&dpiX, &dpiY);
-    const auto scale   = dpiY / 96.0f * transform._22;
-    const bool canCull = transform._12 == 0.0f && transform._21 == 0.0f && transform._11 > 0.0f && std::isfinite(scale) && scale > 0.0f;
-    // Public DirectWrite overhang metrics include glyph ink, but not hinting or
-    // strikethrough. Union with logical metrics, allow two target pixels plus
-    // float cancellation, and draw all bounded chunks for non-axis transforms.
-    const auto padding = canCull ? 2.0f / scale + 0.125f : 0.0f;
     // Reference geometry is prepared before publication. Rasterization never
     // constructs layouts, joins projections or changes preparation statistics.
     if (state.reference)
     {
         return state.reference->TryDraw(target, brush, origin, links);
     }
+    const auto padding = ChunkCullPadding(*target);
     for (const auto& chunk : state.chunks)
     {
         // Chunk drawing bounds are chunk-local; the chunk is drawn at its placement. Direct2D snaps each glyph run's
         // baseline in device space from that final origin, so a chunk draws the same pixels wherever its placement puts
         // it for a given document origin.
-        if (! canCull || (chunk.y + chunk.geometry->drawingTop - padding < bottom && chunk.y + chunk.geometry->drawingBottom + padding > top))
+        if (! padding || (chunk.y + chunk.geometry->drawingTop - *padding < bottom && chunk.y + chunk.geometry->drawingBottom + *padding > top))
         {
             auto local = links ? *links : LinkDrawing{};
             local.displayOrigin += chunk.displayStart;
@@ -1499,11 +1509,12 @@ HRESULT Detail::PreparedDocumentLayoutAccess::DrawPartial(
         return E_INVALIDARG;
     // Only chunks laid for this publication draw; stale stand-ins and placeholders are outside the viewport by
     // construction and draw nothing even if a later scroll brings them in before completion.
+    const auto padding = ChunkCullPadding(*target);
     for (const auto& chunk : layout._state->chunks)
     {
         if (! chunk.geometry || chunk.stale)
             continue;
-        if (chunk.y + chunk.geometry->drawingTop >= bottom || chunk.y + chunk.geometry->drawingBottom <= top)
+        if (padding && (chunk.y + chunk.geometry->drawingTop - *padding >= bottom || chunk.y + chunk.geometry->drawingBottom + *padding <= top))
             continue;
         if (const auto status = chunk.geometry->layout.TryDraw(target, brush, D2D1::Point2F(origin.x, origin.y + chunk.y)); FAILED(status))
             return status;
