@@ -830,6 +830,25 @@ void TestFramePacingSampleTimeIsTheTargetTime()
         Require(dispatcher.AdvancePacedTimeline(static_cast<uint64_t>(timestamp(2'250u).qpc)).tickMs == first + 2u,
                 "adopting a clock read preserves the fraction for the next presentation sample");
         Require(dispatcher.DebugReadClockForTest(timestamp(3'100u)) == first + 3u, "a later clock read includes the fraction left by the presentation sample");
+
+        uint64_t targetUs = 3'100u;
+        uint64_t lastTick = first + 3u;
+        for (const uint64_t refreshHz : {60u, 144u})
+        {
+            const uint64_t periodUs = 1'000'000u / refreshHz;
+            for (size_t frame = 0u; frame < 30u; ++frame)
+            {
+                targetUs += periodUs;
+                const auto target = static_cast<uint64_t>(timestamp(targetUs).qpc);
+                const auto sample = dispatcher.AdvancePacedTimeline(target, periodUs);
+                Require(! sample.clamped && sample.sampleQpc == target && sample.tickMs >= lastTick,
+                        "each scripted frame samples exactly at its target on the shared monotonic clock");
+                lastTick = sample.tickMs;
+            }
+        }
+        const auto older = dispatcher.AdvancePacedTimeline(static_cast<uint64_t>(timestamp(targetUs - 1'000u).qpc));
+        Require(older.clamped && older.sampleQpc == static_cast<uint64_t>(timestamp(targetUs).qpc) && older.tickMs == lastTick,
+                "an older target holds the established clock value and anchor");
     }
     PacedWindow paced;
     auto& host = paced.Host();
@@ -853,28 +872,56 @@ void TestFramePacingSampleTimeIsTheTargetTime()
         host.DebugSetCompositorStatsForTest(DxUi::WindowHost::CompositorStatsForTest{base, periodQpc, S_OK});
         Require(PumpUntil(3'000u, [&ticks] { return ticks.size() >= 60u; }), "and at 144 Hz statistics after a refresh change");
     }
-    size_t paced60  = 0u;
-    size_t paced144 = 0u;
-    size_t exact    = 0u;
-    size_t total    = 0u;
+    const uint64_t hitchQpc = dispatcher.DebugGetHitchClampUsForTest() * frequency / 1'000'000u;
+    uint64_t newestTarget   = 0u;
+    size_t paced60          = 0u;
+    size_t paced144         = 0u;
+    size_t exact60          = 0u;
+    size_t exact144         = 0u;
+    size_t hitchClamps      = 0u;
+    size_t olderTargets     = 0u;
     for (const Trace::Record& record : capture.records)
     {
         if (record.event != Trace::Event::FramePaced)
             continue;
-        ++total;
         Require(record.detail == static_cast<uint8_t>(Trace::PacedSampleSource::Compositor), "the sample comes from the compositor statistics");
+        Require(record.periodQpc == frequency / 60u || record.periodQpc == frequency / 144u, "the frame reports one of the scripted refresh periods");
         Require(record.targetQpc > base && (record.targetQpc - base) % record.periodQpc == 0u, "the target is a vertical blank of the reported clock");
         Require(record.targetQpc >= record.qpcTimestamp - record.periodQpc, "the target is the first after now");
         paced60 += record.periodQpc == frequency / 60u ? 1u : 0u;
         paced144 += record.periodQpc == frequency / 144u ? 1u : 0u;
-        exact += (! record.clamped && record.sampleQpc == record.targetQpc) ? 1u : 0u;
+        if (record.clamped)
+        {
+            // Fake compositor statistics still use real message delivery. A stall may cross the hitch limit,
+            // and after the refresh changes a new target can precede one already sampled on the previous grid.
+            if (record.targetQpc < newestTarget)
+            {
+                Require(record.sampleQpc == newestTarget, "an older target holds the existing clock anchor");
+                ++olderTargets;
+            }
+            else
+            {
+                Require(newestTarget != 0u && record.targetQpc - newestTarget > hitchQpc && record.sampleQpc >= newestTarget &&
+                            record.sampleQpc < record.targetQpc,
+                        "a shortened step is explained by a measured hitch and stays between its frame targets");
+                ++hitchClamps;
+            }
+        }
+        else
+        {
+            Require(record.sampleQpc == record.targetQpc, "an unclamped frame samples exactly at its target");
+            exact60 += record.periodQpc == frequency / 60u ? 1u : 0u;
+            exact144 += record.periodQpc == frequency / 144u ? 1u : 0u;
+        }
+        newestTarget = (std::max)(newestTarget, record.targetQpc);
     }
     for (size_t index = 1u; index < ticks.size(); ++index)
         Require(ticks[index] >= ticks[index - 1u], "the timeline never goes back");
-    std::cout << "    [W3.6] fake statistics: " << total << " paced frames (" << paced60 << " at 60 Hz, " << paced144 << " at 144 Hz), " << exact
-              << " samples exactly at their target\n";
-    Require(paced60 > 0u && paced144 > 0u, "a refresh-rate change is followed at the next frame");
-    Require(exact * 100u >= total * 99u, "the sample equals the frame's target time in >= 99% of paced frames");
+    std::cout << "    [W3.6] fake statistics: " << exact60 << '/' << paced60 << " exact at 60 Hz, " << exact144 << '/' << paced144 << " exact at 144 Hz, "
+              << hitchClamps << " measured hitches and " << olderTargets << " older targets\n";
+    Require(capture.overflow == 0u, "the sample trace records every frame");
+    Require(paced60 == 30u && paced144 == 30u, "a refresh-rate change is followed at the next frame");
+    Require(exact60 != 0u && exact144 != 0u, "both refresh rates produced samples at their target");
 
     // Hitch clamp: a real hitch (the UI thread blocked for 200 ms in a tick) makes the next frame's target 200 ms after the
     // previous sample; the timeline advances by the 50 ms clamp. (A target that far ahead of now is out of range instead:
