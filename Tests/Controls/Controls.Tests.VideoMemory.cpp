@@ -418,9 +418,12 @@ void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
         OnCleanThread([&]
         {
             Application application(mode, false);
-            const DxUi::NativeVideoMemory shown = Video(); // before the capture below adds its staging copy
-            const PresentedWindowImage before   = application.ExpectedImage();
+            // Keep the memory comparison free of the staging allocation used by the pixel oracle below.
+            const DxUi::NativeVideoMemory shown = Video();
+            const WorkCounterScope hide;
             application.Hide();
+            const WorkCounters work = hide.Delta();
+            CompositorFrames(5, &application); // Use the same compositor interval as the closed window.
             const DxUi::NativeVideoMemory hidden = Video();
             const uint64_t returned              = shown.localUsageBytes > hidden.localUsageBytes ? shown.localUsageBytes - hidden.localUsageBytes : 0u;
             const uint64_t surface               = SurfaceBytes(kClient);
@@ -437,8 +440,16 @@ void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
                                      above ? 100.0 * static_cast<double>(returned) / static_cast<double>(above) : 0.0,
                                      above,
                                      closed);
+            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
+                    "hiding releases the swap chain and trims the native device stack once");
+            Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a hidden host holds no swap chain");
             Require(hidden.localUsageBytes <= closed + kAllocationSlack, "a hidden window holds no more video memory than its closed window leaves");
-            const uint64_t rendersBefore = application.Host().DebugGetRenderCount();
+
+            // Check the before and after pixels on a separate hide/show cycle, after collecting the memory measurements.
+            application.Show();
+            const PresentedWindowImage before = application.ExpectedImage();
+            const uint64_t rendersBefore      = application.Host().DebugGetRenderCount();
+            application.Hide();
             application.Show();
             std::cout << std::format("  [VIDEO] shown again: {} renders, chain {}x{}, last present 0x{:08X}\n",
                                      application.Host().DebugGetRenderCount() - rendersBefore,
