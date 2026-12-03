@@ -158,7 +158,8 @@ inline void PlaceAt96Dpi(AttachedHostWindow& window, SIZE clientPx)
 }
 
 // The presented image against a whole draw of the current state: "" when they agree within the capture's frame budget.
-[[nodiscard]] inline std::string PresentedAgainstWholeDraw(AttachedHostWindow& window, bool composition, COLORREF backdrop = kBackdrop)
+// Channel endpoints make the backdrop contribution exactly zero or 255 - alpha, independent of compositor rounding.
+[[nodiscard]] inline std::string PresentedAgainstWholeDraw(AttachedHostWindow& window, bool composition, COLORREF backdrop = RGB(0xFF, 0x00, 0xFF))
 {
     DxUi::WindowHostBitmapCapture whole;
     Require(window.Host().DebugCaptureBitmap(whole), "the whole draw of the current state renders");
