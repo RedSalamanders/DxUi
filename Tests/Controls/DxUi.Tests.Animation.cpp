@@ -3,6 +3,7 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FrameSchedule.h"
 #include "Controls.Tests.HostControlRegressions.h"
+#include "Controls.Tests.MotionValue.h"
 #include "Controls.Tests.UnseenMotion.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support.Tests.PerformanceCapture.h"
@@ -1870,4 +1871,21 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestPageHostConnectedOverlayAnimationEmitsCompositionGateMetrics);
     DXUI_RUN_TEST(TestPageHostReducedMotionSnapsTransition);
     DXUI_RUN_TEST(TestPageHostTransitionBegunWhileHiddenResumesWhenPainted);
+    DXUI_RUN_TEST(TestMotionSpringRegimesFollowTheirClosedForms);
+    DXUI_RUN_TEST(TestMotionRetargetKeepsValueAndVelocityContinuous);
+    DXUI_RUN_TEST(TestMotionSamplesMatchAtEveryFrameRate);
+    DXUI_RUN_TEST(TestMotionSpringSettlesWithinItsBound);
+    DXUI_RUN_TEST(TestMotionTimedCurvesStepsRepeatAndReverse);
+    DXUI_RUN_TEST(TestMotionBezierSolverKeepsEasingCallers);
+    DXUI_RUN_TEST(TestMotionSequenceAndStagger);
+    DXUI_RUN_TEST(TestMotionValueAsksNoTickAfterSettle);
+    DXUI_RUN_TEST(TestMotionValueAsksNoTickUnderReducedMotion);
+    DXUI_RUN_TEST(TestMotionTimedRetargetLimitsCarriedVelocity);
+    DXUI_RUN_TEST(TestMotionTimedToSpringLimitsCarriedVelocity);
+    DXUI_RUN_TEST(TestMotionSpecChangeInFlightKeepsValueAndVelocity);
+    DXUI_RUN_TEST(TestMotionSpringSettleBoundIsTrueAndTight);
+    DXUI_RUN_TEST(TestMotionNonFiniteInputSnaps);
+    DXUI_RUN_TEST(TestMotionSameInstantRetargetsAndAlternatingTarget);
+    DXUI_RUN_TEST(TestMotionSequencePlayOnMovingValue);
+    DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
 }

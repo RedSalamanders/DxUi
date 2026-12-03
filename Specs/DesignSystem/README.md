@@ -29,6 +29,18 @@ DxUi is a Windows C++ retained-control library drawn with Direct2D and DirectWri
 - **Easing**: FastDecelerate `cubic-bezier(0, 0, 0, 1)` for entrances, PointToPoint `cubic-bezier(0.55, 0.55, 0, 1)` for moves. Pages enter +24 DIP and leave −12 DIP.
 - **Reduced motion** follows `SPI_GETCLIENTAREAANIMATION`. When it is on, every animation resolves immediately to its target, and the indeterminate progress segment rests centered.
 
+## Motion
+
+The `motion` group of the tokens names the shared motion system. Controls move onto it item by item (plan `W5.4`); until a control has moved, the durations and easings above stay its contract.
+
+- **Springs for anything that follows input or a value.** `spring.micro` (150 ms response, critically damped) for hover, press and focus washes; `spring.control` (300 ms, damping 0.86) for thumbs, knobs and indicators; `spring.spatial` (450 ms, damping 0.78) for panels and rows that travel. A spring that is redirected keeps its position and its speed, so a change of mind never jumps or restarts.
+- **Curves for fixed choreography.** `curve.page` (250 ms, FastDecelerate) for page entrances, `curve.fade` (140 ms, PointToPoint) for fades. A curve that is redirected mid-flight blends from its current speed to rest at the new target over its duration. The speed it carries is capped at what that blend can absorb (speed times duration at most three times the remaining distance), so a redirected curve never passes its new target, and when it was heading away it drifts back past where it was redirected by at most 28% of the remaining distance; below the cap the speed carries over unchanged. Springs carry their speed uncapped: their overshoot is the token's damping.
+- **Changing the token of a moving value** (or its spec) continues from its current position and speed under the new token; nothing jumps.
+- **Loops and blinks** take their phase from the clock: `curve.loop` (2 s, linear) never settles, `curve.blink` (530 ms off, 530 ms on) wakes only at each flip.
+- **Stagger** group members by `stagger` (30 ms) per index; **sequence** at most four steps, each starting the instant the previous one lands.
+- Motion looks the same at every refresh rate: a value is a function of time, never of the frames drawn. A value at rest, landed within `settleEpsilon` of its target, asks for no frame.
+- **Reduced motion** lands every token on its target at once and asks for no frame.
+
 ## Typography
 
 - Use Segoe UI Variable, with the optical family chosen by size: **Small** at 12 DIP and below, **Text** from 12 to 32 DIP, **Display** at 32 DIP and above. If Segoe UI Variable is missing, fall back to Segoe UI. Monospace is Consolas.
