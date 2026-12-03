@@ -2329,9 +2329,11 @@ struct SemanticBuilder::Preparation
         const auto cut = previous->_projection->Blocks()[oldBlock];
         if (cut.htmlPending || (html.valid && htmlDisplayFirst == output.Size()))
             return false;
-        const auto display  = previous->Map().Display();                      // Read by unit.
-        const auto lastUnit = output.Back() == L'\r' ? L'\n' : output.Back(); // CloseStage normalizes a trailing CR.
-        return output.Empty() ? cut.display == 0u : cut.display != 0u && display[cut.display - 1u] == lastUnit;
+        if (output.Empty())
+            return cut.display == 0u;
+        const auto display = previous->Map().Display(); // Read by unit.
+        const wchar_t unit = output.Back();
+        return cut.display != 0u && display[cut.display - 1u] == (unit == L'\r' ? L'\n' : unit); // CloseStage normalizes a trailing CR.
     }
     static constexpr std::size_t DefinitionListMargin = 64u; // Reserve plus the 17-line maximum, with room.
 #ifdef _DEBUG
