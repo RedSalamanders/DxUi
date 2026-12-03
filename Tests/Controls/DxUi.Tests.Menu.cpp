@@ -4048,12 +4048,14 @@ void RunMenuBarHoverMessageSwitchesRootWhilePopupOverlapsMenuBar(bool keepPaintP
     };
 
     ContextMenuSessionCallbacks sessionCallbacks{};
+    POINT pointerProbeScreenPoint{};
     std::atomic_bool pointerRootSwitchArmed{false};
     std::atomic<int> pendingMenuBarHoverRootSwitch{-1};
     std::atomic<std::uintptr_t> pendingMenuBarHoverSequence{0u};
     sessionCallbacks.switchRootFromPointer = [&](POINT screenPoint) -> std::optional<ContextMenuRootSwitchRequest>
     {
-        if (! pointerRootSwitchArmed.load(std::memory_order_acquire))
+        if (! pointerRootSwitchArmed.load(std::memory_order_acquire) || screenPoint.x != pointerProbeScreenPoint.x ||
+            screenPoint.y != pointerProbeScreenPoint.y)
         {
             return std::nullopt;
         }
@@ -4200,25 +4202,26 @@ void RunMenuBarHoverMessageSwitchesRootWhilePopupOverlapsMenuBar(bool keepPaintP
             return;
         }
 
+        // Only this delivered point tests the popup route. Desktop moves can arrive independently.
+        pointerProbeScreenPoint = popupItemScreenPoint;
         pointerRootSwitchArmed.store(true, std::memory_order_release);
         trace->Driver("pointer.armed");
         if (keepPaintPending)
             pendingPaint.armed.store(true, std::memory_order_release);
-        if (PostMessageW(
-                viewPopupHwnd, WM_MOUSEMOVE, 0, MAKELPARAM(popupItemScreenPoint.x - popupWindowRect.left, popupItemScreenPoint.y - popupWindowRect.top)) ==
-            FALSE)
+        const LPARAM popupPoint     = MAKELPARAM(popupItemScreenPoint.x - popupWindowRect.left, popupItemScreenPoint.y - popupWindowRect.top);
+        DWORD_PTR moveResult        = 0u;
+        const LRESULT moveDelivered = SendMessageTimeoutW(viewPopupHwnd, WM_MOUSEMOVE, 0u, popupPoint, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000u, &moveResult);
+        pointerRootSwitchArmed.store(false, std::memory_order_release);
+        if (moveDelivered == 0)
         {
-            driverFailure = "posting the pointer-only probe to the frontmost popup succeeds";
+            driverFailure = "delivering the pointer-only probe to the frontmost popup succeeds";
             return;
         }
 
-        trace->Driver("pointer-only.guard.begin");
-        const HWND pluginsPopupHwnd =
-            WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Plugins one", std::chrono::milliseconds(180), trace.get());
-        trace->Driver("pointer-only.guard.end", pluginsPopupHwnd != nullptr);
-        if (pluginsPopupHwnd)
+        if (! WaitForContextMenuPopupState(
+                viewPopupHwnd, [](const ContextMenuPopupDebugState& state) noexcept { return state.hoveredIndex == std::optional<size_t>{0u}; }, popupState))
         {
-            driverFailure = "moving inside a frontmost popup must not switch the root menu underneath it";
+            driverFailure = "the delivered move hovers the first View row without switching the root";
             return;
         }
 
@@ -4236,9 +4239,9 @@ void RunMenuBarHoverMessageSwitchesRootWhilePopupOverlapsMenuBar(bool keepPaintP
         const HWND pluginsPopupFromHoverHwnd =
             WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Plugins one", std::chrono::milliseconds(900), trace.get());
         trace->Driver("hover.guard.end", pluginsPopupFromHoverHwnd != nullptr, IsWindow(viewPopupHwnd) != FALSE);
-        if (! pluginsPopupFromHoverHwnd)
+        if (! pluginsPopupFromHoverHwnd || pendingMenuBarHoverRootSwitch.load(std::memory_order_acquire) != -1)
         {
-            driverFailure = "an explicit menu-bar hover message must switch root while a frontmost popup overlaps the menu strip";
+            driverFailure = "the explicit menu-bar hover callback switches the root under the overlapping popup";
             return;
         }
 
@@ -5045,6 +5048,9 @@ ForegroundAttempt RunMenuStationaryCursorInitialSubmenuHover(std::string& failur
         DrainPendingMouseMessagesForMenuSuite();
         if (! pointerFixture.AlignCursor(rowCentersScreen[rowIndex]))
         {
+            POINT actual{};
+            const bool readable = GetPhysicalCursorPos(&actual) != FALSE;
+            pointerFixture.PrintAlignmentDiagnostics("stationary submenu row before Show", rowCentersScreen[rowIndex], readable, actual);
             failure = std::format("the owned pointer parks over menu row {} before Show", rowIndex);
             return false;
         }
@@ -11405,9 +11411,6 @@ public:
             const HANDLE permits[]{_stop.get(), _activate.get()};
             if (WaitForMultipleObjects(2u, permits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1u)
             {
-                _stage.store(Stage::Activating);
-                _activationCalls.fetch_add(1u);
-                _activationAccepted.store(SetForegroundWindow(hwnd.get()) != FALSE);
                 _stage.store(Stage::Pumping);
                 const HANDLE stop = _stop.get();
                 while (MsgWaitForMultipleObjects(1u, &stop, FALSE, 30000u, QS_ALLINPUT) == WAIT_OBJECT_0 + 1u)
@@ -11446,9 +11449,13 @@ public:
         _wait = WaitForDxUiEventWithSentMessagesUntil(_ready.get(), GetTickCount64() + 5000u, &_waitError);
         return _wait == WAIT_OBJECT_0 && _foreground.load() != nullptr;
     }
-    void Activate() noexcept
+    void ActivateFromForegroundOwner() noexcept
     {
+        // The current foreground owner requests the transfer. The witness pumps its own queue.
+        _stage.store(Stage::Activating);
         static_cast<void>(SetEvent(_activate.get()));
+        _activationCalls.fetch_add(1u);
+        _activationAccepted.store(SetForegroundWindow(Window()) != FALSE);
     }
     [[nodiscard]] HWND Window() const noexcept
     {
@@ -11644,7 +11651,7 @@ bool VerifyForegroundAnnouncementsAfterPreparedWitness(bool withdrawSetupFocus)
                 result = {true, thread, true};
             return result;
         };
-        foreground.Activate();
+        foreground.ActivateFromForegroundOwner();
         // Preserve the existing no-pump cross-queue foreground observation and its two-second bound.
         const ULONGLONG deadline = GetTickCount64() + 2000u;
         while (GetForegroundWindow() != foreground.Window() && GetTickCount64() < deadline)

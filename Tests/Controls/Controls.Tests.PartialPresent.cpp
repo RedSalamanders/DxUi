@@ -488,6 +488,15 @@ Outcome RunFx1Case(bool forceWarp, DxUi::WindowHost::PresentationMode mode, Fx1T
     const Variant& variant = Fx1::kVariants[0];
     auto window            = std::make_unique<AttachedHostWindow>(mode, forceWarp);
     DxUi::WindowHost& host = window->Host();
+    // The test advances one caret phase per capture. Keep real dispatcher wakes beyond the test interval.
+    uint64_t nowTickMs = GetTickCount64() + 600'000u;
+    host.DebugSetAnimationClockForTest(nowTickMs);
+    host.DebugSetAnimationClockOwnsWakesForTest(true);
+    const auto restoreClock = wil::scope_exit([&host]() noexcept
+    {
+        host.DebugSetAnimationClockOwnsWakesForTest(false);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
     window->AllowOuterSizeBeyondDesktop(SIZE{4096, 4096});
     auto theme          = host.GetTheme();
     theme.reducedMotion = Fx1::kDefinition.reducedMotion;
@@ -532,6 +541,9 @@ Outcome RunFx1Case(bool forceWarp, DxUi::WindowHost::PresentationMode mode, Fx1T
         {
             const bool shown = host.DebugIsCaretClockVisibleForTest();
             const DxUi::Detail::WorkCounterScope scope;
+            nowTickMs += Fx1::kCaretSettings.blinkTimeMs;
+            host.DebugSetAnimationClockForTest(nowTickMs);
+            static_cast<void>(host.DebugAnimationTickForTest(nowTickMs));
             pumpUntil([&]() { return host.DebugIsCaretClockVisibleForTest() != shown && scope.Delta().frame.presents != 0u && settled(); });
             const DxUi::Detail::WorkCounters work = scope.Delta();
             PresentedWindowImage presented;
