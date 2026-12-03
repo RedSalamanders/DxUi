@@ -1194,6 +1194,13 @@ void TestMeasureRejectsADeferredEditBelowAnApplicationContainer()
     class ApplicationPanel final : public Panel
     {
     public:
+        ApplicationPanel()                                   = default;
+        ApplicationPanel(const ApplicationPanel&)            = delete;
+        ApplicationPanel& operator=(const ApplicationPanel&) = delete;
+        ApplicationPanel(ApplicationPanel&&)                 = delete;
+        ApplicationPanel& operator=(ApplicationPanel&&)      = delete;
+        ~ApplicationPanel() override                         = default;
+
         NarrowStep* step   = nullptr;
         mutable bool armed = false;
 
