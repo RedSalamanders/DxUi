@@ -1678,12 +1678,11 @@ public:
     {
         if (! _sealed)
             return 0u;
-        uint64_t bytes   = AccessibilityVectorBytes(_chunks);
-        const auto block = _block.lock();
-        if (block)
-            bytes += AccessibilitySharedObjectBytes(sizeof(std::vector<Record>)) + AccessibilityVectorBytes(*block);
+        uint64_t bytes                 = AccessibilityVectorBytes(_chunks);
+        const auto block               = _block.lock();
         const Record* const blockBegin = block ? block->data() : nullptr;
-        const Record* const blockEnd   = block ? block->data() + block->size() : nullptr;
+        const Record* const blockEnd   = block && ! block->empty() ? blockBegin + block->size() : blockBegin;
+        bool countedBlock              = false;
         for (const std::shared_ptr<const Chunk>& chunk : _chunks)
         {
             bytes += AccessibilitySharedObjectBytes(sizeof(Chunk));
@@ -1691,9 +1690,18 @@ public:
             {
                 if (! held)
                     continue;
-                if (std::less<const Record*>{}(held.get(), blockBegin) || ! std::less<const Record*>{}(held.get(), blockEnd))
-                    bytes += AccessibilitySharedObjectBytes(sizeof(Record));
-                bytes += record(*held);
+                if (block && ! std::less<const Record*>{}(held.get(), blockBegin) && std::less<const Record*>{}(held.get(), blockEnd))
+                {
+                    if (! std::exchange(countedBlock, true))
+                    {
+                        bytes += AccessibilitySharedObjectBytes(sizeof(std::vector<Record>)) + AccessibilityVectorBytes(*block);
+                        // Any alias keeps the entire original block and its records' storage alive.
+                        for (const Record& original : *block)
+                            bytes += record(original);
+                    }
+                }
+                else
+                    bytes += AccessibilitySharedObjectBytes(sizeof(Record)) + record(*held);
             }
         }
         return bytes;
@@ -2049,7 +2057,8 @@ struct WindowHostAccessibilityTarget final
     // A window host's immutable stand-in for a detached or swapped root, made at registration so that publishing it from
     // the noexcept retirement paths allocates nothing.
     std::shared_ptr<const AccessibilitySnapshot> emptySnapshot;
-    // Native revisions and event baselines are confined to the owner thread. Worker queries read only snapshots.
+    // Native revisions and event baselines are confined to the owner thread. The attachment registry lock also guards
+    // the cookie and query request when read or changed by a worker.
     uint64_t dirtyRevision     = 1u;
     uint64_t publishedRevision = 0u;
     uintptr_t attachmentCookie = 0u;
@@ -2059,7 +2068,7 @@ struct WindowHostAccessibilityTarget final
     // query off the owner thread posted the flush that publishes it (set by the query, cleared when the flush runs), so a
     // burst of queries posts once.
     std::atomic<bool> geometryDeferredForQuery{false};
-    std::atomic<bool> queryFlushPosted{false};
+    std::atomic<bool> queryFlushPosted{false}; // Read unlocked as a hint only; the registry lock guards every change.
     // A native window's mutations since its last publication that a client could hear (interest at the time) or not (W8.2).
     bool heardChanges   = false;
     bool unheardChanges = false;
@@ -2184,6 +2193,8 @@ struct AccessibilitySnapshotBuild
 }
 
 HRESULT FlushNativeAccessibilitySnapshot(WindowHostAccessibilityTarget& target) noexcept;
+// Set only on the owner thread while a native snapshot build may invoke a model or window callback.
+thread_local bool g_buildingNativeAccessibilitySnapshot = false;
 void DrainNativeAccessibilityPublication(WindowHostAccessibilityTarget& target) noexcept;
 void FlushForClientRequest(WindowHostAccessibilityTarget& target) noexcept;
 [[nodiscard]] bool AppendRequestedGridRows(ControlHost& host,
@@ -3057,6 +3068,15 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
         return failure;
     }
     snapshot->controlNavigationRecords.Seal();
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (! whole)
+    {
+        VerifyAccessibilitySuccessor(target, host, revision, text, *snapshot);
+        // The verification build also reads application models. Keep any mutation it observed for the next turn.
+        if (! target.embedded && (target.ResolveHost() != &host || target.dirtyRevision != revision))
+            return {};
+    }
+#endif
     snapshot->generation = NextAccessibilitySnapshotGeneration();
     if (snapshot->semanticEventGeneration == 0u)
         snapshot->semanticEventGeneration = snapshot->generation;
@@ -3072,9 +3092,6 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
         accessibilityWork.recordsCloned += cost.records;
         accessibilityWork.chunksCloned += cost.chunks;
         accessibilityWork.spineBytes += cost.bytes;
-#if DXUI_ENABLE_DIAGNOSTICS
-        VerifyAccessibilitySuccessor(target, host, revision, text, *snapshot);
-#endif
     }
     WindowHostSnapshotChanges changes{};
     // An embedded view diffs against the snapshot its last UpdateAccessibility raised events for, so a publication made in
@@ -3494,14 +3511,18 @@ void RequestEmbeddedAccessibility(WindowHostAccessibilityTarget& target) noexcep
         RequestEmbeddedAccessibility(*target);
     else if (target->threadId == GetCurrentThreadId())
         FlushForClientRequest(*target);
-    else if (target->geometryDeferredForQuery.load(std::memory_order_acquire) && ! target->queryFlushPosted.exchange(true, std::memory_order_acq_rel))
+    else if (target->geometryDeferredForQuery.load(std::memory_order_acquire) && ! target->queryFlushPosted.load(std::memory_order_relaxed))
     {
         // W8.2: this query reads the bounds published before a deferred geometry-only publication; it asks the owner thread
-        // to publish now, through the window's flush (whose attachment cookie drops it after a detach), so the next read is
-        // current. Several queries in a row post it once.
-        const auto message = WndMsg::AccessibilityFlush();
-        if (! message || PostMessageW(target->hwnd, message.value, static_cast<WPARAM>(target->attachmentCookie), 0) == FALSE)
-            target->queryFlushPosted.store(false, std::memory_order_release);
+        // to publish now. Keep the cookie, the post and its pending flag in the same registered attachment.
+        const std::scoped_lock lock(GetAccessibilityTargetMutex());
+        if (FindRegisteredAccessibilityTarget(target->hwnd) == target && target->geometryDeferredForQuery.load(std::memory_order_acquire) &&
+            ! target->queryFlushPosted.load(std::memory_order_relaxed))
+        {
+            const auto message = WndMsg::AccessibilityFlush();
+            if (message && PostMessageW(target->hwnd, message.value, static_cast<WPARAM>(target->attachmentCookie), 0) != FALSE)
+                target->queryFlushPosted.store(true, std::memory_order_relaxed);
+        }
     }
 
     // Sequentially consistent, for a GetFocus that counted itself just before: see PublishAccessibilitySnapshot.
@@ -15897,7 +15918,7 @@ void ResetAccessibilityTargetPendingPublication(WindowHostAccessibilityTarget& t
 {
     target.flushPosted = false;
     target.geometryDeferredForQuery.store(false, std::memory_order_release);
-    target.queryFlushPosted.store(false, std::memory_order_release);
+    target.queryFlushPosted.store(false, std::memory_order_relaxed);
     target.pendingFocusReporter.reset();
     target.pendingTextEventCount = 0u;
     for (auto& pending : target.pendingTextEvents)
@@ -16244,13 +16265,15 @@ void NoteAccessibilityRecordChange(const Control& control, AccessibilityRecordAs
         return;
     // A native window is dirtied once per publication: later marks ride on the flush already requested, and a layout pass that
     // moves a thousand controls takes the window's target once, not once per control.
-    if (marks->flushRequested && ! host->IsEmbedded())
+    // A native build can already have read the mutated record. While it runs, a mark must advance the revision so the
+    // build rejects that stale read and the flush retries against the latest state.
+    if (! g_buildingNativeAccessibilitySnapshot && marks->flushRequested && ! host->IsEmbedded())
         return;
     // A native window already dirtied for an earlier mark that no client was interested in needs no second refresh (the
     // window's target, its registry lock and a dirty revision) for every SetBounds of a layout. Whether a client now listens
     // is asked again each time, so one that starts listening gets the next mark's flush; one that only queries latches the
     // window and publishes on its query, which builds from these marks or whole.
-    if (marks->dormant && ! host->IsEmbedded() && ! SystemClientsAreListening())
+    if (! g_buildingNativeAccessibilitySnapshot && marks->dormant && ! host->IsEmbedded() && ! SystemClientsAreListening())
     {
         ++Detail::Work().accessibility.marksWhileDormant;
         return;
@@ -16556,14 +16579,24 @@ bool TryHandleWindowHostAccessibilityMessage(HWND hwnd, UINT msg, WPARAM wp, LPA
     if (WndMsg::AccessibilityFlush().Matches(msg))
     {
         constexpr auto releaseTarget = [](WindowHostAccessibilityTarget* value) noexcept { static_cast<void>(value->Release()); };
-        wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> target(AcquireWindowHostAccessibilityTarget(hwnd));
-        if (target && target.get()->attachmentCookie == static_cast<uintptr_t>(wp))
+        bool queried                 = false;
+        const auto takeFlush         = [&]() noexcept -> WindowHostAccessibilityTarget*
+        {
+            const std::scoped_lock lock(GetAccessibilityTargetMutex());
+            auto* const current = FindRegisteredAccessibilityTarget(hwnd);
+            if (! current || current->attachmentCookie != static_cast<uintptr_t>(wp))
+                return nullptr;
+            queried = current->queryFlushPosted.exchange(false, std::memory_order_relaxed);
+            static_cast<void>(current->AddRef());
+            return current;
+        };
+        wil::unique_any<WindowHostAccessibilityTarget*, decltype(releaseTarget), releaseTarget> target(takeFlush());
+        if (target)
         {
             target.get()->flushPosted = false;
             // No mark rides on a flush that is no longer posted (W8.2).
             ControlHost* const owner = target.get()->ResolveHost();
             // A client's query asked for this flush while a geometry-only publication waited: it publishes now (W8.2).
-            const bool queried = target.get()->queryFlushPosted.exchange(false, std::memory_order_acq_rel);
             if (owner)
                 if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*owner))
                 {
@@ -17502,8 +17535,13 @@ HRESULT FlushNativeAccessibilitySnapshot(WindowHostAccessibilityTarget& target) 
 {
     if (target.embedded || target.threadId != GetCurrentThreadId() || target.publishing || target.publishedRevision == target.dirtyRevision)
         return S_FALSE;
-    target.publishing = true;
-    const auto finish = wil::scope_exit([&] { target.publishing = false; });
+    target.publishing     = true;
+    const bool outerBuild = std::exchange(g_buildingNativeAccessibilitySnapshot, true);
+    const auto finish     = wil::scope_exit([&]
+    {
+        g_buildingNativeAccessibilitySnapshot = outerBuild;
+        target.publishing                     = false;
+    });
     try
     {
         // A caption callback can replace the root. Retry once; never publish its predecessor.

@@ -1574,6 +1574,36 @@ void TestAccessibilityTreeModelGetterCanReplaceItsRootDuringSnapshotBuild()
     RequireProviderIsRetired(*oldItem.get(), "the retained Tree item peer reports itself unavailable after root replacement");
 }
 
+void TestAccessibilityTreeModelGetterCanRenameAnEarlierRecordDuringSnapshotBuild()
+{
+    using namespace DxUi;
+    ReentrantAccessibilityTreeModel model({TreeItemData{.id = 1u, .text = L"Tree item"}});
+    AttachedHostWindow window;
+    auto root   = std::make_unique<Panel>();
+    auto* label = root->AddChild<Label>(L"Original label");
+    label->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 30.0f));
+    auto* tree = root->AddChild<Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 40.0f, 150.0f, 140.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    Require(DebugSetAccessibilityMutationInterestForTest(window.Hwnd(), true), "keep the label's marked publication interested");
+    const auto clearInterest = wil::scope_exit([&] { static_cast<void>(DebugSetAccessibilityMutationInterestForTest(window.Hwnd(), std::nullopt)); });
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the reentrant label fixture has a native provider");
+    Require(ReadPointProviderName(window.Hwnd(), window.Host(), *rootProvider.get(), 15.0f, 15.0f, "initial label name") == L"Original label",
+            "the baseline snapshot has the original name");
+    window.PumpMessages();
+
+    label->SetText(L"Intermediate label"); // Posts the flush and marks it as requested.
+    const auto callsBefore = model.visibleItemCalls;
+    model.onGetVisibleItem = [&] { label->SetText(L"Final label"); };
+    window.Host().RefreshAccessibilitySnapshot(); // A whole build reads the first child's name before consulting the Tree model.
+    const auto name = ReadPointProviderName(window.Hwnd(), window.Host(), *rootProvider.get(), 15.0f, 15.0f, "label name after the reentrant getter");
+    Require(model.visibleItemCalls > callsBefore, "the Tree getter ran while rebuilding the snapshot");
+    Require(name == L"Final label", "the owner query retries its stale name read while the marked update already has a posted flush");
+}
+
 void TestAccessibilityGridModelGetterCanReplaceItsRootDuringSnapshotBuild()
 {
     using namespace DxUi;
@@ -12049,6 +12079,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityDisabledPanelDisablesDescendantControlsAndActions);
     DXUI_RUN_TEST(TestAccessibilityDisabledPanelBlocksTreeAndGridItemActions);
     DXUI_RUN_TEST(TestAccessibilityTreeModelGetterCanReplaceItsRootDuringSnapshotBuild);
+    DXUI_RUN_TEST(TestAccessibilityTreeModelGetterCanRenameAnEarlierRecordDuringSnapshotBuild);
     DXUI_RUN_TEST(TestAccessibilityGridModelGetterCanReplaceItsRootDuringSnapshotBuild);
     DXUI_RUN_TEST(TestAccessibilityTreeModelGetterCanReplaceItsModelDuringSnapshotBuild);
     DXUI_RUN_TEST(TestAccessibilityGridModelGetterCanReplaceItsModelDuringSnapshotBuild);
