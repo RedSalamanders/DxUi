@@ -8568,9 +8568,17 @@ private:
         return root;
     }
 
-    target->providerRequested.store(true, std::memory_order_release);
+    const bool firstRequest = ! target->providerRequested.exchange(true, std::memory_order_acq_rel);
     if (! target->embedded && target->threadId == GetCurrentThreadId())
     {
+        // Marks left dormant while nobody listened (NoteAccessibilityRecordChange) now have a client. Wake them before the
+        // flush: if it cannot publish, the next mark still requests one instead of waiting for an owner-thread query. A first
+        // request off the owner thread cannot happen (CreateWindowHostAccessibilityProvider marshals to the owner, and every
+        // other caller holds a provider already), and the marks are confined to the owner thread.
+        if (firstRequest)
+            if (ControlHost* const owner = target->ResolveHost())
+                if (Detail::AccessibilityRecordMarks* const marks = EmbeddedAccessibilityAccess::Marks(*owner))
+                    marks->dormant = false;
         // A flush that cannot finish (a throwing model getter, allocation failure, or state that changes during every
         // attempt) keeps the last coherent snapshot published. The root reads the published snapshot at each call, so it
         // still answers from that snapshot; the next state change or queued flush publishes again.

@@ -1119,8 +1119,82 @@ __declspec(noinline) static void TestEmbeddedRangeMetadataChangesWakeAndReachSub
     expect(UIA_RangeValueLargeChangePropertyId, 15.0);
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
+// A window host (here, beside the embedded cases, since DxUi.Tests.Accessibility.cpp is at its object-section limit) whose marks
+// went dormant while nobody listened gets its first client, whose request cannot publish (a font query fails while the rich
+// editor's record is re-read). The client is now interested: a later mark must post its flush instead of waiting, still dormant,
+// for an owner-thread query (W8.2).
+__declspec(noinline) static void TestWindowHostFailedFirstRequestWakesDormantMarks()
+{
+    using namespace DxUi;
+    const std::optional<bool> outerListeners = DebugGetAccessibilitySystemListenersForTest();
+    DebugSetAccessibilitySystemListenersForTest(false);
+    const auto restoreListeners = wil::scope_exit([&] { DebugSetAccessibilitySystemListenersForTest(outerListeners); });
+    const auto instance         = GetModuleHandleW(nullptr);
+    constexpr PCWSTR className  = L"DxUi.Tests.DormantFirstRequest";
+    WNDCLASSW windowClass{};
+    windowClass.lpfnWndProc   = RetirementAllocationWindowProc;
+    windowClass.hInstance     = instance;
+    windowClass.lpszClassName = className;
+    Check(RegisterClassW(&windowClass) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS, "register the dormant-request window class");
+    ControlHost host;
+    wil::unique_hwnd window(CreateWindowExW(WS_EX_NOACTIVATE, className, L"Dormant request", WS_OVERLAPPED, -32000, -32000, 480, 240, nullptr, nullptr, instance, &host));
+    Check(bool(window) && host.Attach(window.get()), "attach the hidden dormant-request window without focus");
+    const auto detach = wil::scope_exit([&] { host.Detach(); });
+    const auto pump   = []
+    {
+        MSG message{};
+        for (size_t processed = 0u; processed < 4096u && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != FALSE; ++processed)
+        {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    };
+    auto root    = std::make_unique<Panel>();
+    auto* editor = root->AddChild<RichTextEditor>(L"**alpha**\r\nbeta");
+    editor->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+    editor->SetMarkdownAnalysisProfile(RichText::MarkdownProfile::CommonMark0312); // Its record then holds a rich document.
+    editor->SetMarkdownRenderingEnabled(true);
+    editor->SetAccessibleName(L"Notes");
+    auto* field = root->AddChild<TextField>(L"a");
+    field->SetBounds(D2D1::RectF(0.0f, 130.0f, 240.0f, 158.0f));
+    host.SetRoot(std::move(root));
+    for (size_t turn = 0u; turn < 1024u && host.RenderInitialFrameForShow() && host.HasPendingContentPreparation(); ++turn)
+    {
+    }
+    // A publication before any client: the window then keeps marks.
+    Check(DebugSetAccessibilityMutationInterestForTest(window.get(), true), "the window publishes its first snapshot");
+    host.RefreshAccessibilitySnapshot();
+    pump();
+    static_cast<void>(DebugSetAccessibilityMutationInterestForTest(window.get(), std::nullopt));
+    Check(DebugHoldAccessibilitySnapshotForTest(host) != nullptr, "the first snapshot is published");
+    editor->SetAccessibleName(L"Renamed"); // Nobody listens: the marks go dormant.
+
+    DebugSetRichAccessibilityFontFailureForTest(E_FAIL);
+    const auto restoreFont = wil::scope_exit([] { DebugSetRichAccessibilityFontFailureForTest(S_OK); });
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> provider;
+    provider.attach(CreateWindowHostAccessibilityProvider(window.get()));
+    Check(provider != nullptr && DebugGetRichAccessibilityFontFailureCountForTest() > 0u, "the first request's publication fails at the font query");
+    DebugSetRichAccessibilityFontFailureForTest(S_OK);
+
+    const uint64_t before = DebugGetAccessibilityPublicationCountForTest();
+    field->SetText(L"b");
+    pump();
+    std::vector<std::wstring> lines;
+    DebugDescribeAccessibilitySnapshotForTest(DebugHoldAccessibilitySnapshotForTest(host), lines);
+    const bool renamed = std::ranges::any_of(lines, [](const std::wstring& line) { return line.find(L"Renamed") != std::wstring::npos; });
+    std::cerr << "    [W8.2] publications after the client's mark: " << (DebugGetAccessibilityPublicationCountForTest() - before) << ", renamed " << renamed
+              << '\n';
+    Check(DebugGetAccessibilityPublicationCountForTest() > before && renamed,
+          "a mark after the client's failed first request publishes without waiting for an owner-thread query");
+}
+#endif
+
 __declspec(noinline) static void TestEmbeddedUiaEventHarness(GraphicsFixture& gpu)
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+    TestWindowHostFailedFirstRequestWakesDormantMarks();
+#endif
     TestEmbeddedSingleTreeIsNavigableFromTheApplicationsElement(gpu);
     TestEmbeddedSingleGridIsNavigableFromTheApplicationsElement(gpu);
     TestEmbeddedSingleTreeEventsReachAClientSubscribedToTheApplicationsWindow(gpu);
