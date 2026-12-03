@@ -31,6 +31,97 @@
     },
     {
       "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryMinimizedWindowWithinBudgetOnHardware",
+      "reason": "the minimized video memory budget is judged on a hardware adapter (WARP reports no video memory)"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware",
+      "reason": "the hidden video memory return is judged on a hardware adapter (WARP reports no video memory)"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryRestorePresentsAWholeFrame",
+      "reason": "the hardware restore case needs a hardware Direct3D adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware",
+      "reason": "the minimized video memory with an EmbeddedHost is measured on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryStatedLimitsOnHardware",
+      "reason": "the stated limits are measured on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryTextureCapAndIdleTrimOnHardware",
+      "reason": "the texture cap is measured on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryReleaseStepsOnHardware",
+      "reason": "the release steps are read on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryRemainderOwnerOnHardware",
+      "reason": "the remainder is read on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryKeptBySceneOnHardware",
+      "reason": "the bisection is read on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryUnseenBesideShownWindowsReturnsItsChainOnHardware",
+      "reason": "video memory is read on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryShowAfterHideCost",
+      "reason": "the hardware show case needs a hardware Direct3D adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryMessageOrdersPresentWholeFrames",
+      "reason": "the hardware message-order cases need a hardware Direct3D adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
+      "profiles": ["x64|Debug", "x64|Release", "x64|ASan Debug", "ARM64|Debug", "ARM64|Release", "ARM64|ASan Debug"],
+      "suite": "WindowHost",
+      "test": "TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware",
+      "reason": "video memory is read on a hardware adapter"
+    },
+    {
+      "lane": "github-hosted-windows",
       "profiles": ["x64|Release", "ARM64|Release"],
       "suite": "Control",
       "test": "TestFailedOwnerExcludesOnlyWhatItPlacesFromTheVerification",

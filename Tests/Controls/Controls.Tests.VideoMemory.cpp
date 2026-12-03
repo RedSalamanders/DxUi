@@ -8,6 +8,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.PerformanceFixtures.h"
+#include "Controls.Tests.PresentedFrame.h"
 #include "Controls/DxUi.Internal.h"
 #include "GraphicsFixture.h"
 #pragma warning(push)
@@ -272,7 +273,18 @@ void OnCleanThread(const std::function<void()>& body)
         SetWindowPos(window.Hwnd(), nullptr, 0, 0, 64, 64, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         static_cast<void>(window.Host().PrimeForShow());
         DxUi::NativeVideoMemory memory;
-        hardware = DxUi::QueryNativeVideoMemory(memory) && ! memory.softwareAdapter;
+        if (! DxUi::QueryNativeVideoMemory(memory))
+            return;
+
+        const auto adapter = PresentedFrameTests::ReadAdapterIdentity(window.Host());
+        hardware           = ! adapter.software;
+        std::cout << std::format("  [VIDEO] probe adapter {} vendor 0x{:04X} device 0x{:04X}, software {}, local usage {} B, non-local usage {} B\n",
+                                 adapter.description,
+                                 adapter.vendorId,
+                                 adapter.deviceId,
+                                 adapter.software,
+                                 memory.localUsageBytes,
+                                 memory.nonLocalUsageBytes);
     });
     return hardware;
 }
@@ -1374,6 +1386,8 @@ void SettleFrames(const std::vector<Application*>& applications)
         SettleFrames({&alone});
         const uint64_t unseen = Video().localUsageBytes;
         returned              = shown > unseen ? shown - unseen : 0u;
+        std::cout << std::format(
+            "  [ALONE] {} {}: shown {} B, unseen {} B, returned {} B local\n", ModeName(mode), minimize ? "minimized" : "hidden", shown, unseen, returned);
         ShowWindow(alone.Hwnd(), SW_SHOWNOACTIVATE);
         alone.Pump();
     });
