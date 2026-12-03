@@ -83,7 +83,9 @@ void FreeDefault(void* block) noexcept
 {
     if (! block)
         return;
-    auto* const prefix = reinterpret_cast<Prefix*>(static_cast<std::byte*>(block) - sizeof(Prefix));
+    // The prefix lies sizeof(Prefix) bytes below the block. The byte offset is taken on a character pointer: static analysis
+    // (CodeQL cpp/suspicious-add-sizeof) reads a sizeof offset on any other pointer type as a scaling mistake.
+    auto* const prefix = reinterpret_cast<Prefix*>(static_cast<unsigned char*>(block) - sizeof(Prefix));
     const auto record  = *prefix;
     const wil::unique_process_heap_ptr<std::byte> storage(reinterpret_cast<std::byte*>(prefix));
     if (record.accounted)
