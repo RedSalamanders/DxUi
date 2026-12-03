@@ -443,12 +443,13 @@ private:
     [[nodiscard]] uint64_t ReadPacedClock(DxUi::FrameTimestamp now) const noexcept
     {
         // Between paced samples the clock runs from the last sample at real time, so deadlines still come due.
-        const uint64_t sinceUs = _clock.ElapsedUs(_lastTickTimestamp, now);
+        const uint64_t sinceUs = SaturatingAdd(_elapsedTickUs % 1'000u, _clock.ElapsedUs(_lastTickTimestamp, now));
         const uint64_t tickMs  = SaturatingAdd(_lastTickMs, sinceUs / 1'000u);
         if (tickMs > _floorTickMs)
         {
-            _floorTickMs        = tickMs;
-            _floorTickTimestamp = now;
+            _floorTickMs          = tickMs;
+            _floorTickRemainderUs = sinceUs % 1'000u;
+            _floorTickTimestamp   = now;
         }
         return _floorTickMs;
     }
@@ -458,9 +459,9 @@ private:
         if (_floorTickMs <= _lastTickMs)
             return;
         // An intervening clock read already published the real time since the last frame. Move both the
-        // accumulator and its anchor there, so subsequent frames neither replay that gap nor wait to catch it.
+        // accumulator and its anchor there, including the fraction the millisecond reading could not publish.
         _tickEpochMs       = _floorTickMs;
-        _elapsedTickUs     = 0u;
+        _elapsedTickUs     = _floorTickRemainderUs;
         _lastTickMs        = _floorTickMs;
         _lastTickTimestamp = _floorTickTimestamp;
     }
@@ -862,10 +863,11 @@ private:
     DxUi::FrameClock _clock;
     DxUi::FrameBudget _frameBudget{kTargetFrameUs, kHitchClampUs};
     DxUi::FrameTimestamp _lastTickTimestamp{};
-    bool _hasTickTimestamp        = false;
-    uint64_t _lagMs               = 0u; // uptime minus the timeline, kept across idle periods
-    uint64_t _lastTickRealMs      = 0u;
-    mutable uint64_t _floorTickMs = 0u; // the last tick a timeline gave out: the idle clock never reads less
+    bool _hasTickTimestamp                 = false;
+    uint64_t _lagMs                        = 0u; // uptime minus the timeline, kept across idle periods
+    uint64_t _lastTickRealMs               = 0u;
+    mutable uint64_t _floorTickMs          = 0u; // the last tick a timeline gave out: the idle clock never reads less
+    mutable uint64_t _floorTickRemainderUs = 0u;
     mutable DxUi::FrameTimestamp _floorTickTimestamp{};
     uint32_t _pacedTimelines                    = 0u; // paced native hosts advancing the timeline (W3.6)
     static inline thread_local bool t_destroyed = false;

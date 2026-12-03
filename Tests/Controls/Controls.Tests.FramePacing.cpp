@@ -818,6 +818,19 @@ void TestFramePacingSampleTimeIsTheTargetTime()
         Require(dispatcher.AdvancePacedTimeline(QpcNow()).tickMs >= pacedSample.tickMs, "a restarted clock retains the prior timeline floor");
         dispatcher.EndPacedTimeline();
     }
+    {
+        const uint64_t base      = QpcNow();
+        const uint64_t frequency = QpcFrequency();
+        const auto timestamp     = [base, frequency](uint64_t microseconds) noexcept
+        { return DxUi::FrameTimestamp{static_cast<int64_t>(base + microseconds * frequency / 1'000'000u)}; };
+        dispatcher.BeginPacedTimeline();
+        const auto end       = wil::scope_exit([&]() noexcept { dispatcher.EndPacedTimeline(); });
+        const uint64_t first = dispatcher.DebugAdvancePeriodicClockForTest(timestamp(0u));
+        Require(dispatcher.DebugReadClockForTest(timestamp(1'750u)) == first + 1u, "the running clock publishes only whole milliseconds");
+        Require(dispatcher.AdvancePacedTimeline(static_cast<uint64_t>(timestamp(2'250u).qpc)).tickMs == first + 2u,
+                "adopting a clock read preserves the fraction for the next presentation sample");
+        Require(dispatcher.DebugReadClockForTest(timestamp(3'100u)) == first + 3u, "a later clock read includes the fraction left by the presentation sample");
+    }
     PacedWindow paced;
     auto& host = paced.Host();
     paced.Settle();

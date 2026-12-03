@@ -325,7 +325,7 @@ ordinary runs on a shared machine only record the evidence. The sample advances 
 (`GetAnimationTickMs`), with the existing 50 ms hitch clamp; the first paced frame after idle starts from the real time, and
 the timeline never reads less than a value it gave out, so a timeline up to one frame ahead of uptime holds the idle clock
 until uptime catches up, and between paced frames the clock runs on at real time. Paced and periodic advances honor that
-published floor and bring the accumulator forward to it so the next advance can make progress. Caret blinks and tooltip delays stay
+published floor and carry the fractional millisecond in the accumulator so later samples continue at the same rate. Caret blinks and tooltip delays stay
 deadlines on that timeline. When the statistics are unavailable (or report no period) the frame samples the current time
 (`frame.pacerStatsFallbacks`). A target is valid only after now and at most three refresh periods ahead (the confirmed frame
 targets the next vertical blank, the compositor composes at most one frame ahead of it, and one period absorbs the gap
