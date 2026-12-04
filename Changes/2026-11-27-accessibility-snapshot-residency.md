@@ -1,5 +1,5 @@
 - A UI Automation snapshot no longer pins old text and no longer keeps an event baseline for a listener that left (performance and motion plan item W9.7,
-  [what the library holds](../Specs/UI/UI_InputAndAccessibility.md#incremental-publication)). A whole build allocated every record in one
+  [what the library holds](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Specs/UI/UI_InputAndAccessibility.md#incremental-publication)). A whole build allocated every record in one
   block that lives while any record of it is shared, so a text field's record that a later publication replaced kept the field's old text
   (131,072 B for a 64 Ki-unit field) in the published generation until the next whole build; records that own a text, grid, tree or tab part, a
   shared text buffer or a string of more than 256 units are now allocated on their own and go with the last generation that reads them. An

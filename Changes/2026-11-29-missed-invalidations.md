@@ -1,5 +1,5 @@
 - Controls that changed what they show without asking for a repaint now ask for one (performance and motion plan item W4.9,
-  [the duty to invalidate](../Specs/Rendering/Rendering_Win32Host.md#partial-present)). Since a `WindowHost` presents only its paint
+  [the duty to invalidate](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Specs/Rendering/Rendering_Win32Host.md#partial-present)). Since a `WindowHost` presents only its paint
   region, such a change stayed on the screen until something repainted that place; before, the next frame was whole and hid it.
   Each is covered on a window host, in both presentation modes on WARP, by a WindowHost suite test that reads the presented
   image after the change and after an unrelated region frame.

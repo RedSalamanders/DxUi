@@ -1,4 +1,4 @@
-- Added the presentation-mode comparison measurement (performance and motion plan item W0.9, [tests guide](../Tests/README.md)): `FX5`
+- Added the presentation-mode comparison measurement (performance and motion plan item W0.9, [tests guide](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Tests/README.md)): `FX5`
   and `FX1`'s text-heavy page run on a `WindowHost` in `HwndSwapChain` and in `CompositionSwapChain`, on WARP and on the default hardware
   adapter, through `DxUi.ControlTests.exe --presentation-modes` and `./performance-presentation.ps1`, which writes
   `Measurements/PerformanceAndMotion_2026-11-13/W0.9/presentation-mode.json` and checks it for all four parts (pixels read from the

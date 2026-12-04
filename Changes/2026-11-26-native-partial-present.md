@@ -1,5 +1,5 @@
 - A `WindowHost` now paints and presents only its paint region (performance and motion plan item W4.9,
-  [Win32 host contract](../Specs/Rendering/Rendering_Win32Host.md#partial-present)): an attributed invalidation gives the window's
+  [Win32 host contract](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Specs/Rendering/Rendering_Win32Host.md#partial-present)): an attributed invalidation gives the window's
   update region the region's rectangles, `WM_PAINT` folds the update region (what Windows itself damaged included) into the paint
   region, and the frame clears and repaints each rectangle under an aliased clip and passes exactly those rectangles, clamped to the
   back buffer, to `Present1`. The scroll rectangle is not used. The next frame is whole after a new or resized swap chain, a device
