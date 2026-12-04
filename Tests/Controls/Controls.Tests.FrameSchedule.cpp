@@ -1196,6 +1196,44 @@ void TestFrameScheduleDispatcherThreadExitWithoutFailureHost()
     Require(exitCode == 0u, "a worker thread ending with an armed dispatcher and no failure host exits normally");
 }
 
+void TestFrameScheduleHiddenAncestorTooltipYieldsAndRestores()
+{
+    wil::unique_hwnd parent = MakeQuietTopLevel();
+    AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
+    MakeChildOf(window, parent.get());
+    ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+    auto root = std::make_unique<DxUi::Panel>();
+    window.Host().SetRoot(std::move(root));
+    PumpFor(50u);
+
+    // Arm a delayed tooltip while visible, then hide only the parent window.
+    Require(window.Host().SetTooltipDelayed(L"Visible tip", D2D1::Point2F(20.0f, 20.0f)), "delayed tooltip arms while visible");
+    Require(window.Host().DebugHasActiveAnimationSubscription(), "armed tooltip subscribes to dispatcher");
+
+    ShowWindow(parent.get(), SW_HIDE);
+    {
+        const WorkCounterScope hiddenScope;
+        PumpFor(1'500u);
+        Require(TimerWakes(hiddenScope.Delta()) <= 2u && hiddenScope.Delta().frame.tickCalls == 0u,
+                "hidden-through-ancestor drops pending tooltip without hidden ticks or periodic wakes");
+    }
+
+    // Calling SetTooltipDelayed again while hidden through ancestor refuses and schedules nothing.
+    const WorkCounterScope blockedTooltipScope;
+    Require(! window.Host().SetTooltipDelayed(L"Blocked tip", D2D1::Point2F(24.0f, 24.0f)), "SetTooltipDelayed refuses while hidden through an ancestor");
+    Require(! window.Host().DebugHasActiveAnimationSubscription(), "refused tooltip leaves no dispatcher subscription armed");
+    Require(GetUpdateRect(window.Hwnd(), nullptr, FALSE) == FALSE && blockedTooltipScope.Delta().frame.invalidations == 0u,
+            "refused tooltip schedules no hidden paint or invalidation");
+
+    // Restoring parent restores visibility authority and allows tooltips and animations cleanly.
+    ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+    PumpFor(50u);
+    Require(window.Host().SetTooltipDelayed(L"Restored tip", D2D1::Point2F(28.0f, 28.0f)), "SetTooltipDelayed succeeds cleanly after ancestor is shown");
+    Require(window.Host().DebugHasActiveAnimationSubscription(), "restored tooltip schedules cleanly");
+    window.Host().ClearTooltip();
+    SetParent(window.Hwnd(), nullptr);
+}
+
 namespace
 {
 int RunTimerReinstallChild()

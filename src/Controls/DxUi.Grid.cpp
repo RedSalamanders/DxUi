@@ -4025,9 +4025,9 @@ const Grid::CellTextLayoutCache* Grid::PrepareCellTextLayout(
                 break;
             if (! wrap && metrics.width > width)
             {
-                if (std::ranges::none_of(content.substr(0u, measuredLength), MayReorderCellText))
+                if (GetFlowDirection() != FlowDirection::RightToLeft && std::ranges::none_of(content, MayReorderCellText))
                     break;
-                prefixUnits = paragraphsEnd; // Right-to-left text orders its whole line; shape it at once.
+                prefixUnits = paragraphsEnd; // Right-to-left or reordering text orders its whole line; shape it at once.
                 continue;
             }
             prefixUnits = ++doublings < 3u ? prefixUnits * 2u : paragraphsEnd;
@@ -4302,7 +4302,8 @@ Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& 
     // paragraphs centre together, so they shape everything, as does a prefix still inside the cell after two doublings.
     uint32_t shapedUnits = static_cast<uint32_t>(text.size());
     wil::com_ptr<IDWriteTextLayout> layout;
-    if (cellData.textAlignment == DWRITE_TEXT_ALIGNMENT_LEADING && text.find_first_of(L"\r\n\x85\v\f\x2028\x2029") == std::wstring_view::npos)
+    if (GetFlowDirection() != FlowDirection::RightToLeft && cellData.textAlignment == DWRITE_TEXT_ALIGNMENT_LEADING &&
+        text.find_first_of(L"\r\n\x85\v\f\x2028\x2029") == std::wstring_view::npos && std::ranges::none_of(text, MayReorderCellText))
     {
         const float fontSize = std::max(1.0f, format->GetFontSize());
         size_t prefixUnits   = static_cast<size_t>(std::min(std::ceil(width / (fontSize * 0.25f)), 65536.0f)) + 33u;
@@ -4317,8 +4318,8 @@ Grid::CellTextLayoutCache* Grid::PrepareSingleLineCellLayout(const ControlHost& 
                 return nullptr;
             if (metrics.width > width)
             {
-                if (std::ranges::any_of(text.substr(0u, measured), MayReorderCellText))
-                    layout.reset(); // Right-to-left text orders its whole line: shape all of it.
+                if (GetFlowDirection() == FlowDirection::RightToLeft || std::ranges::any_of(text, MayReorderCellText))
+                    layout.reset(); // Right-to-left or reordering text orders its whole line: shape all of it.
                 else
                     shapedUnits = static_cast<uint32_t>(measured);
                 break;

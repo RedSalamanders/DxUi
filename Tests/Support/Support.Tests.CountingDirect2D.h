@@ -37,14 +37,15 @@ namespace NativeWorkTests
 struct Direct2DWork final
 {
     DxUi::Detail::ResourceWork seen;
-    uint64_t otherCreations    = 0u;      // Objects of kinds the counted helpers do not count (a device, a mesh, a render target...).
-    const char* lastOther      = nullptr; // The method that made the latest of them, for diagnostics.
-    uint64_t unwrappedTargets  = 0u;      // Render targets created through a wrapper and returned unwrapped: their work is unseen.
-    uint64_t escapedInterfaces = 0u;      // Interfaces the real object answered outside the wrapped versions.
-    uint64_t wrappedFactories  = 0u;
-    uint64_t wrappedDevices    = 0u;
-    uint64_t wrappedContexts   = 0u;
-    uint64_t liveWrappers      = 0u; // Wrappers not yet destroyed: 0 once the host released everything it created.
+    uint64_t otherCreations              = 0u;      // Objects of kinds the counted helpers do not count (a device, a mesh, a render target...).
+    const char* lastOther                = nullptr; // The method that made the latest of them, for diagnostics.
+    uint64_t unwrappedTargets            = 0u;      // Render targets created through a wrapper and returned unwrapped: their work is unseen.
+    uint64_t escapedInterfaces           = 0u;      // Interfaces the real object answered outside the wrapped versions.
+    uint64_t wrappedFactories            = 0u;
+    uint64_t wrappedDevices              = 0u;
+    uint64_t wrappedContexts             = 0u;
+    uint64_t liveWrappers                = 0u; // Wrappers not yet destroyed: 0 once the host released everything it created.
+    HRESULT nextCreateSvgDocumentFailure = S_OK;
 };
 
 namespace Detail
@@ -1121,6 +1122,14 @@ public:
     // ID2D1DeviceContext5.
     HRESULT STDMETHODCALLTYPE CreateSvgDocument(IStream* stream, D2D1_SIZE_F viewportSize, ID2D1SvgDocument** document) noexcept override
     {
+        if (FAILED(Work().nextCreateSvgDocumentFailure))
+        {
+            const HRESULT injected              = Work().nextCreateSvgDocumentFailure;
+            Work().nextCreateSvgDocumentFailure = S_OK;
+            if (document)
+                *document = nullptr;
+            return injected;
+        }
         return Other(_real5->CreateSvgDocument(stream, viewportSize, document), "CreateSvgDocument", document);
     }
     void STDMETHODCALLTYPE DrawSvgDocument(ID2D1SvgDocument* document) noexcept override

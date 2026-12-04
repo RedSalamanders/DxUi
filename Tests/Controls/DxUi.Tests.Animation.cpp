@@ -1656,6 +1656,124 @@ void TestOpenComboBoxListKeepsNoFramesTicking()
     Require(! combo->Tick(host, GetTickCount64()), "the open list requests no further ticks");
 }
 
+void TestAnimationDispatcherShutdownAndSaturationAtSupportedLimits()
+{
+    DxUi::Ui::AnimationDispatcher& dispatcher = DxUi::Ui::AnimationDispatcher::GetInstance();
+    dispatcher.Shutdown();
+
+    struct State final
+    {
+        DxUi::Ui::AnimationDispatcher* dispatcher = nullptr;
+        size_t firstCalls                         = 0u;
+        size_t staleSiblingCalls                  = 0u;
+        size_t newSiblingCalls                    = 0u;
+        uint64_t newId                            = 0u;
+    };
+    State state{&dispatcher};
+
+    const auto onFirstTick = [](void* context, uint64_t) noexcept -> bool
+    {
+        auto* s = static_cast<State*>(context);
+        ++s->firstCalls;
+        s->dispatcher->Shutdown();
+        // Re-entrant subscribe inside tick after Shutdown must survive under the new epoch.
+        s->newId = s->dispatcher->Subscribe(
+            [](void* ctx, uint64_t) noexcept -> bool
+        {
+            auto* st = static_cast<State*>(ctx);
+            ++st->newSiblingCalls;
+            return false;
+        },
+            s);
+        return true;
+    };
+    const auto onStaleTick = [](void* context, uint64_t) noexcept -> bool
+    {
+        ++static_cast<State*>(context)->staleSiblingCalls;
+        return false;
+    };
+
+    const uint64_t firstId = dispatcher.Subscribe(onFirstTick, &state);
+    const uint64_t staleId = dispatcher.Subscribe(onStaleTick, &state);
+    Require(firstId != 0u && staleId != 0u, "initial subscribers register");
+
+    const ULONGLONG deadline = GetTickCount64() + 1'500u;
+    while (state.newSiblingCalls == 0u && GetTickCount64() < deadline)
+    {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0u, 0u, PM_REMOVE) != FALSE)
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(1u);
+    }
+    Require(state.firstCalls == 1u, "first tick runs once before re-entrant Shutdown");
+    Require(state.staleSiblingCalls == 0u, "sibling subscribed before Shutdown never runs after Shutdown inside OnTimerTick");
+    Require(state.newId != 0u && state.newSiblingCalls == 1u, "re-entrant Subscribe after Shutdown runs once without loss or duplication");
+
+    // Re-entrant SubscribeSchedule inside a tick callback does not corrupt _subscriptions or lose deadlines.
+    struct ReentrantScheduleState final
+    {
+        DxUi::Ui::AnimationDispatcher* dispatcher = nullptr;
+        uint64_t addedId                          = 0u;
+        size_t addedWakes                         = 0u;
+    } schedState{&dispatcher};
+    const uint64_t outerSched = dispatcher.SubscribeSchedule(
+        [](void* context, uint64_t nowMs) noexcept -> DxUi::Ui::AnimationDispatcher::Wake
+    {
+        auto* s = static_cast<ReentrantScheduleState*>(context);
+        if (s->addedId == 0u)
+        {
+            s->addedId = s->dispatcher->SubscribeSchedule(
+                [](void* ctx2, uint64_t) noexcept -> DxUi::Ui::AnimationDispatcher::Wake
+            {
+                ++static_cast<ReentrantScheduleState*>(ctx2)->addedWakes;
+                return {};
+            },
+                s,
+                {DxUi::Ui::AnimationDispatcher::WakeKind::Deadline, nowMs});
+        }
+        return {};
+    },
+        &schedState,
+        {DxUi::Ui::AnimationDispatcher::WakeKind::Continuous, 0u});
+    const ULONGLONG schedDeadline = GetTickCount64() + 1'500u;
+    while (schedState.addedWakes == 0u && GetTickCount64() < schedDeadline)
+    {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0u, 0u, PM_REMOVE) != FALSE)
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(1u);
+    }
+    dispatcher.Unsubscribe(outerSched);
+    if (schedState.addedId != 0u)
+        dispatcher.Unsubscribe(schedState.addedId);
+    Require(schedState.addedWakes == 1u, "re-entrant SubscribeSchedule fires cleanly once without corruption");
+
+    // Boundary values: UINT64_MAX and USER_TIMER_MAXIMUM deadlines saturate without overflow or negative QPC wrap.
+    const uint64_t farId = dispatcher.SubscribeSchedule([](void*, uint64_t) noexcept -> DxUi::Ui::AnimationDispatcher::Wake {
+        return {};
+    }, nullptr, {DxUi::Ui::AnimationDispatcher::WakeKind::Deadline, (std::numeric_limits<uint64_t>::max)()});
+    Require(farId != 0u && dispatcher.DebugIsDeadlineTimerArmedForTest(), "UINT64_MAX deadline arms timer cleanly via USER_TIMER_MAXIMUM clamp");
+    const uint64_t maxTimerId = dispatcher.SubscribeSchedule([](void*, uint64_t) noexcept -> DxUi::Ui::AnimationDispatcher::Wake {
+        return {};
+    }, nullptr, {DxUi::Ui::AnimationDispatcher::WakeKind::Deadline, dispatcher.GetCurrentTickMs() + static_cast<uint64_t>(USER_TIMER_MAXIMUM)});
+    Require(maxTimerId != 0u && dispatcher.DebugGetArmedDeadlineTickMsForTest() != 0u, "USER_TIMER_MAXIMUM deadline arms without overflow");
+
+    dispatcher.BeginPacedTimeline();
+    const auto s1 = dispatcher.AdvancePacedTimeline(1'000u, 8'333u);
+    const auto s2 = dispatcher.AdvancePacedTimeline((std::numeric_limits<uint64_t>::max)(), 8'333u);
+    Require(s2.tickMs >= s1.tickMs && s2.sampleQpc >= 1'000u, "AdvancePacedTimeline saturates UINT64_MAX QPC cleanly without wrap");
+    dispatcher.EndPacedTimeline();
+    dispatcher.Unsubscribe(farId);
+    dispatcher.Unsubscribe(maxTimerId);
+    dispatcher.Shutdown();
+}
+
 } // namespace
 
 void RunAnimationTests()
@@ -1697,6 +1815,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestFrameScheduleLifetimeFuzzThroughDispatcher);
     DXUI_RUN_TEST(TestFrameScheduleTimerRearmsAfterTheFailureHostReturns);
     DXUI_RUN_TEST(TestFrameScheduleHostOutlivingItsThreadDispatcherDetachesSafely);
+    DXUI_RUN_TEST(TestFrameScheduleHiddenAncestorTooltipYieldsAndRestores);
+    DXUI_RUN_TEST(TestAnimationDispatcherShutdownAndSaturationAtSupportedLimits);
     DXUI_RUN_TEST(TestUnseenMotionNativeLoopHoldsAndCatchesUpBeforePaint);
     DXUI_RUN_TEST(TestUnseenMotionNativeDisclosureDoesNotJumpOnAHitchWhileSeen);
     DXUI_RUN_TEST(TestUnseenMotionNativeCostOfUnseenWork);

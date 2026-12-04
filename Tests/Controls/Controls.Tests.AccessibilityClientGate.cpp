@@ -2548,8 +2548,8 @@ void TestAccessibilityIncrementalNativeGeometryCoalescing()
                 "the drain raises the focus property delta before later geometry can wait");
     }
 
-    // When a full mark array collapses onto a common ancestor, preserve that one input was a scroll. Otherwise
-    // the common geometry mark can be coalesced even though a client must see scroll movement immediately.
+    // When a full mark array collapses onto a common ancestor with a scroll mark, the collapsed scroll joins
+    // `geometryMarks` and coalesces through DeferGeometryOnlyPublication within the publication interval, then settles.
     {
         auto root    = std::make_unique<DxUi::ScrollPanel>();
         auto* scroll = root.get();
@@ -2583,7 +2583,12 @@ void TestAccessibilityIncrementalNativeGeometryCoalescing()
         window.PumpMessages();
         const auto delta = work.Delta().accessibility;
         Require(delta.geometryMarksCollapsed >= 1u, "the full geometry/scroll mark array collapses onto its common ancestor");
-        Require(delta.geometryPublicationsDeferred == 0u && Publications() > before, "a collapsed scroll publication is immediate, not geometry-coalesced");
+        Require(delta.geometryPublicationsDeferred >= 1u && Publications() == before,
+                "a collapsed scroll publication coalesces within the geometry publication interval");
+        host.DebugSetAnimationClockForTest(held + 150u);
+        static_cast<void>(host.DebugAnimationTickForTest(held + 150u));
+        window.PumpMessages();
+        Require(Publications() > before, "the collapsed scroll publication settles once the deferral interval elapses");
     }
 }
 namespace

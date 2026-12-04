@@ -666,6 +666,8 @@ The [native policy, console and dependency-path contract](Build_ConsoleAndPaths.
 
 The relocatable Release SDK distribution and extracted-consumer proof are governed by Specs/Build/Build_UnifiedCI.md. Its exact compiler/LTCG/CRT identity and packaged build policy do not change the independently pinned source-consumer interface above.
 
+SDK test status (revision-6 compile fixtures and native/embedded SDK test runs inside `DxUi`) and released consumer support describe different scopes: passing SDK verification establishes library behavior for that exact commit, while consumer application adoption and release qualification remain owned by each consumer repository's pin-update plan.
+
 ### Local snapshot ABI host consistency
 
 Local snapshot capture selects the same native SDK MSBuild host as ordinary

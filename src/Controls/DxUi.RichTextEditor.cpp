@@ -5410,6 +5410,19 @@ void RichTextEditor::Paint(ControlHost& host) const
             context->DrawLine(D2D1::Point2F(bounds.left + 4, bounds.bottom - 1), D2D1::Point2F(bounds.right - 4, bounds.bottom - 1), accent, 2.0f);
         }
     }
+    const auto reportLayoutDrawStatus = [](HRESULT status) noexcept
+    {
+        if (SUCCEEDED(status))
+        {
+            return true;
+        }
+        if (IsDeviceLossHResult(status) || status == D2DERR_INVALID_TARGET)
+        {
+            Debug::Warning(L"DxUi::RichTextEditor: recoverable graphics failure during paint (0x{:08X}); deferring to host recovery", status);
+            return false;
+        }
+        Failure::FailContract(status);
+    };
     const auto viewport = TextViewport();
     if (viewport.right <= viewport.left || viewport.bottom <= viewport.top)
         return;
@@ -5427,24 +5440,26 @@ void RichTextEditor::Paint(ControlHost& host) const
             context->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             const auto restoreClip = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });
             const auto origin      = D2D1::Point2F(viewport.left + HorizontalTranslation(), viewport.top - partial->scrollDip);
-            if (const auto status =
-                    _state->layout.DrawPartial(context, textBrush, origin, partial->scrollDip, partial->scrollDip + viewport.bottom - viewport.top);
-                FAILED(status))
-                Failure::FailContract(status);
+            const HRESULT status =
+                _state->layout.DrawPartial(context, textBrush, origin, partial->scrollDip, partial->scrollDip + viewport.bottom - viewport.top);
+            if (! reportLayoutDrawStatus(status))
+                return;
         }
         return;
     }
-    auto& state               = *_state;
-    auto* textBrush           = host.GetSolidBrush(style.text);
-    auto* selectedTextBrush   = host.GetSolidBrush(style.selectionText);
-    auto* selectionBrush      = host.GetSolidBrush(style.selectionFill);
-    auto* caretBrush          = host.GetSolidBrush(style.caret);
-    const bool subtleMarkdown = state.mode == RichText::ViewMode::Rich && appearance.markdownPresentation == RichText::MarkdownPresentationStyle::Subtle;
-    auto* semanticDecoration  = subtleMarkdown ? host.GetSolidBrush(host.GetTheme().highContrast ? style.text : host.GetTheme().borderDefault) : caretBrush;
-    auto* quoteFill           = subtleMarkdown ? host.GetSolidBrush(ResolveMarkdownQuoteFill(host.GetTheme(), style)) : nullptr;
-    ID2D1Brush* diagramFill   = nullptr;
+    auto& state                 = *_state;
+    auto* textBrush             = host.GetSolidBrush(style.text);
+    auto* selectedTextBrush     = host.GetSolidBrush(style.selectionText);
+    auto* selectionBrush        = host.GetSolidBrush(style.selectionFill);
+    auto* caretBrush            = host.GetSolidBrush(style.caret);
+    const bool subtleMarkdown   = state.mode == RichText::ViewMode::Rich && appearance.markdownPresentation == RichText::MarkdownPresentationStyle::Subtle;
+    auto* semanticDecoration    = subtleMarkdown ? host.GetSolidBrush(host.GetTheme().highContrast ? style.text : host.GetTheme().borderDefault) : caretBrush;
+    auto* quoteFill             = subtleMarkdown ? host.GetSolidBrush(ResolveMarkdownQuoteFill(host.GetTheme(), style)) : nullptr;
+    const auto* semanticInfo    = state.layout.SemanticGeometry();
+    const bool hasNativeObjects = semanticInfo && semanticInfo->HasNativeObjects();
+    ID2D1Brush* diagramFill     = nullptr;
     ID2D1Brush* selectedDiagramFill = nullptr;
-    if (const auto* semantic = state.layout.SemanticGeometry(); semantic && (semantic->HasNativeObjects() || subtleMarkdown || semantic->HasMarkedText()))
+    if (semanticInfo && (semanticInfo->HasNativeObjects() || subtleMarkdown || semanticInfo->HasMarkedText()))
     {
         auto opaque = style.fill;
         opaque.a    = 1.0f;
@@ -5477,7 +5492,9 @@ void RichTextEditor::Paint(ControlHost& host) const
                 auto color = DecorationColor(host.GetTheme(), decoration.role);
                 if (! host.GetTheme().highContrast)
                     color.a *= .18f;
-                auto* brush           = host.GetSolidBrush(color);
+                auto* const brush = host.GetSolidBrush(color);
+                if (! brush)
+                    return;
                 const auto& rectangle = decoration.rectangle;
                 const auto bounds = D2D1::RectF(rectangle.left + origin.x, rectangle.top + origin.y, rectangle.right + origin.x, rectangle.bottom + origin.y);
                 if (host.GetTheme().highContrast)
@@ -5498,7 +5515,9 @@ void RichTextEditor::Paint(ControlHost& host) const
                 break;
             auto color = host.GetTheme().selectionFill;
             color.a *= host.GetTheme().highContrast ? 1.0f : highlight.current ? 0.38f : 0.18f;
-            auto* brush           = host.GetSolidBrush(color);
+            auto* const brush = host.GetSolidBrush(color);
+            if (! brush)
+                continue;
             const auto& rectangle = highlight.rectangle;
             const auto bounds     = D2D1::RectF(rectangle.left + origin.x, rectangle.top + origin.y, rectangle.right + origin.x, rectangle.bottom + origin.y);
             if (host.GetTheme().highContrast)
@@ -5507,7 +5526,7 @@ void RichTextEditor::Paint(ControlHost& host) const
                 context->FillRectangle(bounds, brush);
         }
         RichText::LinkDrawing links;
-        if (const auto* semantic = state.layout.SemanticGeometry(); semantic && semantic->HasMarkedText())
+        if (semanticInfo && semanticInfo->HasMarkedText())
         {
             links.markedTextFill    = host.GetSolidBrush(ResolveMarkdownQuoteFill(host.GetTheme(), style));
             links.outlineMarkedText = host.GetTheme().highContrast;
@@ -5541,25 +5560,27 @@ void RichTextEditor::Paint(ControlHost& host) const
         if (state.mode == RichText::ViewMode::Source && appearance.sourceWhitespaceMarks &&
             state.sourceGuides.HasPublication(state.layout.Generation(), appearance.sourceLineNumbers, true))
         {
-            auto* guideBrush = host.GetSolidBrush(host.GetTheme().highContrast ? style.text : host.GetTheme().subduedText);
-            const auto marks = state.sourceGuides.Marks();
-            auto first       = std::lower_bound(marks.begin(), marks.end(), state.scrollDip, [](const auto& mark, float top) { return mark.y < top; });
-            while (first != marks.begin() && (first - 1)->y + (first - 1)->height > state.scrollDip)
-                --first;
-            for (auto item = first; item != marks.end() && item->y < state.scrollDip + viewport.bottom - viewport.top; ++item)
+            if (auto* const guideBrush = host.GetSolidBrush(host.GetTheme().highContrast ? style.text : host.GetTheme().subduedText))
             {
-                const auto& mark = *item;
-                const float x = origin.x + mark.x, y = origin.y + mark.y + mark.height * 0.55f;
-                if (y < viewport.top || y >= viewport.bottom || x < viewport.left - 16.0f || x > viewport.right + 16.0f)
-                    continue;
-                if (mark.kind == L' ')
-                    context->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + mark.width * 0.5f, y), 1.0f, 1.0f), guideBrush);
-                else
+                const auto marks = state.sourceGuides.Marks();
+                auto first       = std::lower_bound(marks.begin(), marks.end(), state.scrollDip, [](const auto& mark, float top) { return mark.y < top; });
+                while (first != marks.begin() && (first - 1)->y + (first - 1)->height > state.scrollDip)
+                    --first;
+                for (auto item = first; item != marks.end() && item->y < state.scrollDip + viewport.bottom - viewport.top; ++item)
                 {
-                    const float end = x + (mark.kind == L'\t' ? std::max(3.0f, mark.width - 2.0f) : 5.0f);
-                    context->DrawLine(D2D1::Point2F(x + 1.0f, y), D2D1::Point2F(end, y), guideBrush);
-                    context->DrawLine(D2D1::Point2F(end - 2.0f, y - 2.0f), D2D1::Point2F(end, y), guideBrush);
-                    context->DrawLine(D2D1::Point2F(end - 2.0f, y + 2.0f), D2D1::Point2F(end, y), guideBrush);
+                    const auto& mark = *item;
+                    const float x = origin.x + mark.x, y = origin.y + mark.y + mark.height * 0.55f;
+                    if (y < viewport.top || y >= viewport.bottom || x < viewport.left - 16.0f || x > viewport.right + 16.0f)
+                        continue;
+                    if (mark.kind == L' ')
+                        context->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + mark.width * 0.5f, y), 1.0f, 1.0f), guideBrush);
+                    else
+                    {
+                        const float end = x + (mark.kind == L'\t' ? std::max(3.0f, mark.width - 2.0f) : 5.0f);
+                        context->DrawLine(D2D1::Point2F(x + 1.0f, y), D2D1::Point2F(end, y), guideBrush);
+                        context->DrawLine(D2D1::Point2F(end - 2.0f, y - 2.0f), D2D1::Point2F(end, y), guideBrush);
+                        context->DrawLine(D2D1::Point2F(end - 2.0f, y + 2.0f), D2D1::Point2F(end, y), guideBrush);
+                    }
                 }
             }
         }
@@ -5583,36 +5604,46 @@ void RichTextEditor::Paint(ControlHost& host) const
                                   State::SameColor(state.diagramLabelSurface, diagramSurface)
                               ? state.diagramLabelFill.get()
                               : nullptr;
-        state.layout.Draw(context,
-                          subdued,
-                          dimmed ? subdued : semanticDecoration,
-                          origin,
-                          state.scrollDip,
-                          state.scrollDip + viewport.bottom - viewport.top,
-                          diagramFill,
-                          1.0f,
-                          decorated ? &links : nullptr,
-                          quoteFill,
-                          ! host.GetTheme().highContrast && ! dimmed ? &diagramColors : nullptr,
-                          ! host.GetTheme().highContrast && ! dimmed && state.calloutAccent && state.calloutAccentResources == host.GetResourceGeneration() &&
-                                  state.calloutAccentBinding == state.bindingRevision && state.calloutAccentColor.r == host.GetTheme().accent.r &&
-                                  state.calloutAccentColor.g == host.GetTheme().accent.g && state.calloutAccentColor.b == host.GetTheme().accent.b &&
-                                  state.calloutAccentColor.a == host.GetTheme().accent.a
-                              ? state.calloutAccent.get()
-                              : subdued,
-                          ! host.GetTheme().highContrast && ! dimmed && state.propertiesInk && state.propertiesInkResources == host.GetResourceGeneration() &&
-                                  state.propertiesInkBinding == state.bindingRevision && state.propertiesInkColor.r == host.GetTheme().subduedText.r &&
-                                  state.propertiesInkColor.g == host.GetTheme().subduedText.g && state.propertiesInkColor.b == host.GetTheme().subduedText.b &&
-                                  state.propertiesInkColor.a == host.GetTheme().subduedText.a
-                              ? state.propertiesInk.get()
-                              : nullptr,
-                          true,
-                          labelFill);
+        auto* const baseDecoration = dimmed ? subdued : semanticDecoration;
+        if (subdued && (! state.layout.Semantic() || (baseDecoration && (! hasNativeObjects || diagramFill))))
+        {
+            const HRESULT status = state.layout.TryDraw(
+                context,
+                subdued,
+                baseDecoration,
+                origin,
+                state.scrollDip,
+                state.scrollDip + viewport.bottom - viewport.top,
+                diagramFill,
+                1.0f,
+                decorated ? &links : nullptr,
+                quoteFill,
+                ! host.GetTheme().highContrast && ! dimmed ? &diagramColors : nullptr,
+                ! host.GetTheme().highContrast && ! dimmed && state.calloutAccent && state.calloutAccentResources == host.GetResourceGeneration() &&
+                        state.calloutAccentBinding == state.bindingRevision && state.calloutAccentColor.r == host.GetTheme().accent.r &&
+                        state.calloutAccentColor.g == host.GetTheme().accent.g && state.calloutAccentColor.b == host.GetTheme().accent.b &&
+                        state.calloutAccentColor.a == host.GetTheme().accent.a
+                    ? state.calloutAccent.get()
+                    : subdued,
+                ! host.GetTheme().highContrast && ! dimmed && state.propertiesInk && state.propertiesInkResources == host.GetResourceGeneration() &&
+                        state.propertiesInkBinding == state.bindingRevision && state.propertiesInkColor.r == host.GetTheme().subduedText.r &&
+                        state.propertiesInkColor.g == host.GetTheme().subduedText.g && state.propertiesInkColor.b == host.GetTheme().subduedText.b &&
+                        state.propertiesInkColor.a == host.GetTheme().subduedText.a
+                    ? state.propertiesInk.get()
+                    : nullptr,
+                true,
+                labelFill);
+            if (! reportLayoutDrawStatus(status))
+                return;
+        }
+        bool decorationDrawAborted = false;
         if (! state.overlayHighlightsDirty)
             state.decorationPaintIndex.ForEach(state.scrollDip,
                                                visibleBottom,
                                                [&](size_t index)
             {
+                if (decorationDrawAborted)
+                    return;
                 const auto& decoration = decorations[index];
                 if (decoration.kind == RichTextDecorationKind::Background)
                     return;
@@ -5621,12 +5652,19 @@ void RichTextEditor::Paint(ControlHost& host) const
                 if (bounds.bottom + 3.0f <= viewport.top || bounds.top - 3.0f >= viewport.bottom || bounds.right + 3.0f <= viewport.left ||
                     bounds.left - 3.0f >= viewport.right)
                     return;
-                auto* brush = host.GetSolidBrush(DecorationColor(host.GetTheme(), decoration.role));
+                auto* const brush = host.GetSolidBrush(DecorationColor(host.GetTheme(), decoration.role));
+                if (! brush)
+                    return;
                 if (decoration.kind == RichTextDecorationKind::Foreground)
                 {
+                    if (state.layout.Semantic() && hasNativeObjects && ! diagramFill)
+                        return;
                     context->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     const auto restoreDecorationClip = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });
-                    state.layout.Draw(context, brush, brush, origin, rectangle.top, rectangle.bottom, diagramFill, 1.0f, nullptr, quoteFill);
+                    const HRESULT status =
+                        state.layout.TryDraw(context, brush, brush, origin, rectangle.top, rectangle.bottom, diagramFill, 1.0f, nullptr, quoteFill);
+                    if (! reportLayoutDrawStatus(status))
+                        decorationDrawAborted = true;
                 }
                 else if (decoration.kind == RichTextDecorationKind::Underline)
                     context->DrawLine(D2D1::Point2F(bounds.left, bounds.bottom - 1.0f), D2D1::Point2F(bounds.right, bounds.bottom - 1.0f), brush, 1.0f);
@@ -5643,36 +5681,42 @@ void RichTextEditor::Paint(ControlHost& host) const
                     }
                 }
             });
+        if (decorationDrawAborted)
+            return;
         auto selectedLinks              = links;
         selectedLinks.brush             = selectedTextBrush;
         selectedLinks.emphasisBrush     = selectedTextBrush;
         selectedLinks.inactiveLinkBrush = selectedTextBrush;
         selectedLinks.inkBrushes.fill(selectedTextBrush);
-        selectedLinks.markedTextFill = selectedDiagramFill;
-        bool selectionVisible        = false;
+        selectedLinks.markedTextFill   = selectedDiagramFill;
+        const bool canDrawSelectedText = selectedTextBrush && (! state.layout.Semantic() || ! hasNativeObjects || selectedDiagramFill);
+        bool selectionVisible          = false;
         for (const auto& rectangle : rectangles)
         {
             const auto translated = D2D1::RectF(rectangle.left + origin.x, rectangle.top + origin.y, rectangle.right + origin.x, rectangle.bottom + origin.y);
             if (translated.bottom <= viewport.top || translated.top >= viewport.bottom)
                 continue;
-            context->FillRectangle(translated, selectionBrush);
+            if (selectionBrush)
+                context->FillRectangle(translated, selectionBrush);
             selectionVisible = true;
-            if (state.selectionMask)
+            if (state.selectionMask || ! canDrawSelectedText)
                 continue;
             context->PushAxisAlignedClip(translated, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             const auto restoreSelectionClip = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });
-            state.layout.Draw(context,
-                              selectedTextBrush,
-                              selectedTextBrush,
-                              origin,
-                              rectangle.top,
-                              rectangle.bottom,
-                              selectedDiagramFill,
-                              0.65f,
-                              decorated ? &selectedLinks : nullptr,
-                              subtleMarkdown ? selectedDiagramFill : nullptr);
+            const HRESULT status            = state.layout.TryDraw(context,
+                                                                   selectedTextBrush,
+                                                                   selectedTextBrush,
+                                                                   origin,
+                                                                   rectangle.top,
+                                                                   rectangle.bottom,
+                                                                   selectedDiagramFill,
+                                                                   0.65f,
+                                                                   decorated ? &selectedLinks : nullptr,
+                                                                   subtleMarkdown ? selectedDiagramFill : nullptr);
+            if (! reportLayoutDrawStatus(status))
+                return;
         }
-        if (selectionVisible && state.selectionMask && state.selectionLayer)
+        if (selectionVisible && state.selectionMask && state.selectionLayer && canDrawSelectedText)
         {
             const auto parameters = D2D1::LayerParameters1(viewport,
                                                            state.selectionMask.get(),
@@ -5683,18 +5727,20 @@ void RichTextEditor::Paint(ControlHost& host) const
                                                            D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND);
             context->PushLayer(parameters, state.selectionLayer.get());
             const auto restoreSelectionLayer = wil::scope_exit([context]() noexcept { context->PopLayer(); });
-            state.layout.Draw(context,
-                              selectedTextBrush,
-                              selectedTextBrush,
-                              origin,
-                              state.scrollDip,
-                              state.scrollDip + viewport.bottom - viewport.top,
-                              selectedDiagramFill,
-                              0.65f,
-                              decorated ? &selectedLinks : nullptr,
-                              subtleMarkdown ? selectedDiagramFill : nullptr);
+            const HRESULT status             = state.layout.TryDraw(context,
+                                                                    selectedTextBrush,
+                                                                    selectedTextBrush,
+                                                                    origin,
+                                                                    state.scrollDip,
+                                                                    state.scrollDip + viewport.bottom - viewport.top,
+                                                                    selectedDiagramFill,
+                                                                    0.65f,
+                                                                    decorated ? &selectedLinks : nullptr,
+                                                                    subtleMarkdown ? selectedDiagramFill : nullptr);
+            if (! reportLayoutDrawStatus(status))
+                return;
         }
-        if (! state.overlaySelectionDirty)
+        if (! state.overlaySelectionDirty && caretBrush)
         {
             const auto underline = [&](std::span<const D2D1_RECT_F> ranges, float thickness)
             {
@@ -5727,7 +5773,7 @@ void RichTextEditor::Paint(ControlHost& host) const
             if (state.caretInkDip.right <= state.caretInkDip.left || state.caretInkDip.bottom <= state.caretInkDip.top)
                 state.caretInkDip = {};
             state.caretInkKnown = true;
-            if (CaretClockAccess::Shown(host, *this))
+            if (caretBrush && CaretClockAccess::Shown(host, *this))
                 context->DrawLine(D2D1::Point2F(x, origin.y + caret.y), D2D1::Point2F(x, origin.y + caret.y + caret.height), caretBrush, 1.0f);
         }
     }
@@ -5740,13 +5786,15 @@ void RichTextEditor::Paint(ControlHost& host) const
                                             : D2D1::RectF(std::max(outer.left, viewport.left - gutterWidth), viewport.top, viewport.left, viewport.bottom);
         context->PushAxisAlignedClip(gutter, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const auto restoreGutter = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });
-        auto* brush              = host.GetSolidBrush(host.GetTheme().highContrast ? style.text : host.GetTheme().subduedText);
-        const auto numbers       = state.sourceGuides.Numbers();
-        auto first = std::lower_bound(numbers.begin(), numbers.end(), state.scrollDip, [](const auto& number, float top) { return number.y < top; });
-        while (first != numbers.begin() && (first - 1)->y + (first - 1)->layout->Height() > state.scrollDip)
-            --first;
-        for (auto item = first; item != numbers.end() && item->y < state.scrollDip + viewport.bottom - viewport.top; ++item)
-            item->layout->Draw(context, brush, D2D1::Point2F(gutter.left + 2.0f, viewport.top + item->y - state.scrollDip));
+        if (auto* const brush = host.GetSolidBrush(host.GetTheme().highContrast ? style.text : host.GetTheme().subduedText))
+        {
+            const auto numbers = state.sourceGuides.Numbers();
+            auto first = std::lower_bound(numbers.begin(), numbers.end(), state.scrollDip, [](const auto& number, float top) { return number.y < top; });
+            while (first != numbers.begin() && (first - 1)->y + (first - 1)->layout->Height() > state.scrollDip)
+                --first;
+            for (auto item = first; item != numbers.end() && item->y < state.scrollDip + viewport.bottom - viewport.top; ++item)
+                item->layout->Draw(context, brush, D2D1::Point2F(gutter.left + 2.0f, viewport.top + item->y - state.scrollDip));
+        }
     }
     const float height = std::max(0.0f, viewport.bottom - viewport.top);
     const float extent = std::max(0.0f, state.layout.Height() - height);

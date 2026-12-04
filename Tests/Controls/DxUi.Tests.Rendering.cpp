@@ -3278,6 +3278,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestAssignEqualityOnControlSuite);
     DXUI_RUN_TEST(TestAssignSettersOnWindowHost);
     DXUI_RUN_TEST(TestScrollPanelResizeReclampsItsOffset);
+    DXUI_RUN_TEST(TestAssignSettersRejectNonFiniteInputs);
     DXUI_RUN_TEST(TestFrameScheduleGatesOnWindowFixtures);
     DXUI_RUN_TEST(TestPointerHitFx14WindowHitTestsOncePerMove);
     DXUI_RUN_TEST(TestPointerHitFx10WindowPreparesNoPlainLabelAndSearchesNoTree);

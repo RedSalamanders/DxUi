@@ -442,6 +442,149 @@ __declspec(noinline) inline void TestUndeclaredControlsRepaintTheWholeView(Graph
     std::cout << "PASS W4.10 undeclared, declared and escaping controls\n";
 }
 
+__declspec(noinline) inline void TestDisjointDirtyRectFallbackMatchesWholeFrame(GraphicsFixture& gpu)
+{
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+    class ClipCutProbe final : public DxUi::Control
+    {
+    public:
+        ClipCutProbe() noexcept
+        {
+            DeclarePaintOverhang();
+        }
+        void Paint(DxUi::ControlHost& host) const override
+        {
+            auto* const dc = host.GetDeviceContext();
+            if (! dc)
+                return;
+            const auto bounds = GetBounds();
+            if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(_expanded ? 0x2090D0u : 0x406080u)))
+            {
+                dc->FillRectangle(bounds, brush);
+                if (_expanded)
+                {
+                    const D2D1_RECT_F overflow = D2D1::RectF(bounds.left, bounds.top, bounds.right + 48.0f, bounds.bottom + 24.0f);
+                    D2D1_MATRIX_3X2_F transform{};
+                    dc->GetTransform(&transform);
+                    DxUi::PaintExtentAccess::NoteClipDependentDraw(host, transform, overflow);
+                    dc->FillRectangle(overflow, brush);
+                }
+            }
+        }
+        void SetExpanded(DxUi::ControlHost& host, bool expanded) noexcept
+        {
+            if (_expanded != expanded)
+            {
+                _expanded = expanded;
+                Invalidate(host);
+            }
+        }
+
+    private:
+        bool _expanded = false;
+    };
+
+    class CountedPatch final : public DxUi::Control
+    {
+    public:
+        CountedPatch() noexcept
+        {
+            DeclarePaintOverhang();
+        }
+        void Paint(DxUi::ControlHost& host) const override
+        {
+            ++paintCalls;
+            auto* const dc = host.GetDeviceContext();
+            if (! dc)
+                return;
+            if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(_toggle ? 0xD04020u : 0x30A040u)))
+                dc->FillRectangle(GetBounds(), brush);
+        }
+        void Flip(DxUi::ControlHost& host) noexcept
+        {
+            _toggle = ! _toggle;
+            Invalidate(host);
+        }
+        mutable size_t paintCalls = 0u;
+
+    private:
+        bool _toggle = false;
+    };
+#pragma warning(pop)
+
+    SmallView probe(gpu);
+    auto root      = std::make_unique<DxUi::Panel>();
+    auto* escaping = root->AddChild<DxUi::Label>(L"Fits");
+    escaping->SetMultiline(true);
+    escaping->SetBounds(D2D1::RectF(20.0f, 20.0f, 80.0f, 44.0f));
+    auto* clipCut = root->AddChild<ClipCutProbe>();
+    clipCut->SetBounds(D2D1::RectF(20.0f, 64.0f, 80.0f, 94.0f));
+    auto* tail = root->AddChild<CountedPatch>();
+    tail->SetBounds(D2D1::RectF(220.0f, 120.0f, 300.0f, 160.0f));
+    probe.view.Controls().SetRoot(std::move(root));
+    static_cast<void>(probe.Frame());
+
+    const uint64_t framePixels = static_cast<uint64_t>(probe.width) * probe.height;
+
+    const auto capturePixels = [&]()
+    {
+        Hr(gpu.Resize(probe.width, probe.height), "resize GPU target for probe readback");
+        gpu.Bind();
+        Hr(probe.view.Composite(gpu.context.get(), gpu.Viewport()), "composite probe frame");
+        std::vector<uint8_t> pixels;
+        Hr(gpu.Read(pixels), "read probe frame pixels");
+        return pixels;
+    };
+    const auto verifyWholeParity = [&](const char* what)
+    {
+        const auto actual = capturePixels();
+        probe.view.Controls().DebugDropRetainedStateForTest();
+        Hr(probe.view.Prepare(probe.width, probe.height), "prepare clean whole reference frame");
+        const auto expected = capturePixels();
+        Check(actual == expected, what);
+    };
+
+    // Disjoint ink-escape fallback: rect 0 triggers _paintInkEscapedNew; rect 1 (tail) is skipped in partial loop.
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    tail->paintCalls         = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        escaping->SetText(L"A caption far wider than its narrow box, escaping it");
+        tail->Flip(probe.view.Controls());
+        static_cast<void>(probe.Frame());
+        const auto after = scope.Delta().frame;
+        Check(after.inkEscapes == 1u && after.paintRegionRects == 1u && after.paintRegionFull == 1u,
+              "disjoint ink-escape triggers immediate whole fallback after rect 0");
+        Check(tail->paintCalls == 1u, "disjoint rect 1 is skipped before whole fallback (painted once total)");
+        Check(after.pixelsPainted > framePixels && after.pixelsPainted < framePixels * 2u,
+              "pixelsPainted sums rect 0 before fallback plus whole fallback frame");
+    }
+    verifyWholeParity("embedded disjoint ink-escape fallback matches clean whole frame");
+
+    // Reset escaping text and settle one clean frame before testing _paintClipDependentCut.
+    escaping->SetText(L"Fits");
+    static_cast<void>(probe.Frame());
+
+    // Disjoint clip-dependent cut fallback: rect 0 triggers _paintClipDependentCut; rect 1 (tail) is skipped.
+    tail->paintCalls = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        clipCut->SetExpanded(probe.view.Controls(), true);
+        tail->Flip(probe.view.Controls());
+        static_cast<void>(probe.Frame());
+        const auto after = scope.Delta().frame;
+        Check(after.inkEscapes == 0u && after.paintRegionRects == 1u && after.paintRegionFull == 1u,
+              "disjoint clip-dependent cut triggers immediate whole fallback after rect 0");
+        Check(tail->paintCalls == 1u, "disjoint rect 1 is skipped before clip-dependent whole fallback");
+        Check(after.pixelsPainted > framePixels && after.pixelsPainted < framePixels * 2u,
+              "clip-dependent pixelsPainted sums rect 0 before fallback plus whole fallback frame");
+    }
+    verifyWholeParity("embedded disjoint clip-dependent cut fallback matches clean whole frame");
+}
+
 // The verifier of declared reach: every library control class alone on a transparent surface, in each state and at the sizes
 // that maximise its reach, at 96, 120, 144, 168 and 192 DPI. Every inked pixel lies inside the extent a panel culls it by
 // (PaintExtentAccess::Extent: its bounds plus its reach, a panel's with its children), snapped outward. A control whose
@@ -1099,6 +1242,7 @@ inline void Run(GraphicsFixture& gpu)
     TestFx12ScrollPaintsVisibleChildren();
     TestEnclosedClipIsNotPushed(gpu);
     TestUndeclaredControlsRepaintTheWholeView(gpu);
+    TestDisjointDirtyRectFallbackMatchesWholeFrame(gpu);
     TestRegionEdgeScripts(gpu);
     TestClipMissAtTheExtentEdge(gpu);
     TestNonFiniteDamageRepaintsTheWholeView(gpu);

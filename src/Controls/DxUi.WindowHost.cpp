@@ -256,11 +256,20 @@ void ErasePresentedRecord(const ControlHost* host) noexcept
 }
 #endif
 
+struct TopLevelDxgiFactory
+{
+    wil::com_ptr_nothrow<IDXGIFactory2> factory;
+    uint32_t refCount            = 0u;
+    uint32_t associationAttempts = 0u;
+    bool associated              = false;
+};
+
 struct SharedWindowHostGraphicsResources
 {
     wil::com_ptr_nothrow<ID3D11Device> d3dDevice;
     wil::com_ptr_nothrow<ID3D11DeviceContext> d3dContext;
     wil::com_ptr_nothrow<IDXGIFactory2> dxgiFactory;
+    std::unordered_map<HWND, TopLevelDxgiFactory> topLevelDxgiFactories;
     wil::com_ptr_nothrow<IDCompositionDesktopDevice> dcompDevice;
     wil::com_ptr_nothrow<ID2D1Factory1> d2dFactory;
     wil::com_ptr_nothrow<ID2D1Device> d2dDevice;
@@ -835,6 +844,7 @@ void ResetSharedWindowHostGraphicsResourcesLocked(SharedWindowHostGraphicsResour
     resources.d2dDevice.reset();
     resources.d2dFactory.reset();
     resources.dcompDevice.reset();
+    resources.topLevelDxgiFactories.clear();
     resources.dxgiFactory.reset();
     resources.d3dContext.reset();
     resources.d3dDevice.reset();
@@ -1884,6 +1894,7 @@ bool ControlHost::Attach(HWND hwnd, const AttachOptions& options) noexcept
     _widthPx  = static_cast<UINT>(std::max(0L, client.right - client.left));
     _heightPx = static_cast<UINT>(std::max(0L, client.bottom - client.top));
     // Requests made before the host had a window (SetRoot, then a transition, then Attach) reach the dispatcher now.
+    ++_paintAttachmentEpoch;
     OnFrameScheduleChanged();
     return true;
 }
@@ -1948,6 +1959,7 @@ void ControlHost::Detach(bool processExit) noexcept
 
     const HWND attachedHwnd  = _hwnd;
     const bool hadAttachment = attachedHwnd != nullptr;
+    ++_paintAttachmentEpoch;
     if (processExit)
     {
         AbandonRetainedControlObserversForProcessExit();
@@ -2021,7 +2033,9 @@ void ControlHost::Detach(bool processExit) noexcept
     }
     // W9.2: a detach delivered while a frame is in flight (a control's Paint destroying its window) keeps the tree that frame is
     // painting, and the resources it draws with, until the frame has ended (EndFrameInFlight).
-    if (_frameInFlight && _root && ! _rootDetachedInFrame)
+    if (_root && _activePaintTree)
+        _activePaintTree->retiredRoots.push_back(std::move(_root));
+    else if (_frameInFlight && _root && ! _rootDetachedInFrame)
         _rootDetachedInFrame = std::move(_root);
     _root.reset();
     _tooltipLayer.Clear();
@@ -2128,11 +2142,14 @@ void ControlHost::SetRoot(std::unique_ptr<Control> root)
     const Density previousDensity             = root ? root->GetDensity() : Density::Standard;
     PublishEmptyWindowHostAccessibilitySnapshot(_hwnd, this);
     ResetRootInteractionState();
-    // Keep the currently installed owner alive through the new root's inheritance notifications.
+    // Keep the currently installed owner alive through the new root's inheritance notifications
+    // and through any active paint unwind.
     std::unique_ptr<Control> previousRoot = std::move(_root);
     _root                                 = std::move(root);
-    _defaultButton                        = nullptr;
-    _cancelButton                         = nullptr;
+    if (previousRoot && _activePaintTree)
+        _activePaintTree->retiredRoots.push_back(std::move(previousRoot));
+    _defaultButton = nullptr;
+    _cancelButton  = nullptr;
     if (_root)
     {
         Control* const rootTarget         = _root.get();
@@ -2249,6 +2266,37 @@ bool ControlHost::HandleTooltipInspectionPointer(UINT message, D2D1_POINT_2F poi
 
 bool ControlHost::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& originDip)
 {
+    if (! _embedded && _hwnd)
+    {
+        if ((_animationSuspendedWhileHidden || _hiddenThroughAncestor) && ! _nativeRedrawSuppressed && IsHostWindowEffectivelyVisible(_hwnd))
+        {
+            _animationSuspendedWhileHidden = false;
+            const bool wasHiddenAncestor   = std::exchange(_hiddenThroughAncestor, false);
+            RearmCaret();
+            CountHeldDeadlines();
+            if (wasHiddenAncestor)
+            {
+                RequireWholeFrame(WholeFrame::kShown);
+                PaintExtentAccess::MarkFull(*this);
+                InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
+            }
+        }
+        const bool hiddenWithStyle = (GetWindowLongPtrW(_hwnd, GWL_STYLE) & WS_VISIBLE) != 0 && ! IsHostWindowEffectivelyVisible(_hwnd);
+        if (IsScheduleSuspended() || _hiddenThroughAncestor || hiddenWithStyle)
+        {
+            DropPendingTooltipShowWhileHidden();
+            if (! IsScheduleSuspended() && hiddenWithStyle && ! IsIconic(_hwnd))
+            {
+                _motionHostUnseen = true;
+                if (! std::exchange(_hiddenThroughAncestor, true))
+                {
+                    RequireWholeFrame(WholeFrame::kShown);
+                    PaintExtentAccess::MarkFull(*this);
+                }
+            }
+            return false;
+        }
+    }
     // The host's animation clock: an idle native host reads the dispatcher's current time rather than its own stale
     // tick, and an embedded host its timeline, which its ticks advance.
     const uint64_t nowTickMs = GetAnimationTickMs();
@@ -2966,15 +3014,45 @@ void ControlHost::OnFrameScheduleChanged() noexcept
     // A wake in progress reports its outcome to the dispatcher when it ends.
     if (_tickWakeFrame || ! _hwnd || _detachInProgress.load(std::memory_order_acquire))
         return;
-    // A host latched hidden that is visible again resumes with any change to its schedule, whatever message it missed.
-    if (_animationSuspendedWhileHidden && ! _nativeRedrawSuppressed && IsHostWindowEffectivelyVisible(_hwnd))
+    // A host latched hidden (directly or through an ancestor) that is visible again resumes with any change to its
+    // schedule, whatever message it missed.
+    if ((_animationSuspendedWhileHidden || _hiddenThroughAncestor) && ! _nativeRedrawSuppressed && IsHostWindowEffectivelyVisible(_hwnd))
     {
         _animationSuspendedWhileHidden = false;
+        const bool wasHiddenAncestor   = std::exchange(_hiddenThroughAncestor, false);
         // A focused caret is shown at once and restarts its blink, replacing the flip it held.
         RearmCaret();
         CountHeldDeadlines();
+        if (wasHiddenAncestor)
+            InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
     }
-    SyncDispatcherSubscription(IsScheduleSuspended() ? FrameScheduleWake{} : GetFrameScheduleWake());
+    FrameScheduleWake wake{};
+    if (! IsScheduleSuspended())
+    {
+        const bool visibleStyle = (GetWindowLongPtrW(_hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
+        if ((_hiddenThroughAncestor || visibleStyle) && ! IsHostWindowEffectivelyVisible(_hwnd))
+        {
+            _motionHostUnseen = true;
+            DropPendingTooltipShowWhileHidden();
+            if (IsIconic(_hwnd))
+                _animationSuspendedWhileHidden = true;
+            else
+            {
+                if (! std::exchange(_hiddenThroughAncestor, true))
+                {
+                    RequireWholeFrame(WholeFrame::kShown);
+                    PaintExtentAccess::MarkFull(*this);
+                }
+                const uint64_t nowMs = GetAnimationTickMs();
+                const uint64_t dueMs = nowMs <= (std::numeric_limits<uint64_t>::max)() - kHiddenAncestorProbeMs ? nowMs + kHiddenAncestorProbeMs
+                                                                                                                : (std::numeric_limits<uint64_t>::max)();
+                wake                 = HasScheduledTicks() ? FrameScheduleWake{FrameScheduleWake::Kind::Deadline, dueMs} : FrameScheduleWake{};
+            }
+        }
+        else
+            wake = GetFrameScheduleWake();
+    }
+    SyncDispatcherSubscription(wake);
 }
 
 void ControlHost::SyncDispatcherSubscription(FrameScheduleWake wake) noexcept
@@ -2987,8 +3065,7 @@ void ControlHost::SyncDispatcherSubscription(FrameScheduleWake wake) noexcept
     const bool presentsFrames = wake.kind != FrameScheduleWake::Kind::None;
     if (_framePacer)
     {
-        if (wake.kind == FrameScheduleWake::Kind::Continuous && _framePacer->IsPaced() && _hwnd && ! IsScheduleSuspended() &&
-            ! _animationClockForTest.has_value())
+        if (wake.kind == FrameScheduleWake::Kind::Continuous && _framePacer->IsPaced() && ! HostPresentsNoFrame(*this) && ! _animationClockForTest.has_value())
         {
             StartPacedContinuous();
             wake = {};
@@ -4838,7 +4915,8 @@ bool ControlHost::IsInitialRootChildBatchActive(const Panel& root) const noexcep
 {
     const InitialRootChildBatchFrame* const frame = _initialRootChildBatchFrame;
     return frame && _batchInitialRootChildren && ! _embedded && _swapChain && _d2dContext && frame->root == &root && frame->flushesRemaining != 0u &&
-           SUCCEEDED(frame->firstFlushFailure) && _nativePresentationVisible && _root.get() == &root && _interactionRevision == frame->interactionRevision;
+           SUCCEEDED(frame->firstFlushFailure) && _nativePresentationVisible && _root.get() == &root && _interactionRevision == frame->interactionRevision &&
+           PaintTreeAccess::IsCurrent(*this);
 }
 
 void ControlHost::FlushInitialRootChildBatch(const Panel& root) noexcept
@@ -6477,6 +6555,7 @@ bool ControlHost::EnsureDeviceResources() noexcept
     SharedWindowHostGraphicsResources& shared = GetSharedWindowHostGraphicsResources();
     if (_sharedGraphicsGeneration != 0u && _sharedGraphicsGeneration != shared.generation)
     {
+        ReleaseTopLevelDxgiFactory();
         CancelPreparedContent();
         CancelPreparedVisualContent();
         DiscardSizeDependentResources(L"shared-generation-change");
@@ -6599,8 +6678,122 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
     };
     if (! _swapChain)
     {
-        SharedWindowHostGraphicsResources& shared = GetSharedWindowHostGraphicsResources();
-        if (! shared.dxgiFactory)
+        wil::com_ptr_nothrow<IDXGIFactory2> swapChainFactory;
+        HWND topLevelHwnd           = nullptr;
+        bool topLevelAssociated     = false;
+        uint64_t topLevelGeneration = 0u;
+        if (_presentationMode == PresentationMode::CompositionSwapChain)
+        {
+            const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+            const SharedWindowHostGraphicsResources& lockedShared = GetSharedWindowHostGraphicsResourcesLocked(GetCurrentThreadId());
+            swapChainFactory                                      = lockedShared.dxgiFactory;
+        }
+        else
+        {
+            topLevelHwnd = GetAncestor(_hwnd, GA_ROOT);
+            if (! topLevelHwnd)
+            {
+                topLevelHwnd = _hwnd;
+            }
+            const DWORD currentThreadId = GetCurrentThreadId();
+            wil::com_ptr_nothrow<IDXGIFactory2> retiredFactory;
+            uint64_t expectedGeneration = 0u;
+            bool needCreateFactory      = false;
+            {
+                const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+                auto& resourcesByThread                      = GetSharedWindowHostGraphicsResourcesByThread();
+                SharedWindowHostGraphicsResources& resources = GetSharedWindowHostGraphicsResourcesLocked(currentThreadId);
+                if (_topLevelFactoryHwnd &&
+                    (_topLevelFactoryThreadId != currentThreadId || _topLevelFactoryHwnd != topLevelHwnd || _topLevelFactoryGeneration != resources.generation))
+                {
+                    if (const auto threadIt = resourcesByThread.find(_topLevelFactoryThreadId);
+                        threadIt != resourcesByThread.end() && _topLevelFactoryGeneration == threadIt->second.generation)
+                    {
+                        auto& map = threadIt->second.topLevelDxgiFactories;
+                        if (const auto oldIt = map.find(_topLevelFactoryHwnd); oldIt != map.end())
+                        {
+                            if (oldIt->second.refCount > 1u)
+                            {
+                                --oldIt->second.refCount;
+                            }
+                            else
+                            {
+                                retiredFactory = std::move(oldIt->second.factory);
+                                map.erase(oldIt);
+                            }
+                        }
+                    }
+                    _topLevelFactoryHwnd       = nullptr;
+                    _topLevelFactoryGeneration = 0u;
+                    _topLevelFactoryThreadId   = 0u;
+                }
+                expectedGeneration = resources.generation;
+                if (const auto it = resources.topLevelDxgiFactories.find(topLevelHwnd); it != resources.topLevelDxgiFactories.end() && it->second.factory)
+                {
+                    if (_topLevelFactoryHwnd != topLevelHwnd || _topLevelFactoryGeneration != resources.generation ||
+                        _topLevelFactoryThreadId != currentThreadId)
+                    {
+                        ++it->second.refCount;
+                        _topLevelFactoryHwnd       = topLevelHwnd;
+                        _topLevelFactoryGeneration = resources.generation;
+                        _topLevelFactoryThreadId   = currentThreadId;
+                    }
+                    swapChainFactory   = it->second.factory;
+                    topLevelAssociated = it->second.associated;
+                    topLevelGeneration = resources.generation;
+                }
+                else
+                {
+                    if (_topLevelFactoryHwnd == topLevelHwnd && _topLevelFactoryGeneration == resources.generation &&
+                        _topLevelFactoryThreadId == currentThreadId)
+                    {
+                        _topLevelFactoryHwnd       = nullptr;
+                        _topLevelFactoryGeneration = 0u;
+                        _topLevelFactoryThreadId   = 0u;
+                    }
+                    needCreateFactory = true;
+                }
+            }
+            retiredFactory.reset();
+
+            if (needCreateFactory)
+            {
+                wil::com_ptr_nothrow<IDXGIFactory2> createdFactory;
+                const HRESULT hrFactory = CreateDXGIFactory2(0u, IID_PPV_ARGS(createdFactory.addressof()));
+                if (FAILED(hrFactory) || ! createdFactory)
+                {
+                    Debug::Error(L"DxUi::ControlHost: CreateDXGIFactory2 failed for top-level HWND 0x{:X}: 0x{:08X}",
+                                 reinterpret_cast<uintptr_t>(topLevelHwnd),
+                                 hrFactory);
+                    return false;
+                }
+                const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+                SharedWindowHostGraphicsResources& resources = GetSharedWindowHostGraphicsResourcesLocked(currentThreadId);
+                if (resources.generation != expectedGeneration)
+                {
+                    return false;
+                }
+                auto& entry = resources.topLevelDxgiFactories[topLevelHwnd];
+                if (! entry.factory)
+                {
+                    entry.factory             = std::move(createdFactory);
+                    entry.refCount            = 1u;
+                    entry.associationAttempts = 0u;
+                    entry.associated          = false;
+                }
+                else
+                {
+                    ++entry.refCount;
+                }
+                _topLevelFactoryHwnd       = topLevelHwnd;
+                _topLevelFactoryGeneration = resources.generation;
+                _topLevelFactoryThreadId   = currentThreadId;
+                swapChainFactory           = entry.factory;
+                topLevelAssociated         = entry.associated;
+                topLevelGeneration         = resources.generation;
+            }
+        }
+        if (! swapChainFactory)
         {
             return false;
         }
@@ -6622,8 +6815,8 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
         const auto createChain = [&]() noexcept
         {
             return _presentationMode == PresentationMode::CompositionSwapChain
-                       ? shared.dxgiFactory->CreateSwapChainForComposition(_d3dDevice.get(), &desc, nullptr, _swapChain.addressof())
-                       : shared.dxgiFactory->CreateSwapChainForHwnd(_d3dDevice.get(), _hwnd, &desc, nullptr, nullptr, _swapChain.addressof());
+                       ? swapChainFactory->CreateSwapChainForComposition(_d3dDevice.get(), &desc, nullptr, _swapChain.addressof())
+                       : swapChainFactory->CreateSwapChainForHwnd(_d3dDevice.get(), _hwnd, &desc, nullptr, nullptr, _swapChain.addressof());
         };
         hrSwapChain = createChain();
         if ((FAILED(hrSwapChain) || ! _swapChain) && ! IsDeviceLossHResult(hrSwapChain))
@@ -6692,15 +6885,52 @@ bool ControlHost::EnsureSizeDependentResources(const bool allowHidden) noexcept
             recoverDeviceLoss(hrSwapChain);
             return false;
         }
-        if (_presentationMode == PresentationMode::HwndSwapChain)
+        if (_presentationMode == PresentationMode::HwndSwapChain && ! topLevelAssociated)
         {
-            const HRESULT association = shared.dxgiFactory->MakeWindowAssociation(_hwnd, DXGI_MWA_NO_ALT_ENTER);
+            {
+                const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+                SharedWindowHostGraphicsResources& resources = GetSharedWindowHostGraphicsResourcesLocked(GetCurrentThreadId());
+                if (resources.generation == topLevelGeneration)
+                {
+                    if (const auto it = resources.topLevelDxgiFactories.find(topLevelHwnd); it != resources.topLevelDxgiFactories.end())
+                    {
+                        ++it->second.associationAttempts;
+                    }
+                }
+            }
+            HRESULT association = S_OK;
+#if DXUI_ENABLE_DIAGNOSTICS
+            if (_debugSizeResourceFailureStage == 5u)
+            {
+                association = injected(5u, S_OK);
+            }
+            else
+#endif
+            {
+                association = swapChainFactory->MakeWindowAssociation(topLevelHwnd, DXGI_MWA_NO_ALT_ENTER);
+            }
             if (FAILED(association))
             {
-                Debug::Error(L"DxUi::ControlHost: MakeWindowAssociation failed: 0x{:08X}", association);
-                _swapChain.reset();
-                recoverDeviceLoss(association);
-                return false;
+                if (IsDeviceLossHResult(association))
+                {
+                    Debug::Error(L"DxUi::ControlHost: MakeWindowAssociation failed with device loss: 0x{:08X}", association);
+                    _swapChain.reset();
+                    recoverDeviceLoss(association);
+                    return false;
+                }
+                Debug::Warning(L"DxUi::ControlHost: MakeWindowAssociation failed recoverably: 0x{:08X}", association);
+            }
+            else
+            {
+                const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+                SharedWindowHostGraphicsResources& resources = GetSharedWindowHostGraphicsResourcesLocked(GetCurrentThreadId());
+                if (resources.generation == topLevelGeneration)
+                {
+                    if (const auto it = resources.topLevelDxgiFactories.find(topLevelHwnd); it != resources.topLevelDxgiFactories.end())
+                    {
+                        it->second.associated = true;
+                    }
+                }
             }
         }
         ++Detail::Work().frame.swapChains;
@@ -7150,6 +7380,7 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
     _d3dContext.reset();
     _d3dDevice.reset();
     _sharedGraphicsGeneration = 0u;
+    ReleaseTopLevelDxgiFactory();
 }
 
 void ControlHost::TrimCaches(bool fullFrame) noexcept
@@ -8416,6 +8647,19 @@ void ControlHost::StartPacedContinuous() noexcept
         static_cast<void>(_framePacer->Arm());
 }
 
+void ControlHost::DropDeferredPacedFrame() noexcept
+{
+    if (! _framePacer)
+        return;
+    const bool hadDeferred = _framePacer->HasDeferred();
+    _framePacer->DropDeferred();
+    if (hadDeferred)
+    {
+        RequireWholeFrame(WholeFrame::kShown);
+        PaintExtentAccess::MarkFull(*this);
+    }
+}
+
 void ControlHost::StopPacedContinuous(bool hidden) noexcept
 {
     if (! _framePacer)
@@ -8428,9 +8672,9 @@ void ControlHost::StopPacedContinuous(bool hidden) noexcept
         if (auto* const dispatcher = Ui::AnimationDispatcher::TryGetInstance())
             dispatcher->EndPacedTimeline();
     }
-    // A hidden host paints nothing; its show repaints the whole window.
+    // A hidden host paints nothing; dropping deferred damage requires a whole frame on show.
     if (hidden)
-        _framePacer->DropDeferred();
+        DropDeferredPacedFrame();
     // Nothing wanted: nothing stays armed. A unit the wait took is kept as the credit. A pending pointer move (W3.7) wants the
     // next frame.
     if (! _framePacer->HasDeferred() && ! _framePacer->pointerMovePending)
@@ -8529,7 +8773,7 @@ void ControlHost::OnPacedFrameMessage(WPARAM request) noexcept
             // A stalled compositor: nothing is presented into a full queue and the UI thread never waits. The frame stays
             // deferred and the wait is armed again, so a pending frame costs one wake per timeout and nothing else does.
             if (IsScheduleSuspended() || ! IsHostWindowEffectivelyVisible(_hwnd))
-                _framePacer->DropDeferred();
+                DropDeferredPacedFrame();
             if (_framePacer->continuous || _framePacer->HasDeferred())
                 static_cast<void>(_framePacer->Arm());
             CheckFramePacerInvariant(*_framePacer);
@@ -8554,7 +8798,7 @@ void ControlHost::RunPacedFrame() noexcept
     const uint64_t chain            = pacer->ChainGeneration();
     const auto visible              = [&]() noexcept { return _nativePresentationVisible && ! IsScheduleSuspended() && IsHostWindowEffectivelyVisible(hwnd); };
     if (! visible())
-        _framePacer->DropDeferred();
+        DropDeferredPacedFrame();
     // Until the deferred paint is handed to WM_PAINT below, this frame is its wake. A host or pacer gone meanwhile owns no flag.
     _framePacer->framing = true;
     const auto alive     = [&]() noexcept
@@ -8581,7 +8825,7 @@ void ControlHost::RunPacedFrame() noexcept
             if (alive())
             {
                 if (! visible())
-                    _framePacer->DropDeferred();
+                    DropDeferredPacedFrame();
                 _framePacer->framing = false;
             }
             return;
@@ -8603,7 +8847,7 @@ void ControlHost::RunPacedFrame() noexcept
             return;
     }
     else
-        _framePacer->DropDeferred();
+        DropDeferredPacedFrame();
     _framePacer->framing = false;
     if (_framePacer->continuous)
     {
@@ -9407,6 +9651,7 @@ try
         // frame starts none (W4.10) and releases only the strings inside its rectangles that it did not draw (W9.5).
         TextLayoutPaintScope textLayoutPaint(*this, isPartialDirty, std::span<const RECT>(presentRects.data(), presentRectCount));
         // The paint clip children are culled against (W4.10): each region rectangle in turn, or the whole window.
+        const PaintTreeAccess::Scope paintTree(*this);
         const PaintExtentAccess::ClipScope paintClip(*this);
 #if DXUI_ENABLE_DIAGNOSTICS
         // The frame verifier (W4.9, RetainedCaches.Tests.Hooks.h): the back buffer before this frame draws, to show that a region
@@ -11281,5 +11526,112 @@ bool ControlHost::CatchUpShownMotion(bool* ticked) noexcept
     if (! _embedded)
         OnFrameScheduleChanged();
     return true;
+}
+
+void ControlHost::ReleaseTopLevelDxgiFactory() noexcept
+{
+    if (! _topLevelFactoryHwnd)
+    {
+        return;
+    }
+    wil::com_ptr_nothrow<IDXGIFactory2> retired;
+    {
+        const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+        if (_topLevelFactoryThreadId != 0u)
+        {
+            auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+            if (const auto threadIt = resourcesByThread.find(_topLevelFactoryThreadId);
+                threadIt != resourcesByThread.end() && _topLevelFactoryGeneration == threadIt->second.generation)
+            {
+                auto& map = threadIt->second.topLevelDxgiFactories;
+                if (const auto it = map.find(_topLevelFactoryHwnd); it != map.end())
+                {
+                    if (it->second.refCount > 1u)
+                    {
+                        --it->second.refCount;
+                    }
+                    else
+                    {
+                        retired = std::move(it->second.factory);
+                        map.erase(it);
+                    }
+                }
+            }
+        }
+        _topLevelFactoryHwnd       = nullptr;
+        _topLevelFactoryGeneration = 0u;
+        _topLevelFactoryThreadId   = 0u;
+    }
+    retired.reset();
+}
+
+IDXGISwapChain1* WindowHostFactoryAccess::SwapChain(const ControlHost& host) noexcept
+{
+    return host._swapChain.get();
+}
+
+IDXGIFactory2* WindowHostFactoryAccess::TopLevelFactoryForCurrentThread(HWND topLevelHwnd) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto threadIt           = resourcesByThread.find(GetCurrentThreadId());
+    if (threadIt == resourcesByThread.end())
+    {
+        return nullptr;
+    }
+    const auto it = threadIt->second.topLevelDxgiFactories.find(topLevelHwnd);
+    return it != threadIt->second.topLevelDxgiFactories.end() ? it->second.factory.get() : nullptr;
+}
+
+HWND WindowHostFactoryAccess::TopLevelFactoryHwnd(const ControlHost& host) noexcept
+{
+    return host._topLevelFactoryHwnd;
+}
+
+size_t WindowHostFactoryAccess::TopLevelFactoryCountForCurrentThread() noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto it                 = resourcesByThread.find(GetCurrentThreadId());
+    return it != resourcesByThread.end() ? it->second.topLevelDxgiFactories.size() : 0u;
+}
+
+uint32_t WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(HWND topLevelHwnd) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto threadIt           = resourcesByThread.find(GetCurrentThreadId());
+    if (threadIt == resourcesByThread.end())
+    {
+        return 0u;
+    }
+    const auto it = threadIt->second.topLevelDxgiFactories.find(topLevelHwnd);
+    return it != threadIt->second.topLevelDxgiFactories.end() ? it->second.refCount : 0u;
+}
+
+uint32_t WindowHostFactoryAccess::TopLevelFactoryAssociationAttemptsForCurrentThread(HWND topLevelHwnd) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto threadIt           = resourcesByThread.find(GetCurrentThreadId());
+    if (threadIt == resourcesByThread.end())
+    {
+        return 0u;
+    }
+    const auto it = threadIt->second.topLevelDxgiFactories.find(topLevelHwnd);
+    return it != threadIt->second.topLevelDxgiFactories.end() ? it->second.associationAttempts : 0u;
+}
+
+bool WindowHostFactoryAccess::TopLevelFactoryAssociatedForCurrentThread(HWND topLevelHwnd) noexcept
+{
+    const std::scoped_lock lock(GetSharedWindowHostGraphicsResourcesMutex());
+    const auto& resourcesByThread = GetSharedWindowHostGraphicsResourcesByThread();
+    const auto threadIt           = resourcesByThread.find(GetCurrentThreadId());
+    if (threadIt == resourcesByThread.end())
+    {
+        return false;
+    }
+    const auto it = threadIt->second.topLevelDxgiFactories.find(topLevelHwnd);
+    return it != threadIt->second.topLevelDxgiFactories.end() && it->second.associated;
 }
 } // namespace DxUi

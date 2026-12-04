@@ -77,16 +77,29 @@ struct NoopPanelChildCallback final
     }
 };
 
-template <typename TPanel, typename TCallback, typename TAfterCallback = NoopPanelChildCallback>
-void ForEachPanelChildCallback(TPanel& panel, const std::weak_ptr<int>& ownerLifetime, TCallback&& callback, TAfterCallback afterCallback = {}) noexcept(
-    noexcept(std::declval<TCallback&>()(std::declval<Control&>())) && noexcept(std::declval<TAfterCallback&>()(std::declval<Control&>())))
+struct AlwaysContinuePanelChildCallback final
+{
+    [[nodiscard]] bool operator()() const noexcept
+    {
+        return true;
+    }
+};
+
+template <typename TPanel, typename TCallback, typename TAfterCallback = NoopPanelChildCallback, typename TShouldContinue = AlwaysContinuePanelChildCallback>
+void ForEachPanelChildCallback(TPanel& panel,
+                               const std::weak_ptr<int>& ownerLifetime,
+                               TCallback&& callback,
+                               TAfterCallback afterCallback   = {},
+                               TShouldContinue shouldContinue = {}) noexcept(noexcept(std::declval<TCallback&>()(std::declval<Control&>())) &&
+                                                                             noexcept(std::declval<TAfterCallback&>()(std::declval<Control&>())) &&
+                                                                             noexcept(std::declval<TShouldContinue&>()()))
 {
     const size_t visitBudget = panel.GetLogicalChildCount();
     size_t index             = 0u;
     size_t visits            = 0u;
     while (visits < visitBudget)
     {
-        if (ownerLifetime.expired())
+        if (ownerLifetime.expired() || ! shouldContinue())
         {
             return;
         }
@@ -107,7 +120,7 @@ void ForEachPanelChildCallback(TPanel& panel, const std::weak_ptr<int>& ownerLif
 
         const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
         callback(*child);
-        if (ownerLifetime.expired())
+        if (ownerLifetime.expired() || ! shouldContinue())
         {
             return;
         }
@@ -117,6 +130,10 @@ void ForEachPanelChildCallback(TPanel& panel, const std::weak_ptr<int>& ownerLif
         if (! childLifetime.expired() && index < children.size() && children[index].get() == child)
         {
             afterCallback(*child);
+            if (ownerLifetime.expired() || ! shouldContinue())
+            {
+                return;
+            }
             ++index;
         }
         else if (! childLifetime.expired())
@@ -1684,9 +1701,10 @@ void Panel::Paint(ControlHost& host) const
             child.Paint(host);
         }
     };
+    const auto shouldContinue = [&host]() noexcept { return PaintTreeAccess::IsCurrent(host); };
     if (! host.IsInitialRootChildBatchActive(*this))
     {
-        ForEachPanelChildCallback(*this, GetLifetimeToken(), paintChild);
+        ForEachPanelChildCallback(*this, GetLifetimeToken(), paintChild, NoopPanelChildCallback{}, shouldContinue);
         return;
     }
 
@@ -1697,7 +1715,8 @@ void Panel::Paint(ControlHost& host) const
     {
         if (child.IsVisible())
             host.FlushInitialRootChildBatch(*this);
-    });
+    },
+                              shouldContinue);
 }
 
 void Panel::PaintOverlay(ControlHost& host) const
@@ -1712,7 +1731,9 @@ void Panel::PaintOverlay(ControlHost& host) const
             const PaintExtentAccess::OverlayScope overlay(host, child);
             child.PaintOverlay(host);
         }
-    });
+    },
+                              NoopPanelChildCallback{},
+                              [&host]() noexcept { return PaintTreeAccess::IsCurrent(host); });
 }
 
 bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -2043,13 +2064,13 @@ void PageHost::Paint(ControlHost& host) const
     if (outgoing)
     {
         PaintPage(host, outgoing, state.outgoingOpacity, state.outgoingOffsetXDip);
-        if (ownerLifetime.expired() || currentLifetime.expired() || _currentPage.get() != current || outgoingLifetime.expired() ||
-            _outgoingPage.get() != outgoing || ! _transition.active)
+        if (ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host) || currentLifetime.expired() || _currentPage.get() != current ||
+            outgoingLifetime.expired() || _outgoingPage.get() != outgoing || ! _transition.active)
         {
             return;
         }
     }
-    if (! ownerLifetime.expired() && ! currentLifetime.expired() && _currentPage.get() == current)
+    if (! ownerLifetime.expired() && PaintTreeAccess::IsCurrent(host) && ! currentLifetime.expired() && _currentPage.get() == current)
     {
         PaintPage(host, current, state.incomingOpacity, state.incomingOffsetXDip);
     }
@@ -2079,7 +2100,7 @@ void PageHost::PaintOverlay(ControlHost& host) const
     bool pagesStillCurrent   = true;
     const auto validatePages = [&]() noexcept
     {
-        pagesStillCurrent = ! ownerLifetime.expired() && ! currentLifetime.expired() && _currentPage.get() == current;
+        pagesStillCurrent = ! ownerLifetime.expired() && PaintTreeAccess::IsCurrent(host) && ! currentLifetime.expired() && _currentPage.get() == current;
         if (outgoing)
         {
             pagesStillCurrent = pagesStillCurrent && ! outgoingLifetime.expired() && _outgoingPage.get() == outgoing && _transition.active;
@@ -3292,6 +3313,10 @@ bool PageHost::FinishTransition() noexcept
 
 void CardPanel::SetCornerRadius(float cornerRadiusDip) noexcept
 {
+    if (! std::isfinite(cornerRadiusDip))
+    {
+        return;
+    }
     Assign(_cornerRadiusDip, (std::max)(0.0f, cornerRadiusDip), Affects::Paint);
 }
 
@@ -5831,6 +5856,10 @@ bool ProgressBar::IsAnimationPaused() const noexcept
 
 void ProgressBar::SetTrackHeightDip(float heightDip) noexcept
 {
+    if (! std::isfinite(heightDip))
+    {
+        return;
+    }
     Assign(_trackHeightDip, std::max(0.0f, heightDip), Affects::Paint);
 }
 
@@ -5841,6 +5870,10 @@ float ProgressBar::GetTrackHeightDip() const noexcept
 
 void ProgressBar::SetSegmentedValues(double primaryValue, double secondaryValue, D2D1_COLOR_F secondaryColor) noexcept
 {
+    if (! std::isfinite(primaryValue) || ! std::isfinite(secondaryValue))
+    {
+        return;
+    }
     Assign(std::tie(_primarySegmentValue, _secondarySegmentValue, _secondarySegmentColor, _segmented),
            std::tuple<double, double, D2D1_COLOR_F, bool>(primaryValue, secondaryValue, secondaryColor, true),
            Affects::Paint);
@@ -11469,6 +11502,10 @@ StackOrientation StackPanel::GetOrientation() const noexcept
 
 void StackPanel::SetGap(float gapDip) noexcept
 {
+    if (! std::isfinite(gapDip))
+    {
+        return;
+    }
     Assign(_gapDip, gapDip, Affects::Layout | Affects::Paint, [this]() noexcept { ++_layoutRevision; });
 }
 
@@ -11479,6 +11516,10 @@ float StackPanel::GetGap() const noexcept
 
 void StackPanel::SetPadding(float left, float top, float right, float bottom) noexcept
 {
+    if (! std::isfinite(left) || ! std::isfinite(top) || ! std::isfinite(right) || ! std::isfinite(bottom))
+    {
+        return;
+    }
     Assign(std::tie(_padLeft, _padTop, _padRight, _padBottom),
            std::tuple<float, float, float, float>(left, top, right, bottom),
            Affects::Layout | Affects::Paint,
@@ -11489,7 +11530,7 @@ void StackPanel::SetChildExtent(const Control* child, float extentDip)
 {
     // Destroyed children's entries go first, which keeps the list as long as the live children's.
     std::erase_if(_childExtents, [](const ChildExtent& entry) noexcept { return entry.lifetime.expired(); });
-    if (! child)
+    if (! child || ! std::isfinite(extentDip))
     {
         return;
     }
@@ -11827,6 +11868,10 @@ void ScrollPanel::ClearChildren() noexcept
 
 void ScrollPanel::SetContentHeight(float heightDip) noexcept
 {
+    if (! std::isfinite(heightDip))
+    {
+        return;
+    }
     const float previousOffset = _scrollOffsetDip;
     const auto lifetime        = GetLifetimeToken();
     if (Assign(_contentHeightDip, (std::max)(0.0f, heightDip), Affects::Paint, [this]() noexcept { ClampScrollOffset(); }) && ! lifetime.expired())
@@ -11874,6 +11919,10 @@ float ScrollPanel::GetScrollOffset() const noexcept
 
 void ScrollPanel::SetScrollOffset(float offsetDip) noexcept
 {
+    if (! std::isfinite(offsetDip))
+    {
+        return;
+    }
     const float previousOffset = _scrollOffsetDip;
     const float extent         = GetScrollableExtent();
     const auto lifetime        = GetLifetimeToken();
@@ -11907,6 +11956,10 @@ void ScrollPanel::OnBoundsChanged() noexcept
 
 void ScrollPanel::SetScrollStepDip(float stepDip) noexcept
 {
+    if (! std::isfinite(stepDip))
+    {
+        return;
+    }
     // Read by the next wheel or key step.
     Assign(_scrollStepDip, (std::max)(1.0f, stepDip), Affects::None);
 }
@@ -12014,8 +12067,12 @@ D2D1_RECT_F ScrollPanel::GetScrollbarThumbHitRect() const noexcept
 
 void ScrollPanel::ClampScrollOffset() noexcept
 {
+    if (! std::isfinite(_scrollOffsetDip))
+    {
+        _scrollOffsetDip = 0.0f;
+    }
     const float extent = GetScrollableExtent();
-    _scrollOffsetDip   = (extent <= 0.0f) ? 0.0f : (std::clamp)(_scrollOffsetDip, 0.0f, extent);
+    _scrollOffsetDip   = (! std::isfinite(extent) || extent <= 0.0f) ? 0.0f : (std::clamp)(_scrollOffsetDip, 0.0f, extent);
 }
 
 bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip) noexcept
@@ -12150,7 +12207,7 @@ void ScrollPanel::Paint(ControlHost& host) const
 
     // Restore
     restoreDrawingState.reset();
-    if (ownerLifetime.expired())
+    if (ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host))
         return;
 
     // Paint scrollbar

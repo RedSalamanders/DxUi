@@ -544,6 +544,22 @@ std::atomic<void*> g_accessibilityEventRecorderContext{nullptr};
         case VT_I4: return std::to_wstring(value->lVal);
         case VT_BOOL: return value->boolVal == VARIANT_TRUE ? L"true" : L"false";
         case VT_R8: return std::format(L"{:.6f}", value->dblVal);
+        case VT_ARRAY | VT_R8:
+            if (value->parray && SafeArrayGetDim(value->parray) == 1u)
+            {
+                LONG lower = 0, upper = -1;
+                if (SUCCEEDED(SafeArrayGetLBound(value->parray, 1u, &lower)) && SUCCEEDED(SafeArrayGetUBound(value->parray, 1u, &upper)) && upper - lower == 3)
+                {
+                    const double* elems = nullptr;
+                    if (SUCCEEDED(SafeArrayAccessData(value->parray, reinterpret_cast<void**>(const_cast<double**>(&elems)))) && elems)
+                    {
+                        const std::wstring formatted = std::format(L"[{:.1f},{:.1f},{:.1f},{:.1f}]", elems[0], elems[1], elems[2], elems[3]);
+                        static_cast<void>(SafeArrayUnaccessData(value->parray));
+                        return formatted;
+                    }
+                }
+            }
+            return L"r8[]";
         case VT_UNKNOWN: return L"element";
         default: return std::format(L"vt{}", static_cast<int>(value->vt));
     }
@@ -1921,7 +1937,8 @@ struct AccessibilitySemanticPropertyIdentity final
 struct AccessibilityPendingProperty final
 {
     ControlPath path{};
-    uint64_t controlIdentity = 0;
+    uint64_t controlIdentity               = 0;
+    AccessibilityFragmentKind fragmentKind = AccessibilityFragmentKind::Control;
     std::optional<uint64_t> treeItemId;
     std::optional<AccessibilitySemanticPropertyIdentity> semanticKey;
     PROPERTYID propertyId = 0;
@@ -2631,13 +2648,15 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
     const auto published     = target.snapshot.load(std::memory_order_acquire);
     const bool eventsPending = target.pendingTextEventCount != 0u ||
                                (target.eventBaseline && published && target.eventBaseline->semanticEventGeneration != published->semanticEventGeneration);
-    // A scroll (W8.3) is not coalesced: its publication re-reads nothing, and a client reads where content scrolled at once.
-    constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
+    // Geometry and scroll updates both defer/coalesce within kGeometryPublicationIntervalMs so bursts settle cleanly;
+    // any query reader still flushes pending marks immediately through FlushForClientRequest.
+    constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry) | static_cast<uint8_t>(AccessibilityRecordAspect::Scroll);
     bool geometryOnly = true, anyGeometry = false;
     for (size_t index = 0u; index < marks->count; ++index)
     {
-        geometryOnly = geometryOnly && marks->marks[index].aspects == geometry;
-        anyGeometry  = anyGeometry || (marks->marks[index].aspects & geometry) != 0u;
+        const uint8_t aspects = marks->marks[index].aspects;
+        geometryOnly          = geometryOnly && aspects != 0u && (aspects & ~geometry) == 0u;
+        anyGeometry           = anyGeometry || (aspects & geometry) != 0u;
     }
     // A window host that presents no frame (hidden, minimized, presentation off, hidden through an ancestor: the frame
     // schedule's own predicate) holds its schedule, so nothing would publish a deferral: it publishes at once.
@@ -2688,9 +2707,10 @@ void FlushForClientRequest(WindowHostAccessibilityTarget& target) noexcept
     ControlHost* const host                       = target.embedded ? nullptr : target.ResolveHost();
     Detail::AccessibilityRecordMarks* const marks = host ? EmbeddedAccessibilityAccess::Marks(*host) : nullptr;
     bool anyGeometry                              = false;
+    constexpr auto geometry = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry) | static_cast<uint8_t>(AccessibilityRecordAspect::Scroll);
     if (marks && host)
         for (size_t index = 0u; index < marks->count; ++index)
-            anyGeometry = anyGeometry || (marks->marks[index].aspects & static_cast<uint8_t>(AccessibilityRecordAspect::Geometry)) != 0u;
+            anyGeometry = anyGeometry || (marks->marks[index].aspects & geometry) != 0u;
     const uint64_t published = target.publishedRevision;
     static_cast<void>(FlushNativeAccessibilitySnapshot(target));
     if (target.publishedRevision == published)
@@ -2879,7 +2899,7 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
         constexpr auto geometryAspect = static_cast<uint8_t>(AccessibilityRecordAspect::Geometry);
         constexpr auto scrollAspect   = static_cast<uint8_t>(AccessibilityRecordAspect::Scroll);
         uint8_t aspects               = mark.aspects;
-        geometryOnly                  = geometryOnly && aspects == geometryAspect;
+        geometryOnly                  = geometryOnly && aspects != 0u && (aspects & ~(geometryAspect | scrollAspect)) == 0u;
         // A scroll of a ScrollPanel that is a scroll scope of the previous generation moves that scope alone (W8.3): nothing
         // in its content changed. Any other scroll mark, or one with a geometry change besides, is a geometry change.
         if ((aspects & scrollAspect) != 0u)
@@ -3158,7 +3178,9 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
 // published and never counted, compared field by field with the successor. The first difference names the field.
 [[nodiscard]] bool SameAccessibilityRect(const D2D1_RECT_F& first, const D2D1_RECT_F& second) noexcept
 {
-    return std::memcmp(&first, &second, sizeof(D2D1_RECT_F)) == 0;
+    const auto sameFloat = [](float a, float b) noexcept { return std::isfinite(a) && std::isfinite(b) && a == b; };
+    return sameFloat(first.left, second.left) && sameFloat(first.top, second.top) && sameFloat(first.right, second.right) &&
+           sameFloat(first.bottom, second.bottom);
 }
 
 [[nodiscard]] bool SameAccessibilityRects(std::span<const D2D1_RECT_F> first, std::span<const D2D1_RECT_F> second) noexcept
@@ -4257,6 +4279,19 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
     return low < sorted.size() && sorted[low].address == address ? std::optional<uint32_t>(sorted[low].ordinal) : std::nullopt;
 }
 
+[[nodiscard]] const AccessibilityPointHitSnapshot* FindSnapshotPointHitRecord(const AccessibilitySnapshot& snapshot,
+                                                                              AccessibilityFragmentKind kind,
+                                                                              const ControlPath& path,
+                                                                              size_t treeVisibleIndex,
+                                                                              uint64_t gridRowId,
+                                                                              size_t gridColumnIndex) noexcept
+{
+    const std::optional<uint32_t> ordinal = snapshot.pointHitsByFragment.Find(HashPointHitKey(kind, path, treeVisibleIndex, gridRowId, gridColumnIndex),
+                                                                              [&](uint32_t placed) noexcept
+    { return SnapshotPointHitMatchesFragment(snapshot.pointHitRecords[placed], kind, path, treeVisibleIndex, gridRowId, gridColumnIndex); });
+    return ordinal ? &snapshot.pointHitRecords[ordinal.value()] : nullptr;
+}
+
 std::optional<D2D1_RECT_F> FindSnapshotFragmentBounds(const AccessibilitySnapshot& snapshot,
                                                       AccessibilityFragmentKind kind,
                                                       const ControlPath& path,
@@ -4264,10 +4299,8 @@ std::optional<D2D1_RECT_F> FindSnapshotFragmentBounds(const AccessibilitySnapsho
                                                       uint64_t gridRowId,
                                                       size_t gridColumnIndex) noexcept
 {
-    const std::optional<uint32_t> ordinal = snapshot.pointHitsByFragment.Find(HashPointHitKey(kind, path, treeVisibleIndex, gridRowId, gridColumnIndex),
-                                                                              [&](uint32_t placed) noexcept
-    { return SnapshotPointHitMatchesFragment(snapshot.pointHitRecords[placed], kind, path, treeVisibleIndex, gridRowId, gridColumnIndex); });
-    return ordinal ? ResolveAccessibilityHitRect(snapshot, snapshot.pointHitRecords[ordinal.value()]) : std::nullopt;
+    const AccessibilityPointHitSnapshot* const hit = FindSnapshotPointHitRecord(snapshot, kind, path, treeVisibleIndex, gridRowId, gridColumnIndex);
+    return hit ? ResolveAccessibilityHitRect(snapshot, *hit) : std::nullopt;
 }
 
 // A control's identity in runtime ids: a process-wide serial kept in its lifetime token (whose value is otherwise
@@ -8258,10 +8291,14 @@ public:
 
     // UIA may retain an event sender after delivery. Identity is enough to guard its current
     // properties; retaining a creation snapshot here would keep every prepared row source alive.
-    AccessibilityProvider(WindowHostAccessibilityTarget* target, const ControlPath& path, const AccessibilityControlIdentity& identity, EventTag) noexcept
+    AccessibilityProvider(WindowHostAccessibilityTarget* target,
+                          const ControlPath& path,
+                          const AccessibilityControlIdentity& identity,
+                          EventTag,
+                          AccessibilityFragmentKind kind = AccessibilityFragmentKind::Control) noexcept
         : _target(target),
           _path(path),
-          _kind(AccessibilityFragmentKind::Control),
+          _kind(kind),
           _identity(identity)
     {
     }
@@ -8698,6 +8735,39 @@ private:
         return CreateControlElement(&target, target.hwnd, record.path, CaptureControlIdentity(record));
     static_cast<void>(target.AddRef());
     auto* provider = new (std::nothrow) AccessibilityProvider(&target, record.path, CaptureControlIdentity(record), AccessibilityProvider::EventTag{});
+    wil::com_ptr_nothrow<IRawElementProviderSimple> element;
+    if (provider)
+        element.attach(provider);
+    else
+        static_cast<void>(target.Release());
+    return element;
+}
+
+[[nodiscard]] wil::com_ptr_nothrow<IRawElementProviderSimple> CreateFragmentEventElement(WindowHostAccessibilityTarget& target,
+                                                                                         const AccessibilityControlNavigationSnapshot& record,
+                                                                                         AccessibilityFragmentKind kind) noexcept
+{
+    if (kind == AccessibilityFragmentKind::Control)
+        return CreateControlEventElement(target, record);
+    const Failure::Scope failureScope;
+    if (! target.embedded)
+    {
+        HoldAccessibilityPeerCreationForTest(target.hwnd);
+        static_cast<void>(target.AddRef());
+        auto* provider = new (std::nothrow) AccessibilityProvider(&target, target.hwnd, record.path, kind);
+        wil::com_ptr_nothrow<IRawElementProviderSimple> element;
+        if (! provider)
+        {
+            static_cast<void>(target.Release());
+            return element;
+        }
+        element.attach(static_cast<IRawElementProviderSimple*>(provider));
+        if (! provider->HasControlIdentity(CaptureControlIdentity(record)))
+            element.reset();
+        return element;
+    }
+    static_cast<void>(target.AddRef());
+    auto* provider = new (std::nothrow) AccessibilityProvider(&target, record.path, CaptureControlIdentity(record), AccessibilityProvider::EventTag{}, kind);
     wil::com_ptr_nothrow<IRawElementProviderSimple> element;
     if (provider)
         element.attach(provider);
@@ -11099,7 +11169,9 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_IsEnabledPropertyId: *outValue = VariantFromBool(buttonVisible && record->Text().passwordRevealButtonEnabled); return S_OK;
             case UIA_IsKeyboardFocusablePropertyId: *outValue = VariantFromBool(buttonVisible); return S_OK;
             case UIA_HasKeyboardFocusPropertyId: *outValue = VariantFromBool(false); return S_OK;
-            case UIA_IsOffscreenPropertyId: *outValue = VariantFromBool(! buttonVisible); return S_OK;
+            case UIA_IsOffscreenPropertyId:
+                *outValue = VariantFromBool(! buttonVisible || ! FindSnapshotFragmentBounds(*snapshot, _kind, _path, 0u, 0u, 0u).has_value());
+                return S_OK;
             default: return S_OK;
         }
     }
@@ -15632,8 +15704,9 @@ void QueueEmbeddedPropertyChange(WindowHostAccessibilityTarget& target,
                                  PROPERTYID id,
                                  const VARIANT& previous,
                                  const VARIANT& current,
-                                 std::optional<uint64_t> treeItemId,
-                                 std::optional<AccessibilitySemanticPropertyIdentity> semanticKey = std::nullopt) noexcept;
+                                 std::optional<uint64_t> treeItemId                               = std::nullopt,
+                                 std::optional<AccessibilitySemanticPropertyIdentity> semanticKey = std::nullopt,
+                                 AccessibilityFragmentKind fragmentKind                           = AccessibilityFragmentKind::Control) noexcept;
 
 // One tree item's ExpandCollapse state change, raised from the item's own element.
 void RaiseTreeItemExpansionChange(
@@ -15660,15 +15733,6 @@ void RaiseTreeItemExpansionChange(
             InvokeNativeUia(UiaRaiseAutomationPropertyChangedEvent, provider.get(), UIA_ExpandCollapseExpandCollapseStatePropertyId, previous, current));
     NotifyPropertyEventRaisedForTest(UIA_ExpandCollapseExpandCollapseStatePropertyId);
 }
-
-void QueueEmbeddedPropertyChange(WindowHostAccessibilityTarget& target,
-                                 const AccessibilityControlNavigationSnapshot& record,
-                                 IRawElementProviderSimple* provider,
-                                 PROPERTYID id,
-                                 const VARIANT& previous,
-                                 const VARIANT& current,
-                                 std::optional<uint64_t> treeItemId = std::nullopt,
-                                 std::optional<AccessibilitySemanticPropertyIdentity> semanticKey) noexcept;
 
 // The ExpandCollapse state changes of a tree's items between two publishes, each from the item's own element. An expansion
 // or a collapse inserts or removes one block of rows, so an item is matched at its own index or at the index the block
@@ -16294,7 +16358,7 @@ void NoteAccessibilityRecordChange(const Control& control, AccessibilityRecordAs
         return;
     }
     AddAccessibilityRecordMark(*marks, control, aspect);
-    if (aspect == AccessibilityRecordAspect::Geometry)
+    if (aspect == AccessibilityRecordAspect::Geometry || aspect == AccessibilityRecordAspect::Scroll)
         ++marks->geometryMarks;
     // A focus move raises its own mutation once both records are marked (ControlHost::SetFocusControl).
     if (aspect == AccessibilityRecordAspect::Focus)
@@ -16916,7 +16980,8 @@ void QueueEmbeddedPropertyChange(WindowHostAccessibilityTarget& target,
                                  const VARIANT& previous,
                                  const VARIANT& current,
                                  std::optional<uint64_t> treeItemId,
-                                 std::optional<AccessibilitySemanticPropertyIdentity> semanticKey) noexcept
+                                 std::optional<AccessibilitySemanticPropertyIdentity> semanticKey,
+                                 AccessibilityFragmentKind fragmentKind) noexcept
 {
     const Failure::Scope failureScope;
     try
@@ -16941,6 +17006,7 @@ void QueueEmbeddedPropertyChange(WindowHostAccessibilityTarget& target,
         AccessibilityPendingProperty property;
         property.path            = record.path;
         property.controlIdentity = record.controlIdentity;
+        property.fragmentKind    = fragmentKind;
         property.treeItemId      = treeItemId;
         property.semanticKey     = semanticKey;
         property.propertyId      = id;
@@ -16964,8 +17030,9 @@ void QueueEmbeddedPropertyChange(WindowHostAccessibilityTarget& target,
                 return;
             for (auto& pending : target.pendingProperties)
             {
-                if (pending.controlIdentity == property.controlIdentity && pending.treeItemId == property.treeItemId &&
-                    pending.semanticKey == property.semanticKey && pending.propertyId == id && AreControlPathsEqual(pending.path, property.path))
+                if (pending.controlIdentity == property.controlIdentity && pending.fragmentKind == property.fragmentKind &&
+                    pending.treeItemId == property.treeItemId && pending.semanticKey == property.semanticKey && pending.propertyId == id &&
+                    AreControlPathsEqual(pending.path, property.path))
                 {
                     // Preserve the oldest undelivered value and replace only the latest. The retired value
                     // and GIT registration move into the local property, released after this lock unwinds.
@@ -16994,8 +17061,9 @@ void QueueEmbeddedPropertyChange(WindowHostAccessibilityTarget& target,
             // Registration can reenter the owner. Recheck the key after it returns so a newer publication cannot
             // leave duplicate pending entries. The discarded COM registration is released after the lock.
             for (auto& pending : target.pendingProperties)
-                if (pending.controlIdentity == property.controlIdentity && pending.treeItemId == property.treeItemId &&
-                    pending.semanticKey == property.semanticKey && pending.propertyId == id && AreControlPathsEqual(pending.path, property.path))
+                if (pending.controlIdentity == property.controlIdentity && pending.fragmentKind == property.fragmentKind &&
+                    pending.treeItemId == property.treeItemId && pending.semanticKey == property.semanticKey && pending.propertyId == id &&
+                    AreControlPathsEqual(pending.path, property.path))
                 {
                     // The reentrant entry is newer and owns the latest value; retain this publication's older baseline.
                     std::swap(pending.previous, property.previous);
@@ -17304,7 +17372,137 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
         return;
     // Generations that share their structure are compared by record (W8.2): a record both hold raises nothing, exactly as the
     // equal record a whole build would make, and the others are compared in the same order as before.
-    const bool sharedStructure = SharesAccessibilityStructure(*previous, *current);
+    const bool sharedStructure     = SharesAccessibilityStructure(*previous, *current);
+    const auto resolveFragmentRect = [](const AccessibilitySnapshot& snapshot, const AccessibilityPointHitSnapshot* hit) noexcept -> std::optional<UiaRect>
+    {
+        if (! hit)
+            return std::nullopt;
+        const std::optional<D2D1_RECT_F> boundsDip = ResolveAccessibilityHitRect(snapshot, *hit);
+        if (! boundsDip)
+            return std::nullopt;
+        if (snapshot.embedded)
+        {
+            const UiaRect rect = EmbeddedScreenBounds(snapshot, *boundsDip);
+            return (rect.width > 0.0 && rect.height > 0.0) ? std::optional<UiaRect>(rect) : std::nullopt;
+        }
+        if (! snapshot.hasRetainedRoot || ! snapshot.hwnd || snapshot.pixelsToDipScale <= 0.0f)
+            return std::nullopt;
+        const float dipToPixelsScale = 1.0f / snapshot.pixelsToDipScale;
+        POINT topLeft{static_cast<LONG>(std::lround(boundsDip->left * dipToPixelsScale)), static_cast<LONG>(std::lround(boundsDip->top * dipToPixelsScale))};
+        POINT bottomRight{static_cast<LONG>(std::lround(boundsDip->right * dipToPixelsScale)),
+                          static_cast<LONG>(std::lround(boundsDip->bottom * dipToPixelsScale))};
+        if (ClientToScreen(snapshot.hwnd, &topLeft) == FALSE || ClientToScreen(snapshot.hwnd, &bottomRight) == FALSE)
+            return std::nullopt;
+        const UiaRect rect{static_cast<double>(topLeft.x),
+                           static_cast<double>(topLeft.y),
+                           static_cast<double>(bottomRight.x - topLeft.x),
+                           static_cast<double>(bottomRight.y - topLeft.y)};
+        return (rect.width > 0.0 && rect.height > 0.0) ? std::optional<UiaRect>(rect) : std::nullopt;
+    };
+    const auto sameUiaRect = [](const std::optional<UiaRect>& a, const std::optional<UiaRect>& b) noexcept
+    {
+        if (a.has_value() != b.has_value())
+            return false;
+        if (! a)
+            return true;
+        return a->left == b->left && a->top == b->top && a->width == b->width && a->height == b->height;
+    };
+    const auto makeBoundingRectVariant = [](const std::optional<UiaRect>& rect, wil::unique_variant& out) noexcept
+    {
+        SAFEARRAY* const array = SafeArrayCreateVector(VT_R8, 0, 4);
+        if (! array)
+            return false;
+        double* data = nullptr;
+        if (FAILED(SafeArrayAccessData(array, reinterpret_cast<void**>(&data))) || ! data)
+        {
+            static_cast<void>(SafeArrayDestroy(array));
+            return false;
+        }
+        data[0] = rect ? rect->left : 0.0;
+        data[1] = rect ? rect->top : 0.0;
+        data[2] = rect ? rect->width : 0.0;
+        data[3] = rect ? rect->height : 0.0;
+        static_cast<void>(SafeArrayUnaccessData(array));
+        out.vt     = VT_ARRAY | VT_R8;
+        out.parray = array;
+        return true;
+    };
+    const auto emitGeometryDiffForFragment = [&](const AccessibilityControlNavigationSnapshot& before,
+                                                 const AccessibilityControlNavigationSnapshot& record,
+                                                 AccessibilityFragmentKind kind,
+                                                 const AccessibilityPointHitSnapshot* prevHit,
+                                                 const AccessibilityPointHitSnapshot* currHit,
+                                                 bool allowScopedBounds)
+    {
+        const bool scoped = (prevHit && prevHit->scope > 0u) || (currHit && currHit->scope > 0u);
+        if (kind == AccessibilityFragmentKind::Control && (! allowScopedBounds || ! scoped))
+            return;
+        const bool prevPresent = kind == AccessibilityFragmentKind::TextFieldPasswordRevealButton ? (before.controlVisible && before.hasPasswordRevealButton)
+                                                                                                  : before.controlVisible;
+        const bool currPresent = kind == AccessibilityFragmentKind::TextFieldPasswordRevealButton ? (record.controlVisible && record.hasPasswordRevealButton)
+                                                                                                  : record.controlVisible;
+        const std::optional<UiaRect> prevRect = prevPresent ? resolveFragmentRect(*previous, prevHit) : std::nullopt;
+        const std::optional<UiaRect> currRect = currPresent ? resolveFragmentRect(*current, currHit) : std::nullopt;
+        const bool prevOffscreen              = ! prevPresent || ! prevRect.has_value();
+        const bool currOffscreen              = ! currPresent || ! currRect.has_value();
+        const bool offscreenChanged           = prevOffscreen != currOffscreen;
+        const bool boundsChanged              = ! sameUiaRect(prevRect, currRect);
+        if (! offscreenChanged && ! boundsChanged)
+            return;
+        const auto fragmentProvider = CreateFragmentEventElement(target, record, kind);
+        if (! fragmentProvider)
+            return;
+        const auto emit = [&](PROPERTYID id, const VARIANT& oldValue, const VARIANT& newValue)
+        {
+            if (connected() && ! record.controlLifetime.expired())
+            {
+                if (target.embedded)
+                    QueueEmbeddedPropertyChange(target, record, fragmentProvider.get(), id, oldValue, newValue, std::nullopt, std::nullopt, kind);
+                else
+                    static_cast<void>(InvokeNativeUia(UiaRaiseAutomationPropertyChangedEvent, fragmentProvider.get(), id, oldValue, newValue));
+                NotifyPropertyEventRaisedForTest(id);
+                RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Property, id, &record.path, record.controlIdentity, &oldValue, &newValue);
+            }
+        };
+        if (offscreenChanged)
+            emit(UIA_IsOffscreenPropertyId, VariantFromBool(prevOffscreen), VariantFromBool(currOffscreen));
+        if (boundsChanged)
+        {
+            wil::unique_variant oldBounds, newBounds;
+            if (makeBoundingRectVariant(prevRect, oldBounds) && makeBoundingRectVariant(currRect, newBounds))
+                emit(UIA_BoundingRectanglePropertyId, *oldBounds.addressof(), *newBounds.addressof());
+        }
+    };
+    const auto sameScrollScope = [](const AccessibilityScrollScope& a, const AccessibilityScrollScope& b) noexcept
+    {
+        if (a.parent != b.parent || a.shown != b.shown || a.overlay != b.overlay || ! AreControlPathsEqual(a.path, b.path))
+            return false;
+        if (a.context.translationDip.x != b.context.translationDip.x || a.context.translationDip.y != b.context.translationDip.y)
+            return false;
+        if (a.context.clipRectDip.has_value() != b.context.clipRectDip.has_value())
+            return false;
+        if (a.context.clipRectDip && ! SameAccessibilityRect(*a.context.clipRectDip, *b.context.clipRectDip))
+            return false;
+        return true;
+    };
+    bool anyScopeChanged = false;
+    std::vector<uint8_t> changedScopes;
+    if (current->scrollScopes.size() > 1u || previous->scrollScopes.size() > 1u)
+    {
+        changedScopes.assign(current->scrollScopes.size(), 0u);
+        for (size_t scopeIndex = 1u; scopeIndex < current->scrollScopes.size(); ++scopeIndex)
+        {
+            const AccessibilityScrollScope& scope = current->scrollScopes[scopeIndex];
+            const bool parentChanged              = scope.parent < changedScopes.size() && changedScopes[scope.parent] != 0u;
+            const bool selfChanged =
+                ! sharedStructure || scopeIndex >= previous->scrollScopes.size() || ! sameScrollScope(previous->scrollScopes[scopeIndex], scope);
+            if (parentChanged || selfChanged)
+            {
+                changedScopes[scopeIndex] = 1u;
+                anyScopeChanged           = true;
+            }
+        }
+    }
     for (size_t ordinal = 0u; ordinal < current->controlNavigationRecords.size(); ++ordinal)
     {
         if (SkipsSharedAccessibilityRecord(*previous, *current, sharedStructure, ordinal))
@@ -17351,6 +17549,23 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
         }
         if (before->RichSemantic() != record.RichSemantic() || before->RichSemanticRevision() != record.RichSemanticRevision())
             structureChanged = true;
+        const AccessibilityPointHitSnapshot* const prevControlHit =
+            FindSnapshotPointHitRecord(*previous, AccessibilityFragmentKind::Control, before->path, 0u, 0u, 0u);
+        const AccessibilityPointHitSnapshot* const currControlHit =
+            FindSnapshotPointHitRecord(*current, AccessibilityFragmentKind::Control, record.path, 0u, 0u, 0u);
+        emitGeometryDiffForFragment(*before, record, AccessibilityFragmentKind::Control, prevControlHit, currControlHit, true);
+        if (! connected())
+            return;
+        if (before->hasPasswordRevealButton || record.hasPasswordRevealButton)
+        {
+            const AccessibilityPointHitSnapshot* const prevRevealHit =
+                FindSnapshotPointHitRecord(*previous, AccessibilityFragmentKind::TextFieldPasswordRevealButton, before->path, 0u, 0u, 0u);
+            const AccessibilityPointHitSnapshot* const currRevealHit =
+                FindSnapshotPointHitRecord(*current, AccessibilityFragmentKind::TextFieldPasswordRevealButton, record.path, 0u, 0u, 0u);
+            emitGeometryDiffForFragment(*before, record, AccessibilityFragmentKind::TextFieldPasswordRevealButton, prevRevealHit, currRevealHit, true);
+            if (! connected())
+                return;
+        }
         const bool nameChanged      = before->controlAccessibleName != record.controlAccessibleName;
         const bool helpChanged      = before->controlAccessibleHelpText != record.controlAccessibleHelpText;
         const auto* beforeLabel     = FindSnapshotFormLabel(*previous, before->controlLabelIdentity);
@@ -17538,6 +17753,32 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
                                                     &changedValue);
                 }
             }
+        }
+    }
+    if (anyScopeChanged && connected())
+    {
+        for (const AccessibilityPointHitSnapshot& hit : current->pointHitRecords)
+        {
+            if (! connected())
+                return;
+            if (hit.scope == 0u || (hit.kind != AccessibilityFragmentKind::Control && hit.kind != AccessibilityFragmentKind::TextFieldPasswordRevealButton))
+                continue;
+            if (hit.scope < changedScopes.size() && changedScopes[hit.scope] == 0u)
+                continue;
+            const std::optional<uint32_t> ordinal = FindControlRecordOrdinal(*current, hit.path);
+            if (! ordinal)
+                continue;
+            const auto& record = current->controlNavigationRecords[ordinal.value()];
+            if (record.controlLifetime.expired())
+                continue;
+            // Unshared records were already diffed in the navigation loop above.
+            if (! sharedStructure || ! current->controlNavigationRecords.SameRecord(previous->controlNavigationRecords, ordinal.value()))
+                continue;
+            const auto* before = FindControlNavigationRecord(*previous, record.path);
+            if (! before || before->controlIdentity != record.controlIdentity)
+                continue;
+            const AccessibilityPointHitSnapshot* const prevHit = FindSnapshotPointHitRecord(*previous, hit.kind, hit.path, 0u, 0u, 0u);
+            emitGeometryDiffForFragment(*before, record, hit.kind, prevHit, &hit, true);
         }
     }
     if (connected() && structureChanged)
@@ -17826,8 +18067,10 @@ HRESULT EmbeddedHost::UpdateAccessibility(const EmbeddedAccessibilityPlacement& 
             return S_FALSE;
         if (defer)
         {
-            target->placement = publishedPlace;
-            deferredAgain     = true;
+            target->deferredPlacement           = placement;
+            target->embeddedPublicationDeferred = true;
+            target->placement                   = publishedPlace;
+            deferredAgain                       = true;
             return S_OK;
         }
         target->embeddedPublicationDeferred = false;
@@ -18547,7 +18790,7 @@ size_t DebugCountAccessibilityIndexMismatchesForTest(HWND hwnd) noexcept
             }
         }
         const std::optional<D2D1_RECT_F> found = FindSnapshotFragmentBounds(*snapshot, key.kind, key.path, treeVisibleIndex, gridRowId, gridColumnIndex);
-        if (found.has_value() != expected.has_value() || (found && std::memcmp(&found.value(), &expected.value(), sizeof(D2D1_RECT_F)) != 0))
+        if (found.has_value() != expected.has_value() || (found && ! SameAccessibilityRect(found.value(), expected.value())))
             ++mismatches;
     };
     for (const AccessibilityPointHitSnapshot& hit : hits)

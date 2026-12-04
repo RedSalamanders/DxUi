@@ -718,8 +718,13 @@ chain (the first frame), a `ResizeBuffers` or a recreation, a device loss, a DPI
 rendering parameters, a show after a hide, a restore from minimized and `SetNativePresentationVisible(true)`, any present that
 did not return `S_OK` (including `DXGI_STATUS_OCCLUDED`), any render that drew into the back buffer and
 presented nothing (no frame credit, a draw that failed or was aborted because the tree changed under it), an unattributed
-invalidation, a paint region above half the window, and a frame in which text newly escaped its control or a rectangle cut a
-clip-dependent drawing (that frame repaints whole at once). A frame whose caller reads the whole target is whole itself
+invalidations, a paint region above half the window, and a frame in which text newly escaped its control or a rectangle cut a
+clip-dependent drawing (that frame stops iterating remaining dirty rectangles as soon as its current clip ends and repaints
+whole at once; `frame.pixelsPainted` sums the dirty-rectangle pixels painted before fallback plus the whole fallback frame's
+pixels). Dropping deferred paced damage while hidden or redraw-suppressed (`WM_SETREDRAW(FALSE)`, parent hide, or paced wake
+while not effectively visible) likewise marks `WholeFrame::kShown` and marks the paint region full so restore without a
+matching `WM_SHOWWINDOW(TRUE)` repaints whole before any smaller invalidation can shrink the region. A frame whose caller
+reads the whole target is whole itself
 (`DebugCaptureBitmap`, and so would be a future own-surface blur); it presents nothing, and when its whole draw completes the
 buffer holds the current state outside the paint region, so it gives that region back to the next presented frame, which may
 still be partial (a draw that does not complete forces the next frame whole). A frame takes the whole-frame requirement it
@@ -816,8 +821,15 @@ device-loss result follows the existing resource reset and recovery path. The de
 Root replacement, supported retained-tree/interaction mutation, and reentrant rendering end the current batch sequence.
 The default-off behavior remains the ordinary single EndDraw path.
 
-After creating an HWND swap chain, `ControlHost` uses its factory to disable DXGI's Alt+Enter mode switch.
-A failed association discards the new swap chain. A composition swap chain needs no window association.
+For `HwndSwapChain` hosts, the thread's shared graphics state maintains a reference-counted map keyed by the host's
+top-level owner (`GetAncestor(hwnd, GA_ROOT)`), creating one dedicated `IDXGIFactory2` via `CreateDXGIFactory2(0, ...)` per
+top-level window and releasing it when the last host for that top-level window detaches or when shared device resources reset.
+Each `HwndSwapChain` is created on its top-level window's dedicated factory and calls `MakeWindowAssociation(topLevelHwnd,
+DXGI_MWA_NO_ALT_ENTER)` once per top-level factory so sibling `WS_CHILD` hosts under one top-level owner share the
+policy while distinct top-level windows cannot overwrite each other's association. A device-loss association failure
+(`IsDeviceLossHResult`) discards the new swap chain and enters device-loss recovery; a recoverable non-device-loss
+association refusal logs a warning and keeps the usable swap chain. A composition swap chain uses the adapter's factory
+and needs no window association.
 
 The native menu modal loop processes pointer/keyboard input and pending paints for its own popup windows before
 ordinary posted owner-window traffic. Input feedback cannot depend on the entire owner queue becoming empty.

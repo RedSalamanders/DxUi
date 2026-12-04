@@ -57,6 +57,16 @@ std::atomic<unsigned> windowHostOriginMarker{};
     const std::runtime_error error("isolated WindowHost callback failure");
     WindowHostCallbackFailureOrigin(error);
 }
+[[noreturn]] __declspec(noinline) void WindowHostAllocationFailureOrigin()
+{
+    windowHostOriginMarker.store(102u, std::memory_order_relaxed);
+    throw std::bad_alloc{};
+}
+[[noreturn]] __declspec(noinline) void WindowHostControlAllocationFailureOrigin() noexcept
+{
+    windowHostOriginMarker.store(103u, std::memory_order_relaxed);
+    DxUi::Failure::FailAllocation(sizeof(DxUi::Separator));
+}
 
 void TestFocusAutomationCacheRequestInitializesOnItsClientThread()
 {
@@ -7777,6 +7787,38 @@ template <unsigned Case> void WindowHostFatalChild()
         TestWindowHostKeyboardMessageRejectsRetiredForeignAndFailedOwners();
     if constexpr (Case >= 13u && Case <= 18u)
         TestWindowHostContainsThrowingCallbacksOnNoexceptPaths();
+    if constexpr (Case == 19u || Case == 20u)
+    {
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+        class AllocationKeyControl final : public DxUi::Control
+        {
+        public:
+            AllocationKeyControl()
+            {
+                SetFocusable(true);
+            }
+            void Paint(DxUi::ControlHost&) const override
+            {
+            }
+            bool OnKeyDown(DxUi::ControlHost&, UINT, UINT) override
+            {
+                if constexpr (Case == 19u)
+                    WindowHostAllocationFailureOrigin();
+                else
+                    WindowHostControlAllocationFailureOrigin();
+            }
+        };
+#pragma warning(pop)
+        AttachedHostWindow window;
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* child = root->AddChild<AllocationKeyControl>();
+        child->SetBounds(D2D1::RectF(8.0f, 8.0f, 120.0f, 40.0f));
+        window.Host().SetRoot(std::move(root));
+        window.Host().SetFocusControl(child, false);
+        bool handled = false;
+        static_cast<void>(window.Host().HandleMessage(window.Hwnd(), WM_KEYDOWN, VK_SPACE, 0, handled));
+    }
 }
 [[maybe_unused]] const bool registeredWindowHostFatalCases =
     DxUiFailureTests::RegisterFatalChildCase({L"window-paint-callback", "WindowHostCallbackFailureOrigin", WindowHostFatalChild<1u>}) &&
@@ -7796,7 +7838,9 @@ template <unsigned Case> void WindowHostFatalChild()
     DxUiFailureTests::RegisterFatalChildCase({L"window-move-callback", "WindowHostCallbackFailureOrigin", WindowHostFatalChild<15u>}) &&
     DxUiFailureTests::RegisterFatalChildCase({L"window-character-callback", "WindowHostCallbackFailureOrigin", WindowHostFatalChild<16u>}) &&
     DxUiFailureTests::RegisterFatalChildCase({L"window-mnemonic-callback", "WindowHostCallbackFailureOrigin", WindowHostFatalChild<17u>}) &&
-    DxUiFailureTests::RegisterFatalChildCase({L"window-tick-callback", "WindowHostCallbackFailureOrigin", WindowHostFatalChild<18u>});
+    DxUiFailureTests::RegisterFatalChildCase({L"window-tick-callback", "WindowHostCallbackFailureOrigin", WindowHostFatalChild<18u>}) &&
+    DxUiFailureTests::RegisterFatalChildCase({L"window-host-allocation", "WindowHostAllocationFailureOrigin", WindowHostFatalChild<19u>}) &&
+    DxUiFailureTests::RegisterFatalChildCase({L"window-host-control-allocation", "WindowHostControlAllocationFailureOrigin", WindowHostFatalChild<20u>});
 
 // A host that is never attached and only measures text leaves no graphics pool on its thread, so the thread's adapter
 // policy stays free: a later forced-WARP or default attachment succeeds in either order.
@@ -7824,6 +7868,348 @@ void TestUnattachedHostTextMeasurementLeavesAdapterPolicyFree()
     static_cast<void>(measure());
     AttachedHostWindow warpAgain(WindowHost::PresentationMode::HwndSwapChain, true);
     Require(warpAgain.Host().GetWriteFactory() == unattachedFactory, "a forced-WARP attachment after unattached measurement succeeds");
+}
+
+[[nodiscard]] HWND GetDxgiFactoryWindowAssociation(IDXGIFactory2* factory)
+{
+    HWND associated = nullptr;
+    Require(factory != nullptr, "DXGI factory must be non-null");
+    RequireSucceeded(factory->GetWindowAssociation(&associated), "query GetWindowAssociation on DXGI factory");
+    return associated;
+}
+
+class TopLevelOwnerWindow final
+{
+public:
+    TopLevelOwnerWindow(const TopLevelOwnerWindow&)            = delete;
+    TopLevelOwnerWindow& operator=(const TopLevelOwnerWindow&) = delete;
+    TopLevelOwnerWindow(TopLevelOwnerWindow&&)                 = delete;
+    TopLevelOwnerWindow& operator=(TopLevelOwnerWindow&&)      = delete;
+
+    TopLevelOwnerWindow()
+    {
+        const ATOM atom = EnsureClass();
+        Require(atom != 0, "top-level owner class registered");
+        const DWORD exStyle = DxUiTestWindowsCanActivateFlag() ? 0u : WS_EX_NOACTIVATE;
+        HWND hwnd           = CreateWindowExW(
+            exStyle, kClassName, L"DxUiTopLevelOwner", WS_OVERLAPPED, -32000, -32000, 320, 200, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Require(hwnd != nullptr, "top-level owner window created");
+        _hwnd.reset(hwnd);
+        ShowWindow(_hwnd.get(), SW_SHOWNOACTIVATE);
+    }
+
+    ~TopLevelOwnerWindow() = default;
+
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _hwnd.get();
+    }
+
+private:
+    static constexpr PCWSTR kClassName = L"DxUiTests.TopLevelOwnerWindow";
+
+    static ATOM EnsureClass() noexcept
+    {
+        static const ATOM atom = []() noexcept
+        {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc   = &DefWindowProcW;
+            wc.hInstance     = GetModuleHandleW(nullptr);
+            wc.lpszClassName = kClassName;
+            return RegisterClassW(&wc);
+        }();
+        return atom;
+    }
+
+    wil::unique_hwnd _hwnd;
+};
+
+class ChildHostWindow final
+{
+public:
+    ChildHostWindow(const ChildHostWindow&)            = delete;
+    ChildHostWindow& operator=(const ChildHostWindow&) = delete;
+    ChildHostWindow(ChildHostWindow&&)                 = delete;
+    ChildHostWindow& operator=(ChildHostWindow&&)      = delete;
+
+    ChildHostWindow(HWND parentHwnd, int x, int y, int width, int height, bool forceWarp = false)
+    {
+        const ATOM atom = EnsureClass();
+        Require(atom != 0, "child host window class registered");
+        HWND hwnd =
+            CreateWindowExW(0u, kClassName, L"DxUiChildHost", WS_CHILD | WS_VISIBLE, x, y, width, height, parentHwnd, nullptr, GetModuleHandleW(nullptr), this);
+        Require(hwnd != nullptr, "child host window created");
+        _hwnd.reset(hwnd);
+        Attach(forceWarp);
+    }
+
+    ~ChildHostWindow()
+    {
+        Detach();
+        _hwnd.reset();
+    }
+
+    void Attach(bool forceWarp = false)
+    {
+        if (! _host.GetHwnd() && _hwnd)
+        {
+            Require(_host.Attach(_hwnd.get(),
+                                 DxUi::WindowHost::AttachOptions{
+                                     .presentationMode = DxUi::WindowHost::PresentationMode::HwndSwapChain,
+                                     .forceWarp        = forceWarp,
+                                 }),
+                    "attach child WindowHost");
+        }
+    }
+
+    void Detach() noexcept
+    {
+        _host.Detach();
+    }
+
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept
+    {
+        return _host;
+    }
+
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _hwnd.get();
+    }
+
+private:
+    static constexpr PCWSTR kClassName = L"DxUiTests.ChildHostWindow";
+
+    static ATOM EnsureClass() noexcept
+    {
+        static const ATOM atom = []() noexcept
+        {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc   = &ChildHostWindow::WndProc;
+            wc.hInstance     = GetModuleHandleW(nullptr);
+            wc.lpszClassName = kClassName;
+            return RegisterClassW(&wc);
+        }();
+        return atom;
+    }
+
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
+    {
+        if (msg == WM_NCCREATE)
+        {
+            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        auto* self = reinterpret_cast<ChildHostWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self)
+        {
+            bool handled      = false;
+            const LRESULT res = self->_host.HandleMessage(hwnd, msg, wp, lp, handled);
+            if (msg == WM_NCDESTROY)
+            {
+                self->_host.Detach();
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            if (handled)
+            {
+                return res;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    DxUi::WindowHost _host;
+    wil::unique_hwnd _hwnd;
+};
+
+void PopulateSimpleScene(DxUi::WindowHost& host, std::wstring_view text)
+{
+    using namespace DxUi;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<Label>(std::wstring(text))->SetBounds(D2D1::RectF(8.0f, 8.0f, 120.0f, 40.0f));
+    host.SetRoot(std::move(root));
+}
+
+void TestWindowHostPerTopLevelDxgiFactoryIsolatesTwoTopLevelHosts()
+{
+    using namespace DxUi;
+    for (const bool forceWarp : {false, true})
+    {
+        const size_t baseFactoryCount = WindowHostFactoryAccess::TopLevelFactoryCountForCurrentThread();
+        auto first                    = std::make_unique<AttachedHostWindow>(WindowHost::PresentationMode::HwndSwapChain, forceWarp);
+        auto second                   = std::make_unique<AttachedHostWindow>(WindowHost::PresentationMode::HwndSwapChain, forceWarp);
+        ShowWindow(first->Hwnd(), SW_SHOWNOACTIVATE);
+        ShowWindow(second->Hwnd(), SW_SHOWNOACTIVATE);
+        PopulateSimpleScene(first->Host(), L"First top-level");
+        PopulateSimpleScene(second->Host(), L"Second top-level");
+        PaintAttachedHostWindowNow(first->Hwnd());
+        PaintAttachedHostWindowNow(second->Hwnd());
+        Require(SUCCEEDED(first->Host().DebugGetLastPresentResult()), "first top-level host presents");
+        Require(SUCCEEDED(second->Host().DebugGetLastPresentResult()), "second top-level host presents");
+
+        IDXGISwapChain1* const swap1 = WindowHostFactoryAccess::SwapChain(first->Host());
+        IDXGISwapChain1* const swap2 = WindowHostFactoryAccess::SwapChain(second->Host());
+        Require(swap1 != nullptr && swap2 != nullptr && swap1 != swap2, "both top-level hosts own swap chains");
+        IDXGIFactory2* const mapFactory1 = WindowHostFactoryAccess::TopLevelFactoryForCurrentThread(first->Hwnd());
+        IDXGIFactory2* const mapFactory2 = WindowHostFactoryAccess::TopLevelFactoryForCurrentThread(second->Hwnd());
+        Require(mapFactory1 != nullptr && mapFactory2 != nullptr && mapFactory1 != mapFactory2,
+                "two top-level hosts store distinct per-top-level DXGI factories");
+        const HWND assoc1 = GetDxgiFactoryWindowAssociation(mapFactory1);
+        const HWND assoc2 = GetDxgiFactoryWindowAssociation(mapFactory2);
+        Require((assoc1 == nullptr || assoc1 == first->Hwnd()) && (assoc2 == nullptr || assoc2 == second->Hwnd()),
+                "GetWindowAssociation succeeds without cross-window interference");
+        Require(WindowHostFactoryAccess::TopLevelFactoryAssociatedForCurrentThread(first->Hwnd()) &&
+                    WindowHostFactoryAccess::TopLevelFactoryAssociatedForCurrentThread(second->Hwnd()),
+                "both top-level factories completed MakeWindowAssociation");
+        Require(WindowHostFactoryAccess::TopLevelFactoryCountForCurrentThread() == baseFactoryCount + 2u, "per-top-level factory map holds both factories");
+        Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(first->Hwnd()) == 1u, "first top-level factory refcount is 1");
+        Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(second->Hwnd()) == 1u, "second top-level factory refcount is 1");
+
+        const HWND firstHwnd = first->Hwnd();
+        first.reset();
+        Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(firstHwnd) == 0u,
+                "detaching first top-level host releases its DXGI factory entry");
+        Require(WindowHostFactoryAccess::TopLevelFactoryCountForCurrentThread() == baseFactoryCount + 1u,
+                "second top-level factory remains active after first detaches");
+        InvalidateRect(second->Hwnd(), nullptr, FALSE);
+        PaintAttachedHostWindowNow(second->Hwnd());
+        Require(SUCCEEDED(second->Host().DebugGetLastPresentResult()), "second top-level host stays usable after first detaches");
+        const HWND secondHwnd = second->Hwnd();
+        second.reset();
+        Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(secondHwnd) == 0u,
+                "detaching last top-level host releases its DXGI factory entry");
+        Require(WindowHostFactoryAccess::TopLevelFactoryCountForCurrentThread() == baseFactoryCount, "per-top-level factory map returns to baseline");
+    }
+}
+
+void TestWindowHostPerTopLevelDxgiFactoryRefCountsChildHostsAcrossOwnersAndDetachOrders()
+{
+    using namespace DxUi;
+    const size_t baseFactoryCount = WindowHostFactoryAccess::TopLevelFactoryCountForCurrentThread();
+    TopLevelOwnerWindow ownerA;
+    TopLevelOwnerWindow ownerB;
+
+    auto childA1 = std::make_unique<ChildHostWindow>(ownerA.Hwnd(), 0, 0, 140, 160);
+    auto childA2 = std::make_unique<ChildHostWindow>(ownerA.Hwnd(), 150, 0, 140, 160);
+    auto childB1 = std::make_unique<ChildHostWindow>(ownerB.Hwnd(), 0, 0, 140, 160);
+
+    PopulateSimpleScene(childA1->Host(), L"Child A1");
+    PopulateSimpleScene(childA2->Host(), L"Child A2");
+    PopulateSimpleScene(childB1->Host(), L"Child B1");
+    PaintAttachedHostWindowNow(childA1->Hwnd());
+    PaintAttachedHostWindowNow(childA2->Hwnd());
+    PaintAttachedHostWindowNow(childB1->Hwnd());
+    Require(SUCCEEDED(childA1->Host().DebugGetLastPresentResult()), "child A1 presents");
+    Require(SUCCEEDED(childA2->Host().DebugGetLastPresentResult()), "child A2 presents");
+    Require(SUCCEEDED(childB1->Host().DebugGetLastPresentResult()), "child B1 presents");
+
+    IDXGISwapChain1* const swapA1 = WindowHostFactoryAccess::SwapChain(childA1->Host());
+    IDXGISwapChain1* const swapA2 = WindowHostFactoryAccess::SwapChain(childA2->Host());
+    IDXGISwapChain1* const swapB1 = WindowHostFactoryAccess::SwapChain(childB1->Host());
+    Require(swapA1 != nullptr && swapA2 != nullptr && swapB1 != nullptr, "all child hosts own usable swap chains");
+    IDXGIFactory2* const factoryA = WindowHostFactoryAccess::TopLevelFactoryForCurrentThread(ownerA.Hwnd());
+    IDXGIFactory2* const factoryB = WindowHostFactoryAccess::TopLevelFactoryForCurrentThread(ownerB.Hwnd());
+    Require(factoryA != nullptr && factoryB != nullptr && factoryA != factoryB, "WS_CHILD hosts under distinct top-level owners use distinct DXGI factories");
+    Require(WindowHostFactoryAccess::TopLevelFactoryHwnd(childA1->Host()) == ownerA.Hwnd(), "child A1 tracks owner A top-level HWND");
+    Require(WindowHostFactoryAccess::TopLevelFactoryHwnd(childA2->Host()) == ownerA.Hwnd(), "child A2 tracks owner A top-level HWND");
+    Require(WindowHostFactoryAccess::TopLevelFactoryHwnd(childB1->Host()) == ownerB.Hwnd(), "child B1 tracks owner B top-level HWND");
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerA.Hwnd()) == 2u, "owner A factory refcount is 2");
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerB.Hwnd()) == 1u, "owner B factory refcount is 1");
+    Require(WindowHostFactoryAccess::TopLevelFactoryAssociationAttemptsForCurrentThread(ownerA.Hwnd()) == 1u, "MakeWindowAssociation runs once for owner A");
+    Require(WindowHostFactoryAccess::TopLevelFactoryAssociationAttemptsForCurrentThread(ownerB.Hwnd()) == 1u, "MakeWindowAssociation runs once for owner B");
+    const HWND assocA = GetDxgiFactoryWindowAssociation(factoryA);
+    const HWND assocB = GetDxgiFactoryWindowAssociation(factoryB);
+    Require((assocA == nullptr || assocA == ownerA.Hwnd()) && (assocB == nullptr || assocB == ownerB.Hwnd()),
+            "GetWindowAssociation queries succeed on both top-level factories");
+
+    // Order 1: detach and reattach child A1 while child A2 stays live.
+    childA1->Detach();
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerA.Hwnd()) == 1u, "detaching child A1 drops owner A refcount to 1");
+    InvalidateRect(childA2->Hwnd(), nullptr, FALSE);
+    PaintAttachedHostWindowNow(childA2->Hwnd());
+    Require(SUCCEEDED(childA2->Host().DebugGetLastPresentResult()), "child A2 remains usable after child A1 detaches");
+
+    childA1->Attach();
+    PopulateSimpleScene(childA1->Host(), L"Child A1 Reattached");
+    PaintAttachedHostWindowNow(childA1->Hwnd());
+    Require(SUCCEEDED(childA1->Host().DebugGetLastPresentResult()), "reattached child A1 presents cleanly");
+    Require(WindowHostFactoryAccess::TopLevelFactoryForCurrentThread(ownerA.Hwnd()) == factoryA, "reattached child A1 reuses owner A live factory");
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerA.Hwnd()) == 2u, "reattached child A1 restores owner A refcount to 2");
+    Require(WindowHostFactoryAccess::TopLevelFactoryAssociationAttemptsForCurrentThread(ownerA.Hwnd()) == 1u,
+            "reattaching child A1 does not re-run MakeWindowAssociation");
+
+    // Order 2: detach child A2 first, verify child A1 remains usable, then recreate child A2 and tear down both.
+    childA2->Detach();
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerA.Hwnd()) == 1u, "detaching child A2 drops owner A refcount to 1");
+    InvalidateRect(childA1->Hwnd(), nullptr, FALSE);
+    PaintAttachedHostWindowNow(childA1->Hwnd());
+    Require(SUCCEEDED(childA1->Host().DebugGetLastPresentResult()), "child A1 remains usable after child A2 detaches");
+
+    childA2->Attach();
+    PopulateSimpleScene(childA2->Host(), L"Child A2 Recreated");
+    PaintAttachedHostWindowNow(childA2->Hwnd());
+    Require(SUCCEEDED(childA2->Host().DebugGetLastPresentResult()), "recreated child A2 presents cleanly");
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerA.Hwnd()) == 2u, "recreated child A2 restores owner A refcount to 2");
+
+    childA1.reset();
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerA.Hwnd()) == 1u, "destroying child A1 leaves refcount 1");
+    childA2.reset();
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerA.Hwnd()) == 0u,
+            "destroying last child under owner A releases owner A factory");
+    childB1.reset();
+    Require(WindowHostFactoryAccess::TopLevelFactoryRefCountForCurrentThread(ownerB.Hwnd()) == 0u,
+            "destroying last child under owner B releases owner B factory");
+    Require(WindowHostFactoryAccess::TopLevelFactoryCountForCurrentThread() == baseFactoryCount, "all per-top-level factories released back to baseline");
+}
+
+void TestWindowHostMakeWindowAssociationFailureSeparatesRecoverableFromDeviceLoss()
+{
+    using namespace DxUi;
+    AttachedHostWindow window;
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    PopulateSimpleScene(window.Host(), L"Association test");
+
+    // Recoverable MakeWindowAssociation failure keeps a usable swap chain without triggering device loss.
+    Require(PresentedFrameAccess::EnsureDeviceStackForTest(window.Host()), "initialize device resources before association check");
+    const uint64_t resourceGenBefore = window.Host().GetResourceGeneration();
+    window.Host().DebugSetNextSizeResourceFailureForTest(5u, E_FAIL);
+    PaintAttachedHostWindowNow(window.Hwnd());
+    IDXGISwapChain1* const swapAfterRecoverable = WindowHostFactoryAccess::SwapChain(window.Host());
+    Require(swapAfterRecoverable != nullptr, "recoverable MakeWindowAssociation refusal keeps swap chain");
+    Require(SUCCEEDED(window.Host().DebugGetLastPresentResult()), "recoverable MakeWindowAssociation refusal presents cleanly");
+    Require(window.Host().GetResourceGeneration() == resourceGenBefore && window.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u,
+            "recoverable MakeWindowAssociation refusal does not enter device-loss recovery");
+    Require(WindowHostFactoryAccess::TopLevelFactoryAssociationAttemptsForCurrentThread(window.Hwnd()) == 1u,
+            "MakeWindowAssociation attempt recorded for top-level window");
+    Require(! WindowHostFactoryAccess::TopLevelFactoryAssociatedForCurrentThread(window.Hwnd()), "recoverable refusal leaves top-level factory unassociated");
+    IDXGIFactory2* const recoverableFactory = WindowHostFactoryAccess::TopLevelFactoryForCurrentThread(window.Hwnd());
+    Require(GetDxgiFactoryWindowAssociation(recoverableFactory) == nullptr, "refused association leaves factory GetWindowAssociation null");
+
+    // Device-loss MakeWindowAssociation failure discards the swap chain and schedules recovery.
+    window.Host().DebugSetRecoveryRetryClockForTest(0u);
+    const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetRecoveryRetryClockForTest(std::nullopt); });
+    window.Host().DebugSimulateDeviceLoss();
+    window.Host().DebugSetNextSizeResourceFailureForTest(5u, DXGI_ERROR_DEVICE_REMOVED);
+    Require(UpdateWindow(window.Hwnd()) != FALSE, "device-loss MakeWindowAssociation attempt runs during paint");
+    Require(WindowHostFactoryAccess::SwapChain(window.Host()) == nullptr, "device-loss MakeWindowAssociation discards the swap chain");
+    Require(window.Host().GetResourceGeneration() > resourceGenBefore, "device-loss MakeWindowAssociation discards and bumps device resource generation");
+    Require(window.Host().DebugGetArmedRecoveryRetryDelayMs() == 16u, "device-loss MakeWindowAssociation arms recovery retry");
+
+    window.Host().DebugAdvanceRecoveryRetryClockForTest(16u);
+    Require(UpdateWindow(window.Hwnd()) != FALSE, "recovery retry paints after clearing association fault");
+    IDXGISwapChain1* const recoveredSwap = WindowHostFactoryAccess::SwapChain(window.Host());
+    Require(recoveredSwap != nullptr && SUCCEEDED(window.Host().DebugGetLastPresentResult()), "recovery retry creates a usable swap chain and presents");
+    Require(WindowHostFactoryAccess::TopLevelFactoryAssociatedForCurrentThread(window.Hwnd()),
+            "recovered swap chain completes MakeWindowAssociation for its top-level HWND");
+}
+
+void TestWindowHostAllocationFailureReportsAllocationCategoryOnce()
+{
+    Require(DxUiFailureTests::ExpectFatalChild(L"window-host-allocation"),
+            "std::bad_alloc escaping through WindowHost::HandleMessage reports once via FirstChanceContext");
+    Require(DxUiFailureTests::ExpectFatalChild(L"window-host-control-allocation"),
+            "checked Failure::FailAllocation inside WindowHost::HandleMessage reports Failure::Kind::Allocation once");
 }
 } // namespace
 
@@ -7889,6 +8275,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPartialPresentDisclosureChevronStaysInItsReach);
     DXUI_RUN_TEST(TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameAfterAnUnseenRelease);
+    DXUI_RUN_TEST(TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect);
+    DXUI_RUN_TEST(TestPartialPresentDeferredDamagePreservedAcrossRedrawSuppression);
     DXUI_RUN_TEST(TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation);
     DXUI_RUN_TEST(TestPartialPresentRandomCellSequencesMatchAModel);
     DXUI_RUN_TEST(TestPartialPresentTwoHostsOnOneThreadKeepTheirOwnImages);
@@ -8120,4 +8508,9 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestTextInputSyncOnceRefreshesTheCaretAfterARichCallbackScrolls);
     DXUI_RUN_TEST(TestTextInputSyncOnceSynchronizesAPasswordRevealChangeMadeAfterTheControlsSync);
     DXUI_RUN_TEST(TestTextInputSyncOnceSkipsWhenTheControlAlreadySynchronizedTheSameState);
+    DXUI_RUN_TEST(TestWindowHostPerTopLevelDxgiFactoryIsolatesTwoTopLevelHosts);
+    DXUI_RUN_TEST(TestWindowHostPerTopLevelDxgiFactoryRefCountsChildHostsAcrossOwnersAndDetachOrders);
+    DXUI_RUN_TEST(TestWindowHostMakeWindowAssociationFailureSeparatesRecoverableFromDeviceLoss);
+    DXUI_RUN_TEST(TestNativePanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint);
+    DXUI_RUN_TEST(TestWindowHostAllocationFailureReportsAllocationCategoryOnce);
 }

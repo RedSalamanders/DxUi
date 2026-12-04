@@ -336,3 +336,288 @@ void TestAccessibilityScrolledControlsEmbeddedOffscreenAgreesWithBounds()
                      "run the embedded scrolled form in a retained application STA");
     VerifyAll("embedded", observation);
 }
+
+void TestAccessibilityScrolledPasswordRevealButtonTracksClipAndOffscreen()
+{
+    const auto runCase = [](Hosting hosting)
+    {
+        std::unique_ptr<AttachedHostWindow> window;
+        GraphicsFixture graphics;
+        DxUi::EmbeddedHost view;
+        std::unique_ptr<EmbeddedUiaTest::Bridge> bridge;
+        DxUi::ControlHost* controls = nullptr;
+        uint64_t clockMs            = 10'000u;
+        if (hosting == Hosting::Window)
+        {
+            window   = std::make_unique<AttachedHostWindow>();
+            controls = &window->Host();
+            window->Host().DebugSetAnimationClockForTest(clockMs);
+        }
+        else
+        {
+            RequireSucceeded(graphics.Create(), "create WARP device for scrolled password reveal test");
+            std::shared_ptr<DxUi::GraphicsDevice> pool;
+            RequireSucceeded(DxUi::GraphicsDevice::Create(graphics.device.get(), pool), "create graphics pool for scrolled password reveal test");
+            DxUi::EmbeddedCallbacks callbacks{};
+            callbacks.context   = &clockMs;
+            callbacks.nowTickMs = [](void* ctx) noexcept { return *static_cast<const uint64_t*>(ctx); };
+            RequireSucceeded(view.Attach(std::move(pool), callbacks), "attach embedded scrolled password reveal view");
+            controls = &view.Controls();
+        }
+        const auto clearClock = wil::scope_exit([&]
+        {
+            if (window)
+                window->Host().DebugSetAnimationClockForTest(std::nullopt);
+        });
+
+        auto root    = std::make_unique<DxUi::Panel>();
+        auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+        scroll->SetBounds(D2D1::RectF(10.0f, 20.0f, 260.0f, 100.0f));
+        scroll->SetContentHeight(300.0f);
+        auto* field = scroll->AddChild<DxUi::TextField>(L"secret-token");
+        field->SetAccessibleName(L"Secret");
+        field->SetMasked(true);
+        field->SetPasswordRevealMode(DxUi::PasswordRevealMode::Peek);
+        field->SetBounds(D2D1::RectF(16.0f, 20.0f, 220.0f, 52.0f));
+        controls->SetRoot(std::move(root));
+        controls->SetFocusControl(field, false);
+        Require(field->IsPasswordRevealButtonVisibleForAccessibility(), "focused non-empty password field exposes reveal button");
+
+        const auto syncHost = [&]
+        {
+            clockMs += 200u;
+            if (window)
+            {
+                window->Host().DebugSetAnimationClockForTest(clockMs);
+                window->PumpMessages();
+            }
+            else
+            {
+                static_cast<void>(view.AdvanceAnimation(clockMs));
+                RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare scrolled password view");
+                RequireSucceeded(bridge->Update(), "publish scrolled password view");
+                bridge->Pump();
+            }
+        };
+        if (hosting == Hosting::Embedded)
+        {
+            RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare initial embedded password view");
+            bridge = std::make_unique<EmbeddedUiaTest::Bridge>(view, kWidth, kHeight);
+            RequireSucceeded(bridge->Attach(true, 0x5245'5645'414C'0001ull), "attach embedded password reveal UIA bridge");
+            bridge->Pump();
+        }
+        else
+            window->PumpMessages();
+
+        const HWND hwnd = window ? window->Hwnd() : bridge->Hwnd();
+        UiaTest::Client client(hwnd,
+                               {},
+                               [&]
+        {
+            if (window)
+                window->PumpMessages();
+            else
+                bridge->Pump();
+        });
+
+        const UiaTest::ElementId fieldEl = [&]
+        {
+            std::function<UiaTest::ElementId(UiaTest::ElementId)> findField = [&](UiaTest::ElementId parent) -> UiaTest::ElementId
+            {
+                for (const auto child : client.Children(parent))
+                {
+                    const auto info = client.Describe(child);
+                    if (info.controlType == UIA_EditControlTypeId && info.name == L"Secret")
+                        return child;
+                    if (const auto nested = findField(child); nested != 0u)
+                        return nested;
+                }
+                return 0u;
+            };
+            return findField(client.Root());
+        }();
+        Require(fieldEl != 0u, "password field appears in UIA tree");
+        const auto children = client.Children(fieldEl);
+        Require(children.size() == 1u, "focused password field exposes its reveal button child");
+        const UiaTest::ElementId revealEl = children.front();
+
+        const auto readRevealState = [&](bool& offscreen, bool& enabled, bool& isControl, bool& isContent, RECT& rect, std::wstring& name)
+        {
+            RequireSucceeded(client.Perform("read reveal button properties",
+                                            [&](UiaTest::Session& session)
+            {
+                IUIAutomationElement* const element = session.Get(revealEl);
+                if (! element)
+                    return E_INVALIDARG;
+                BOOL bOff = FALSE, bEn = FALSE, bCtrl = FALSE, bCont = FALSE;
+                BSTR bName = nullptr;
+                RETURN_IF_FAILED(element->get_CurrentIsOffscreen(&bOff));
+                RETURN_IF_FAILED(element->get_CurrentIsEnabled(&bEn));
+                RETURN_IF_FAILED(element->get_CurrentIsControlElement(&bCtrl));
+                RETURN_IF_FAILED(element->get_CurrentIsContentElement(&bCont));
+                RETURN_IF_FAILED(element->get_CurrentName(&bName));
+                const auto freeName = wil::scope_exit([&] { SysFreeString(bName); });
+                RETURN_IF_FAILED(element->get_CurrentBoundingRectangle(&rect));
+                offscreen = bOff != FALSE;
+                enabled   = bEn != FALSE;
+                isControl = bCtrl != FALSE;
+                isContent = bCont != FALSE;
+                name      = bName ? std::wstring(bName, SysStringLen(bName)) : std::wstring{};
+                return S_OK;
+            }),
+                             "read reveal button UIA state");
+        };
+
+        bool offscreen = false, enabled = false, isCtrl = false, isCont = false;
+        RECT initialRect{};
+        std::wstring revealName;
+        readRevealState(offscreen, enabled, isCtrl, isCont, initialRect, revealName);
+        Require(! offscreen && enabled && isCtrl && isCont && ! revealName.empty(), "visible reveal button is onscreen, enabled, content/control, and named");
+        Require(initialRect.right > initialRect.left && initialRect.bottom > initialRect.top, "visible reveal button has non-empty BoundingRectangle");
+
+        const int initialHeight       = initialRect.bottom - initialRect.top;
+        const D2D1_RECT_F revealDip   = field->GetPasswordRevealButtonAccessibilityRect();
+        const D2D1_RECT_F viewportDip = scroll->GetViewportRect();
+        const float partialOffset     = (revealDip.top - viewportDip.top) + (revealDip.bottom - revealDip.top) * 0.5f;
+        const float fullClipOffset    = (revealDip.bottom - viewportDip.top) + 4.0f;
+        scroll->SetScrollOffset(partialOffset);
+        syncHost();
+        RECT partialRect{};
+        readRevealState(offscreen, enabled, isCtrl, isCont, partialRect, revealName);
+        Require(! offscreen && enabled && isCtrl && isCont, "partially clipped reveal button stays onscreen and preserves enabled/content/control properties");
+        Require(partialRect.bottom > partialRect.top && (partialRect.bottom - partialRect.top) < initialHeight,
+                "partially clipped reveal button reports reduced clipped height");
+
+        // Scroll completely past the top clip.
+        scroll->SetScrollOffset(fullClipOffset);
+        syncHost();
+        RECT hiddenRect{};
+        readRevealState(offscreen, enabled, isCtrl, isCont, hiddenRect, revealName);
+        Require(offscreen && enabled && isCtrl && isCont,
+                "fully clipped reveal button reports IsOffscreen == true while preserving enabled/content/control properties");
+        Require(hiddenRect.left == 0 && hiddenRect.top == 0 && hiddenRect.right == 0 && hiddenRect.bottom == 0,
+                "fully clipped reveal button reports empty BoundingRectangle");
+        Require(client.Children(fieldEl).size() == 1u, "fully clipped reveal button stays reachable in UIA navigation");
+
+        // Scroll back into view.
+        scroll->SetScrollOffset(0.0f);
+        syncHost();
+        RECT restoredRect{};
+        readRevealState(offscreen, enabled, isCtrl, isCont, restoredRect, revealName);
+        Require(! offscreen && restoredRect.left == initialRect.left && restoredRect.top == initialRect.top && restoredRect.right == initialRect.right &&
+                    restoredRect.bottom == initialRect.bottom,
+                "restoring scroll returns reveal button to onscreen with original BoundingRectangle");
+    };
+
+    runCase(Hosting::Window);
+    RequireSucceeded(DxUiFailureTests::RunRetainedAccessibilitySta(
+                         [&]
+    {
+        DxUi::TestSupport::ScopedWindowActivationBlocker activation;
+        Require(activation.Start(), "embedded password reveal STA refuses activation");
+        runCase(Hosting::Embedded);
+    }),
+                     "run embedded scrolled password reveal case in retained STA");
+}
+
+void TestAccessibilityScrolledControlsRaiseBoundsAndOffscreenEventsWithCoalescing()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+
+    struct RecordedEventList final
+    {
+        std::vector<long> ids;
+        static void Record(const DxUi::AccessibilityRaisedEventForTest& event, void* ctx) noexcept
+        {
+            if (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property)
+                static_cast<RecordedEventList*>(ctx)->ids.push_back(event.id);
+        }
+    };
+
+    // 1. No listening client -> zero extra UIA event work on scroll.
+    {
+        DxUi::DebugSetAccessibilitySystemListenersForTest(false);
+        RecordedEventList recorded;
+        DxUi::DebugSetAccessibilityEventRecorderForTest(&RecordedEventList::Record, &recorded);
+        const auto clearRec = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+
+        AttachedHostWindow window;
+        auto root    = std::make_unique<DxUi::Panel>();
+        auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+        scroll->SetBounds(D2D1::RectF(8.0f, 8.0f, 220.0f, 88.0f));
+        scroll->SetContentHeight(300.0f);
+        auto* field = scroll->AddChild<DxUi::TextField>(L"val");
+        field->SetBounds(D2D1::RectF(12.0f, 12.0f, 180.0f, 44.0f));
+        window.Host().SetRoot(std::move(root));
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages();
+
+        scroll->SetScrollOffset(120.0f);
+        window.PumpMessages();
+        Require(recorded.ids.empty(), "scroll raises zero UIA events when no client listens");
+    }
+
+    // 2. Listening client -> burst scroll coalesces via geometryMarks + raises BoundingRectangle & IsOffscreen once settled.
+    {
+        DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+        RecordedEventList recorded;
+        DxUi::DebugSetAccessibilityEventRecorderForTest(&RecordedEventList::Record, &recorded);
+        const auto clearRec = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+
+        AttachedHostWindow window;
+        auto root    = std::make_unique<DxUi::Panel>();
+        auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+        scroll->SetBounds(D2D1::RectF(8.0f, 8.0f, 220.0f, 88.0f));
+        scroll->SetContentHeight(300.0f);
+        auto* field = scroll->AddChild<DxUi::TextField>(L"secret");
+        field->SetAccessibleName(L"Pin");
+        field->SetMasked(true);
+        field->SetPasswordRevealMode(DxUi::PasswordRevealMode::Peek);
+        field->SetBounds(D2D1::RectF(12.0f, 12.0f, 180.0f, 44.0f));
+        window.Host().SetRoot(std::move(root));
+        window.Host().SetFocusControl(field, false);
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages();
+
+        // Prime initial snapshot & event baseline by setting a held clock and triggering an interested root query.
+        UiaTest::Client client(window.Hwnd(), {}, [&window] { window.PumpMessages(); });
+        window.PumpMessages();
+        const uint64_t t0 = GetTickCount64() + 900'000u;
+        window.Host().DebugSetAnimationClockForTest(t0);
+        const auto clearClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+        // Trigger a recent geometry baseline at t0.
+        field->SetBounds(D2D1::RectF(12.0f, 13.0f, 180.0f, 45.0f));
+        window.PumpMessages();
+        recorded.ids.clear();
+
+        // Burst 3 scroll offsets within 100ms deferral window -> coalesced, not published on each intermediate step.
+        const DxUi::Detail::WorkCounterScope burstScope;
+        window.Host().DebugSetAnimationClockForTest(t0 + 10u);
+        scroll->SetScrollOffset(16.0f);
+        window.PumpMessages();
+        window.Host().DebugSetAnimationClockForTest(t0 + 20u);
+        scroll->SetScrollOffset(32.0f);
+        window.PumpMessages();
+        window.Host().DebugSetAnimationClockForTest(t0 + 30u);
+        scroll->SetScrollOffset(100.0f);
+        window.PumpMessages();
+        Require(burstScope.Delta().accessibility.geometryPublicationsDeferred >= 1u, "scroll bursts coalesce through DeferGeometryOnlyPublication");
+
+        // Advance past deferral interval and settle.
+        window.Host().DebugSetAnimationClockForTest(t0 + 160u);
+        static_cast<void>(window.Host().DebugAnimationTickForTest(t0 + 160u));
+        window.PumpMessages();
+
+        const bool sawBounds    = std::ranges::find(recorded.ids, UIA_BoundingRectanglePropertyId) != recorded.ids.end();
+        const bool sawOffscreen = std::ranges::find(recorded.ids, UIA_IsOffscreenPropertyId) != recorded.ids.end();
+        Require(sawBounds && sawOffscreen, "settled scroll raises BoundingRectangle and IsOffscreen property events");
+
+        // Replacing root stops/rejects any stale subsequent update cleanly.
+        recorded.ids.clear();
+        window.Host().SetRoot(std::make_unique<DxUi::Panel>());
+        window.PumpMessages();
+        Require(std::ranges::find(recorded.ids, UIA_BoundingRectanglePropertyId) == recorded.ids.end(),
+                "root replacement clears previous scrolled controls without stale bounds events");
+    }
+}

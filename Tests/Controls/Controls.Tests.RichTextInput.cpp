@@ -1,5 +1,6 @@
 #include "Controls.Tests.RichTextInput.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls/DxUi.RichSourceWindow.h"
 #include "EmbeddedTextClient.h"
 #include "GraphicsFixture.h"
 #include "RichImageLoader.h"
@@ -9,6 +10,7 @@
 #include "Support.Tests.RichImagePaths.h"
 #include "Support.Tests.RichImageResources.h"
 #include "Support.Tests.RichTextStateReplacement.h"
+#include "Support/WorkCounters.h"
 #include <DxUi/Embedded.h>
 #include <DxUi/Failure.h>
 #include <DxUi/FileDrop.h>
@@ -1985,8 +1987,83 @@ void TestRichTextEmbeddedLocalizedServiceCommit()
     RichTextStateReplacementTests::Service(*editor, view.Controls(), Require);
     Require(! view.Controls().GetHwnd(), "localized embedded service commit creates no control HWND");
 }
+void TestRichSourceWindowHomeEndAreBoundedAndMatchWholeDocument()
+{
+    using namespace DxUi::RichText::Detail;
+
+    std::wstring longDocument;
+    longDocument.reserve(72'000u);
+    longDocument.append(L"# **First heading**\r\n");
+    longDocument.append(L"```cpp\nint start = 0;\n```\r");
+    longDocument.append(L"# \n# \r\n# **a**\n# \r");
+    for (unsigned i = 0u; i < 1'200u; ++i)
+    {
+        if ((i % 40u) == 0u)
+            longDocument.append(L"```text\nblock line\n```\n");
+        else if ((i % 13u) == 0u)
+            longDocument.append(L"# \n");
+        else
+            longDocument.append(L"Body *italic* **bold** `code` line paragraph text.\r\n");
+    }
+    longDocument.append(L"# \r");
+    longDocument.append(L"```cpp\nint tail = 1;\n```\r\n");
+    longDocument.append(L"Trailing *end* **mark**\r");
+
+    std::vector<std::wstring> cases;
+    cases.push_back(longDocument);
+    cases.push_back(L"# **only-heading**\r# ");
+    cases.push_back(L"# \r\n**");
+    cases.push_back(L"lead\r# hidden-cr-seam\ntail\r# ");
+
+    for (size_t caseIndex = 0u; caseIndex < cases.size(); ++caseIndex)
+    {
+        const std::wstring& text = cases[caseIndex];
+        Document document(text);
+        const auto snapshot = document.Snapshot();
+        const auto full     = Project(snapshot, document.Revision(), ViewMode::Rich);
+
+        std::vector<size_t> carets{0u, text.size()};
+        if (text.size() > 64u)
+        {
+            carets.push_back(24u);
+            carets.push_back(text.size() / 2u);
+            carets.push_back(text.size() - 24u);
+        }
+        if (const size_t emptyMarker = text.find(L"# \r\n# "); emptyMarker != std::wstring::npos)
+            carets.push_back(emptyMarker + 2u);
+        if (const size_t fence = text.find(L"int tail = 1;"); fence != std::wstring::npos)
+            carets.push_back(fence + 4u);
+
+        for (const size_t rawCaret : carets)
+        {
+            size_t caret = (std::min)(rawCaret, text.size());
+            while (caret > 0u && ! snapshot.IsBoundary(caret))
+                --caret;
+            for (const auto operation : {SourceWindowOperation::Home, SourceWindowOperation::End})
+            {
+                const size_t display  = operation == SourceWindowOperation::Home ? 0u : full.text.size();
+                const bool trailing   = operation == SourceWindowOperation::End;
+                const size_t expected = full.ToSource(display, trailing);
+
+                const DxUi::Detail::WorkCounterScope scope;
+                const auto actual = RichSourceWindowRange(snapshot, caret, operation);
+                const auto delta  = scope.Delta();
+                Require((trailing ? actual.last : actual.first) == expected,
+                        "DX-04 bounded RichSourceWindow Home/End preserves whole-document caret mapping and affinity");
+                if (caseIndex == 0u)
+                {
+                    Require(delta.rich.markdownLexicalUnitsScanned < text.size() / 2u,
+                            "DX-04 RichSourceWindow Home/End scans a bounded edge window instead of the whole document");
+                    Require(delta.rich.displayUnitsWritten < text.size() / 2u, "DX-04 RichSourceWindow Home/End projects only a bounded edge window");
+                }
+            }
+        }
+    }
+}
+
 void RunRichTextInputTests()
 {
+    DXUI_RUN_TEST(TestRichSourceWindowHomeEndAreBoundedAndMatchWholeDocument);
     ScopedNonActivatingTestWindows nonActivating;
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     Require(SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE, "rich input fixtures initialize or borrow a COM apartment for WIC");

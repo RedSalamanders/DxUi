@@ -1310,6 +1310,55 @@ __declspec(noinline) static void TestEmbeddedUpdateRefusesSameTargetPublicationD
 }
 #endif
 
+__declspec(noinline) static void TestEmbeddedScrolledControlsAndPasswordRevealRaiseBoundsAndOffscreen(GraphicsFixture& gpu)
+{
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(8.0f, 8.0f, 248.0f, 88.0f));
+    scroll->SetContentHeight(260.0f);
+    auto* field = scroll->AddChild<DxUi::TextField>(L"pass-word");
+    field->SetAccessibleName(L"SecretBox");
+    field->SetMasked(true);
+    field->SetPasswordRevealMode(DxUi::PasswordRevealMode::Peek);
+    field->SetBounds(D2D1::RectF(12.0f, 12.0f, 200.0f, 44.0f));
+
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "embedded scrolled UIA graphics");
+    DxUi::EmbeddedHost view;
+    Hr(view.Attach(std::move(graphics), StoppedTestClock()), "attach embedded scrolled UIA host");
+    view.Controls().SetRoot(std::move(root));
+    view.Controls().SetFocusControl(field, false);
+    Hr(view.Prepare(320, 160, 96.0f), "prepare embedded scrolled UIA host");
+
+    EmbeddedUiaTest::Bridge bridge(view, 320, 160);
+    Hr(bridge.Attach(true, 0x5343'524F'4C4C'0002ull), "attach embedded scrolled UIA bridge");
+    UiaTest::Subscription subscription;
+    subscription.properties = {UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId};
+    EmbeddedClientWalk walk(bridge, std::move(subscription));
+
+    // Scroll field + reveal button offscreen (below top clip) and verify events reach the subscribed client.
+    scroll->SetScrollOffset(120.0f);
+    Hr(view.Prepare(320, 160, 96.0f), "prepare after embedded scroll offscreen");
+    Hr(bridge.Update(true), "publish after embedded scroll offscreen");
+    walk.Expect(walk.client.WaitForEvent(
+                    [](const UiaTest::HeardEvent& event)
+    {
+        return event.kind == UiaTest::EventKind::Property && event.id == UIA_IsOffscreenPropertyId && event.controlType == UIA_EditControlTypeId &&
+               event.name == L"SecretBox";
+    }),
+                "subscribed client receives IsOffscreen change for scrolled control");
+    walk.Expect(walk.client.WaitForEvent([](const UiaTest::HeardEvent& event)
+    { return event.kind == UiaTest::EventKind::Property && event.id == UIA_IsOffscreenPropertyId && event.controlType == UIA_ButtonControlTypeId; }),
+                "subscribed client receives IsOffscreen change for scrolled password reveal button");
+    walk.Expect(walk.client.WaitForEvent(
+                    [](const UiaTest::HeardEvent& event)
+    {
+        return event.kind == UiaTest::EventKind::Property && event.id == UIA_BoundingRectanglePropertyId && event.controlType == UIA_EditControlTypeId &&
+               event.name == L"SecretBox";
+    }),
+                "subscribed client receives BoundingRectangle change for scrolled control");
+}
+
 __declspec(noinline) static void TestEmbeddedUiaEventHarness(GraphicsFixture& gpu)
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -1331,4 +1380,5 @@ __declspec(noinline) static void TestEmbeddedUiaEventHarness(GraphicsFixture& gp
     TestEmbeddedSelectionEventsEndWhenTheViewLeavesWhileTheyAreRaised(gpu);
     TestEmbeddedRowFocusChangesReachSubscribedClient(gpu);
     TestEmbeddedRangeMetadataChangesWakeAndReachSubscribedClient(gpu);
+    TestEmbeddedScrolledControlsAndPasswordRevealRaiseBoundsAndOffscreen(gpu);
 }

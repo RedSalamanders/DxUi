@@ -318,20 +318,32 @@ inline TextElementRange RichSourceWindowRange(const SourceSnapshot& source, size
 {
     const auto length = source.Length();
     caret             = (std::min)(caret, length);
-    const auto line   = SourceLineStart(source, caret);
-    auto first        = line ? SourceLineStart(source, line - 1u) : 0u;
-    auto last         = SourceLineEnd(source, caret);
-    if (last < length)
-        last = SourceLineEnd(source, last);
+    size_t first      = 0u;
+    size_t last       = length;
     if (operation == SourceWindowOperation::Home)
-        first = 0u;
-    if (operation == SourceWindowOperation::End)
-        last = length;
+    {
+        last = SourceLineEnd(source, 0u);
+        if (last < length)
+            last = SourceLineEnd(source, last);
+    }
+    else if (operation == SourceWindowOperation::End)
+    {
+        const auto endLine = SourceLineStart(source, length);
+        first              = endLine ? SourceLineStart(source, endLine - 1u) : 0u;
+    }
+    else
+    {
+        const auto line = SourceLineStart(source, caret);
+        first           = line ? SourceLineStart(source, line - 1u) : 0u;
+        last            = SourceLineEnd(source, caret);
+        if (last < length)
+            last = SourceLineEnd(source, last);
+    }
     for (;;)
     {
         const auto projection = ProjectRichSourceWindow(source.Slice(first, last));
-        const auto position   = projection->ToDisplay(caret - first);
-        const auto& text      = projection->text;
+        const auto position = (operation == SourceWindowOperation::Home || operation == SourceWindowOperation::End) ? 0u : projection->ToDisplay(caret - first);
+        const auto& text    = projection->text;
         TextElementRange display{};
         switch (operation)
         {

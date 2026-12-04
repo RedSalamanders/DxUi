@@ -1270,6 +1270,119 @@ __declspec(noinline) static void TestPreparationCallbacksCanRetireRoot(GraphicsF
     }
 }
 
+__declspec(noinline) static void TestEmbeddedPanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint(GraphicsFixture& gpu)
+{
+    using namespace DxUi;
+    struct Tracker final
+    {
+        size_t child0Paint   = 0u;
+        size_t child0Overlay = 0u;
+        size_t child1Paint   = 0u;
+        size_t child1Overlay = 0u;
+        bool aliveInCallback = false;
+        bool destroyed       = false;
+        std::function<void()> onPaint;
+    };
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+    class TrackedEmbeddedRoot final : public Panel
+    {
+    public:
+        explicit TrackedEmbeddedRoot(Tracker& tracker) noexcept : _tracker(&tracker)
+        {
+        }
+        ~TrackedEmbeddedRoot() override
+        {
+            _tracker->destroyed = true;
+        }
+
+    private:
+        Tracker* _tracker = nullptr;
+    };
+
+    class TrackedEmbeddedChild final : public Control
+    {
+    public:
+        TrackedEmbeddedChild(Tracker& tracker, bool first) noexcept : _tracker(&tracker), _first(first)
+        {
+        }
+        void Paint(ControlHost&) const override
+        {
+            if (_first)
+            {
+                ++_tracker->child0Paint;
+                if (auto cb = std::move(_tracker->onPaint))
+                {
+                    cb();
+                    _tracker->aliveInCallback = ! _tracker->destroyed;
+                }
+            }
+            else
+            {
+                ++_tracker->child1Paint;
+            }
+        }
+        void PaintOverlay(ControlHost&) const override
+        {
+            if (_first)
+                ++_tracker->child0Overlay;
+            else
+                ++_tracker->child1Overlay;
+        }
+
+    private:
+        Tracker* _tracker = nullptr;
+        bool _first       = false;
+    };
+#pragma warning(pop)
+
+    std::shared_ptr<GraphicsDevice> graphics;
+    Hr(GraphicsDevice::Create(gpu.device.get(), graphics), "graphics for embedded panel retirement tests");
+    for (const bool replaceRoot : {false, true})
+    {
+        Tracker tracker;
+        EmbeddedHost view;
+        Hr(view.Attach(graphics, StoppedTestClock()), "attach embedded panel retirement view");
+        auto root    = std::make_unique<TrackedEmbeddedRoot>(tracker);
+        auto* scroll = root->AddChild<ScrollPanel>();
+        scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 160.0f));
+        scroll->SetContentHeight(400.0f);
+        auto* child0 = scroll->AddChild<TrackedEmbeddedChild>(tracker, true);
+        auto* child1 = scroll->AddChild<TrackedEmbeddedChild>(tracker, false);
+        child0->SetBounds(D2D1::RectF(8.0f, 8.0f, 140.0f, 40.0f));
+        child1->SetBounds(D2D1::RectF(8.0f, 48.0f, 140.0f, 80.0f));
+        tracker.onPaint = [&]
+        {
+            if (replaceRoot)
+            {
+                auto next = std::make_unique<Panel>();
+                next->AddChild<Label>(L"Next")->SetBounds(D2D1::RectF(8.0f, 8.0f, 120.0f, 36.0f));
+                view.Controls().SetRoot(std::move(next));
+            }
+            else
+            {
+                view.Detach();
+            }
+        };
+        view.Controls().SetRoot(std::move(root));
+        Check(view.Prepare(320, 160) == E_ABORT, "embedded Prepare aborts cleanly when child 0 detaches or replaces root");
+        Check(tracker.child0Paint == 1u && tracker.aliveInCallback && tracker.destroyed,
+              "embedded old root stayed alive through EndDraw unwind and was retired afterward");
+        Check(tracker.child1Paint == 0u && tracker.child0Overlay == 0u && tracker.child1Overlay == 0u,
+              "embedded panel stops dispatching later siblings and overlays after detach or root replacement");
+        if (! replaceRoot)
+        {
+            Hr(view.Attach(graphics, StoppedTestClock()), "reattach embedded view after paint-time detach");
+            auto next = std::make_unique<Panel>();
+            next->AddChild<Label>(L"Recovered")->SetBounds(D2D1::RectF(8.0f, 8.0f, 120.0f, 36.0f));
+            view.Controls().SetRoot(std::move(next));
+        }
+        Hr(view.Prepare(320, 160), "prepare replacement embedded frame cleanly");
+        gpu.Bind();
+        Hr(view.Composite(gpu.context.get(), gpu.Viewport()), "composite replacement embedded frame cleanly");
+    }
+}
+
 __declspec(noinline) static void TestPageReplacementDuringPaintDefersBoundsUntilPreparation(GraphicsFixture& gpu)
 {
     struct State final
@@ -1920,6 +2033,7 @@ __declspec(noinline) static int RunFunctionalTests()
         GridGlyphRunTests::TestGridSceneGlyphRunCells(gpu);
         GridGlyphRunTests::TestGridGlyphRunCellsAtTheTextLayoutEntryLimit(gpu);
         GridGlyphRunTests::TestFx9GlyphRunCells();
+        GridGlyphRunTests::TestGridTransformedAndRtlPrefixSafety(gpu);
         return 0;
     }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-incremental-parity")
@@ -2338,6 +2452,7 @@ __declspec(noinline) static int RunFunctionalTests()
         TextHistoryTests::TestTextHistoryBudgetEvictsOldestFirst();
         TextHistoryTests::TestImeCommitIsOneUndoStep();
         TextHistoryTests::TestFx7AndFx2TextHistoryGate();
+        TextHistoryTests::TestTextHistoryReopenAndMergeBounds();
         return 0;
     }
     // The FX5 receipt of the performance fixture framework, which carries the W0.3 memory fields (WARP or hardware).
@@ -2542,6 +2657,24 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-caret-flip-regions")
     {
         CaretFlipRegionTests::Run(gpu);
+        return 0;
+    }
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-embedded-uia")
+    {
+        TestEmbeddedUiaEventHarness(gpu);
+        return 0;
+    }
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-remediation-embedded")
+    {
+        {
+            DxUi::EmbeddedHost invalidAttach;
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "create graphics for DX-06 Attach check");
+            Check(invalidAttach.Attach(graphics, {}) == E_INVALIDARG, "DX-06 EmbeddedHost::Attach rejects null animation clock");
+            Check(invalidAttach.Attach(nullptr, StoppedTestClock()) == E_INVALIDARG, "DX-06 EmbeddedHost::Attach rejects null graphics device");
+        }
+        TestRetainedRichTextNullBrushesAndRecovery(gpu);
+        TestEmbeddedPanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint(gpu);
         return 0;
     }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-rich-incremental-preparation")
@@ -3085,8 +3218,10 @@ __declspec(noinline) static int RunFunctionalTests()
     TestEmbeddedRichGeometryReuseAndRetirement(gpu);
     TestRetainedRichTextSchedulingCanRetireOwner(gpu);
     TestRetainedRichTextFailedPreparation(gpu);
+    TestRetainedRichTextNullBrushesAndRecovery(gpu);
     TestRetainedRichTextUiaRangeAllocationBudget(gpu);
     TestPreparationCallbacksCanRetireRoot(gpu);
+    TestEmbeddedPanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint(gpu);
     TestHiddenViewReleasesGridLayouts(gpu);
     TestEmbeddedMultilineGridFrenchCells(gpu);
     TestPointerGesturesOnPaintDirtyView(gpu);

@@ -3090,6 +3090,35 @@ void TestFx12FormLayoutBuildAndLayoutCost()
         view.Controls().SetRoot(nullptr);
     }
 }
+
+void TestMeasureCacheBoundedRetentionAcrossDistinctConstraints()
+{
+    ControlHost host;
+    auto root   = std::make_unique<Panel>();
+    auto* label = root->AddChild<Label>(L"A wrapped label measured at many distinct widths to exercise measure cache eviction");
+    label->SetMultiline(true);
+    auto* button = root->AddChild<Button>(L"Action");
+    host.SetRoot(std::move(root));
+
+    for (unsigned step = 0u; step < 64u; ++step)
+    {
+        const float width  = 60.0f + static_cast<float>(step) * 7.5f;
+        const float height = 40.0f + static_cast<float>(step % 7u) * 11.0f;
+        LayoutConstraints constraints;
+        constraints.maximumWidthDip  = width;
+        constraints.maximumHeightDip = height;
+        DesiredSize measured{};
+        RequireSucceeded(label->Measure({host}, constraints, measured), "wrapped label measurement at distinct constraints");
+        RequireSucceeded(button->Measure({host}, constraints, measured), "button measurement at distinct constraints");
+    }
+
+    const size_t labelEntries  = ControlModelQueryAccess::MeasureCacheEntries(*label);
+    const size_t buttonEntries = ControlModelQueryAccess::MeasureCacheEntries(*button);
+    Require(labelEntries > 0u && labelEntries <= 4u && ControlModelQueryAccess::MeasureCacheBytes(*label) <= 160u,
+            "DX-05 maximum-dependent MeasureCache retains at most 4 slots (160 B)");
+    Require(buttonEntries > 0u && buttonEntries <= 4u && ControlModelQueryAccess::MeasureCacheBytes(*button) <= 160u,
+            "DX-05 MeasureCache retention stays bounded across distinct width/height probes");
+}
 } // namespace
 
 void RunIntrinsicLayoutTests()
@@ -3143,6 +3172,7 @@ void RunIntrinsicLayoutTests()
     DXUI_RUN_TEST(TestFx10MeasureCacheRunsNoMeasureForAnUnchangedKey);
     DXUI_RUN_TEST(TestFx12MeasureCacheRunsNoMeasureForAnUnchangedKey);
     DXUI_RUN_TEST(TestFx12FormLayoutBuildAndLayoutCost);
+    DXUI_RUN_TEST(TestMeasureCacheBoundedRetentionAcrossDistinctConstraints);
     // The verification test breaks the rule on purpose once; nothing else may.
     const auto mismatches = verification.Delta().layout.measureCacheVerifyMismatches;
     PrintLine(std::format("    [W6.2] measure-cache verification {}: {} mismatches\n", verified ? "on" : "unavailable in this build", mismatches));

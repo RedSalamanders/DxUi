@@ -1736,6 +1736,10 @@ void TextField::SetCaretColor(std::optional<D2D1_COLOR_F> caretColor) noexcept
 
 void TextField::SetHorizontalTextPadding(float leftDip, float rightDip) noexcept
 {
+    if (! std::isfinite(leftDip) || ! std::isfinite(rightDip))
+    {
+        return;
+    }
     Assign(std::tie(_hasExplicitHorizontalTextPadding, _textPaddingLeftDip, _textPaddingRightDip),
            std::tuple<bool, float, float>(true, std::max(0.0f, leftDip), std::max(0.0f, rightDip)),
            Affects::Layout | Affects::Paint,
@@ -1750,6 +1754,10 @@ void TextField::SetHorizontalTextPadding(float leftDip, float rightDip) noexcept
 
 void TextField::SetVerticalTextPadding(float topDip, float bottomDip) noexcept
 {
+    if (! std::isfinite(topDip) || ! std::isfinite(bottomDip))
+    {
+        return;
+    }
     Assign(std::tie(_hasExplicitVerticalTextPadding, _textPaddingTopDip, _textPaddingBottomDip),
            std::tuple<bool, float, float>(true, std::max(0.0f, topDip), std::max(0.0f, bottomDip)),
            Affects::Layout | Affects::Paint,

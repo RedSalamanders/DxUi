@@ -2361,4 +2361,58 @@ void DrawSingleLineSelectionWithLayout(ControlHost& host,
     const ControlHost& host, const Control& control, std::pair<size_t, size_t> range, float bottomInsetDip, float thicknessDip);
 [[nodiscard]] std::vector<D2D1_RECT_F> BuildNativeCompositionUnderlineRects(const ControlHost& host, const Control& control, bool conversionTarget);
 void DrawTextInputUnderlineRects(ControlHost& host, const std::vector<D2D1_RECT_F>& underlineRects, const D2D1_COLOR_F& color) noexcept;
+
+struct WindowHostFactoryAccess final
+{
+    [[nodiscard]] static IDXGISwapChain1* SwapChain(const ControlHost& host) noexcept;
+    [[nodiscard]] static IDXGIFactory2* TopLevelFactoryForCurrentThread(HWND topLevelHwnd) noexcept;
+    [[nodiscard]] static HWND TopLevelFactoryHwnd(const ControlHost& host) noexcept;
+    [[nodiscard]] static size_t TopLevelFactoryCountForCurrentThread() noexcept;
+    [[nodiscard]] static uint32_t TopLevelFactoryRefCountForCurrentThread(HWND topLevelHwnd) noexcept;
+    [[nodiscard]] static uint32_t TopLevelFactoryAssociationAttemptsForCurrentThread(HWND topLevelHwnd) noexcept;
+    [[nodiscard]] static bool TopLevelFactoryAssociatedForCurrentThread(HWND topLevelHwnd) noexcept;
+};
+
+struct PaintTreeAccess final
+{
+    struct Scope final
+    {
+        ControlHost* host                                = nullptr;
+        ControlHost::ActivePaintTreeFrame* previousFrame = nullptr;
+        ControlHost::ActivePaintTreeFrame frame{};
+
+        explicit Scope(ControlHost& targetHost) noexcept : host(&targetHost)
+        {
+            frame.root                  = targetHost._root.get();
+            frame.attachmentRevision    = targetHost._paintAttachmentEpoch;
+            frame.interactionRevision   = targetHost._interactionRevision;
+            frame.previous              = targetHost._activePaintTree;
+            previousFrame               = targetHost._activePaintTree;
+            targetHost._activePaintTree = &frame;
+        }
+
+        ~Scope() noexcept
+        {
+            if (host && host->_activePaintTree == &frame)
+            {
+                host->_activePaintTree = previousFrame;
+            }
+        }
+
+        Scope(const Scope&)            = delete;
+        Scope& operator=(const Scope&) = delete;
+    };
+
+    [[nodiscard]] static bool IsCurrent(const ControlHost& host) noexcept
+    {
+        const auto* const frame = host._activePaintTree;
+        return ! frame || (host._root.get() == frame->root && host._paintAttachmentEpoch == frame->attachmentRevision &&
+                           host._interactionRevision == frame->interactionRevision);
+    }
+
+    static void AdvanceAttachmentEpoch(ControlHost& host) noexcept
+    {
+        ++host._paintAttachmentEpoch;
+    }
+};
 } // namespace DxUi

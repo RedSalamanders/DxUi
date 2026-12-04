@@ -796,5 +796,79 @@ static void TestRichImageRasterFailureAndBudgets()
     geometry.Begin(write.get(), maximum, options, drawing.get(), {++epoch, epoch}, resources.Snapshot(), target.get());
     Hr(finish(), "complete native image raster preparation");
     Check(calls.uploads == unsupportedBefore + 2u, "new resource key retries and recovers the image upload");
+    {
+        // DX-05: CreateSvgDocument returning DXGI_ERROR_DEVICE_REMOVED must propagate as device loss
+        // (preserving prior complete geometry without rejecting the SVG image), and retry cleanly after recovery.
+        NativeWorkTests::Direct2DWork svgWork;
+        wil::com_ptr_nothrow<ID3D11Device> d3d;
+        wil::com_ptr_nothrow<ID3D11DeviceContext> d3dContext;
+        Hr(D3D11CreateDevice(
+               nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, d3d.put(), nullptr, d3dContext.put()),
+           "create WARP D3D11 device for SVG device-loss test");
+        wil::com_ptr_nothrow<IDXGIDevice> dxgiDevice;
+        Hr(d3d->QueryInterface(IID_PPV_ARGS(dxgiDevice.put())), "query DXGI device for SVG device-loss test");
+
+        wil::com_ptr_nothrow<ID2D1Factory1> rawFactory;
+        D2D1_FACTORY_OPTIONS factoryOptions{};
+        Hr(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &factoryOptions, reinterpret_cast<void**>(rawFactory.put())),
+           "create D2D factory for SVG device-loss test");
+        wil::com_ptr_nothrow<ID2D1Factory1> countingFactory;
+        countingFactory.attach(new NativeWorkTests::CountingFactory(rawFactory.get(), svgWork));
+        wil::com_ptr_nothrow<ID2D1Device> svgDevice;
+        Hr(countingFactory->CreateDevice(dxgiDevice.get(), svgDevice.put()), "create wrapped D2D device for SVG device-loss test");
+        wil::com_ptr_nothrow<ID2D1DeviceContext> svgTarget;
+        Hr(svgDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, svgTarget.put()), "create wrapped D2D context for SVG test");
+
+        constexpr std::string_view svgXml = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><rect width='20' height='20' fill='red'/></svg>";
+        std::shared_ptr<const RichImage> svgImage;
+        Hr(RichImage::CreateSvg(20u, 20u, std::as_bytes(std::span(svgXml)), svgImage), "create immutable SVG for device-loss test");
+
+        const auto svgDoc   = RichImageResourceTests::Semantic(L"![vector](shape.svg)\n");
+        const auto baseline = RichImageResourceTests::Semantic(L"plain paragraph\n");
+        RichImageResources svgResources;
+        svgResources.SetSvgImagesEnabled(true);
+        svgResources.Begin(svgDoc, L"C:\\docs\\svg.md", 1u, 1u);
+        while (! svgResources.Advance())
+        {
+        }
+        std::vector<RichImageRequest> svgJobs(0u);
+        svgResources.Take(svgJobs);
+        Check(svgJobs.size() == 1u && svgResources.Complete(svgJobs[0], svgImage), "complete SVG resource request");
+        svgResources.Publish();
+
+        PreparedSemanticGeometry svgGeometry;
+        svgGeometry.Begin(write.get(), baseline, options, countingFactory.get(), {1u, 1u}, nullptr, svgTarget.get());
+        while (svgGeometry.Pending())
+        {
+            const auto step = svgGeometry.Advance({1u, 8u});
+            Check(step.status != LayoutPreparationStatus::Failed, "baseline preparation succeeds before SVG device loss");
+        }
+        const auto priorGeneration = svgGeometry.Generation();
+
+        svgWork.nextCreateSvgDocumentFailure = DXGI_ERROR_DEVICE_REMOVED;
+        svgGeometry.Begin(write.get(), svgDoc, options, countingFactory.get(), {2u, 2u}, svgResources.Snapshot(), svgTarget.get());
+        HRESULT observedSvgFailure = S_OK;
+        while (svgGeometry.Pending())
+        {
+            const auto step = svgGeometry.Advance({1u, 8u});
+            if (step.status == LayoutPreparationStatus::Failed)
+            {
+                observedSvgFailure = step.result;
+                break;
+            }
+        }
+        Check(observedSvgFailure == DXGI_ERROR_DEVICE_REMOVED && svgGeometry.Ready() && ! svgGeometry.Pending() &&
+                  svgGeometry.Generation() == priorGeneration && &svgGeometry.Document() == baseline.get(),
+              "DX-05 SVG CreateSvgDocument DXGI_ERROR_DEVICE_REMOVED propagates instead of rejecting and preserves prior geometry");
+
+        svgGeometry.Begin(write.get(), svgDoc, options, countingFactory.get(), {3u, 3u}, svgResources.Snapshot(), svgTarget.get());
+        while (svgGeometry.Pending())
+        {
+            const auto step = svgGeometry.Advance({1u, 8u});
+            Check(step.status != LayoutPreparationStatus::Failed, "DX-05 SVG retry after device-loss recovery succeeds without rejection");
+        }
+        Check(svgGeometry.Ready() && svgGeometry.Generation() == priorGeneration + 1u && &svgGeometry.Document() == svgDoc.get(),
+              "DX-05 SVG retry publishes the vector document cleanly");
+    }
     std::cout << "image raster driver failures=4 maximumPlacements=128 sharedUploads=1\n";
 }

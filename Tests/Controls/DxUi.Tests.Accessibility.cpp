@@ -12226,6 +12226,8 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityPointHitsFollowAWheelScroll);
     DXUI_RUN_TEST(TestAccessibilityScrolledControlsWindowOffscreenAgreesWithBounds);
     DXUI_RUN_TEST(TestAccessibilityScrolledControlsEmbeddedOffscreenAgreesWithBounds);
+    DXUI_RUN_TEST(TestAccessibilityScrolledPasswordRevealButtonTracksClipAndOffscreen);
+    DXUI_RUN_TEST(TestAccessibilityScrolledControlsRaiseBoundsAndOffscreenEventsWithCoalescing);
     DXUI_RUN_TEST(TestAccessibilityRefusesAForgedTargetProperty);
     DXUI_RUN_TEST(TestAccessibilityProviderExposesGridCellToggleAndRangePatterns);
     DXUI_RUN_TEST(TestAccessibilityProviderExposesSliderRangeValuePattern);
