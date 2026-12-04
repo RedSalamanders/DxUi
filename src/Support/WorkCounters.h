@@ -168,8 +168,10 @@
     X(rich, hoveredTitleCalls)    /* RichTextEditor::HoveredTitle resolutions: the hover title under a point, for the host's tooltip. */                       \
     X(rich, hoverScanElements)    /* Semantic elements a pointer-hover lookup tested one by one; the prepared hover index adds none. */                        \
     X(rich, identityMapNodes)     /* Old Markdown nodes put into the pairing index of a gap out of source order (W7.1); a gap in order adds none. */           \
+    X(rich, imageDecodes)         /* RichImage::Decode, LoadFile, CreateSvg and CreatePbgra calls on this thread: the application's image work (W10.2). */     \
     X(rich, imageUploadBytes)     /* Pixel bytes rich-image preparation uploaded into Direct2D bitmaps (creation with pixels or CopyFromMemory). */            \
     X(rich, luminanceEvaluations) /* Relative-luminance evaluations (up to three std::pow each) that math and diagram contrast decisions ran (W7.7). */        \
+    X(rich, markdownAdvances)     /* MarkdownParser::Advance calls with a parse to advance on this thread: one per bounded step, wherever it runs (W10.2). */  \
     X(rich, markdownBlockUnitsScanned) /* Source units the Markdown block scanner stepped over; blocks shared with the previous parse add none. */             \
     X(rich, markdownBytesCopied)       /* Bytes a Markdown parse wrote into its publication beyond the blocks it rebuilt: index leaves, root, storage object,  \
                                           document-wide tables. */                                                                                             \
@@ -193,10 +195,12 @@
     X(rich, estimateSampleLayouts)           /* Sample layouts measuring line height and wrapping before any v0 chunk height is known (W7.3). */               \
     X(rich, otherDocumentFlattens)           /* Copies of such a whole non-empty other Document (a subset of otherDocumentBytesCopied). */                     \
     X(rich, preparationTurns)                /* RichTextEditor::PrepareContent calls: owner turns of cooperative rich-content preparation. */                  \
-    X(rich, semanticBlocksReused)            /* Top-level semantic blocks a SemanticBuilder took from its previous publication instead of building. */         \
-    X(rich, semanticBytesCopied) /* Bytes a semantic build copied from the previous publication: index entries of shared blocks in re-chunked leaves,          \
-    \                                                                                                                                                          \
-                                    the index root, shifted document-level objects and replaced slug tables. */                                                \
+    X(rich, scheduledWorkItems)   /* Markdown parse and semantic build work items an editor submitted to a borrowed scheduler and it accepted (W10.2). */      \
+    X(rich, semanticAdvances)     /* SemanticBuilder::Advance calls with a build to advance on this thread: one per bounded step, wherever it runs (W10.2). */ \
+    X(rich, semanticBlocksReused) /* Top-level semantic blocks a SemanticBuilder took from its previous publication instead of building. */                    \
+    X(rich, semanticBytesCopied)  /* Bytes a semantic build copied from the previous publication: index entries of shared blocks in re-chunked leaves,         \
+     \                                                                                                                                                         \
+                                     the index root, shifted document-level objects and replaced slug tables. */                                               \
     X(rich, semanticFullBuildAbbreviations) /* Full semantic builds because abbreviation definitions exist or were edited. */                                  \
     X(rich, semanticFullBuildCapacity)      /* Full semantic builds because an object, record or paragraph admission bound could change. */                    \
     X(rich, semanticFullBuildFootnotes)     /* Full semantic builds because the document has footnotes (document-wide numbering and footer). */                \

@@ -392,7 +392,11 @@ snapshot, delta and receipt.
   each table cell layout it prepares for drawing rather than reuses or carries (`tableCellLayouts`), and the source units
   it compares to decide whether a table's cells may be reused or its sizing carried (`tableReuseUnitsCompared`).
   Document layout counts each text chunk it lays out rather than reuses (`chunksLaid`) and each whole-document layout it builds (`wholeLayoutsLaid`). Each owner turn of a
-  `RichTextEditor`'s cooperative content preparation counts `preparationTurns`.
+  `RichTextEditor`'s cooperative content preparation counts `preparationTurns`; each work item it hands to a borrowed
+  scheduler counts `scheduledWorkItems` (see [Borrowed scheduler](#borrowed-scheduler)). Each Markdown parse step that
+  has work to do counts `markdownAdvances`, and each semantic build step `semanticAdvances`, on the thread that runs it.
+  Each `RichImage::Decode`,
+  `LoadFile`, `CreateSvg` or `CreatePbgra` call counts `imageDecodes` on the thread that makes it.
   A publication stores one immutable block per top-level block behind a two-level index, and a semantic build shares every
   unchanged block (and index leaf) with the publication it was built from. It counts the top-level blocks it takes from
   that publication instead of building (`semanticBlocksReused`) and the bytes it copies from the previous publication
@@ -2257,6 +2261,57 @@ suspension or display availability changes. Native flip-model hosts do not infer
 arbitrary coverage by other windows and add no polling or global tracking hook.
 Embedded visibility remains application-owned through `EmbeddedHost::SetVisible`.
 
+## Borrowed scheduler
+
+Content preparation owns no worker, thread pool, timer or wait; it may borrow an application-supplied scheduler (plan item `W10.2`).
+`DxUi::IWorkScheduler` is set on a host with `ControlHost::SetWorkScheduler`, by the application, on the owner thread,
+exactly as the device is lent; `DXUI_HAS_WORK_SCHEDULER` marks it. Without one every preparation stays cooperative on the
+owner thread, unchanged.
+
+- **What moves.** A `RichTextEditor`'s Markdown parse and semantic build, after the first slice of each request, and
+  nothing else. The owner thread begins every request (the parse's `Begin`, which copies the edit window out of the
+  immutable `SourceSnapshot`, and the build's `Begin`, which reads editor state) and runs its first slice, the cooperative
+  budget of `4096` units, exactly as without a scheduler. Only the work that slice leaves goes to a work item, at once, in
+  the same turn: the item runs the remaining `Advance` steps. A request that its first slice completes (a one-character
+  edit) submits nothing; a larger one takes one round trip for the rest of its parse and one for the rest of its build.
+  The item holds the parser or builder, begun or part-way through, by unique ownership; the editor touches neither until
+  the item returns, and reads the publication it had when the item left. DirectWrite text layout and geometry, Direct2D
+  and Direct3D resources, painting, UI Automation and every control stay on the owner thread. Image decoding is the
+  application's own work: the library never decodes; the application receives image requests and completes them.
+- **Publication.** `Complete` runs on the owner thread and asks for a turn as a cooperative continuation does: an embedded
+  view's preparation request, a window host's continuation frame; no whole repaint and no UI Automation invalidation of
+  its own. The result is reclaimed and published at the next preparation, and only when it was prepared for the current
+  request; for every completion order the published result equals cooperative preparation. An edit withdraws an item
+  that has not started, takes back an executed one at once, and cancels a running one (it stops at its next step
+  boundary, at most `4096` units); a stale result is discarded and the current request begins again on the owner.
+- **Waiting.** While an item is really away (submitted and not yet returned) the editor reports its content waiting, and
+  only then. The host withholds that control's new content as it does while a cooperative preparation continues: the
+  last frame stays, text and keyboard input stay open on the source, an embedded view refuses pointer input, a gesture
+  captured over the control is cancelled, and edits are accepted. `PrepareInteraction` keeps that state. The host asks
+  for no turn of its own: an embedded view's `NeedsPreparation` is false and a window host schedules no frame until the
+  completion or another change. The application must complete every accepted item, or replace or remove the scheduler.
+- **Misbehaving schedulers.** A scheduler that runs `Execute` and `Complete` inside `Submit` is valid; the work is
+  reclaimed before `Submit` returns. A failed `Submit` returns the work to the owner, which does it cooperatively. An
+  item completed without `Execute` is dropped and its request runs cooperatively. A `Submit` may edit or destroy the
+  editor, or replace or remove the scheduler: the editor never waits on a scheduler that is no longer its host's. A
+  scheduler that never runs an item leaves its editor waiting until an edit or a scheduler change; `SetWorkScheduler`
+  takes back unstarted and executed items and resumes waiting editors, the Source view included; a running item finishes
+  alone and its result is discarded, and the request begins again on a fresh parser or builder, whose node identities
+  start a new document identity (disclosure states kept for the old identities are dropped). `SetWorkScheduler` from
+  another thread is refused. `Complete` off the owner thread or twice, or while `Execute` runs, is a contract failure.
+  An item that runs or completes after its editor or host is gone owns everything it reads and reports nowhere.
+- **Validation.** `DxUi.EmbeddedTests.exe --test-borrowed-scheduler [name]`: on `FX8` (rendered and Source variants) with
+  a test scheduler, in lockstep with cooperative preparation, every request settled: 0 pixel differences at every step,
+  at most one Markdown parse step and one semantic build step on the owner per request (`markdownAdvances`,
+  `semanticAdvances`), no more whole repaints, invalidations or undeclared UI Automation invalidations than cooperative
+  preparation, and no thread or thread-pool work started from the executable or the C++ runtime (their import tables
+  counted). The fixture's application decodes its images in its own work item, so 0 decodes on the owner is a property
+  of the fixture. Also: an item executing on a worker while the owner prepares, edits and cancels, held between steps by
+  a test seam; an edit while an item is held, executed or running and two edits in a row; teardown with items
+  outstanding (under ASan Debug); synchronous, refusing, dropping, never-running, editing, destroying and
+  scheduler-replacing schedulers; every completion order of the outstanding items; `PrepareInteraction` while waiting;
+  the Source view's resumption; a gesture over waiting content; a foreign-thread `SetWorkScheduler`; disclosure states
+  across a parser replacement; and the round trips. `DxUi.ControlTests.exe` (`EditorControls`) covers a window host.
 ## Independent measurement ownership
 
 DxUi owns its samples, synthetic data, benchmark workloads and baseline receipts. They MUST build and run using

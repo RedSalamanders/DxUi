@@ -451,6 +451,56 @@ The last native host on a UI thread releases that module's cached animation HWND
 failure-host uninstallation. Other attached hosts retain their subscriptions and idle cache. Detachment from a
 timer callback defers window destruction until the callback returns; no private animation shutdown call is needed.
 
+## Borrowed work scheduler
+
+DxUi prepares content on the host's owner thread and creates no worker for it. An application that already runs a thread pool may lend it to a host,
+exactly as it lends the device: `host.SetWorkScheduler(scheduler)` on an embedded view's `Controls()` or on a native
+`ControlHost`, from the host's owner thread (a call from another thread is refused). `DXUI_HAS_WORK_SCHEDULER` marks
+headers that have it. Without a scheduler (the default, and after `SetWorkScheduler(nullptr)`) a `RichTextEditor` keeps
+slicing its Markdown parse and semantic build cooperatively on the owner thread, as before.
+
+What a scheduler takes is exactly this: a `RichTextEditor`'s Markdown parse and semantic build, after the first slice of
+each request. The owner thread begins every request and runs its first slice as it does without a scheduler, so a
+one-character edit is prepared there and submits nothing; a larger request hands the rest of its parse to one item and,
+once that returns, the rest of its build to another (two round trips). DirectWrite text layout, painting and UI
+Automation stay on the owner thread, and image decoding is the application's own work (it receives the image requests).
+
+```cpp
+class PoolScheduler final : public DxUi::IWorkScheduler
+{
+public:
+    HRESULT Submit(std::shared_ptr<DxUi::WorkItem> item) noexcept override
+    {
+        // Run Execute on any thread, then Complete on the host's owner thread, exactly once.
+        return _pool.Post([this, item] { item->Execute(); PostToUiThread([item] { item->Complete(); }); });
+    }
+};
+view.Controls().SetWorkScheduler(std::make_shared<PoolScheduler>(/* ... */));
+```
+
+The contract for a scheduler:
+
+- `Submit` is called on the owner thread. Return a failure to refuse an item: the editor then does that work on the owner
+  thread, and a refused item is never called. Running `Execute` and `Complete` inside `Submit` is allowed (the work is then
+  done before `Submit` returns).
+- `Execute` may run on any thread, at most once; it touches only the item's own CPU objects (no device, no DirectWrite,
+  no control). `Complete` must run on the host's owner thread, exactly once, after `Execute` returned or instead of it: an
+  item completed without `Execute` is dropped and its work is done on the owner thread at the next preparation.
+- Complete every accepted item, or replace or remove the scheduler. A scheduler that never runs an item leaves that
+  editor waiting: the view withholds the editor's new content and asks for no further preparation until the item
+  completes, an edit, or a scheduler change. `SetWorkScheduler` with another scheduler or `nullptr` (also from inside
+  `Submit`) takes back every item that has not started or has executed and resumes the waiting editors on the owner; a
+  running item finishes alone and its result is discarded.
+- An item may outlive its editor and its host: it owns everything `Execute` reads, and its `Complete` after the editor
+  is gone does nothing. A scheduler destroyed with items it never ran frees them without calling them.
+
+While an item is away the editor shows what it last published, and an embedded `Prepare` returns `S_FALSE` without a
+frame, with `NeedsPreparation` false: text and keyboard input stay open on the source and edits are accepted, pointer
+input waits for the frame, and a gesture captured over the editor is cancelled, as while a cooperative preparation
+continues. The completion asks for a turn as a cooperative continuation does (`requestPreparation` on an embedded view, a
+continuation frame on a window host). A result is published only at the next preparation and only when it was computed
+for the current text: an edit while an item is pending or running withdraws or cancels it
+([contract](../Specs/Core/Core_PerformanceAndResources.md#borrowed-scheduler)).
 ## Device recovery and ownership
 
 Create a new shared pool for the replacement application device, then call `ReplaceDevice(pool)` on every view.

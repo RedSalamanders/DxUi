@@ -196,6 +196,9 @@ struct EmbeddedHost::State
     {
         Empty,
         ContentPending,
+        // W10.2: the last preparation withheld its frame only because a control waits for a borrowed scheduler's work
+        // item. Everything a pending content preparation allows stays allowed; the view asks for no turn of its own.
+        ContentWaiting,
         LayoutPreparedStale,
         Coherent,
     };
@@ -230,12 +233,27 @@ struct EmbeddedHost::State
 
     [[nodiscard]] bool IsContentPending() const noexcept
     {
-        return readiness == SurfaceReadiness::ContentPending;
+        return readiness == SurfaceReadiness::ContentPending || readiness == SurfaceReadiness::ContentWaiting;
+    }
+
+    // W10.2: the view waits for a work item at the revision that withheld the frame. Until something else changes the view,
+    // it needs no preparation: the item's completion wakes it.
+    [[nodiscard]] bool IsWaitingForWorkItem() const noexcept
+    {
+        return readiness == SurfaceReadiness::ContentWaiting && waitingRevision == revision;
     }
 
     void ResetSurfaceReadiness() noexcept
     {
         readiness = SurfaceReadiness::Empty;
+    }
+
+    // A refused PrepareInteraction withdraws the interaction layout it could not acknowledge. Pending or waiting content keeps
+    // its state: its text input stays open and a waiting view still asks for no turn of its own.
+    void DropInteractionLayout() noexcept
+    {
+        if (HasInteractionLayout())
+            readiness = SurfaceReadiness::Empty;
     }
 
     void InvalidateCoherence() noexcept
@@ -248,6 +266,7 @@ struct EmbeddedHost::State
     PrepareCallPhase prepareCallPhase    = PrepareCallPhase::Idle;
     SurfaceReadiness readiness           = SurfaceReadiness::Empty;
     WakeSchedule wakeSchedule            = WakeSchedule::PreparationRequested;
+    uint64_t waitingRevision             = 0u; // W10.2: the revision at which readiness became ContentWaiting.
     uint8_t captureButtons               = 0u; // Buttons held in the captured gesture a primary press began.
     uint64_t contentInteractionRevision  = 0u;
     uint64_t revision                    = 0;
@@ -556,7 +575,9 @@ void EmbeddedHost::SetVisible(bool visible) noexcept
 }
 bool EmbeddedHost::NeedsPreparation() const noexcept
 {
-    return _state && _state->visible && ! _state->zeroSized && (_state->dirty || _host._pendingStages.visual);
+    // W10.2: a view whose only remaining work is a borrowed scheduler's item needs no preparation until that item completes.
+    const bool waiting = _state && _state->IsWaitingForWorkItem();
+    return _state && _state->visible && ! _state->zeroSized && ((_state->dirty && ! waiting) || _host._pendingStages.visual);
 }
 EmbeddedAnimationRequest EmbeddedHost::RequestFromSchedule(ControlHost::FrameScheduleWake& reported) const noexcept
 {
@@ -996,6 +1017,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
     });
     if (s.wakeSchedule != State::WakeSchedule::RecoveryPending)
         s.wakeSchedule = State::WakeSchedule::None;
+    // Leaves ContentPending and, since W10.2, ContentWaiting: this preparation decides again whether a control still waits.
     if (s.IsContentPending())
         s.ResetSurfaceReadiness();
     const bool wasZeroSized = s.zeroSized;
@@ -1126,11 +1148,16 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             return E_ABORT;
         if (! layoutReady)
         {
-            s.readiness                  = _host._contentPreparationContinues ? State::SurfaceReadiness::ContentPending : State::SurfaceReadiness::Empty;
+            // W10.2: a control waiting for a work item keeps the frame withheld, as a continuing preparation does, and text
+            // input open; only a continuing preparation asks the application for another turn.
+            s.readiness                  = _host._contentPreparationContinues ? State::SurfaceReadiness::ContentPending
+                                           : _host._contentPreparationWaiting ? State::SurfaceReadiness::ContentWaiting
+                                                                              : State::SurfaceReadiness::Empty;
             s.contentInteractionRevision = _host._interactionRevision;
             if (s.IsContentPending())
             {
-                requestAfterPreparation = true;
+                requestAfterPreparation = _host._contentPreparationContinues;
+                s.waitingRevision       = s.revision;
                 return S_FALSE;
             }
             // Supersession is handled above. An unchanged deterministic content
@@ -1159,7 +1186,10 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         }
         if (catchUp == MotionScheduleAccess::CatchUpResult::LayoutPending)
         {
-            s.readiness                  = _host._contentPreparationContinues ? State::SurfaceReadiness::ContentPending : State::SurfaceReadiness::Empty;
+            // The catch-up asks for another turn anyway, so content that waits for a work item is pending here: it keeps
+            // its text input as in the first branch, and the turn is not withheld (W10.2).
+            s.readiness                  = _host._contentPreparationContinues || _host._contentPreparationWaiting ? State::SurfaceReadiness::ContentPending
+                                                                                                                  : State::SurfaceReadiness::Empty;
             s.contentInteractionRevision = _host._interactionRevision;
             requestAfterPreparation      = true;
             return s.IsContentPending() ? S_FALSE : E_ABORT;
@@ -1405,7 +1435,7 @@ HRESULT EmbeddedHost::PrepareInteraction(UINT width, UINT height, float dpi) noe
         return RPC_E_WRONG_THREAD;
     if (! std::isfinite(dpi) || dpi < 48 || dpi > 768)
     {
-        s.ResetSurfaceReadiness();
+        s.DropInteractionLayout();
         CancelPointer();
         return E_INVALIDARG;
     }
@@ -1413,7 +1443,7 @@ HRESULT EmbeddedHost::PrepareInteraction(UINT width, UINT height, float dpi) noe
     // or geometry with a different pixel-to-DIP mapping. Those need the ordinary full preparation boundary.
     if (! s.visible || s.zeroSized || ! s.HasInteractionLayout() || ! s.bitmap || ! width || ! height || width != s.width || height != s.height || dpi != s.dpi)
     {
-        s.ResetSurfaceReadiness();
+        s.DropInteractionLayout();
         CancelPointer();
         return S_FALSE;
     }

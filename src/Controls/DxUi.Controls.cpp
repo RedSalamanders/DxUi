@@ -2590,7 +2590,9 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     _contentPreparationFailure   = S_OK;
     // W6.3: queued measure invalidations reach the ancestors they concern, or stop where a size held, before the pass.
     LayoutScopeAccess::Resolve(*this);
-    if (! _pendingStages.page && ! _pendingStages.intrinsic && ! _pendingStages.content && ! prepareAllContent && ! _pendingStages.visual && ! prepareAllVisual)
+    // W10.2: a waiting control keeps the pass unprepared; the walk below finds whether one still waits.
+    if (! _pendingStages.page && ! _pendingStages.intrinsic && ! _pendingStages.content && ! prepareAllContent && ! _pendingStages.visual &&
+        ! prepareAllVisual && ! _contentPreparationWaiting)
         return true;
     _pendingStages.page      = false;
     _pendingStages.intrinsic = false;
@@ -2601,6 +2603,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     if (prepareAllVisual)
         ++Detail::Work().frame.fullVisualPreparations;
     bool contentPending     = false;
+    bool contentWaiting     = false;
     bool contentFailed      = false;
     bool visualPending      = false;
     bool intrinsicPending   = false;
@@ -2678,8 +2681,14 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                 complete = false;
                 return;
             }
-            if (content == S_FALSE)
+            // W10.2: a work item holds the preparation; a reentrant explicit request (Pending) is newer work and stays. The
+            // private waiting code is honoured only while a scheduler is lent, whose item's completion wakes the control: from
+            // any other PrepareContent (an override returning it without one) it means pending, so the view never stalls.
+            const bool waiting = content == Detail::kContentPreparationWaiting && _workScheduler;
+            if (content == S_FALSE || (content == Detail::kContentPreparationWaiting && ! waiting))
                 control._contentPreparationState = Control::ContentPreparationState::Pending;
+            else if (waiting && control._contentPreparationState == Control::ContentPreparationState::Ready)
+                control._contentPreparationState = Control::ContentPreparationState::Waiting;
             if (FAILED(content))
             {
                 if (SUCCEEDED(_contentPreparationFailure))
@@ -2789,6 +2798,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         intrinsicPending = intrinsicPending || (visible && control._intrinsicLayoutEnabled && control._intrinsicLayoutPending);
         contentPending =
             contentPending || (visible && control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Pending);
+        contentWaiting =
+            contentWaiting || (visible && control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Waiting);
         contentFailed =
             contentFailed || (visible && control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Failed);
         visualPending = visualPending || (visible && control._visualPreparationEnabled && control._visualPreparationPending);
@@ -2805,8 +2816,9 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         _pendingStages.intrinsic = intrinsicPending;
         // A later callback may dirty an owner already visited in this pass.
         // Keep that request; an extra no-work traversal is safer than losing it.
-        _pendingStages.content = _pendingStages.content || contentPending;
-        _pendingStages.visual  = _pendingStages.visual || visualPending;
+        _pendingStages.content     = _pendingStages.content || contentPending;
+        _pendingStages.visual      = _pendingStages.visual || visualPending;
+        _contentPreparationWaiting = contentWaiting;
     }
     // The Debug verification's whole layout (VerifyLayoutScopesForTest) is not input: the pass it checks already compared and
     // kept or cancelled the capture, as a pass without the verification does, and as every pass did before W6.3 (a pass that
@@ -2830,7 +2842,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         }
     }
     // Reentrant replacement requests another preparation; never publish its deferred geometry as complete.
-    Control* const pendingCapture     = ! verifying && (contentPending || contentFailed) && rootCurrent() ? _capturedControl : nullptr;
+    // Content waiting for a borrowed scheduler's work item is pending content here (W10.2).
+    Control* const pendingCapture     = ! verifying && (contentPending || contentFailed || contentWaiting) && rootCurrent() ? _capturedControl : nullptr;
     Control* const pendingGesture     = pendingCapture ? ControlCaptureAccess::GestureOwner(*this) : nullptr;
     const auto pendingCaptureLifetime = pendingCapture ? GetControlLifetimeToken(*pendingCapture) : std::weak_ptr<int>{};
     const auto pendingGestureLifetime = pendingGesture ? GetControlLifetimeToken(*pendingGesture) : std::weak_ptr<int>{};
@@ -2905,7 +2918,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     }
     if (layoutComplete && preparedIntrinsic)
         _contentGeometryChanged = true; // Publish deferred geometry only after the frame completes.
-    const bool prepared = layoutComplete && ! _pendingStages.content;
+    // W10.2: a waiting control's content is not ready either, but its work item's completion asks for the next turn.
+    const bool prepared = layoutComplete && ! _pendingStages.content && ! _contentPreparationWaiting;
 #if defined(_DEBUG)
     if (prepared && g_hostPreparationDepth == 1u && root && rootCurrent() && Detail::LayoutScopeVerificationEnabled())
         VerifyLayoutScopesForTest(*root);
@@ -2995,6 +3009,7 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         const bool pendingContent       = _pendingStages.content;
         const bool pendingVisual        = _pendingStages.visual;
         const bool contentContinues     = _contentPreparationContinues;
+        const bool contentWaiting       = _contentPreparationWaiting;
         const HRESULT contentFailure    = _contentPreparationFailure;
         const uint64_t contentResources = _preparedContentResources;
         const uint64_t contentType      = _preparedContentTypography;
@@ -3148,6 +3163,7 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         _pendingStages.content        = pendingContent;
         _pendingStages.visual         = pendingVisual;
         _contentPreparationContinues  = contentContinues;
+        _contentPreparationWaiting    = contentWaiting;
         _contentPreparationFailure    = contentFailure;
         _preparedContentResources     = contentResources;
         _preparedContentTypography    = contentType;
@@ -3268,6 +3284,60 @@ void ControlHost::CancelPreparedContent() noexcept
     };
     if (root)
         cancel(cancel, *root);
+}
+void ControlHost::SetWorkScheduler(std::shared_ptr<IWorkScheduler> scheduler) noexcept
+{
+    // The scheduler is read by the owner thread's preparation; a call from another thread would race it.
+    if (_attachmentOwnerThreadId != 0u && _attachmentOwnerThreadId != GetCurrentThreadId())
+    {
+        Debug::Error(L"DxUi::ControlHost: refusing foreign-thread SetWorkScheduler owner={} current={}.", _attachmentOwnerThreadId, GetCurrentThreadId());
+        return;
+    }
+    if (scheduler == _workScheduler)
+        return;
+    // The previous scheduler is released last: its destructor is application code, which may complete items inline.
+    const std::shared_ptr<IWorkScheduler> previous = std::exchange(_workScheduler, std::move(scheduler));
+    // Every waiting control prepares again: it finds that its outstanding item belongs to another scheduler and takes the work
+    // back (Core_PerformanceAndResources.md, "Borrowed scheduler"). The walk reads only the tree; it calls no preparation.
+    Control* const root     = _root.get();
+    const auto rootLifetime = root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{};
+    const auto current      = [&]() noexcept { return root && ! rootLifetime.expired() && _root.get() == root; };
+    bool woke               = false;
+    const auto wake         = [&](auto&& self, Control& control) noexcept -> void
+    {
+        const auto lifetime = GetControlLifetimeToken(control);
+        if (control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Waiting)
+        {
+            control._contentPreparationState = Control::ContentPreparationState::Pending;
+            LayoutScopeAccess::MarkPending(control);
+            woke = true;
+        }
+        // The Source view of a rich text editor parses in its visual preparation, which has no waiting state of its own: it
+        // prepares again too.
+        if (control._visualPreparationEnabled)
+            if (const auto* const editor = dynamic_cast<const RichTextEditor*>(&control); editor && editor->GetViewMode() == RichText::ViewMode::Source)
+            {
+                control.RequestVisualContentPreparation(false);
+                woke = true;
+            }
+        for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count && ! lifetime.expired() && current(); ++index)
+            if (Control* const child = control.GetLogicalChild(index))
+                self(self, *child);
+        if (! lifetime.expired() && current() && PaintExtentAccess::Kind(control) == PaintKind::PageHost)
+            if (auto& page = static_cast<PageHost&>(control); page._outgoingPage && page._outgoingPage != page._currentPage)
+                self(self, *page._outgoingPage);
+    };
+    if (root)
+        wake(wake, *root);
+    if (woke)
+    {
+        _pendingStages.content = true;
+        Invalidate();
+    }
+}
+const std::shared_ptr<IWorkScheduler>& ControlHost::GetWorkScheduler() const noexcept
+{
+    return _workScheduler;
 }
 void ControlHost::PublishPreparedContent() noexcept
 {

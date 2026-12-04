@@ -4071,7 +4071,8 @@ uint64_t ControlHost::GetResourceGeneration() const noexcept
 }
 bool ControlHost::HasPendingContentPreparation() const noexcept
 {
-    return _pendingStages.content || _preparedContentResources != GetResourceGeneration() || _preparedContentTypography != GetTypographyRevision();
+    return _pendingStages.content || _contentPreparationWaiting || _preparedContentResources != GetResourceGeneration() ||
+           _preparedContentTypography != GetTypographyRevision();
 }
 
 uint64_t ControlHost::GetInteractionRevision() const noexcept

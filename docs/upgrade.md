@@ -91,6 +91,15 @@ change like every other transition: after a hidden period or a pause in advances
 longer resumes where it stopped), and a long delta you pass while it is seen moves it by the whole delta. If you want
 hitch protection, clamp the deltas you pass to `AdvanceAnimation`. See [hosting](hosting.md#input-dpi-and-animation).
 
+### Borrowed work scheduler
+
+Additive; no code change is needed. `DXUI_HAS_WORK_SCHEDULER` marks headers with `DxUi::IWorkScheduler`,
+`DxUi::WorkItem` and `ControlHost::SetWorkScheduler`/`GetWorkScheduler`. An application that owns a thread pool may lend
+it to a host so a `RichTextEditor` hands the rest of its Markdown parse and semantic build, after each request's first
+slice on the owner thread, to work items; text layout stays on the owner thread and DxUi itself still creates no worker
+for it. Without a scheduler nothing changes. See
+[hosting](hosting.md#borrowed-work-scheduler) for the contract. `ControlHost` gains two data members, so rebuild against
+the same headers and library.
 ### One user-settings call
 
 When your window receives `WM_SETTINGCHANGE`, call `view.Controls().RefreshUserSettings()` for each embedded view, and
