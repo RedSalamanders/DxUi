@@ -6,6 +6,8 @@ API revision 6 is unreleased. The migration includes source changes, changed obj
 Select a qualified exact commit before changing a product's pin. The revision-6 compile fixture is
 [`ConsumerApi.Tests.Revision6.cpp`](../Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp).
 
+> Scope distinction: SDK test status in this repository (compile fixtures, unit/embedded/control suites, and SDK packaging checks) and released consumer support describe different scopes. A passing DxUi SDK revision-6 build or test run does not itself adopt revision 6 or qualify any downstream application repository; each consumer adopts and qualifies its pin in its own repository plan.
+
 Changes in API 6:
 
 1. [Embedded animation request](#embedded-animation-request)

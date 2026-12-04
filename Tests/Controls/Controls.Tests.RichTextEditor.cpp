@@ -2609,6 +2609,114 @@ void TestRichTextEditorCodeFenceColorsFirstTokenBudget()
     Require(! refreshed.codeInkPreparationPending && refreshed.codeInkRangeCount == 1u,
             "setting the same function again recolors the fence with its updated rules");
 }
+
+void TestRichTextEditorNullBrushesSurvivePartialAndCompletePaint()
+{
+    using namespace DxUi;
+    std::wstring seed;
+    for (size_t line = 0u; line < 640u; ++line)
+        seed += L"Line " + std::to_wstring(line) + L" has bold words and whitespace marks for partial and complete paint.\r\n";
+
+    AttachedHostWindow window;
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    auto root    = std::make_unique<Panel>();
+    auto* editor = root->AddChild<RichTextEditor>(seed);
+    editor->SetBounds(window.Host().GetClientBoundsDip());
+    window.Host().SetRoot(std::move(root));
+    editor->SetViewMode(ViewMode::Source);
+    auto appearance                   = editor->GetAppearance();
+    appearance.sourceLineNumbers      = true;
+    appearance.sourceWhitespaceMarks  = true;
+    appearance.colorizeMarkdownSource = true;
+    editor->SetAppearance(appearance);
+    RenderEditor(window);
+    Require(editor->DebugGetState().layoutReady, "editor completes initial layout before partial reflow");
+
+    // Force a reflow into a viewport-first partial publication.
+    appearance.bodyFontSizeDip = 17.25f;
+    appearance.codeFontSizeDip = 16.75f;
+    editor->SetAppearance(appearance);
+    const DxUi::Detail::WorkCounterScope partialCounters;
+    for (size_t turn = 0u; turn < 64u && partialCounters.Delta().rich.viewportPublications == 0u; ++turn)
+        Require(window.Host().RenderInitialFrameForShow(), "advance until partial publication appears");
+    const auto partialState = editor->DebugGetState();
+    Require(partialCounters.Delta().rich.viewportPublications == 1u && partialState.preparationPending && ! partialState.layoutReady,
+            "partial publication is active while full layout stays pending");
+
+    // Inject null solid brushes while painting the active partial publication.
+    auto* const dc = window.Host().GetDeviceContext();
+    Require(dc != nullptr, "native host keeps an active D2D device context after initial layout");
+    window.Host().DebugSetForceNullSolidBrushes(true);
+    DxUi::RichText::Detail::testRichLayoutDrawCalls = 0u;
+    dc->BeginDraw();
+    static_cast<const Control*>(editor)->Paint(window.Host());
+    RequireSucceeded(dc->EndDraw(), "partial null-brush paint ends D2D draw cleanly");
+    window.Host().DebugSetForceNullSolidBrushes(false);
+    Require(DxUi::RichText::Detail::testRichLayoutDrawCalls == 0u, "partial null-brush paint omits layout draws without FailContract");
+    Require(editor->GetText() == seed && ! editor->DebugGetState().layoutReady, "partial null-brush paint preserves source and does not corrupt layout state");
+
+    // Verify DrawPartial executes cleanly once brushes are available again.
+    dc->BeginDraw();
+    static_cast<const Control*>(editor)->Paint(window.Host());
+    RequireSucceeded(dc->EndDraw(), "partial paint with valid brushes succeeds cleanly");
+    Require(DxUi::RichText::Detail::testRichLayoutDrawCalls > 0u, "partial paint issues layout draws once solid brushes are available");
+
+    // Finish complete layout preparation and test rich + source modes with decorations, highlights, selection, focus & caret.
+    RenderEditor(window);
+    Require(editor->DebugGetState().layoutReady, "full layout finishes cleanly after partial null-brush paint");
+
+    const std::wstring richDoc = L"# Title\n\n> Quoted block with `code` and ==marked== text.\n\n"
+                                 L"```flowchart\nA[Start] --> B[End]\n```\n\nLine with   tabs\tand highlight.\n";
+    for (const auto mode : {ViewMode::Source, ViewMode::Rich})
+    {
+        editor->SetViewMode(mode);
+        editor->SetText(richDoc);
+        auto modeAppearance                  = editor->GetAppearance();
+        modeAppearance.sourceLineNumbers     = (mode == ViewMode::Source);
+        modeAppearance.sourceWhitespaceMarks = (mode == ViewMode::Source);
+        modeAppearance.markdownPresentation  = RichText::MarkdownPresentationStyle::Subtle;
+        editor->SetAppearance(modeAppearance);
+        const std::vector<RichTextDecoration> decorations{
+            RichTextDecoration{0u, 5u, RichTextDecorationKind::Background, RichTextDecorationRole::Accent},
+            RichTextDecoration{7u, 12u, RichTextDecorationKind::Foreground, RichTextDecorationRole::Warning},
+            RichTextDecoration{13u, 18u, RichTextDecorationKind::Underline, RichTextDecorationRole::Error},
+            RichTextDecoration{19u, 24u, RichTextDecorationKind::Squiggle, RichTextDecorationRole::Accent},
+        };
+        editor->SetDecorations(editor->Snapshot(), decorations);
+        const std::vector<RichTextSourceHighlight> highlights{
+            RichTextSourceHighlight{2u, 10u, true},
+            RichTextSourceHighlight{12u, 6u, false},
+        };
+        editor->SetSourceHighlights(highlights);
+        editor->SetSelection({2u, 14u});
+        window.Host().SetFocusControl(editor, false);
+        RenderEditor(window);
+        Require(editor->DebugGetState().layoutReady, "complete layout ready before complete-paint null-brush check");
+
+        WindowHostBitmapCapture baseline{};
+        Require(window.Host().DebugCaptureBitmap(baseline), "baseline complete-layout capture succeeds");
+        const auto genBefore = editor->DebugGetState().layoutGeneration;
+        const auto advBefore = editor->DebugGetState().preparationAdvances;
+
+        window.Host().DebugSetForceNullSolidBrushes(true);
+        DxUi::RichText::Detail::testRichLayoutDrawCalls = 0u;
+        WindowHostBitmapCapture nullComplete{};
+        Require(window.Host().DebugCaptureBitmap(nullComplete), "complete-layout paint completes with every solid brush forced null");
+        window.Host().DebugSetForceNullSolidBrushes(false);
+        Require(nullComplete.widthPx > 0u && nullComplete.heightPx > 0u, "complete null-brush capture is non-empty");
+        Require(DxUi::RichText::Detail::testRichLayoutDrawCalls == 0u,
+                "missing required solid brushes omit RichText layout draws instead of passing nulls or failing contract");
+        Require(editor->DebugGetState().layoutGeneration == genBefore && editor->DebugGetState().preparationAdvances == advBefore,
+                "complete-layout null-brush paint keeps layout accounting intact");
+
+        window.Host().DebugSimulateDeviceLoss();
+        RenderEditor(window);
+        WindowHostBitmapCapture recovered{};
+        Require(window.Host().DebugCaptureBitmap(recovered), "editor renders cleanly after device resource recreation");
+        Require(recovered.widthPx == baseline.widthPx && recovered.heightPx == baseline.heightPx && recovered.bgraPixels == baseline.bgraPixels,
+                "recreated resources produce pixel-identical output to baseline");
+    }
+}
 } // namespace
 
 void RunRichTextEditorTests()
@@ -2616,6 +2724,7 @@ void RunRichTextEditorTests()
     ScopedNonActivatingTestWindows nonActivating;
     DXUI_RUN_TEST(TestRichTextEditorEndKeepsCaretAtSoftWrapEnd);
     DXUI_RUN_TEST(TestRichTextEditorCodeFenceColorsFirstTokenBudget);
+    DXUI_RUN_TEST(TestRichTextEditorNullBrushesSurvivePartialAndCompletePaint);
     DXUI_RUN_TEST(TestRichTextEditorTransactionsAndValidation);
     DXUI_RUN_TEST(TestRichTextEditorDocumentExchangeRetainsIndependentHistory);
     DXUI_RUN_TEST(TestRichTextEditorBlockInsertWrapsExactSelection);

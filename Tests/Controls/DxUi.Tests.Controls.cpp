@@ -10,6 +10,7 @@
 #include "Controls.Tests.LocalizedLayoutFixture.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
 #include "Controls.Tests.PreparationPassInvalidations.h"
+#include "Support.Tests.CountingDirect2D.h"
 #include "Support.Tests.FatalChildren.h"
 
 #include <atomic>
@@ -3896,6 +3897,58 @@ void TestStatusStripLeadingElisionCutsAtGraphemeBoundaryWithOneLayout()
     Require(elided > 40u, "the elision sweep exercises clipped widths for both scripts");
 }
 
+void TestLabelPaintSurvivesUnavailableFormatAndBrush()
+{
+    using namespace DxUi;
+    {
+        ControlHost unattached;
+        Label plain(L"Plain unattached");
+        plain.SetBounds(D2D1::RectF(0.0f, 0.0f, 180.0f, 32.0f));
+        Label mnemonic(L"&Mnemonic");
+        mnemonic.SetMnemonic(L'M');
+        mnemonic.SetBounds(D2D1::RectF(0.0f, 36.0f, 180.0f, 68.0f));
+        plain.Paint(unattached);
+        mnemonic.Paint(unattached);
+    }
+
+    NativeWorkTests::CountingWrappers wrappers;
+    AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+    auto root      = std::make_unique<Panel>();
+    auto* plain    = root->AddChild<Label>(L"Hello fallback");
+    auto* mnemonic = root->AddChild<Label>(L"&Action");
+    plain->SetBounds(D2D1::RectF(8.0f, 8.0f, 180.0f, 36.0f));
+    mnemonic->SetMnemonic(L'A');
+    mnemonic->SetBounds(D2D1::RectF(8.0f, 44.0f, 180.0f, 72.0f));
+    LabelTypography typo;
+    typo.fontSizeDip = 14.0f;
+    mnemonic->SetTypographyOverride(typo);
+    window.Host().SetRoot(std::move(root));
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    SendMessageW(window.Hwnd(), WM_PAINT, 0, 0);
+    window.PumpMessages();
+
+    // Unavailable format + unavailable brush must omit cleanly without FailContract.
+    for (size_t i = 0u; i < wrappers.writeFactoryCount; ++i)
+        wrappers.writeFactories[i]->formatFailure = E_FAIL;
+    plain->SetFlowDirection(FlowDirection::RightToLeft);
+    plain->SetMultiline(true);
+    window.Host().DebugSetForceNullSolidBrushes(true);
+    window.Host().Invalidate();
+    SendMessageW(window.Hwnd(), WM_PAINT, 0, 0);
+    window.PumpMessages();
+
+    for (size_t i = 0u; i < wrappers.writeFactoryCount; ++i)
+        wrappers.writeFactories[i]->formatFailure = S_OK;
+    window.Host().DebugSetForceNullSolidBrushes(false);
+    const size_t rendersBeforeRecovery = window.Host().DebugGetRenderCount();
+    window.Host().Invalidate();
+    SendMessageW(window.Hwnd(), WM_PAINT, 0, 0);
+    window.PumpMessages();
+    Require(window.Host().DebugGetRenderCount() > rendersBeforeRecovery, "DX-05 Label::Paint recovers cleanly after unavailable format and brush");
+    window.Host().SetRoot(nullptr);
+}
+
 } // namespace
 
 void RunControlTests()
@@ -3999,5 +4052,6 @@ void RunControlTests()
     DXUI_RUN_TEST(TestToggleMetricsMatchPreferencesWidthBudget);
     DXUI_RUN_TEST(TestMnemonicTextIndexFindsFirstCaseInsensitiveMatch);
     DXUI_RUN_TEST(TestMnemonicTextIndexReturnsNoMatchWhenAbsent);
+    DXUI_RUN_TEST(TestLabelPaintSurvivesUnavailableFormatAndBrush);
     DXUI_RUN_TEST(TestThroughputGraphHonorsMotionRainbowAndHighContrastContracts);
 }

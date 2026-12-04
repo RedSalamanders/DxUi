@@ -136,6 +136,10 @@ public:
     }
     [[nodiscard]] HRESULT DrawPartial(ID2D1RenderTarget* target, ID2D1Brush* brush, D2D1_POINT_2F origin, float top, float bottom) const
     {
+#if DXUI_ENABLE_DIAGNOSTICS
+        if (Partial())
+            ++testRichLayoutDrawCalls;
+#endif
         return Partial() ? PreparedDocumentLayoutAccess::DrawPartial(_v0, target, brush, origin, top, bottom) : E_UNEXPECTED;
     }
     [[nodiscard]] HRESULT PartialSourceTop(std::size_t source, float& y, float* height = nullptr) const

@@ -2478,8 +2478,65 @@ void TestMarkdownParseReuseOracleFuzzSecondGeneratorSecond()
 {
     RunParseReuseOracleSecondGeneratorPart(6u, 12u);
 }
+void TestMarkdownWindowBoundaryEscapeAndCarriageReturn()
+{
+    const auto parseSyntax = [](const Document& doc)
+    {
+        MarkdownParser parser;
+        parser.Begin(doc.Snapshot(), doc.Revision(), MarkdownProfile::RichMarkdown);
+        while (parser.HasPendingPreparation())
+            parser.Advance(64u);
+        return parser.Published();
+    };
+
+    const std::wstring source = L"Alpha \\*escaped\\* and backslash\\\\\nBeta line\\";
+    Document fullDoc(source);
+    const auto fullSyntax = parseSyntax(fullDoc);
+    Require(fullSyntax != nullptr, "full escape syntax builds");
+
+    // Split right after trailing '\' and right on '\r' vs '\r\n' seam, verifying bounded windowing matches whole document.
+    const std::wstring crSource = L"# Heading\rSecond line *em*\r\nThird \\*lit\\\r\nFourth";
+    Document crDoc(crSource);
+    const auto crFull = parseSyntax(crDoc);
+    Require(crFull != nullptr, "CR seam syntax builds");
+
+    const auto slashBoundary = crSource.find(L"\\*lit\\") + 5u;
+    Require(slashBoundary < crSource.size() && crSource[slashBoundary] == L'\\', "test witness locates trailing backslash");
+    const auto crBoundary = crSource.find(L'\r');
+    Require(crBoundary != std::wstring::npos, "test witness locates lone CR");
+
+    const std::wstring prefixEndsBackslash = L"Line one with trailing \\";
+    Document slashDoc(prefixEndsBackslash);
+    const auto slashSyntax   = parseSyntax(slashDoc);
+    const auto slashFullProj = Project(slashDoc.Snapshot(), slashDoc.Revision(), ViewMode::Rich);
+    Require(slashSyntax != nullptr && slashFullProj.text == prefixEndsBackslash, "trailing backslash at document end stays literal and bounded");
+
+    const std::wstring endsLoneCr = L"# Head\r";
+    Document loneCrDoc(endsLoneCr);
+    const auto loneCrSyntax = parseSyntax(loneCrDoc);
+    const auto loneCrProj   = Project(loneCrDoc.Snapshot(), loneCrDoc.Revision(), ViewMode::Rich);
+    Require(loneCrSyntax != nullptr && loneCrProj.text == L"Head\n", "trailing lone CR at document end projects as single newline without out-of-bounds read");
+
+    // Incremental re-parse crossing the trailing '\' and '\r' boundaries must match whole-document syntax & tokens.
+    Document edited = crDoc;
+    const size_t at = slashBoundary + 1u;
+    edited.Replace(at, at, L"*", Selection{at + 1u, at + 1u});
+    MarkdownParser incrementalParser;
+    incrementalParser.Begin(edited.Snapshot(), edited.Revision(), MarkdownProfile::RichMarkdown);
+    while (incrementalParser.HasPendingPreparation())
+        incrementalParser.Advance(64u);
+    const auto incremental = incrementalParser.Published();
+    Document whole(edited.Text());
+    const auto rebuilt     = parseSyntax(whole);
+    const auto incProj     = Project(edited.Snapshot(), edited.Revision(), ViewMode::Rich);
+    const auto rebuiltProj = Project(whole.Snapshot(), whole.Revision(), ViewMode::Rich);
+    Require(incremental != nullptr && rebuilt != nullptr && incremental->Nodes().size() == rebuilt->Nodes().size() && incProj.text == rebuiltProj.text,
+            "DX-14 incremental Markdown parse across backslash and CR boundaries matches whole-document tokens");
+}
+
 void RunRichMarkdownTests()
 {
+    DXUI_RUN_TEST(TestMarkdownWindowBoundaryEscapeAndCarriageReturn);
     DXUI_RUN_TEST(TestRichMarkdownInlineExtensions);
     DXUI_RUN_TEST(TestRichMarkdownWikiLinks);
     DXUI_RUN_TEST(TestLosslessMarkdownCorrelationSourceReadBudget);

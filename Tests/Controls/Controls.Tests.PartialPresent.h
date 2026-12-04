@@ -46,3 +46,9 @@ void TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage();
 // released while unseen and made again; the first frame on the new chain is one whole frame, counted under the show (its first reason), and the
 // next change of a declared control is one region frame again. Counters only; no presented image is read across the restore.
 void TestPartialPresentWholeFrameAfterAnUnseenRelease();
+
+// DX-10: disjoint dirty rectangles where the first triggers _paintInkEscapedNew or _paintClipDependentCut skip rect 1 and repaint whole.
+void TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect();
+
+// DX-11: deferred damage dropped while hidden or under WM_SETREDRAW(FALSE) forces a whole frame on restore without WM_SHOWWINDOW(TRUE).
+void TestPartialPresentDeferredDamagePreservedAcrossRedrawSuppression();

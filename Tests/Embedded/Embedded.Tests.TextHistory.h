@@ -331,4 +331,51 @@ __declspec(noinline) inline void TestTextHistoryBudgetEvictsOldestFirst()
     Check(open.Redo() && open.Text().size() == kLarge + 3u, "and redoes");
     std::cout << "TEXT_HISTORY_BUDGET keptReplaceAlls=" << kept << " of 48, budgetedBytes=" << history.BudgetedBytes() << '\n';
 }
+
+// Reopening sealed entries on TextEditHistory, merge-boundary failure, and explicit TextEditHistory::Reopen checks (DX-05).
+__declspec(noinline) inline void TestTextHistoryReopenAndMergeBounds()
+{
+    History history(L"alpha beta gamma");
+    // Out-of-bounds sealed span refuses Reopen cleanly without corrupting the entry.
+    Entry invalid;
+    invalid.text           = DxUi::MakeSharedText(L"XYZ");
+    invalid.position       = 100u;
+    invalid.replacedLength = 2u;
+    invalid.sealed         = true;
+    Check(! DxUi::TextEditHistory::Reopen(invalid, L"short"), "out-of-range sealed position refuses Reopen");
+    Check(invalid.sealed && invalid.position == 100u && invalid.replacedLength == 2u, "refused Reopen preserves entry fields");
+
+    invalid.position       = 2u;
+    invalid.replacedLength = 10u;
+    Check(! DxUi::TextEditHistory::Reopen(invalid, L"short"), "overflowing replacedLength refuses Reopen");
+    Check(invalid.sealed, "overflowing replacedLength keeps entry sealed");
+
+    // Record several edits, undo twice, then verify NoteUnrecordedChange reopens both tops cleanly and preserves undo/redo.
+    history.Edit(6u, 10u, L"DELTA"); // "alpha DELTA gamma"
+    history.Edit(0u, 5u, L"OMEGA");  // "OMEGA DELTA gamma"
+    history.Edit(6u, 11u, L"BETA");  // "OMEGA BETA gamma"
+    Check(history.Undo() && history.Text() == L"OMEGA DELTA gamma", "first undo before unrecorded change");
+    Check(history.UndoCount() == 2u && history.RedoCount() == 1u && history.UndoTop().sealed && history.RedoTop().sealed,
+          "both stacks hold sealed tops after undo");
+
+    // Now test TextField's direct typing merge boundaries (InsertRun vs BackspaceRun vs caret move break) & NoteUnrecordedChange via ImportTextInputState.
+    ImeCopies::HeadlessHost fixture;
+    auto* const field = fixture.root->AddChild<DxUi::TextField>(L"abcdef");
+    field->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 28.0f));
+    fixture.host.SetFocusControl(field, false);
+    field->SetSelectionRange(6u, 6u);
+    Check(field->OnChar(fixture.host, L'g', 0u) && field->OnChar(fixture.host, L'h', 0u), "typing merges within InsertRun");
+    // Changing caret breaks the typing run so subsequent typing opens a new undo step.
+    Check(field->OnKeyDown(fixture.host, VK_LEFT, 0u) && field->OnChar(fixture.host, L'X', 0u), "caret move starts new typing run");
+    Check(field->GetText() == L"abcdefgXh", "merged and split runs yield expected text");
+    Check(field->OnKeyDown(fixture.host, 'Z', MK_CONTROL) && field->GetText() == L"abcdefgh", "first undo reverts split run only");
+    Check(field->OnKeyDown(fixture.host, 'Z', MK_CONTROL) && field->GetText() == L"abcdef", "second undo reverts merged InsertRun");
+    Check(field->OnKeyDown(fixture.host, 'Y', MK_CONTROL) && field->GetText() == L"abcdefgh", "redo restores merged run");
+    // Switching directly between Backspace and Delete does not merge across edit kinds.
+    field->SetSelectionRange(4u, 4u);
+    Check(field->OnKeyDown(fixture.host, VK_BACK, 0u) && field->OnKeyDown(fixture.host, VK_DELETE, 0u), "backspace followed by delete records distinct steps");
+    Check(field->GetText() == L"abcfgh", "backspace+delete result matches");
+    Check(field->OnKeyDown(fixture.host, 'Z', MK_CONTROL) && field->GetText() == L"abcefgh", "first undo reverts only Delete");
+    Check(field->OnKeyDown(fixture.host, 'Z', MK_CONTROL) && field->GetText() == L"abcdefgh", "second undo reverts only Backspace");
+}
 } // namespace TextHistoryTests

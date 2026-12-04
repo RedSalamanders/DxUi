@@ -658,7 +658,7 @@ bool CheckEvidence(const std::wstring& prefix, std::wstring_view name)
         ! ParseNumber(Field(record, "context_ip="), ip, 16) || ! ip || ! ParseNumber(Field(record, "dump_result="), dumpResult, 16) || dumpResult != 0)
         return false;
     const auto* registered = FindAdditional(name);
-    const bool firstChance = (! registered || registered->faultClass != FatalFaultClass::ContractViolation) &&
+    const bool firstChance = (! registered || registered->faultClass != FatalFaultClass::ContractViolation) && name != L"window-host-control-allocation" &&
                              (name == L"unknown" || name == L"bad_alloc" || name == L"standard" || name == L"worker" || name.starts_with(L"native-callback-") ||
                               name.starts_with(L"native-optional-") || name.starts_with(L"native-escaping-") || name == L"native-pinned-release" ||
                               name == L"native-after-boundary" || name.starts_with(L"accessible-invoke-") || name.starts_with(L"rich-") ||
@@ -676,6 +676,13 @@ bool CheckEvidence(const std::wstring& prefix, std::wstring_view name)
         ((flags & DxUi::Failure::FirstChanceContext) || Field(record, "function=").find("StaleCaughtOrigin") == std::string_view::npos))
         return false;
     if (name == L"new_handler")
+    {
+        std::uint64_t kind{};
+        if (! ParseNumber(Field(record, "kind="), kind, 10) || kind != static_cast<std::uint64_t>(DxUi::Failure::Kind::Allocation) ||
+            (flags & DxUi::Failure::FirstChanceContext) != 0u)
+            return false;
+    }
+    if (name == L"window-host-control-allocation")
     {
         std::uint64_t kind{};
         if (! ParseNumber(Field(record, "kind="), kind, 10) || kind != static_cast<std::uint64_t>(DxUi::Failure::Kind::Allocation) ||

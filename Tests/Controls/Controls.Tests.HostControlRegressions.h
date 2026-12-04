@@ -17,3 +17,4 @@ void TestPacketSurrogatesThroughNativeAndEmbeddedHosts();
 void TestExtractedRadioDoesNotUseItsFormerGroup();
 void TestEmbeddedGraphicsRetirementPreservesApplicationBindings();
 void TestAccessibilityCompositionCommitRaisesCompositionFinalizedWithItsText();
+void TestNativePanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint();

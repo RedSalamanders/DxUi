@@ -591,10 +591,19 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     // W9.2: the application at its minimize (Rendering_EmbeddedD3D11.md, "Video memory"): DxUi's hint releases what DxUi's own
     // Direct2D device caches, then the application, which owns the device, trims it. What remains is the application's.
     // A scenario that attaches its own host (FX5) keeps its pool to itself: the hint sample is then absent.
+    const DxUi::Detail::WorkCounterScope clearCounters;
+    bool clearedGraphics = false;
     if (DxUi::GraphicsDevice* const graphics = instance.Graphics())
     {
         Hr(graphics->ClearCachedResources(), "the application's ClearCachedResources hint");
         sample("hidden-hint", {}, true);
+        clearedGraphics = true;
+    }
+    if (clearedGraphics)
+    {
+        const DxUi::Detail::WorkCounters clearDelta = clearCounters.Delta();
+        Check(clearDelta.memory.direct2dClears >= 1u && clearDelta.memory.deviceTrims == 0u && clearDelta.memory.immediateContextFlushes == 0u,
+              "GraphicsDevice::ClearCachedResources increments direct2dClears without device trim/flush (DX-14)");
     }
     if (wil::com_ptr_nothrow<IDXGIDevice3> applicationDevice3; SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(applicationDevice3.put()))))
     {

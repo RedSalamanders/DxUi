@@ -2,3 +2,5 @@
 
 void TestAccessibilityScrolledControlsWindowOffscreenAgreesWithBounds();
 void TestAccessibilityScrolledControlsEmbeddedOffscreenAgreesWithBounds();
+void TestAccessibilityScrolledPasswordRevealButtonTracksClipAndOffscreen();
+void TestAccessibilityScrolledControlsRaiseBoundsAndOffscreenEventsWithCoalescing();

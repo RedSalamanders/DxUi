@@ -960,7 +960,136 @@ void ExpectCompositionEventsCarryTheirText()
     Require(finalized.size() == 1u && finalized.front().value == L"\u5019\u88dc\u6642", "a commit raises one CompositionFinalized carrying the committed text");
     Require(late.empty(), "a commit raises no Composition, empty or not");
 }
+
+struct NativePaintRetirementTracker final
+{
+    size_t child0PaintCalls      = 0u;
+    size_t child0OverlayCalls    = 0u;
+    size_t child1PaintCalls      = 0u;
+    size_t child1OverlayCalls    = 0u;
+    bool rootAliveInsideCallback = false;
+    bool rootDestroyed           = false;
+    std::function<void(DxUi::ControlHost&)> onChild0Paint;
+};
+
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class TrackedRootPanel final : public DxUi::Panel
+{
+public:
+    explicit TrackedRootPanel(NativePaintRetirementTracker& tracker) noexcept : _tracker(&tracker)
+    {
+    }
+    ~TrackedRootPanel() override
+    {
+        _tracker->rootDestroyed = true;
+    }
+
+private:
+    NativePaintRetirementTracker* _tracker = nullptr;
+};
+
+class RetiringPaintChild final : public DxUi::Control
+{
+public:
+    RetiringPaintChild(NativePaintRetirementTracker& tracker, bool isFirst) noexcept : _tracker(&tracker), _isFirst(isFirst)
+    {
+    }
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (_isFirst)
+        {
+            ++_tracker->child0PaintCalls;
+            if (auto cb = std::move(_tracker->onChild0Paint))
+            {
+                cb(host);
+                _tracker->rootAliveInsideCallback = ! _tracker->rootDestroyed;
+            }
+        }
+        else
+        {
+            ++_tracker->child1PaintCalls;
+        }
+    }
+
+    void PaintOverlay(DxUi::ControlHost&) const override
+    {
+        if (_isFirst)
+            ++_tracker->child0OverlayCalls;
+        else
+            ++_tracker->child1OverlayCalls;
+    }
+
+private:
+    NativePaintRetirementTracker* _tracker = nullptr;
+    bool _isFirst                          = false;
+};
+#pragma warning(pop)
 } // namespace
+
+void TestNativePanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint()
+{
+    using namespace DxUi;
+    for (const bool replaceInsteadOfDetach : {false, true})
+    {
+        AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, false, true);
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        NativePaintRetirementTracker tracker;
+        auto root    = std::make_unique<TrackedRootPanel>(tracker);
+        auto* scroll = root->AddChild<ScrollPanel>();
+        scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        scroll->SetContentHeight(400.0f);
+        auto* child0 = scroll->AddChild<RetiringPaintChild>(tracker, true);
+        auto* child1 = scroll->AddChild<RetiringPaintChild>(tracker, false);
+        child0->SetBounds(D2D1::RectF(8.0f, 8.0f, 140.0f, 40.0f));
+        child1->SetBounds(D2D1::RectF(8.0f, 48.0f, 140.0f, 80.0f));
+
+        if (replaceInsteadOfDetach)
+        {
+            tracker.onChild0Paint = [](ControlHost& host)
+            {
+                auto replacement = std::make_unique<Panel>();
+                replacement->AddChild<Label>(L"Replacement")->SetBounds(D2D1::RectF(8.0f, 8.0f, 140.0f, 40.0f));
+                host.SetRoot(std::move(replacement));
+            };
+        }
+        else
+        {
+            tracker.onChild0Paint = [](ControlHost& host) { host.Detach(); };
+        }
+
+        window.Host().SetRoot(std::move(root));
+        const uint64_t flushesBefore = window.Host().DebugGetInitialRootChildBatchFlushCount();
+        Require(AwaitFrameCreditForTest(window.Host()), "acquire frame credit");
+        Require(UpdateWindow(window.Hwnd()) != FALSE, "paint initial frame");
+        Require(window.Host().DebugGetInitialRootChildBatchFlushCount() == flushesBefore,
+                "initial root child batch flush stops immediately when painting tree stops being current");
+        window.PumpMessages();
+        Require(tracker.child0PaintCalls == 1u, "first child ran its Paint callback once");
+        Require(tracker.rootAliveInsideCallback, "old painting root/Panel stayed alive across callback unwind");
+        Require(tracker.rootDestroyed, "old painting root was retired cleanly after EndDraw unwind");
+        Require(tracker.child1PaintCalls == 0u && tracker.child0OverlayCalls == 0u && tracker.child1OverlayCalls == 0u,
+                "later siblings and overlays are never dispatched after detach or root replacement");
+
+        if (! replaceInsteadOfDetach)
+        {
+            Require(window.Host().Attach(
+                        window.Hwnd(),
+                        WindowHost::AttachOptions{.presentationMode = WindowHost::PresentationMode::HwndSwapChain, .batchInitialRootChildren = true}),
+                    "host reattaches cleanly after paint-time Detach");
+            auto nextRoot = std::make_unique<Panel>();
+            nextRoot->AddChild<Label>(L"Reattached")->SetBounds(D2D1::RectF(8.0f, 8.0f, 140.0f, 40.0f));
+            window.Host().SetRoot(std::move(nextRoot));
+        }
+        Require(AwaitFrameCreditForTest(window.Host()), "acquire frame credit after detach/replace");
+        Require(UpdateWindow(window.Hwnd()) != FALSE, "paint subsequent frame");
+        window.PumpMessages();
+        WindowHostBitmapCapture capture{};
+        Require(window.Host().DebugCaptureBitmap(capture) && capture.widthPx > 0u && capture.heightPx > 0u,
+                "subsequent frame renders cleanly after paint-time root retirement or reattach");
+    }
+}
 
 void TestAccessibilityCompositionCommitRaisesCompositionFinalizedWithItsText()
 {

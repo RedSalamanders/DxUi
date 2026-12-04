@@ -592,7 +592,9 @@ struct NativeImageGeometry
                     return {false, true, false, 0u, E_OUTOFMEMORY};
                 const auto create = svgContext->CreateSvgDocument(
                     stream.get(), D2D1::SizeF(static_cast<float>(width), static_cast<float>(height)), placement.svgDocument.put());
-                if (FAILED(create) && create != E_OUTOFMEMORY && create != D2DERR_RECREATE_TARGET)
+                const bool deviceLoss = create == D2DERR_RECREATE_TARGET || create == DXGI_ERROR_DEVICE_REMOVED || create == DXGI_ERROR_DEVICE_RESET ||
+                                        create == DXGI_ERROR_DEVICE_HUNG || create == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+                if (FAILED(create) && create != E_OUTOFMEMORY && ! deviceLoss)
                     return reject();
                 if (FAILED(create))
                     return {false, true, false, 0u, create};

@@ -7282,8 +7282,8 @@ public:
     void DebugSetAnimationClockOwnsWakesForTest(bool owns) noexcept;
     [[nodiscard]] IRawElementProviderFragmentRoot* DebugCreateAccessibilityProvider() const noexcept;
     void DebugSimulateDeviceLoss() noexcept;
-    // Stage 1 = swap-chain creation, 2 = back buffer, 3 = target bitmap, 4 = ResizeBuffers. An embedded host applies stage 3
-    // to the target bitmap of its surface.
+    // Stage 1 = swap-chain creation, 2 = back buffer, 3 = target bitmap, 4 = ResizeBuffers, 5 = MakeWindowAssociation.
+    // An embedded host applies stage 3 to the target bitmap of its surface.
     void DebugSetNextSizeResourceFailureForTest(unsigned stage, HRESULT failure) noexcept;
     // Tests only. While set, a native host's recovery retry is armed against this clock instead of a timer on its window;
     // DebugAdvanceRecoveryRetryClockForTest moves the clock and fires a retry that has come due. Reset with nullopt.
@@ -7585,6 +7585,7 @@ private:
     [[nodiscard]] uint64_t SamplePacedFrameTime() noexcept;
     void StartPacedContinuous() noexcept;
     void StopPacedContinuous(bool hidden) noexcept;
+    void DropDeferredPacedFrame() noexcept;
     void AfterPacedPresent() noexcept;
     void ArmPacedSkipTimer() noexcept;
     void KillPacedSkipTimer() noexcept;
@@ -8343,6 +8344,22 @@ private:
     uint64_t _presentsSucceeded              = 0u; // presents that returned S_OK
     [[nodiscard]] bool IsFrameReadyForShowCurrent() const noexcept;
     friend struct PresentedFrameAccess; // library-internal (DxUi.Internal.h): an invalidation made outside the host; not API
+    friend struct WindowHostFactoryAccess;
+    friend struct PaintTreeAccess;
+    struct ActivePaintTreeFrame final
+    {
+        const Control* root            = nullptr;
+        uint64_t attachmentRevision    = 0u;
+        uint64_t interactionRevision   = 0u;
+        ActivePaintTreeFrame* previous = nullptr;
+        std::vector<std::unique_ptr<Control>> retiredRoots;
+    };
+    ActivePaintTreeFrame* _activePaintTree = nullptr;
+    uint64_t _paintAttachmentEpoch         = 0u;
+    void ReleaseTopLevelDxgiFactory() noexcept;
+    HWND _topLevelFactoryHwnd           = nullptr;
+    uint64_t _topLevelFactoryGeneration = 0u;
+    DWORD _topLevelFactoryThreadId      = 0u;
     // Logical input ownership, unlike a focus-request revision, survives idempotent focus refreshes.
     uint64_t _keyboardOwnerEpoch                = 0u;
     KeyCharacterDispatch* _keyCharacterDispatch = nullptr; // Synchronous borrowed stack frame only.

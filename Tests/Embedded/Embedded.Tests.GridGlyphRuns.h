@@ -750,4 +750,171 @@ __declspec(noinline) inline void TestFx9GlyphRunCells()
                 runs.live.retainedGlyphRunCells == runs.grid.glyphRunCells && runs.live.retainedTextLayouts == 0u,
             "FX9 keeps no cell layout: each cell its last paint drew holds its runs");
 }
+
+enum class GridTransformKind
+{
+    AxisAligned,
+    Rotated,
+    Skewed,
+};
+
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class TransformGridPanel final : public DxUi::Panel
+{
+public:
+    explicit TransformGridPanel(GridTransformKind kind) noexcept : _kind(kind)
+    {
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        auto* const context = host.GetDeviceContext();
+        D2D1_MATRIX_3X2_F original{};
+        context->GetTransform(&original);
+        const auto restore        = wil::scope_exit([&]() noexcept { context->SetTransform(original); });
+        D2D1_MATRIX_3X2_F applied = original;
+        switch (_kind)
+        {
+            case GridTransformKind::AxisAligned: applied = D2D1::Matrix3x2F::Scale(1.25f, 1.25f) * D2D1::Matrix3x2F::Translation(2.5f, 1.5f) * original; break;
+            case GridTransformKind::Rotated: applied = D2D1::Matrix3x2F::Rotation(12.0f, D2D1::Point2F(60.0f, 30.0f)) * original; break;
+            case GridTransformKind::Skewed: applied._12 += 0.125f; break;
+        }
+        context->SetTransform(applied);
+        Panel::Paint(host);
+    }
+
+private:
+    GridTransformKind _kind;
+};
+
+class PrefixSafetyGridModel final : public DxUi::IGridModel
+{
+public:
+    explicit PrefixSafetyGridModel(std::wstring cellText) : _text(std::move(cellText))
+    {
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t) const override
+    {
+        DxUi::GridColumnDesc desc;
+        desc.id       = L"0";
+        desc.title    = L"Value";
+        desc.widthDip = 64.0f;
+        return desc;
+    }
+    void GetCellData(size_t, size_t, DxUi::GridCellData& cell) const override
+    {
+        cell.text          = _text;
+        cell.textAlignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id == 0u ? std::optional<size_t>(0u) : std::nullopt;
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        return row;
+    }
+
+private:
+    std::wstring _text;
+};
+#pragma warning(pop)
+
+__declspec(noinline) inline void TestGridTransformedAndRtlPrefixSafety(GraphicsFixture& gpu)
+{
+    const bool savedGlyphRuns = DxUi::Grid::DebugGlyphRunCellsEnabled();
+    const auto restoreFlag    = wil::scope_exit([savedGlyphRuns] { DxUi::Grid::DebugSetGlyphRunCellsEnabled(savedGlyphRuns); });
+
+    const auto renderTransformed = [&](GridTransformKind kind, bool glyphRuns)
+    {
+        DxUi::Grid::DebugSetGlyphRunCellsEnabled(glyphRuns);
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        CheckHr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "transformed grid graphics");
+        CheckHr(view.Attach(std::move(graphics), StoppedTestClock()), "transformed grid attach");
+        PrefixSafetyGridModel model(std::wstring(ScriptGridModel::LongCaptionUnits, L'w'));
+        auto root  = std::make_unique<TransformGridPanel>(kind);
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(4.0f, 3.5f, 300.0f, 160.0f));
+        grid->SetModel(&model);
+        view.Controls().SetRoot(std::move(root));
+        for (int turn = 0; turn < 32; ++turn)
+        {
+            CheckHr(view.Prepare(420u, 200u, 96.0f), "transformed grid prepare");
+            if (! view.NeedsPreparation())
+                break;
+        }
+        DxUi::WindowHostBitmapCapture surface;
+        CheckHr(view.DebugReadSurfaceForTest(surface), "transformed grid readback");
+        const auto stats = grid->DebugGetTextLayoutStatistics();
+        view.Controls().SetRoot(nullptr);
+        view.Detach();
+        return std::pair{std::move(surface.bgraPixels), stats};
+    };
+
+    for (const GridTransformKind kind : {GridTransformKind::AxisAligned, GridTransformKind::Rotated, GridTransformKind::Skewed})
+    {
+        const auto [expectedPixels, offStats] = renderTransformed(kind, false);
+        const auto [actualPixels, onStats]    = renderTransformed(kind, true);
+        Require(onStats.glyphRunCells == 1u && offStats.glyphRunCells == 0u, "DX-13 long caption under transform uses glyph runs when enabled");
+        const Comparison cmp = Compare(expectedPixels, actualPixels, 420u, 200u);
+        Require(cmp.largestLevel <= 8u && ! cmp.displaced, "DX-13 axis-aligned, rotated, and skewed long prefix-eligible captions match DrawTextLayout");
+    }
+
+    // RTL flow and LTR-prefix-with-trailing-RTL witness must disable prefix truncation (shaping the full text).
+    const auto renderSafety = [&](const std::wstring& text, DxUi::FlowDirection flow, bool glyphRuns)
+    {
+        DxUi::Grid::DebugSetGlyphRunCellsEnabled(glyphRuns);
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        CheckHr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "RTL prefix-safety graphics");
+        CheckHr(view.Attach(std::move(graphics), StoppedTestClock()), "RTL prefix-safety attach");
+        PrefixSafetyGridModel model(text);
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetFlowDirection(flow);
+        grid->SetBounds(D2D1::RectF(4.0f, 4.0f, 300.0f, 160.0f));
+        grid->SetModel(&model);
+        view.Controls().SetRoot(std::move(root));
+        for (int turn = 0; turn < 32; ++turn)
+        {
+            CheckHr(view.Prepare(420u, 200u, 96.0f), "RTL prefix-safety prepare");
+            if (! view.NeedsPreparation())
+                break;
+        }
+        DxUi::WindowHostBitmapCapture surface;
+        CheckHr(view.DebugReadSurfaceForTest(surface), "RTL prefix-safety readback");
+        const auto stats = grid->DebugGetTextLayoutStatistics();
+        view.Controls().SetRoot(nullptr);
+        view.Detach();
+        return std::pair{std::move(surface.bgraPixels), stats};
+    };
+
+    const std::wstring ltrPrefixTrailingRtl = std::wstring(ScriptGridModel::LongCaptionUnits, L'a') + L" \x05E9\x05DC\x05D5\x05DD";
+    {
+        const auto [expectedPixels, offStats] = renderSafety(ltrPrefixTrailingRtl, DxUi::FlowDirection::LeftToRight, false);
+        const auto [actualPixels, onStats]    = renderSafety(ltrPrefixTrailingRtl, DxUi::FlowDirection::LeftToRight, true);
+        Require(onStats.shapedUnits >= ltrPrefixTrailingRtl.size(), "DX-13 LTR prefix with trailing RTL disables prefix truncation across full text");
+        const Comparison cmp = Compare(expectedPixels, actualPixels, 420u, 200u);
+        Require(cmp.largestLevel <= 8u && ! cmp.displaced && offStats.shapedUnits >= ltrPrefixTrailingRtl.size(),
+                "DX-13 LTR prefix with trailing RTL matches DrawTextLayout");
+    }
+    {
+        const std::wstring rtlText            = std::wstring(ScriptGridModel::LongCaptionUnits, L'\x0628') + L" 2026";
+        const auto [expectedPixels, offStats] = renderSafety(rtlText, DxUi::FlowDirection::RightToLeft, false);
+        const auto [actualPixels, onStats]    = renderSafety(rtlText, DxUi::FlowDirection::RightToLeft, true);
+        Require(onStats.shapedUnits >= rtlText.size() && offStats.shapedUnits >= rtlText.size(),
+                "DX-13 RightToLeft Grid flow direction disables prefix truncation");
+        const Comparison cmp = Compare(expectedPixels, actualPixels, 420u, 200u);
+        Require(cmp.largestLevel <= 8u && ! cmp.displaced, "DX-13 RightToLeft Grid matches DrawTextLayout");
+    }
+}
 } // namespace GridGlyphRunTests

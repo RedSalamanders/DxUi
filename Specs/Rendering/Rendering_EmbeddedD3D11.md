@@ -114,6 +114,9 @@ A native popup the application opens uses the thread's native stack, which the
    clear it after the callback only if the same attachment still owns the state.
 2. On the owning UI thread, prepare changed visible content before scene composition. Allocation, layout, shaping
    and raster work belong here, including content changes at an unchanged size. No application ABI is prescribed.
+   When a partial dirty-rectangle loop triggers immediate whole-surface fallback (new text ink escape or a clip-dependent
+   cut), `Prepare` stops iterating remaining dirty rectangles once the active clip closes, repaints the whole surface, and
+   `frame.pixelsPainted` records the dirty-rectangle pixels painted before fallback plus the whole fallback surface's pixels.
 3. Composite the prepared surface without layout, allocation, rasterization, application calls, I/O or blocking work.
    Clean views do not repaint merely because other content animates. Hidden/occluded work waits for visibility.
 4. A preparation failure must suppress stale interaction and follow the documented unavailable/retry contract;

@@ -263,6 +263,7 @@ HRESULT EmbeddedHost::Attach(std::shared_ptr<GraphicsDevice> graphics, EmbeddedC
     _host._animationTimelineMs     = (std::max)(_host._animationTimelineMs, _host.GetAnimationTickMs());
     _host._animationTimelineRebase = true;
     _host._embedded                = true;
+    PaintTreeAccess::AdvanceAttachmentEpoch(_host);
     _host._embeddedContext         = this;
     _host._embeddedInvalidate      = &InvalidateThunk;
     _host._embeddedNowTickMs       = callbacks.nowTickMs;
@@ -294,6 +295,7 @@ void EmbeddedHost::Detach() noexcept
     CancelTextInput();
     _host._embeddedInvalidate = nullptr;
     _host._embeddedContext    = nullptr;
+    PaintTreeAccess::AdvanceAttachmentEpoch(_host);
     _host.Detach();
     _host._embedded              = false;
     _host._embeddedPublishedWake = {};
@@ -1149,6 +1151,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         // in composition, which only composites the surface. A region alone starts none (W4.10), and ends one for the strings
         // inside it once it has painted all its rectangles (W9.5).
         TextLayoutPaintScope textLayoutPaint(_host, partial, std::span<const RECT>(region.rects.data(), region.count));
+        const PaintTreeAccess::Scope paintTree(_host);
         const PaintExtentAccess::ClipScope paintClip(_host);
         // A callback may release this surface or replace the device. Keep the active target with the context until
         // the drawing scopes have popped their clips and ended the draw, then retire it on the original context.
@@ -1167,7 +1170,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         const auto treeStillCurrent = [&]() noexcept
         {
             return preparationIsCurrent() && (! paintRoot || ! rootLifetime.expired()) && _host._root.get() == paintRoot &&
-                   _host._interactionRevision == interactionRevision;
+                   _host._interactionRevision == interactionRevision && PaintTreeAccess::IsCurrent(_host);
         };
         // Clears `clipDip` (the whole surface when not clipped) and paints the tree, its overlays and the tooltip into it.
         const auto paintArea = [&](const D2D1_RECT_F& clipDip, bool clipped)

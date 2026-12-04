@@ -159,7 +159,8 @@ public:
             _lastTickMs        = _tickEpochMs;
         }
         AdoptPublishedClockFloor();
-        const DxUi::FrameTimestamp target{static_cast<int64_t>(presentQpc)};
+        const DxUi::FrameTimestamp target{presentQpc <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) ? static_cast<int64_t>(presentQpc)
+                                                                                                                     : (std::numeric_limits<int64_t>::max)()};
         const uint64_t rawDeltaUs = _clock.ElapsedUs(_lastTickTimestamp, target);
         const TickTiming timing   = ComputeTickTiming(rawDeltaUs);
         // The same frame-timing metrics as a periodic tick, against the compositor's period when it reported one.
@@ -175,8 +176,24 @@ public:
         {
             LARGE_INTEGER frequency{};
             static_cast<void>(QueryPerformanceFrequency(&frequency));
-            sample.sampleQpc =
-                static_cast<uint64_t>(_lastTickTimestamp.qpc) + (timing.callbackDeltaUs * static_cast<uint64_t>(frequency.QuadPart)) / 1'000'000u;
+            const uint64_t freq    = frequency.QuadPart > 0 ? static_cast<uint64_t>(frequency.QuadPart) : 0u;
+            const uint64_t baseQpc = _lastTickTimestamp.qpc > 0 ? static_cast<uint64_t>(_lastTickTimestamp.qpc) : 0u;
+            uint64_t ticksDelta    = 0u;
+            if (freq != 0u && timing.callbackDeltaUs != 0u)
+            {
+                if (timing.callbackDeltaUs <= (std::numeric_limits<uint64_t>::max)() / freq)
+                    ticksDelta = (timing.callbackDeltaUs * freq) / 1'000'000u;
+                else
+                {
+                    const uint64_t whole = timing.callbackDeltaUs / 1'000'000u;
+                    const uint64_t rem   = timing.callbackDeltaUs % 1'000'000u;
+                    const uint64_t hi    = whole <= (std::numeric_limits<uint64_t>::max)() / freq ? whole * freq : (std::numeric_limits<uint64_t>::max)();
+                    const uint64_t lo =
+                        rem <= (std::numeric_limits<uint64_t>::max)() / freq ? (rem * freq) / 1'000'000u : (std::numeric_limits<uint64_t>::max)();
+                    ticksDelta = SaturatingAdd(hi, lo);
+                }
+            }
+            sample.sampleQpc = SaturatingAdd(baseQpc, ticksDelta);
         }
         _lastTickMs     = sample.tickMs;
         _lastTickRealMs = GetTickCount64();
@@ -201,6 +218,7 @@ public:
     {
         StopTimer();
         StopDeadlineTimer();
+        ++_dispatchEpoch;
         _subscriptions.clear();
         _pendingAdds.clear();
         // Identifiers keep counting: an owner still holding one from before finds nothing rather than a new subscriber.
@@ -811,9 +829,11 @@ private:
         // A deadline wake reads the idle clock; a periodic tick advances the frame timeline.
         const uint64_t now = (deadlineTimer && ! _timerRunning) ? GetCurrentTickMs() : AdvancePeriodicClock();
 
-        _inTick = true;
-        // Index loop: a callback may unsubscribe (marking entries) or subscribe (deferred to _pendingAdds).
-        for (size_t index = 0u; index < _subscriptions.size(); ++index)
+        const uint64_t epoch = _dispatchEpoch;
+        _inTick              = true;
+        // Index loop: a callback may unsubscribe (marking entries), subscribe (deferred to _pendingAdds), or Shutdown()
+        // (bumping _dispatchEpoch and clearing subscriptions; exit immediately so newer post-Shutdown work stays intact).
+        for (size_t index = 0u; _dispatchEpoch == epoch && index < _subscriptions.size(); ++index)
         {
             Subscription& entry = _subscriptions[index];
             if (! IsActive(entry))
@@ -826,6 +846,8 @@ private:
                 void* const context         = entry.context;
                 const uint64_t id           = entry.id;
                 const bool keep             = callback(context, now);
+                if (_dispatchEpoch != epoch)
+                    return;
                 if (! keep)
                     MarkPendingRemove(_subscriptions, id);
                 continue;
@@ -837,10 +859,14 @@ private:
             void* const context             = entry.context;
             const uint64_t id               = entry.id;
             const Wake next                 = callback(context, now);
-            // The vector may have been cleared by a reentrant Shutdown; look the entry up again.
+            if (_dispatchEpoch != epoch)
+                return;
+            // The vector may have been cleared or moved; look the entry up again.
             if (Subscription* const current = Find(id))
                 current->wake = next;
         }
+        if (_dispatchEpoch != epoch)
+            return;
         _inTick = false;
 
         GarbageCollect();
@@ -855,6 +881,7 @@ private:
     bool _timerRunning            = false;
     bool _deadlineArmed           = false;
     bool _inTick                  = false;
+    uint64_t _dispatchEpoch       = 0u;
     uint64_t _armedDeadlineTickMs = 0u;
     uint64_t _nextSubscriptionId  = 1;
     uint64_t _lastTickMs          = 0u;

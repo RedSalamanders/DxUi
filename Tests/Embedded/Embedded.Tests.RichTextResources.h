@@ -4660,3 +4660,102 @@ static void TestRetainedRichTextFailedPreparation(GraphicsFixture& gpu, bool fat
     Hr(view.Composite(gpu.context.get(), gpu.Viewport()), "rich-text surface composes");
     Check(editor->GetText() == source.Text(), "preparation preserves the logical document");
 }
+
+static void TestRetainedRichTextNullBrushesAndRecovery(GraphicsFixture& gpu)
+{
+    using namespace DxUi;
+    std::shared_ptr<GraphicsDevice> graphics;
+    Hr(GraphicsDevice::Create(gpu.device.get(), graphics), "null-brush rich-text graphics pool");
+    EmbeddedHost view;
+    Hr(view.Attach(graphics, StoppedTestClock()), "null-brush rich-text embedded host");
+
+    std::wstring doc = L"# Title\n\n> Quoted with `code` and ==mark==.\n\n```flowchart\nA --> B\n```\n\n";
+    for (size_t i = 0u; i < 640u; ++i)
+        doc += L"Line " + std::to_wstring(i) + L" with   tabs\tand more words.\n";
+
+    auto owned   = std::make_unique<RichTextEditor>(doc);
+    auto* editor = owned.get();
+    view.Controls().SetRoot(std::move(owned));
+    view.Controls().SetFocusControl(editor, false);
+
+    // Partial publication phase with null brushes.
+    auto appearance                  = editor->GetAppearance();
+    appearance.sourceLineNumbers     = true;
+    appearance.sourceWhitespaceMarks = true;
+    appearance.markdownPresentation  = RichText::MarkdownPresentationStyle::Subtle;
+    editor->SetAppearance(appearance);
+    editor->SetViewMode(RichText::ViewMode::Source);
+    Hr(PrepareRichEmbeddedContent(view, 480, 240), "warm complete source layout");
+    appearance.bodyFontSizeDip = 17.5f;
+    editor->SetAppearance(appearance);
+    const DxUi::Detail::WorkCounterScope partialScope;
+    for (unsigned turn = 0u; turn < 64u && partialScope.Delta().rich.viewportPublications == 0u; ++turn)
+    {
+        const HRESULT hr = view.Prepare(480, 240, 96u);
+        Check(hr == S_OK || hr == S_FALSE, "embedded partial turn advances toward viewport publication");
+    }
+    Check(partialScope.Delta().rich.viewportPublications == 1u && editor->DebugGetState().preparationPending && ! editor->DebugGetState().layoutReady,
+          "partial viewport publication is active before complete layout");
+    view.Controls().DebugSetForceNullSolidBrushes(true);
+    const HRESULT partialNullHr = view.Prepare(480, 240, 96u);
+    Check(partialNullHr == S_OK || partialNullHr == S_FALSE, "embedded partial publication paint survives null solid brushes");
+    view.Controls().DebugSetForceNullSolidBrushes(false);
+    Hr(PrepareRichEmbeddedContent(view, 480, 240), "finish preparation cleanly after null-brush partial turns");
+
+    for (const auto mode : {RichText::ViewMode::Source, RichText::ViewMode::Rich})
+    {
+        GraphicsFixture modeGpu;
+        modeGpu.width  = 480;
+        modeGpu.height = 240;
+        Hr(modeGpu.Create(true), "create mode WARP device");
+        std::shared_ptr<GraphicsDevice> modePool;
+        Hr(GraphicsDevice::Create(modeGpu.device.get(), modePool), "create mode graphics pool");
+        EmbeddedHost modeView;
+        Hr(modeView.Attach(modePool, StoppedTestClock()), "attach mode embedded host");
+        auto modeOwned   = std::make_unique<RichTextEditor>(doc);
+        auto* modeEditor = modeOwned.get();
+        modeView.Controls().SetRoot(std::move(modeOwned));
+        modeView.Controls().SetFocusControl(modeEditor, false);
+        modeEditor->SetAppearance(appearance);
+        modeEditor->SetViewMode(mode);
+        Hr(PrepareRichEmbeddedContent(modeView, 480, 240), "prepare before decorations");
+        const std::vector<RichTextDecoration> decorations{
+            RichTextDecoration{0u, 5u, RichTextDecorationKind::Background, RichTextDecorationRole::Accent},
+            RichTextDecoration{7u, 12u, RichTextDecorationKind::Foreground, RichTextDecorationRole::Warning},
+        };
+        modeEditor->SetDecorations(modeEditor->Snapshot(), decorations);
+        const std::vector<RichTextSourceHighlight> highlights{
+            RichTextSourceHighlight{2u, 10u, true},
+            RichTextSourceHighlight{12u, 6u, false},
+        };
+        modeEditor->SetSourceHighlights(highlights);
+        modeEditor->SetSelection({2u, 14u});
+        Hr(PrepareRichEmbeddedContent(modeView, 480, 240), "prepare complete layout before null-brush pass");
+        modeGpu.Bind();
+        Hr(modeView.Composite(modeGpu.context.get(), modeGpu.Viewport()), "compose baseline rich surface");
+        std::vector<uint8_t> baseline;
+        Hr(modeGpu.Read(baseline), "read baseline rich pixels");
+
+        modeView.Controls().DebugSetForceNullSolidBrushes(true);
+        DxUi::RichText::Detail::testRichLayoutDrawCalls = 0u;
+        modeView.Controls().Invalidate();
+        Hr(PrepareRichEmbeddedContent(modeView, 480, 240), "prepare complete layout with null solid brushes");
+        Check(DxUi::RichText::Detail::testRichLayoutDrawCalls == 0u,
+              "embedded null-brush paint skips RichText layout draw calls instead of triggering FailContract");
+        modeView.Controls().DebugSetForceNullSolidBrushes(false);
+
+        GraphicsFixture replacement;
+        replacement.width  = 480;
+        replacement.height = 240;
+        Hr(replacement.Create(true), "create replacement WARP device for recovery");
+        std::shared_ptr<GraphicsDevice> nextGraphics;
+        Hr(GraphicsDevice::Create(replacement.device.get(), nextGraphics), "create replacement pool");
+        Hr(modeView.ReplaceDevice(nextGraphics), "replace embedded device");
+        Hr(PrepareRichEmbeddedContent(modeView, 480, 240), "prepare after device replacement");
+        replacement.Bind();
+        Hr(modeView.Composite(replacement.context.get(), replacement.Viewport()), "composite recovered rich surface");
+        std::vector<uint8_t> recovered;
+        Hr(replacement.Read(recovered), "read recovered rich pixels");
+        Check(recovered == baseline, "recreated device renders pixels identical to baseline");
+    }
+}

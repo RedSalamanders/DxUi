@@ -1285,6 +1285,205 @@ Outcome RunUnseenReleaseCase(DxUi::WindowHost::PresentationMode mode, bool unsee
     return Outcome::Passed;
 }
 
+class NativeClipCutFallbackControl final : public DxUi::Control
+{
+public:
+    NativeClipCutFallbackControl() noexcept
+    {
+        DeclarePaintOverhang();
+    }
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        auto* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        const auto bounds = GetBounds();
+        if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(_expanded ? 0x2088CCu : 0x446688u)))
+        {
+            dc->FillRectangle(bounds, brush);
+            if (_expanded)
+            {
+                const D2D1_RECT_F overflow = D2D1::RectF(bounds.left, bounds.top, bounds.right + 48.0f, bounds.bottom + 24.0f);
+                D2D1_MATRIX_3X2_F transform{};
+                dc->GetTransform(&transform);
+                DxUi::PaintExtentAccess::NoteClipDependentDraw(host, transform, overflow);
+                dc->FillRectangle(overflow, brush);
+            }
+        }
+    }
+
+    void SetExpanded(DxUi::ControlHost& host, bool expanded) noexcept
+    {
+        if (_expanded != expanded)
+        {
+            _expanded = expanded;
+            Invalidate(host);
+        }
+    }
+
+private:
+    bool _expanded = false;
+};
+
+class NativeCountedColorPatch final : public DxUi::Control
+{
+public:
+    explicit NativeCountedColorPatch(D2D1_COLOR_F first, D2D1_COLOR_F second) noexcept : _first(first), _second(second)
+    {
+        DeclarePaintOverhang();
+    }
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ++paintCalls;
+        auto* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        if (auto* const brush = host.GetSolidBrush(_toggled ? _second : _first))
+            dc->FillRectangle(GetBounds(), brush);
+    }
+
+    void Toggle(DxUi::ControlHost& host) noexcept
+    {
+        _toggled = ! _toggled;
+        Invalidate(host);
+    }
+
+    mutable size_t paintCalls = 0u;
+
+private:
+    D2D1_COLOR_F _first{};
+    D2D1_COLOR_F _second{};
+    bool _toggled = false;
+};
+
+class RedrawBlockParentWindow final
+{
+public:
+    RedrawBlockParentWindow()
+    {
+        const ATOM atom = EnsureClass();
+        Require(atom != 0, "parent redraw window class registered");
+        const DWORD exStyle = DxUiTestWindowsCanActivateFlag() ? 0u : WS_EX_NOACTIVATE;
+        _hwnd.reset(CreateWindowExW(
+            exStyle, kClassName, L"DxUiRedrawParent", WS_OVERLAPPED, -32000, -32000, 320, 200, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        Require(static_cast<bool>(_hwnd), "parent redraw window created");
+        ShowWindow(_hwnd.get(), SW_SHOWNOACTIVATE);
+    }
+
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _hwnd.get();
+    }
+
+private:
+    static constexpr PCWSTR kClassName = L"DxUiTests.RedrawBlockParent";
+
+    static ATOM EnsureClass() noexcept
+    {
+        static const ATOM atom = []() noexcept
+        {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc   = &DefWindowProcW;
+            wc.hInstance     = GetModuleHandleW(nullptr);
+            wc.lpszClassName = kClassName;
+            return RegisterClassW(&wc);
+        }();
+        return atom;
+    }
+
+    wil::unique_hwnd _hwnd;
+};
+
+class RedrawBlockChildHost final
+{
+public:
+    explicit RedrawBlockChildHost(HWND parentHwnd)
+    {
+        const ATOM atom = EnsureClass();
+        Require(atom != 0, "child redraw host class registered");
+        _hwnd.reset(
+            CreateWindowExW(0u, kClassName, L"DxUiRedrawChild", WS_CHILD | WS_VISIBLE, 0, 0, 280, 160, parentHwnd, nullptr, GetModuleHandleW(nullptr), this));
+        Require(static_cast<bool>(_hwnd), "child redraw host created");
+        Require(_host.Attach(_hwnd.get(),
+                             DxUi::WindowHost::AttachOptions{
+                                 .presentationMode = DxUi::WindowHost::PresentationMode::HwndSwapChain,
+                                 .forceWarp        = true,
+                             }),
+                "child redraw WindowHost attached");
+    }
+
+    ~RedrawBlockChildHost()
+    {
+        _host.Detach();
+        _hwnd.reset();
+    }
+
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept
+    {
+        return _host;
+    }
+
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _hwnd.get();
+    }
+
+    void PumpMessages() const
+    {
+        MSG msg{};
+        for (size_t count = 0u; count < 2048u && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) != FALSE; ++count)
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+private:
+    static constexpr PCWSTR kClassName = L"DxUiTests.RedrawBlockChild";
+
+    static ATOM EnsureClass() noexcept
+    {
+        static const ATOM atom = []() noexcept
+        {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc   = &RedrawBlockChildHost::WndProc;
+            wc.hInstance     = GetModuleHandleW(nullptr);
+            wc.lpszClassName = kClassName;
+            return RegisterClassW(&wc);
+        }();
+        return atom;
+    }
+
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept
+    {
+        if (msg == WM_NCCREATE)
+        {
+            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        auto* self = reinterpret_cast<RedrawBlockChildHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self)
+        {
+            bool handled      = false;
+            const LRESULT res = self->_host.HandleMessage(hwnd, msg, wp, lp, handled);
+            if (msg == WM_NCDESTROY)
+            {
+                self->_host.Detach();
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            if (handled)
+                return res;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    DxUi::WindowHost _host;
+    wil::unique_hwnd _hwnd;
+};
+
 } // namespace
 #pragma warning(pop)
 
@@ -1439,4 +1638,234 @@ void TestPartialPresentWholeFrameAfterAnUnseenRelease()
                 return;
             }
         }
+}
+
+void TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect()
+{
+    using namespace DxUi;
+    AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    auto root      = std::make_unique<Panel>();
+    auto* escaping = root->AddChild<Label>(L"Fits");
+    escaping->SetMultiline(true);
+    escaping->SetBounds(D2D1::RectF(16.0f, 16.0f, 76.0f, 40.0f));
+    auto* clipCut = root->AddChild<NativeClipCutFallbackControl>();
+    clipCut->SetBounds(D2D1::RectF(16.0f, 56.0f, 76.0f, 86.0f));
+    auto* tail = root->AddChild<NativeCountedColorPatch>(D2D1::ColorF(0xD04020u), D2D1::ColorF(0x30A040u));
+    tail->SetBounds(D2D1::RectF(200.0f, 120.0f, 300.0f, 170.0f));
+    window.Host().SetRoot(std::move(root));
+
+    const auto presentNow = [&]
+    {
+        Require(AwaitFrameCreditForTest(window.Host()), "acquire frame credit");
+        Require(UpdateWindow(window.Hwnd()) != FALSE, "UpdateWindow presents");
+        window.PumpMessages();
+    };
+    presentNow();
+
+    const uint64_t fullWindowPx        = static_cast<uint64_t>(window.Host().DebugGetWidthPx()) * static_cast<uint64_t>(window.Host().DebugGetHeightPx());
+    const auto verifyMatchesCleanWhole = [&](const char* what)
+    {
+        WindowHostBitmapCapture actual{};
+        Require(window.Host().DebugCaptureBitmap(actual), "capture rendered fallback frame");
+        window.Host().Invalidate();
+        WindowHostBitmapCapture expected{};
+        Require(window.Host().DebugCaptureBitmap(expected), "capture clean whole reference frame");
+        Require(actual.widthPx == expected.widthPx && actual.heightPx == expected.heightPx && actual.bgraPixels == expected.bgraPixels, what);
+    };
+
+    // Subcase A: rect 0 triggers _paintInkEscapedNew -> stops before disjoint rect 1 (tail) and falls back to whole frame.
+    tail->paintCalls = 0u;
+    {
+        const Detail::WorkCounterScope scope;
+        escaping->SetText(L"A caption far wider than its narrow box, escaping it");
+        tail->Toggle(window.Host());
+        presentNow();
+        const auto work = scope.Delta().frame;
+        Require(work.inkEscapes == 1u && work.wholeFramesInkEscape == 1u && work.paintRegionRects == 1u && work.presents == 1u,
+                "native disjoint ink-escape falls back to whole frame immediately after rect 0");
+        Require(tail->paintCalls == 1u, "disjoint rect 1 is skipped before whole fallback");
+        Require(work.pixelsPainted > fullWindowPx && work.pixelsPainted < fullWindowPx * 2u,
+                "pixelsPainted includes rect 0 before fallback plus whole fallback frame");
+    }
+    verifyMatchesCleanWhole("native disjoint ink-escape fallback matches clean whole frame");
+
+    // Reset escaping text and settle one clean frame.
+    escaping->SetText(L"Fits");
+    presentNow();
+
+    // Subcase B: rect 0 triggers _paintClipDependentCut -> stops before disjoint rect 1 (tail) and falls back to whole frame.
+    tail->paintCalls = 0u;
+    {
+        const Detail::WorkCounterScope scope;
+        clipCut->SetExpanded(window.Host(), true);
+        tail->Toggle(window.Host());
+        presentNow();
+        const auto work = scope.Delta().frame;
+        Require(work.wholeFramesClipDependent == 1u && work.paintRegionRects == 1u && work.presents == 1u,
+                "native disjoint clip-dependent cut falls back to whole frame immediately after rect 0");
+        Require(tail->paintCalls == 1u, "disjoint rect 1 is skipped before clip-dependent whole fallback");
+        Require(work.pixelsPainted > fullWindowPx && work.pixelsPainted < fullWindowPx * 2u,
+                "clip-dependent pixelsPainted includes rect 0 before fallback plus whole fallback frame");
+    }
+    verifyMatchesCleanWhole("native disjoint clip-dependent cut fallback matches clean whole frame");
+}
+
+void TestPartialPresentDeferredDamagePreservedAcrossRedrawSuppression()
+{
+    using namespace DxUi;
+    // 1. Parent WM_SETREDRAW(FALSE) with deferred region + restore without WM_SHOWWINDOW(TRUE) + small targeted invalidation.
+    {
+        RedrawBlockParentWindow parent;
+        RedrawBlockChildHost child(parent.Hwnd());
+        auto root   = std::make_unique<Panel>();
+        auto* left  = root->AddChild<NativeCountedColorPatch>(D2D1::ColorF(0xC02020u), D2D1::ColorF(0x20C020u));
+        auto* right = root->AddChild<NativeCountedColorPatch>(D2D1::ColorF(0x2020C0u), D2D1::ColorF(0xC0C020u));
+        left->SetBounds(D2D1::RectF(12.0f, 12.0f, 92.0f, 92.0f));
+        right->SetBounds(D2D1::RectF(150.0f, 12.0f, 230.0f, 92.0f));
+        child.Host().SetRoot(std::move(root));
+
+        Require(AwaitFrameCreditForTest(child.Host()), "acquire credit for child initial paint");
+        Require(UpdateWindow(child.Hwnd()) != FALSE, "child renders initial frame");
+        child.PumpMessages();
+
+        // Defer a partial update on `left` using a zero-count pacer waitable.
+        wil::unique_handle units(CreateSemaphoreW(nullptr, 0, 8, nullptr));
+        child.Host().DebugSetFramePacerWaitableForTest(units.get(), 5'000u);
+        const auto clearWaitable = wil::scope_exit([&] { child.Host().DebugSetFramePacerWaitableForTest(nullptr); });
+        left->Toggle(child.Host());
+        static_cast<void>(UpdateWindow(child.Hwnd()));
+        Require(child.Host().DebugGetFramePacerStateForTest().deferred, "child UpdateWindow without credit creates a deferred region");
+
+        // Parent WM_SETREDRAW(FALSE) hides child and drops deferred damage while hidden.
+        SendMessageW(parent.Hwnd(), WM_SETREDRAW, FALSE, 0);
+        right->Toggle(child.Host());
+        Require(ReleaseSemaphore(units.get(), 1, nullptr) != FALSE, "signal pacer while parent redraw is suppressed");
+        const ULONGLONG parentWakeDeadline = GetTickCount64() + 1000u;
+        while (child.Host().DebugGetFramePacerStateForTest().deferred && GetTickCount64() < parentWakeDeadline)
+        {
+            child.PumpMessages();
+            Sleep(1u);
+        }
+        Require(! child.Host().DebugGetFramePacerStateForTest().deferred, "hidden paced wake drops deferred damage");
+
+        // Restore parent WITHOUT sending WM_SHOWWINDOW(TRUE) to child, then issue only a tiny 8x8 invalidation.
+        child.Host().DebugSetFramePacerWaitableForTest(nullptr);
+        SendMessageW(parent.Hwnd(), WM_SETREDRAW, TRUE, 0);
+        const RECT tinyRect{2, 2, 10, 10};
+        InvalidateRect(child.Hwnd(), &tinyRect, FALSE);
+        const Detail::WorkCounterScope scope;
+        Require(AwaitFrameCreditForTest(child.Host()), "acquire credit after parent redraw restore");
+        Require(UpdateWindow(child.Hwnd()) != FALSE, "child repaints on tiny targeted invalidation");
+        child.PumpMessages();
+        const auto work = scope.Delta().frame;
+        Require(work.wholeFramesShown >= 1u && work.presentsPartial == 0u,
+                "dropping deferred damage under parent WM_SETREDRAW(FALSE) forces a whole frame on restore without WM_SHOWWINDOW(TRUE)");
+
+        WindowHostBitmapCapture actual{};
+        Require(child.Host().DebugCaptureBitmap(actual), "capture child after parent redraw restore");
+        child.Host().Invalidate();
+        WindowHostBitmapCapture expected{};
+        Require(child.Host().DebugCaptureBitmap(expected), "capture child whole reference frame");
+        Require(actual.bgraPixels == expected.bgraPixels, "both deferred regions updated accurately after parent redraw restore");
+    }
+
+    // 2. Direct WM_SETREDRAW(FALSE/TRUE) with dropped deferred damage AND preserved deferred damage, plus ordinary hide/show.
+    {
+        AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        auto root   = std::make_unique<Panel>();
+        auto* left  = root->AddChild<NativeCountedColorPatch>(D2D1::ColorF(0xC02020u), D2D1::ColorF(0x20C020u));
+        auto* right = root->AddChild<NativeCountedColorPatch>(D2D1::ColorF(0x2020C0u), D2D1::ColorF(0xC0C020u));
+        left->SetBounds(D2D1::RectF(12.0f, 12.0f, 92.0f, 92.0f));
+        right->SetBounds(D2D1::RectF(160.0f, 12.0f, 240.0f, 92.0f));
+        window.Host().SetRoot(std::move(root));
+
+        Require(AwaitFrameCreditForTest(window.Host()), "acquire initial credit");
+        Require(UpdateWindow(window.Hwnd()) != FALSE, "initial direct WM_SETREDRAW frame");
+        window.PumpMessages();
+
+        // 2a: Direct WM_SETREDRAW(FALSE) while deferred damage drops on paced wake.
+        wil::unique_handle units(CreateSemaphoreW(nullptr, 0, 8, nullptr));
+        window.Host().DebugSetFramePacerWaitableForTest(units.get(), 5'000u);
+        const auto clearWaitable = wil::scope_exit([&] { window.Host().DebugSetFramePacerWaitableForTest(nullptr); });
+        left->Toggle(window.Host());
+        static_cast<void>(UpdateWindow(window.Hwnd()));
+        Require(window.Host().DebugGetFramePacerStateForTest().deferred, "direct host has deferred damage before WM_SETREDRAW(FALSE)");
+
+        SendMessageW(window.Hwnd(), WM_SETREDRAW, FALSE, 0);
+        right->Toggle(window.Host());
+        Require(ReleaseSemaphore(units.get(), 1, nullptr) != FALSE, "signal pacer during direct WM_SETREDRAW(FALSE)");
+        const ULONGLONG wakeDeadline = GetTickCount64() + 1000u;
+        while (window.Host().DebugGetFramePacerStateForTest().deferred && GetTickCount64() < wakeDeadline)
+        {
+            window.PumpMessages(10u);
+            Sleep(1u);
+        }
+        Require(! window.Host().DebugGetFramePacerStateForTest().deferred, "paced wake drops deferred damage while redraw suppressed");
+
+        window.Host().DebugSetFramePacerWaitableForTest(nullptr);
+        SendMessageW(window.Hwnd(), WM_SETREDRAW, TRUE, 0);
+        const RECT tinyRect{2, 2, 10, 10};
+        InvalidateRect(window.Hwnd(), &tinyRect, FALSE);
+        const Detail::WorkCounterScope directScope;
+        Require(AwaitFrameCreditForTest(window.Host()), "acquire credit after direct WM_SETREDRAW(TRUE)");
+        Require(UpdateWindow(window.Hwnd()) != FALSE, "paint after direct WM_SETREDRAW(TRUE)");
+        window.PumpMessages();
+        Require(directScope.Delta().frame.wholeFramesShown >= 1u && directScope.Delta().frame.presentsPartial == 0u,
+                "direct WM_SETREDRAW(TRUE) after dropped deferred damage paints whole");
+
+        WindowHostBitmapCapture actualDirect{};
+        Require(window.Host().DebugCaptureBitmap(actualDirect), "capture after direct WM_SETREDRAW");
+        window.Host().Invalidate();
+        WindowHostBitmapCapture expectedDirect{};
+        Require(window.Host().DebugCaptureBitmap(expectedDirect), "capture whole reference after direct WM_SETREDRAW");
+        Require(actualDirect.bgraPixels == expectedDirect.bgraPixels, "direct WM_SETREDRAW restore pixels match whole reference");
+
+        // 2b: Ordinary hide / show with deferred damage.
+        window.Host().DebugSetFramePacerWaitableForTest(units.get(), 5'000u);
+        left->Toggle(window.Host());
+        static_cast<void>(UpdateWindow(window.Hwnd()));
+        ShowWindow(window.Hwnd(), SW_HIDE);
+        window.PumpMessages();
+        Require(! window.Host().DebugGetFramePacerStateForTest().deferred, "ordinary hide drops deferred damage");
+        window.Host().DebugSetFramePacerWaitableForTest(nullptr);
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        Require(AwaitFrameCreditForTest(window.Host()), "acquire credit on ordinary show");
+        Require(UpdateWindow(window.Hwnd()) != FALSE, "paint on ordinary show");
+        window.PumpMessages();
+        WindowHostBitmapCapture actualShow{};
+        Require(window.Host().DebugCaptureBitmap(actualShow), "capture after ordinary hide/show");
+        window.Host().Invalidate();
+        WindowHostBitmapCapture expectedShow{};
+        Require(window.Host().DebugCaptureBitmap(expectedShow), "capture whole reference after ordinary hide/show");
+        Require(actualShow.bgraPixels == expectedShow.bgraPixels, "ordinary hide/show pixels match whole reference");
+    }
+
+    // 3. ScopedWindowRedrawBlock pattern on parent (WM_SETREDRAW FALSE -> updates -> WM_SETREDRAW TRUE + RedrawWindow).
+    {
+        RedrawBlockParentWindow parent;
+        RedrawBlockChildHost child(parent.Hwnd());
+        auto root  = std::make_unique<Panel>();
+        auto* left = root->AddChild<NativeCountedColorPatch>(D2D1::ColorF(0xC02020u), D2D1::ColorF(0x20C020u));
+        left->SetBounds(D2D1::RectF(12.0f, 12.0f, 92.0f, 92.0f));
+        child.Host().SetRoot(std::move(root));
+        Require(AwaitFrameCreditForTest(child.Host()), "acquire initial credit for redraw-block pattern");
+        Require(UpdateWindow(child.Hwnd()) != FALSE, "initial render for redraw-block pattern");
+        child.PumpMessages();
+
+        SendMessageW(parent.Hwnd(), WM_SETREDRAW, FALSE, 0);
+        left->Toggle(child.Host());
+        SendMessageW(parent.Hwnd(), WM_SETREDRAW, TRUE, 0);
+        Require(AwaitFrameCreditForTest(child.Host()), "acquire credit for RedrawWindow");
+        Require(RedrawWindow(parent.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW) != FALSE,
+                "RedrawWindow after WM_SETREDRAW(TRUE) completes");
+        child.PumpMessages();
+        WindowHostBitmapCapture actual{};
+        Require(child.Host().DebugCaptureBitmap(actual), "capture after ScopedWindowRedrawBlock pattern");
+        child.Host().Invalidate();
+        WindowHostBitmapCapture expected{};
+        Require(child.Host().DebugCaptureBitmap(expected), "capture whole reference after ScopedWindowRedrawBlock pattern");
+        Require(actual.bgraPixels == expected.bgraPixels, "ScopedWindowRedrawBlock pattern preserves pending damage");
+    }
 }
