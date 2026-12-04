@@ -1295,17 +1295,21 @@ struct AccessibilityGridCellSnapshotRecord
     size_t columnIndex                                          = 0u;
 };
 
-// What a generation's storage asks the heap for (W8.3 accounting, RetainedAccessibilitySnapshotBytes): a standard
-// allocator's block (one of 4096 bytes or more carries MSVC's alignment header), and an object std::make_shared allocates
-// beside its reference counts. Debug containers' proxies are not counted: they are an artifact of _ITERATOR_DEBUG_LEVEL.
+// What a generation's standard-allocator block asks the heap for (W8.3, RetainedAccessibilitySnapshotBytes).
+// MSVC's xmemory manually aligns requests of 4096 bytes or more on x86 and x64. ARM64 requests the original size.
+// Debug iterator proxies are excluded from snapshot accounting.
 [[nodiscard]] constexpr uint64_t AccessibilityAllocationBytes(uint64_t bytes) noexcept
 {
+#if defined(_M_IX86) || defined(_M_X64)
 #if defined(_DEBUG)
     constexpr uint64_t header = 2u * sizeof(void*) + 31u;
 #else
     constexpr uint64_t header = sizeof(void*) + 31u;
 #endif
-    return bytes == 0u ? 0u : bytes >= 4096u ? bytes + header : bytes;
+    return bytes >= 4096u ? bytes + header : bytes;
+#else
+    return bytes;
+#endif
 }
 constexpr uint64_t kAccessibilitySharedCountsBytes = sizeof(void*) + 2u * sizeof(long);
 [[nodiscard]] constexpr uint64_t AccessibilitySharedObjectBytes(uint64_t objectBytes) noexcept
