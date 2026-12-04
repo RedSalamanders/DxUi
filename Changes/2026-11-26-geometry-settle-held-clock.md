@@ -1,5 +1,5 @@
 - Fixed UI Automation geometry coalescing on a window host whose animation runs on the dispatcher's periodic timer (performance
-  and motion plan items W8.2 and W3.6, [contract](../Specs/UI/UI_InputAndAccessibility.md)): between two periodic ticks the host's
+  and motion plan items W8.2 and W3.6, [contract](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Specs/UI/UI_InputAndAccessibility.md)): between two periodic ticks the host's
   clock reads the earlier tick's time, so a deferral made between them was dated too early, and a tick 32 ms or more after the
   previous one (a missed timer period, a hitch) counted the layout as settled and published although the field still moved every
   few milliseconds. A second-long move then published 13 to 17 times where the rule allows 12. A deferral that reads a clock still at

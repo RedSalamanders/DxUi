@@ -17,7 +17,6 @@ owner, and a `git show` recovery command.
 
 - **ACTIVE**: [Ecosystem audit remediation](EcosystemAuditRemediation_2026-12-01.md) — Fix paint and detach on the Performance and Motion branch, qualify main accessibility and hosting fixes, and retain separate API 6 receiving gates.
 
-- **ACTIVE**: [PR #374 review and closeout](PR374Closeout_2026-12-03.md) — The 22-item delivery review and merge checklist for the Performance and Motion branch, linked to the ecosystem audit.
 
 The [API 5 failure-policy execution record](../Done/FailurePolicy_2026-11-02.md#ordered-implementation-and-acceptance) closes library implementation and x64 qualification; the current plan retains formal performance-policy qualification, broader admission and product adoption separately. The owner's 7 November delivery scope requires x64 runtime tests and all three ARM64 compilation profiles, with ARM64 runtime explicitly set aside.
 

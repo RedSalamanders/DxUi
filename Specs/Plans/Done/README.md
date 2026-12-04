@@ -4,6 +4,10 @@ Completed plans are history: they record sequencing, rationale, and evidence, ne
 added here, newest first, in the change that moves it to Done, as a bullet that links its title to its file and
 ends with an em dash and its outcome.
 
+## Completed scopes — 4 December 2026
+
+- [PR #374 review and closeout](PR374Closeout_2026-12-03.md) — the 22-item delivery and correctness review, six native builds, the x64 suite and foreground matrix, and native x64 and ARM64 Release SDK qualification after the ARM64 corrections.
+
 ## Superseded studies — 13 November 2026
 
 Archived as records when the [performance and motion plan](../WIP/PerformanceAndMotion_2026-11-13.md) replaced them. None was implemented.

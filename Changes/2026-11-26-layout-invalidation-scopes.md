@@ -1,5 +1,5 @@
 - Layout now runs only where something changed (performance and motion plan item W6.3,
-  [layout invalidation scopes](../Specs/UI/UI_ControlsAndLayout.md#layout-invalidation-scopes)). A host preparation pass
+  [layout invalidation scopes](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Specs/UI/UI_ControlsAndLayout.md#layout-invalidation-scopes)). A host preparation pass
   enters only the branches marked as holding layout, content or visual preparation work, and tells a `PageHost` apart by
   its painted-extent kind instead of a type test per control. A layout-affecting property assignment (a `Label`'s text,
   a `FlexPanel`'s gap) re-measures its control under the constraints the current layout consumed from it: when every

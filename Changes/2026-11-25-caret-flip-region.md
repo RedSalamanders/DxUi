@@ -1,5 +1,5 @@
 - A caret blink flip now adds only the caret's ink to the paint region (performance and motion plan item W4.7,
-  [paint region](../Specs/Core/Core_PerformanceAndResources.md#paint-region)). A focused `TextField`, editable `ComboBox` or
+  [paint region](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Specs/Core/Core_PerformanceAndResources.md#paint-region)). A focused `TextField`, editable `ComboBox` or
   `RichTextEditor` records, each time it paints, the ink rectangle of its caret in its own coordinates, worked out while the
   caret is hidden too; the blink tick adds that rectangle, mapped to the view like a painted extent (scroll offsets,
   viewports, clips), snapped outward to device pixels, in place of the whole control. On the embedded host a frame after a

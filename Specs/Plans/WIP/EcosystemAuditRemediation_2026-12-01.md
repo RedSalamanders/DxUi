@@ -4,9 +4,12 @@
 
 Review the exact performance branch before implementation. The audit used `d7c184a3f`. Follow-up `7f4827aa1` repaired nested capture during initial batching and left the later-sibling dispatch question open. Main's hosted Release evidence at `34a7d5924` backs the admitted main inputs. Keep the performance branch, API 6 producer, and native consumer receipts separate.
 
-Use this plan for exact audit fixes and characterization. Update the linked Remaining Work, Performance and Motion, and explicit-state-machine items when a shared slice advances. Start with DX-02 and DX-09 on the performance branch and DX-07 on main. [Remaining work](RemainingWork_2026-11-04.md) · [Performance and Motion](PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](ExplicitStateMachines_2026-11-10.md) · [Hosted main pass](https://github.com/RedSalamanders/DxUi/actions/runs/46645402750)
+Use this plan for the open audit fixes and characterization. Update the linked Remaining Work, Performance and Motion,
+and explicit-state-machine items when a shared slice advances. [Remaining work](RemainingWork_2026-11-04.md) ·
+[Performance and Motion](PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](ExplicitStateMachines_2026-11-10.md).
 
-The [PR #374 review and closeout](PR374Closeout_2026-12-03.md) records the current candidate, the 22 delivered items, the review findings, and the pre-merge and post-merge gates.
+The [PR #374 review and closeout](../Done/PR374Closeout_2026-12-03.md) records the 22 delivered items, the review
+dispositions and the native Release qualification on the merged tree.
 
 ## 1. Paint and host lifetime
 
@@ -20,10 +23,18 @@ The [PR #374 review and closeout](PR374Closeout_2026-12-03.md) records the curre
 - [ ] On the performance branch, check brush acquisition before invoking `DrawPartial` or passing the pointer into D2D. Keep a recoverable graphics error on the owning recovery path and retain fatal behavior for actual invariant or allocation failures. Review fill, focus indicator, selection, caret, and accessibility focus decoration in main and branch paint paths.
 - Force null brushes after a partial publication becomes current and during complete-layout paint. Verify safe abandonment or drawing omission, then render the current layout successfully after resource recreation. Check the matching rich document layout outcome as well as host draw accounting. [RichTextEditor](../../../src/Controls/DxUi.RichTextEditor.cpp) · [Failure handling](../../Core/Core_FailureHandling.md)
 
+- PR #374 checks for an unavailable text brush before painting an already-published partial RichTextEditor view.
+  The broader audit retains direct fault injection into that publication and coverage across the remaining paint roles.
+  [Closeout evidence](../Done/PR374Closeout_2026-12-03.md#final-verification-and-integration).
+
 ### DX-09 Stop dispatch when a painting tree detaches
 
 - [ ] Compare the attachment or current-tree identity at callback boundaries in panel traversal, overlays, initial batch flush, and embedded traversal where shared. Keep the old tree and needed resources alive through the draw unwind. Retire pacer, formats, and shared attachment state at the owner-defined safe point. A weak token remaining alive does not imply the attachment remains current.
 - Use a deterministic first child that detaches or replaces the root during paint. Assert no later child or overlay call on the retired attachment, safe clip/draw unwinding, and a clean next frame when reattached. Retain the distinct nested-capture test. Treat an actual UAF as unproven until an ownership trace or run witnesses it. [Panel traversal](../../../src/Controls/DxUi.Controls.cpp#L1656) · [Existing branch plan and tests](PerformanceAndMotion_2026-11-13.md)
+
+- PR #374 verifies that native paint-time root replacement discards the old capture and that the replacement
+  paints a complete frame. The final matrix also exercised embedded page replacement and early exit in Grid and Tree
+  paint callbacks. [Closeout evidence](../Done/PR374Closeout_2026-12-03.md#final-verification-and-integration).
 
 ### DX-10 Stop unnecessary partial work once the next paint is whole
 
@@ -84,7 +95,15 @@ The [PR #374 review and closeout](PR374Closeout_2026-12-03.md) records the curre
 - [ ] Document that SDK test status and released consumer support describe different scopes. Exercise the clock callback required by `EmbeddedHost::Attach`, animation request and lifecycle changes using the revision-6 fixture and each consuming host. Keep existing API 4/5 locks until each owner reviews its migration, rollback and qualification.
 - The API 4 #286 update has merged and concerns complete vcpkg restore. Any missing paired evidence belongs to the actual benchmark or receiving plan. [API 6 guide](../../../docs/upgrade.md) · [Toolchain and consumption](../../Build/Build_ToolchainAndConsumption.md) · [PR #286](https://github.com/RedSalamanders/DxUi/pull/286)
 
+- DxUi verified the relocated API 6 fixture and the native Release SDK archives in
+  [#374](../Done/PR374Closeout_2026-12-03.md#final-verification-and-integration). Each receiver owns its product
+  qualification. The print renderer and Markdown consumers are covered by
+  [RedTilde’s adoption plan](https://github.com/RedSalamanders/RedTilde/blob/main/Specs/Plans/WIP/DxUiApi6Adoption_2026-11-25.md).
+
 ## Qualification and closeout
 
+DxUi maintainers retain the physical Narrator, NVDA and real IME replays. Use the supported desktop lease and
+record each run in [remaining-work qualification](RemainingWork_2026-11-04.md#d-q1).
+
 - [ ] Run affected Controls and Embedded/Rendering coverage for host changes, and use the branch's paired budgets and source-bound receipts for performance claims. Verify both logical UIA state and the supported desktop integration when those assertions require it. Keep existing authorized deferrals and exact receiving pins.
-- [ ] Carry CI-01/02 through the shared engine rollout and verify CI-04 through the supported lint route. Before merging the branch or freezing API 6, resolve the open correctness paths on that exact head and link each required producer or consumer result in its owning plan. Update normative contracts, then archive this WIP record with the shared audit IDs intact.
+- [ ] Carry CI-01/02 through the shared engine rollout and verify CI-04 through the supported lint route. Before freezing a consumer API 6 pin, link the exact qualified producer result and the receiving evidence in their owning plans. Update normative contracts, then archive this WIP record with the shared audit IDs intact.

@@ -1,5 +1,5 @@
 - A native window host gives its video memory back when its own window is minimized or hidden (performance and motion plan
-  item W9.2, [hosting](../docs/hosting.md#video-memory)). Before, a minimized window's swap chain was released by the
+  item W9.2, [hosting](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/docs/hosting.md#video-memory)). Before, a minimized window's swap chain was released by the
   zero-size rule but its destruction was never submitted, so a 1080p window held 18,309,120 B of local video memory while
   minimized or hidden (RTX 5080). Now the host clears its composition visual's content and releases its chain; once no
   native window or popup on the thread presents, it trims DxUi's own device (`ClearResources`, `ClearState` and `Flush`,

@@ -1,7 +1,7 @@
 - A painting `Grid` keeps, for each single-line cell its last paint drew, the glyph runs captured from the cell's text
   layout instead of the layout (performance and motion plan item W9.4,
-  [receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md),
-  [contract](../Specs/Core/Core_PerformanceAndResources.md#grid-cell-glyph-runs)).
+  [receipt](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md),
+  [contract](https://github.com/RedSalamanders/DxUi/blob/8a3ff628f872c8ef1cc0c42409591fa319182337/Specs/Core/Core_PerformanceAndResources.md#grid-cell-glyph-runs)).
   - Memory: on `FX9`, retained bytes per visible single-line cell fall from 13,091 to 575 B at 1280x720, and from
     12,363 to 471 B at 1080p and at 4K.
   - Pixels: no pixel changes. The runs are drawn with `DrawGlyphRun`, with the layout's baseline snapping and a
