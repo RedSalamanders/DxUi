@@ -1,1 +1,0 @@
-- Add the exact-source review and closeout plan for the second performance and motion delivery, including the remaining correctness, native validation, performance and API 6 handoff work.
