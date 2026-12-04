@@ -1005,8 +1005,9 @@ What a build reads per control is bounded by that control (performance plan `W8.
   block, each record a successor allocated on its own, the chunks and their spine) with the strings and parts each owns and
   the parts' own storage, the rectangles, the scope table, the label index, the paths and the address and ordinal tables. A
   text buffer counts where the generation alone holds it (one its control still shows is the control's), a buffer two fields
-  of a record share once; a rich editor's semantic document and a tree's prepared rows are their controls'. On x64 Release the
-  count equals the bytes the heap frees when the generation goes; Debug containers add their proxies, which it leaves out.
+  of a record share once; a rich editor's semantic document and a tree's prepared rows are their controls'. In x64 and ARM64
+  Release, the count equals the bytes freed when the generation goes, including alignment overhead charged by the target's
+  allocator. Debug container proxies are excluded.
   Two figures per control, never one: a non-text record's own bytes, its hot core and the parts it holds (none), are 376 B
   (gate `W9.7`: at most 512 B); what a non-text control costs in a generation all-in is 574 B on `FX12`'s form (658 B averaged
   over the whole form, whose text fields add about 994 B each): the record 376 B and the rest of its share of the record
