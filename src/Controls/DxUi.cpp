@@ -3482,6 +3482,23 @@ void Control::RequestVisualContentPreparation(bool requestWake) const noexcept
             _host->Invalidate();
     }
 }
+void LayoutScopeAccess::ResumeAfterWorkItem(const Control& control, bool visual) noexcept
+{
+    if (visual)
+        control.RequestVisualContentPreparation(false);
+    control.RequestContentPreparation(false);
+    ControlHost* const host = control._host;
+    if (! host)
+        return;
+    // Application scheduling may retire the control: nothing of it is read from here on.
+    if (host->_embedded)
+    {
+        if (host->_embeddedInvalidate)
+            host->_embeddedInvalidate(host->_embeddedContext);
+        return;
+    }
+    host->InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Continuation));
+}
 void Control::PrepareVisualContent(ControlHost& /*host*/) noexcept
 {
 }

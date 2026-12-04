@@ -5845,6 +5845,7 @@ MarkdownAdvance SemanticBuilder::Advance(std::size_t maximumEvents)
         return {MarkdownPreparationStatus::Failed, 0u, MarkdownResult::InvalidRange};
     if (! _next)
         return {};
+    ++::DxUi::Detail::Work().rich.semanticAdvances;
     std::size_t work = 0u;
     while (work < maximumEvents)
     {

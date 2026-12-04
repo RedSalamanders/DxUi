@@ -2032,6 +2032,9 @@ protected:
     [[nodiscard]] virtual HRESULT PrepareIntrinsicLayout(const MeasureContext& context) noexcept;
     // Shared owner preparation: S_FALSE requests another cooperative turn;
     // failure retains dirty work for an explicit retry without a retry loop.
+    // An override that calls a library control's PrepareContent returns that call's success code unchanged: the library may
+    // return a private success code there (a borrowed scheduler's item holds the work, W10.2), which the host honours only while
+    // a scheduler is lent and otherwise treats as S_FALSE.
     void EnableContentPreparation() noexcept;
     void RequestContentPreparation(bool requestWake = true) const noexcept;
     [[nodiscard]] virtual HRESULT PrepareContent(ControlHost& host) noexcept;
@@ -2127,7 +2130,8 @@ private:
     {
         Ready,
         Pending,
-        Failed
+        Failed,
+        Waiting // W10.2: PrepareContent waits for a work item; its completion requests the next preparation.
     };
     static_assert(sizeof(ContentPreparationState) == sizeof(bool) && alignof(ContentPreparationState) == alignof(bool));
     mutable ContentPreparationState _contentPreparationState = ContentPreparationState::Ready;
@@ -7085,6 +7089,53 @@ private:
 };
 #pragma warning(pop)
 
+// Borrowed scheduler (Specs/Core/Core_PerformanceAndResources.md, "Borrowed scheduler"; W10.2). DxUi owns no worker thread:
+// an application that has one may lend it to a host through ControlHost::SetWorkScheduler, exactly as it lends the device.
+// What moves is exactly this: a RichTextEditor's Markdown parse and semantic build, after the first slice of each request. The
+// owner thread begins every request and runs its first slice (one cooperative budget) exactly as without a scheduler; only
+// the work that slice leaves is handed to the scheduler as a work item. Everything else stays on the owner thread: DirectWrite
+// text layout, painting, UI Automation and the rest of preparation. Image decoding is the application's own work (it receives
+// image requests and decodes them where it chooses); the library decodes nothing. Without a scheduler every host keeps its
+// cooperative owner-thread slicing, unchanged.
+//
+// While an item holds a control's work the host waits. A waiting view withholds that control's new content as it does while a
+// cooperative preparation continues: the last painted frame stays, an embedded view refuses pointer input and a gesture
+// captured over the control is cancelled, text and keyboard input stay open on the source, and edits are accepted (an edit cancels the item: an unstarted one
+// is taken back at once, a running one stops at its next step and its result is discarded). It does not ask for a turn of its own: an embedded view's
+// NeedsPreparation is false until something else changes or the item completes, and a window host schedules no frame for it. The item's Complete asks for the
+// turn, as a cooperative continuation does (no whole repaint or UI Automation invalidation of its own). The application must therefore complete every accepted
+// item, or replace or remove the scheduler; until it does, that control's new content never appears. A one-character edit is prepared in its first slice and
+// submits nothing; a request larger than its first slice takes one round trip for the rest of its parse and one for the rest of its build.
+//
+// A work item reads and writes only state it owns. Execute does the work, on any thread, at most once, and never touches a
+// host, a control, Direct2D, Direct3D, DirectWrite or UI Automation. Complete returns the item to its host: it is called
+// exactly once, on the thread that submitted the item (the host's UI thread), after Execute has returned, or instead of
+// Execute when the scheduler drops the item (the host then does that work cooperatively). The host publishes a result at its
+// next preparation after Complete, never earlier, and only when the request it was made for is still current; a stale or
+// cancelled result is discarded. An item may be completed, executed or destroyed after its host and control are gone: it
+// then publishes nothing and touches nothing it does not own.
+class WorkItem
+{
+public:
+    virtual ~WorkItem()              = default;
+    virtual void Execute() noexcept  = 0;
+    virtual void Complete() noexcept = 0;
+};
+// The application's scheduler. Submit is called on the host's UI thread during a preparation, and returns at once. S_OK
+// accepts the item (the scheduler then owns its Execute and Complete calls as WorkItem says); any failure refuses it, the
+// scheduler never calls it, and the host does that work cooperatively. Submit may run the item synchronously, Execute and
+// even Complete, before it returns. A scheduler that never completes an accepted item leaves its control waiting: the host
+// withholds that control's new content, as it does while a cooperative preparation continues, but asks for no further
+// turn; replacing or removing the scheduler (SetWorkScheduler) gives the work back to the host.
+class IWorkScheduler
+{
+public:
+    virtual ~IWorkScheduler()                                                     = default;
+    [[nodiscard]] virtual HRESULT Submit(std::shared_ptr<WorkItem> item) noexcept = 0;
+};
+// Header capability: WorkItem, IWorkScheduler and ControlHost::SetWorkScheduler (borrowed scheduler, W10.2).
+#define DXUI_HAS_WORK_SCHEDULER 1
+
 namespace Detail
 {
 // The record marks of incremental UI Automation publication, private to the library (DxUi.Internal.h).
@@ -7278,6 +7329,13 @@ public:
     // when a COM interface later has the same address.
     [[nodiscard]] uint64_t GetResourceGeneration() const noexcept;
     [[nodiscard]] bool HasPendingContentPreparation() const noexcept;
+    // W10.2: the application's scheduler this host hands the Markdown parse and semantic build to after a request's first slice
+    // (IWorkScheduler), or null (the default) for cooperative owner-thread preparation. UI thread only: a call from another
+    // thread is refused and reported (Debug::Error). It may be called from inside Submit. Replacing or removing it gives every outstanding item's work
+    // back to the host: its controls prepare that work again, through the new scheduler or cooperatively, and an outstanding
+    // item's later completion publishes nothing. An embedded host sets it through EmbeddedHost::Controls().
+    void SetWorkScheduler(std::shared_ptr<IWorkScheduler> scheduler) noexcept;
+    [[nodiscard]] const std::shared_ptr<IWorkScheduler>& GetWorkScheduler() const noexcept;
     [[nodiscard]] uint64_t GetInteractionRevision() const noexcept;
     // View-local DIP routing; applications own OLE registration and screen conversion.
     [[nodiscard]] bool PreviewFileDrop(D2D1_POINT_2F point) noexcept;
@@ -7628,7 +7686,9 @@ private:
         }
     };
     PreparationStages _pendingStages;
-    bool _contentPreparationContinues         = false;
+    bool _contentPreparationContinues = false;
+    // W10.2: a visible control waits for a work item its scheduler holds. The pass is not prepared, and asks for no turn.
+    bool _contentPreparationWaiting           = false;
     HRESULT _contentPreparationFailure        = S_OK;
     bool _contentGeometryChanged              = false;
     uint64_t _preparedContentResources        = 0u;
@@ -8240,6 +8300,8 @@ private:
     wil::com_ptr_nothrow<IDXGISwapChain1> _swapChain;
     // The flags the swap chain was created with; ResizeBuffers passes the same (DXGI rejects a changed waitable flag).
     UINT _swapChainFlags = 0u;
+    // The application's borrowed scheduler (W10.2, SetWorkScheduler), or null for cooperative preparation.
+    std::shared_ptr<IWorkScheduler> _workScheduler;
     // Native frame pacing (W3.6): declared after the chain, so it is destroyed first (its wait drained, its handle closed)
     // on every path, a destructor on a foreign thread included.
     std::unique_ptr<Detail::FramePacer, Detail::FramePacerDeleter> _framePacer;

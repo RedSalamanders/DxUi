@@ -183,6 +183,14 @@ source and run revision-checked IME transactions. Tree/bounds/visibility/focus/
 resource changes revoke pending text permission. Replacement, hiding, zero extent
 and detach cancel obsolete staging.
 
+Borrowed-scheduler waiting (plan item `W10.2`): while content preparation waits only for a work item handed to the
+application's `IWorkScheduler`, Prepare returns S_FALSE without composing, and NeedsPreparation is false at that
+revision: the view asks for no turn while it waits. Text and keyboard input stay available as for pending content, and
+`PrepareInteraction` keeps that state (it withdraws only an interaction layout it cannot acknowledge). The item's
+`Complete`, on the owner thread, marks the content for preparation and calls `requestPreparation`, as a continuing
+preparation's request does: no whole repaint and no UI Automation invalidation of its own. An edit or
+`SetWorkScheduler` makes the view prepare again, and a recalled item's work then continues cooperatively. A waiting view
+composes nothing partial, as above ([contract](../Core/Core_PerformanceAndResources.md#borrowed-scheduler)).
 `GraphicsDevice::Create` retains an application-created BGRA-capable D3D11 device and creates D2D/DWrite resources,
 embedded shader objects and composition state. It never creates a D3D device. Each EmbeddedHost retains the shared
 pool, its own ControlHost and one offscreen BGRA surface. Two density variants use two EmbeddedHosts with the same

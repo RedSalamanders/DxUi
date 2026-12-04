@@ -9,6 +9,7 @@
 #include "DxUi.RichFileReferenceContext.h"
 #include "DxUi.RichImagePaths.h"
 #include "DxUi.RichImageResources.h"
+#include "DxUi.RichPreparationJobs.h"
 #include "DxUi.RichSemanticGeometry.h"
 #include "DxUi.RichSemanticValues.h"
 #include "DxUi.RichSourceGuides.h"
@@ -552,8 +553,25 @@ struct RichTextEditor::State
     std::optional<RichText::SourceSnapshot> imageSource;
     RichText::Detail::RichImageResources images;
     RichText::Detail::RichEditorLayout layout;
-    RichText::MarkdownParser markdown;
-    RichText::SemanticBuilder semantic;
+    // W10.2: the parse and the semantic build, either here or away in a work item of the host's borrowed scheduler.
+    RichText::Detail::ScheduledMarkdownParser markdown;
+    RichText::Detail::ScheduledSemanticBuilder semantic;
+    // Where their items report; created for the first item. Items hold it weakly: one completed after the editor is gone
+    // reports nowhere.
+    std::shared_ptr<RichText::Detail::PreparationSink> preparationSink;
+    // The request an away item prepares: the revision it parses, the syntax it builds.
+    uint64_t markdownItemRevision = 0u;
+    std::shared_ptr<const RichText::MarkdownSyntax> semanticItemSyntax;
+    // Where the current request's parse and build run while the host lends a scheduler (decision of 6 December 2026: the first
+    // slice stays on the owner). Without a scheduler it is not read. A request ends when its parse and build are done or
+    // abandoned (RetireLayout, an invisible editor), and the next one starts at Owner.
+    enum class PreparationSlice : uint8_t
+    {
+        Owner,       // the request's first slice (one cooperative turn's budget) runs on the owner, as without a scheduler
+        Scheduler,   // the first slice is spent: whatever is left of the parse and the build is handed to the scheduler
+        Cooperative, // the scheduler refused or dropped this request's item: the owner finishes the request in turns
+    };
+    PreparationSlice preparationSlice = PreparationSlice::Owner;
     std::vector<RichText::Detail::DisclosureOverride> disclosureStates{0u};
     wil::com_ptr<ID2D1SolidColorBrush> calloutAccent, propertiesInk;
     wil::com_ptr<ID2D1SolidColorBrush> diagramLabelFill;
@@ -4129,6 +4147,7 @@ void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
     _state->semantic.Cancel();
     _state->markdownRequestActive = false;
     _state->requestActive         = false;
+    _state->preparationSlice      = State::PreparationSlice::Owner; // W10.2: the next request's first slice runs on the owner
     RequestContentPreparation(false);
     RequestVisualContentPreparation(false);
 }
@@ -4323,8 +4342,26 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
 {
     const Failure::Scope failureScope;
     auto& state = *_state;
-    if (! state.markdownProfile || GetMarkdownSyntax() || state.HasCurrentMarkdownCapacityRejection())
-        return S_OK;
+    // W10.2: with a borrowed scheduler the owner begins the parse and runs its first slice exactly as without one; only what
+    // that slice leaves goes to a work item (State::PreparationSlice). A returned item is reclaimed at this preparation start:
+    // its result is published only when it parsed the current request.
+    const std::shared_ptr<IWorkScheduler> scheduler = GetHost() ? GetHost()->GetWorkScheduler() : nullptr;
+    if (scheduler && ! state.preparationSink)
+    {
+        state.preparationSink          = std::make_shared<RichText::Detail::PreparationSink>();
+        state.preparationSink->context = this;
+        state.preparationSink->wake    = [](void* context, const WorkItem& item) noexcept
+        {
+            auto& editor = *static_cast<RichTextEditor*>(context);
+            if (! editor._state->markdown.Holds(item) && ! editor._state->semantic.Holds(item))
+                return;
+            // The Source view analyses in its visual preparation, the Rich view in its content preparation. The turn is asked
+            // for as a cooperative continuation asks for it, not as an invalidation.
+            LayoutScopeAccess::ResumeAfterWorkItem(editor, editor._state->mode == RichText::ViewMode::Source);
+        };
+    }
+    const bool needed         = state.markdownProfile && ! GetMarkdownSyntax() && ! state.HasCurrentMarkdownCapacityRejection();
+    const bool currentRequest = state.markdownRequestActive && state.markdownRequestRevision == Revision();
     const auto rejectCapacity = [&]()
     {
         state.markdown.Cancel();
@@ -4334,30 +4371,127 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
         state.rejections.ResetForLayoutChange();
         state.rejections.markdownCapacity.emplace(Snapshot(), Revision(), state.markdownProfile.value());
     };
-    if (! state.markdownRequestActive || state.markdownRequestRevision != Revision() || ! state.markdown.HasPendingPreparation())
+    // A Begin's admission: nothing when admitted, else what this preparation returns.
+    const auto admit = [&](RichText::MarkdownResult admission) -> std::optional<HRESULT>
     {
-        // Source mode has usable geometry while this bounded analysis continues.
-        const auto admission = state.sourceEditing
-                                   ? state.markdown.TryBeginSourceRegion(
-                                         Snapshot(), Revision(), state.sourceEditing->region, state.markdownProfile.value(), state.markdownExtensions)
-                                   : state.markdown.TryBegin(Snapshot(), Revision(), state.markdownProfile.value(), state.markdownExtensions);
-        if (admission != RichText::MarkdownResult::Success)
+        if (admission == RichText::MarkdownResult::Success)
         {
-            state.markdown.Cancel();
-            state.markdownRequestActive = false;
-            if (admission == RichText::MarkdownResult::CapacityExceeded)
-            {
-                rejectCapacity();
-                return S_OK;
-            }
-            return E_INVALIDARG;
+            state.markdownRequestRevision = Revision();
+            state.markdownRequestActive   = true;
+            return std::nullopt;
         }
-        state.markdownRequestRevision = Revision();
-        state.markdownRequestActive   = true;
+        state.markdown.Cancel();
+        state.markdownRequestActive = false;
+        if (admission != RichText::MarkdownResult::CapacityExceeded)
+            return E_INVALIDARG;
+        rejectCapacity();
+        return S_OK;
+    };
+    std::optional<RichText::MarkdownAdvance> returned;
+    if (state.markdown.Away())
+    {
+        const bool current  = needed && currentRequest && state.markdownItemRevision == Revision();
+        const bool replaced = ! state.markdown.BelongsTo(scheduler);
+        if (! replaced && ! state.markdown.Returned())
+        {
+            // Still out. A stale item is stopped: taken back at once unless it runs now. Waiting is reported only while an
+            // item is really away, so a completion always follows.
+            if (! current)
+                state.markdown.Cancel();
+            if (state.markdown.Away())
+                return needed ? Detail::kContentPreparationWaiting : S_OK;
+        }
+        else if (const auto outcome = state.markdown.TryReclaim())
+        {
+            // Completed, or its scheduler was replaced or removed and it does not run now: the parser is home, with the work
+            // an unstarted or dropped item took (it continues here or in a new item), or with the executed item's result.
+            if (outcome->dropped)
+                state.preparationSlice = State::PreparationSlice::Cooperative;
+            if (outcome->kind == RichText::Detail::PreparationReturn::Executed && current &&
+                outcome->advance.status != RichText::MarkdownPreparationStatus::Pending)
+                returned = outcome->advance;
+        }
+        else
+        {
+            // Its scheduler was replaced or removed while it runs: it finishes alone, and the request begins again here.
+            static_cast<void>(state.markdown.ReclaimOrReplace());
+            state.markdownRequestActive = false;
+        }
     }
-    ++state.markdownAdvances;
-    const auto advance            = state.markdown.Advance();
-    state.lastAdvanceMarkdownWork = advance.workUnits;
+    if (! needed)
+        return S_OK;
+    RichText::MarkdownAdvance advance{};
+    state.lastAdvanceMarkdownWork = 0u;
+    if (returned)
+        advance = *returned; // the owner parsed nothing this turn
+    else
+    {
+        const bool fresh = ! state.markdownRequestActive || state.markdownRequestRevision != Revision() || ! state.markdown.HasPendingPreparation();
+        if (fresh)
+        {
+            // Source mode has usable geometry while this bounded analysis continues.
+            const auto admission = state.sourceEditing
+                                       ? state.markdown.TryBeginSourceRegion(
+                                             Snapshot(), Revision(), state.sourceEditing->region, state.markdownProfile.value(), state.markdownExtensions)
+                                       : state.markdown.TryBegin(Snapshot(), Revision(), state.markdownProfile.value(), state.markdownExtensions);
+            if (const auto refused = admit(admission))
+                return *refused;
+        }
+        ++state.markdownAdvances;
+        const bool lent       = scheduler && state.preparationSink;
+        bool submit           = lent && state.preparationSlice == State::PreparationSlice::Scheduler;
+        bool ownerSliced      = false;
+        const auto ownerSlice = [&]()
+        {
+            advance                       = state.markdown.Advance();
+            state.lastAdvanceMarkdownWork = advance.workUnits;
+            ownerSliced                   = true;
+        };
+        if (! submit)
+        {
+            ownerSlice();
+            // Decision A: the request's first slice ran here; what it left goes to the scheduler at once.
+            if (lent && advance.status == RichText::MarkdownPreparationStatus::Pending && state.preparationSlice == State::PreparationSlice::Owner)
+            {
+                state.preparationSlice = State::PreparationSlice::Scheduler;
+                submit                 = true;
+            }
+        }
+        if (submit)
+        {
+            state.markdownItemRevision = Revision();
+            switch (state.markdown.Submit(scheduler, state.preparationSink, GetLifetimeToken()))
+            {
+                case RichText::Detail::PreparationSubmission::Gone:
+                case RichText::Detail::PreparationSubmission::Superseded: return S_FALSE;
+                case RichText::Detail::PreparationSubmission::Waiting:
+                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                    // Submit is application code: when it replaced or removed the scheduler, the host's walk found this
+                    // editor not yet waiting, so nothing would wake it. The next turn takes the work back instead.
+                    return GetHost() && GetHost()->GetWorkScheduler() == scheduler ? Detail::kContentPreparationWaiting : S_FALSE;
+                case RichText::Detail::PreparationSubmission::Completed:
+                {
+                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                    // Completed inside Submit: Execute has returned or never runs, so the parser is home now.
+                    const auto outcome = state.markdown.TryReclaim();
+                    if (outcome && outcome->kind == RichText::Detail::PreparationReturn::Executed)
+                        advance = outcome->advance;
+                    else
+                    {
+                        state.preparationSlice = State::PreparationSlice::Cooperative;
+                        if (! ownerSliced)
+                            ownerSlice();
+                    }
+                    break;
+                }
+                case RichText::Detail::PreparationSubmission::Refused:
+                    state.preparationSlice = State::PreparationSlice::Cooperative;
+                    if (! ownerSliced)
+                        ownerSlice();
+                    break;
+            }
+        }
+    }
     if (advance.status == RichText::MarkdownPreparationStatus::Pending)
         return S_FALSE;
     state.markdownRequestActive = false;
@@ -4388,6 +4522,11 @@ void RichTextEditor::PrepareVisualContent(ControlHost& host) noexcept
     try
     {
         const auto syntax = _state->mode == RichText::ViewMode::Source ? PrepareMarkdownSyntax() : S_OK;
+        // W10.2: a work item's Submit is application code, which may retire this editor or rebind it.
+        if (lifetime.expired() || GetHost() != &host)
+            return;
+        if (syntax == S_OK)
+            _state->preparationSlice = State::PreparationSlice::Owner; // the Source view's request is done: the next starts here
         if (FAILED(syntax))
         {
             report(syntax, L"Optional editor source analysis could not be prepared.");
@@ -4402,7 +4541,9 @@ void RichTextEditor::PrepareVisualContent(ControlHost& host) noexcept
             report(code, L"Optional editor code ink could not be prepared.");
             return;
         }
-        const auto source = syntax == S_FALSE ? S_FALSE : PrepareSourceInk();
+        // W10.2: while a work item parses, the source has no ink to prepare, and its completion asks for this preparation again.
+        const bool parsing = syntax == S_FALSE || syntax == Detail::kContentPreparationWaiting;
+        const auto source  = parsing ? syntax : PrepareSourceInk();
         if (FAILED(source))
         {
             report(source, L"Optional editor source ink could not be prepared.");
@@ -4635,6 +4776,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             state.rejections.ResetForLayoutChange();
             state.markdownRequestActive = false;
             state.requestActive         = false;
+            state.preparationSlice      = State::PreparationSlice::Owner; // W10.2: the request is abandoned
             return S_OK;
         }
         if (state.mode == RichText::ViewMode::Rich && state.appearance.markdownPresentation == RichText::MarkdownPresentationStyle::Subtle)
@@ -4692,7 +4834,10 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
         if (currentSyntax && state.preparedRichSyntax != currentSyntax)
         {
             const auto currentSource = Snapshot();
-            if (state.preparedRichSource && currentSource.ChangedRangeFrom(*state.preparedRichSource).kind == RichText::SourceChangeKind::FullReplacement)
+            // Node identities belong to their syntax's document identity: a parse that began a new numbering (a replaced or
+            // cleared parser, an adopted syntax) could give a kept identity to another block, so the states are dropped.
+            if ((state.preparedRichSource && currentSource.ChangedRangeFrom(*state.preparedRichSource).kind == RichText::SourceChangeKind::FullReplacement) ||
+                (state.preparedRichSyntax && state.preparedRichSyntax->DocumentIdentity() != currentSyntax->DocumentIdentity()))
                 state.disclosureStates.clear();
             if (! state.disclosureStates.empty())
             {
@@ -4816,13 +4961,50 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 try
                 {
                     constexpr std::size_t sharedWorkBudget = 4096u;
-                    if (state.lastAdvanceMarkdownWork >= sharedWorkBudget)
+                    // W10.2: with a borrowed scheduler the build is begun here and its first slice runs here when it is the
+                    // request's first, exactly as without one; what is left goes to a work item, as the parse does. A returned
+                    // item is reclaimed here; its document is published only when it was built from the current syntax.
+                    const std::shared_ptr<IWorkScheduler> scheduler = host.GetWorkScheduler();
+                    std::optional<RichText::MarkdownAdvance> returned;
+                    if (state.semantic.Away())
+                    {
+                        const bool replaced = ! state.semantic.BelongsTo(scheduler);
+                        if (! replaced && ! state.semantic.Returned())
+                        {
+                            // Still out. A stale item is stopped, taken back at once unless it runs now; waiting is reported only
+                            // while an item is really away.
+                            if (state.semanticItemSyntax != syntax)
+                                state.semantic.Cancel();
+                            if (state.semantic.Away())
+                                return Detail::kContentPreparationWaiting;
+                        }
+                        else if (const auto outcome = state.semantic.TryReclaim())
+                        {
+                            if (outcome->dropped)
+                                state.preparationSlice = State::PreparationSlice::Cooperative;
+                            if (outcome->kind == RichText::Detail::PreparationReturn::Executed)
+                            {
+                                if (state.semanticItemSyntax != syntax)
+                                    state.semantic.Cancel(); // built for an older parse: as an edit cancels a cooperative build
+                                else if (outcome->advance.status != RichText::MarkdownPreparationStatus::Pending)
+                                    returned = outcome->advance;
+                            }
+                        }
+                        else
+                            state.semantic.Replace(); // replaced or removed while it runs: it finishes alone, the build begins again
+                    }
+                    if (! returned && state.lastAdvanceMarkdownWork >= sharedWorkBudget)
+                    {
+                        // The parse spent this turn's budget: with a scheduler, that was the request's first slice.
+                        if (scheduler && state.preparationSlice == State::PreparationSlice::Owner)
+                            state.preparationSlice = State::PreparationSlice::Scheduler;
                         return S_FALSE;
-                    if (! state.semantic.HasPendingPreparation())
+                    }
+                    if (! returned && ! state.semantic.HasPendingPreparation())
                     {
                         const auto admission = state.rejections.nativeObjects || ! state.disclosureStates.empty()
                                                    ? RichText::Detail::SemanticExtensionAccess::TryBeginWithTypedPresentation(
-                                                         state.semantic,
+                                                         state.semantic.Home(),
                                                          syntax,
                                                          state.rejections.nativeObjects
                                                              ? std::span<const RichText::Detail::NativeSourceFallback>(state.rejections.nativeObjects->objects)
@@ -4838,17 +5020,74 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                             return S_FALSE;
                         }
                     }
-                    ++state.semanticAdvances;
-#if DXUI_ENABLE_DIAGNOSTICS
-                    if (RichText::Detail::testRichPreparationFailure == 1u)
+                    RichText::MarkdownAdvance advance{};
+                    if (returned)
+                        advance = *returned; // the owner built nothing this turn
+                    else
                     {
-                        ++RichText::Detail::testRichPreparationFailureAttempts;
-                        const std::logic_error failure("injected deterministic semantic staging failure");
-                        SemanticStagingDiagnosticThrowOrigin(failure);
-                    }
+                        ++state.semanticAdvances;
+#if DXUI_ENABLE_DIAGNOSTICS
+                        if (RichText::Detail::testRichPreparationFailure == 1u)
+                        {
+                            ++RichText::Detail::testRichPreparationFailureAttempts;
+                            const std::logic_error failure("injected deterministic semantic staging failure");
+                            SemanticStagingDiagnosticThrowOrigin(failure);
+                        }
 #endif
-                    const auto advance            = state.semantic.Advance(sharedWorkBudget - state.lastAdvanceMarkdownWork);
-                    state.lastAdvanceSemanticWork = advance.workUnits;
+                        const bool lent       = scheduler && state.preparationSink;
+                        bool submit           = lent && state.preparationSlice == State::PreparationSlice::Scheduler;
+                        bool ownerSliced      = false;
+                        const auto ownerSlice = [&]()
+                        {
+                            advance                       = state.semantic.Advance(sharedWorkBudget - state.lastAdvanceMarkdownWork);
+                            state.lastAdvanceSemanticWork = advance.workUnits;
+                            ownerSliced                   = true;
+                        };
+                        if (! submit)
+                        {
+                            ownerSlice();
+                            // Decision A: the request's first slice ran here; what it left goes to the scheduler at once.
+                            if (lent && advance.status == RichText::MarkdownPreparationStatus::Pending &&
+                                state.preparationSlice == State::PreparationSlice::Owner)
+                            {
+                                state.preparationSlice = State::PreparationSlice::Scheduler;
+                                submit                 = true;
+                            }
+                        }
+                        if (submit)
+                        {
+                            state.semanticItemSyntax = syntax;
+                            switch (state.semantic.Submit(scheduler, state.preparationSink, GetLifetimeToken()))
+                            {
+                                case RichText::Detail::PreparationSubmission::Gone:
+                                case RichText::Detail::PreparationSubmission::Superseded: return S_FALSE;
+                                case RichText::Detail::PreparationSubmission::Waiting:
+                                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                                    // As the parse: a Submit that replaced or removed the scheduler leaves this editor pending.
+                                    return GetHost() == &host && host.GetWorkScheduler() == scheduler ? Detail::kContentPreparationWaiting : S_FALSE;
+                                case RichText::Detail::PreparationSubmission::Completed:
+                                {
+                                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                                    // Completed inside Submit: Execute has returned or never runs, so the builder is home now.
+                                    const auto outcome = state.semantic.TryReclaim();
+                                    if (outcome && outcome->kind == RichText::Detail::PreparationReturn::Executed)
+                                        advance = outcome->advance;
+                                    else
+                                    {
+                                        state.preparationSlice = State::PreparationSlice::Cooperative;
+                                        if (! ownerSliced)
+                                            ownerSlice();
+                                    }
+                                    break;
+                                }
+                                case RichText::Detail::PreparationSubmission::Refused:
+                                    state.preparationSlice = State::PreparationSlice::Cooperative;
+                                    if (! ownerSliced)
+                                        ownerSlice();
+                                    break;
+                            }
+                        }
+                    }
                     if (advance.status == RichText::MarkdownPreparationStatus::Pending)
                         return S_FALSE;
                     if (advance.status == RichText::MarkdownPreparationStatus::Failed)
@@ -4867,6 +5106,10 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 }
             }
         }
+        // W10.2: the Rich view's parse and build are done (or not needed): the next request's first slice runs on the owner. The
+        // Source view parses in its visual preparation, which ends its own request.
+        if (state.mode == RichText::ViewMode::Rich)
+            state.preparationSlice = State::PreparationSlice::Owner;
         prepareSemanticBrushes();
         auto* factory = host.GetWriteFactory();
 #if DXUI_ENABLE_DIAGNOSTICS

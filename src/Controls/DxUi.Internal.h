@@ -654,6 +654,11 @@ struct LayoutScopeAccess final
     }
     // Queued controls per host; an assignment beyond them invalidates its ancestors at once, as before.
     static constexpr size_t kDeferredMeasureCapacity = 64u;
+    // W10.2: a borrowed scheduler's work item of `control` completed. Requests its content (or, `visual`, its visual) preparation
+    // and asks for a turn the way a cooperative continuation does: an embedded view gets its preparation request (no paint
+    // region, invalidation count or UI Automation mark: what the turn changes marks itself); a window host invalidates for a
+    // continuation, as its own frame does when content preparation continues.
+    static void ResumeAfterWorkItem(const Control& control, bool visual) noexcept;
     // Marks the control and its ancestors up to the first one already marked.
     static void MarkPending(const Control& control) noexcept
     {
@@ -800,6 +805,10 @@ namespace Detail
 // late. Thread-local; declared here only, set by tests alone.
 void SetMotionCatchUpDisabledForTest(bool disabled) noexcept;
 [[nodiscard]] bool IsMotionCatchUpDisabledForTest() noexcept;
+// W10.2: a library control's PrepareContent returns this success code while a work item of the host's borrowed scheduler holds
+// its preparation. The host records the control as waiting (Control::ContentPreparationState::Waiting): the pass is not
+// prepared and asks for no turn; the item's completion requests the control's next preparation. Never public.
+inline constexpr HRESULT kContentPreparationWaiting = MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0x0210);
 } // namespace Detail
 
 // Painted extent, paint region and culling (W4.10; Core_PerformanceAndResources.md, "Paint region"; UI_ControlsAndLayout.md,

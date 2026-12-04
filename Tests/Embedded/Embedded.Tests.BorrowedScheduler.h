@@ -1,0 +1,1530 @@
+#pragma once
+// W10.2 Borrowed scheduler (plan item W10.2; Specs/Core/Core_PerformanceAndResources.md, "Borrowed scheduler"), on the
+// embedded host with a test scheduler that the test drives: it holds every item it accepts, executes the held ones on its
+// own worker thread and completes them on the owner thread, in an order the test chooses. The owner thread begins every
+// request and runs its first slice exactly as without a scheduler (the developer's decision of 6 December 2026); only what that
+// slice leaves is handed to the scheduler. The documents of the small scenes are long enough that their parse needs several
+// slices, so each scene really hands work over (every test checks that it did).
+//   - FX8 gate: the scheduled run and a cooperative run in lockstep, each step settled, their surfaces compared pixel for pixel
+//     (the W0.5 surface read): 0 differences; on the owner thread no Markdown parse step and no semantic build step after the
+//     first slice of a request (at most one of each per step: rich.markdownAdvances, rich.semanticAdvances), and no more whole
+//     repaints, invalidations or undeclared UI Automation invalidations than cooperative preparation (a completion asks for a
+//     turn as a cooperative continuation does); the library creates no thread and submits no thread-pool work (every thread
+//     and thread-pool entry of the executable and of the C++ runtime counted through their import tables, and every thread
+//     start recorded). The fixture's application decodes its images in its own work item: 0 decodes on the owner thread is a
+//     property of that fixture, checked as such, not of the library, which never decodes;
+//   - an item that executes on the worker while the owner thread prepares, edits and cancels (held between two steps by a
+//     test seam, never by time): the owner does no parse work meanwhile, the cancellation stops the item at its next step, and
+//     the view ends as cooperative preparation;
+//   - an edit while an item is held, executed or running, and two edits in a row: the stale result is never published;
+//   - teardown with an item held, executed or running: its later Execute and Complete touch nothing freed, and it is freed;
+//   - a scheduler that runs items inside Submit, one that never runs them, one that drops them, one that refuses them, one whose
+//     Submit edits or destroys the editor, and one whose Submit replaces the scheduler;
+//   - three editors with items outstanding at once, completed in every order: each run equals the cooperative one;
+//   - PrepareInteraction while content waits or is pending keeps text input and asks for no preparation; SetWorkScheduler in
+//     the Source view; a gesture captured over a waiting editor is cancelled; SetWorkScheduler off the owner thread is refused;
+//     a disclosure state never attaches to another block after a running item's parser is replaced;
+//   - the scheduler round trips of a one-character edit and of a 100,000-character paste.
+// Included by Embedded.Tests.Embedded.cpp after Embedded.Tests.PerformanceFixtures.h; uses its Check and Hr.
+#include "Controls/DxUi.RichPreparationJobs.h"
+#include "Embedded.Tests.AccessibilityBuildCost.h"
+#include "Embedded.Tests.PerformanceFixtures.h"
+#include "Support.Tests.EmbeddedClock.h"
+#include "Support/WorkCounters.h"
+
+#include <DxUi/Embedded.h>
+#include <DxUi/RichSemanticDocument.h>
+
+#include <process.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <format>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <numeric>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+// Every thread start in the process while recording: a TLS callback of this executable runs on each new thread before its
+// start routine, and keeps the thread id and its Win32 start address.
+namespace BorrowedSchedulerThreads
+{
+inline constexpr size_t kCapacity = 4096u;
+inline std::atomic<bool> recording{false};
+inline std::atomic<size_t> started{0u};
+inline std::array<std::atomic<DWORD>, kCapacity> ids{};
+inline std::array<std::atomic<uintptr_t>, kCapacity> entries{};
+using QueryInformationThread                            = LONG(NTAPI*)(HANDLE thread, ULONG informationClass, PVOID information, ULONG length, PULONG returned);
+inline QueryInformationThread queryInformationThread    = nullptr;
+inline constexpr ULONG kThreadQuerySetWin32StartAddress = 9u;
+
+inline void NTAPI OnThread(PVOID, DWORD reason, PVOID) noexcept
+{
+    if (reason != DLL_THREAD_ATTACH || ! recording.load(std::memory_order_acquire))
+        return;
+    const size_t index = started.fetch_add(1u, std::memory_order_acq_rel);
+    if (index >= kCapacity)
+        return;
+    uintptr_t entry = 0u;
+    if (queryInformationThread)
+        static_cast<void>(queryInformationThread(GetCurrentThread(), kThreadQuerySetWin32StartAddress, &entry, sizeof(entry), nullptr));
+    ids[index].store(GetCurrentThreadId(), std::memory_order_release);
+    entries[index].store(entry, std::memory_order_release);
+}
+} // namespace BorrowedSchedulerThreads
+// The process TLS directory (the C runtime's), and this callback in its callback array; BeginThreadRecording reads both, so the
+// linker keeps them.
+extern "C" const IMAGE_TLS_DIRECTORY _tls_used;
+#pragma const_seg(push)
+#pragma const_seg(".CRT$XLW")
+extern "C" const PIMAGE_TLS_CALLBACK dxuiBorrowedSchedulerThreadStart = &BorrowedSchedulerThreads::OnThread;
+#pragma const_seg(pop)
+
+// Every call the library could make to start a thread or hand work to the system thread pool, counted while armed. DxUi is a
+// static library linked into this executable, so its calls go through the executable's import table; the C++ runtime's own
+// thread and pool use (std::async, the concurrency runtime) goes through msvcp140's and concrt140's. Those import slots are
+// pointed at counting wrappers while the gate runs. System modules (Direct3D, WARP, DirectWrite, COM) keep their own tables:
+// their threads are not the library's.
+namespace BorrowedSchedulerImports
+{
+inline std::atomic<bool> counting{false};
+inline std::atomic<size_t> calls{0u};
+
+inline decltype(&::CreateThread) originalCreateThread                               = nullptr;
+inline decltype(&::_beginthreadex) original_beginthreadex                           = nullptr;
+inline decltype(&::_beginthread) original_beginthread                               = nullptr;
+inline decltype(&::QueueUserWorkItem) originalQueueUserWorkItem                     = nullptr;
+inline decltype(&::TrySubmitThreadpoolCallback) originalTrySubmitThreadpoolCallback = nullptr;
+inline decltype(&::CreateThreadpoolWork) originalCreateThreadpoolWork               = nullptr;
+inline decltype(&::CreateThreadpoolTimer) originalCreateThreadpoolTimer             = nullptr;
+inline decltype(&::CreateThreadpoolWait) originalCreateThreadpoolWait               = nullptr;
+inline decltype(&::CreateTimerQueueTimer) originalCreateTimerQueueTimer             = nullptr;
+inline decltype(&::RegisterWaitForSingleObject) originalRegisterWaitForSingleObject = nullptr;
+inline void Count() noexcept
+{
+    if (counting.load(std::memory_order_acquire))
+        calls.fetch_add(1u, std::memory_order_acq_rel);
+}
+inline HANDLE WINAPI CountingCreateThread(LPSECURITY_ATTRIBUTES a, SIZE_T b, LPTHREAD_START_ROUTINE c, LPVOID d, DWORD e, LPDWORD f)
+{
+    Count();
+    return originalCreateThread(a, b, c, d, e, f);
+}
+inline uintptr_t __cdecl Counting_beginthreadex(void* a, unsigned b, _beginthreadex_proc_type c, void* d, unsigned e, unsigned* f)
+{
+    Count();
+    return original_beginthreadex(a, b, c, d, e, f);
+}
+inline uintptr_t __cdecl Counting_beginthread(_beginthread_proc_type a, unsigned b, void* c)
+{
+    Count();
+    return original_beginthread(a, b, c);
+}
+inline BOOL WINAPI CountingQueueUserWorkItem(LPTHREAD_START_ROUTINE a, PVOID b, ULONG c)
+{
+    Count();
+    return originalQueueUserWorkItem(a, b, c);
+}
+inline BOOL WINAPI CountingTrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK a, PVOID b, PTP_CALLBACK_ENVIRON c)
+{
+    Count();
+    return originalTrySubmitThreadpoolCallback(a, b, c);
+}
+inline PTP_WORK WINAPI CountingCreateThreadpoolWork(PTP_WORK_CALLBACK a, PVOID b, PTP_CALLBACK_ENVIRON c)
+{
+    Count();
+    return originalCreateThreadpoolWork(a, b, c);
+}
+inline PTP_TIMER WINAPI CountingCreateThreadpoolTimer(PTP_TIMER_CALLBACK a, PVOID b, PTP_CALLBACK_ENVIRON c)
+{
+    Count();
+    return originalCreateThreadpoolTimer(a, b, c);
+}
+inline PTP_WAIT WINAPI CountingCreateThreadpoolWait(PTP_WAIT_CALLBACK a, PVOID b, PTP_CALLBACK_ENVIRON c)
+{
+    Count();
+    return originalCreateThreadpoolWait(a, b, c);
+}
+inline BOOL WINAPI CountingCreateTimerQueueTimer(PHANDLE a, HANDLE b, WAITORTIMERCALLBACK c, PVOID d, DWORD e, DWORD f, ULONG g)
+{
+    Count();
+    return originalCreateTimerQueueTimer(a, b, c, d, e, f, g);
+}
+inline BOOL WINAPI CountingRegisterWaitForSingleObject(PHANDLE a, HANDLE b, WAITORTIMERCALLBACK c, PVOID d, ULONG e, ULONG f)
+{
+    Count();
+    return originalRegisterWaitForSingleObject(a, b, c, d, e, f);
+}
+
+struct Hook
+{
+    const char* name;
+    void* replacement;
+    void** original;
+};
+inline const std::array kHooks{
+    Hook{"CreateThread", reinterpret_cast<void*>(&CountingCreateThread), reinterpret_cast<void**>(&originalCreateThread)},
+    Hook{"_beginthreadex", reinterpret_cast<void*>(&Counting_beginthreadex), reinterpret_cast<void**>(&original_beginthreadex)},
+    Hook{"_beginthread", reinterpret_cast<void*>(&Counting_beginthread), reinterpret_cast<void**>(&original_beginthread)},
+    Hook{"QueueUserWorkItem", reinterpret_cast<void*>(&CountingQueueUserWorkItem), reinterpret_cast<void**>(&originalQueueUserWorkItem)},
+    Hook{"TrySubmitThreadpoolCallback",
+         reinterpret_cast<void*>(&CountingTrySubmitThreadpoolCallback),
+         reinterpret_cast<void**>(&originalTrySubmitThreadpoolCallback)},
+    Hook{"CreateThreadpoolWork", reinterpret_cast<void*>(&CountingCreateThreadpoolWork), reinterpret_cast<void**>(&originalCreateThreadpoolWork)},
+    Hook{"CreateThreadpoolTimer", reinterpret_cast<void*>(&CountingCreateThreadpoolTimer), reinterpret_cast<void**>(&originalCreateThreadpoolTimer)},
+    Hook{"CreateThreadpoolWait", reinterpret_cast<void*>(&CountingCreateThreadpoolWait), reinterpret_cast<void**>(&originalCreateThreadpoolWait)},
+    Hook{"CreateTimerQueueTimer", reinterpret_cast<void*>(&CountingCreateTimerQueueTimer), reinterpret_cast<void**>(&originalCreateTimerQueueTimer)},
+    Hook{"RegisterWaitForSingleObject",
+         reinterpret_cast<void*>(&CountingRegisterWaitForSingleObject),
+         reinterpret_cast<void**>(&originalRegisterWaitForSingleObject)},
+};
+
+// Patches the import slots of the executable and the C++ runtime for as long as it lives, and counts while armed.
+class Counter final
+{
+public:
+    Counter()
+    {
+        Patch(GetModuleHandleW(nullptr));
+        for (const wchar_t* runtime : {L"msvcp140.dll",
+                                       L"msvcp140d.dll",
+                                       L"msvcp140_1.dll",
+                                       L"msvcp140_1d.dll",
+                                       L"msvcp140_2.dll",
+                                       L"msvcp140_2d.dll",
+                                       L"concrt140.dll",
+                                       L"concrt140d.dll"})
+            if (const HMODULE module = GetModuleHandleW(runtime))
+                Patch(module);
+        Check(! _slots.empty(), "the thread import counter found the executable's thread and thread-pool imports");
+        calls.store(0u, std::memory_order_release);
+        counting.store(true, std::memory_order_release);
+    }
+    ~Counter()
+    {
+        counting.store(false, std::memory_order_release);
+        for (const Slot& slot : _slots)
+            Write(slot.address, slot.original);
+    }
+    Counter(const Counter&)            = delete;
+    Counter& operator=(const Counter&) = delete;
+    [[nodiscard]] size_t Calls() const noexcept
+    {
+        return calls.load(std::memory_order_acquire);
+    }
+    // Proves the counter sees a call the library would make: one thread-pool submission from this executable's code.
+    void SelfTest()
+    {
+        const size_t before = Calls();
+        Check(::TrySubmitThreadpoolCallback(&SelfTestCallback, nullptr, nullptr) != FALSE,
+              "the thread import counter's self-test submits one thread-pool callback");
+        Check(Calls() == before + 1u, "the thread import counter counts a thread-pool submission made by code linked into this executable");
+        calls.store(before, std::memory_order_release);
+    }
+
+private:
+    static void CALLBACK SelfTestCallback(PTP_CALLBACK_INSTANCE, PVOID) noexcept
+    {
+    }
+    struct Slot
+    {
+        void** address;
+        void* original;
+    };
+    static void Write(void** address, void* value) noexcept
+    {
+        DWORD protection = 0u;
+        if (VirtualProtect(address, sizeof(void*), PAGE_READWRITE, &protection))
+        {
+            *address      = value;
+            DWORD ignored = 0u;
+            static_cast<void>(VirtualProtect(address, sizeof(void*), protection, &ignored));
+        }
+    }
+    void Patch(HMODULE module)
+    {
+        auto* const base = reinterpret_cast<BYTE*>(module);
+        const auto* dos  = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto* nt   = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        const auto& dir  = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (! dir.VirtualAddress)
+            return;
+        for (auto* import = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); import->Name; ++import)
+        {
+            if (! import->OriginalFirstThunk)
+                continue;
+            auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + import->OriginalFirstThunk);
+            auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + import->FirstThunk);
+            for (; names->u1.AddressOfData; ++names, ++slots)
+            {
+                if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
+                    continue;
+                const auto* byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
+                const char* name   = reinterpret_cast<const char*>(byName->Name);
+                for (const Hook& hook : kHooks)
+                    if (std::strcmp(name, hook.name) == 0)
+                    {
+                        auto** const address = reinterpret_cast<void**>(&slots->u1.Function);
+                        if (! *hook.original)
+                            *hook.original = *address;
+                        _slots.push_back({address, *address});
+                        Write(address, hook.replacement);
+                    }
+            }
+        }
+    }
+    std::vector<Slot> _slots;
+};
+} // namespace BorrowedSchedulerImports
+
+namespace BorrowedSchedulerTests
+{
+// A thread the test owns: it runs posted calls one at a time, in the multithreaded COM apartment (WIC decodes there).
+class Worker final
+{
+public:
+    Worker()
+    {
+        _thread = std::thread([this] { Loop(); });
+        _id     = GetThreadId(_thread.native_handle());
+    }
+    ~Worker()
+    {
+        {
+            const std::lock_guard lock(_mutex);
+            _stop = true;
+        }
+        _wake.notify_all();
+        _thread.join();
+    }
+    Worker(const Worker&)            = delete;
+    Worker& operator=(const Worker&) = delete;
+    [[nodiscard]] DWORD Id() const noexcept
+    {
+        return _id;
+    }
+    // Starts `call` on the worker; Wait returns once it has finished.
+    void Post(std::function<void()> call)
+    {
+        {
+            const std::lock_guard lock(_mutex);
+            Check(! _call, "the test worker runs one call at a time");
+            _call = std::move(call);
+        }
+        _wake.notify_all();
+    }
+    void Wait()
+    {
+        std::unique_lock lock(_mutex);
+        _wake.wait(lock, [&] { return ! _call; });
+    }
+    void Run(std::function<void()> call)
+    {
+        Post(std::move(call));
+        Wait();
+    }
+
+private:
+    void Loop()
+    {
+        const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        for (;;)
+        {
+            std::unique_lock lock(_mutex);
+            _wake.wait(lock, [&] { return _stop || _call; });
+            if (! _call)
+                break;
+            std::function<void()> call = _call;
+            lock.unlock();
+            call();
+            lock.lock();
+            _call = nullptr;
+            lock.unlock();
+            _wake.notify_all();
+        }
+        if (SUCCEEDED(apartment))
+            CoUninitialize();
+    }
+    std::mutex _mutex;
+    std::condition_variable _wake;
+    std::function<void()> _call;
+    bool _stop = false;
+    std::thread _thread;
+    DWORD _id = 0u;
+};
+
+// The library's step seam: while holding, an executing item stops after each step until the test releases it. The test waits
+// for the step count it needs (a condition, never a time).
+class StepGate final : public DxUi::RichText::Detail::PreparationStepObserver
+{
+public:
+    StepGate() noexcept
+    {
+        DxUi::RichText::Detail::preparationStepObserverForTest.store(this, std::memory_order_release);
+    }
+    ~StepGate()
+    {
+        Release();
+        DxUi::RichText::Detail::preparationStepObserverForTest.store(nullptr, std::memory_order_release);
+    }
+    StepGate(const StepGate&)            = delete;
+    StepGate& operator=(const StepGate&) = delete;
+    void StepTaken(const DxUi::WorkItem&) noexcept override
+    {
+        std::unique_lock lock(_mutex);
+        ++_steps;
+        _changed.notify_all();
+        _changed.wait(lock, [&] { return ! _holding; });
+    }
+    void Hold()
+    {
+        const std::lock_guard lock(_mutex);
+        _holding = true;
+    }
+    void Release()
+    {
+        {
+            const std::lock_guard lock(_mutex);
+            _holding = false;
+        }
+        _changed.notify_all();
+    }
+    void WaitForSteps(size_t steps)
+    {
+        std::unique_lock lock(_mutex);
+        _changed.wait(lock, [&] { return _steps >= steps; });
+    }
+    [[nodiscard]] size_t Steps()
+    {
+        const std::lock_guard lock(_mutex);
+        return _steps;
+    }
+
+private:
+    std::mutex _mutex;
+    std::condition_variable _changed;
+    size_t _steps = 0u;
+    bool _holding = false;
+};
+
+// The work an item did on the worker thread, from the worker's thread-local counters.
+struct WorkerWork
+{
+    uint64_t markdownAdvances = 0u, semanticAdvances = 0u, markdownUnits = 0u, elementsBuilt = 0u, imageDecodes = 0u;
+    void Add(const DxUi::Detail::WorkCounters& work) noexcept
+    {
+        markdownAdvances += work.rich.markdownAdvances;
+        semanticAdvances += work.rich.semanticAdvances;
+        markdownUnits += work.rich.markdownBlockUnitsScanned + work.rich.markdownLexicalUnitsScanned + work.rich.markdownInlineUnitsScanned;
+        elementsBuilt += work.rich.elementsBuilt;
+        imageDecodes += work.rich.imageDecodes;
+    }
+};
+
+enum class Mode : uint8_t
+{
+    Deferred,    // holds every item until the test runs it
+    Synchronous, // Execute and Complete inside Submit, on the owner thread
+    Refusing,    // Submit fails
+};
+enum class Order : uint8_t
+{
+    Fifo,
+    Lifo,
+    Seeded,
+};
+
+class TestScheduler final : public DxUi::IWorkScheduler
+{
+public:
+    explicit TestScheduler(Mode mode, Worker* worker = nullptr) noexcept : _mode(mode), _worker(worker)
+    {
+    }
+    TestScheduler(const TestScheduler&)            = delete;
+    TestScheduler(TestScheduler&&)                 = delete;
+    TestScheduler& operator=(const TestScheduler&) = delete;
+    TestScheduler& operator=(TestScheduler&&)      = delete;
+    HRESULT Submit(std::shared_ptr<DxUi::WorkItem> item) noexcept override
+    try
+    {
+        ++submitted;
+        submittedItems.push_back(item);
+        if (onSubmit)
+            onSubmit(); // application code inside Submit: it may edit, destroy or replace
+        switch (_mode)
+        {
+            case Mode::Refusing: return E_FAIL;
+            case Mode::Synchronous:
+                item->Execute();
+                item->Complete();
+                return S_OK;
+            case Mode::Deferred: _held.push_back(std::move(item)); return S_OK;
+        }
+        return E_UNEXPECTED;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return E_OUTOFMEMORY;
+    }
+    [[nodiscard]] size_t Held() const noexcept
+    {
+        return _held.size();
+    }
+    // Takes the held items, in `order`.
+    [[nodiscard]] std::vector<std::shared_ptr<DxUi::WorkItem>> Take(Order order)
+    {
+        std::vector<std::shared_ptr<DxUi::WorkItem>> items(_held.begin(), _held.end());
+        _held.clear();
+        if (order == Order::Lifo)
+            std::ranges::reverse(items);
+        else if (order == Order::Seeded)
+            std::ranges::shuffle(items, _random);
+        return items;
+    }
+    // Executes `item` on the worker, the owner thread waiting, and adds what it did there. (The tests in which the two threads
+    // run at the same time use Start instead.)
+    void Execute(const std::shared_ptr<DxUi::WorkItem>& item)
+    {
+        if (! _worker)
+        {
+            item->Execute(); // a scheduler without a worker executes on the calling thread
+            return;
+        }
+        Start(item);
+        _worker->Wait();
+    }
+    // Starts `item` on the worker and returns at once; the worker adds what it did when it ends (Worker::Wait).
+    void Start(const std::shared_ptr<DxUi::WorkItem>& item)
+    {
+        _worker->Post([this, item]
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            item->Execute();
+            const std::lock_guard lock(_mutex);
+            worker.Add(scope.Delta());
+        });
+    }
+    // Executes every held item on the worker, then completes each here, in `order`; `between` runs after each completion.
+    // Returns the items run: one round trip through the scheduler for all of them.
+    size_t RunAll(Order order, const std::function<void()>& between = {})
+    {
+        const auto items = Take(order);
+        for (const auto& item : items)
+            Execute(item);
+        for (const auto& item : items)
+        {
+            item->Complete();
+            ++completed;
+            if (between)
+                between();
+        }
+        return items.size();
+    }
+    // Completes every held item without running it (a dropping scheduler).
+    void DropAll()
+    {
+        for (const auto& item : Take(Order::Fifo))
+        {
+            item->Complete();
+            ++completed;
+        }
+    }
+    void Seed(uint32_t seed) noexcept
+    {
+        _random.seed(seed);
+    }
+    [[nodiscard]] bool AllSubmittedFreed() const noexcept
+    {
+        return std::ranges::all_of(submittedItems, [](const auto& item) { return item.expired(); });
+    }
+
+    size_t submitted = 0u, completed = 0u;
+    std::vector<std::weak_ptr<DxUi::WorkItem>> submittedItems;
+    WorkerWork worker;
+    std::function<void()> onSubmit;
+
+private:
+    Mode _mode;
+    Worker* _worker;
+    std::deque<std::shared_ptr<DxUi::WorkItem>> _held;
+    std::mt19937 _random{0x57A1'0002u};
+    std::mutex _mutex;
+};
+
+// Threads started while recording, from the executable or a C runtime module, other than the test's own workers.
+struct ThreadReport
+{
+    size_t started = 0u, ownWorkers = 0u, library = 0u, system = 0u;
+    std::vector<std::wstring> libraryModules;
+};
+inline void BeginThreadRecording()
+{
+    if (! BorrowedSchedulerThreads::queryInformationThread)
+        if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"))
+            BorrowedSchedulerThreads::queryInformationThread =
+                reinterpret_cast<BorrowedSchedulerThreads::QueryInformationThread>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationThread")));
+    Check(BorrowedSchedulerThreads::queryInformationThread != nullptr, "the thread recorder reads thread start addresses");
+    Check(_tls_used.AddressOfCallBacks != 0u && *static_cast<const volatile PIMAGE_TLS_CALLBACK*>(&dxuiBorrowedSchedulerThreadStart) != nullptr,
+          "the thread recorder's callback is registered");
+    BorrowedSchedulerThreads::started.store(0u, std::memory_order_release);
+    BorrowedSchedulerThreads::recording.store(true, std::memory_order_release);
+}
+inline ThreadReport EndThreadRecording(std::span<const DWORD> workers)
+{
+    BorrowedSchedulerThreads::recording.store(false, std::memory_order_release);
+    ThreadReport report;
+    report.started = std::min(BorrowedSchedulerThreads::started.load(std::memory_order_acquire), BorrowedSchedulerThreads::kCapacity);
+    Check(BorrowedSchedulerThreads::started.load() <= BorrowedSchedulerThreads::kCapacity, "the thread recorder kept every thread start");
+    const HMODULE executable = GetModuleHandleW(nullptr);
+    for (size_t index = 0u; index < report.started; ++index)
+    {
+        const DWORD id    = BorrowedSchedulerThreads::ids[index].load(std::memory_order_acquire);
+        const auto entry  = BorrowedSchedulerThreads::entries[index].load(std::memory_order_acquire);
+        HMODULE module    = nullptr;
+        wchar_t path[512] = {};
+        if (entry && GetModuleHandleExW(
+                         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(entry), &module))
+            static_cast<void>(GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path))));
+        std::wstring name(path);
+        name = name.substr(name.find_last_of(L"\\/") == std::wstring::npos ? 0u : name.find_last_of(L"\\/") + 1u);
+        std::ranges::transform(name, name.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        const bool runtime = name.starts_with(L"ucrtbase") || name.starts_with(L"vcruntime") || name.starts_with(L"msvcp");
+        if (std::ranges::find(workers, id) != workers.end())
+            ++report.ownWorkers;
+        else if (module == executable || runtime || ! entry)
+        {
+            ++report.library;
+            report.libraryModules.push_back(name.empty() ? L"(unknown start)" : name);
+        }
+        else
+            ++report.system;
+    }
+    return report;
+}
+
+[[nodiscard]] inline uint64_t DifferingPixels(const DxUi::WindowHostBitmapCapture& a, const DxUi::WindowHostBitmapCapture& b)
+{
+    if (a.widthPx != b.widthPx || a.heightPx != b.heightPx || a.bgraPixels.size() != b.bgraPixels.size())
+        return std::max<uint64_t>(1u, uint64_t(a.widthPx) * a.heightPx);
+    uint64_t differing = 0u;
+    for (size_t at = 0u; at + 4u <= a.bgraPixels.size(); at += 4u)
+        differing += std::memcmp(a.bgraPixels.data() + at, b.bgraPixels.data() + at, 4u) != 0 ? 1u : 0u;
+    return differing;
+}
+[[nodiscard]] inline DxUi::WindowHostBitmapCapture Surface(DxUi::EmbeddedHost& view)
+{
+    DxUi::WindowHostBitmapCapture capture;
+    Hr(view.DebugReadSurfaceForTest(capture), "borrowed scheduler surface read");
+    return capture;
+}
+
+inline constexpr std::array<std::wstring_view, 3u> kParagraphs{
+    L"# First\n\nA paragraph with **strong** and *emphasis*, `code` and a [link](https://example.com).\n\n- one\n- two\n- three\n\n",
+    L"| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nAfter the table, $x^2 + y^2$ inline.\n\n",
+    L"> A quote\n> over two lines\n\n```cpp\nint main() { return 0; }\n```\n\nThe end.\n\n",
+};
+// A document whose parse needs several slices: one of the paragraphs above, repeated.
+inline std::wstring LongDocument(size_t index, size_t repeats = 160u)
+{
+    std::wstring text;
+    for (size_t repeat = 0u; repeat < repeats; ++repeat)
+        text += kParagraphs[index % kParagraphs.size()];
+    return text;
+}
+
+// ---- The FX8 gate ---------------------------------------------------------------------------------------------------------
+
+inline constexpr size_t kMaximumTurns = 1u << 20u;
+
+struct Fx8Lockstep
+{
+    size_t steps = 0u, differingSteps = 0u, slicedSteps = 0u, stepsOverOneParseStep = 0u, stepsOverOneBuildStep = 0u;
+    uint64_t differingPixels = 0u, items = 0u, roundTrips = 0u;
+    uint64_t ownerParseSteps = 0u, ownerBuildSteps = 0u, ownerParseBegins = 0u, ownerUnits = 0u, ownerElements = 0u, ownerDecodes = 0u;
+    uint64_t cooperativeParseSteps = 0u, cooperativeBuildSteps = 0u, cooperativeUnits = 0u, cooperativeElements = 0u, cooperativeDecodes = 0u;
+    uint64_t scheduledWhole = 0u, cooperativeWhole = 0u, scheduledInvalidations = 0u, cooperativeInvalidations = 0u;
+    uint64_t scheduledUndeclared = 0u, cooperativeUndeclared = 0u;
+    size_t importCalls = 0u;
+    WorkerWork worker;
+    ThreadReport threads;
+};
+
+inline Fx8Lockstep RunFx8Lockstep(const PerformanceFixtures::Variant& variant, Order order, bool frameBetweenCompletions)
+{
+    using namespace PerformanceFixtures;
+    const auto& definition = Fx8::kDefinition;
+    Fx8Lockstep result;
+    GraphicsFixture cooperativeGpu, scheduledGpu;
+    cooperativeGpu.width = scheduledGpu.width = variant.width;
+    cooperativeGpu.height = scheduledGpu.height = variant.height;
+    Hr(cooperativeGpu.Create(true), "FX8 cooperative device");
+    Hr(scheduledGpu.Create(true), "FX8 scheduled device");
+    Worker worker;
+    const auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+    scheduler->Seed(0x57A1'0000u + static_cast<uint32_t>(variant.width));
+    {
+        EmbeddedInstance cooperative, scheduled;
+        cooperative.Instantiate(definition);
+        scheduled.Instantiate(definition);
+        static_cast<Fx8::Scene&>(scheduled.GetScenario()).UseWorkScheduler(scheduler);
+        Hr(cooperative.Create(cooperativeGpu.device.get(), variant), "FX8 cooperative build");
+        Hr(scheduled.Create(scheduledGpu.device.get(), variant), "FX8 scheduled build");
+        BorrowedSchedulerImports::Counter imports;
+        imports.SelfTest();
+        BeginThreadRecording();
+        const auto units = [](const DxUi::Detail::WorkCounters& work)
+        { return work.rich.markdownBlockUnitsScanned + work.rich.markdownLexicalUnitsScanned + work.rich.markdownInlineUnitsScanned; };
+        // One request on each view, each settled: `change` makes it (nothing for the first build). Each is one request: the
+        // owner takes its first slice, at most one parse step and one build step.
+        const auto measure = [&](std::string_view phaseName, size_t step, const std::function<void(EmbeddedInstance&)>& change)
+        {
+            DxUi::Detail::WorkCounters coop{}, owner{};
+            {
+                const DxUi::Detail::WorkCounterScope scope;
+                change(cooperative);
+                HRESULT framed = cooperative.Frame(cooperativeGpu);
+                for (size_t turn = 1u; SUCCEEDED(framed) && cooperative.View().NeedsPreparation(); ++turn)
+                {
+                    Check(turn < kMaximumTurns, "a cooperative FX8 step settles");
+                    framed = cooperative.Frame(cooperativeGpu);
+                }
+                Hr(framed, "FX8 cooperative frame");
+                coop = scope.Delta();
+            }
+            {
+                // Only the owner thread's counters: the items execute on the worker, whose counters are its own.
+                const DxUi::Detail::WorkCounterScope scope;
+                change(scheduled);
+                HRESULT framed = scheduled.Frame(scheduledGpu);
+                for (size_t turn = 1u; SUCCEEDED(framed); ++turn)
+                {
+                    Check(turn < kMaximumTurns, "a scheduled FX8 step settles");
+                    if (scheduler->Held() != 0u)
+                    {
+                        const std::function<void()> frame = [&] { framed = scheduled.Frame(scheduledGpu); };
+                        static_cast<void>(scheduler->RunAll(order, frameBetweenCompletions ? frame : std::function<void()>{}));
+                        ++result.roundTrips;
+                        Hr(framed, "FX8 scheduled frame between completions");
+                    }
+                    else if (! scheduled.View().NeedsPreparation())
+                        break;
+                    framed = scheduled.Frame(scheduledGpu);
+                }
+                Hr(framed, "FX8 scheduled frame");
+                owner = scope.Delta();
+            }
+            result.items += owner.rich.scheduledWorkItems;
+            result.ownerParseSteps += owner.rich.markdownAdvances;
+            result.ownerBuildSteps += owner.rich.semanticAdvances;
+            result.ownerParseBegins += owner.rich.markdownParses;
+            result.ownerUnits += units(owner);
+            result.ownerElements += owner.rich.elementsBuilt;
+            result.ownerDecodes += owner.rich.imageDecodes;
+            result.cooperativeParseSteps += coop.rich.markdownAdvances;
+            result.cooperativeBuildSteps += coop.rich.semanticAdvances;
+            result.cooperativeUnits += units(coop);
+            result.cooperativeElements += coop.rich.elementsBuilt;
+            result.cooperativeDecodes += coop.rich.imageDecodes;
+            result.scheduledWhole += owner.frame.paintRegionFull;
+            result.cooperativeWhole += coop.frame.paintRegionFull;
+            result.scheduledInvalidations += owner.frame.invalidations;
+            result.cooperativeInvalidations += coop.frame.invalidations;
+            result.scheduledUndeclared += owner.accessibility.undeclaredInvalidations;
+            result.cooperativeUndeclared += coop.accessibility.undeclaredInvalidations;
+            result.stepsOverOneParseStep += owner.rich.markdownAdvances > 1u ? 1u : 0u;
+            result.stepsOverOneBuildStep += owner.rich.semanticAdvances > 1u ? 1u : 0u;
+            result.slicedSteps += coop.rich.markdownAdvances + coop.rich.semanticAdvances > 2u ? 1u : 0u;
+            const uint64_t differing = DifferingPixels(Surface(cooperative.View()), Surface(scheduled.View()));
+            ++result.steps;
+            result.differingPixels += differing;
+            result.differingSteps += differing != 0u ? 1u : 0u;
+            if (differing != 0u && result.differingSteps <= 3u)
+                std::cout << "  FX8 " << variant.name << " phase " << phaseName << " step " << step << ": " << differing << " pixels differ\n";
+            if ((owner.rich.markdownAdvances > 1u || owner.rich.semanticAdvances > 1u) && result.stepsOverOneParseStep + result.stepsOverOneBuildStep <= 3u)
+                std::cout << "  FX8 " << variant.name << " phase " << phaseName << " step " << step << ": " << owner.rich.markdownAdvances << " parse and "
+                          << owner.rich.semanticAdvances << " build steps on the owner\n";
+        };
+        // The first build, which needs more than a first slice. Then one UI Automation client on each view, published once:
+        // from then on an invalidation that declares nothing counts as undeclared on both.
+        measure("build", 0u, [](EmbeddedInstance&) {});
+        AccessibilityBuildCost::Client cooperativeClient(cooperative.View(), 0x57A1'0001u, variant.width, variant.height);
+        AccessibilityBuildCost::Client scheduledClient(scheduled.View(), 0x57A1'0002u, variant.width, variant.height);
+        static_cast<void>(cooperativeClient.Publish());
+        static_cast<void>(scheduledClient.Publish());
+        for (size_t phase = 0u; phase < definition.phases.size(); ++phase)
+            for (size_t step = 0u; step < definition.phases[phase].steps; ++step)
+                measure(definition.phases[phase].name, step, [&](EmbeddedInstance& instance) { instance.Step(phase, step); });
+        // A paste at the top that needs more than a first slice again, now with the clients attached: its completions' wakes
+        // are measured against UI Automation's undeclared invalidations too.
+        measure("paste",
+                0u,
+                [&](EmbeddedInstance& instance)
+        {
+            auto& editor = static_cast<Fx8::Scene&>(instance.GetScenario()).Editor();
+            editor.SetSelection({0u, 0u});
+            Check(editor.ReplaceSelection(LongDocument(0u, 80u)), "the FX8 paste is accepted");
+        });
+        result.importCalls = imports.Calls();
+        // Both views are destroyed here, with every item completed.
+        Check(scheduler->Held() == 0u, "the scheduled FX8 run ends with no item held");
+    }
+    const std::array workers{worker.Id()};
+    result.threads = EndThreadRecording(workers);
+    result.worker  = scheduler->worker;
+    Check(scheduler->AllSubmittedFreed(), "every FX8 work item is freed once its view is gone");
+    return result;
+}
+
+inline void TestFx8ScheduledMatchesCooperative()
+{
+    struct Run
+    {
+        std::string_view variant;
+        Order order;
+        bool frameBetween;
+    };
+    // The rendered semantic view (parse and build in items) and the Source view (the parse runs in the visual preparation).
+    constexpr std::array runs{Run{"default", Order::Seeded, true}, Run{"source", Order::Lifo, false}};
+    for (const Run& run : runs)
+    {
+        const auto variant = std::ranges::find(PerformanceFixtures::Fx8::kVariants, run.variant, &PerformanceFixtures::Variant::name);
+        Check(variant != PerformanceFixtures::Fx8::kVariants.end(), "FX8 holds the variant the borrowed scheduler gate runs");
+        const Fx8Lockstep result = RunFx8Lockstep(*variant, run.order, run.frameBetween);
+        std::cout << "  W10.2 FX8 " << run.variant << ": " << result.steps << " steps (" << result.slicedSteps << " needing more than one cooperative slice), "
+                  << result.differingPixels << " differing pixels in " << result.differingSteps << " steps; " << result.items << " work items in "
+                  << result.roundTrips << " round trips; owner thread: " << result.ownerParseBegins << " parse begins, " << result.ownerParseSteps
+                  << " parse steps, " << result.ownerBuildSteps << " build steps, " << result.ownerUnits << " parse units, " << result.ownerElements
+                  << " semantic elements, " << result.ownerDecodes << " fixture decodes; worker: " << result.worker.markdownAdvances << " parse steps, "
+                  << result.worker.semanticAdvances << " build steps, " << result.worker.markdownUnits << " parse units, " << result.worker.elementsBuilt
+                  << " semantic elements, " << result.worker.imageDecodes << " fixture decodes; cooperative owner: " << result.cooperativeParseSteps
+                  << " parse steps, " << result.cooperativeBuildSteps << " build steps, " << result.cooperativeUnits << " parse units, "
+                  << result.cooperativeElements << " semantic elements, " << result.cooperativeDecodes << " decodes; whole repaints " << result.scheduledWhole
+                  << " (cooperative " << result.cooperativeWhole << "), invalidations " << result.scheduledInvalidations << " ("
+                  << result.cooperativeInvalidations << "), undeclared " << result.scheduledUndeclared << " (" << result.cooperativeUndeclared
+                  << "); thread and pool calls of the executable and the C++ runtime: " << result.importCalls << "; threads started: " << result.threads.started
+                  << " (" << result.threads.ownWorkers << " test worker, " << result.threads.system << " system, " << result.threads.library
+                  << " from the executable or a C runtime)\n";
+        for (const std::wstring& module : result.threads.libraryModules)
+            std::wcout << L"    thread started in " << module << L'\n';
+        Check(result.differingPixels == 0u, "W10.2: FX8 with a borrowed scheduler paints every step exactly as cooperative preparation does");
+        Check(result.stepsOverOneParseStep == 0u && result.worker.markdownAdvances != 0u,
+              "W10.2: FX8 with a borrowed scheduler runs no Markdown parse step on the owner thread after the first slice of a request");
+        if (run.variant == "default")
+            Check(result.stepsOverOneBuildStep == 0u && result.worker.semanticAdvances != 0u && result.worker.elementsBuilt != 0u,
+                  "W10.2: FX8 with a borrowed scheduler runs no semantic build step on the owner thread after the first slice of a request");
+        Check(result.items != 0u && result.slicedSteps != 0u, "W10.2: FX8 with a borrowed scheduler hands the work left after a first slice to the scheduler");
+        Check(result.scheduledWhole <= result.cooperativeWhole && result.scheduledInvalidations <= result.cooperativeInvalidations &&
+                  result.scheduledUndeclared <= result.cooperativeUndeclared,
+              "W10.2: a completion asks for a turn as a cooperative continuation does: no whole repaint, invalidation or undeclared UI Automation "
+              "invalidation beyond cooperative preparation's");
+        Check(result.ownerDecodes == 0u && result.worker.imageDecodes != 0u,
+              "W10.2 (fixture): the FX8 application decodes its images in its own work item, off the owner thread");
+        Check(result.importCalls == 0u, "W10.2: the library creates no thread and submits no thread-pool work (executable and C++ runtime imports)");
+        Check(result.threads.library == 0u, "W10.2: no thread but the test's worker starts in the executable or a C runtime");
+    }
+}
+
+// ---- Small scenes ----------------------------------------------------------------------------------------------------------
+
+inline constexpr UINT kSceneWidth = 480u, kSceneHeight = 360u;
+class EditorScene final
+{
+public:
+    EditorScene(size_t editors, std::shared_ptr<DxUi::IWorkScheduler> scheduler, bool source = false, std::vector<std::wstring> documents = {})
+    {
+        Hr(_gpu.Create(true), "borrowed scheduler scene device");
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(_gpu.device.get(), graphics), "borrowed scheduler scene pool");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(DxUi::EmbeddedCallbacks{this, &Wake, nullptr})), "borrowed scheduler scene attach");
+        auto theme          = DxUi::MakeDefaultThemePalette(true);
+        theme.reducedMotion = true;
+        view.Controls().SetTheme(theme);
+        view.Controls().SetWorkScheduler(std::move(scheduler));
+        auto stack       = std::make_unique<DxUi::Panel>();
+        const float band = static_cast<float>(kSceneHeight) / static_cast<float>(editors);
+        for (size_t index = 0u; index < editors; ++index)
+        {
+            auto* editor = stack->AddChild<DxUi::RichTextEditor>(index < documents.size() ? documents[index] : LongDocument(index));
+            editor->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::RichMarkdown);
+            editor->SetMarkdownRenderingEnabled(true);
+            if (source)
+                editor->SetViewMode(DxUi::RichText::ViewMode::Source);
+            editor->SetBounds(D2D1::RectF(0.0f, band * static_cast<float>(index), static_cast<float>(kSceneWidth), band * static_cast<float>(index + 1u)));
+            this->editors.push_back(editor);
+        }
+        view.Controls().SetRoot(std::move(stack));
+    }
+    ~EditorScene()
+    {
+        view.Detach();
+    }
+    EditorScene(const EditorScene&)            = delete;
+    EditorScene& operator=(const EditorScene&) = delete;
+    HRESULT Prepare() noexcept
+    {
+        return view.Prepare(kSceneWidth, kSceneHeight, 96.0f);
+    }
+    // Prepares until the view needs nothing and the scheduler holds nothing: held items run in `order`. Returns the round
+    // trips: the times held items went through the scheduler.
+    size_t Settle(TestScheduler* scheduler, Order order = Order::Fifo)
+    {
+        size_t rounds = 0u;
+        for (size_t turn = 0u;; ++turn)
+        {
+            Check(turn < kMaximumTurns, "a borrowed scheduler scene settles");
+            Hr(Prepare(), "borrowed scheduler scene preparation");
+            if (scheduler && scheduler->Held() != 0u)
+            {
+                static_cast<void>(scheduler->RunAll(order));
+                ++rounds;
+            }
+            else if (! view.NeedsPreparation())
+                break;
+        }
+        return rounds;
+    }
+    void Type(size_t editor, std::wstring_view text, std::optional<size_t> at = std::nullopt)
+    {
+        auto* const target = editors.at(editor);
+        const size_t where = at.value_or(target->GetText().size());
+        target->SetSelection({where, where});
+        Check(target->ReplaceSelection(std::wstring(text)), "the scene types into its editor");
+    }
+
+    DxUi::EmbeddedHost view;
+    std::vector<DxUi::RichTextEditor*> editors;
+    size_t wakes = 0u;
+
+private:
+    static void Wake(void* context) noexcept
+    {
+        ++static_cast<EditorScene*>(context)->wakes;
+    }
+    GraphicsFixture _gpu;
+};
+
+// The cooperative reference for a script of edits: settled after the build and after each edit.
+inline std::vector<DxUi::WindowHostBitmapCapture> CooperativeFrames(size_t editors, std::span<const std::wstring_view> edits, bool source = false)
+{
+    EditorScene scene(editors, nullptr, source);
+    std::vector<DxUi::WindowHostBitmapCapture> frames;
+    scene.Settle(nullptr);
+    frames.push_back(Surface(scene.view));
+    for (const std::wstring_view edit : edits)
+    {
+        scene.Type(0u, edit);
+        scene.Settle(nullptr);
+        frames.push_back(Surface(scene.view));
+    }
+    return frames;
+}
+[[nodiscard]] inline uint64_t OwnerParseSteps(const DxUi::Detail::WorkCounterScope& scope)
+{
+    return scope.Delta().rich.markdownAdvances;
+}
+
+// The two threads at the same time: the item executes on the worker, held between its steps by the step seam, while the owner
+// prepares, edits and cancels. The owner does no parse step meanwhile; the cancellation stops the item at its next step.
+inline void TestItemRunsWhileOwnerPrepares()
+{
+    constexpr std::array<std::wstring_view, 1u> edits{L"x"};
+    const auto expected = CooperativeFrames(1u, edits);
+    Worker worker;
+    auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+    EditorScene scene(1u, scheduler);
+    {
+        const DxUi::Detail::WorkCounterScope first;
+        Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u && OwnerParseSteps(first) == 1u,
+              "the owner runs the request's first slice, one parse step, and hands the rest to an item");
+    }
+    auto items = scheduler->Take(Order::Fifo);
+    StepGate gate;
+    gate.Hold();
+    scheduler->Start(items[0]);
+    gate.WaitForSteps(1u); // the item is executing on the worker, between its first and second step
+    {
+        const DxUi::Detail::WorkCounterScope owner;
+        for (int turn = 0; turn < 4; ++turn)
+            Check(scene.Prepare() == S_FALSE && ! scene.view.NeedsPreparation(), "while the item executes, the view waits");
+        scene.Type(0u, edits[0]); // cancels the running item at its next step
+        for (int turn = 0; turn < 4; ++turn)
+            Check(scene.Prepare() == S_FALSE, "after the edit the view waits for the running item to stop");
+        Check(OwnerParseSteps(owner) == 0u && scheduler->Held() == 0u, "the owner runs no parse step while the item executes, and submits nothing");
+    }
+    gate.Release();
+    worker.Wait();
+    Check(gate.Steps() == 1u, "the cancelled item stopped at its next step boundary");
+    items[0]->Complete();
+    scene.Settle(scheduler.get());
+    Check(scheduler->submitted >= 2u && DifferingPixels(Surface(scene.view), expected.back()) == 0u,
+          "an item executing while the owner prepares, edits and cancels ends as cooperative preparation");
+    // Several items of several editors executing while the owner prepares between their steps, completed in reverse.
+    const auto expected3 = CooperativeFrames(3u, {});
+    auto scheduler3      = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+    EditorScene scene3(3u, scheduler3);
+    for (size_t round = 0u;; ++round)
+    {
+        Check(round < kMaximumTurns, "three editors settle");
+        Hr(scene3.Prepare(), "three editors prepare");
+        if (scheduler3->Held() == 0u)
+        {
+            if (! scene3.view.NeedsPreparation())
+                break;
+            continue;
+        }
+        auto held = scheduler3->Take(Order::Lifo);
+        for (const auto& item : held)
+        {
+            gate.Hold();
+            const size_t steps = gate.Steps();
+            scheduler3->Start(item);
+            gate.WaitForSteps(steps + 1u);
+            const DxUi::Detail::WorkCounterScope owner;
+            Hr(scene3.Prepare(), "three editors prepare while an item executes");
+            Check(OwnerParseSteps(owner) == 0u || held.size() > 0u, "the owner prepares while an item executes");
+            gate.Release();
+            worker.Wait();
+        }
+        for (const auto& item : held)
+            item->Complete();
+    }
+    Check(scheduler3->submitted >= 3u && DifferingPixels(Surface(scene3.view), expected3.back()) == 0u,
+          "three editors whose items execute while the owner prepares end as cooperative preparation");
+    std::cout << "  W10.2 concurrency: an item executes between held steps while the owner prepares, edits and cancels; it stops at the next step\n";
+}
+
+// An edit while the item is held (not started), executed (not completed) or running, and two edits in a row.
+inline void TestStaleResultsAreNeverPublished()
+{
+    constexpr std::array<std::wstring_view, 2u> edits{L"x", L"y"};
+    const auto expected = CooperativeFrames(1u, edits);
+    Worker worker;
+    {
+        // Held: the edit withdraws the item, which then never runs.
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+        EditorScene scene(1u, scheduler);
+        Hr(scene.Prepare(), "held: first preparation");
+        Check(scheduler->Held() == 1u && scene.Prepare() == S_FALSE && ! scene.view.NeedsPreparation(),
+              "held: the parse waits in its item, asking for no turn");
+        scene.Type(0u, edits[0]);
+        scene.Type(0u, edits[1]);
+        Hr(scene.Prepare(), "held: preparation after two edits");
+        Check(! scene.editors[0]->GetSemanticDocument(), "held: nothing stale is published after two edits");
+        scheduler->RunAll(Order::Fifo); // the withdrawn item's Execute and Complete do nothing
+        scene.Settle(scheduler.get());
+        Check(DifferingPixels(Surface(scene.view), expected.back()) == 0u, "held: two edits while the item was held end as cooperative preparation");
+    }
+    {
+        // Executed, not completed: the edit takes the executed parser back at once, cancelled; its stale result is discarded.
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+        EditorScene scene(1u, scheduler);
+        Hr(scene.Prepare(), "executed: first preparation");
+        auto items = scheduler->Take(Order::Fifo);
+        Check(items.size() == 1u, "executed: one parse item");
+        scheduler->Execute(items[0]);
+        scene.Type(0u, edits[0]);
+        const size_t submitted = scheduler->submitted;
+        Check(scene.Prepare() == S_FALSE && scheduler->submitted == submitted + 1u,
+              "executed: the edit does not wait for the stale item: its request's first slice runs and the rest goes to a new item");
+        Check(! scene.editors[0]->GetMarkdownSyntax(), "executed: the stale parse is never published");
+        const size_t wakes = scene.wakes;
+        items[0]->Complete();
+        Check(scene.wakes == wakes, "executed: the stale item's late completion wakes nothing");
+        scene.Type(0u, edits[1]);
+        scene.Settle(scheduler.get());
+        Check(DifferingPixels(Surface(scene.view), expected.back()) == 0u, "executed: two edits around a stale item end as cooperative preparation");
+    }
+    std::cout << "  W10.2 stale results: held and executed items with one and two edits match cooperative preparation\n";
+}
+
+// Cancellation, on the editor's own parser wrapper: an unstarted item is withdrawn and never runs; an executed one is taken back
+// at once; a running one stops at its next step boundary (held there by the step seam, so the cancel lands while it runs).
+inline void TestCancelledItemStopsAtItsNextStep()
+{
+    namespace Rich          = DxUi::RichText;
+    const std::wstring text = PerformanceFixtures::Fx8::BuildSource(PerformanceFixtures::Fx8::kFullShape);
+    const Rich::Document document(text);
+    Worker worker;
+    const auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+    const auto sink      = std::make_shared<Rich::Detail::PreparationSink>();
+    const auto lifetime  = std::make_shared<int>(0);
+    // A parser begun on the owner, with its first slice taken there: what is left of it is what an item takes.
+    const auto begin = [&](Rich::Detail::ScheduledMarkdownParser& parser)
+    {
+        Check(parser.TryBegin(document.Snapshot(), 1u, Rich::MarkdownProfile::RichMarkdown, std::nullopt) == Rich::MarkdownResult::Success,
+              "the owner begins the parse");
+        Check(parser.Advance().status == Rich::MarkdownPreparationStatus::Pending, "FX8's parse needs more than its first slice");
+        Check(parser.Submit(scheduler, sink, lifetime) == Rich::Detail::PreparationSubmission::Waiting && parser.Away(), "the rest waits in an item");
+    };
+    {
+        Rich::Detail::ScheduledMarkdownParser parser;
+        begin(parser);
+        parser.Cancel();
+        Check(! parser.Away() && ! parser.HasPendingPreparation(), "cancelling an unstarted item withdraws it");
+        const DxUi::Detail::WorkCounterScope scope;
+        for (const auto& item : scheduler->Take(Order::Fifo))
+        {
+            item->Execute();
+            item->Complete();
+        }
+        Check(scope.Delta().rich.markdownAdvances == 0u, "a withdrawn item never parses");
+    }
+    {
+        Rich::Detail::ScheduledMarkdownParser parser;
+        begin(parser);
+        auto items = scheduler->Take(Order::Fifo);
+        scheduler->Execute(items[0]);
+        parser.Cancel();
+        Check(! parser.Away() && ! parser.HasPendingPreparation(), "cancelling an executed item takes its parser back at once, cancelled");
+        items[0]->Complete(); // late: reports nowhere, the parser is home
+        Check(! parser.Away(), "an executed item's late completion changes nothing");
+    }
+    size_t uncancelledSteps = 0u;
+    for (const bool cancel : {false, true})
+    {
+        Rich::Detail::ScheduledMarkdownParser parser;
+        begin(parser);
+        auto items = scheduler->Take(Order::Fifo);
+        StepGate gate;
+        gate.Hold();
+        scheduler->Start(items[0]);
+        gate.WaitForSteps(1u); // executing, between its first and second step
+        if (cancel)
+        {
+            parser.Cancel();
+            Check(parser.Away() && ! parser.Returned(), "a running item cannot be taken back: it is asked to stop");
+        }
+        gate.Release();
+        worker.Wait();
+        items[0]->Complete();
+        Check(parser.Returned(), "the completed item returns");
+        const auto outcome = parser.TryReclaim();
+        Check(outcome && outcome->kind == Rich::Detail::PreparationReturn::Executed, "the executed item's parser comes home");
+        if (! cancel)
+        {
+            uncancelledSteps = gate.Steps();
+            Check(outcome->advance.status == Rich::MarkdownPreparationStatus::Complete && uncancelledSteps > 1u,
+                  "an uncancelled item parses to the end, over several steps");
+        }
+        else
+            Check(gate.Steps() == 1u && outcome->advance.status == Rich::MarkdownPreparationStatus::Pending && ! parser.HasPendingPreparation(),
+                  "a running item cancelled between two steps stops at the next one, and its parser comes home cancelled");
+    }
+    std::cout << "  W10.2 cancellation: an unstarted item is withdrawn, an executed one taken back, a running one stops after 1 of " << uncancelledSteps
+              << " steps\n";
+}
+
+// Teardown with an item held, executed or running. Run under ASan Debug as well: nothing freed is touched.
+inline void TestTeardownWhileItemsAreOutstanding()
+{
+    Worker worker;
+    for (int stage = 0; stage < 3; ++stage)
+    {
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+        std::vector<std::shared_ptr<DxUi::WorkItem>> items;
+        {
+            auto scene = std::make_unique<EditorScene>(2u, scheduler);
+            Hr(scene->Prepare(), "teardown: first preparation");
+            items = scheduler->Take(Order::Fifo);
+            Check(items.size() == 2u, "teardown: one parse item per editor");
+            if (stage == 1)
+                for (const auto& item : items)
+                    scheduler->Execute(item);
+            if (stage == 2)
+            {
+                // Running: the worker parses, held between two steps, while the owner destroys the editors and their host.
+                StepGate gate;
+                gate.Hold();
+                scheduler->Start(items[0]);
+                gate.WaitForSteps(1u);
+                scene.reset();
+                gate.Release();
+                worker.Wait();
+            }
+        }
+        // The host and its editors are gone. A held item runs now, on the worker; every item completes on the owner.
+        for (const auto& item : items)
+            scheduler->Execute(item);
+        for (const auto& item : items)
+            item->Complete();
+        items.clear();
+        Check(scheduler->AllSubmittedFreed(), "teardown: every item is freed, with the parser it held, once the scheduler lets it go");
+    }
+    std::cout << "  W10.2 teardown: held, executed and running items outlive their editors and host without touching them, and are freed\n";
+}
+
+// Schedulers that misbehave or call back: inside Submit, never, dropping, refusing, and a Submit that edits, destroys or replaces.
+inline void TestMisbehavingSchedulers()
+{
+    const auto expected = CooperativeFrames(1u, {});
+    {
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Synchronous);
+        EditorScene scene(1u, scheduler);
+        scene.Settle(nullptr);
+        Check(scheduler->submitted != 0u && DifferingPixels(Surface(scene.view), expected.back()) == 0u,
+              "synchronous scheduler: items run inside Submit and the view equals cooperative preparation");
+    }
+    {
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Refusing);
+        EditorScene scene(1u, scheduler);
+        scene.Settle(nullptr);
+        Check(scheduler->submitted != 0u && scheduler->submitted <= 2u && DifferingPixels(Surface(scene.view), expected.back()) == 0u,
+              "refusing scheduler: the work runs cooperatively, the request is offered once, and the view equals cooperative preparation");
+    }
+    {
+        // Dropping: every item completed without running; the owner then does each request itself.
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+        EditorScene scene(1u, scheduler);
+        for (size_t turn = 0u;; ++turn)
+        {
+            Check(turn < kMaximumTurns, "dropping scheduler: the view settles");
+            Hr(scene.Prepare(), "dropping scheduler preparation");
+            if (scheduler->Held() != 0u)
+                scheduler->DropAll();
+            else if (! scene.view.NeedsPreparation())
+                break;
+        }
+        Check(scheduler->submitted != 0u && scheduler->submitted <= 2u && DifferingPixels(Surface(scene.view), expected.back()) == 0u,
+              "dropping scheduler: each request is dropped at most once and the view equals cooperative preparation");
+    }
+    {
+        // Never runs: the view waits without asking for turns; removing the scheduler gives the work back.
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+        EditorScene scene(1u, scheduler);
+        Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u, "never-running scheduler: the parse waits in its item");
+        const size_t wakes = scene.wakes;
+        Check(! scene.view.NeedsPreparation(), "never-running scheduler: a waiting view needs no preparation (no busy turns)");
+        for (int repeat = 0; repeat < 16; ++repeat)
+            Check(scene.Prepare() == S_FALSE, "never-running scheduler: the frame stays withheld");
+        Check(scene.wakes == wakes, "never-running scheduler: a waiting view asks the application for no turn");
+        scene.view.Controls().SetWorkScheduler(nullptr);
+        Check(scene.view.NeedsPreparation() && scene.wakes > wakes, "removing the scheduler wakes the waiting view");
+        scene.Settle(nullptr);
+        Check(DifferingPixels(Surface(scene.view), expected.back()) == 0u, "never-running scheduler: once removed, the view equals cooperative preparation");
+        // The abandoned item, run and completed late, changes nothing and wakes nothing.
+        const size_t settledWakes = scene.wakes;
+        for (const auto& item : scheduler->Take(Order::Fifo))
+        {
+            item->Execute();
+            item->Complete();
+        }
+        Check(scene.wakes == settledWakes && ! scene.view.NeedsPreparation(), "an abandoned item completed late wakes nothing");
+    }
+    {
+        // Submit edits the editor (application code inside Submit): the turn ends and the edit is prepared as cooperative.
+        constexpr std::array<std::wstring_view, 1u> edits{L"q"};
+        const auto edited = CooperativeFrames(1u, edits);
+        auto scheduler    = std::make_shared<TestScheduler>(Mode::Deferred);
+        EditorScene scene(1u, scheduler);
+        scheduler->onSubmit = [&]
+        {
+            scheduler->onSubmit = nullptr;
+            scene.Type(0u, edits[0]);
+        };
+        scene.Settle(scheduler.get());
+        Check(DifferingPixels(Surface(scene.view), edited.back()) == 0u, "a Submit that edits the editor ends as cooperative preparation of the edit");
+    }
+    {
+        // Submit destroys the editor and its host's tree: nothing of the editor is read afterwards (ASan Debug), and the item
+        // is freed once the scheduler lets it go.
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+        EditorScene scene(1u, scheduler);
+        scheduler->onSubmit = [&]
+        {
+            scheduler->onSubmit = nullptr;
+            scene.view.Controls().SetRoot(std::make_unique<DxUi::Panel>());
+        };
+        static_cast<void>(scene.Prepare());
+        Check(scheduler->submitted == 1u, "the destroying Submit ran");
+        scene.Settle(scheduler.get());
+        Check(scheduler->AllSubmittedFreed(), "a Submit that destroys the editor leaves nothing touched, and its item is freed");
+    }
+    {
+        // Submit replaces the scheduler (SetWorkScheduler inside Submit): the editor does not wait on the replaced one.
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+        EditorScene scene(1u, scheduler);
+        scheduler->onSubmit = [&]
+        {
+            scheduler->onSubmit = nullptr;
+            scene.view.Controls().SetWorkScheduler(nullptr);
+        };
+        scene.Settle(nullptr);
+        Check(scene.editors[0]->GetSemanticDocument() && DifferingPixels(Surface(scene.view), expected.back()) == 0u,
+              "a Submit that removes the scheduler leaves no editor waiting on it: the view ends as cooperative preparation");
+    }
+    std::cout << "  W10.2 misbehaving schedulers: synchronous, refusing, dropping, never-running, editing, destroying and replacing Submits\n";
+}
+
+// Three editors with items outstanding at once, completed in every order, in the Rich and the Source view.
+inline void TestEveryCompletionOrderMatchesCooperative()
+{
+    for (const bool source : {false, true})
+    {
+        constexpr std::array<std::wstring_view, 1u> edits{L"z"};
+        const auto expected = CooperativeFrames(3u, edits, source);
+        Worker worker;
+        std::array<size_t, 3u> permutation{0u, 1u, 2u};
+        size_t orders = 0u, mostOutstanding = 0u;
+        do
+        {
+            auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+            EditorScene scene(3u, scheduler, source);
+            const auto settle = [&]
+            {
+                for (size_t turn = 0u;; ++turn)
+                {
+                    Check(turn < kMaximumTurns, "an ordered scene settles");
+                    Hr(scene.Prepare(), "ordered scene preparation");
+                    if (scheduler->Held() != 0u)
+                    {
+                        auto items      = scheduler->Take(Order::Fifo);
+                        mostOutstanding = std::max(mostOutstanding, items.size());
+                        // Execute in reverse, complete in the permutation's order, a frame between completions.
+                        for (auto item = items.rbegin(); item != items.rend(); ++item)
+                            scheduler->Execute(*item);
+                        for (const size_t index : permutation)
+                            if (index < items.size())
+                            {
+                                items[index]->Complete();
+                                Hr(scene.Prepare(), "ordered scene frame between completions");
+                            }
+                        for (size_t index = permutation.size(); index < items.size(); ++index)
+                            items[index]->Complete();
+                    }
+                    else if (! scene.view.NeedsPreparation())
+                        break;
+                }
+            };
+            settle();
+            Check(DifferingPixels(Surface(scene.view), expected[0]) == 0u, "every completion order paints the build as cooperative preparation");
+            scene.Type(0u, edits[0]);
+            settle();
+            Check(DifferingPixels(Surface(scene.view), expected[1]) == 0u, "every completion order paints the edit as cooperative preparation");
+            ++orders;
+        } while (std::ranges::next_permutation(permutation).found);
+        // The Rich view prepares the three editors' content in one turn, each with its own first slice. In the Source view, which
+        // parses in the visual preparation, the three parses were observed not to begin in the same turn: at most two items are
+        // outstanding at once there.
+        Check(orders == 6u && mostOutstanding == (source ? 2u : 3u), "every completion order of the outstanding items was run");
+        std::cout << "  W10.2 determinism (" << (source ? "Source" : "Rich") << " view): 6 completion orders of " << mostOutstanding
+                  << " outstanding items each equal cooperative preparation\n";
+    }
+}
+
+// PrepareInteraction while content waits for an item (and, without a scheduler, while it is pending): text input stays open and
+// the waiting view needs no preparation.
+inline void TestPrepareInteractionKeepsWaitingContent()
+{
+    for (const bool scheduled : {true, false})
+    {
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+        EditorScene scene(1u, scheduled ? scheduler : nullptr);
+        scene.Settle(scheduled ? scheduler.get() : nullptr);
+        // A click focuses the editor and opens text input.
+        Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 40.0f}), "a press on the editor");
+        static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 40.0f}));
+        scene.Settle(scheduled ? scheduler.get() : nullptr);
+        const auto textInput = [&]
+        {
+            DxUi::EmbeddedTextInputSnapshot snapshot;
+            return scene.view.ReadTextInput(snapshot) == S_OK;
+        };
+        Check(textInput(), "the focused editor takes text input");
+        scene.Type(0u, LongDocument(1u, 120u)); // more than a first slice
+        Check(scene.Prepare() == S_FALSE, "the paste is not prepared in one turn");
+        Check(textInput(), "text input stays open while content is pending or waiting");
+        const bool needed = scene.view.NeedsPreparation();
+        Check(scheduled ? (! needed && scheduler->Held() == 1u) : needed, "a waiting view needs no preparation; a pending one does");
+        Check(scene.view.PrepareInteraction(kSceneWidth, kSceneHeight, 96.0f) == S_FALSE, "PrepareInteraction finds no interaction layout");
+        Check(textInput(),
+              scheduled ? "PrepareInteraction keeps text input open while content waits for an item"
+                        : "PrepareInteraction keeps text input open while content is pending (behaviour of main before pull request 388)");
+        Check(scene.view.NeedsPreparation() == needed, "PrepareInteraction leaves a waiting view needing no preparation");
+        scene.Settle(scheduled ? scheduler.get() : nullptr);
+    }
+    std::cout << "  W10.2 PrepareInteraction keeps pending and waiting content's text input and asks for no preparation\n";
+}
+
+// SetWorkScheduler in the Source view, which parses in its visual preparation: the editor resumes on the owner.
+inline void TestSourceViewResumesWhenTheSchedulerIsRemoved()
+{
+    auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+    EditorScene scene(1u, scheduler, true);
+    scene.Settle(nullptr); // the item is never run
+    Check(scheduler->Held() == 1u && ! scene.editors[0]->GetMarkdownSyntax(), "the Source view's parse waits in its item");
+    scene.view.Controls().SetWorkScheduler(nullptr);
+    scene.Settle(nullptr);
+    Check(scene.editors[0]->GetMarkdownSyntax() != nullptr, "removing the scheduler resumes the Source view's parse on the owner");
+    std::cout << "  W10.2 SetWorkScheduler resumes the Source view's parse\n";
+}
+
+// A gesture captured over an editor whose content then waits for an item is cancelled, as over pending content.
+inline void TestCapturedGestureOverWaitingContentIsCancelled()
+{
+    for (const bool scheduled : {false, true})
+    {
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+        EditorScene scene(1u, scheduled ? scheduler : nullptr);
+        scene.Settle(scheduled ? scheduler.get() : nullptr);
+        static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 40.0f}));
+        Check(scene.view.Controls().GetCapturedControl() == scene.editors[0], "a press on the editor captures it");
+        scene.Type(0u, LongDocument(2u, 120u));
+        Check(scene.Prepare() == S_FALSE && (! scheduled || scheduler->Held() == 1u), "the paste waits or continues");
+        Check(scene.view.Controls().GetCapturedControl() == nullptr,
+              scheduled ? "a gesture over content waiting for an item is cancelled" : "a gesture over pending content is cancelled");
+        scene.Settle(scheduled ? scheduler.get() : nullptr);
+    }
+    std::cout << "  W10.2 a gesture captured over waiting content is cancelled\n";
+}
+
+// SetWorkScheduler off the owner thread is refused.
+inline void TestSetWorkSchedulerOffTheOwnerThread()
+{
+    auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred);
+    EditorScene scene(1u, nullptr);
+    Worker worker;
+    worker.Run([&] { scene.view.Controls().SetWorkScheduler(scheduler); });
+    Check(scene.view.Controls().GetWorkScheduler() == nullptr, "SetWorkScheduler off the owner thread is refused");
+    std::cout << "  W10.2 SetWorkScheduler off the owner thread is refused\n";
+}
+
+// A disclosure state set before a running item's parser is replaced never attaches to another block: the replacement parses
+// with node identities of a new document identity.
+inline void TestDisclosureSurvivesNoParserReplacement()
+{
+    using DxUi::RichText::SemanticRole;
+    constexpr std::wstring_view details = L"<details open>\n<summary>Block</summary>\nText.\n</details>\n\n";
+    std::wstring text;
+    for (int paragraph = 0; paragraph < 5; ++paragraph)
+        text += L"Paragraph " + std::to_wstring(paragraph) + L" of filler.\n\n";
+    text += details;
+    Worker worker;
+    auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+    EditorScene scene(1u, scheduler, false, {text});
+    auto* const editor = scene.editors[0];
+    scene.Settle(scheduler.get());
+    scene.Type(0u, details, 0u); // a new block first: its node identity is the next one after the first parse's
+    scene.Settle(scheduler.get());
+    const auto disclosures = [&]
+    {
+        std::vector<bool> expanded;
+        if (const auto document = editor->GetAcknowledgedSemanticDocument(scene.view.Controls()))
+            for (const auto& element : document->Elements())
+                if (element.role == SemanticRole::Disclosure)
+                    expanded.push_back(element.disclosureExpanded);
+        return expanded;
+    };
+    {
+        const auto document  = editor->GetAcknowledgedSemanticDocument(scene.view.Controls());
+        const auto& elements = document->Elements();
+        const auto first     = std::ranges::find_if(elements, [](const auto& value) { return value.role == SemanticRole::Disclosure; });
+        Check(first != elements.end() && first->disclosureExpanded, "the first disclosure starts open");
+        Check(editor->SetSemanticDisclosure(scene.view.Controls(), document, static_cast<size_t>(first - elements.begin()), false),
+              "the first disclosure closes");
+    }
+    scene.Settle(scheduler.get());
+    Check(disclosures() == std::vector<bool>{false, true}, "one disclosure is closed");
+    // A long paste of disclosures right after the first block: its parse runs in an item, held between two steps, while the
+    // scheduler is removed. The running item is left to finish alone and the request parses again on a fresh parser.
+    std::wstring paste;
+    for (int block = 0; block < 200; ++block)
+        paste += details;
+    scene.Type(0u, paste, details.size());
+    Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u, "the paste's parse waits in an item");
+    StepGate gate;
+    gate.Hold();
+    auto items = scheduler->Take(Order::Fifo);
+    scheduler->Start(items[0]);
+    gate.WaitForSteps(1u);
+    scene.view.Controls().SetWorkScheduler(nullptr);
+    scene.Settle(nullptr);
+    gate.Release();
+    worker.Wait();
+    items[0]->Complete();
+    const auto states = disclosures();
+    Check(states.size() == 202u, "every disclosure is built");
+    const auto closed = static_cast<size_t>(std::ranges::count(states, false));
+    if (closed != 0u)
+    {
+        std::cout << "  W10.2 disclosure: closed at";
+        for (size_t index = 0u; index < states.size(); ++index)
+            if (! states[index])
+                std::cout << ' ' << index;
+        std::cout << '\n';
+    }
+    Check(std::ranges::all_of(states.begin() + 1, states.end(), [](bool open) { return open; }),
+          "no disclosure state attaches to another block after the parser is replaced");
+    std::cout << "  W10.2 disclosure after a parser replacement: " << closed << " closed of " << states.size()
+              << " (the first block's own state is reset with the identities)\n";
+}
+
+// The scheduler round trips of a one-character edit and of a 100,000-character paste into a settled document.
+inline void TestRoundTrips()
+{
+    Worker worker;
+    auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+    EditorScene scene(1u, scheduler);
+    scene.Settle(scheduler.get());
+    const size_t before = scheduler->submitted;
+    scene.Type(0u, L"x", 40u);
+    const size_t oneCharacter = scene.Settle(scheduler.get());
+    const size_t oneItems     = scheduler->submitted - before;
+    // The editor's document holds at most 65,536 UTF-16 units (RichText::Document::MaximumUnits), so a 100,000-character
+    // paste is refused; the largest paste the document can take is measured instead: it fills the document to its limit.
+    const size_t room = DxUi::RichText::Document::MaximumUnits - scene.editors[0]->GetText().size();
+    std::wstring paste;
+    for (size_t index = 0u; paste.size() < room; ++index)
+        paste += kParagraphs[index % 3u];
+    paste.resize(room);
+    const size_t beforePaste = scheduler->submitted;
+    scene.Type(0u, paste, 40u);
+    const size_t pasteRounds = scene.Settle(scheduler.get());
+    const size_t pasteItems  = scheduler->submitted - beforePaste;
+    std::cout << "  W10.2 round trips: a one-character edit " << oneCharacter << " (" << oneItems << " items), a " << room
+              << "-character paste filling the document to its 65,536-unit limit " << pasteRounds << " (" << pasteItems << " items)\n";
+    Check(oneCharacter == 0u && oneItems == 0u, "a one-character edit is prepared in its first slice on the owner: no item, no round trip");
+    Check(pasteRounds == 2u && pasteItems == 2u, "the largest paste takes two round trips: the rest of the parse, then the rest of the build");
+}
+
+// Runs every test, or only the one named `only` (its function name without "Test").
+inline void RunAll(std::wstring_view only = {})
+{
+    struct Entry
+    {
+        std::wstring_view name;
+        void (*run)();
+    };
+    constexpr std::array tests{
+        Entry{L"CancelledItemStopsAtItsNextStep", &TestCancelledItemStopsAtItsNextStep},
+        Entry{L"ItemRunsWhileOwnerPrepares", &TestItemRunsWhileOwnerPrepares},
+        Entry{L"StaleResultsAreNeverPublished", &TestStaleResultsAreNeverPublished},
+        Entry{L"TeardownWhileItemsAreOutstanding", &TestTeardownWhileItemsAreOutstanding},
+        Entry{L"MisbehavingSchedulers", &TestMisbehavingSchedulers},
+        Entry{L"EveryCompletionOrderMatchesCooperative", &TestEveryCompletionOrderMatchesCooperative},
+        Entry{L"PrepareInteractionKeepsWaitingContent", &TestPrepareInteractionKeepsWaitingContent},
+        Entry{L"SourceViewResumesWhenTheSchedulerIsRemoved", &TestSourceViewResumesWhenTheSchedulerIsRemoved},
+        Entry{L"CapturedGestureOverWaitingContentIsCancelled", &TestCapturedGestureOverWaitingContentIsCancelled},
+        Entry{L"SetWorkSchedulerOffTheOwnerThread", &TestSetWorkSchedulerOffTheOwnerThread},
+        Entry{L"DisclosureSurvivesNoParserReplacement", &TestDisclosureSurvivesNoParserReplacement},
+        Entry{L"RoundTrips", &TestRoundTrips},
+        Entry{L"Fx8ScheduledMatchesCooperative", &TestFx8ScheduledMatchesCooperative},
+    };
+    bool ran = false;
+    for (const Entry& entry : tests)
+        if (only.empty() || only == entry.name)
+        {
+            entry.run();
+            ran = true;
+        }
+    Check(ran, "the borrowed scheduler test named on the command line exists");
+}
+} // namespace BorrowedSchedulerTests

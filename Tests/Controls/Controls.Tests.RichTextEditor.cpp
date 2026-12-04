@@ -1329,6 +1329,95 @@ void TestRichTextEditorNativeViewportFirstWindowRefusesStaleGeometry()
     Require(after && after->first == middle && afterCaret && std::abs(afterCaret->top - beforeCaret->top) <= 0.125f,
             "an anchored width reflow keeps the first visible source line in the same part of the viewport");
 }
+// W10.2 on a window host: the first slice runs in the frame, the rest waits in a borrowed scheduler's item while frames submit
+// nothing more, each completion asks the window for a frame, the result equals cooperative preparation, and removing the
+// scheduler gives a waiting request back to the owner.
+void TestRichTextEditorWindowHostBorrowedScheduler()
+{
+    class HeldScheduler final : public IWorkScheduler
+    {
+    public:
+        HRESULT Submit(std::shared_ptr<WorkItem> item) noexcept override
+        try
+        {
+            held.push_back(std::move(item));
+            ++submitted;
+            return S_OK;
+        }
+        catch (const std::bad_alloc&)
+        {
+            return E_OUTOFMEMORY;
+        }
+        // Executes the held items, then completes them; returns how many.
+        size_t RunAll()
+        {
+            auto items = std::exchange(held, {});
+            for (const auto& item : items)
+                item->Execute();
+            for (const auto& item : items)
+                item->Complete();
+            return items.size();
+        }
+        std::vector<std::shared_ptr<WorkItem>> held;
+        size_t submitted = 0u;
+    };
+    std::wstring text;
+    for (size_t repeat = 0u; repeat < 160u; ++repeat)
+        text += L"# Heading\n\nA paragraph with **strong** text and a [link](https://example.com).\n\n- one\n- two\n\n";
+    const auto attach = [](AttachedHostWindow& window, const std::wstring& source)
+    {
+        auto owned   = std::make_unique<RichTextEditor>(source);
+        auto* editor = owned.get();
+        editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+        editor->SetMarkdownRenderingEnabled(true);
+        window.Host().SetRoot(std::move(owned));
+        return editor;
+    };
+    // The semantic elements cooperative preparation builds for `source`.
+    const auto cooperative = [&](const std::wstring& source)
+    {
+        AttachedHostWindow window;
+        auto* const editor = attach(window, source);
+        RenderEditor(window);
+        Require(editor->GetSemanticDocument() != nullptr, "the cooperative reference builds its semantic document");
+        return editor->GetSemanticDocument()->Elements().size();
+    };
+    const size_t reference = cooperative(text), pasted = cooperative(text + text);
+    AttachedHostWindow window;
+    const auto scheduler = std::make_shared<HeldScheduler>();
+    window.Host().SetWorkScheduler(scheduler);
+    auto* const editor = attach(window, text);
+    Require(window.Host().RenderInitialFrameForShow() && scheduler->held.size() == 1u && window.Host().HasPendingContentPreparation(),
+            "the window host's first frame runs the first slice and hands the rest of the parse to an item");
+    for (int frame = 0; frame < 4; ++frame)
+        Require(window.Host().RenderInitialFrameForShow() && scheduler->submitted == 1u && window.Host().HasPendingContentPreparation(),
+                "frames of a window host waiting for an item submit nothing more and keep the content pending");
+    size_t rounds = 0u;
+    for (size_t turn = 0u; scheduler->held.size() != 0u || window.Host().HasPendingContentPreparation(); ++turn)
+    {
+        Require(turn < 1024u, "the window host with a borrowed scheduler settles");
+        if (! scheduler->held.empty())
+        {
+            const uint64_t invalidations = window.Host().DebugGetInvalidateCount();
+            static_cast<void>(scheduler->RunAll());
+            ++rounds;
+            Require(window.Host().DebugGetInvalidateCount() > invalidations, "a completion asks the window host for a frame");
+        }
+        Require(window.Host().RenderInitialFrameForShow(), "a window host frame after a completion");
+    }
+    Require(rounds == 2u && editor->GetSemanticDocument() && editor->GetSemanticDocument()->Elements().size() == reference,
+            "the window host's parse and build items, one round trip each, end as cooperative preparation");
+    // A paste whose parse waits in an item, then the scheduler removed: the owner takes the request back.
+    editor->SetSelection({0u, 0u});
+    Require(editor->ReplaceSelection(text), "the window host paste");
+    Require(window.Host().RenderInitialFrameForShow() && scheduler->held.size() == 1u, "the paste's parse waits in an item");
+    window.Host().SetWorkScheduler(nullptr);
+    RenderEditor(window);
+    Require(editor->GetSemanticDocument() != nullptr && editor->GetSemanticDocument()->Elements().size() == pasted,
+            "removing the scheduler gives the waiting request back to the window host's owner");
+    static_cast<void>(scheduler->RunAll()); // the abandoned item, late: changes nothing
+    Require(! window.Host().HasPendingContentPreparation(), "an abandoned item's late completion leaves the window host settled");
+}
 void TestRichTextEditorNativeCooperativePreparation()
 {
     std::wstring seed;
@@ -3164,6 +3253,7 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorNativeChunkReuseAndRetirement);
     DXUI_RUN_TEST(TestRichTextEditorNativeCompatibilityWorkIsReported);
     DXUI_RUN_TEST(TestRichTextEditorNativeCooperativePreparation);
+    DXUI_RUN_TEST(TestRichTextEditorWindowHostBorrowedScheduler);
     DXUI_RUN_TEST(TestRichTextEditorNativeViewportFirstWindowRefusesStaleGeometry);
     DXUI_RUN_TEST(TestRichTextEditorNativeMessageSchedulingAndFailure);
     DXUI_RUN_TEST(TestRichTextEditorNativeDenseSourceAndSplitScheduling);

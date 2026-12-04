@@ -1860,7 +1860,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
     run; `G6` 0 missed frames on hardware; `FX4` menu and `FX9` `Tree` run on the same primitive.
   - **Needs**: `W2.5`, `W2.6`, `W4.2`, `W4.8`. **Size**: L.
 
-- [ ] **W10.2 Borrowed scheduler.**
+- [x] **W10.2 Borrowed scheduler.**
   - **Why**: decode, Markdown parse and text preparation run on the owner thread in cooperative slices, and DxUi owns no
     worker (`A10`), so large documents spend UI-thread time on every edit (`G12`).
   - **Change**: additive `IWorkScheduler`, supplied by the application exactly as the device is, in both hosts; the

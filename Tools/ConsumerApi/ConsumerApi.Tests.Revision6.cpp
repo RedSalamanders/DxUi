@@ -248,3 +248,27 @@ public:
 };
 static_assert(std::is_base_of_v<DxUi::Control, Revision5Control>);
 } // namespace Revision6PaintedExtent
+// Additive in revision 6, no source break: the borrowed scheduler (W10.2). An application that owns a thread pool lends it to
+// a host exactly as it lends the device; without one, preparation stays on the owner thread as before.
+namespace Revision6BorrowedScheduler
+{
+static_assert(DXUI_HAS_WORK_SCHEDULER == 1);
+
+class InlineScheduler final : public DxUi::IWorkScheduler
+{
+public:
+    [[nodiscard]] HRESULT Submit(std::shared_ptr<DxUi::WorkItem> item) noexcept override
+    {
+        item->Execute();  // any thread
+        item->Complete(); // the host's owner thread, exactly once
+        return S_OK;
+    }
+};
+inline void Lend(DxUi::ControlHost& host)
+{
+    host.SetWorkScheduler(std::make_shared<InlineScheduler>());
+    static_cast<void>(host.GetWorkScheduler());
+    host.SetWorkScheduler(nullptr);
+}
+static_assert(std::is_abstract_v<DxUi::WorkItem> && std::is_abstract_v<DxUi::IWorkScheduler>);
+} // namespace Revision6BorrowedScheduler
