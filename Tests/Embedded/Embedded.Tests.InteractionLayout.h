@@ -391,8 +391,9 @@ static void TestInteractionLayoutWithoutPaint(GraphicsFixture& gpu)
                   ! view.DispatchCharacter(L'c') && ! view.DispatchKey(VK_BACK, true) && field->GetText() == L"ab",
               "readiness Empty after visibility reset refuses both pointer and keyboard until Prepare");
         Hr(view.Prepare(kWidth, kHeight), "readiness recovery Prepare");
+        // The recovered click is at the leading edge of the field, before the existing text.
         Check(view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) && view.DispatchPointer({DxUi::PointerAction::Up, 12.0f, 70.0f}) &&
-                  view.DispatchCharacter(L'c') && field->GetText() == L"abc",
+                  view.DispatchCharacter(L'c') && field->GetText() == L"cab",
               "readiness recovers to Coherent after Prepare");
     }
 }
