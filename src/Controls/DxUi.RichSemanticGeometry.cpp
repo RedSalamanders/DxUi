@@ -242,15 +242,15 @@ HRESULT RecordPreparedDiagram(const NativeDiagramPlacement& placement,
     if (! device)
         return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
     wil::com_ptr_nothrow<ID2D1DeviceContext> context;
-    RETURN_IF_FAILED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()));
+    RETURN_IF_FAILED(CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()));
     context->SetDpi(96.0f, 96.0f);
     context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     DiagramDrawing staged;
-    RETURN_IF_FAILED(context->CreateCommandList(staged.content.put()));
+    RETURN_IF_FAILED(CountedCreateCommandList(context, staged.content.put()));
     wil::com_ptr_nothrow<ID2D1SolidColorBrush> text, stroke, fill;
-    RETURN_IF_FAILED(context->CreateSolidColorBrush(colors.text, text.put()));
-    RETURN_IF_FAILED(context->CreateSolidColorBrush(colors.stroke, stroke.put()));
-    RETURN_IF_FAILED(context->CreateSolidColorBrush(colors.fill, fill.put()));
+    RETURN_IF_FAILED(CountedCreateSolidColorBrush(context, colors.text, text.put()));
+    RETURN_IF_FAILED(CountedCreateSolidColorBrush(context, colors.stroke, stroke.put()));
+    RETURN_IF_FAILED(CountedCreateSolidColorBrush(context, colors.fill, fill.put()));
     std::optional<DiagramPalette> palette;
     if (DiagramPalette::Needed(*source))
     {

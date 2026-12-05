@@ -1,3 +1,4 @@
+#include "Support/CountedCreation.h"
 #include <DxUi/DxUi.h>
 #include <DxUi/NativeDiagramExport.h>
 #include <algorithm>
@@ -158,7 +159,7 @@ public:
     HRESULT STDMETHODCALLTYPE DrawLine(D2D1_POINT_2F from, D2D1_POINT_2F to, ID2D1Brush* brush, FLOAT width, ID2D1StrokeStyle* style) noexcept override
     {
         wil::com_ptr_nothrow<ID2D1PathGeometry> line;
-        RETURN_IF_FAILED(_factory->CreatePathGeometry(line.put()));
+        RETURN_IF_FAILED(CountedCreatePathGeometry(_factory, line.put()));
         wil::com_ptr_nothrow<ID2D1GeometrySink> path;
         RETURN_IF_FAILED(line->Open(path.put()));
         path->BeginFigure(from, D2D1_FIGURE_BEGIN_HOLLOW);
@@ -178,7 +179,7 @@ public:
     HRESULT STDMETHODCALLTYPE DrawRectangle(const D2D1_RECT_F* rect, ID2D1Brush* brush, FLOAT width, ID2D1StrokeStyle* style) noexcept override
     {
         wil::com_ptr_nothrow<ID2D1RectangleGeometry> geometry;
-        RETURN_IF_FAILED(_factory->CreateRectangleGeometry(*rect, geometry.put()));
+        RETURN_IF_FAILED(CountedCreateRectangleGeometry(_factory, *rect, geometry.put()));
         return DrawGeometry(geometry.get(), brush, width, style);
     }
     HRESULT STDMETHODCALLTYPE FillGeometry(ID2D1Geometry* geometry, ID2D1Brush* brush, ID2D1Brush* opacity) noexcept override
@@ -194,7 +195,7 @@ public:
     HRESULT STDMETHODCALLTYPE FillRectangle(const D2D1_RECT_F* rect, ID2D1Brush* brush) noexcept override
     {
         wil::com_ptr_nothrow<ID2D1RectangleGeometry> geometry;
-        RETURN_IF_FAILED(_factory->CreateRectangleGeometry(*rect, geometry.put()));
+        RETURN_IF_FAILED(CountedCreateRectangleGeometry(_factory, *rect, geometry.put()));
         return FillGeometry(geometry.get(), brush, nullptr);
     }
 
@@ -353,14 +354,14 @@ HRESULT EncodeDiagramPng(ID2D1DeviceContext* owner, const DiagramDrawing& diagra
     if (! device)
         return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
     wil::com_ptr_nothrow<ID2D1DeviceContext> context;
-    RETURN_IF_FAILED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()));
+    RETURN_IF_FAILED(CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()));
     const auto scale  = std::min({2.0f, static_cast<float>(rasterLimit) / diagram.size.width, static_cast<float>(rasterLimit) / diagram.size.height});
     const auto pixels = [&](float dimension) { return static_cast<UINT32>(std::clamp(std::ceil(dimension * scale), 1.0f, static_cast<float>(rasterLimit))); };
     const auto size   = D2D1::SizeU(pixels(diagram.size.width), pixels(diagram.size.height));
     const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
     auto props        = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format, 96.0f, 96.0f);
     wil::com_ptr_nothrow<ID2D1Bitmap1> target, readback;
-    RETURN_IF_FAILED(context->CreateBitmap(size, nullptr, 0u, &props, target.put()));
+    RETURN_IF_FAILED(CountedCreateBitmap(context, size, nullptr, 0u, &props, target.put()));
     context->SetTarget(target.get());
     context->SetDpi(96.0f, 96.0f);
     HRESULT result{};
@@ -374,7 +375,7 @@ HRESULT EncodeDiagramPng(ID2D1DeviceContext* owner, const DiagramDrawing& diagra
     context->SetTarget(nullptr);
     RETURN_IF_FAILED(result);
     props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
-    RETURN_IF_FAILED(context->CreateBitmap(size, nullptr, 0u, &props, readback.put()));
+    RETURN_IF_FAILED(CountedCreateBitmap(context, size, nullptr, 0u, &props, readback.put()));
     RETURN_IF_FAILED(readback->CopyFromBitmap(nullptr, target.get(), nullptr));
     D2D1_MAPPED_RECT mapped{};
     RETURN_IF_FAILED(readback->Map(D2D1_MAP_OPTIONS_READ, &mapped));
