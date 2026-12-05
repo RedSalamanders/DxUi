@@ -2297,6 +2297,33 @@ std::optional<D2D1_RECT_F> RichTextEditor::GetSemanticElementBounds(const Contro
     }
     return bounds;
 }
+std::optional<size_t> RichTextEditor::HitTestNativeDiagram(const ControlHost& host, D2D1_POINT_2F point) const noexcept
+{
+    const auto document = GetAcknowledgedSemanticDocument(host);
+    if (! document)
+        return std::nullopt;
+    for (const auto& diagram : RichText::Detail::SemanticExtensionAccess::Diagrams(*document))
+    {
+        const auto bounds = GetSemanticElementBounds(host, diagram.element);
+        if (bounds && point.x >= bounds->left && point.x < bounds->right && point.y >= bounds->top && point.y < bounds->bottom)
+            return diagram.element;
+    }
+    return std::nullopt;
+}
+HRESULT RichTextEditor::RecordNativeDiagram(const ControlHost& host,
+                                            const std::shared_ptr<const RichText::SemanticDocument>& expected,
+                                            size_t element,
+                                            const RichText::DiagramColors& colors,
+                                            RichText::DiagramDrawing& drawing) const
+{
+    const Failure::Scope scope;
+    auto* context = host.GetDeviceContext();
+    if (! expected || GetAcknowledgedSemanticDocument(host) != expected || ! context)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+    if (element >= expected->Elements().size() || expected->Elements()[element].role != RichText::SemanticRole::Diagram)
+        return E_INVALIDARG;
+    return _state->layout.SemanticGeometry()->RecordDiagram(*context, element, colors, drawing);
+}
 bool RichTextEditor::ToggleSemanticTask(ControlHost& host, const std::shared_ptr<const RichText::SemanticDocument>& expected, size_t element)
 {
     using namespace RichText;

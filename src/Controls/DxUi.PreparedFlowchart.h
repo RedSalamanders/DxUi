@@ -107,9 +107,11 @@ public:
               ID2D1Brush* stroke,
               ID2D1Brush* fill,
               D2D1_POINT_2F origin,
-              const DiagramPalette* palette     = nullptr,
-              const DiagramColorContext* colors = nullptr,
-              ID2D1Brush* labelFill             = nullptr) const noexcept;
+              const DiagramPalette* palette      = nullptr,
+              const DiagramColorContext* colors  = nullptr,
+              ID2D1Brush* labelFill              = nullptr,
+              float scale                        = 1.0f,
+              D2D1_DRAW_TEXT_OPTIONS textOptions = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) const noexcept;
 
 private:
     struct State;

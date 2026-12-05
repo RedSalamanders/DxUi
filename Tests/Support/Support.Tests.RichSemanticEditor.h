@@ -4,6 +4,7 @@
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Controls/DxUi.RichSourceWindow.h"
 #include "Support.Tests.CountingWriteFactory.h"
+#include "Support.Tests.DiagramFitSamples.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.RichImageResources.h"
 #include "Support.Tests.RichSemantic.h"
@@ -3321,9 +3322,9 @@ template <typename Prepare> void NativeObjectFailureContainment(ControlHost& hos
     editor->SetAppearance(appearance);
     prepare();
     const auto narrow = editor->GetAcknowledgedSemanticDocument(host);
-    Check(narrow && narrow->Diagnostics().size() == 1u && narrow->Diagnostics()[0u].kind == SemanticDiagnosticKind::DiagramCapacity &&
-              narrow->Map().Display() == L"Heading\n```mermaid\ngraph LR;A[alpha]-->B[beta]\n```\nafter\n",
-          "a diagram width failure keeps the whole fence visible and leaves adjacent rich blocks intact");
+    Check(narrow && narrow->Diagnostics().empty() && std::ranges::count(narrow->Elements(), SemanticRole::Diagram, &SemanticElement::role) == 1u &&
+              TextCopy(narrow->Map().Display()).ends_with(L"after\n"),
+          "a narrow width fits the diagram and leaves adjacent rich blocks intact");
     const auto narrowAdvances = editor->DebugGetState().preparationAdvances;
     prepare();
     Check(editor->DebugGetState().preparationAdvances == narrowAdvances, "an unchanged narrow diagram has no geometry retry loop");
@@ -3333,7 +3334,7 @@ template <typename Prepare> void NativeObjectFailureContainment(ControlHost& hos
     const auto wide = editor->GetAcknowledgedSemanticDocument(host);
     Check(wide && wide->Diagnostics().empty() && std::ranges::count(wide->Elements(), SemanticRole::Diagram, &SemanticElement::role) == 1u &&
               editor->GetText() == diagramSource && ! editor->CanUndo(),
-          "a wider view retries the original diagram without source edits or hidden stale state");
+          "a wider view preserves the original diagram without source edits or hidden stale state");
 
 #if DXUI_ENABLE_DIAGNOSTICS
     {
@@ -3363,8 +3364,10 @@ template <typename Prepare> void NativeObjectFailureContainment(ControlHost& hos
     }
 #endif
 
-    for (const std::wstring fence :
-         {L"> ```mermaid\r\n> graph LR;A[alpha]-->B[beta]\r\n> ```\r\n", L"- ```mermaid\r\n  graph LR;A[alpha]-->B[beta]\r\n  ```\r\n"})
+    const auto normalAppearance = appearance;
+    appearance.bodyFontSizeDip  = 512.0f;
+    const auto body             = SemanticDiagramTests::LayoutCapacityBody();
+    for (const std::wstring fence : {L"> ```mermaid\r\n> " + body + L"\r\n> ```\r\n", L"- ```mermaid\r\n  " + body + L"\r\n  ```\r\n"})
     {
         const auto prefixedSource = L"# Before\r\n\r\n" + fence + L"\r\n**After**\r\n";
         editor->SetText(prefixedSource);
@@ -3390,6 +3393,7 @@ template <typename Prepare> void NativeObjectFailureContainment(ControlHost& hos
                   editor->DebugGetState().preparationAdvances == settled.preparationAdvances,
               "prefixed fence rejection remains idle without rebuilding its semantic publication");
     }
+    editor->SetAppearance(normalAppearance);
     NativeMathHRESULTFailureContainment(host);
 }
 

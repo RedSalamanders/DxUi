@@ -4,6 +4,7 @@
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Embedded.Tests.EmbeddedUiaBridge.h"
 #include "GraphicsFixture.h"
+#include "Support.Tests.DiagramFitSamples.h"
 #include "Support.Tests.FailureHost.h"
 #include "Support.Tests.RichImageResources.h"
 #include "Support.Tests.UiaTestClient.h"
@@ -2091,7 +2092,6 @@ wil::com_ptr_nothrow<IRawElementProviderSimple> FindNamedSemanticPart(IRawElemen
 void SemanticDiagramAlternatives(bool embedded)
 {
     using namespace RichText;
-    // The fixed-axis Gantt fixture requires more than the ordinary 320/480 DIP test view.
     RichAccessibilityFixture fixture(embedded, true, true, 800);
     fixture.editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
     const std::wstring source = L"```mermaid\ngraph TD;A[\"Unicode \u03b2\"]-->B\n```\n";
@@ -2198,28 +2198,42 @@ void SemanticDiagramAlternatives(bool embedded)
     RequireSucceeded(text->RangeFromChild(mathImage.get(), mathRange.put()), "display math fence source range");
     Require(ReadTextRangeText(*mathRange.get(), -1, "display math fence exact source") == mathFence, "display math UIA range owns the complete original fence");
 
-    // A timeline that does not fit is source-owned; an independent small graph
-    // in the same document must still retain its native provider.
     RichAccessibilityFixture narrow(embedded, true, true, 320);
     narrow.editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
     const std::wstring compactSource = L"```mermaid\ngraph TD;A\n```\n";
-    const std::wstring combined      = compactSource + L"\n" + gantt;
+    narrow.editor->SetText(compactSource + L"\n" + gantt);
+    narrow.Publish();
+    const auto narrowText = TextProvider(narrow);
+    const auto thinGantt  = FindNamedSemanticPart(*narrow.Simple().get(), ganttName, 0u, UIA_ImageControlTypeId);
+    Require(thinGantt != nullptr, "the fitted timeline retains its Image provider and authored alternative in the narrow pane");
+    wil::com_ptr_nothrow<ITextRangeProvider> fittedGanttRange;
+    RequireSucceeded(narrowText->RangeFromChild(thinGantt.get(), fittedGanttRange.put()), "fitted Gantt source range");
+    Require(ReadTextRangeText(*fittedGanttRange.get(), -1, "fitted Gantt source") == gantt,
+            "fitting preserves the timeline's exact source fence for assistive clients");
+
+    // Exceed the intrinsic geometry budget with wide ranks at admitted typography.
+    auto appearance            = narrow.editor->GetAppearance();
+    appearance.bodyFontSizeDip = 512.0f;
+    narrow.editor->SetAppearance(appearance);
+    const auto oversized = L"```mermaid\n" + SemanticDiagramTests::LayoutCapacityBody() + L"\n```\n";
+    const auto combined  = compactSource + L"\n" + oversized;
     narrow.editor->SetText(combined);
     narrow.Publish();
     const auto narrowRoot = narrow.Simple();
     const auto smallImage = FindSemanticPart(*narrowRoot.get(), UIA_ImageControlTypeId);
     Require(smallImage && ReadProviderStringProperty(*smallImage.get(), UIA_NamePropertyId, "narrow graph alternative").starts_with(L"Flowchart,"),
-            "a fitting graph remains native when the adjacent Gantt cannot fit");
-    const auto narrowText = TextProvider(narrow);
+            "a fitting graph remains native when the adjacent graph exceeds the intrinsic budget");
     wil::com_ptr_nothrow<ITextRangeProvider> smallRange, fullRange;
     RequireSucceeded(narrowText->RangeFromChild(smallImage.get(), smallRange.put()), "narrow fitting graph source");
     Require(ReadTextRangeText(*smallRange.get(), -1, "narrow fitting graph source") == compactSource, "the retained graphic owns its exact source fence");
     RequireSucceeded(narrowText->get_DocumentRange(fullRange.put()), "narrow complete source");
     Require(ReadTextRangeText(*fullRange.get(), -1, "narrow complete source") == combined && narrow.editor->GetText() == combined,
-            "width fallback preserves the complete Gantt fence and the surrounding source exactly");
+            "capacity fallback preserves both complete fences and the surrounding source exactly");
     const auto narrowDocument = narrow.editor->GetAcknowledgedSemanticDocument(*narrow.controls);
-    Require(narrowDocument && std::ranges::count_if(narrowDocument->Elements(), [](const auto& element) { return element.role == SemanticRole::Diagram; }) == 1,
-            "the oversized Gantt falls back locally without suppressing the fitting diagram");
+    Require(narrowDocument && std::ranges::count(narrowDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role) == 1 &&
+                narrowDocument->Diagnostics().size() == 1u && narrowDocument->Diagnostics().front().kind == SemanticDiagnosticKind::DiagramCapacity &&
+                narrowDocument->Diagnostics().front().source.first == compactSource.size() + 1u,
+            "capacity fallback belongs to the oversized graph while the fitting diagram remains native");
 }
 void SemanticMathLiteralFallback(bool embedded)
 {

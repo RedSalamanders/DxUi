@@ -273,6 +273,7 @@
   "Tests/Support/Support.Tests.CountingDirect2D.h",
   "Tests/Support/Support.Tests.CountingWriteFactory.h",
   "Tests/Support/Support.Tests.DesktopLease.h",
+  "Tests/Support/Support.Tests.DiagramFitSamples.h",
   "Tests/Support/Support.Tests.DumpReader.h",
   "Tests/Support/Support.Tests.DxgiAdapter.h",
   "Tests/Support/Support.Tests.EmbeddedClock.h",

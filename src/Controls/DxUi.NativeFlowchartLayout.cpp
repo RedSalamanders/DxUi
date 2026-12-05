@@ -66,6 +66,7 @@ struct NativeFlowchartLayout::Preparation
         Routes,
         RouteCompare,
         RestoreNodes,
+        ShortenRoutes,
         TransformNodes,
         TransformGroups,
         TransformEdges,
@@ -1219,7 +1220,7 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == plan->edges.size())
         {
-            Then(useOrdering && ! restoringRoutes ? Stage::RouteCompare : Stage::TransformNodes);
+            Then(useOrdering && ! restoringRoutes ? Stage::RouteCompare : AfterRouting());
             return;
         }
         const auto index = cursor++;
@@ -1351,7 +1352,7 @@ struct NativeFlowchartLayout::Preparation
         if (cursor == plan->edges.size())
         {
             if (candidateRouteCrossings < originalRouteCrossings)
-                Then(Stage::TransformNodes);
+                Then(AfterRouting());
             else
             {
                 restoringRoutes = true;
@@ -1377,6 +1378,86 @@ struct NativeFlowchartLayout::Preparation
         auto& node       = plan->nodes[index];
         node.label.x += originalX[index] - node.bounds.x;
         node.bounds.x = originalX[index];
+    }
+    Stage AfterRouting() const noexcept
+    {
+        return compactRouting ? Stage::ShortenRoutes : Stage::TransformNodes;
+    }
+    void ShortenRoutes()
+    {
+        if (cursor == plan->edges.size())
+        {
+            Then(Stage::TransformNodes);
+            return;
+        }
+        const auto index  = cursor++;
+        const auto& model = graph->edges[index];
+        auto& edge        = plan->edges[index];
+        if (direct[index] || edge.route != FlowchartRoute::Forward || rank[model.to] <= rank[model.from] + 1u)
+            return;
+
+        constexpr double clearance = 6.0;
+        const auto first = edge.path[1u], last = edge.path[4u];
+        const auto low = std::min(first.y, last.y), high = std::max(first.y, last.y);
+        const auto length   = [&](double cross) { return std::abs(cross - first.x) + std::abs(cross - last.x); };
+        const auto overlaps = [](double a, double b, double c, double d)
+        { return std::max(std::min(a, b), std::min(c, d)) < std::min(std::max(a, b), std::max(c, d)); };
+        const auto obstructed = [&](const auto& candidate)
+        {
+            for (const auto& node : plan->nodes)
+            {
+                const auto left = node.bounds.x - clearance, right = node.bounds.x + node.bounds.width + clearance;
+                const auto top = node.bounds.y - clearance, bottom = node.bounds.y + node.bounds.height + clearance;
+                if ((left < candidate[2u].x && candidate[2u].x < right && overlaps(low, high, top, bottom)) ||
+                    (top < first.y && first.y < bottom && overlaps(first.x, candidate[2u].x, left, right)) ||
+                    (top < last.y && last.y < bottom && overlaps(last.x, candidate[3u].x, left, right)))
+                    return true;
+            }
+            return false;
+        };
+        const auto sharesSegment = [&](const auto& candidate, const auto& other)
+        {
+            for (std::size_t changed = 2u; changed <= 4u; ++changed)
+                for (std::size_t segment = 1u; segment < other.size(); ++segment)
+                {
+                    const auto a = candidate[changed - 1u], b = candidate[changed];
+                    const auto c = other[segment - 1u], d = other[segment];
+                    if ((a.x == b.x && b.x == c.x && c.x == d.x && overlaps(a.y, b.y, c.y, d.y)) ||
+                        (a.y == b.y && b.y == c.y && c.y == d.y && overlaps(a.x, b.x, c.x, d.x)))
+                        return true;
+                }
+            return false;
+        };
+        // Bound the search to the two port lanes and their midpoint. Keep the
+        // original exterior route when the interior corridors are occupied.
+        auto best = length(edge.path[2u].x);
+        for (const auto cross : {first.x, last.x, (first.x + last.x) / 2.0})
+        {
+            const auto travel = length(cross);
+            if (travel >= best)
+                continue;
+            auto candidate  = edge.path;
+            candidate[2u].x = candidate[3u].x = cross;
+            if (obstructed(candidate))
+                continue;
+            bool conflict{};
+            for (std::size_t other = 0u; other < plan->edges.size(); ++other)
+            {
+                if (other == index)
+                    continue;
+                const auto& path = plan->edges[other].path;
+                if (sharesSegment(candidate, path) || ProperCrossings(candidate, path) > ProperCrossings(edge.path, path))
+                {
+                    conflict = true;
+                    break;
+                }
+            }
+            if (! conflict)
+            {
+                edge.path = candidate;
+                best      = travel;
+            }
+        }
     }
     void TransformNodes()
     {
@@ -1583,6 +1664,7 @@ struct NativeFlowchartLayout::Preparation
             case Stage::Routes: Routes(); break;
             case Stage::RouteCompare: CompareRoutes(); break;
             case Stage::RestoreNodes: RestoreNodes(); break;
+            case Stage::ShortenRoutes: ShortenRoutes(); break;
             case Stage::TransformNodes: TransformNodes(); break;
             case Stage::TransformGroups: TransformGroups(); break;
             case Stage::TransformEdges: TransformEdges(); break;

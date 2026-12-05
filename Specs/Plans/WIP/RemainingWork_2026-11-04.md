@@ -219,6 +219,9 @@ This coordinates the active API work; it does not adopt API 5 in any application
 FLOW-01/02's published fixes are complete. Do not recreate them as new work; independent regressions and
 any *different* remaining failure-channel problem belong to D-A1.
 
+The December positive-corpus layout refusals, path refinement and portable diagram output are tracked in
+[Native diagram routing and rich editing improvements](NativeDiagramRoutingAndRichEditing_2026-12-05.md).
+
 <a id="d-r1"></a>
 ### D-R1 — semantic resources, rendering and accessibility
 

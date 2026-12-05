@@ -1913,7 +1913,7 @@ void TestRichTextEditorNativeDiagramViewCapacityRecovery()
         {
             // Size the hosted editor in DIP, independently of top-level window
             // tracking/nonclient/DPI constraints. Both hosts receive the same
-            // actual text viewport widths, including the narrow rejection.
+            // actual text viewport widths, including a fitted narrow view.
             editor->SetBounds(D2D1::RectF(0.f, 0.f, static_cast<float>(width), 240.f));
             lastWidth = width;
             window.PumpMessages();
@@ -1965,6 +1965,21 @@ void TestRichTextEditorDiagramStructureUsesContentInk()
         Require(diagram != document->Elements().end(), "contrast fixture remains a diagram rather than source code");
         const auto bounds = editor->GetSemanticElementBounds(window.Host(), static_cast<std::size_t>(diagram - document->Elements().begin()));
         Require(bounds.has_value(), "native diagram exposes its actual source-backed bounds");
+        if (variant == 0u)
+        {
+            const auto element = static_cast<std::size_t>(diagram - document->Elements().begin());
+            const auto center  = D2D1::Point2F((bounds->left + bounds->right) * .5f, (bounds->top + bounds->bottom) * .5f);
+            Require(editor->HitTestNativeDiagram(window.Host(), center) == element, "diagram hit testing uses the visible geometry");
+            DiagramDrawing drawing;
+            const DiagramColors colors{theme.text, theme.text, theme.windowBackground};
+            RequireSucceeded(editor->RecordNativeDiagram(window.Host(), document, element, colors, drawing), "record the current prepared diagram");
+            std::string svg, png;
+            RequireSucceeded(EncodeDiagramSvg(drawing, svg), "serialize the recorded drawing as SVG");
+            Require(svg.starts_with("<svg ") && svg.contains("<path ") && svg.ends_with("</svg>\n") && ! svg.contains("<image"),
+                    "SVG contains vector outlines and inline drawing data");
+            RequireSucceeded(EncodeDiagramPng(window.Host().GetDeviceContext(), drawing, png), "rasterize the same drawing to PNG");
+            Require(png.size() > 33u && png.starts_with("\x89PNG\r\n\x1a\n") && png[25u] == 6, "PNG advertises 32-bit RGBA output");
+        }
         WindowHostBitmapCapture capture;
         Require(window.Host().DebugCaptureBitmap(capture), "capture diagram structure without desktop activation");
         const auto x     = static_cast<int>((bounds->left + bounds->right) * .5f * scale);

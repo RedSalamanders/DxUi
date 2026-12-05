@@ -2206,16 +2206,23 @@ static void TestSemanticDiagramAllocationFailures(bool trace = false)
             std::fprintf(stderr, "semantic diagram measured %zu allocations; fatal allocation uses isolated children\n", requests);
         semanticRequests += requests;
     }
-    const auto write                            = PreparedFlowchartTests::WriteFactory();
-    const auto drawing                          = PreparedFlowchartTests::DrawingFactory();
-    const auto oldDocument                      = SemanticDiagramTests::Build(L"previous", Check);
-    constexpr std::size_t geometryScenarioCount = 5u;
-    for (std::size_t scenario = 0u; scenario < geometryScenarioCount; ++scenario)
+    const auto write            = PreparedFlowchartTests::WriteFactory();
+    const auto drawing          = PreparedFlowchartTests::DrawingFactory();
+    const auto oldDocument      = SemanticDiagramTests::Build(L"previous", Check);
+    const auto oversizedDiagram = L"```mermaid\n" + SemanticDiagramTests::LayoutCapacityBody() + L"\n```\n";
+    const std::array<std::wstring_view, 5u> geometrySources{SemanticDiagramTests::scenarios[0u].source,
+                                                            SemanticDiagramTests::scenarios[1u].source,
+                                                            SemanticDiagramTests::scenarios[2u].source,
+                                                            oversizedDiagram,
+                                                            L"<p>x<sup>hello</sup> y<sub>world</sub></p>\n"};
+    for (std::size_t scenario = 0u; scenario < geometrySources.size(); ++scenario)
     {
-        const auto document = SemanticDiagramTests::Build(
-            scenario == 4u ? L"<p>x<sup>hello</sup> y<sub>world</sub></p>\n" : SemanticDiagramTests::scenarios[scenario == 3u ? 0u : scenario].source, Check);
+        const auto intrinsicCapacity = scenario == 3u;
+        const auto document          = SemanticDiagramTests::Build(geometrySources[scenario], Check);
         LayoutOptions options;
-        options.widthDip = scenario == 3u ? 40.0f : 1024.0f;
+        options.widthDip = 1024.0f;
+        if (intrinsicCapacity)
+            options.fontSizeDip = 512.0f;
         LayoutOptions previousOptions;
         previousOptions.widthDip = 800.0f;
         const auto finish        = [](PreparedSemanticGeometry& geometry)
@@ -2245,9 +2252,18 @@ static void TestSemanticDiagramAllocationFailures(bool trace = false)
         Check(geometry.Ready() && &geometry.Document() == oldDocument.get() && geometry.Generation() == generation,
               "new geometry staging retains its previous publication");
         const auto ready = finish(geometry);
-        Check(scenario == 3u ? ! ready && &geometry.Document() == oldDocument.get()
-                             : ready && (scenario == 4u || geometry.HasNativeObjects()) && &geometry.Document() == document.get(),
-              "geometry preparation distinguishes intrinsic-width capacity from successful publication");
+        if (intrinsicCapacity)
+        {
+            const auto admitted = DxUi::RichText::Detail::SemanticExtensionAccess::Diagrams(*document);
+            const auto rejected = geometry.RejectedNativeObjects();
+            Check(! ready && admitted.size() == 1u && rejected.size() == 1u && rejected.front().element == admitted.front().element &&
+                      rejected.front().reason == DxUi::RichText::Detail::NativeFallbackReason::Capacity && &geometry.Document() == oldDocument.get() &&
+                      geometry.Generation() == generation,
+                  "intrinsic diagram extent rejects exactly the admitted diagram and preserves the previous publication");
+        }
+        else
+            Check(ready && (scenario == 4u || geometry.HasNativeObjects()) && &geometry.Document() == document.get(),
+                  "bounded geometry preparation publishes the new document");
         {
             const auto oldFailure = failAllocationAfter;
             const auto restore    = wil::scope_exit([=]() noexcept { failAllocationAfter = oldFailure; });
@@ -2259,7 +2275,7 @@ static void TestSemanticDiagramAllocationFailures(bool trace = false)
         geometryRequests += requests;
     }
     std::cout << "semantic diagram/math/HTML scenarios=" << std::size(sources) << " measuredRequests=" << semanticRequests
-              << " geometryScenarios=" << geometryScenarioCount << " measuredRequests=" << geometryRequests
+              << " geometryScenarios=" << geometrySources.size() << " measuredRequests=" << geometryRequests
               << " preservedPublication=1 retirementAllocations=0\n";
 }
 
