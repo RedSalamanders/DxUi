@@ -2,6 +2,7 @@
 #include "DxUi.PreparedFlowchart.h"
 #include "DxUi.SemanticExtensions.h"
 #include <DxUi/Configuration.h>
+#include <DxUi/NativeDiagramExport.h>
 #include <DxUi/RichSemanticDocument.h>
 #include <DxUi/RichTextLayout.h>
 #include <cstdint>
@@ -170,6 +171,7 @@ public:
     std::optional<std::size_t> HoverLinkElement(std::size_t displayOffset) const;
     std::optional<D2D1_RECT_F> ElementBounds(std::size_t element) const;
     [[nodiscard]] HRESULT TryElementBounds(std::size_t element, std::optional<D2D1_RECT_F>& output) const;
+    [[nodiscard]] HRESULT RecordDiagram(ID2D1DeviceContext& owner, std::size_t element, const DiagramColors& colors, DiagramDrawing& drawing) const;
     std::vector<std::size_t> VisibleCodeElements(float top, float bottom) const;
     [[nodiscard]] HRESULT TryVisibleCodeElements(float top, float bottom, std::vector<std::size_t>& output) const;
     std::span<const std::pair<std::size_t, std::size_t>> SourceLines() const;

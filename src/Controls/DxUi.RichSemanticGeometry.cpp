@@ -206,6 +206,7 @@ struct NativeDiagramPlacement
     std::shared_ptr<DiagramPalette> palette;
     D2D1_RECT_F bounds{}; // Relative to the containing DirectWrite paragraph.
     float caretHeight{};
+    float scale{1.0f};
     bool rtl{};
 };
 #pragma warning(pop)
@@ -230,6 +231,62 @@ struct NativeDiagramGeometry
         return found != placements.end() && found->element == element ? &*found : nullptr;
     }
 };
+HRESULT RecordPreparedDiagram(const NativeDiagramPlacement& placement,
+                              ID2D1DeviceContext& owner,
+                              const DiagramColors& colors,
+                              const std::shared_ptr<const FlowchartModel>& source,
+                              DiagramDrawing& output)
+{
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    owner.GetDevice(device.put());
+    if (! device)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+    RETURN_IF_FAILED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()));
+    context->SetDpi(96.0f, 96.0f);
+    context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    DiagramDrawing staged;
+    RETURN_IF_FAILED(context->CreateCommandList(staged.content.put()));
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> text, stroke, fill;
+    RETURN_IF_FAILED(context->CreateSolidColorBrush(colors.text, text.put()));
+    RETURN_IF_FAILED(context->CreateSolidColorBrush(colors.stroke, stroke.put()));
+    RETURN_IF_FAILED(context->CreateSolidColorBrush(colors.fill, fill.put()));
+    std::optional<DiagramPalette> palette;
+    if (DiagramPalette::Needed(*source))
+    {
+        palette.emplace(source, context.get());
+        while (! palette->Ready() && SUCCEEDED(palette->Result()))
+            palette->Advance();
+        RETURN_IF_FAILED(palette->Result());
+    }
+    const DiagramColorContext paletteColors{colors.text, colors.stroke, colors.fill};
+    context->SetTarget(staged.content.get());
+    bool drawn{};
+    HRESULT result{};
+    {
+        context->BeginDraw();
+        const auto end = wil::scope_exit([&]() noexcept { result = context->EndDraw(); });
+        drawn          = placement.paint->Draw(context.get(),
+                                               text.get(),
+                                               stroke.get(),
+                                               fill.get(),
+                                               {},
+                                               palette ? &palette.value() : nullptr,
+                                               &paletteColors,
+                                               fill.get(),
+                                               1.0f,
+                                               D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+    context->SetTarget(nullptr);
+    RETURN_IF_FAILED(result);
+    if (! drawn)
+        return E_INVALIDARG;
+    RETURN_IF_FAILED(staged.content->Close());
+    const auto extent = placement.paint->Geometry()->extent;
+    staged.size       = D2D1::SizeF(static_cast<float>(extent.width), static_cast<float>(extent.height));
+    output            = std::move(staged);
+    return S_OK;
+}
 struct SemanticBox;
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
@@ -2312,21 +2369,16 @@ struct PreparedSemanticGeometry::Preparation
             wil::com_ptr<IDWriteInlineObject> placeholder;
             if (native)
             {
-                const auto extent = native->paint->Geometry()->extent;
-                if (extent.width > options.widthDip)
-                {
-                    next.Reject(native->element);
-                    native = nullptr;
-                }
-                if (native)
-                {
-                    const auto height = static_cast<float>(extent.height);
-                    const auto object = Microsoft::WRL::Make<SemanticObjectPlaceholder>(
-                        DWRITE_INLINE_OBJECT_METRICS{static_cast<float>(extent.width), height, std::min(options.fontSizeDip, height), FALSE});
-                    if (! object)
-                        Failure::FailAllocation();
-                    placeholder = object.Get();
-                }
+                const auto extent       = native->paint->Geometry()->extent;
+                const auto naturalWidth = static_cast<float>(extent.width);
+                const auto width        = std::min(naturalWidth, options.widthDip);
+                native->scale           = width / naturalWidth;
+                const auto height       = static_cast<float>(extent.height) * native->scale;
+                const auto object =
+                    Microsoft::WRL::Make<SemanticObjectPlaceholder>(DWRITE_INLINE_OBJECT_METRICS{width, height, std::min(options.fontSizeDip, height), FALSE});
+                if (! object)
+                    Failure::FailAllocation();
+                placeholder = object.Get();
             }
             const auto objectOffset = native ? static_cast<UINT32>(native->display - content.display.first) : 0u;
             struct ImageInlines
@@ -2390,8 +2442,8 @@ struct PreparedSemanticGeometry::Preparation
                     {
                         const auto oldExtent = old.native->paint->Geometry()->extent;
                         const auto newExtent = native->paint->Geometry()->extent;
-                        sameNative           = oldExtent.width == newExtent.width && oldExtent.height == newExtent.height &&
-                                               old.native->display - old.paragraph.display.first == native->display - content.display.first;
+                        sameNative = oldExtent.width == newExtent.width && oldExtent.height == newExtent.height && old.native->scale == native->scale &&
+                                     old.native->display - old.paragraph.display.first == native->display - content.display.first;
                     }
                     bool sameImages = ! old.images && imageRanges.empty();
                     if (old.images && ! imageRanges.empty() && next.images)
@@ -4378,6 +4430,18 @@ HRESULT PreparedSemanticGeometry::TryElementBounds(std::size_t element, std::opt
     output = _state->bounds[element];
     return S_OK;
 }
+HRESULT PreparedSemanticGeometry::RecordDiagram(ID2D1DeviceContext& owner, std::size_t element, const DiagramColors& colors, DiagramDrawing& drawing) const
+{
+    const auto valid = [](const D2D1_COLOR_F& color) noexcept
+    { return std::ranges::all_of(std::array{color.r, color.g, color.b, color.a}, [](float channel) noexcept { return channel >= 0.0f && channel <= 1.0f; }); };
+    if (! Ready() || ! _state->native || ! valid(colors.text) || ! valid(colors.stroke) || ! valid(colors.fill))
+        return E_INVALIDARG;
+    const auto* placement = _state->native->Find(element);
+    const auto* source    = SemanticExtensionAccess::Diagram(*_state->document, element);
+    if (! placement || ! placement->paint || ! source || ! source->graph)
+        return E_INVALIDARG;
+    return RecordPreparedDiagram(*placement, owner, colors, source->graph, drawing);
+}
 std::optional<D2D1_RECT_F> PreparedSemanticGeometry::ElementBounds(std::size_t element) const
 {
     std::optional<D2D1_RECT_F> result;
@@ -4796,7 +4860,8 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
                                            D2D1::Point2F(origin.x + box->x + box->native->bounds.left, origin.y + box->y + box->native->bounds.top),
                                            box->native->palette.get(),
                                            boxColors,
-                                           emphasized ? nullptr : diagramLabelFill))
+                                           emphasized ? nullptr : diagramLabelFill,
+                                           box->native->scale))
             {
                 drawResult = E_INVALIDARG;
                 return;

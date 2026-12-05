@@ -1,1 +1,1 @@
-- Plan shared native Mermaid routing and layout recovery, transparent diagram export primitives, and source-backed rich editing improvements, with explicit RedTilde adoption gates.
+- Fit admitted Mermaid diagrams into narrow text columns, shorten clear flowchart routes and round plain connectors, and record a native diagram for transparent SVG and PNG output.

@@ -1,6 +1,7 @@
 #pragma once
 #include "Configuration.h"
 #include "MarkdownSyntax.h"
+#include "NativeDiagramExport.h"
 #include "PreparedTreeAccessibility.h"
 #include "RichCodeTokenizer.h"
 #include "RichImage.h"
@@ -3944,6 +3945,12 @@ public:
     // This getter neither prepares content nor acquires OS focus.
     [[nodiscard]] std::shared_ptr<const RichText::SemanticDocument> GetAcknowledgedSemanticDocument(const ControlHost& host) const noexcept;
     [[nodiscard]] std::optional<D2D1_RECT_F> GetSemanticElementBounds(const ControlHost& host, size_t element) const noexcept;
+    [[nodiscard]] std::optional<size_t> HitTestNativeDiagram(const ControlHost& host, D2D1_POINT_2F point) const noexcept;
+    [[nodiscard]] HRESULT RecordNativeDiagram(const ControlHost& host,
+                                              const std::shared_ptr<const RichText::SemanticDocument>& expected,
+                                              size_t element,
+                                              const RichText::DiagramColors& colors,
+                                              RichText::DiagramDrawing& drawing) const;
     // Revision-local accessible task action. Preserves the source selection;
     // one exact state-character edit/undo, without acquiring keyboard focus.
     bool ToggleSemanticTask(ControlHost& host, const std::shared_ptr<const RichText::SemanticDocument>& expected, size_t element);

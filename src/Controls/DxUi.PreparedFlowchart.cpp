@@ -99,7 +99,7 @@ wil::com_ptr<ID2D1PathGeometry> Path(ID2D1Factory* factory, std::span<const Flow
     return path;
 }
 // One open figure through the points: the connector of an edge, stroked with joins and one running dash pattern.
-wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory, std::span<const FlowchartPoint> points, HRESULT& result)
+wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory, std::array<FlowchartPoint, 6u> points, bool rounded, HRESULT& result)
 {
     wil::com_ptr<ID2D1PathGeometry> path;
     if (FAILED(result = CountedCreatePathGeometry(factory, path.put())))
@@ -107,9 +107,30 @@ wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory, std::span<const 
     wil::com_ptr<ID2D1GeometrySink> sink;
     if (FAILED(result = path->Open(sink.put())))
         return {};
+    const auto unique = std::ranges::unique(points, [](auto a, auto b) { return a.x == b.x && a.y == b.y; });
+    const auto count  = static_cast<std::size_t>(unique.begin() - points.begin());
     sink->BeginFigure(Point(points.front()), D2D1_FIGURE_BEGIN_HOLLOW);
-    for (std::size_t index = 1u; index < points.size(); ++index)
-        sink->AddLine(Point(points[index]));
+    for (std::size_t index = 1u; index < count; ++index)
+    {
+        const auto corner = points[index];
+        if (rounded && index + 1u < count)
+        {
+            const auto prior = points[index - 1u], next = points[index + 1u];
+            const bool orthogonal = (prior.x == corner.x && corner.y == next.y) || (prior.y == corner.y && corner.x == next.x);
+            if (orthogonal)
+            {
+                const auto before = std::abs(prior.x - corner.x) + std::abs(prior.y - corner.y);
+                const auto after  = std::abs(next.x - corner.x) + std::abs(next.y - corner.y);
+                const auto radius = std::min({5.0, before / 2.0, after / 2.0});
+                const auto trim   = [&](FlowchartPoint end, double length)
+                { return Point({corner.x + (end.x - corner.x) * radius / length, corner.y + (end.y - corner.y) * radius / length}); };
+                sink->AddLine(trim(prior, before));
+                sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(Point(corner), trim(next, after)));
+                continue;
+            }
+        }
+        sink->AddLine(Point(corner));
+    }
     sink->EndFigure(D2D1_FIGURE_END_OPEN);
     if (FAILED(result = sink->Close()))
         return {};
@@ -311,6 +332,8 @@ struct PreparedFlowchart::State
           options(inputOptions),
           epoch(inputEpoch),
           hasCardinality(HasCardinality(*graph)),
+          roundConnectors(graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() &&
+                          std::ranges::none_of(graph->edges, [](const auto& edge) { return ! edge.label.empty(); })),
           nodeLabels(graph->nodes.size()),
           edgeLabels(graph->edges.size()),
           fromCardinalities(hasCardinality ? graph->edges.size() : 0u),
@@ -339,6 +362,7 @@ struct PreparedFlowchart::State
     LayoutOptions options;
     FlowchartResourceEpoch epoch{};
     bool hasCardinality{};
+    bool roundConnectors{};
     wil::com_ptr<IDWriteTextFormat> format;
     wil::com_ptr<ID2D1StrokeStyle> dottedStyle;
     wil::com_ptr<ID2D1StrokeStyle> dashedStyle;
@@ -877,7 +901,7 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                         {
                             // A hollow marker shortens its own end of the connector. A leading marker must not disconnect
                             // the opposite node.
-                            std::vector<FlowchartPoint> route(edge.path.begin(), edge.path.end());
+                            auto route           = edge.path;
                             const auto& authored = state.graph->edges[work.cursor];
                             const bool triangle  = edge.relation == FlowchartRelation::Inheritance || edge.relation == FlowchartRelation::Realization;
                             const bool diamond   = edge.relation == FlowchartRelation::Aggregation || edge.relation == FlowchartRelation::Composition;
@@ -888,7 +912,7 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                                              : edge.diamond[2u];
                                 (authored.markerAtStart ? route.front() : route.back()) = markerBase;
                             }
-                            state.edgePaths[work.cursor] = OpenPath(state.drawing.get(), route, _result);
+                            state.edgePaths[work.cursor] = OpenPath(state.drawing.get(), route, state.roundConnectors, _result);
                         }
                     }
                     ++work.cursor;
@@ -950,9 +974,12 @@ bool PreparedFlowchart::Draw(ID2D1RenderTarget* target,
                              D2D1_POINT_2F origin,
                              const DiagramPalette* palette,
                              const DiagramColorContext* colors,
-                             ID2D1Brush* labelFill) const noexcept
+                             ID2D1Brush* labelFill,
+                             float scale,
+                             D2D1_DRAW_TEXT_OPTIONS textOptions) const noexcept
 {
-    if (! Ready() || ! target || ! text || ! stroke || ! fill || ! std::isfinite(origin.x) || ! std::isfinite(origin.y))
+    if (! Ready() || ! target || ! text || ! stroke || ! fill || ! std::isfinite(origin.x) || ! std::isfinite(origin.y) || ! std::isfinite(scale) ||
+        scale <= 0.0f)
         return false;
     wil::com_ptr<ID2D1Factory> drawing;
     target->GetFactory(drawing.put());
@@ -967,7 +994,10 @@ bool PreparedFlowchart::Draw(ID2D1RenderTarget* target,
     D2D1_MATRIX_3X2_F previous;
     target->GetTransform(&previous);
     const auto restore = wil::scope_exit([&]() noexcept { target->SetTransform(previous); });
-    target->SetTransform(D2D1::Matrix3x2F::Translation(origin.x, origin.y) * previous);
+    auto placement     = D2D1::Matrix3x2F::Translation(origin.x, origin.y) * previous;
+    if (scale != 1.0f)
+        placement = D2D1::Matrix3x2F::Scale(scale, scale) * placement;
+    target->SetTransform(placement);
     const auto& state = *_state;
     const auto& plan  = *state.geometry;
     const auto label  = [&](const FlowchartLabel& prepared, FlowchartRect bounds, ID2D1Brush* labelBrush = nullptr) noexcept
@@ -976,7 +1006,7 @@ bool PreparedFlowchart::Draw(ID2D1RenderTarget* target,
             target->DrawTextLayout(D2D1::Point2F(static_cast<float>(bounds.x) + prepared.origin.x, static_cast<float>(bounds.y) + prepared.origin.y),
                                    prepared.layout.get(),
                                    labelBrush ? labelBrush : text,
-                                   D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                                   textOptions);
     };
     if (state.graph->family == NativeDiagramFamily::Gantt)
     {

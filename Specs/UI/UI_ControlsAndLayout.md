@@ -2890,6 +2890,21 @@ retain exact source and their diagnostic. This implementation status does not
 establish full Mermaid compatibility, physical accessibility or consumer
 qualification. Other bounded diagram families have their own documented profiles.
 
+Rich editor placement fits an admitted diagram to the available text width, preserving its aspect ratio,
+source and intrinsic geometry. Selection, hit testing, accessibility and drawing use the same fitted
+bounds. Changing only the viewport width can reuse the intrinsic diagram preparation.
+True model, typography and preparation capacity failures still keep the exact local source.
+
+Compact unlabeled pipelines can use a shorter port corridor when it clears node bounds and preserves
+route separation. A rejected candidate keeps its exterior lane. Prepared plain flowchart connectors
+round orthogonal turns within the adjoining segments and preserve the original marker endpoints.
+
+On the owner thread, `RecordNativeDiagram` accepts the current acknowledged publication and a native
+diagram element. It records the prepared diagram at intrinsic size for same-device replay or export.
+SVG export writes self-contained vector ink, including glyph outlines. PNG export produces bounded RGBA
+output. Both preserve transparent space outside painted diagram content. Call recording and encoding
+outside paint. The caller owns focus, viewing controls and delivery of the completed bytes.
+
 The body starts with `flowchart` or `graph`, horizontal whitespace and one exact
 direction: `TB`/`TD`, `BT`, `LR` or `RL`. Statements end at a physical CR/LF/CRLF
 or a semicolon outside quoted labels and shapes. Horizontal whitespace is space

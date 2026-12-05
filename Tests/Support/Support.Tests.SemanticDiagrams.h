@@ -1,6 +1,7 @@
 #pragma once
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Controls/DxUi.SemanticExtensions.h"
+#include "Support.Tests.DiagramFitSamples.h"
 #include "Support.Tests.PreparedFlowchart.h"
 #include "Support.Tests.RichSemanticDocument.h"
 #include <DxUi/DxUi.h>
@@ -453,14 +454,40 @@ inline void SelectionPixels(RichTextEditor& editor, ControlHost& host, std::span
 
 template <typename Prepare, typename Check> inline void Editor(RichTextEditor& editor, ControlHost& host, Prepare&& prepare, Check&& check)
 {
-    const std::wstring source(scenarios[0u].source);
+    const std::wstring source = L"```mermaid\n" + LayoutCapacityBody() + L"\n```\n";
     editor.SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
     editor.SetMarkdownRenderingEnabled(true);
+    for (const auto example : diagramFitSamples)
+    {
+        editor.SetText(std::wstring(example));
+        prepare(480u);
+        const auto publication = editor.GetAcknowledgedSemanticDocument(host);
+        check(publication && publication->Diagnostics().empty() && publication->Syntax()->Source() == example && ! editor.CanUndo(),
+              "each positive consumer sample fits without a capacity diagnostic or source edits");
+        const auto diagrams = SemanticExtensionAccess::Diagrams(*publication);
+        check(diagrams.size() == 1u, "fitting publishes one native Diagram per positive sample");
+        const auto bounds = editor.GetSemanticElementBounds(host, diagrams.front().element);
+        check(bounds && bounds->right - bounds->left > 0.0f && bounds->right <= 480.01f && bounds->bottom > bounds->top,
+              "fitted diagram has visible bounds inside the editor");
+    }
     editor.SetText(source);
     prepare(480u);
-    check(editor.GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && editor.GetAcknowledgedSemanticDocument(host),
-          "retained native diagram geometry is acknowledged in both hosts");
+    const auto wide = editor.GetAcknowledgedSemanticDocument(host);
+    check(editor.GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && wide, "retained native diagram geometry is acknowledged in both hosts");
+    const auto wideBounds = editor.GetSemanticElementBounds(host, SemanticExtensionAccess::Diagrams(*wide).front().element);
     editor.SetSelection({1u, 2u});
+    prepare(50u);
+    const auto narrow = editor.GetAcknowledgedSemanticDocument(host);
+    check(narrow && narrow->Diagnostics().empty() && SemanticExtensionAccess::Diagrams(*narrow).size() == 1u, "a narrow width preserves the native diagram");
+    const auto narrowBounds = editor.GetSemanticElementBounds(host, SemanticExtensionAccess::Diagrams(*narrow).front().element);
+    check(wideBounds && narrowBounds && narrowBounds->right <= 50.01f && (wideBounds->right - wideBounds->left) > (narrowBounds->right - narrowBounds->left) &&
+              (wideBounds->bottom - wideBounds->top) > (narrowBounds->bottom - narrowBounds->top),
+          "width-dependent layout and native hit geometry scale together");
+
+    const auto normalAppearance         = editor.GetAppearance();
+    auto oversizedTypography            = normalAppearance;
+    oversizedTypography.bodyFontSizeDip = 512.0f;
+    editor.SetAppearance(oversizedTypography);
     prepare(50u);
     const auto localFallback = [&]()
     {
@@ -502,9 +529,10 @@ template <typename Prepare, typename Check> inline void Editor(RichTextEditor& e
         prepare(50u);
         check(localFallback(), "undo retries exact-view capacity without losing local source fallback");
     }
+    editor.SetAppearance(normalAppearance);
     prepare(480u);
     check(editor.GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && editor.GetText() == source,
-          "width-key change recovers a valid graph without editing its syntax");
+          "admitted typography recovers a valid graph without editing its syntax");
     const auto first = source.find(L'A');
     editor.SetSelection({first, first + 1u});
     check(editor.ReplaceSelection(L"Node") && editor.Undo() && editor.GetText() == source && editor.Redo(),
@@ -516,12 +544,16 @@ template <typename Prepare, typename Check> inline void Editor(RichTextEditor& e
     editor.SetViewMode(ViewMode::Rich);
     prepare(480u);
     check(editor.GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic, "returning to rich view prepares the edited graph");
+    editor.SetAppearance(oversizedTypography);
     editor.SetText(source + L"\n" + source);
-    const auto beforeBatch = editor.DebugGetState().semanticPreparationAdvances;
     prepare(50u);
     const auto batch = editor.GetAcknowledgedSemanticDocument(host);
-    check(batch && batch->Diagnostics().size() == 2u && SemanticExtensionAccess::Diagrams(*batch).empty() &&
-              editor.DebugGetState().semanticPreparationAdvances - beforeBatch == 2u && editor.GetText() == source + L"\n" + source,
-          "multiple oversized diagrams are rejected together in one semantic rebuild");
+    check(batch && batch->Diagnostics().size() == 2u && SemanticExtensionAccess::Diagrams(*batch).empty(),
+          "all oversized diagrams retain local capacity diagnostics");
+    check(editor.GetText() == source + L"\n" + source && batch->Map().Display() == editor.GetText(),
+          "multiple oversized diagrams retain both complete literal fences");
+    const auto settledBatch = editor.DebugGetState().semanticPreparationAdvances;
+    prepare(50u);
+    check(editor.DebugGetState().semanticPreparationAdvances == settledBatch, "the settled batch has no repeated fallback preparation");
 }
 } // namespace SemanticDiagramTests

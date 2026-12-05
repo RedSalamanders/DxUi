@@ -32,6 +32,14 @@ geometry acceptance, export seams and proven shared editing gaps.
 
 ## 1. Recover every authored positive example
 
+Implementation checkpoint, 2026-12-05 — The Release x64 hidden WARP census at 96 DPI repeated all 23
+RedTilde sample documents. It published all 39 positive diagrams and 56 positive equations at every
+tested host width of 480, 760, 1,280 and 1,920 px. The previous pin refused 13, 7, 2 and 2 diagrams at
+those widths. The fix fits the existing intrinsic scene to the text column. The pipeline route fixture
+also passed with the two long connections using port corridors and the three Paint attachments intact.
+This confirms sample admission and routing geometry. Final renderer, performance and consumer qualification
+remain tracked below.
+
 - [ ] Copy exact bodies and needed container context as standalone upstream fixtures, with provenance to the
   committed RedTilde sources. Keep the fixture runner independent of a sibling checkout. The consumer census
   covers 39 intended diagrams and 56 intended equations across 23 sample documents. A hidden 96-DPI WARP

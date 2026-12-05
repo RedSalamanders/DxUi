@@ -286,9 +286,14 @@ template <typename Check> inline void Geometry(Check&& check)
     check(pipelinePlan->edges[7u].path.back().x < pipelinePlan->edges[5u].path.back().x &&
               pipelinePlan->edges[5u].path.back().x < pipelinePlan->edges[6u].path.back().x,
           "the three inputs have distinct correctly ordered Paint attachment points");
-    check(pipelinePlan->edges[9u].path[2u].x < pipelinePlan->nodes[1u].bounds.x &&
-              pipelinePlan->edges[4u].path[2u].x > pipelinePlan->nodes[6u].bounds.x + pipelinePlan->nodes[6u].bounds.width,
-          "long left and right dependencies keep their respective outside lanes");
+    for (const auto edge : {4u, 9u})
+    {
+        const auto& path    = pipelinePlan->edges[edge].path;
+        const auto& batched = pipelineBatch->edges[edge].path;
+        const auto minimum = std::min(path.front().x, path.back().x), maximum = std::max(path.front().x, path.back().x);
+        check(path[2u].x >= minimum && path[2u].x <= maximum && Near(path[2u].x, path[3u].x) && Near(path[2u].x, batched[2u].x),
+              "both long pipeline dependencies use a repeatable port corridor with no cross-axis detour");
+    }
     const auto genericClass = Graph(L"classDiagram\nclass A {\n+List~int~ values\n+find(Key~T~ key) Result~T~\n}\n");
     check(genericClass->outcome == FlowchartOutcome::Prepared && genericClass->nodes.size() == 1u &&
               genericClass->nodes[0u].label == L"A\n+List<int> values\n+find(Key<T> key) Result<T>" && genericClass->nodes[0u].compartmentCount == 2u,

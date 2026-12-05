@@ -1851,8 +1851,10 @@ Class-diagram direction follows the written relationship order. For `classDiagra
 `Document <|-- Markdown`, Document is left of Markdown and the hollow triangle points at Document.
 The marker does not reverse the diagram. A leading triangle or diamond shortens its own connector end and
 keeps the opposite node connected. Pipeline flowcharts align independent inputs near their shared
-successor, give plain fan-in separate box attachments, and keep long links on the nearer outer side.
-Dense joins and labeled routes retain their own clearance.
+successor, give plain fan-in separate box attachments, and prefer a clear shorter corridor for long links.
+Exterior lanes carry connections with occupied interior corridors. Plain flowchart connectors round
+right-angle bends with original arrow attachments. Dense joins and labeled routes retain their own clearance.
+The rich editor fits admitted diagrams proportionately to the text column and keeps their editable source.
 
 Math accents sit close to the visible letters with a remaining gap; dots stay visible and a wide-tilde
 fallback uses a smooth wave. Nested matrices and paired delimiters use visible ink for spacing, including
