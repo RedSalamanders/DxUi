@@ -184,16 +184,70 @@ struct EmbeddedHost::State
     wil::com_ptr_nothrow<ID3D11ShaderResourceView> view;
     wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
     UINT width = 0, height = 0;
-    float dpi    = 96;
-    bool visible = true, dirty = true, coherent = false;
-    bool interactionLayoutAvailable      = false;
-    bool zeroSized                       = false;
-    bool preparationRequested            = true; // Initial dirty state already requires the caller's first Prepare.
-    bool inputWakePending                = false;
-    bool recoveryWakePending             = false;
-    bool preparing                       = false;
-    bool prepareCallActive               = false;
-    bool contentPending                  = false;
+    float dpi = 96;
+    enum class PrepareCallPhase : uint8_t
+    {
+        Idle,
+        Active,
+        Preparing,
+    };
+
+    enum class SurfaceReadiness : uint8_t
+    {
+        Empty,
+        ContentPending,
+        LayoutPreparedStale,
+        Coherent,
+    };
+
+    enum class WakeSchedule : uint8_t
+    {
+        None,
+        PreparationRequested,
+        DeferredForInput,
+        RecoveryPending,
+    };
+
+    [[nodiscard]] bool PrepareCallActive() const noexcept
+    {
+        return prepareCallPhase != PrepareCallPhase::Idle;
+    }
+
+    [[nodiscard]] bool Preparing() const noexcept
+    {
+        return prepareCallPhase == PrepareCallPhase::Preparing;
+    }
+
+    [[nodiscard]] bool IsCoherent() const noexcept
+    {
+        return readiness == SurfaceReadiness::Coherent;
+    }
+
+    [[nodiscard]] bool HasInteractionLayout() const noexcept
+    {
+        return readiness == SurfaceReadiness::Coherent || readiness == SurfaceReadiness::LayoutPreparedStale;
+    }
+
+    [[nodiscard]] bool IsContentPending() const noexcept
+    {
+        return readiness == SurfaceReadiness::ContentPending;
+    }
+
+    void ResetSurfaceReadiness() noexcept
+    {
+        readiness = SurfaceReadiness::Empty;
+    }
+
+    void InvalidateCoherence() noexcept
+    {
+        if (readiness == SurfaceReadiness::Coherent)
+            readiness = SurfaceReadiness::LayoutPreparedStale;
+    }
+
+    bool visible = true, dirty = true, zeroSized = false;
+    PrepareCallPhase prepareCallPhase    = PrepareCallPhase::Idle;
+    SurfaceReadiness readiness           = SurfaceReadiness::Empty;
+    WakeSchedule wakeSchedule            = WakeSchedule::PreparationRequested;
     uint8_t captureButtons               = 0u; // Buttons held in the captured gesture a primary press began.
     uint64_t contentInteractionRevision  = 0u;
     uint64_t revision                    = 0;
@@ -214,8 +268,11 @@ public:
     ~InputScope() noexcept
     {
         _current = _previous;
-        if (! Active(_owner) && _owner._state && std::exchange(_owner._state->inputWakePending, false))
+        if (! Active(_owner) && _owner._state && _owner._state->wakeSchedule == EmbeddedHost::State::WakeSchedule::DeferredForInput)
+        {
+            _owner._state->wakeSchedule = EmbeddedHost::State::WakeSchedule::None;
             _owner.RequestPreparation(static_cast<uint8_t>(Detail::Trace::FrameReason::InputWake));
+        }
     }
     InputScope(const InputScope&)            = delete;
     InputScope& operator=(const InputScope&) = delete;
@@ -278,7 +335,7 @@ HRESULT EmbeddedHost::Attach(std::shared_ptr<GraphicsDevice> graphics, EmbeddedC
     else
         // Attach starts dirty: the caller supplies the first Prepare. Resource
         // replacement released its surface state, not an application wakeup.
-        _state->preparationRequested = true;
+        _state->wakeSchedule = State::WakeSchedule::PreparationRequested;
     return hr;
 }
 void EmbeddedHost::Detach() noexcept
@@ -351,15 +408,14 @@ HRESULT EmbeddedHost::ReplaceDevice(std::shared_ptr<GraphicsDevice> graphics) no
     if (! _host.EnsureDeviceIndependentResources())
         return E_FAIL;
     _host.RecreateBrushCache();
-    if (s.prepareCallActive)
+    if (s.PrepareCallActive())
     {
         // This frame belongs to the retired resource epoch. Queue one owner
         // wake for the replacement; the retiring frame must not retry it.
-        s.recoveryWakePending  = true;
-        s.preparationRequested = false;
+        s.wakeSchedule = State::WakeSchedule::RecoveryPending;
     }
     else
-        s.preparationRequested = false;
+        s.wakeSchedule = State::WakeSchedule::None;
     return S_OK;
 }
 void EmbeddedHost::InvalidateThunk(void* context) noexcept
@@ -397,17 +453,17 @@ HRESULT EmbeddedHost::SetTextRenderingMonitor(HMONITOR monitor) noexcept
 }
 void EmbeddedHost::RequestPreparation(uint8_t traceFrameReason) noexcept
 {
-    if (! _state || _detaching || _replacingDevice || ! _state->visible || _state->zeroSized || _state->preparing || _state->preparationRequested ||
-        ! _state->callbacks.requestPreparation)
+    if (! _state || _detaching || _replacingDevice || ! _state->visible || _state->zeroSized || _state->Preparing() ||
+        _state->wakeSchedule == State::WakeSchedule::PreparationRequested || ! _state->callbacks.requestPreparation)
         return;
     if (InputScope::Active(*this))
     {
-        _state->inputWakePending = true;
+        _state->wakeSchedule = State::WakeSchedule::DeferredForInput;
         return;
     }
     // Dirty pixels and an outstanding notification are different states. A
     // cooperative turn can consume a wakeup while the surface remains dirty.
-    _state->preparationRequested = true;
+    _state->wakeSchedule = State::WakeSchedule::PreparationRequested;
     if (Detail::Trace::Listening()) [[unlikely]]
         Detail::Trace::FrameRequested(_host._trace, static_cast<Detail::Trace::FrameReason>(traceFrameReason));
     _state->callbacks.requestPreparation(_state->callbacks.context);
@@ -444,13 +500,11 @@ void EmbeddedHost::ReleaseSurface() noexcept
     s.bitmap.reset();
     s.view.reset();
     s.texture.reset();
-    s.width = s.height           = 0;
-    s.stats.surfaceBytes         = 0;
-    s.coherent                   = false;
-    s.interactionLayoutAvailable = false;
-    s.contentPending             = false;
-    s.preparationRequested       = false;
-    s.dirty                      = true;
+    s.width = s.height   = 0;
+    s.stats.surfaceBytes = 0;
+    s.ResetSurfaceReadiness();
+    s.wakeSchedule = State::WakeSchedule::None;
+    s.dirty        = true;
     // A view without a surface paints nothing, so it keeps no retained text layout either.
     TextLayoutCacheAccess::Release(_host);
     // This is deliberately the final operation: visual cancellation can invoke
@@ -470,7 +524,8 @@ void EmbeddedHost::SetVisible(bool visible) noexcept
     attachedState->visible            = visible;
     if (! visible)
     {
-        attachedState->recoveryWakePending = false;
+        if (attachedState->wakeSchedule == State::WakeSchedule::RecoveryPending)
+            attachedState->wakeSchedule = State::WakeSchedule::None;
         ReleaseSurface();
         if (! operationIsCurrent())
             return;
@@ -493,8 +548,8 @@ void EmbeddedHost::SetVisible(bool visible) noexcept
         _host._embeddedPublishedWake   = _host.GetFrameScheduleWake();
         _host._animationTimelineRebase = true;
         _state->dirty                  = true;
-        if (_state->prepareCallActive)
-            _state->recoveryWakePending = true;
+        if (_state->PrepareCallActive())
+            _state->wakeSchedule = State::WakeSchedule::RecoveryPending;
         else
             RequestPreparation(static_cast<uint8_t>(Detail::Trace::FrameReason::Visibility));
     }
@@ -909,40 +964,42 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
     auto& g = *graphicsOwner->_state;
     if (g.thread != GetCurrentThreadId())
         return RPC_E_WRONG_THREAD;
-    if (s.prepareCallActive)
+    if (s.PrepareCallActive())
         return E_UNEXPECTED;
-    s.prepareCallActive = true;
+    s.prepareCallPhase = State::PrepareCallPhase::Preparing;
     // Keep the recursive-call guard set while the scheduling callback runs.
     // The callback may detach or replace this attachment, so only clear the
     // captured state when its attachment identity still matches on unwind.
     const auto finishPrepareCall = wil::scope_exit([&]() noexcept
     {
         if (_state.get() == attachedState && _attachmentRevision == attachmentRevision)
-            attachedState->prepareCallActive = false;
+            attachedState->prepareCallPhase = State::PrepareCallPhase::Idle;
     });
     bool requestAfterPreparation = false;
     auto observedRevision        = s.revision;
-    s.preparing                  = true;
     const auto finishPreparation = wil::scope_exit([&]
     {
         if (! attachmentIsCurrent())
             return;
-        s.preparing = false;
+        s.prepareCallPhase = State::PrepareCallPhase::Active;
         // Never invoke application scheduling while a control paint or layout
         // callback is still on the stack. A new reentrant request is distinct
         // from automatically retrying the same failed work.
-        const bool recoveryWake            = s.recoveryWakePending;
-        s.recoveryWakePending              = false;
+        const bool recoveryWake = s.wakeSchedule == State::WakeSchedule::RecoveryPending;
+        if (recoveryWake)
+            s.wakeSchedule = State::WakeSchedule::None;
         const bool currentVisibleOperation = attachmentIsCurrent() && ! _detaching && ! _replacingDevice && s.visible && ! s.zeroSized;
         const bool request =
             currentVisibleOperation && (recoveryWake || (preparationIsCurrent() && (requestAfterPreparation || s.revision != observedRevision)));
         if (request)
             RequestPreparation(static_cast<uint8_t>(recoveryWake ? Detail::Trace::FrameReason::Recovery : Detail::Trace::FrameReason::Continuation));
     });
-    s.preparationRequested       = false;
-    s.contentPending             = false;
-    const bool wasZeroSized      = s.zeroSized;
-    s.zeroSized                  = ! width || ! height;
+    if (s.wakeSchedule != State::WakeSchedule::RecoveryPending)
+        s.wakeSchedule = State::WakeSchedule::None;
+    if (s.IsContentPending())
+        s.ResetSurfaceReadiness();
+    const bool wasZeroSized = s.zeroSized;
+    s.zeroSized             = ! width || ! height;
     if (s.zeroSized != wasZeroSized)
         _host._animationTimelineRebase = true;
     if (! s.visible || s.zeroSized)
@@ -959,16 +1016,14 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
     }
     if (! std::isfinite(dpi) || dpi < 48 || dpi > 768 || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
     {
-        s.coherent                   = false;
-        s.interactionLayoutAvailable = false;
+        s.ResetSurfaceReadiness();
         CancelPointer();
         return E_INVALIDARG;
     }
     const uint64_t bytes = uint64_t(width) * height * 4;
     if (bytes > 64ull * 1024 * 1024)
     {
-        s.coherent                   = false;
-        s.interactionLayoutAvailable = false;
+        s.ResetSurfaceReadiness();
         CancelPointer();
         return E_OUTOFMEMORY;
     }
@@ -983,15 +1038,14 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         if (! preparationIsCurrent())
             return E_ABORT;
     }
-    if (! s.dirty && ! _host._pendingVisualPreparation && s.coherent && width == s.width && height == s.height && dpi == s.dpi)
+    if (! s.dirty && ! _host._pendingVisualPreparation && s.IsCoherent() && width == s.width && height == s.height && dpi == s.dpi)
         return S_FALSE;
     // W4.10: a preparation may repaint only the host's paint region when the surface still holds the previous coherent frame
     // at the same size, scale and device. Anything else repaints the whole surface.
-    const bool surfaceReusable   = s.coherent && s.texture && width == s.width && height == s.height && dpi == s.dpi &&
-                                   s.preparedResourceGeneration == _host._resourceGeneration && ! IsFreshPreparationForTest();
-    s.coherent                   = false;
-    s.interactionLayoutAvailable = false;
-    s.dirty                      = true;
+    const bool surfaceReusable = s.IsCoherent() && s.texture && width == s.width && height == s.height && dpi == s.dpi &&
+                                 s.preparedResourceGeneration == _host._resourceGeneration && ! IsFreshPreparationForTest();
+    s.ResetSurfaceReadiness();
+    s.dirty = true;
     try
     {
         FrameStage preparationStage = FrameStage::Idle;
@@ -1072,9 +1126,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             return E_ABORT;
         if (! layoutReady)
         {
-            s.contentPending             = _host._contentPreparationContinues;
+            s.readiness                  = _host._contentPreparationContinues ? State::SurfaceReadiness::ContentPending : State::SurfaceReadiness::Empty;
             s.contentInteractionRevision = _host._interactionRevision;
-            if (s.contentPending)
+            if (s.IsContentPending())
             {
                 requestAfterPreparation = true;
                 return S_FALSE;
@@ -1105,10 +1159,10 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         }
         if (catchUp == MotionScheduleAccess::CatchUpResult::LayoutPending)
         {
-            s.contentPending             = _host._contentPreparationContinues;
+            s.readiness                  = _host._contentPreparationContinues ? State::SurfaceReadiness::ContentPending : State::SurfaceReadiness::Empty;
             s.contentInteractionRevision = _host._interactionRevision;
             requestAfterPreparation      = true;
-            return s.contentPending ? S_FALSE : E_ABORT;
+            return s.IsContentPending() ? S_FALSE : E_ABORT;
         }
         ID3D11ShaderResourceView* empty = nullptr;
         _host._d3dContext->PSSetShaderResources(0, 1, &empty);
@@ -1301,9 +1355,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         regionLost.release();
         s.preparedResourceGeneration  = _host._resourceGeneration;
         s.preparedInteractionRevision = interactionRevision;
-        s.coherent                    = interactionRevision == _host._interactionRevision;
-        s.interactionLayoutAvailable  = true;
-        s.dirty                       = s.revision != revision;
+        s.readiness = (interactionRevision == _host._interactionRevision) ? State::SurfaceReadiness::Coherent : State::SurfaceReadiness::LayoutPreparedStale;
+        s.dirty     = s.revision != revision;
         ++s.stats.preparations;
         ++Detail::Work().frame.preparations;
         Detail::Work().frame.pixelsPainted += pixelsPainted;
@@ -1316,13 +1369,14 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         }
         if (! preparationIsCurrent())
             return E_ABORT;
-        s.coherent = s.coherent && interactionRevision == _host._interactionRevision;
-        s.dirty    = s.revision != revision;
+        if (interactionRevision != _host._interactionRevision)
+            s.InvalidateCoherence();
+        s.dirty = s.revision != revision;
         // Optional visual continuation requests another owner turn while the
         // current coherent surface and content/input readiness remain usable.
         // Shown motion caught up above may need the application again too (W3.4).
         requestAfterPreparation = requestAfterPreparation || s.dirty || _host._pendingVisualPreparation;
-        if (! s.coherent)
+        if (! s.IsCoherent())
             return E_ABORT;
         return S_OK;
     }
@@ -1351,22 +1405,19 @@ HRESULT EmbeddedHost::PrepareInteraction(UINT width, UINT height, float dpi) noe
         return RPC_E_WRONG_THREAD;
     if (! std::isfinite(dpi) || dpi < 48 || dpi > 768)
     {
-        s.coherent                   = false;
-        s.interactionLayoutAvailable = false;
+        s.ResetSurfaceReadiness();
         CancelPointer();
         return E_INVALIDARG;
     }
     // Layout may be acknowledged between frames, but never rehabilitate a failed paint, an unpainted device,
     // or geometry with a different pixel-to-DIP mapping. Those need the ordinary full preparation boundary.
-    if (! s.visible || s.zeroSized || ! s.interactionLayoutAvailable || ! s.bitmap || ! width || ! height || width != s.width || height != s.height ||
-        dpi != s.dpi)
+    if (! s.visible || s.zeroSized || ! s.HasInteractionLayout() || ! s.bitmap || ! width || ! height || width != s.width || height != s.height || dpi != s.dpi)
     {
-        s.coherent                   = false;
-        s.interactionLayoutAvailable = false;
+        s.ResetSurfaceReadiness();
         CancelPointer();
         return S_FALSE;
     }
-    if (s.coherent && s.preparedInteractionRevision == _host._interactionRevision)
+    if (s.IsCoherent() && s.preparedInteractionRevision == _host._interactionRevision)
         return S_FALSE;
     const auto revision = _host._interactionRevision;
     if (! CapturedDragContinues())
@@ -1378,11 +1429,11 @@ HRESULT EmbeddedHost::PrepareInteraction(UINT width, UINT height, float dpi) noe
     // A cancellation callback may itself change the tree or bounds. The caller has not arranged that state yet.
     if (revision != _host._interactionRevision)
     {
-        s.coherent = false;
+        s.InvalidateCoherence();
         return HRESULT_FROM_WIN32(ERROR_RETRY);
     }
     s.preparedInteractionRevision = revision;
-    s.coherent                    = true;
+    s.readiness                   = State::SurfaceReadiness::Coherent;
     // The cached pixels/text geometry and accessibility snapshot still belong to the previous frame.
     // Do not clear dirty or publish either; the application's next frame must call Prepare.
     s.dirty = true;
@@ -1393,7 +1444,7 @@ HRESULT EmbeddedHost::Composite(ID3D11DeviceContext* context, const D3D11_VIEWPO
     if (! _state || ! context)
         return E_INVALIDARG;
     auto& s = *_state;
-    if (! s.visible || ! s.coherent)
+    if (! s.visible || ! s.IsCoherent())
         return S_FALSE;
     auto& g = *s.graphics->_state;
     if (g.thread != GetCurrentThreadId())
@@ -1482,11 +1533,11 @@ void EmbeddedHost::CancelPointer(bool clearPendingDoubleClick) noexcept
 }
 bool EmbeddedHost::InputIsCoherent(bool allowDirty) noexcept
 {
-    if (! _state || ! _state->visible || ! _state->coherent)
+    if (! _state || ! _state->visible || ! _state->IsCoherent())
         return false;
     if (_state->preparedInteractionRevision != _host._interactionRevision)
     {
-        _state->coherent = false;
+        _state->InvalidateCoherence();
         CancelPointer();
         return false;
     }
@@ -1498,13 +1549,13 @@ bool EmbeddedHost::InputIsCoherent(bool allowDirty) noexcept
 }
 bool EmbeddedHost::PreparedGeometryIsCurrent() const noexcept
 {
-    return _state && _state->visible && _state->coherent && _state->preparedInteractionRevision == _host._interactionRevision;
+    return _state && _state->visible && _state->IsCoherent() && _state->preparedInteractionRevision == _host._interactionRevision;
 }
 bool EmbeddedHost::PreviewFileDrop(D2D1_POINT_2F point) noexcept
 {
     const Failure::Scope failureScope;
     const InputScope input(*this);
-    return _state && _host._attachmentOwnerThreadId == GetCurrentThreadId() && ! _state->zeroSized && ! _state->contentPending &&
+    return _state && _host._attachmentOwnerThreadId == GetCurrentThreadId() && ! _state->zeroSized && ! _state->IsContentPending() &&
            ! _host.GetCapturedControl() && InputIsCoherent(true) && _host.PreviewFileDrop(point);
 }
 bool EmbeddedHost::CommitFileDrop(D2D1_POINT_2F point, IDataObject& dataObject, bool (*validate)(void*) noexcept, void* context) noexcept
@@ -1533,7 +1584,7 @@ bool EmbeddedHost::TextInputIsAvailable() noexcept
 {
     if (InputIsCoherent(true))
         return true;
-    if (! _state || ! _state->visible || _state->zeroSized || ! _state->contentPending || _state->contentInteractionRevision != _host._interactionRevision)
+    if (! _state || ! _state->visible || _state->zeroSized || ! _state->IsContentPending() || _state->contentInteractionRevision != _host._interactionRevision)
         return false;
     auto* target = _host.GetFocusControl();
     return target && IsControlInTree(_host._root.get(), target) && target->GetHost() == &_host && target->IsEnabled() && target->IsVisible() &&
@@ -1544,9 +1595,9 @@ bool EmbeddedHost::KeyboardInputIsAvailable() noexcept
     if (! _state || ! _state->visible || _state->zeroSized)
         return false;
     // Pending rich preparation keeps its source-only permission and revision checks.
-    if (_state->contentPending)
+    if (_state->IsContentPending())
         return TextInputIsAvailable();
-    return _state->interactionLayoutAvailable;
+    return _state->HasInteractionLayout();
 }
 bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
 {
@@ -1868,9 +1919,9 @@ bool EmbeddedHost::ShouldTranslateCharacter(const EmbeddedKeyDispatchReceipt& re
         _host._keyboardOwnerEpoch != receipt._focusOwnerEpoch || _host.GetFocusControl() != owner || owner->GetHost() != &_host || ! owner->HasFocus() ||
         ! owner->SupportsTextInput() || ! IsControlEffectivelyInteractive(root, owner))
         return false;
-    if (_state->coherent && _state->preparedInteractionRevision == _host._interactionRevision)
+    if (_state->IsCoherent() && _state->preparedInteractionRevision == _host._interactionRevision)
         return true;
-    return _state->contentPending && _state->contentInteractionRevision == _host._interactionRevision && IsControlInTree(_host._root.get(), owner) &&
+    return _state->IsContentPending() && _state->contentInteractionRevision == _host._interactionRevision && IsControlInTree(_host._root.get(), owner) &&
            owner->IsEnabled() && owner->IsVisible() && owner->HasFocus() && owner->AcceptsTextInputDuringPreparation();
 }
 bool EmbeddedHost::DispatchCharacter(wchar_t character, UINT modifiers, EmbeddedKeyDispatchReceipt& receipt) noexcept
@@ -2477,7 +2528,7 @@ EmbeddedStatistics EmbeddedHost::GetStatistics() const noexcept
 }
 void RetainedCacheAccess::Drop(EmbeddedHost& host) noexcept
 {
-    if (! host._state || host._state->preparing || host._detaching || host._replacingDevice)
+    if (! host._state || host._state->Preparing() || host._detaching || host._replacingDevice)
         return;
     auto& s = *host._state;
     // The surface persists between preparations while its size is unchanged; a fresh view has none. The size is kept, so
@@ -2487,9 +2538,8 @@ void RetainedCacheAccess::Drop(EmbeddedHost& host) noexcept
     s.bitmap.reset();
     s.view.reset();
     s.texture.reset();
-    s.stats.surfaceBytes         = 0u;
-    s.coherent                   = false;
-    s.interactionLayoutAvailable = false;
+    s.stats.surfaceBytes = 0u;
+    s.ResetSurfaceReadiness();
     Drop(host._host);
     host.MarkDirty();
 }

@@ -279,15 +279,16 @@ public:
         ControlHost* const host = _host;
         Control* const control  = _control;
         const auto lifetime     = _controlLifetime;
-        if (_compositionBase && host && control && ! lifetime.expired() && IsControlInTree(host->GetRoot(), control))
+        if (_activeComposition && host && control && ! lifetime.expired() && IsControlInTree(host->GetRoot(), control))
         {
             // Deactivation invalidates the dispatch cookie before Pop. Allow the retiring store to
             // roll back its own still-visible preview only when no replacement TSF session won reentry.
             if (CanRestoreOwnedComposition(control) && IsCompositionTextCurrent())
             {
                 // Pin the base: the restore re-enters the control and may reach Abandon through it.
-                const SharedTextInputState base = _compositionBase.value();
-                static_cast<void>(RestoreCompositionBase(base));
+                const SharedTextInputState base = _activeComposition->base;
+                const SharedText expectedText   = _activeComposition->expectedText;
+                static_cast<void>(RestoreCompositionBase(base, expectedText));
                 if (! lifetime.expired() && CanRestoreOwnedComposition(control))
                     static_cast<void>(host->SetNativeTextInputCompositionRange(control, {}, {}, {}));
             }
@@ -301,21 +302,15 @@ public:
     {
         // Quiet teardown must sever observers without walking the retained tree or
         // restoring a composition through callbacks on an abandoned control.
-        _stagedState.reset();
-        _editBase.reset();
-        _compositionBase.reset();
-        _compositionExpectedText.reset();
-        _editActive            = false;
-        _compositionEndPending = false;
-        _host                  = nullptr;
-        _control               = nullptr;
+        _activeEdit.reset();
+        _activeComposition.reset();
+        _host    = nullptr;
+        _control = nullptr;
         _controlLifetime.reset();
     }
     HRESULT BeginEdit(bool readWrite) noexcept override
     {
-        _editActive = false;
-        _editBase.reset();
-        _stagedState.reset();
+        _activeEdit.reset();
         SharedTextInputState state{};
         if (! IsCurrentTextServiceTarget() || ! ReadBackingState(state))
         {
@@ -327,29 +322,25 @@ public:
         }
         if (! readWrite)
         {
-            _editActive = true;
+            _activeEdit.emplace();
             return S_OK;
         }
         if (state.readOnly)
         {
             return E_ACCESSDENIED;
         }
-        _editBase   = std::move(state);
-        _editActive = true;
+        _activeEdit.emplace(ActiveEditTransaction{std::move(state), std::nullopt});
         return S_OK;
     }
     HRESULT EndEdit(bool commit) noexcept override
     {
-        _editActive = false;
-        if (_compositionBase && ! IsCurrentTextServiceTarget())
+        auto edit = std::move(_activeEdit);
+        _activeEdit.reset();
+        if (_activeComposition && ! IsCurrentTextServiceTarget())
         {
-            SharedTextInputState base = std::move(_compositionBase.value());
-            _compositionBase.reset();
-            _compositionEndPending = false;
-            _stagedState.reset();
-            _editBase.reset();
-            const bool restored = RestoreCompositionBase(base);
-            _compositionExpectedText.reset();
+            auto composition = std::move(*_activeComposition);
+            _activeComposition.reset();
+            const bool restored    = RestoreCompositionBase(composition.base, composition.expectedText);
             Control* const control = GetLiveControl();
             if (control && _host && CanRestoreOwnedComposition(control))
                 static_cast<void>(_host->SetNativeTextInputCompositionRange(control, {}, {}, {}));
@@ -357,64 +348,52 @@ public:
         }
         if (! IsCurrentTextServiceTarget())
         {
-            _stagedState.reset();
-            _editBase.reset();
             return S_OK;
         }
         if (! commit)
         {
-            _stagedState.reset();
-            if (_compositionEndPending && _compositionBase)
+            if (_activeComposition && _activeComposition->endPending)
             {
-                SharedTextInputState base = std::move(_compositionBase.value());
-                _compositionBase.reset();
-                _compositionEndPending = false;
-                const bool restored    = RestoreCompositionBase(base);
-                _compositionExpectedText.reset();
-                _editBase.reset();
+                auto composition = std::move(*_activeComposition);
+                _activeComposition.reset();
+                const bool restored = RestoreCompositionBase(composition.base, composition.expectedText);
                 return restored ? S_OK : E_FAIL;
             }
-            _editBase.reset();
             return S_OK;
         }
 
-        if (! _stagedState)
+        if (! edit || ! edit->stagedState)
         {
             bool applied = true;
-            if (_compositionEndPending && _compositionBase)
+            if (_activeComposition && _activeComposition->endPending)
             {
                 SharedTextInputState current{};
                 applied = ReadBackingState(current) && FinishComposition(current);
             }
-            _editBase.reset();
             return applied ? S_OK : E_FAIL;
         }
 
         // The staged state owns its text; the imports below cannot release it while it is applied.
-        SharedTextInputState staged = std::move(_stagedState.value());
-        _stagedState.reset();
-        bool applied = false;
-        if (_compositionBase && ! IsCompositionTextCurrent())
+        SharedTextInputState staged = std::move(edit->stagedState.value());
+        bool applied                = false;
+        if (_activeComposition && ! IsCompositionTextCurrent())
         {
             // An application replaced the document after the preview was imported.
             // Drop this stale TSF write instead of restoring or overwriting that text.
-            _compositionBase.reset();
-            _compositionExpectedText.reset();
-            _compositionEndPending = false;
+            _activeComposition.reset();
             ClearCompositionRange();
             applied = true;
         }
-        else if (_compositionEndPending && _compositionBase)
+        else if (_activeComposition && _activeComposition->endPending)
         {
             applied = FinishComposition(staged);
         }
         else
         {
-            applied = ApplyControlState(staged, ! _compositionBase.has_value());
-            if (applied && _compositionBase)
+            applied = ApplyControlState(staged, ! _activeComposition.has_value());
+            if (applied && _activeComposition)
                 RememberCompositionText(staged.text);
         }
-        _editBase.reset();
         return applied ? S_OK : E_FAIL;
     }
     HRESULT StartComposition(ITfCompositionView* composition, BOOL* accepted) noexcept override
@@ -427,7 +406,7 @@ public:
         if (! IsCurrentTextServiceTarget())
             return TS_E_INVALIDPOS;
         bool sequentialComposition = false;
-        if (_compositionBase && _compositionEndPending)
+        if (_activeComposition && _activeComposition->endPending)
         {
             // EndComposition can be followed by another start inside the same TSF lock.
             // Commit the completed composition now so the next one gets its own undo base.
@@ -436,7 +415,7 @@ public:
                 return E_FAIL;
             sequentialComposition = true;
         }
-        if (_compositionBase)
+        if (_activeComposition)
         {
             // A second live composition cannot borrow the first one's prestate or
             // silently replace its range.
@@ -449,9 +428,9 @@ public:
             if (! ReadBackingState(base))
                 return TS_E_INVALIDPOS;
         }
-        else if (_editBase)
+        else if (_activeEdit && _activeEdit->editBase)
         {
-            base = _editBase.value();
+            base = _activeEdit->editBase.value();
         }
         else if (! ReadBackingState(base))
         {
@@ -459,8 +438,9 @@ public:
         }
         if (base.masked || base.readOnly)
             return E_ACCESSDENIED;
-        _compositionBase = std::move(base);
-        RememberCompositionText(_compositionBase->text);
+        auto& activeComp        = _activeComposition.emplace();
+        activeComp.base         = std::move(base);
+        activeComp.expectedText = activeComp.base.text;
 
         // TSF can insert into the staged document and then start its composition
         // in the same lock. The undo base is the lock-entry prestate above; range
@@ -468,14 +448,12 @@ public:
         SharedTextInputState current{};
         if (! ReadSharedState(current))
         {
-            _compositionBase.reset();
-            _compositionExpectedText.reset();
+            _activeComposition.reset();
             return TS_E_INVALIDPOS;
         }
         if (current.masked || current.readOnly)
         {
-            _compositionBase.reset();
-            _compositionExpectedText.reset();
+            _activeComposition.reset();
             return E_ACCESSDENIED;
         }
 
@@ -492,18 +470,17 @@ public:
         {
             if (! _host->SetNativeTextInputCompositionRange(_control, startValue, endValue, {}))
             {
-                _compositionBase.reset();
-                _compositionExpectedText.reset();
+                _activeComposition.reset();
                 return E_FAIL;
             }
         }
-        _compositionEndPending = false;
-        *accepted              = TRUE;
+        _activeComposition->endPending = false;
+        *accepted                      = TRUE;
         return S_OK;
     }
     HRESULT UpdateComposition(ITfCompositionView* composition, ITfRange* rangeNew) noexcept override
     {
-        if (! _compositionBase || ! _host || ! _control || _controlLifetime.expired() || ! IsCurrentTextServiceTarget())
+        if (! _activeComposition || ! _host || ! _control || _controlLifetime.expired() || ! IsCurrentTextServiceTarget())
         {
             return TS_E_INVALIDPOS;
         }
@@ -528,7 +505,7 @@ public:
     }
     HRESULT EndComposition(ITfCompositionView*) noexcept override
     {
-        if (! _compositionBase)
+        if (! _activeComposition)
         {
             return S_OK;
         }
@@ -539,37 +516,31 @@ public:
                 return E_FAIL;
             }
         }
-        _compositionEndPending = true;
-        if (_editActive)
+        _activeComposition->endPending = true;
+        if (_activeEdit)
         {
             return S_OK;
         }
 
         if (! IsCurrentTextServiceTarget())
         {
-            SharedTextInputState base = std::move(_compositionBase.value());
-            _compositionBase.reset();
-            _compositionEndPending = false;
-            const bool restored    = RestoreCompositionBase(base);
-            _compositionExpectedText.reset();
+            auto composition = std::move(*_activeComposition);
+            _activeComposition.reset();
+            const bool restored = RestoreCompositionBase(composition.base, composition.expectedText);
             return restored ? S_OK : E_FAIL;
         }
 
         SharedTextInputState finalState{};
         if (! ReadBackingState(finalState))
         {
-            _compositionBase.reset();
-            _compositionExpectedText.reset();
-            _compositionEndPending = false;
+            _activeComposition.reset();
             return TS_E_INVALIDPOS;
         }
         if (finalState.masked || finalState.readOnly)
         {
-            SharedTextInputState base = std::move(_compositionBase.value());
-            _compositionBase.reset();
-            _compositionEndPending = false;
-            const bool restored    = RestoreCompositionBase(base);
-            _compositionExpectedText.reset();
+            auto composition = std::move(*_activeComposition);
+            _activeComposition.reset();
+            const bool restored = RestoreCompositionBase(composition.base, composition.expectedText);
             return restored ? S_OK : E_FAIL;
         }
         return FinishComposition(finalState) ? S_OK : E_FAIL;
@@ -675,7 +646,7 @@ public:
     bool SetCompositionAttributes(const TextStoreCompositionAttributes& attributes) noexcept override
     {
         Control* const control = GetLiveControl();
-        if (! control || ! _compositionBase || ! IsCurrentTextServiceTarget())
+        if (! control || ! _activeComposition || ! IsCurrentTextServiceTarget())
             return false;
         return _host->SetNativeTextInputCompositionAttributes(control, attributes.targetStart, attributes.targetEnd, attributes.clauseBoundaries);
     }
@@ -759,9 +730,9 @@ public:
             outState = {};
             return false;
         }
-        if (_stagedState)
+        if (_activeEdit && _activeEdit->stagedState)
         {
-            outState = _stagedState.value();
+            outState = _activeEdit->stagedState.value();
             return ! outState.masked;
         }
         return ReadBackingState(outState) && ! outState.masked;
@@ -775,9 +746,9 @@ public:
             outState = {};
             return false;
         }
-        if (_stagedState)
+        if (_activeEdit && _activeEdit->stagedState)
         {
-            outState = _stagedState.value();
+            outState = _activeEdit->stagedState.value();
             return ! outState.masked;
         }
         return ReadBackingState(outState, false) && ! outState.masked;
@@ -789,33 +760,30 @@ public:
         {
             return false;
         }
-        if (_compositionBase && ! IsCompositionTextCurrent())
+        if (_activeComposition && ! IsCompositionTextCurrent())
         {
-            _compositionBase.reset();
-            _compositionExpectedText.reset();
-            _compositionEndPending = false;
-            _stagedState.reset();
-            _editBase.reset();
+            _activeComposition.reset();
+            _activeEdit.reset();
             ClearCompositionRange();
             return false;
         }
-        if (! _editActive)
+        if (! _activeEdit)
         {
             const bool applied = ApplyControlState(state, notifyChange);
-            if (applied && _compositionBase)
+            if (applied && _activeComposition)
                 RememberCompositionText(state.text);
             return applied;
         }
         SharedTextInputState current{};
         if (! ReadBackingState(current) || current.masked || current.readOnly)
             return false;
-        if (! _editBase)
+        if (! _activeEdit->editBase)
         {
             // The backing state just read is the lock-entry state: nothing has been applied in this lock yet.
-            _editBase = std::move(current);
+            _activeEdit->editBase = std::move(current);
         }
         // Staging shares the caller's buffer: the store's edit made it, and nothing writes to a shared buffer.
-        _stagedState = state;
+        _activeEdit->stagedState = state;
         return true;
     }
 
@@ -854,15 +822,16 @@ private:
     // the control moves on to another buffer; a different buffer with equal content still compares equal.
     void RememberCompositionText(SharedText text) noexcept
     {
-        _compositionExpectedText = std::move(text);
+        if (_activeComposition)
+            _activeComposition->expectedText = std::move(text);
     }
 
     [[nodiscard]] bool IsCompositionTextCurrent() const noexcept
     {
-        if (! _compositionBase || ! _compositionExpectedText)
+        if (! _activeComposition || ! _activeComposition->expectedText)
             return false;
         SharedTextInputState current{};
-        return ReadBackingState(current) && SharedTextEquals(current.text, _compositionExpectedText);
+        return ReadBackingState(current) && SharedTextEquals(current.text, _activeComposition->expectedText);
     }
 
     void ClearCompositionRange() noexcept
@@ -995,9 +964,8 @@ private:
 
     [[nodiscard]] bool FinishComposition(const SharedTextInputState& finalState) noexcept
     {
-        if (! _compositionBase)
+        if (! _activeComposition)
         {
-            _compositionEndPending = false;
             return ApplyControlState(finalState, true);
         }
 
@@ -1005,25 +973,20 @@ private:
         {
             // SetText or another application edit replaced the preview. A late TSF
             // completion must not restore the old base or publish stale staged text.
-            _compositionBase.reset();
-            _compositionExpectedText.reset();
-            _compositionEndPending = false;
-            _stagedState.reset();
-            _editBase.reset();
+            _activeComposition.reset();
+            _activeEdit.reset();
             ClearCompositionRange();
             return true;
         }
 
         // Commit keeps its double import: restore the lock-entry base without notifying, then import the final text as one
         // notifying edit, so undo removes the whole composition in one step.
-        SharedTextInputState base = std::move(_compositionBase.value());
-        _compositionBase.reset();
-        _compositionEndPending = false;
-        const bool restored    = RestoreCompositionBase(base);
-        _compositionExpectedText.reset();
+        auto composition = std::move(*_activeComposition);
+        _activeComposition.reset();
+        const bool restored = RestoreCompositionBase(composition.base, composition.expectedText);
         if (! restored)
             return false;
-        if (SharedTextEquals(base.text, finalState.text))
+        if (SharedTextEquals(composition.base.text, finalState.text))
         {
             return ApplyControlState(finalState, false);
         }
@@ -1032,9 +995,9 @@ private:
 
     // Every path that ends a composition by restoring (or failing to restore) its base comes through here. Whatever the
     // outcome, a control that kept preview state (an editable ComboBox) then takes the text it shows as committed.
-    [[nodiscard]] bool RestoreCompositionBase(const SharedTextInputState& base) noexcept
+    [[nodiscard]] bool RestoreCompositionBase(const SharedTextInputState& base, const SharedText& expectedText) noexcept
     {
-        const bool restored = RestoreCompositionBaseText(base);
+        const bool restored = RestoreCompositionBaseText(base, expectedText);
         SettleLeftoverPreview();
         return restored;
     }
@@ -1045,7 +1008,7 @@ private:
             SharedTextInputAccess::SettlePreview(*control, *_host);
     }
 
-    [[nodiscard]] bool RestoreCompositionBaseText(const SharedTextInputState& base) noexcept
+    [[nodiscard]] bool RestoreCompositionBaseText(const SharedTextInputState& base, const SharedText& expectedText) noexcept
     {
         Control* const control = GetLiveControl();
         if (! control)
@@ -1055,7 +1018,7 @@ private:
             SharedTextInputState current{};
             if (! ReadBackingState(current))
                 return false;
-            if (! _compositionExpectedText || ! SharedTextEquals(current.text, _compositionExpectedText))
+            if (! expectedText || ! SharedTextEquals(current.text, expectedText))
                 return true;
             if (! CanRestoreOwnedComposition(control))
                 return false;
@@ -1106,17 +1069,26 @@ private:
         return control->GetHitBounds();
     }
 
+    struct ActiveEditTransaction final
+    {
+        std::optional<SharedTextInputState> editBase;
+        std::optional<SharedTextInputState> stagedState;
+    };
+
+    struct ActiveCompositionState final
+    {
+        SharedTextInputState base;
+        SharedText expectedText;
+        bool endPending = false;
+    };
+
     ControlHost* _host = nullptr;
     Control* _control  = nullptr;
     std::weak_ptr<int> _controlLifetime;
     UINT_PTR _hostDeferredWorkCookie = 0u;
     bool _hostDeferredWorkEligible   = false;
-    std::optional<SharedTextInputState> _editBase;
-    std::optional<SharedTextInputState> _stagedState;
-    std::optional<SharedTextInputState> _compositionBase;
-    SharedText _compositionExpectedText;
-    bool _editActive            = false;
-    bool _compositionEndPending = false;
+    std::optional<ActiveEditTransaction> _activeEdit;
+    std::optional<ActiveCompositionState> _activeComposition;
 };
 
 namespace

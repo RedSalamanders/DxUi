@@ -350,6 +350,51 @@ static void TestInteractionLayoutWithoutPaint(GraphicsFixture& gpu)
               "interaction-layout wrong-thread call leaves owner state unchanged");
         Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, 100, 84}), "interaction-layout owner input remains enabled after wrong-thread call");
     }
+
+    // DXUI-SM-02 (Option A per Embedded.h:335-340): SurfaceReadiness::Empty refuses both pointer and keyboard;
+    // LayoutPreparedStale (revision bump without Prepare) refuses pointer/geometry while preserving focused keyboard dispatch.
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "readiness graphics");
+        DxUi::EmbeddedHost view;
+        Hr(view.Attach(graphics, StoppedTestClock()), "readiness attach");
+        auto root    = std::make_unique<DxUi::Panel>();
+        auto* button = root->AddChild<DxUi::Button>(L"Ok");
+        button->SetBounds(D2D1::RectF(10.0f, 10.0f, 110.0f, 44.0f));
+        auto* field = root->AddChild<DxUi::TextField>(L"");
+        field->SetBounds(D2D1::RectF(10.0f, 60.0f, 210.0f, 96.0f));
+        view.Controls().SetRoot(std::move(root));
+        view.Controls().SetFocusControl(field);
+
+        // Empty before first Prepare: PrepareInteraction is unavailable and both pointer and keyboard are refused.
+        Check(view.PrepareInteraction(kWidth, kHeight) == S_FALSE && ! view.DispatchPointer({DxUi::PointerAction::Down, 20.0f, 20.0f}) &&
+                  ! view.DispatchCharacter(L'a'),
+              "readiness Empty before Prepare refuses both pointer and keyboard");
+
+        Hr(view.Prepare(kWidth, kHeight), "readiness initial Prepare");
+        Check(view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) && view.DispatchPointer({DxUi::PointerAction::Up, 12.0f, 70.0f}) &&
+                  view.DispatchCharacter(L'a') && field->GetText() == L"a",
+              "readiness Coherent accepts both pointer and character dispatch");
+
+        // Bump _interactionRevision on an unrelated control -> Coherent transitions to LayoutPreparedStale.
+        button->SetBounds(D2D1::RectF(20.0f, 10.0f, 120.0f, 44.0f));
+        Check(! view.DispatchPointer({DxUi::PointerAction::Down, 30.0f, 20.0f}), "readiness LayoutPreparedStale refuses pointer hit-testing");
+        Check(view.DispatchCharacter(L'b') && field->GetText() == L"ab", "readiness LayoutPreparedStale preserves keyboard dispatch to focused control");
+        Check(view.PrepareInteraction(kWidth, kHeight) == S_OK && view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) &&
+                  view.DispatchPointer({DxUi::PointerAction::Up, 12.0f, 70.0f}),
+              "readiness LayoutPreparedStale recovers to Coherent via PrepareInteraction");
+
+        // Hard invalidation (hide + show -> Empty) refuses both PrepareInteraction and keyboard until full Prepare succeeds.
+        view.SetVisible(false);
+        view.SetVisible(true);
+        Check(view.PrepareInteraction(kWidth, kHeight) == S_FALSE && ! view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) &&
+                  ! view.DispatchCharacter(L'c') && ! view.DispatchKey(VK_BACK, true) && field->GetText() == L"ab",
+              "readiness Empty after visibility reset refuses both pointer and keyboard until Prepare");
+        Hr(view.Prepare(kWidth, kHeight), "readiness recovery Prepare");
+        Check(view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) && view.DispatchPointer({DxUi::PointerAction::Up, 12.0f, 70.0f}) &&
+                  view.DispatchCharacter(L'c') && field->GetText() == L"abc",
+              "readiness recovers to Coherent after Prepare");
+    }
 }
 
 struct TabPaintProbeState
