@@ -2034,7 +2034,7 @@ void ControlHost::Detach(bool processExit) noexcept
     // W9.2: a detach delivered while a frame is in flight (a control's Paint destroying its window) keeps the tree that frame is
     // painting, and the resources it draws with, until the frame has ended (EndFrameInFlight).
     if (_root && _activePaintTree)
-        _activePaintTree->retiredRoots.push_back(std::move(_root));
+        _activePaintTree->RetireRoot(std::move(_root));
     else if (_frameInFlight && _root && ! _rootDetachedInFrame)
         _rootDetachedInFrame = std::move(_root);
     _root.reset();
@@ -2147,7 +2147,7 @@ void ControlHost::SetRoot(std::unique_ptr<Control> root)
     std::unique_ptr<Control> previousRoot = std::move(_root);
     _root                                 = std::move(root);
     if (previousRoot && _activePaintTree)
-        _activePaintTree->retiredRoots.push_back(std::move(previousRoot));
+        _activePaintTree->RetireRoot(std::move(previousRoot));
     _defaultButton = nullptr;
     _cancelButton  = nullptr;
     if (_root)

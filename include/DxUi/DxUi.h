@@ -8359,7 +8359,17 @@ private:
         uint64_t attachmentRevision    = 0u;
         uint64_t interactionRevision   = 0u;
         ActivePaintTreeFrame* previous = nullptr;
-        std::vector<std::unique_ptr<Control>> retiredRoots;
+
+        void RetireRoot(std::unique_ptr<Control>&& retired)
+        {
+            if (! _retiredRoots)
+                _retiredRoots.emplace();
+            _retiredRoots.value().push_back(std::move(retired));
+        }
+
+    private:
+        // Checked STL iterators allocate a proxy even for an empty vector. Create it on the first root replacement.
+        std::optional<std::vector<std::unique_ptr<Control>>> _retiredRoots;
     };
     ActivePaintTreeFrame* _activePaintTree = nullptr;
     uint64_t _paintAttachmentEpoch         = 0u;
