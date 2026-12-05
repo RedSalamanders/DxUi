@@ -17,7 +17,7 @@ corrected for fact; no item's disposition and no code was changed. Decisions `RD
 - **Goal the plan was judged against**: a best-in-class graphics library — high frame rate, small memory, advanced
   features and animation.
 - **Coordinated plans**: [remaining work](../WIP/RemainingWork_2026-11-04.md) (D-P1 timing policy),
-  [explicit state machines](../WIP/ExplicitStateMachines_2026-11-10.md), and the [frontier plan](Frontier_2026-11-11.md), which
+  [explicit state machines](ExplicitStateMachines_2026-11-10.md), and the [frontier plan](Frontier_2026-11-11.md), which
   merged after this review was written and was withheld from the reviewers;
   [§8](#8-reconciliation-with-the-frontier-plan) reconciles the two.
 

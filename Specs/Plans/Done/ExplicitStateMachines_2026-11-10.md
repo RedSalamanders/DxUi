@@ -1,13 +1,13 @@
 # Explicit state machines and lifetime safety
 
-Status: ACTIVE — Slices S0–S2 implemented and headlessly verified on branch `ej/dxui-explicit-state-machines-20261205`; Slice S3 normative specs and changelog updated; remaining unlocked-desktop and user-authorized `-Interactive` gates open before `Done` archive move.
+Status: DONE — Slices S0–S3 and qualification regression fixes merged (PR #388, PR #390) and qualified on hosted native x64 and ARM64 `Qualify main Release` (`47562591859` at `eb42721305d1844c8e7658951e50b1389483f8f3`); archived to `Specs/Plans/Done/` ([qualification receipt](../../../Measurements/ExplicitStateMachines_2026-12-05/README.md)).
 Priority: P1 interaction/coherence correctness, TSF/IME & animation reentrancy safety, developer ergonomics (DX) and agent safety (AX).
 Owner: DxUi maintainers.
 Prepared: 2026-11-10.
 Planned-at commit: `8af272753cec60a68cbdb3a8b2a7bef0563116ac` (`RedSalamanders/DxUi`).
 
 - **Owning contracts**: [repository guidance](../../../AGENTS.md), [specification authority](../../README.md), [architecture](../../Core/Core_Architecture.md), [performance and resources](../../Core/Core_PerformanceAndResources.md), [failure handling](../../Core/Core_FailureHandling.md), [documentation](../../Core/Core_Documentation.md), [changes workflow](../../Core/Core_Changes.md), [controls and layout](../../UI/UI_ControlsAndLayout.md), [input and accessibility](../../UI/UI_InputAndAccessibility.md), [design system](../../UI/UI_DesignSystem.md), [embedded D3D11 rendering](../../Rendering/Rendering_EmbeddedD3D11.md), [Win32 host rendering](../../Rendering/Rendering_Win32Host.md), [toolchain and consumption](../../Build/Build_ToolchainAndConsumption.md), [unified CI](../../Build/Build_UnifiedCI.md), [validation](../../Testing/Testing_Validation.md), and [run evidence](../../Testing/Testing_RunEvidence.md).
-- **Coordinated plans**: [RemainingWork_2026-11-04.md](RemainingWork_2026-11-04.md) retains ownership of formal performance-policy qualification, broader admission, and consumer adoption; [PerformanceAndMotion_2026-11-13.md](PerformanceAndMotion_2026-11-13.md) retains ownership of performance and motion work (`W0`–`W10`) and the API-revision-6 content (its `A8`). This plan introduces **zero public ABI changes**, **zero new controls**, and **zero consumer pin bumps**; it refactors private state representations and `Tools/` lock/iteration state machines to eliminate state-tearing bugs.
+- **Coordinated plans**: [RemainingWork_2026-11-04.md](../WIP/RemainingWork_2026-11-04.md) retains ownership of formal performance-policy qualification, broader admission, and consumer adoption; [PerformanceAndMotion_2026-11-13.md](../WIP/PerformanceAndMotion_2026-11-13.md) retains ownership of performance and motion work (`W0`–`W10`) and the API-revision-6 content (its `A8`). This plan introduces **zero public ABI changes**, **zero new controls**, and **zero consumer pin bumps**; it refactors private state representations and `Tools/` lock/iteration state machines to eliminate state-tearing bugs.
 
 ## 1. Mandatory pre-execution drift check
 
@@ -41,7 +41,7 @@ Across `EmbeddedHost`, `ControlHost`, `RichTextEditor`, `MenuController`/`MenuPo
 
 ### Hard invariants (zero breaking changes)
 
-- **Public API & ABI stability**: Public signatures, class layouts used across consumer pins, and `DXUI_API_REVISION` remain unchanged unless explicitly coordinated with `A8` in [PerformanceAndMotion_2026-11-13.md](PerformanceAndMotion_2026-11-13.md). Slices `S0`–`S2` touch only `.cpp`-private `State`/`Impl` structs, `src/Support/AnimationDispatcher.h`, and `Tools/*.psm1`.
+- **Public API & ABI stability**: Public signatures, class layouts used across consumer pins, and `DXUI_API_REVISION` remain unchanged unless explicitly coordinated with `A8` in [PerformanceAndMotion_2026-11-13.md](../WIP/PerformanceAndMotion_2026-11-13.md). Slices `S0`–`S2` touch only `.cpp`-private `State`/`Impl` structs, `src/Support/AnimationDispatcher.h`, and `Tools/*.psm1`.
 - **Zero consumer coupling**: A library change never implicitly edits `RedXe`, `RedPrism`, `RedTilde`, `RedSalamander`, or `RedMonitor`.
 - **Zero interactive desktop takeover without authorization**: Focus-taking suites (`Menu`, `NativeTextInput`, and the two menu resource fixtures) run only via `test.ps1 -Interactive` with explicit user time agreement.
 
@@ -118,7 +118,7 @@ pwsh -NoProfile -File ./build.ps1 -Platform ARM64 -Configuration "ASan Debug"
 
 ## 6. Out-of-scope boundaries, rollback and stop conditions
 
-- **Out of scope**: Editing consumer repositories, bumping `DXUI_API_REVISION` without explicit coordination with [PerformanceAndMotion_2026-11-13.md](PerformanceAndMotion_2026-11-13.md), adding new catalog controls, or running `test.ps1 -Interactive` without the desktop owner's explicit agreement.
+- **Out of scope**: Editing consumer repositories, bumping `DXUI_API_REVISION` without explicit coordination with [PerformanceAndMotion_2026-11-13.md](../WIP/PerformanceAndMotion_2026-11-13.md), adding new catalog controls, or running `test.ps1 -Interactive` without the desktop owner's explicit agreement.
 - **Stop conditions**:
   - Stop immediately if a slice alters `include/DxUi/*` public signatures or breaks consumer compilation without an explicitly authorized API-revision bump.
   - Stop and request developer direction with measured options if paired complex-UI FPS/memory regresses against the retained pre-change baseline.
@@ -133,14 +133,14 @@ pwsh -NoProfile -File ./build.ps1 -Platform ARM64 -Configuration "ASan Debug"
 - [x] **Slice S2 (`1.2`–`1.5`, `1.8`, `1.12`–`1.17`)**: Refactored `ComboBox` `_pendingLeadSurrogate` isolation (`DXUI-SM-04`), `TabControl::HeaderGesture`, `Tree` `RowPointerGestureKind`, `ColorPicker::SetColor`, `TooltipLayer::Mode` (keeping `_dismissGestureUpMessage` orthogonal across replacement inspection), `Grid::GridPointerGesture` + `_animatedVisibleCells`, `TextField` `PasswordRevealSubcontrolState` + `ConcealedMaskState`, and `ControlHost` (`AnimationSuspendReason`, `FocusGainTurnState`, `PreparationStages`, `TsfSessionState`, `ImeSessionState`) with zero public API/ABI/`sizeof` breaks and headless regression tests.
 - [x] **Slice S3 (Specs, WIP plan, Changelog, Headless & ASan qualification)**: Reconciled [Rendering_EmbeddedD3D11.md](../../Rendering/Rendering_EmbeddedD3D11.md), [UI_InputAndAccessibility.md](../../UI/UI_InputAndAccessibility.md), and [UI_ControlsAndLayout.md](../../UI/UI_ControlsAndLayout.md); added `Changes/2026-12-05-explicit-state-machines.md`; qualified 6-profile builds, `validate.ps1`, `Test-AsanRuntime.ps1`, non-locked `x64` suites, and `ComplexUi` perf baseline comparison.
 
-### Remaining gates (unlocked desktop / user-authorized interactive)
+### Closeout qualification gates
 
-- [ ] Run unlocked-desktop non-interactive suites: `Embedded`, `WindowHost`, `Rendering`, `Animation` (`BitBlt` / `Present1` fail under `LockApp.exe`).
-- [ ] With explicit desktop-owner agreement, run `pwsh -NoProfile -File ./test.ps1 -Interactive` covering `Menu`, `NativeTextInput`, `MenuResources`, and `MenuResourceScaling` (`DxUi.Menu.cpp` and native focus/TSF changes in `S1`/`S2`).
-- [ ] Move this file to `Specs/Plans/Done/ExplicitStateMachines_2026-11-10.md`, remove its entry from `Specs/Plans/WIP/README.md`, and record the archive link in [Done/README.md](../Done/README.md).
+- [x] **Follow-up regression fixes (PR #390, `eb42721305d1844c8e7658951e50b1389483f8f3`)**: Fixed `NativeTextStoreTarget::_activeEdit` staging preservation across stale same-lock composition drops in [DxUi.TextStoreACP.cpp](../../../src/Controls/DxUi.TextStoreACP.cpp) and updated the `DXUI-SM-02` `TextField` click coordinate in [Embedded.Tests.InteractionLayout.h](../../../Tests/Embedded/Embedded.Tests.InteractionLayout.h); verified via `format.ps1 -Check`, `Test-Changelog.ps1 -Base origin/main`, `validate.ps1`, all 6 build profiles (`0` warnings/errors), `TestNativeTextStoreStaleSameLockCompositionCannotReplaceExternalText` across `x64 Debug` / `Release` / `ASan Debug`, `--test-remediation-embedded` across `x64 Debug` / `Release` / `ASan Debug`, and `x64 Release` `TextField`, `MultilineText`, `ComboBox`, and `Accessibility`.
+- [x] **Hosted `Qualify main Release` (`x64` & `ARM64` including `Embedded` and hosted interactive `Menu`/`NativeTextInput`)**: Passed all jobs (`qualify / admission`, `qualify / regression (x64, windows-2025-vs2026)`, `qualify / regression (ARM64, windows-11-vs2026-arm)`, `qualify / test-gate`, `qualify / production (x64, windows-2025-vs2026)`, `qualify / production (ARM64, windows-11-vs2026-arm)`, `qualify / complete`) at `eb42721305d1844c8e7658951e50b1389483f8f3` in run [`47562591859`](https://github.com/RedSalamanders/DxUi/actions/runs/47562591859).
+- [x] **Archived to `Done`**: Moved to `Specs/Plans/Done/ExplicitStateMachines_2026-11-10.md`, removed its entry from `Specs/Plans/WIP/README.md`, updated [Rendering_EmbeddedD3D11.md](../../Rendering/Rendering_EmbeddedD3D11.md), added the [qualification receipt](../../../Measurements/ExplicitStateMachines_2026-12-05/README.md), and recorded the archive link in [Done/README.md](README.md).
 
 ### Done criteria
 
-1. Slices `S0`–`S3` pass `validate.ps1`, `format.ps1 -Check`, all three `x64` test configurations, all three `ARM64` builds, paired performance comparison, and any applicable authorized `-Interactive` gate.
+1. Slices `S0`–`S3` pass `validate.ps1`, `format.ps1 -Check`, all three `x64` test configurations, all three `ARM64` builds, paired performance comparison, and hosted `Qualify main Release` (`47562591859`).
 2. Durable invariants are merged into their owning `Specs/` domain contracts.
-3. Move this file to `Specs/Plans/Done/ExplicitStateMachines_2026-11-10.md`, remove its entry from `Specs/Plans/WIP/README.md`, and record the archive link in [Done/README.md](../Done/README.md).
+3. Move this file to `Specs/Plans/Done/ExplicitStateMachines_2026-11-10.md`, remove its entry from `Specs/Plans/WIP/README.md`, and record the archive link in [Done/README.md](README.md).

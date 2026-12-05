@@ -20,7 +20,7 @@ unchanged since `4acabe0e`, the commit the evidence was read at.
   [validation](../../Testing/Testing_Validation.md) and [documentation](../../Core/Core_Documentation.md).
 - **Coordinated plans**: [remaining work](RemainingWork_2026-11-04.md) owns D-P1 (the timing policy) and D-Q1
   (platform and consumer acceptance); `W0.2` is input to D-P1, not a replacement.
-  [Explicit state machines](ExplicitStateMachines_2026-11-10.md) owns `DXUI-SM-01`..`DXUI-SM-08`; `W3.1`, `W3.3` and
+  [Explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md) owns `DXUI-SM-01`..`DXUI-SM-08`; `W3.1`, `W3.3` and
   `W2.5` coordinate with it and never redefine its machines. This plan never weakens an accepted bound in
   [performance and resources](../../Core/Core_PerformanceAndResources.md).
 - **Reading order**: [§1](#1-goals-and-budgets) says what "better" means in numbers;
@@ -571,7 +571,7 @@ regression test passes in x64 Debug, Release and ASan Debug and asserts the beha
     invalidates (`DxUi.WindowHost.cpp:1727-1730`).
   - **Change**: a moved pending origin is stored and reported unchanged; `Tree` passes an origin captured when the
     hovered row changes. Coordinate with the tooltip state machine in
-    [explicit state machines](ExplicitStateMachines_2026-11-10.md); this item does not redefine it.
+    [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md); this item does not redefine it.
   - **Gate**: new cases in `DxUi.Tests.Tooltip.cpp` and `DxUi.Tests.Tree.cpp` on the `FX14` path: 50 moves inside one
     control during the delay cause 0 invalidations and the tooltip still shows at the last pointer origin; 50 moves
     within one `Tree` row cause 0 invalidations and crossing to the next row causes 1. Harness gallery capture of the
@@ -772,7 +772,7 @@ something is due, and pace native animation frames to the display. Exit: `G1` me
     invalidated. Hidden, minimized or `SetNativePresentationVisible(false)` hosts hold expired deadlines and fire them
     once on show. `ControlHost::ForgetControl` scrubs deadlines, hover targets, region owners and captures on detach,
     hide and popup close. The first tick after idle takes real elapsed time only. Embedded: no timer; the schedule is
-    published through `W3.5`. Coordinate with [explicit state machines](ExplicitStateMachines_2026-11-10.md)
+    published through `W3.5`. Coordinate with [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md)
     (`AnimationDispatcher` `RunState`/`TickClockEpoch`, `DXUI-SM-03`; `ControlHost` tick mode, catalog `1.2`).
   - **Assumes**: `A3`.
   - **Gate**: `FX1` editable: wakes in 10 s ≤ 20 (`G1`); 0 wakes with nothing armed and 0 while minimized; `FX5`:
@@ -801,7 +801,7 @@ something is due, and pace native animation frames to the display. Exit: `G1` me
   - **Change**: show and hide become `Deadline` requests on `W3.1`, armed on entry to and cancelled on exit from the
     waiting modes of `TooltipLayer::Mode`; `Tick` returns `false` while only waiting. The machine itself (`Hidden`,
     `ShowScheduled`, `VisiblePassive`, `VisibleHideScheduled`, …) is owned by
-    [explicit state machines](ExplicitStateMachines_2026-11-10.md) (catalog `1.13`); coordinate with it, do not redefine
+    [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md) (catalog `1.13`); coordinate with it, do not redefine
     it. The hover time is read once and refreshed on `WM_SETTINGCHANGE`.
   - **Gate**: `FX14`: wakes from the tooltip ≤ 2 per show (one show, one hide); 0 `Tick` calls between deadlines.
   - **Needs**: `W3.1`, `W1.6`. **Size**: S.
@@ -828,7 +828,7 @@ something is due, and pace native animation frames to the display. Exit: `G1` me
     owns no timer or worker. The clock rules of the [embedded contract](../../Rendering/Rendering_EmbeddedD3D11.md)
     (baseline after a pause, no going back, saturation) are unchanged. Update [hosting](../../../docs/hosting.md),
     [upgrade](../../../docs/upgrade.md), samples and `Tools/ConsumerApi`. Coordinate with the embedded `WakeSchedule`
-    in [explicit state machines](ExplicitStateMachines_2026-11-10.md) (catalog `1.1`).
+    in [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md) (catalog `1.1`).
   - **Assumes**: `A3`, `A8`.
   - **Gate**: scheduler simulation in `Embedded.Tests` on embedded `FX1`: ≤ 2 application wakes per blink period, 0 when
     idle, 0 while hidden.

@@ -6,6 +6,8 @@ ends with an em dash and its outcome.
 
 ## Completed scopes — 5 December 2026
 
+- [Explicit state machines and lifetime safety](ExplicitStateMachines_2026-11-10.md) — Slices `S0`–`S3` (`DXUI-SM-01`–`DXUI-SM-08`, 19-subsystem state-machine refactors with zero public API, ABI, or control `sizeof` breaks), reconciled Option A embedded readiness and TSF/control contracts, PR #388 + PR #390, local 6-profile/`x64 ASan Debug`/paired `ComplexUi` checks, and hosted native `x64` and `ARM64` `Qualify main Release` (`47562591859`) at `eb4272130`.
+
 - [Ecosystem audit remediation](EcosystemAuditRemediation_2026-12-01.md) — `DX-01`–`DX-14` host DXGI factory isolation, paint/detach guards, allocation failure routing, UIA scroll/reveal geometry, hidden-ancestor & dispatcher lifetime guards, Rich Source/Grid/Markdown/trim fixes, API 6 verification, and full hosted native `x64` and `ARM64` `Qualify main Release` (`47510441293`) at `980cc94db`.
 
 ## Completed scopes — 4 December 2026
