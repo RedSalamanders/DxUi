@@ -1682,7 +1682,7 @@ void TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect()
         tail->Toggle(window.Host());
         presentNow();
         const auto work = scope.Delta().frame;
-        Require(work.inkEscapes == 1u && work.wholeFramesInkEscape == 1u && work.paintRegionRects == 1u && work.presents == 1u,
+        Require(work.inkEscapes == 1u && work.wholeFramesInkEscape == 1u && work.presentsPartial == 0u && work.renders == 1u && work.presents == 1u,
                 "native disjoint ink-escape falls back to whole frame immediately after rect 0");
         Require(tail->paintCalls == 1u, "disjoint rect 1 is skipped before whole fallback");
         Require(work.pixelsPainted > fullWindowPx && work.pixelsPainted < fullWindowPx * 2u,
@@ -1702,7 +1702,7 @@ void TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect()
         tail->Toggle(window.Host());
         presentNow();
         const auto work = scope.Delta().frame;
-        Require(work.wholeFramesClipDependent == 1u && work.paintRegionRects == 1u && work.presents == 1u,
+        Require(work.wholeFramesClipDependent == 1u && work.presentsPartial == 0u && work.renders == 1u && work.presents == 1u,
                 "native disjoint clip-dependent cut falls back to whole frame immediately after rect 0");
         Require(tail->paintCalls == 1u, "disjoint rect 1 is skipped before clip-dependent whole fallback");
         Require(work.pixelsPainted > fullWindowPx && work.pixelsPainted < fullWindowPx * 2u,

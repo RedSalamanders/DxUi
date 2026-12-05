@@ -625,7 +625,8 @@ __declspec(noinline) inline void TestLabelIndexAcrossSuccessors()
 }
 
 // P4 (coverage): a geometry-only publication held by the 100 ms coalescing (the clock stands still), then a scroll before the
-// next update: the scroll publishes at once, the held geometry with it.
+// next update: DX-08 coalesces scroll with geometry bursts, so the scroll is held within the interval and publishes
+// together with the held geometry on the settle update.
 __declspec(noinline) inline void TestScrollWhileGeometryHeld()
 {
     View v;
@@ -656,7 +657,8 @@ __declspec(noinline) inline void TestScrollWhileGeometryHeld()
     Check(update() == 0u, "W8.3 P4: a second move within 100 ms is held");
     scroll->SetScrollOffset(300.0f);
     v.Prepare();
-    Check(update() == 1u, "W8.3 P4: a scroll publishes at once, the held geometry with it");
+    Check(update() == 0u, "W8.3 P4: a scroll within the coalescing window is held with the pending geometry");
+    Check(update() == 1u, "W8.3 P4: the settle update publishes the coalesced scroll and held geometry together");
     verified.Require("P4 a scroll while a geometry publication is held, every incremental publication equals a whole build", 2u);
 }
 
