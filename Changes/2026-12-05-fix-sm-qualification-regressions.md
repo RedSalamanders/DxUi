@@ -1,0 +1,3 @@
+- Fix two qualification regressions discovered after PR #388 (`Qualify main Release` run `47547453277`):
+  - Keep `NativeTextStoreTarget::_activeEdit` engaged via `ActiveEditTransaction::ClearStaged()` when `ApplySharedState` or `FinishComposition` drops a stale composition after an external document replacement, so subsequent compositions in the same TSF write lock stay staged instead of bypassing `EndEdit` (`TestNativeTextStoreStaleSameLockCompositionCannotReplaceExternalText`).
+  - Update `Tests/Embedded/Embedded.Tests.InteractionLayout.h` (`DXUI-SM-02` readiness test) to click at `(120.0f, 70.0f)` past the typed text end and strictly left of `TextField`'s right-edge clear button.

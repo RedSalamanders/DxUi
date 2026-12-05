@@ -763,7 +763,8 @@ public:
         if (_activeComposition && ! IsCompositionTextCurrent())
         {
             _activeComposition.reset();
-            _activeEdit.reset();
+            if (_activeEdit)
+                _activeEdit->ClearStaged();
             ClearCompositionRange();
             return false;
         }
@@ -974,7 +975,8 @@ private:
             // SetText or another application edit replaced the preview. A late TSF
             // completion must not restore the old base or publish stale staged text.
             _activeComposition.reset();
-            _activeEdit.reset();
+            if (_activeEdit)
+                _activeEdit->ClearStaged();
             ClearCompositionRange();
             return true;
         }
@@ -1071,6 +1073,12 @@ private:
 
     struct ActiveEditTransaction final
     {
+        void ClearStaged() noexcept
+        {
+            editBase.reset();
+            stagedState.reset();
+        }
+
         std::optional<SharedTextInputState> editBase;
         std::optional<SharedTextInputState> stagedState;
     };
