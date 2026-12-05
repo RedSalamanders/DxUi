@@ -243,7 +243,7 @@ DxUi maintainers retain the quiet RTX 5080 timing comparisons, 60/144 Hz input-t
 and the W0.2, G4, W0.9, FX8/FX9 and FX13 replays listed in the [closeout](../Done/PR374Closeout_2026-12-03.md).
 Keep the recorded budget misses open and use the exact fixture, adapter, display and calibration for each replay.
 Check the taskbar thumbnail, Alt+Tab and restore animation on a physical desktop. The
-[ecosystem audit](EcosystemAuditRemediation_2026-12-01.md) owns the Narrator, NVDA and real IME replays with
+[ecosystem audit](../Done/EcosystemAuditRemediation_2026-12-01.md) owns the Narrator, NVDA and real IME replays with
 [remaining-work qualification](RemainingWork_2026-11-04.md#d-q1).
 
 The W9.2 Radeon 860M replay measured `13,774,848` bytes in the closed-window device floor after first present and

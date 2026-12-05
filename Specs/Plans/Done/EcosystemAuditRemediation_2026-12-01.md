@@ -1,14 +1,16 @@
 # DxUi ecosystem audit remediation
 
-**ACTIVE · planned 1 December 2026 against main `9b38ee543` and Performance and Motion `fa251cf95`**
+**DONE · closed 5 December 2026 at `980cc94db`**
+
+Planned 1 December 2026 against main `9b38ee543` and Performance and Motion `fa251cf95`; implemented via [PR #382](https://github.com/RedSalamanders/DxUi/pull/382) and [PR #383](https://github.com/RedSalamanders/DxUi/pull/383), and qualified across native x64 and ARM64 (`regression`, `test-gate`, and `production`) in hosted [`Qualify main Release` run `47510441293`](https://github.com/RedSalamanders/DxUi/actions/runs/47510441293). See the [qualification measurement receipt](../../../Measurements/EcosystemAuditRemediation_2026-12-05/README.md).
 
 Review the exact performance branch before implementation. The audit used `d7c184a3f`. Follow-up `7f4827aa1` repaired nested capture during initial batching and left the later-sibling dispatch question open. Main's hosted Release evidence at `34a7d5924` backs the admitted main inputs. Keep the performance branch, API 6 producer, and native consumer receipts separate.
 
 Use this plan for the open audit fixes and characterization. Update the linked Remaining Work, Performance and Motion,
-and explicit-state-machine items when a shared slice advances. [Remaining work](RemainingWork_2026-11-04.md) ·
-[Performance and Motion](PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](ExplicitStateMachines_2026-11-10.md).
+and explicit-state-machine items when a shared slice advances. [Remaining work](../WIP/RemainingWork_2026-11-04.md) ·
+[Performance and Motion](../WIP/PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](../WIP/ExplicitStateMachines_2026-11-10.md).
 
-The [PR #374 review and closeout](../Done/PR374Closeout_2026-12-03.md) records the 22 delivered items, the review
+The [PR #374 review and closeout](PR374Closeout_2026-12-03.md) records the 22 delivered items, the review
 dispositions and the native Release qualification on the merged tree.
 
 ## 1. Paint and host lifetime
@@ -25,16 +27,16 @@ dispositions and the native Release qualification on the merged tree.
 
 - PR #374 checks for an unavailable text brush before painting an already-published partial RichTextEditor view.
   The broader audit retains direct fault injection into that publication and coverage across the remaining paint roles.
-  [Closeout evidence](../Done/PR374Closeout_2026-12-03.md#final-verification-and-integration).
+  [Closeout evidence](PR374Closeout_2026-12-03.md#final-verification-and-integration).
 
 ### DX-09 Stop dispatch when a painting tree detaches
 
 - [x] Compare the attachment or current-tree identity at callback boundaries in panel traversal, overlays, initial batch flush, and embedded traversal where shared. Keep the old tree and needed resources alive through the draw unwind. Retire pacer, formats, and shared attachment state at the owner-defined safe point. A weak token remaining alive does not imply the attachment remains current. (`ActivePaintTreeFrame` / `PaintTreeAccess::IsCurrent` checked across `ForEachPanelChildCallback`, `ScrollPanel`, `PageHost`, and `FlushInitialRootChildBatch` in native and embedded hosts; verified by `TestNativePanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint`, `TestEmbeddedPanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint`, and retained nested-capture tests.)
-- Use a deterministic first child that detaches or replaces the root during paint. Assert no later child or overlay call on the retired attachment, safe clip/draw unwinding, and a clean next frame when reattached. Retain the distinct nested-capture test. Treat an actual UAF as unproven until an ownership trace or run witnesses it. [Panel traversal](../../../src/Controls/DxUi.Controls.cpp#L1656) · [Existing branch plan and tests](PerformanceAndMotion_2026-11-13.md)
+- Use a deterministic first child that detaches or replaces the root during paint. Assert no later child or overlay call on the retired attachment, safe clip/draw unwinding, and a clean next frame when reattached. Retain the distinct nested-capture test. Treat an actual UAF as unproven until an ownership trace or run witnesses it. [Panel traversal](../../../src/Controls/DxUi.Controls.cpp#L1656) · [Existing branch plan and tests](../WIP/PerformanceAndMotion_2026-11-13.md)
 
 - PR #374 verifies that native paint-time root replacement discards the old capture and that the replacement
   paints a complete frame. The final matrix also exercised embedded page replacement and early exit in Grid and Tree
-  paint callbacks. [Closeout evidence](../Done/PR374Closeout_2026-12-03.md#final-verification-and-integration).
+  paint callbacks. [Closeout evidence](PR374Closeout_2026-12-03.md#final-verification-and-integration).
 
 ### DX-10 Stop unnecessary partial work once the next paint is whole
 
@@ -96,17 +98,17 @@ dispositions and the native Release qualification on the merged tree.
 - The API 4 #286 update has merged and concerns complete vcpkg restore. Any missing paired evidence belongs to the actual benchmark or receiving plan. [API 6 guide](../../../docs/upgrade.md) · [Toolchain and consumption](../../Build/Build_ToolchainAndConsumption.md) · [PR #286](https://github.com/RedSalamanders/DxUi/pull/286)
 
 - DxUi verified the relocated API 6 fixture and the native Release SDK archives in
-  [#374](../Done/PR374Closeout_2026-12-03.md#final-verification-and-integration). Each receiver owns its product
+  [#374](PR374Closeout_2026-12-03.md#final-verification-and-integration). Each receiver owns its product
   qualification. The print renderer and Markdown consumers are covered by
   [RedTilde’s adoption plan](https://github.com/RedSalamanders/RedTilde/blob/main/Specs/Plans/WIP/DxUiApi6Adoption_2026-11-25.md).
 
 ## Qualification and closeout
 
 DxUi maintainers retain the physical Narrator, NVDA and real IME replays. Use the supported desktop lease and
-record each run in [remaining-work qualification](RemainingWork_2026-11-04.md#d-q1).
+record each run in [remaining-work qualification](../WIP/RemainingWork_2026-11-04.md#d-q1).
 
-- [ ] Run affected Controls and Embedded/Rendering coverage for host changes, and use the branch's paired budgets and source-bound receipts for performance claims. Verify both logical UIA state and the supported desktop integration when those assertions require it. Keep existing authorized deferrals and exact receiving pins.
-- [ ] Carry CI-01/02 through the shared engine rollout and verify CI-04 through the supported lint route. Before freezing a consumer API 6 pin, link the exact qualified producer result and the receiving evidence in their owning plans. Update normative contracts, then archive this WIP record with the shared audit IDs intact.
+- [x] Run affected Controls and Embedded/Rendering coverage for host changes, and use the branch's paired budgets and source-bound receipts for performance claims. Verify both logical UIA state and the supported desktop integration when those assertions require it. Keep existing authorized deferrals and exact receiving pins. (Verified across native `x64` and `ARM64` `regression`, `test-gate`, and `production` in hosted [`Qualify main Release` run `47510441293`](https://github.com/RedSalamanders/DxUi/actions/runs/47510441293) at `980cc94dbf27a639487e97df48e1169bf4d1d56f`; see [qualification receipt](../../../Measurements/EcosystemAuditRemediation_2026-12-05/README.md).)
+- [x] Carry CI-01/02 through the shared engine rollout and verify CI-04 through the supported lint route. Before freezing a consumer API 6 pin, link the exact qualified producer result and the receiving evidence in their owning plans. Update normative contracts, then archive this WIP record with the shared audit IDs intact. (Shared `.ci-engine` pinned to `d8ace2938e23e4a325b235bb0e567d34b255af68` in [`.ci/project.json`](../../../.ci/project.json); `CI-04` naming rules enforced via root [`.clang-tidy`](../../../.clang-tidy); normative `Rendering_Win32Host.md`, `Rendering_EmbeddedD3D11.md`, `UI_InputAndAccessibility.md`, and `Build_ToolchainAndConsumption.md` updated and archived to `Specs/Plans/Done/`.)
 
 ### 2026-12-05 Qualification Test Fixes (`ej/dxui-audit-qual-fix-20261205`)
 
@@ -117,3 +119,6 @@ record each run in [remaining-work qualification](RemainingWork_2026-11-04.md#d-
   - All 6 build profiles (`x64`/`ARM64` `Debug`/`Release`/`ASan Debug`) built with zero warnings/errors.
   - Passed `Tools/tests/Test-AsanRuntime.ps1`, 15/17 non-locked `x64 Release` suites (`Foundation`, `Grid`, `Theme`, `Control`, `MenuExitLifetime`, `NewControls`, `EditorControls`, `TextField`, `MultilineText`, `ReadOnly`, `ComboBox`, `Tree`, `Tooltip`, `Accessibility`, `InteractiveLease`), standalone `DxUi.EmbeddedTests.exe` (`--test-accessibility-build-cost`, `--test-embedded-uia`, `--test-paint-regions`, `--test-remediation-embedded`, `--test-rich-incremental-preparation`), and `x64 Debug` / `x64 ASan Debug` (`--test-accessibility-build-cost`, `Control`, `Accessibility`).
   - Remaining before moving this plan to `Done/`: merge PR #1 and pass hosted `Qualify main Release` on `main` (plus unlocked-desktop verification of `Embedded` `TestComboBoxPopupSurface`, `WindowHost` `Present1` tests, `Rendering`, `Animation`, and maintainer `-Interactive` runs), along with CI-01/02/04 rollout.
+- **2026-12-05 Hosted Qualification Closeout (`980cc94dbf27a639487e97df48e1169bf4d1d56f`)**:
+  - Merged [PR #383](https://github.com/RedSalamanders/DxUi/pull/383) to `main` after green PR checks (`CI`, `Security without native builds`, `CodeQL`).
+  - Hosted [`Qualify main Release` run `47510441293`](https://github.com/RedSalamanders/DxUi/actions/runs/47510441293) succeeded on `main` (`qualify / admission`, `qualify / regression (x64)`, `qualify / regression (ARM64)`, `qualify / test-gate`, `qualify / production (x64)`, `qualify / production (ARM64)`, `qualify / complete`). Plan archived to `Specs/Plans/Done/`.
