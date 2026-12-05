@@ -433,24 +433,34 @@ void Tree::SetReorderEnabled(bool enabled) noexcept
            Affects::None,
            [this, enabled]() noexcept
     {
-        if (! enabled && _reorderArmed)
+        if (! enabled && HasReorderArmed())
         {
-            ClearReorderDrag();
+            CancelRowPointerGesture(GetHost());
             const auto lifetime = GetLifetimeToken();
-            if (ControlHost* const host = GetHost(); host && host->GetCapturedControl() == this)
-            {
-                host->ReleaseMouseCapture();
-            }
             if (! lifetime.expired())
                 RequestInvalidate();
         }
     });
 }
 
+void Tree::CancelRowPointerGesture(ControlHost* host) noexcept
+{
+    const bool releaseCapture = _rowGesture != RowPointerGestureKind::None;
+    ClearReorderDrag();
+    _singleClickInvokeItemId.reset();
+    _rowGesture = RowPointerGestureKind::None;
+    if (releaseCapture && host && host->GetCapturedControl() == this)
+    {
+        host->ReleaseMouseCapture();
+    }
+}
+
 void Tree::ClearReorderDrag() noexcept
 {
-    _reorderArmed              = false;
-    _reorderDragging           = false;
+    if (HasReorderArmed())
+    {
+        _rowGesture = RowPointerGestureKind::None;
+    }
     _reorderCollapsesSelection = false;
     _reorderSourceId           = 0u;
     _reorderSourceIndex        = 0u;
@@ -503,7 +513,7 @@ std::optional<TreeDrop> Tree::ResolveReorderDrop(D2D1_POINT_2F point, size_t& ta
     const Failure::Scope outerFailureScope;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const ITreeModel* const model = _model;
-    if (! model || ! _reorderArmed)
+    if (! model || ! HasReorderArmed())
     {
         return std::nullopt;
     }
@@ -653,23 +663,11 @@ void Tree::SetModel(ITreeModel* model) noexcept
     const auto invalidateGeometry = ControlModelQueryAccess::InvalidateGeometry(*this);
     ++_modelBindingRevision;
     ++_modelRevision;
-    const uint64_t revision             = _modelRevision;
-    const std::weak_ptr<int> lifetime   = GetLifetimeToken();
-    const bool cancelSingleClickCapture = _singleClickCaptureArmed || _singleClickInvokeItemId.has_value();
-    _singleClickInvokeItemId.reset();
-    // A row drag cannot outlive the model it started in: ids in another model name other rows.
-    if (_reorderArmed || cancelSingleClickCapture)
-    {
-        if (_reorderArmed)
-            ClearReorderDrag();
-        if (ControlHost* const host = GetHost(); host && host->GetCapturedControl() == this)
-        {
-            _singleClickCaptureArmed = false;
-            host->ReleaseMouseCapture();
-            if (lifetime.expired() || _modelRevision != revision)
-                return;
-        }
-    }
+    const uint64_t revision           = _modelRevision;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    CancelRowPointerGesture(GetHost());
+    if (lifetime.expired() || _modelRevision != revision)
+        return;
     // Non-owning pointer assignment. Caller responsible for model lifetime.
     _model                    = model;
     _wheelDeltaRemainder      = 0.0f;
@@ -690,14 +688,34 @@ void Tree::SetDelegate(ITreeDelegate* delegate) noexcept
     const auto invalidateGeometry = ControlModelQueryAccess::InvalidateGeometry(*this);
     ++_modelBindingRevision;
     ++_modelRevision;
-    _singleClickInvokeItemId.reset();
+    const uint64_t revision           = _modelRevision;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    CancelRowPointerGesture(GetHost());
+    if (lifetime.expired() || _modelRevision != revision)
+        return;
     _delegate = delegate;
 }
 
 void Tree::SetInvokeOnSingleClick(bool enabled) noexcept
 {
     // Read by the next click.
-    Assign(_invokeOnSingleClick, enabled, Affects::None, [this]() noexcept { _singleClickInvokeItemId.reset(); });
+    Assign(_invokeOnSingleClick,
+           enabled,
+           Affects::None,
+           [this, enabled]() noexcept
+    {
+        if (! enabled)
+        {
+            if (_rowGesture == RowPointerGestureKind::SingleClickInvoke)
+            {
+                CancelRowPointerGesture(GetHost());
+            }
+            else
+            {
+                _singleClickInvokeItemId.reset();
+            }
+        }
+    });
 }
 
 HRESULT Tree::SetTypographyOverride(std::optional<TypographyOverride> typography) noexcept
@@ -742,7 +760,7 @@ void Tree::NotifyDataChanged()
     ++_modelRevision;
     TreeModelQueryGuard modelGuard(*this, GetLifetimeToken(), _model);
     const ITreeModel* const model = _model;
-    if (_reorderArmed)
+    if (HasReorderArmed())
     {
         // Rows moved: the drop target is resolved again on the next pointer move, and the drag ends if its row is gone.
         _reorderDrop.reset();
@@ -753,11 +771,7 @@ void Tree::NotifyDataChanged()
         }
         if (! resolved)
         {
-            ClearReorderDrag();
-            if (ControlHost* const host = GetHost(); host && host->GetCapturedControl() == this)
-            {
-                host->ReleaseMouseCapture();
-            }
+            CancelRowPointerGesture(GetHost());
         }
     }
     InvalidateTreeTextMeasurementCaches();
@@ -1785,18 +1799,19 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         return true;
     }
 
-    if (_reorderArmed)
+    if (HasReorderArmed())
     {
         const float dx = point.x - _reorderPress.x;
         const float dy = point.y - _reorderPress.y;
-        if (! _reorderDragging && (dx * dx) + (dy * dy) >= 16.0f)
+        if (! IsReorderDragging() && (dx * dx) + (dy * dy) >= 16.0f)
         {
-            _reorderDragging = true;
+            _rowGesture = RowPointerGestureKind::ReorderDragging;
+            _singleClickInvokeItemId.reset();
             host.ClearTooltip();
             if (! guard.IsCurrent())
                 return true;
         }
-        if (_reorderDragging)
+        if (IsReorderDragging())
         {
             UpdateReorderDrop(host, point);
         }
@@ -1938,27 +1953,19 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
         return true;
     if (rightButton)
     {
-        if (_singleClickCaptureArmed)
+        const bool hadReorder = HasReorderArmed();
+        if (_rowGesture != RowPointerGestureKind::None || _singleClickInvokeItemId.has_value())
         {
-            _singleClickInvokeItemId.reset();
-            if (host.GetCapturedControl() == this)
+            // A second button cancels the active row gesture: its release would otherwise drop the capture without a cancel.
+            CancelRowPointerGesture(&host);
+            if (! guard.IsCurrent())
+                return true;
+            if (hadReorder)
             {
-                _singleClickCaptureArmed = false;
-                host.ReleaseMouseCapture();
+                Invalidate(host);
                 if (! guard.IsCurrent())
                     return true;
             }
-        }
-        if (_reorderArmed)
-        {
-            // A second button cancels the row drag: its release would otherwise drop the capture without a cancel.
-            ClearReorderDrag();
-            host.ReleaseMouseCapture();
-            if (! guard.IsCurrent())
-                return true;
-            Invalidate(host);
-            if (! guard.IsCurrent())
-                return true;
         }
         return OnContextMenu(host, false, point);
     }
@@ -2065,8 +2072,7 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
             return true;
         if (resolved)
         {
-            _reorderArmed              = true;
-            _reorderDragging           = false;
+            _rowGesture                = RowPointerGestureKind::ReorderArmed;
             _reorderCollapsesSelection = keepsSelectionForDrag;
             _reorderPress              = point;
             _reorderDrop.reset();
@@ -2081,7 +2087,10 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
         guard.IsCurrent())
     {
         _singleClickInvokeItemId = hitItem.id;
-        _singleClickCaptureArmed = true;
+        if (_rowGesture == RowPointerGestureKind::None)
+        {
+            _rowGesture = RowPointerGestureKind::SingleClickInvoke;
+        }
         // Native capture transfer can synchronously notify the previous owner,
         // whose callback may retire this tree. Publish state before that boundary.
         host.CaptureMouse(this);
@@ -2182,18 +2191,13 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     if (rightButton)
     {
-        _singleClickInvokeItemId.reset();
-        _singleClickCaptureArmed = false;
-        if (host.GetCapturedControl() == this)
-        {
-            host.ReleaseMouseCapture();
-        }
+        CancelRowPointerGesture(&host);
         return false;
     }
 
-    if (_reorderArmed)
+    if (HasReorderArmed())
     {
-        const bool dragged = _reorderDragging;
+        const bool dragged = IsReorderDragging();
         if (dragged)
         {
             // The release point decides the drop, not the last move (touch, synthetic or embedded input may differ).
@@ -2207,10 +2211,7 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         const bool collapse                    = ! dragged && _reorderCollapsesSelection;
         const uint64_t collapseId              = _reorderSourceId;
         const std::optional<uint64_t> invokeId = (! dragged && _invokeOnSingleClick) ? _singleClickInvokeItemId : std::nullopt;
-        ClearReorderDrag();
-        _singleClickInvokeItemId.reset();
-        _singleClickCaptureArmed = false;
-        host.ReleaseMouseCapture();
+        CancelRowPointerGesture(&host);
         if (! guard.IsCurrent())
             return false;
         if (collapse)
@@ -2267,14 +2268,10 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         if (! guard.IsCurrent())
             return true;
     }
-    const std::optional<uint64_t> invokeId = std::exchange(_singleClickInvokeItemId, std::nullopt);
-    const bool releaseSingleClickCapture   = std::exchange(_singleClickCaptureArmed, false);
-    if (releaseSingleClickCapture && host.GetCapturedControl() == this)
-    {
-        host.ReleaseMouseCapture();
-        if (! guard.IsCurrent())
-            return wasDragging;
-    }
+    const std::optional<uint64_t> invokeId = _singleClickInvokeItemId;
+    CancelRowPointerGesture(&host);
+    if (! guard.IsCurrent())
+        return wasDragging;
     if (invokeId.has_value() && _invokeOnSingleClick && _delegate)
     {
         const HitInfo releaseHit = HitTestPoint(host, MakePointDip(point));
@@ -2297,15 +2294,17 @@ void Tree::OnCaptureLost(ControlHost& host)
 {
     const auto lifetime      = GetLifetimeToken();
     const auto* originalHost = GetHost();
-    if (_reorderArmed)
+    if (HasReorderArmed())
     {
-        ClearReorderDrag();
+        CancelRowPointerGesture(nullptr);
         Invalidate(host);
         if (lifetime.expired() || GetHost() != originalHost)
             return;
     }
-    _singleClickInvokeItemId.reset();
-    _singleClickCaptureArmed = false;
+    else
+    {
+        CancelRowPointerGesture(nullptr);
+    }
     if (_dragVerticalThumb)
     {
         _dragVerticalThumb  = false;
@@ -2369,7 +2368,7 @@ bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta
     ClampScrollOffset();
     if (! guard.IsCurrent())
         return true;
-    if (_reorderDragging)
+    if (IsReorderDragging())
     {
         // Scrolling moves rows under a still pointer: the drop follows the row now beneath it.
         UpdateReorderDrop(host, point);
@@ -2387,27 +2386,16 @@ bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta
 bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (_reorderArmed && virtualKey == VK_ESCAPE)
+    if (virtualKey == VK_ESCAPE && (_rowGesture != RowPointerGestureKind::None || _singleClickInvokeItemId.has_value()))
     {
         const auto lifetime      = GetLifetimeToken();
         const auto* originalHost = GetHost();
-        _singleClickInvokeItemId.reset();
-        _singleClickCaptureArmed = false;
-        ClearReorderDrag();
-        host.ReleaseMouseCapture();
+        const bool wasReorder    = HasReorderArmed();
+        CancelRowPointerGesture(&host);
         if (lifetime.expired() || GetHost() != originalHost)
             return true;
-        Invalidate(host);
-        return true;
-    }
-    if (_singleClickInvokeItemId.has_value() && virtualKey == VK_ESCAPE)
-    {
-        _singleClickInvokeItemId.reset();
-        if (host.GetCapturedControl() == this)
-        {
-            _singleClickCaptureArmed = false;
-            host.ReleaseMouseCapture();
-        }
+        if (wasReorder)
+            Invalidate(host);
         return true;
     }
 

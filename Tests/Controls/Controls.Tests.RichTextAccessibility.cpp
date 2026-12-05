@@ -1477,6 +1477,13 @@ void ReadOnlySourceSnapshotSynchronization(bool embedded)
     Require(mirror->SynchronizeReadOnlySourceSnapshot(source, backward) && retired && lifetime.expired(),
             "a selection callback can retire the target root without post-retirement member access");
     fixture.editor = nullptr;
+
+    // DXUI-SM-06: SynchronizeReadOnlySourceSnapshot clears prior rejection caches so adopting valid source prepares cleanly.
+    const std::wstring validAfterRejection = L"Recovered source\nline 2";
+    Document validDoc(validAfterRejection);
+    Require(detached.SynchronizeReadOnlySourceSnapshot(validDoc.Snapshot(), {0u, 0u}) && detached.GetText() == validAfterRejection &&
+                detached.Snapshot().IsSameRevision(validDoc.Snapshot()),
+            "DXUI-SM-06 SynchronizeReadOnlySourceSnapshot resets prior rejection state before adoption");
 }
 void TestRichTextAccessibilityWindowReadOnlySnapshotSynchronization()
 {

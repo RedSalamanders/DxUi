@@ -3514,6 +3514,37 @@ private:
     void UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
 
+    void CancelPointerGesture(ControlHost* host = nullptr) noexcept;
+
+    struct HeaderGesture
+    {
+        enum class Kind : uint8_t
+        {
+            None,
+            CloseButtonPress,
+            TabPress,
+            TabReorderDrag,
+        };
+
+        std::optional<size_t> index;
+        D2D1_POINT_2F dragStartPoint = D2D1::Point2F();
+        Kind kind                    = Kind::None;
+        bool reorderActive           = false;
+
+        [[nodiscard]] bool IsActive() const noexcept
+        {
+            return kind != Kind::None;
+        }
+
+        void Reset() noexcept
+        {
+            index.reset();
+            dragStartPoint = D2D1::Point2F();
+            kind           = Kind::None;
+            reorderActive  = false;
+        }
+    };
+
     std::vector<TabItem> _tabs;
     uint64_t _nextTabId = 1u;
     std::shared_ptr<const std::function<void(size_t)>> _onSelectionChanged;
@@ -3522,13 +3553,9 @@ private:
     std::shared_ptr<const std::function<void(size_t, size_t)>> _onTabReordered;
     std::optional<size_t> _selectedIndex;
     std::optional<size_t> _hoveredTabIndex;
-    std::optional<size_t> _pressedTabIndex;
-    std::optional<size_t> _closePressedIndex;
-    std::optional<size_t> _draggingTabIndex;
-    D2D1_POINT_2F _dragStartPoint = D2D1::Point2F();
-    float _headerScrollOffsetDip  = 0.0f;
-    bool _tabReorderingEnabled    = true;
-    bool _dragReordering          = false;
+    HeaderGesture _headerGesture;
+    float _headerScrollOffsetDip = 0.0f;
+    bool _tabReorderingEnabled   = true;
     friend struct RetainedCacheAccess;
     mutable TabHeaderLayoutCache _tabHeaderLayoutCache;
     PreparedAttachedGeometry _selectedHeaderGeometry;
@@ -4439,28 +4466,56 @@ private:
     mutable FontRole _cachedLayoutRole    = FontRole::Body;
     mutable bool _multilineLayoutDirty    = true;
     mutable wil::com_ptr<IDWriteTextFormat> _cachedFallbackLineHeightFormat;
-    mutable float _cachedFallbackLineHeightDip      = 20.0f;
-    size_t _multilineFirstVisibleLine               = 0u;
-    float _multilineWheelDeltaRemainder             = 0.0f;
-    bool _multiline                                 = false;
-    bool _readOnly                                  = false;
-    bool _masked                                    = false;
-    TextInputScope _inputScope                      = TextInputScope::Default;
-    PasswordRevealMode _passwordRevealMode          = PasswordRevealMode::Peek;
-    PasswordRevealState _passwordRevealState        = PasswordRevealState::Hidden;
-    PasswordMaskLengthPolicy _maskLengthPolicy      = PasswordMaskLengthPolicy::Exact;
-    std::wstring _passwordRevealAccessibleName      = L"Show password";
-    mutable uint64_t _concealedMaskEpoch            = 0u;
-    mutable size_t _concealedMaskBucketStart        = 0u;
-    mutable size_t _concealedMaskBucketEnd          = 0u;
-    mutable size_t _concealedMaskVisibleDotCount    = 0u;
-    mutable bool _concealedMaskVisibleDotCountValid = false;
-    bool _dragSelecting                             = false;
-    bool _clearButtonHovered                        = false;
-    bool _clearButtonEnabled                        = true;
-    bool _passwordRevealButtonHovered               = false;
-    bool _passwordRevealButtonPressed               = false;
-    bool _passwordRevealKeyboardFocused             = false;
+    mutable float _cachedFallbackLineHeightDip = 20.0f;
+    size_t _multilineFirstVisibleLine          = 0u;
+    float _multilineWheelDeltaRemainder        = 0.0f;
+    bool _multiline                            = false;
+    bool _readOnly                             = false;
+    bool _masked                               = false;
+    TextInputScope _inputScope                 = TextInputScope::Default;
+    PasswordRevealMode _passwordRevealMode     = PasswordRevealMode::Peek;
+    PasswordRevealState _passwordRevealState   = PasswordRevealState::Hidden;
+    PasswordMaskLengthPolicy _maskLengthPolicy = PasswordMaskLengthPolicy::Exact;
+    std::wstring _passwordRevealAccessibleName = L"Show password";
+    struct PasswordRevealSubcontrolState final
+    {
+        bool hovered         = false;
+        bool pressed         = false;
+        bool keyboardFocused = false;
+
+        [[nodiscard]] bool HasVisualHighlight() const noexcept
+        {
+            return hovered || pressed || keyboardFocused;
+        }
+        void ResetInteraction() noexcept
+        {
+            hovered         = false;
+            pressed         = false;
+            keyboardFocused = false;
+        }
+    };
+    struct ConcealedMaskState final
+    {
+        uint64_t epoch     = 0u;
+        size_t bucketStart = 0u;
+        size_t bucketEnd   = 0u;
+        size_t visibleDots = 0u;
+        bool valid         = false;
+
+        void ResetBucket() noexcept
+        {
+            bucketStart = 0u;
+            bucketEnd   = 0u;
+            visibleDots = 0u;
+            valid       = false;
+        }
+    };
+
+    mutable ConcealedMaskState _concealedMask;
+    bool _dragSelecting      = false;
+    bool _clearButtonHovered = false;
+    bool _clearButtonEnabled = true;
+    PasswordRevealSubcontrolState _passwordRevealInteraction;
     std::optional<D2D1_COLOR_F> _caretColorOverride;
     float _textPaddingLeftDip              = 8.0f;
     float _textPaddingRightDip             = 8.0f;
@@ -4686,7 +4741,7 @@ private:
     std::shared_ptr<const std::function<void(size_t)>> _onSelectionChanged;
     std::shared_ptr<const std::function<void()>> _onSubmitted;
     std::shared_ptr<const std::function<bool()>> _onPopupRequested;
-    // Editable mode retains one pending UTF-16 lead here; selection-only mode uses the lookup prefix.
+    // Selection-only mode lookup prefix.
     std::wstring _typeaheadBuffer;
     std::vector<EditHistoryState> _undoHistory;
     std::vector<EditHistoryState> _redoHistory;
@@ -4749,6 +4804,7 @@ private:
     bool _editable                                 = false;
     bool _autoOpenOnTextInput                      = false;
     bool _open                                     = false;
+    wchar_t _pendingLeadSurrogate                  = 0;
     size_t _maxVisibleItemsOverride                = 0u;
     float _minimumPopupItemHeightDip               = 0.0f;
     static constexpr size_t kMaxEditHistoryEntries = 64u;
@@ -5458,18 +5514,24 @@ private:
     std::wstring _pendingText       = std::wstring(0u, L' ');
     D2D1_POINT_2F _originDip        = D2D1::Point2F();
     D2D1_POINT_2F _pendingOriginDip = D2D1::Point2F();
+    enum class Mode : uint8_t
+    {
+        Hidden,
+        ShowScheduled,
+        VisiblePassive,
+        VisibleHideScheduled,
+        Inspecting,
+        InspectingDrag,
+        AwaitingDismissUp,
+    };
+
     friend struct RetainedCacheAccess;
     mutable LayoutCache _layoutCache{};
     mutable float _scrollOffsetDip = 0.0f;
-    bool _inspecting               = false;
-    bool _inspectionDragging       = false;
-    bool _dismissGestureActive     = false;
+    Mode _mode                     = Mode::Hidden;
     UINT _dismissGestureUpMessage  = 0u;
     float _inspectionDragY         = 0.0f;
-    bool _showScheduled            = false;
-    uint64_t _showTickMs           = 0u;
-    bool _hideScheduled            = false;
-    uint64_t _hideTickMs           = 0u;
+    uint64_t _deadlineTickMs       = 0u;
 };
 #pragma warning(pop)
 
@@ -5805,8 +5867,28 @@ private:
     bool _invokeOnSingleClick = false;
     std::optional<TypographyOverride> _typographyOverride;
     TreeAppearance _appearance;
+    enum class RowPointerGestureKind : uint8_t
+    {
+        None,
+        ReorderArmed,
+        ReorderDragging,
+        SingleClickInvoke,
+    };
+
+    [[nodiscard]] bool HasReorderArmed() const noexcept
+    {
+        return _rowGesture == RowPointerGestureKind::ReorderArmed || _rowGesture == RowPointerGestureKind::ReorderDragging;
+    }
+
+    [[nodiscard]] bool IsReorderDragging() const noexcept
+    {
+        return _rowGesture == RowPointerGestureKind::ReorderDragging;
+    }
+
+    void CancelRowPointerGesture(ControlHost* host = nullptr) noexcept;
+
     std::optional<uint64_t> _singleClickInvokeItemId;
-    bool _singleClickCaptureArmed = false;
+    RowPointerGestureKind _rowGesture = RowPointerGestureKind::None;
     std::optional<size_t> _hoveredVisibleIndex;
     D2D1_POINT_2F _hoveredRowTooltipOriginDip{};
     float _rowHeightBaseDip    = 28.0f;
@@ -5889,8 +5971,6 @@ private:
     ScrollbarAnimationState _verticalScrollbarAnimation{};
     bool _dragVerticalThumb = false;
     bool _reorderEnabled    = false;
-    bool _reorderArmed      = false;
-    bool _reorderDragging   = false;
     // The press landed on a row of a multi-selection: it keeps the selection while pointer is down, and a release that
     // never became a drag collapses the selection to that row (`_reorderSourceId`).
     bool _reorderCollapsesSelection = false;
@@ -6409,23 +6489,76 @@ private:
     std::optional<size_t> _activeColumn;
     // The keyboard chose the current column (Ctrl+Left/Right, or RequestFocusCell): the focused row then outlines its cell.
     bool _showCurrentCell = false;
-    std::optional<size_t> _pressedHeaderColumn;
-    std::optional<size_t> _dragReorderColumn;
-    size_t _dragReorderTargetDisplayIndex = 0u;
-    std::optional<size_t> _resizeColumn;
-    float _pressedHeaderOriginXDip               = 0.0f;
-    float _resizeOriginXDip                      = 0.0f;
-    float _resizeInitialWidthDip                 = 0.0f;
-    bool _dragVerticalThumb                      = false;
-    bool _dragHorizontalThumb                    = false;
+    struct GridPointerGesture
+    {
+        enum class Kind : uint8_t
+        {
+            None,
+            HeaderPress,
+            HeaderReorderDrag,
+            ColumnResize,
+            VerticalThumbDrag,
+            HorizontalThumbDrag,
+        };
+
+        Kind kind                 = Kind::None;
+        size_t column             = 0u;
+        size_t targetDisplayIndex = 0u;
+        float originXDip          = 0.0f;
+        float initialWidthDip     = 0.0f;
+
+        [[nodiscard]] bool IsActive() const noexcept
+        {
+            return kind != Kind::None;
+        }
+        [[nodiscard]] bool IsHeaderPress() const noexcept
+        {
+            return kind == Kind::HeaderPress;
+        }
+        [[nodiscard]] bool IsHeaderReorder() const noexcept
+        {
+            return kind == Kind::HeaderReorderDrag;
+        }
+        [[nodiscard]] bool IsColumnResize() const noexcept
+        {
+            return kind == Kind::ColumnResize;
+        }
+        [[nodiscard]] bool IsVerticalThumbDrag() const noexcept
+        {
+            return kind == Kind::VerticalThumbDrag;
+        }
+        [[nodiscard]] bool IsHorizontalThumbDrag() const noexcept
+        {
+            return kind == Kind::HorizontalThumbDrag;
+        }
+        [[nodiscard]] bool IsDragActive() const noexcept
+        {
+            return kind != Kind::None && kind != Kind::HeaderPress;
+        }
+        void Reset() noexcept
+        {
+            kind               = Kind::None;
+            column             = 0u;
+            targetDisplayIndex = 0u;
+            originXDip         = 0.0f;
+            initialWidthDip    = 0.0f;
+        }
+    };
+
+    void CancelPointerGesture() noexcept
+    {
+        _pointerGesture.Reset();
+        _dragThumbOffsetDip = 0.0f;
+    }
+
+    GridPointerGesture _pointerGesture;
     ScrollbarHotPart _verticalScrollbarHotPart   = ScrollbarHotPart::None;
     ScrollbarHotPart _horizontalScrollbarHotPart = ScrollbarHotPart::None;
     ScrollbarAnimationState _verticalScrollbarAnimation{};
     ScrollbarAnimationState _horizontalScrollbarAnimation{};
-    float _dragThumbOffsetDip                      = 0.0f;
-    bool _headerBusy                               = false;
-    mutable bool _lastPaintHadAnimatedVisibleCells = false;
-    mutable bool _animatedVisibleCellStateValid    = false;
+    float _dragThumbOffsetDip = 0.0f;
+    bool _headerBusy          = false;
+    mutable std::optional<bool> _animatedVisibleCells;
     // What the last Tick found looping (spinners, busy headers, the sort glyph), stated to the frame schedule (W3.4).
     bool _motionLooping = false;
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
@@ -7382,7 +7515,29 @@ private:
     void* _embeddedAccessibilityTarget = nullptr;
     // Incremental UI Automation publication (W8.2): made on the owner thread by the first publication of a snapshot.
     mutable std::unique_ptr<Detail::AccessibilityRecordMarks, Detail::AccessibilityRecordMarksDeleter> _accessibilityMarks;
-    bool _gainingWindowFocus        = false; // In OnSetFocus: the system's focus event reports the element.
+    struct FocusGainTurnState final
+    {
+        ULONGLONG startedMs     = 0u;    // From OnSetFocus until the message loop turns: the event may still report.
+        WPARAM turnId           = 0u;    // The turn the posted end message names; an earlier turn's message ends nothing.
+        uint64_t resolutions    = 0u;    // Fragment-root GetFocus calls begun when the latest gain began.
+        bool gainingWindowFocus = false; // In OnSetFocus: the system's focus event reports the element.
+        bool announced          = false; // The host announced a focus move of the gain's turn itself.
+
+        [[nodiscard]] bool IsActive() const noexcept
+        {
+            return startedMs != 0u;
+        }
+        [[nodiscard]] bool IsInTurn() const noexcept
+        {
+            constexpr ULONGLONG kFocusGainTurnLimitMs = 500u;
+            return startedMs != 0u && GetTickCount64() - startedMs < kFocusGainTurnLimitMs;
+        }
+        void Reset() noexcept
+        {
+            startedMs = 0u;
+        }
+    };
+
     bool _resettingInteractionState = false;
     bool _replacingRoot             = false;
     struct KeyCharacterDispatch final
@@ -7392,10 +7547,7 @@ private:
         bool messageRoute              = false;
         bool allowCharacter            = false;
     };
-    ULONGLONG _focusGainTurnStartedMs = 0u;    // From OnSetFocus until the message loop turns: the event may still report.
-    WPARAM _focusGainTurnId           = 0u;    // The turn the posted end message names; an earlier turn's message ends nothing.
-    uint64_t _focusGainResolutions    = 0u;    // Fragment-root GetFocus calls begun when the latest gain began.
-    bool _focusGainTurnAnnounced      = false; // The host announced a focus move of the gain's turn itself.
+    FocusGainTurnState _focusGainTurn;
     struct MessagePruneObserverSnapshot final
     {
         Control* control = nullptr;
@@ -7433,21 +7585,37 @@ private:
     struct FileDropState;
     std::shared_ptr<FileDropState> _fileDropState;
     InitialRootChildBatchFrame* _initialRootChildBatchFrame = nullptr;
-    bool _pendingPageLayout                                 = false;
-    bool _pendingIntrinsicLayout                            = false;
-    mutable bool _pendingContentPreparation                 = false;
-    bool _pendingVisualPreparation                          = false;
-    bool _contentPreparationContinues                       = false;
-    HRESULT _contentPreparationFailure                      = S_OK;
-    bool _contentGeometryChanged                            = false;
-    uint64_t _preparedContentResources                      = 0u;
-    uint64_t _preparedContentTypography                     = 0u;
-    uint64_t _preparedVisualResources                       = 0u;
-    uint64_t _preparedVisualTypography                      = 0u;
-    mutable uint64_t _typographyRevision                    = 0u;
-    const Control* _intrinsicArrangeBranch                  = nullptr;
-    uint64_t _intrinsicArrangeForeignRevision               = 0u;
-    uint64_t _intrinsicArrangeBoundsRevision                = 0u;
+    struct PreparationStages final
+    {
+        bool page            = false;
+        bool intrinsic       = false;
+        mutable bool content = false;
+        bool visual          = false;
+
+        [[nodiscard]] bool AnyPending() const noexcept
+        {
+            return page || intrinsic || content || visual;
+        }
+        void ClearAll() noexcept
+        {
+            page      = false;
+            intrinsic = false;
+            content   = false;
+            visual    = false;
+        }
+    };
+    PreparationStages _pendingStages;
+    bool _contentPreparationContinues         = false;
+    HRESULT _contentPreparationFailure        = S_OK;
+    bool _contentGeometryChanged              = false;
+    uint64_t _preparedContentResources        = 0u;
+    uint64_t _preparedContentTypography       = 0u;
+    uint64_t _preparedVisualResources         = 0u;
+    uint64_t _preparedVisualTypography        = 0u;
+    mutable uint64_t _typographyRevision      = 0u;
+    const Control* _intrinsicArrangeBranch    = nullptr;
+    uint64_t _intrinsicArrangeForeignRevision = 0u;
+    uint64_t _intrinsicArrangeBoundsRevision  = 0u;
     // The latest intrinsic layout failure the host reported, so a failure that repeats is reported once.
     const Control* _reportedLayoutFailureControl = nullptr;
     HRESULT _reportedLayoutFailure               = S_OK;
@@ -8146,33 +8314,41 @@ private:
     std::optional<RichText::SourceSnapshot> _nativeTextInputCacheSource;
     bool _nativeTextInputStateCacheValid = false;
     NativeTextInputEventCounters _nativeTextInputEventCounters;
-    wil::com_ptr_nothrow<IUnknown> _nativeTextInputTsfThreadMgr;
-    wil::com_ptr_nothrow<IUnknown> _nativeTextInputTsfDocumentMgr;
-    wil::com_ptr_nothrow<IUnknown> _nativeTextInputTsfPreviousFocusDocumentMgr;
-    wil::com_ptr_nothrow<IUnknown> _nativeTextInputTsfContext;
-    wil::com_ptr_nothrow<IUnknown> _nativeTextInputTsfTextStore;
+    struct TsfSessionState final
+    {
+        wil::com_ptr_nothrow<IUnknown> threadMgr;
+        wil::com_ptr_nothrow<IUnknown> documentMgr;
+        wil::com_ptr_nothrow<IUnknown> previousFocusDocumentMgr;
+        wil::com_ptr_nothrow<IUnknown> context;
+        wil::com_ptr_nothrow<IUnknown> textStore;
+        std::weak_ptr<int> controlLifetime;
+        Control* control            = nullptr;
+        uint64_t transitionRevision = 0u;
+        DWORD clientId              = 0u;
+        bool active                 = false;
+    };
+    struct ImeSessionState final
+    {
+        std::vector<size_t> compositionClauseBoundaries = std::vector<size_t>(0u);
+        std::optional<size_t> compositionStartIndex;
+        std::optional<size_t> compositionEndIndex;
+        std::optional<size_t> conversionTargetStartIndex;
+        std::optional<size_t> conversionTargetEndIndex;
+        std::optional<size_t> compositionCursorIndex;
+        std::optional<TextInputState> baseState;
+        std::optional<std::wstring> previewText;
+        uint64_t revision        = 0u;
+        bool composing           = false;
+        bool cancelledUntilStart = false;
+        bool tsfComposing        = false;
+    };
+    TsfSessionState _tsfSession;
 #if DXUI_ENABLE_DIAGNOSTICS
     wil::com_ptr_nothrow<ITextStoreACP> _debugTextStoreLayoutObserver;
 #endif
-    DWORD _nativeTextInputTsfClientId              = 0u;
-    bool _nativeTextInputTsfActive                 = false;
-    uint64_t _nativeTextInputTsfTransitionRevision = 0u;
-    Control* _nativeTextInputTsfControl            = nullptr;
-    std::weak_ptr<int> _nativeTextInputTsfControlLifetime;
-    UINT_PTR _nativeTextStoreDispatchCookie     = 1u;
-    bool _nativeTextStoreNotificationPosted     = false;
-    bool _nativeTextInputImeComposing           = false;
-    bool _nativeTextInputImeCancelledUntilStart = false;
-    uint64_t _nativeTextInputImeRevision        = 0u;
-    bool _nativeTextInputTsfComposing           = false;
-    std::optional<size_t> _nativeTextInputCompositionStartIndex;
-    std::optional<size_t> _nativeTextInputCompositionEndIndex;
-    std::optional<size_t> _nativeTextInputConversionTargetStartIndex;
-    std::optional<size_t> _nativeTextInputConversionTargetEndIndex;
-    std::optional<size_t> _nativeTextInputCompositionCursorIndex;
-    std::vector<size_t> _nativeTextInputCompositionClauseBoundaries = std::vector<size_t>(0u);
-    std::optional<TextInputState> _nativeTextInputImeBaseState;
-    std::optional<std::wstring> _nativeTextInputImePreviewText;
+    UINT_PTR _nativeTextStoreDispatchCookie = 1u;
+    bool _nativeTextStoreNotificationPosted = false;
+    ImeSessionState _imeSession;
     std::optional<NativeTextInputImePayload> _debugNativeTextInputImePayload;
     NativeSystemCaret _nativeTextInputCaret;
     bool _nativeTextInputCaretRectValid      = false;
@@ -8325,7 +8501,30 @@ private:
     void FollowEmbeddedApplicationClock() const noexcept;
     std::optional<uint64_t> _animationClockForTest;
     bool _animationClockOwnsWakesForTest = false;
-    bool _animationSuspendedWhileHidden  = false;
+    enum class AnimationSuspendReason : uint8_t
+    {
+        None                     = 0u,
+        WindowHiddenOrIconic     = 1u << 0u,
+        AncestorHidden           = 1u << 1u,
+        NativePresentationHidden = 1u << 2u,
+        NativeRedrawSuppressed   = 1u << 3u,
+    };
+
+    [[nodiscard]] uint8_t GetAnimationSuspendReasons() const noexcept
+    {
+        uint8_t reasons = 0u;
+        if (_animationSuspendedWhileHidden)
+            reasons |= static_cast<uint8_t>(AnimationSuspendReason::WindowHiddenOrIconic);
+        if (_hiddenThroughAncestor)
+            reasons |= static_cast<uint8_t>(AnimationSuspendReason::AncestorHidden);
+        if (! _nativePresentationVisible)
+            reasons |= static_cast<uint8_t>(AnimationSuspendReason::NativePresentationHidden);
+        if (_nativeRedrawSuppressed)
+            reasons |= static_cast<uint8_t>(AnimationSuspendReason::NativeRedrawSuppressed);
+        return reasons;
+    }
+
+    bool _animationSuspendedWhileHidden = false;
     // Seen hidden only through an ancestor at a wake (W3.2 review): the first wake that finds the window visible again resumes
     // as a show does (the caret restarts, held deadlines are counted).
     bool _hiddenThroughAncestor     = false;

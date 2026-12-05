@@ -3885,6 +3885,37 @@ void TestTreeInitialActionReportsSelection()
             "the initial selection is reported once before invocation");
 }
 
+void TestTreeSetDelegateAndDisableSingleClickReleaseCapture()
+{
+    using namespace DxUi;
+
+    TreeSelectionFixture fixture(
+        {TreeItemData{.id = 10u, .text = L"Folder", .hasChildren = true, .expanded = false}, TreeItemData{.id = 20u, .text = L"File"}});
+    fixture.tree->SetInvokeOnSingleClick(true);
+    const std::optional<D2D1_RECT_F> row = fixture.tree->GetVisibleItemHitRect(0u);
+    Require(row.has_value(), "single-click fixture row has hit rect");
+    const TreeItemLayoutMetrics metrics = fixture.tree->GetItemLayoutMetrics(fixture.host, 0u);
+    const D2D1_POINT_2F point           = D2D1::Point2F(metrics.expanderRect.right + 6.0f, (row->top + row->bottom) * 0.5f);
+
+    // Case 1: SetDelegate clears armed single-click gesture and releases capture.
+    Require(fixture.tree->OnMouseDown(fixture.host, point, false, 0u) && fixture.host.GetCapturedControl() == fixture.tree,
+            "single-click arm acquires capture");
+    decltype(fixture.delegate) replacement;
+    fixture.tree->SetDelegate(&replacement);
+    Require(fixture.host.GetCapturedControl() == nullptr, "DXUI-SM-07 SetDelegate releases single-click capture");
+    static_cast<void>(fixture.tree->OnMouseUp(fixture.host, point, false, 0u));
+    Require(replacement.invokedCount == 0u && fixture.delegate.invokedCount == 0u, "DXUI-SM-07 SetDelegate prevents stale release invocation");
+
+    // Case 2: SetInvokeOnSingleClick(false) clears armed single-click gesture and releases capture.
+    fixture.tree->SetDelegate(&fixture.delegate);
+    Require(fixture.tree->OnMouseDown(fixture.host, point, false, 0u) && fixture.host.GetCapturedControl() == fixture.tree,
+            "single-click re-arms capture before disabling");
+    fixture.tree->SetInvokeOnSingleClick(false);
+    Require(fixture.host.GetCapturedControl() == nullptr, "DXUI-SM-07 SetInvokeOnSingleClick(false) releases capture");
+    static_cast<void>(fixture.tree->OnMouseUp(fixture.host, point, false, 0u));
+    Require(fixture.delegate.invokedCount == 0u, "DXUI-SM-07 disabling single-click prevents stale release invocation");
+}
+
 #include "Controls.Tests.TreeLookup.h"
 } // namespace
 
@@ -3899,6 +3930,7 @@ void RunTreeTests()
     DXUI_RUN_TEST(TestTreeClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestTreeRefreshTypeaheadAndWheelBoundaries);
     DXUI_RUN_TEST(TestTreeInitialActionReportsSelection);
+    DXUI_RUN_TEST(TestTreeSetDelegateAndDisableSingleClickReleaseCapture);
     DXUI_RUN_TEST(TestTreeExpansionAnimatesWhenTheDelegatePublishes);
     DXUI_RUN_TEST(TestTreeLargeExpansionSkipsAnimation);
     DXUI_RUN_TEST(TestTreeNominalTextBoxDrawsTheSamePixelsOnWindowHost);

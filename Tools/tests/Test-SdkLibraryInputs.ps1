@@ -171,6 +171,35 @@ Case 'foreign output roots cannot create SDK receipt folders' {
     Refuses {Remove-DxUiSdkLibraryReceipt $foreign x64}
     Require (-not(Test-Path (Join-Path $foreign '.build'))) 'SDK records initialized a foreign output root.'
 }
+Case 'SDK staging cleans temporary directories on failure and retries bounded sharing violations' {
+    $attempts=@{count=0}
+    $retried=& $sdkModule {param($Counter) Invoke-DxUiSdkTransientFileRetry {
+        $Counter.count+=1
+        if($Counter.count -lt 3){throw [IO.IOException]::new('synthetic sharing violation',-2147024864)}
+        'recovered'
+    } -MaxAttempts 4 -BaseDelayMs 1} $attempts
+    Require ($retried -ceq 'recovered' -and $attempts.count -eq 3) 'Transient sharing-violation helper did not retry and recover.'
+    $nonSharingAttempts=@{count=0}
+    Refuses {& $sdkModule {param($Counter) Invoke-DxUiSdkTransientFileRetry {
+        $Counter.count+=1
+        throw [IO.IOException]::new('non-sharing failure',-2147024894)
+    } -MaxAttempts 4 -BaseDelayMs 1} $nonSharingAttempts}
+    Require ($nonSharingAttempts.count -eq 1) 'Non-sharing IOException should not retry.'
+
+    FreshRecord
+    $transferDir=Export-DxUiSdkLibraryInputs $fixture x64 -RunId 456 -RunAttempt 1
+    $importRoot=Join-Path $fixture '.build/sdk-library-import'
+    if(Test-Path -LiteralPath $importRoot){[IO.Directory]::Delete($importRoot,$true)}
+    $profileLibPath=Join-Path $fixture '.build/x64/Release/DxUi.lib'
+    $libLock=[IO.File]::Open($profileLibPath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try{
+        Refuses {Import-DxUiSdkLibraryInputs $fixture x64 -Directory $transferDir -RunId 456 -RunAttempt 1}
+    }finally{
+        $libLock.Dispose()
+    }
+    $leftoverStaging=@(if(Test-Path -LiteralPath $importRoot){Get-ChildItem -LiteralPath $importRoot -Force})
+    Require ($leftoverStaging.Count -eq 0) 'Failed SDK import left behind a staging directory.'
+}
 Write-Host "SDK library inputs: $passed controls passed; synthetic metadata/files only; retained at $run"
 if($script:originalStateGetter){
     $performanceModule=& $sdkModule {$script:performance}

@@ -3949,6 +3949,40 @@ void TestLabelPaintSurvivesUnavailableFormatAndBrush()
     window.Host().SetRoot(nullptr);
 }
 
+void TestTabControlDragReorderClearsPreDragPressState()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    auto root  = std::make_unique<Panel>();
+    auto* tabs = root->AddChild<TabControl>();
+    tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 180.0f));
+    tabs->AddTab<Panel>(L"Alpha");
+    tabs->AddTab<Panel>(L"Bravo");
+    tabs->AddTab<Panel>(L"Charlie");
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 180.0f));
+    host.SetRoot(std::move(root));
+    tabs->SetSelectedIndex(2u);
+
+    size_t selectionChanges = 0u;
+    tabs->SetOnSelectionChanged([&](size_t) noexcept { ++selectionChanges; });
+
+    const D2D1_RECT_F first  = tabs->DebugGetTabRect(0u);
+    const D2D1_RECT_F second = tabs->DebugGetTabRect(1u);
+    const float y            = (first.top + first.bottom) * 0.5f;
+    const D2D1_POINT_2F from = D2D1::Point2F((first.left + first.right) * 0.5f, y);
+    const D2D1_POINT_2F over = D2D1::Point2F(second.right - 2.0f, y);
+
+    Require(tabs->OnMouseDown(host, from, false, 0u) && selectionChanges == 1u && tabs->GetSelectedIndex() == 0u, "pressing tab 0 selects Alpha once");
+    Require(tabs->OnMouseMove(host, over, 0u), "dragging across tab 1 midpoint reorders Alpha past Bravo");
+    Require(tabs->GetTabTitle(1u) == L"Alpha" && tabs->GetSelectedIndex() == 1u, "Alpha moved to slot 1 and remains selected");
+
+    // Releasing inside slot 0 (which now holds Bravo) must NOT re-select the pre-drag pressed slot 0.
+    static_cast<void>(tabs->OnMouseUp(host, from, false, 0u));
+    Require(tabs->GetSelectedIndex() == 1u && tabs->GetTabTitle(1u) == L"Alpha" && selectionChanges == 1u,
+            "DXUI-SM-07 drag reorder clears pre-drag press state before release");
+}
+
 } // namespace
 
 void RunControlTests()
@@ -4024,6 +4058,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlContainsThrowingCallbacks);
     DXUI_RUN_TEST(TestTabControlReorderingPolicyPreservesStableHostIndices);
     DXUI_RUN_TEST(TestTabControlReorderingReportsStableMove);
+    DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);
     DXUI_RUN_TEST(TestMenuBarActivationCanReplaceRootSafely);

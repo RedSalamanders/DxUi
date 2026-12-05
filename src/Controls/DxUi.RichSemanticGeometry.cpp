@@ -19,6 +19,7 @@
 #include <shlwapi.h>
 #include <stdexcept>
 #include <tuple>
+#include <variant>
 #include <wil/resource.h>
 #include <wil/result.h>
 // Windows SDK WRL owns its interlocked/volatile implementation and target semantics.
@@ -299,89 +300,148 @@ struct NativeImagePlacement
         std::shared_ptr<PreparedMath> label;
         bool ready{};
     };
+    struct RasterPlacementState
+    {
+        std::shared_ptr<const RichImage> pixels;
+        wil::com_ptr<ID2D1Bitmap> bitmap;
+        unsigned imageWidth{}, imageHeight{};
+        UINT32 uploadedX{}, uploadedY{}; // Staging only; never published partially.
+    };
+    struct SvgPlacementState
+    {
+        std::shared_ptr<const RichImage> pixels;
+        wil::com_ptr<ID2D1Bitmap> bitmap;
+        wil::com_ptr<ID2D1SvgDocument> svgDocument;
+        wil::com_ptr<ID2D1Bitmap1> svgTarget;
+        std::size_t svgElements{}; // SvgElementEstimate of this SVG, for the strip plan of each turn (PlanSvgStrips).
+        unsigned imageWidth{}, imageHeight{};
+        UINT32 uploadedX{}, uploadedY{}; // Staging only; never published partially.
+        UINT32 svgWidth{}, svgHeight{};
+    };
+    struct MathPlacementState
+    {
+        std::shared_ptr<PreparedMath> math;
+        std::shared_ptr<PreparedMath> tag;
+        std::shared_ptr<std::vector<RowTag>> rowTags;
+        std::shared_ptr<NativeColorPalette> mathPalette;
+        // A formula's content key (W2.3): the exact source its expression was parsed from (a view of its element's name, valid
+        // while the owning document lives), the font size it was prepared at and display mode. Every other input of a prepared
+        // formula is a geometry-wide option, a factory or a target that the carry checks before it reads this generation.
+        std::wstring_view mathSource;
+        float mathFont{}, mathCaretTop{}, tagScale{1.f};
+        bool mathDisplay{}, bodyReady{}, tagReady{}, hasMathCaret{};
+    };
+
+    static D2D1_SIZE_F ImageSize(const RichImage& image, unsigned imageWidth, unsigned imageHeight) noexcept
+    {
+        const float width = static_cast<float>(image.Width()), height = static_cast<float>(image.Height());
+        if (imageWidth && imageHeight)
+            return D2D1::SizeF(static_cast<float>(imageWidth), static_cast<float>(imageHeight));
+        if (imageWidth)
+            return D2D1::SizeF(static_cast<float>(imageWidth), height * static_cast<float>(imageWidth) / width);
+        if (imageHeight)
+            return D2D1::SizeF(width * static_cast<float>(imageHeight) / height, static_cast<float>(imageHeight));
+        return D2D1::SizeF(width, height);
+    }
+
+    RasterPlacementState* AsRaster() noexcept
+    {
+        return std::get_if<RasterPlacementState>(&payload);
+    }
+    const RasterPlacementState* AsRaster() const noexcept
+    {
+        return std::get_if<RasterPlacementState>(&payload);
+    }
+    SvgPlacementState* AsSvg() noexcept
+    {
+        return std::get_if<SvgPlacementState>(&payload);
+    }
+    const SvgPlacementState* AsSvg() const noexcept
+    {
+        return std::get_if<SvgPlacementState>(&payload);
+    }
+    MathPlacementState* AsMath() noexcept
+    {
+        return std::get_if<MathPlacementState>(&payload);
+    }
+    const MathPlacementState* AsMath() const noexcept
+    {
+        return std::get_if<MathPlacementState>(&payload);
+    }
+    ID2D1Bitmap* Bitmap() const noexcept
+    {
+        if (const auto* raster = AsRaster())
+            return raster->bitmap.get();
+        if (const auto* svg = AsSvg())
+            return svg->bitmap.get();
+        return nullptr;
+    }
+
     std::size_t element{};
     MarkdownRange display;
-    std::shared_ptr<const RichImage> pixels;
-    wil::com_ptr<ID2D1Bitmap> bitmap;
-    wil::com_ptr<ID2D1SvgDocument> svgDocument;
-    wil::com_ptr<ID2D1Bitmap1> svgTarget;
-    std::shared_ptr<PreparedMath> math;
-    std::shared_ptr<PreparedMath> tag;
-    std::shared_ptr<std::vector<RowTag>> rowTags;
-    std::shared_ptr<NativeColorPalette> mathPalette;
-    // A formula's content key (W2.3): the exact source its expression was parsed from (a view of its element's name, valid
-    // while the owning document lives), the font size it was prepared at and display mode. Every other input of a prepared
-    // formula is a geometry-wide option, a factory or a target that the carry checks before it reads this generation.
-    std::wstring_view mathSource;
-    float mathFont{};
-    bool mathDisplay{};
-    bool bodyReady{}, tagReady{};
-    float tagScale{1.f};
-    unsigned imageWidth{}, imageHeight{};
+    std::variant<std::monostate, RasterPlacementState, SvgPlacementState, MathPlacementState> payload;
+    D2D1_RECT_F bounds{};
+    const SemanticBox* owner{};
+    float caretHeight{};
+
     D2D1_SIZE_F Size() const noexcept
     {
-        if (! math)
+        if (const auto* raster = AsRaster())
+            return ImageSize(*raster->pixels, raster->imageWidth, raster->imageHeight);
+        if (const auto* svg = AsSvg())
+            return ImageSize(*svg->pixels, svg->imageWidth, svg->imageHeight);
+        if (const auto* m = AsMath())
         {
-            const float width = static_cast<float>(pixels->Width()), height = static_cast<float>(pixels->Height());
-            if (imageWidth && imageHeight)
-                return D2D1::SizeF(static_cast<float>(imageWidth), static_cast<float>(imageHeight));
-            if (imageWidth)
-                return D2D1::SizeF(static_cast<float>(imageWidth), height * static_cast<float>(imageWidth) / width);
-            if (imageHeight)
-                return D2D1::SizeF(width * static_cast<float>(imageHeight) / height, static_cast<float>(imageHeight));
-            return D2D1::SizeF(width, height);
-        }
-        if (! tag && ! rowTags)
-            return math->Size();
-        if (rowTags)
-        {
-            const auto body = math->Size();
-            float maxWidth{}, top{}, bottom = body.height;
-            const auto& anchors = math->RowTags();
-            for (std::size_t i = 0u; i < rowTags->size(); ++i)
+            if (! m->tag && ! m->rowTags)
+                return m->math->Size();
+            if (m->rowTags)
             {
-                if (! (*rowTags)[i].label || ! (*rowTags)[i].ready)
-                    continue;
-                const auto label = (*rowTags)[i].label->Size();
-                maxWidth         = std::max(maxWidth, label.width);
-                top              = std::min(top, anchors[i].baseline - (*rowTags)[i].label->Baseline());
-                bottom           = std::max(bottom, anchors[i].baseline + label.height - (*rowTags)[i].label->Baseline());
+                const auto body = m->math->Size();
+                float maxWidth{}, top{}, bottom = body.height;
+                const auto& anchors = m->math->RowTags();
+                for (std::size_t i = 0u; i < m->rowTags->size(); ++i)
+                {
+                    if (! (*m->rowTags)[i].label || ! (*m->rowTags)[i].ready)
+                        continue;
+                    const auto label = (*m->rowTags)[i].label->Size();
+                    maxWidth         = std::max(maxWidth, label.width);
+                    top              = std::min(top, anchors[i].baseline - (*m->rowTags)[i].label->Baseline());
+                    bottom           = std::max(bottom, anchors[i].baseline + label.height - (*m->rowTags)[i].label->Baseline());
+                }
+                return D2D1::SizeF(body.width + 2.f * (maxWidth + 8.f), bottom - top);
             }
-            return D2D1::SizeF(body.width + 2.f * (maxWidth + 8.f), bottom - top);
+            const auto body = m->math->Size(), label = m->tag->Size();
+            const float baseline = std::max(m->math->Baseline(), m->tag->Baseline());
+            return D2D1::SizeF(body.width + 2.f * (label.width + 8.f),
+                               baseline + std::max(body.height - m->math->Baseline(), label.height - m->tag->Baseline()));
         }
-        const auto body = math->Size(), label = tag->Size();
-        const float baseline = std::max(math->Baseline(), tag->Baseline());
-        return D2D1::SizeF(body.width + 2.f * (label.width + 8.f), baseline + std::max(body.height - math->Baseline(), label.height - tag->Baseline()));
+        return {};
     }
     float Baseline() const noexcept
     {
-        if (! math)
+        const auto* m = AsMath();
+        if (! m)
             return Size().height;
-        if (tag)
-            return std::max(math->Baseline(), tag->Baseline());
+        if (m->tag)
+            return std::max(m->math->Baseline(), m->tag->Baseline());
         float top{};
-        const auto& anchors = math->RowTags();
-        if (rowTags)
-            for (std::size_t i = 0u; i < rowTags->size(); ++i)
-                if ((*rowTags)[i].label && (*rowTags)[i].ready)
-                    top = std::min(top, anchors[i].baseline - (*rowTags)[i].label->Baseline());
-        return math->Baseline() - top;
+        const auto& anchors = m->math->RowTags();
+        if (m->rowTags)
+            for (std::size_t i = 0u; i < m->rowTags->size(); ++i)
+                if ((*m->rowTags)[i].label && (*m->rowTags)[i].ready)
+                    top = std::min(top, anchors[i].baseline - (*m->rowTags)[i].label->Baseline());
+        return m->math->Baseline() - top;
     }
     bool HasTags() const noexcept
     {
-        return tag || static_cast<bool>(rowTags);
+        const auto* m = AsMath();
+        return m && (m->tag || static_cast<bool>(m->rowTags));
     }
     bool TagsReady() const noexcept
     {
-        return (! tag || tagReady) && (! rowTags || std::ranges::all_of(*rowTags, [](const RowTag& row) { return row.ready; }));
+        const auto* m = AsMath();
+        return m && (! m->tag || m->tagReady) && (! m->rowTags || std::ranges::all_of(*m->rowTags, [](const RowTag& row) { return row.ready; }));
     }
-    D2D1_RECT_F bounds{};
-    const SemanticBox* owner{};
-    float caretHeight{}, mathCaretTop{};
-    bool hasMathCaret{};
-    UINT32 uploadedX{}, uploadedY{}; // Staging only; never published partially.
-    UINT32 svgWidth{}, svgHeight{};
-    std::size_t svgElements{}; // SvgElementEstimate of this SVG, for the strip plan of each turn (PlanSvgStrips).
 };
 #pragma warning(pop)
 struct NativeImageGeometry
@@ -408,41 +468,57 @@ struct NativeImageGeometry
             const auto& resource = resources.placements[index];
             if (! resource.image || resource.element >= document.Elements().size() || document.Elements()[resource.element].role != SemanticRole::Image)
                 Failure::FailContract(E_INVALIDARG);
-            auto& placement       = placements[index];
-            placement.element     = resource.element;
-            placement.display     = document.Elements()[resource.element].display;
-            placement.pixels      = resource.image;
-            placement.imageWidth  = document.Elements()[resource.element].imageWidth;
-            placement.imageHeight = document.Elements()[resource.element].imageHeight;
-            if (resource.image->SvgBytes().empty() && previous)
+            auto& placement        = placements[index];
+            placement.element      = resource.element;
+            placement.display      = document.Elements()[resource.element].display;
+            const auto imageWidth  = document.Elements()[resource.element].imageWidth;
+            const auto imageHeight = document.Elements()[resource.element].imageHeight;
+            if (resource.image->SvgBytes().empty())
             {
-                const auto priorRaster =
-                    std::ranges::find_if(previous->placements, [&](const auto& prior) { return prior.pixels == placement.pixels && prior.bitmap; });
-                if (priorRaster != previous->placements.end())
+                auto& raster       = placement.payload.emplace<NativeImagePlacement::RasterPlacementState>();
+                raster.pixels      = resource.image;
+                raster.imageWidth  = imageWidth;
+                raster.imageHeight = imageHeight;
+                if (previous)
                 {
-                    placement.bitmap    = priorRaster->bitmap;
-                    placement.uploadedY = placement.pixels->Height();
+                    const auto priorRaster = std::ranges::find_if(previous->placements,
+                                                                  [&](const auto& prior)
+                    {
+                        const auto* r = prior.AsRaster();
+                        return r && r->pixels == raster.pixels && r->bitmap;
+                    });
+                    if (priorRaster != previous->placements.end())
+                    {
+                        raster.bitmap    = priorRaster->AsRaster()->bitmap;
+                        raster.uploadedY = raster.pixels->Height();
+                    }
                 }
             }
-            if (! resource.image->SvgBytes().empty())
+            else
             {
-                const auto size        = placement.Size();
+                auto& svg              = placement.payload.emplace<NativeImagePlacement::SvgPlacementState>();
+                svg.pixels             = resource.image;
+                svg.imageWidth         = imageWidth;
+                svg.imageHeight        = imageHeight;
+                const auto size        = NativeImagePlacement::ImageSize(*resource.image, imageWidth, imageHeight);
                 const auto scale       = std::min(1.f, options.widthDip / size.width) * options.dpi / 96.f;
                 const auto rasterWidth = std::ceil(size.width * scale), rasterHeight = std::ceil(size.height * scale);
                 if (std::isfinite(rasterWidth) && std::isfinite(rasterHeight) && rasterWidth >= 1.f && rasterHeight >= 1.f &&
                     rasterWidth <= RichImage::MaximumDimension && rasterHeight <= RichImage::MaximumDimension &&
                     rasterWidth * rasterHeight <= RichImage::MaximumPixels)
                 {
-                    placement.svgWidth  = static_cast<UINT32>(rasterWidth);
-                    placement.svgHeight = static_cast<UINT32>(rasterHeight);
+                    svg.svgWidth  = static_cast<UINT32>(rasterWidth);
+                    svg.svgHeight = static_cast<UINT32>(rasterHeight);
                     if (previous)
                     {
-                        const auto priorRaster = std::ranges::find_if(previous->placements, [&](const auto& prior) {
-                            return prior.pixels == placement.pixels && prior.svgWidth == placement.svgWidth && prior.svgHeight == placement.svgHeight &&
-                                   prior.bitmap;
+                        const auto priorSvg = std::ranges::find_if(previous->placements,
+                                                                   [&](const auto& prior)
+                        {
+                            const auto* s = prior.AsSvg();
+                            return s && s->pixels == svg.pixels && s->svgWidth == svg.svgWidth && s->svgHeight == svg.svgHeight && s->bitmap;
                         });
-                        if (priorRaster != previous->placements.end())
-                            placement.bitmap = priorRaster->bitmap;
+                        if (priorSvg != previous->placements.end())
+                            svg.bitmap = priorSvg->AsSvg()->bitmap;
                     }
                 }
             }
@@ -468,8 +544,9 @@ struct NativeImageGeometry
             auto& placement       = placements[resources.placements.size() + index];
             placement.element     = maths[index].element;
             placement.display     = document.Elements()[placement.element].display;
-            placement.mathSource  = document.Elements()[placement.element].name;
-            placement.mathDisplay = maths[index].display;
+            auto& mathState       = placement.payload.emplace<NativeImagePlacement::MathPlacementState>();
+            mathState.mathSource  = document.Elements()[placement.element].name;
+            mathState.mathDisplay = maths[index].display;
             float font            = options.fontSizeDip;
             const auto runs       = document.Runs();
             const auto run        = std::upper_bound(
@@ -494,32 +571,34 @@ struct NativeImageGeometry
             // affected formula is known. Bounded AST validation can still
             // reject this formula as a local geometry-capacity failure.
             {
-                placement.mathFont = font;
+                mathState.mathFont = font;
                 // W2.3: carry a finished formula of the previous publication by content, not by element index, so that an
                 // edit elsewhere (a block inserted before it included) reuses it. The caller passes `previous` only for
                 // the same factory, target, resource epochs and options (width aside), which cover every other input.
                 for (std::size_t prior = 0u; prior < claimed.size(); ++prior)
                 {
-                    const auto& candidate = previous->placements[prior];
+                    const auto* candidate = previous->placements[prior].AsMath();
+                    if (! candidate)
+                        continue;
 #if DXUI_ENABLE_DIAGNOSTICS
-                    const bool sameSource = testRichMathCarryIgnoresSource || candidate.mathSource == placement.mathSource;
+                    const bool sameSource = testRichMathCarryIgnoresSource || candidate->mathSource == mathState.mathSource;
 #else
-                    const bool sameSource = candidate.mathSource == placement.mathSource;
+                    const bool sameSource = candidate->mathSource == mathState.mathSource;
 #endif
-                    if (claimed[prior] || ! candidate.math || ! candidate.bodyReady || ! candidate.TagsReady() ||
-                        (! candidate.math->Colors().empty() && (! candidate.mathPalette || ! candidate.mathPalette->Ready())) ||
-                        candidate.mathDisplay != placement.mathDisplay || candidate.mathFont != font || ! sameSource)
+                    if (claimed[prior] || ! candidate->math || ! candidate->bodyReady || ! previous->placements[prior].TagsReady() ||
+                        (! candidate->math->Colors().empty() && (! candidate->mathPalette || ! candidate->mathPalette->Ready())) ||
+                        candidate->mathDisplay != mathState.mathDisplay || candidate->mathFont != font || ! sameSource)
                         continue;
                     claimed[prior]        = 1u;
-                    placement.math        = candidate.math;
-                    placement.tag         = candidate.tag;
-                    placement.rowTags     = candidate.rowTags;
-                    placement.mathPalette = candidate.mathPalette;
-                    placement.bodyReady   = candidate.bodyReady;
-                    placement.tagReady    = candidate.tagReady;
+                    mathState.math        = candidate->math;
+                    mathState.tag         = candidate->tag;
+                    mathState.rowTags     = candidate->rowTags;
+                    mathState.mathPalette = candidate->mathPalette;
+                    mathState.bodyReady   = candidate->bodyReady;
+                    mathState.tagReady    = candidate->tagReady;
                     break;
                 }
-                if (! placement.math)
+                if (! mathState.math)
                 {
                     const auto& expression = maths[index].expression;
                     const bool tagged      = expression->root.kind == MathKind::Style && expression->root.text == L"tag";
@@ -528,6 +607,7 @@ struct NativeImageGeometry
                                     ! PreparedMath::CanPrepareSyntax(expression->root.children[1u], false))) ||
                         (! tagged && ! PreparedMath::CanPrepareSyntax(expression->root, maths[index].display)))
                     {
+                        placement.payload.emplace<std::monostate>();
                         rejected.push_back({placement.element, NativeFallbackReason::Capacity});
                         continue;
                     }
@@ -539,22 +619,22 @@ struct NativeImageGeometry
                         const std::wstring empty(0u, L' ');
                         const auto body  = std::make_shared<const MathExpression>(expression->root.children[0], empty);
                         const auto label = std::make_shared<const MathExpression>(expression->root.children[1], empty);
-                        placement.math =
+                        mathState.math =
                             std::make_shared<PreparedMath>(write, body, font * 1.15f, true, constants, options.dpi, textFormats, options.mathAbsoluteUnitScale);
-                        placement.tag = std::make_shared<PreparedMath>(
-                            write, label, font * 1.15f, false, placement.math.get(), options.dpi, textFormats, options.mathAbsoluteUnitScale);
+                        mathState.tag = std::make_shared<PreparedMath>(
+                            write, label, font * 1.15f, false, mathState.math.get(), options.dpi, textFormats, options.mathAbsoluteUnitScale);
                     }
                     else
-                        placement.math = std::make_shared<PreparedMath>(
+                        mathState.math = std::make_shared<PreparedMath>(
                             write, expression, font * 1.15f, maths[index].display, constants, options.dpi, textFormats, options.mathAbsoluteUnitScale);
-                    if (! placement.math->RowTags().empty())
-                        placement.rowTags = std::make_shared<std::vector<NativeImagePlacement::RowTag>>(placement.math->RowTags().size());
+                    if (! mathState.math->RowTags().empty())
+                        mathState.rowTags = std::make_shared<std::vector<NativeImagePlacement::RowTag>>(mathState.math->RowTags().size());
                 }
                 if (! constants)
-                    constants = placement.math.get();
+                    constants = mathState.math.get();
             }
         }
-        std::erase_if(placements, [](const auto& placement) { return ! placement.math && ! placement.pixels; });
+        std::erase_if(placements, [](const auto& placement) { return std::holds_alternative<std::monostate>(placement.payload); });
         std::ranges::sort(placements, {}, &NativeImagePlacement::element);
     }
     std::vector<NativeImagePlacement> placements;
@@ -578,38 +658,47 @@ struct NativeImageGeometry
     // `maximumBytes` is what this turn has left of its upload budget and `turnBytes` the whole of it.
     UploadProgress PrepareOne(std::size_t index, ID2D1RenderTarget* target, std::size_t maximumBytes, std::size_t turnBytes)
     {
-        auto& placement = placements[index];
-        if (std::ranges::find(unsupportedPixels, placement.pixels.get()) != unsupportedPixels.end())
+        auto& placement            = placements[index];
+        auto* svg                  = placement.AsSvg();
+        auto* raster               = placement.AsRaster();
+        const RichImage* pixelsPtr = svg ? svg->pixels.get() : raster ? raster->pixels.get() : nullptr;
+        if (! pixelsPtr)
+            Failure::FailContract(E_UNEXPECTED);
+        if (std::ranges::find(unsupportedPixels, pixelsPtr) != unsupportedPixels.end())
             return {true, false, true, 0u};
         const auto reject = [&]
         {
-            unsupportedPixels.push_back(placement.pixels.get());
+            unsupportedPixels.push_back(pixelsPtr);
             Debug::Warning(L"DxUi: image upload is unsupported by this target; the image alternative is retained.");
             return UploadProgress{true, true, true, 0u};
         };
-        const auto width = placement.pixels->Width(), height = placement.pixels->Height();
-        if (! placement.pixels->SvgBytes().empty())
+        const auto width = pixelsPtr->Width(), height = pixelsPtr->Height();
+        if (svg)
         {
 #if DXUI_ENABLE_DIAGNOSTICS
             if (testRichSvgTargetUnsupported)
                 return reject();
 #endif
-            if (! placement.svgWidth || ! placement.svgHeight)
+            if (! svg->svgWidth || ! svg->svgHeight)
                 return {true, true, true, 0u};
-            if (! placement.svgTarget)
+            if (! svg->svgTarget)
             {
-                const auto found = std::find_if(placements.begin(), placements.begin() + static_cast<std::ptrdiff_t>(index), [&](const auto& prior) {
-                    return prior.pixels == placement.pixels && prior.svgWidth == placement.svgWidth && prior.svgHeight == placement.svgHeight;
+                const auto found = std::find_if(placements.begin(),
+                                                placements.begin() + static_cast<std::ptrdiff_t>(index),
+                                                [&](const auto& prior)
+                {
+                    const auto* priorSvg = prior.AsSvg();
+                    return priorSvg && priorSvg->pixels == svg->pixels && priorSvg->svgWidth == svg->svgWidth && priorSvg->svgHeight == svg->svgHeight;
                 });
                 if (found != placements.begin() + static_cast<std::ptrdiff_t>(index))
                 {
-                    placement.bitmap = found->bitmap;
+                    svg->bitmap = found->AsSvg()->bitmap;
                     return {true, false, false, 0u};
                 }
-                const auto pixelBytes = static_cast<std::size_t>(placement.svgWidth) * placement.svgHeight * 4u;
+                const auto pixelBytes = static_cast<std::size_t>(svg->svgWidth) * svg->svgHeight * 4u;
                 if (pixelBytes > RichImageResources::MaximumDecodedBytes - retainedImageBytes)
                     return {true, true, true, 0u};
-                if (placement.bitmap)
+                if (svg->bitmap)
                 {
                     retainedImageBytes += pixelBytes;
                     return {true, false, false, 0u};
@@ -642,13 +731,13 @@ struct NativeImageGeometry
                     svgCapable->SetDpi(96.f, 96.f);
                     svgContext = std::move(svgCapable);
                 }
-                const auto bytes = placement.pixels->SvgBytes();
+                const auto bytes = svg->pixels->SvgBytes();
                 wil::com_ptr<IStream> stream;
                 stream.attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<UINT>(bytes.size())));
                 if (! stream)
                     return {false, true, false, 0u, E_OUTOFMEMORY};
-                const auto create = svgContext->CreateSvgDocument(
-                    stream.get(), D2D1::SizeF(static_cast<float>(width), static_cast<float>(height)), placement.svgDocument.put());
+                const auto create =
+                    svgContext->CreateSvgDocument(stream.get(), D2D1::SizeF(static_cast<float>(width), static_cast<float>(height)), svg->svgDocument.put());
                 const bool deviceLoss = create == D2DERR_RECREATE_TARGET || create == DXGI_ERROR_DEVICE_REMOVED || create == DXGI_ERROR_DEVICE_RESET ||
                                         create == DXGI_ERROR_DEVICE_HUNG || create == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
                 if (FAILED(create) && create != E_OUTOFMEMORY && ! deviceLoss)
@@ -658,35 +747,35 @@ struct NativeImageGeometry
                 const auto properties = D2D1::BitmapProperties1(
                     D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
                 const auto bitmapResult =
-                    CountedCreateBitmap(svgContext, D2D1::SizeU(placement.svgWidth, placement.svgHeight), nullptr, 0u, &properties, placement.svgTarget.put());
+                    CountedCreateBitmap(svgContext, D2D1::SizeU(svg->svgWidth, svg->svgHeight), nullptr, 0u, &properties, svg->svgTarget.put());
                 if (bitmapResult == E_NOTIMPL || bitmapResult == D2DERR_UNSUPPORTED_OPERATION)
                     return reject();
                 if (FAILED(bitmapResult))
                     return {false, true, false, 0u, bitmapResult};
                 retainedImageBytes += pixelBytes;
-                placement.svgElements = SvgElementEstimate(bytes);
+                svg->svgElements = SvgElementEstimate(bytes);
             }
             // The strip is planned again at every turn from that turn's whole budget (PlanSvgStrips), so it never exceeds the
             // budget of the turn that draws it, whatever the budgets of the turns before it. One that fits this turn's whole
             // budget but not what the turn has left waits for the next turn, which has the whole of it.
-            const auto plan    = PlanSvgStrips(placement.svgWidth, placement.svgHeight, placement.svgElements, turnBytes);
-            const auto columns = std::min(placement.svgWidth - placement.uploadedX, plan.columns);
-            const auto rows = placement.uploadedX == 0u && columns == placement.svgWidth ? std::min(placement.svgHeight - placement.uploadedY, plan.rows) : 1u;
+            const auto plan    = PlanSvgStrips(svg->svgWidth, svg->svgHeight, svg->svgElements, turnBytes);
+            const auto columns = std::min(svg->svgWidth - svg->uploadedX, plan.columns);
+            const auto rows    = svg->uploadedX == 0u && columns == svg->svgWidth ? std::min(svg->svgHeight - svg->uploadedY, plan.rows) : 1u;
             if (static_cast<std::size_t>(columns) * rows * 4u > maximumBytes)
                 return {false, true, false, 0u};
             auto* context = svgContext.get();
-            context->SetTarget(placement.svgTarget.get());
+            context->SetTarget(svg->svgTarget.get());
             context->BeginDraw();
             context->SetTransform(D2D1::Matrix3x2F::Identity());
-            context->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(placement.uploadedX),
-                                                     static_cast<float>(placement.uploadedY),
-                                                     static_cast<float>(placement.uploadedX + columns),
-                                                     static_cast<float>(placement.uploadedY + rows)),
+            context->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(svg->uploadedX),
+                                                     static_cast<float>(svg->uploadedY),
+                                                     static_cast<float>(svg->uploadedX + columns),
+                                                     static_cast<float>(svg->uploadedY + rows)),
                                          D2D1_ANTIALIAS_MODE_ALIASED);
             context->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
-            context->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(placement.svgWidth) / static_cast<float>(width),
-                                                          static_cast<float>(placement.svgHeight) / static_cast<float>(height)));
-            context->DrawSvgDocument(placement.svgDocument.get());
+            context->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(svg->svgWidth) / static_cast<float>(width),
+                                                          static_cast<float>(svg->svgHeight) / static_cast<float>(height)));
+            context->DrawSvgDocument(svg->svgDocument.get());
             context->PopAxisAlignedClip();
             const HRESULT endDrawResult = DxUi::Detail::EndDrawNative(context);
             if (FAILED(endDrawResult))
@@ -695,32 +784,36 @@ struct NativeImageGeometry
             ++testRichSvgRasterizations;
 #endif
             ++DxUi::Detail::Work().rich.svgRasterizations;
-            placement.uploadedX += columns;
-            if (placement.uploadedX == placement.svgWidth)
+            svg->uploadedX += columns;
+            if (svg->uploadedX == svg->svgWidth)
             {
-                placement.uploadedX = 0u;
-                placement.uploadedY += rows;
+                svg->uploadedX = 0u;
+                svg->uploadedY += rows;
             }
-            const bool complete = placement.uploadedY == placement.svgHeight;
+            const bool complete = svg->uploadedY == svg->svgHeight;
             if (complete)
             {
                 context->SetTarget(nullptr);
-                placement.bitmap = placement.svgTarget.get();
-                placement.svgTarget.reset();
-                placement.svgDocument.reset();
+                svg->bitmap = svg->svgTarget.get();
+                svg->svgTarget.reset();
+                svg->svgDocument.reset();
             }
             return {complete, true, false, static_cast<std::size_t>(columns) * rows * 4u};
         }
-        if (placement.bitmap && placement.uploadedY == height)
+        if (raster->bitmap && raster->uploadedY == height)
             return {true, false, false, 0u};
-        if (! placement.bitmap)
+        if (! raster->bitmap)
         {
-            const auto found = std::find_if(placements.begin(), placements.begin() + static_cast<std::ptrdiff_t>(index), [&](const auto& prior) {
-                return prior.pixels == placement.pixels;
+            const auto found = std::find_if(placements.begin(),
+                                            placements.begin() + static_cast<std::ptrdiff_t>(index),
+                                            [&](const auto& prior)
+            {
+                const auto* priorRaster = prior.AsRaster();
+                return priorRaster && priorRaster->pixels == raster->pixels;
             });
             if (found != placements.begin() + static_cast<std::ptrdiff_t>(index))
             {
-                placement.bitmap = found->bitmap;
+                raster->bitmap = found->AsRaster()->bitmap;
                 return {true, false, false, 0u};
             }
             const auto bytes      = static_cast<std::size_t>(width) * height * 4u;
@@ -728,10 +821,10 @@ struct NativeImageGeometry
             const auto properties = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
             const auto result     = UploadImageBitmap(target,
                                                       D2D1::SizeU(width, height),
-                                                      whole ? placement.pixels->Pixels().data() : nullptr,
-                                                      whole ? placement.pixels->Stride() : 0u,
+                                                      whole ? raster->pixels->Pixels().data() : nullptr,
+                                                      whole ? raster->pixels->Stride() : 0u,
                                                       properties,
-                                                      placement.bitmap.put());
+                                                      raster->bitmap.put());
             if (result == D2DERR_UNSUPPORTED_OPERATION)
                 return reject();
             if (FAILED(result))
@@ -739,26 +832,25 @@ struct NativeImageGeometry
             if (whole)
                 return {true, true, false, bytes};
         }
-        const auto columns = static_cast<UINT32>(std::min(static_cast<std::size_t>(width - placement.uploadedX), maximumBytes / 4u));
+        const auto columns = static_cast<UINT32>(std::min(static_cast<std::size_t>(width - raster->uploadedX), maximumBytes / 4u));
         const auto rows =
-            placement.uploadedX == 0u && columns == width
-                ? static_cast<UINT32>(std::min(static_cast<std::size_t>(height - placement.uploadedY), maximumBytes / (static_cast<std::size_t>(width) * 4u)))
+            raster->uploadedX == 0u && columns == width
+                ? static_cast<UINT32>(std::min(static_cast<std::size_t>(height - raster->uploadedY), maximumBytes / (static_cast<std::size_t>(width) * 4u)))
                 : 1u;
-        const D2D1_RECT_U rectangle{placement.uploadedX, placement.uploadedY, placement.uploadedX + columns, placement.uploadedY + rows};
-        const auto* pixels =
-            placement.pixels->Pixels().data() + static_cast<std::size_t>(placement.uploadedY) * placement.pixels->Stride() + placement.uploadedX * 4u;
-        const auto result = CopyImageBitmap(placement.bitmap.get(), rectangle, pixels, placement.pixels->Stride());
+        const D2D1_RECT_U rectangle{raster->uploadedX, raster->uploadedY, raster->uploadedX + columns, raster->uploadedY + rows};
+        const auto* pixels = raster->pixels->Pixels().data() + static_cast<std::size_t>(raster->uploadedY) * raster->pixels->Stride() + raster->uploadedX * 4u;
+        const auto result  = CopyImageBitmap(raster->bitmap.get(), rectangle, pixels, raster->pixels->Stride());
         if (result == D2DERR_UNSUPPORTED_OPERATION)
             return reject();
         if (FAILED(result))
             return {false, true, false, 0u, result};
-        placement.uploadedX += columns;
-        if (placement.uploadedX == width)
+        raster->uploadedX += columns;
+        if (raster->uploadedX == width)
         {
-            placement.uploadedX = 0u;
-            placement.uploadedY += rows;
+            raster->uploadedX = 0u;
+            raster->uploadedY += rows;
         }
-        return {placement.uploadedY == height, true, false, static_cast<std::size_t>(columns) * rows * 4u};
+        return {raster->uploadedY == height, true, false, static_cast<std::size_t>(columns) * rows * 4u};
     }
     enum class MathProgress
     {
@@ -773,48 +865,51 @@ struct NativeImageGeometry
     {
         {
             auto& placement = placements[index];
-            if (! placement.bodyReady)
+            auto* m         = placement.AsMath();
+            if (! m)
+                Failure::FailContract(E_UNEXPECTED);
+            if (! m->bodyReady)
             {
-                const auto advance = placement.math->TryAdvance();
+                const auto advance = m->math->TryAdvance();
                 if (advance == PreparedMath::AdvanceResult::Failed)
                 {
-                    nativeResult = placement.math->Result();
+                    nativeResult = m->math->Result();
                     return nativeResult == DWRITE_E_UNSUPPORTEDOPERATION ? MathProgress::Unsupported : MathProgress::Failed;
                 }
                 if (advance == PreparedMath::AdvanceResult::Capacity)
                     return MathProgress::Capacity;
-                placement.bodyReady = advance == PreparedMath::AdvanceResult::Complete;
-                if (! placement.bodyReady)
+                m->bodyReady = advance == PreparedMath::AdvanceResult::Complete;
+                if (! m->bodyReady)
                     return MathProgress::Layout;
-                if (placement.HasTags() || ! placement.math->Colors().empty())
+                if (placement.HasTags() || ! m->math->Colors().empty())
                     return MathProgress::Resource;
                 return MathProgress::Complete;
             }
-            if (placement.tag && ! placement.tagReady)
+            if (m->tag && ! m->tagReady)
             {
-                const auto advance = placement.tag->TryAdvance();
+                const auto advance = m->tag->TryAdvance();
                 if (advance == PreparedMath::AdvanceResult::Failed)
                 {
-                    nativeResult = placement.tag->Result();
+                    nativeResult = m->tag->Result();
                     return nativeResult == DWRITE_E_UNSUPPORTEDOPERATION ? MathProgress::Unsupported : MathProgress::Failed;
                 }
                 if (advance == PreparedMath::AdvanceResult::Capacity)
                     return MathProgress::Capacity;
-                placement.tagReady = advance == PreparedMath::AdvanceResult::Complete;
-                if (! placement.tagReady)
+                m->tagReady = advance == PreparedMath::AdvanceResult::Complete;
+                if (! m->tagReady)
                     return MathProgress::Layout;
-                if (placement.rowTags || ! placement.math->Colors().empty())
+                if (m->rowTags || ! m->math->Colors().empty())
                     return MathProgress::Resource;
                 return MathProgress::Complete;
             }
-            for (std::size_t rowIndex = 0u; placement.rowTags && rowIndex < placement.rowTags->size(); ++rowIndex)
+            for (std::size_t rowIndex = 0u; m->rowTags && rowIndex < m->rowTags->size(); ++rowIndex)
             {
-                auto& row = (*placement.rowTags)[rowIndex];
+                auto& row = (*m->rowTags)[rowIndex];
                 if (row.ready)
                     continue;
                 if (! row.label)
                 {
-                    row.label = placement.math->PrepareRowTag(rowIndex);
+                    row.label = m->math->PrepareRowTag(rowIndex);
                     return MathProgress::Resource;
                 }
                 const auto advance = row.label->TryAdvance();
@@ -830,19 +925,19 @@ struct NativeImageGeometry
                     return MathProgress::Layout;
                 return MathProgress::Resource;
             }
-            const auto colors = placement.math->Colors();
+            const auto colors = m->math->Colors();
             if (! colors.empty())
             {
-                if (! placement.mathPalette)
+                if (! m->mathPalette)
                 {
-                    placement.mathPalette = std::make_shared<NativeColorPalette>(target, colors);
-                    nativeResult          = placement.mathPalette->Result();
+                    m->mathPalette = std::make_shared<NativeColorPalette>(target, colors);
+                    nativeResult   = m->mathPalette->Result();
                     return FAILED(nativeResult) ? MathProgress::Failed : MathProgress::Resource;
                 }
-                if (! placement.mathPalette->Ready())
+                if (! m->mathPalette->Ready())
                 {
-                    placement.mathPalette->Advance();
-                    nativeResult = placement.mathPalette->Result();
+                    m->mathPalette->Advance();
+                    nativeResult = m->mathPalette->Result();
                     return FAILED(nativeResult) ? MathProgress::Failed : MathProgress::Resource;
                 }
             }
@@ -882,7 +977,8 @@ struct SemanticBox
                         (paragraph.display.first + local == image.display.first || paragraph.display.first + local == image.display.last))
                     {
                         std::size_t localLine{}, imageLine{};
-                        if (image.math && image.hasMathCaret)
+                        const auto* mathState = image.AsMath();
+                        if (mathState && mathState->hasMathCaret)
                         {
                             hr = layout.TryLineBoundary(local, false, localLine);
                             if (SUCCEEDED(hr))
@@ -890,13 +986,13 @@ struct SemanticBox
                             if (FAILED(hr))
                                 return hr;
                         }
-                        if (image.math && image.hasMathCaret &&
+                        if (mathState && mathState->hasMathCaret &&
                             (localLine == imageLine || (local == layout.Content().text.size() && image.display.last == paragraph.display.last)))
                         {
-                            caret.y      = image.mathCaretTop;
+                            caret.y      = mathState->mathCaretTop;
                             caret.height = image.caretHeight;
                         }
-                        else if (! image.math)
+                        else if (! mathState)
                         {
                             caret.height = std::min(image.caretHeight, image.bounds.bottom - image.bounds.top);
                             caret.y      = image.bounds.bottom - caret.height;
@@ -1321,8 +1417,15 @@ struct PreparedSemanticGeometry::Preparation
     const State* previousNativeState{};
     std::vector<std::uint8_t> nativeClaimed; // Previous diagram placements already carried into this generation (W2.3).
 
+    enum class PaintIndexSubphase : std::uint8_t
+    {
+        CountLeaves,
+        AllocateNodes,
+        PopulateLeaves,
+        ReduceParents,
+    };
     std::size_t paintGroup{}, paintCursor{}, paintCount{};
-    unsigned paintPhase{};
+    PaintIndexSubphase paintPhase = PaintIndexSubphase::CountLeaves;
     struct EmptyLayout
     {
         float width{};
@@ -2394,9 +2497,10 @@ struct PreparedSemanticGeometry::Preparation
                 for (auto& image : next.images->placements)
                     if (image.display.first >= content.display.first && image.display.last <= content.display.last && image.display.first < image.display.last)
                     {
-                        const auto size  = image.Size();
-                        const auto scale = std::min(1.0f, options.widthDip / size.width);
-                        const auto width = image.tag ? options.widthDip : size.width * scale, height = size.height * scale;
+                        const auto* mathState = image.AsMath();
+                        const auto size       = image.Size();
+                        const auto scale      = std::min(1.0f, options.widthDip / size.width);
+                        const auto width = mathState && mathState->tag ? options.widthDip : size.width * scale, height = size.height * scale;
                         const auto object =
                             Microsoft::WRL::Make<SemanticObjectPlaceholder>(DWRITE_INLINE_OBJECT_METRICS{width, height, image.Baseline() * scale, FALSE});
                         if (! object)
@@ -2461,9 +2565,11 @@ struct PreparedSemanticGeometry::Preparation
                             const auto foundImage = std::ranges::find_if(old.images->placements,
                                                                          [&](const auto& candidate)
                             {
+                                const auto* candidateMath = candidate.AsMath();
+                                const auto* itemMath      = item.AsMath();
                                 if (candidate.owner != &old || candidate.display.first - old.paragraph.display.first != first ||
-                                    candidate.display.last - old.paragraph.display.first != last || bool(candidate.math) != bool(item.math) ||
-                                    bool(candidate.tag) != bool(item.tag))
+                                    candidate.display.last - old.paragraph.display.first != last || bool(candidateMath) != bool(itemMath) ||
+                                    bool(candidateMath && candidateMath->tag) != bool(itemMath && itemMath->tag))
                                     return false;
                                 const auto a = candidate.Size(), b = item.Size();
                                 return a.width == b.width && a.height == b.height && candidate.Baseline() == item.Baseline();
@@ -2551,7 +2657,7 @@ struct PreparedSemanticGeometry::Preparation
                                 // Paint the image at its actual inline baseline
                                 // and pixel aspect ratio, never stretched to
                                 // that larger SDK selection rectangle.
-                                if (image.math)
+                                if (auto* mathState = image.AsMath())
                                 {
                                     const auto lineEnd  = lineStart + line.length;
                                     const auto inObject = [&](std::size_t position)
@@ -2580,9 +2686,9 @@ struct PreparedSemanticGeometry::Preparation
                                         textCaret = StandaloneMathCaret(*box, local, options, lineTop, line.baseline);
                                     if (FAILED(nativeFailure))
                                         return;
-                                    image.mathCaretTop = textCaret.y;
-                                    image.caretHeight  = textCaret.height;
-                                    image.hasMathCaret = true;
+                                    mathState->mathCaretTop = textCaret.y;
+                                    image.caretHeight       = textCaret.height;
+                                    mathState->hasMathCaret = true;
                                 }
                                 const auto size     = image.Size();
                                 const auto scale    = std::min(1.0f, options.widthDip / size.width);
@@ -2595,8 +2701,9 @@ struct PreparedSemanticGeometry::Preparation
                                 }
                                 else
                                     image.bounds.right = image.bounds.left + size.width * scale;
-                                image.tagScale = scale;
-                                located        = true;
+                                if (auto* mathState = image.AsMath())
+                                    mathState->tagScale = scale;
+                                located = true;
                                 break;
                             }
                             lineStart += line.length;
@@ -2605,7 +2712,7 @@ struct PreparedSemanticGeometry::Preparation
                         if (! located)
                             Failure::FailContract(E_UNEXPECTED);
                         image.owner = box.get();
-                        if (! image.hasMathCaret)
+                        if (const auto* mathState = image.AsMath(); ! mathState || ! mathState->hasMathCaret)
                             image.caretHeight = options.fontSizeDip;
                         box->images = next.images.get();
                     }
@@ -3261,10 +3368,10 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                     work.phase = Preparation::Phase::CodeLabels;
                     continue;
                 }
-                if (work.state->images->placements[work.imageIndex].math)
+                if (const auto* mathState = work.state->images->placements[work.imageIndex].AsMath())
                 {
                     const auto& placement = work.state->images->placements[work.imageIndex];
-                    if ((! placement.bodyReady || ! placement.TagsReady()) && result.layoutsPrepared == budget.maximumLayouts)
+                    if ((! mathState->bodyReady || ! placement.TagsReady()) && result.layoutsPrepared == budget.maximumLayouts)
                         break;
                     const auto progress = work.state->images->PrepareMath(work.imageIndex, work.raster.get());
                     if (progress == NativeImageGeometry::MathProgress::Failed)
@@ -3643,76 +3750,83 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                                     : work.paintGroup == 2u ? &state.paintNumbers
                                     : work.paintGroup == 3u ? &state.paintHeadingRules
                                                             : &state.paintTableRows;
-                if (work.paintPhase == 0u)
+                switch (work.paintPhase)
                 {
-                    work.paintCount = work.paintGroup == 0u   ? state.boxes.size()
-                                      : work.paintGroup == 1u ? state.bounds.size()
-                                      : work.paintGroup == 2u ? state.codeNumbers.size()
-                                      : ! state.decorations   ? 0u
-                                      : work.paintGroup == 3u ? state.decorations->headingRules.size()
-                                                              : state.decorations->tableRows.size();
-                    if (! work.paintCount)
+                    case Preparation::PaintIndexSubphase::CountLeaves:
                     {
-                        ++work.paintGroup;
-                        continue;
-                    }
-                    index->leaves = 1u;
-                    while (index->leaves < work.paintCount)
-                        index->leaves *= 2u;
-                    index->nodes.reserve(index->leaves * 2u);
-                    work.paintCursor = 0u;
-                    work.paintPhase  = 1u;
-                }
-                else if (work.paintPhase == 1u)
-                {
-                    index->nodes.emplace_back();
-                    if (index->nodes.size() == index->leaves * 2u)
-                    {
+                        work.paintCount = work.paintGroup == 0u   ? state.boxes.size()
+                                          : work.paintGroup == 1u ? state.bounds.size()
+                                          : work.paintGroup == 2u ? state.codeNumbers.size()
+                                          : ! state.decorations   ? 0u
+                                          : work.paintGroup == 3u ? state.decorations->headingRules.size()
+                                                                  : state.decorations->tableRows.size();
+                        if (! work.paintCount)
+                        {
+                            ++work.paintGroup;
+                            continue;
+                        }
+                        index->leaves = 1u;
+                        while (index->leaves < work.paintCount)
+                            index->leaves *= 2u;
+                        index->nodes.reserve(index->leaves * 2u);
                         work.paintCursor = 0u;
-                        work.paintPhase  = 2u;
+                        work.paintPhase  = Preparation::PaintIndexSubphase::AllocateNodes;
+                        break;
                     }
-                }
-                else if (work.paintPhase == 2u)
-                {
-                    if (work.paintCursor == work.paintCount)
+                    case Preparation::PaintIndexSubphase::AllocateNodes:
                     {
-                        work.paintCursor = index->leaves;
-                        work.paintPhase  = 3u;
-                        continue;
+                        index->nodes.emplace_back();
+                        if (index->nodes.size() == index->leaves * 2u)
+                        {
+                            work.paintCursor = 0u;
+                            work.paintPhase  = Preparation::PaintIndexSubphase::PopulateLeaves;
+                        }
+                        break;
                     }
-                    const auto i = work.paintCursor++;
-                    std::optional<D2D1_RECT_F> rect;
-                    if (work.paintGroup == 0u)
+                    case Preparation::PaintIndexSubphase::PopulateLeaves:
                     {
-                        const auto& box = *state.boxes[i];
-                        rect            = box.frame;
-                        const auto ink  = PreparedLayoutAccess::DrawingVerticalBounds(box.layout);
-                        rect->top       = std::min(rect->top, box.y + ink.first);
-                        rect->bottom    = std::max(rect->bottom, box.y + ink.second);
+                        if (work.paintCursor == work.paintCount)
+                        {
+                            work.paintCursor = index->leaves;
+                            work.paintPhase  = Preparation::PaintIndexSubphase::ReduceParents;
+                            continue;
+                        }
+                        const auto i = work.paintCursor++;
+                        std::optional<D2D1_RECT_F> rect;
+                        if (work.paintGroup == 0u)
+                        {
+                            const auto& box = *state.boxes[i];
+                            rect            = box.frame;
+                            const auto ink  = PreparedLayoutAccess::DrawingVerticalBounds(box.layout);
+                            rect->top       = std::min(rect->top, box.y + ink.first);
+                            rect->bottom    = std::max(rect->bottom, box.y + ink.second);
+                        }
+                        else if (work.paintGroup == 1u)
+                            rect = state.bounds[i];
+                        else if (work.paintGroup == 2u)
+                            rect = state.codeNumbers[i].clip;
+                        else if (work.paintGroup == 3u)
+                            rect = state.decorations->headingRules[i];
+                        else
+                            rect = state.decorations->tableRows[i];
+                        if (rect)
+                            index->nodes[index->leaves + i] = {rect->top, rect->bottom};
+                        break;
                     }
-                    else if (work.paintGroup == 1u)
-                        rect = state.bounds[i];
-                    else if (work.paintGroup == 2u)
-                        rect = state.codeNumbers[i].clip;
-                    else if (work.paintGroup == 3u)
-                        rect = state.decorations->headingRules[i];
-                    else
-                        rect = state.decorations->tableRows[i];
-                    if (rect)
-                        index->nodes[index->leaves + i] = {rect->top, rect->bottom};
-                }
-                else
-                {
-                    if (work.paintCursor <= 1u)
+                    case Preparation::PaintIndexSubphase::ReduceParents:
                     {
-                        ++work.paintGroup;
-                        work.paintPhase = 0u;
-                        continue;
+                        if (work.paintCursor <= 1u)
+                        {
+                            ++work.paintGroup;
+                            work.paintPhase = Preparation::PaintIndexSubphase::CountLeaves;
+                            continue;
+                        }
+                        const auto i    = --work.paintCursor;
+                        const auto& a   = index->nodes[i * 2u];
+                        const auto& b   = index->nodes[i * 2u + 1u];
+                        index->nodes[i] = {std::min(a.top, b.top), std::max(a.bottom, b.bottom)};
+                        break;
                     }
-                    const auto i    = --work.paintCursor;
-                    const auto& a   = index->nodes[i * 2u];
-                    const auto& b   = index->nodes[i * 2u + 1u];
-                    index->nodes[i] = {std::min(a.top, b.top), std::max(a.bottom, b.bottom)};
                 }
             }
             else
@@ -4870,43 +4984,43 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
                 for (const auto& image : box->images->placements)
                     if (image.owner == box.get() && image.bounds.bottom + box->y > top && image.bounds.top + box->y < bottom)
                     {
-                        if (image.math)
+                        if (const auto* mathState = image.AsMath())
                         {
                             const MathColorContext mathColors{boxColors ? boxColors->text : D2D1_COLOR_F{}, boxColors ? boxColors->fill : D2D1_COLOR_F{}};
                             const auto* colorContext = boxColors ? &mathColors : nullptr;
                             if (image.HasTags())
                             {
-                                const float scale    = image.tagScale;
+                                const float scale    = mathState->tagScale;
                                 const float baseline = origin.y + box->y + image.bounds.top + image.Baseline() * scale;
                                 const float left     = origin.x + box->x + image.bounds.left;
                                 const float width    = image.bounds.right - image.bounds.left;
-                                const float bodyX    = left + (width - image.math->Size().width * scale) * .5f;
-                                const float bodyY    = baseline - image.math->Baseline() * scale;
-                                image.math->Draw(target, boxText, D2D1::Point2F(bodyX, bodyY), scale, image.mathPalette.get(), colorContext);
-                                if (image.tag)
+                                const float bodyX    = left + (width - mathState->math->Size().width * scale) * .5f;
+                                const float bodyY    = baseline - mathState->math->Baseline() * scale;
+                                mathState->math->Draw(target, boxText, D2D1::Point2F(bodyX, bodyY), scale, mathState->mathPalette.get(), colorContext);
+                                if (mathState->tag)
                                 {
-                                    const float tagX = left + width - image.tag->Size().width * scale;
-                                    image.tag->Draw(target, boxText, D2D1::Point2F(tagX, baseline - image.tag->Baseline() * scale), scale);
+                                    const float tagX = left + width - mathState->tag->Size().width * scale;
+                                    mathState->tag->Draw(target, boxText, D2D1::Point2F(tagX, baseline - mathState->tag->Baseline() * scale), scale);
                                 }
-                                const auto& anchors = image.math->RowTags();
-                                for (std::size_t tagIndex = 0u; image.rowTags && tagIndex < image.rowTags->size(); ++tagIndex)
+                                const auto& anchors = mathState->math->RowTags();
+                                for (std::size_t tagIndex = 0u; mathState->rowTags && tagIndex < mathState->rowTags->size(); ++tagIndex)
                                 {
-                                    const auto& row  = (*image.rowTags)[tagIndex];
+                                    const auto& row  = (*mathState->rowTags)[tagIndex];
                                     const float tagX = left + width - row.label->Size().width * scale;
                                     const float tagY = bodyY + (anchors[tagIndex].baseline - row.label->Baseline()) * scale;
                                     row.label->Draw(target, boxText, D2D1::Point2F(tagX, tagY), scale);
                                 }
                                 continue;
                             }
-                            image.math->Draw(target,
-                                             boxText,
-                                             D2D1::Point2F(origin.x + box->x + image.bounds.left, origin.y + box->y + image.bounds.top),
-                                             (image.bounds.right - image.bounds.left) / image.Size().width,
-                                             image.mathPalette.get(),
-                                             colorContext);
+                            mathState->math->Draw(target,
+                                                  boxText,
+                                                  D2D1::Point2F(origin.x + box->x + image.bounds.left, origin.y + box->y + image.bounds.top),
+                                                  (image.bounds.right - image.bounds.left) / image.Size().width,
+                                                  mathState->mathPalette.get(),
+                                                  colorContext);
                             continue;
                         }
-                        target->DrawBitmap(image.bitmap.get(),
+                        target->DrawBitmap(image.Bitmap(),
                                            D2D1::RectF(origin.x + box->x + image.bounds.left,
                                                        origin.y + box->y + image.bounds.top,
                                                        origin.x + box->x + image.bounds.right,

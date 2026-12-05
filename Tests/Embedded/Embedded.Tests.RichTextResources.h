@@ -611,6 +611,13 @@ static void TestRichSourceDragGesture(GraphicsFixture& gpu)
               ! view.Controls().GetCapturedControl(),
           "selection changed away and back cancels the original press");
     Hr(PrepareRichEmbeddedContent(view, 320u, 120u), "prepare after cancelled stale source drag");
+
+    // DXUI-SM-01: Escape before crossing the drag threshold must cancel SourceMovePress so uncaptured OnMouseMove cannot fire a source drag.
+    Check(editor->OnMouseDown(view.Controls(), {x, y}, false, 0u) && view.Controls().GetCapturedControl() == editor, "begin source-move press before Escape");
+    Check(editor->OnKeyDown(view.Controls(), VK_ESCAPE, 0u) && ! view.Controls().GetCapturedControl(), "Escape cancels capture and source-move press");
+    Check(! editor->OnMouseMove(view.Controls(), {x + 40.0f, y}, 0u) && ! invoked && editor->GetText() == L"one two three",
+          "uncaptured move after Escape never invokes source-drag transport");
+    Hr(PrepareRichEmbeddedContent(view, 320u, 120u), "prepare after Escape-cancelled source drag");
 }
 
 static void TestRichMiddleAutoScroll(GraphicsFixture& gpu)

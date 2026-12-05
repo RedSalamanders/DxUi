@@ -833,7 +833,7 @@ inline void ControlModelQueryAccess::RequestIntrinsicLayoutOfTree(Control& contr
         control._intrinsicLayoutPending       = true;
         LayoutScopeAccess::MarkPending(control);
         if (host)
-            host->_pendingIntrinsicLayout = true;
+            host->_pendingStages.intrinsic = true;
     }
     const size_t budget = control.GetLogicalChildCount();
     for (size_t index = 0u; index < budget && current(); ++index)

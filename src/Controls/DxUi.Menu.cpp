@@ -963,13 +963,6 @@ struct MenuPopup
         Thumb,
     };
 
-    enum class SubmenuHoverTimerKind : uint8_t
-    {
-        None,
-        PendingOpen,
-        PendingClose,
-    };
-
     MenuPopup() : ownedItems(0u), itemOffsetsDip(0u), descriptionLayouts(0u)
     {
     }
@@ -1023,21 +1016,36 @@ struct MenuPopup
     ScrollbarHotPart scrollbarHotPart = ScrollbarHotPart::None;
 
     std::optional<size_t> draggingSliderItemIndex;
-    std::optional<size_t> sliderAnimationItemIndex;
+    struct SliderStopAnimation
+    {
+        std::optional<size_t> itemIndex;
+        float startPosition  = 0.0f;
+        float targetPosition = 0.0f;
+        uint64_t startTickMs = 0u;
+        bool active          = false;
+    };
+
+    struct ArmedSubmenuTimer
+    {
+        enum class Kind : uint8_t
+        {
+            PendingOpen,
+            PendingClose,
+        };
+
+        Kind kind                  = Kind::PendingOpen;
+        UINT_PTR id                = 0;
+        size_t itemIndex           = SIZE_MAX;
+        uint64_t ownershipRevision = 0u;
+    };
+
+    std::optional<SliderStopAnimation> sliderAnimation;
     float sliderAnimatedPosition         = 0.0f;
-    float sliderAnimationStartPosition   = 0.0f;
-    float sliderAnimationTargetPosition  = 0.0f;
-    uint64_t sliderAnimationStartTickMs  = 0u;
-    bool sliderAnimationActive           = false;
-    bool sliderAnimationInitialized      = false;
     uint64_t sliderDragTargetChangeCount = 0u;
     size_t lastPaintedItemCount          = 0u;
     std::chrono::steady_clock::time_point sliderInteractionStartedAt{};
 
-    UINT_PTR hoverTimerId                = 0;
-    SubmenuHoverTimerKind hoverTimerKind = SubmenuHoverTimerKind::None;
-    size_t hoverTimerItemIndex           = SIZE_MAX;
-    uint64_t hoverOwnershipRevision      = 0u;
+    std::optional<ArmedSubmenuTimer> hoverTimer;
 
     [[nodiscard]] float DipToPixel(float dip) const noexcept
     {
@@ -1302,10 +1310,50 @@ struct MenuController
     ContextMenuSessionCallbacks sessionCallbacks;
     ContextMenuClosedCallback asyncOnClosed;
     std::optional<int> result;
-    bool running                = true;
-    bool asyncSession           = false;
-    bool asyncFinalizing        = false;
-    bool asyncInteractionActive = false;
+    enum class SessionPhase : uint8_t
+    {
+        ModalRunning,
+        ModalDismissed,
+        AsyncPendingStart,
+        AsyncActive,
+        AsyncDismissed,
+        AsyncFinalizing,
+    };
+
+    SessionPhase phase = SessionPhase::ModalRunning;
+
+    [[nodiscard]] bool IsRunning() const noexcept
+    {
+        return phase == SessionPhase::ModalRunning || phase == SessionPhase::AsyncPendingStart || phase == SessionPhase::AsyncActive;
+    }
+
+    [[nodiscard]] bool IsAsyncSession() const noexcept
+    {
+        return phase != SessionPhase::ModalRunning && phase != SessionPhase::ModalDismissed;
+    }
+
+    [[nodiscard]] bool IsAsyncInteractionActive() const noexcept
+    {
+        return phase == SessionPhase::AsyncActive;
+    }
+
+    [[nodiscard]] bool IsAsyncFinalizing() const noexcept
+    {
+        return phase == SessionPhase::AsyncFinalizing;
+    }
+
+    void MarkDismissed() noexcept
+    {
+        switch (phase)
+        {
+            case SessionPhase::ModalRunning: phase = SessionPhase::ModalDismissed; break;
+            case SessionPhase::AsyncPendingStart:
+            case SessionPhase::AsyncActive: phase = SessionPhase::AsyncDismissed; break;
+            case SessionPhase::ModalDismissed:
+            case SessionPhase::AsyncDismissed:
+            case SessionPhase::AsyncFinalizing: break;
+        }
+    }
     // True while DestroyMenuPopupWindow runs DestroyWindow on one of this
     // controller's popups. Distinguishes controller-initiated popup destruction
     // (submenu close, chain replacement, root switch) from external teardown so
@@ -1318,15 +1366,11 @@ struct MenuController
     bool leftButtonDownInPopup      = false;
     bool rightButtonDownInPopup     = false;
     bool cursorChosen               = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
-    bool cursorForwardPending       = false; // A posted MenuPopupForwardCursor message will forward for cursorForwardPoint.
-    POINT cursorForwardPoint{};
-    POINT lastPointerScreenPoint{};
-    bool hasLastPointerScreenPoint = false;
-    POINT lastRootSwitchPointerScreenPoint{};
-    bool hasLastRootSwitchPointerScreenPoint  = false;
-    DWORD lastKeyboardRootSwitchMessageTime   = 0;
-    bool hasLastKeyboardRootSwitchMessageTime = false;
-    uint64_t keyboardOwnershipRevision        = 0u;
+    std::optional<POINT> cursorForwardPoint;
+    std::optional<POINT> lastPointerScreenPoint;
+    std::optional<POINT> lastRootSwitchPointerScreenPoint;
+    std::optional<DWORD> lastKeyboardRootSwitchMessageTime;
+    uint64_t keyboardOwnershipRevision = 0u;
 #if DXUI_ENABLE_DIAGNOSTICS
     uint64_t rootPointerSwitchCount         = 0;
     uint64_t rootSwitchImmediateRenderCount = 0;
@@ -1345,16 +1389,20 @@ struct MenuController
                                     TraceHwndValue(ownerHwnd),
                                     popups.size(),
                                     result.value_or(-1),
-                                    TraceBool(running));
-        running = false;
+                                    TraceBool(IsRunning()));
+        MarkDismissed();
     }
 
     void InvokeItem(int commandId) noexcept
     {
-        DXUI_MENU_DIAGNOSTICS_TRACE(
-            L"menu.invoke", L"owner={:#x} commandId={} popups={} runningBefore={}", TraceHwndValue(ownerHwnd), commandId, popups.size(), TraceBool(running));
-        result  = commandId;
-        running = false;
+        DXUI_MENU_DIAGNOSTICS_TRACE(L"menu.invoke",
+                                    L"owner={:#x} commandId={} popups={} runningBefore={}",
+                                    TraceHwndValue(ownerHwnd),
+                                    commandId,
+                                    popups.size(),
+                                    TraceBool(IsRunning()));
+        result = commandId;
+        MarkDismissed();
     }
 
     void CloseTopmostSubmenu() noexcept
@@ -1498,26 +1546,27 @@ void SetSliderAnimationTarget(MenuPopup& popup, float targetPosition) noexcept
                                     ? static_cast<float>((std::max)(size_t{1u}, popup.items[popup.draggingSliderItemIndex.value()].sliderStops.size()) - 1u)
                                     : targetPosition;
     const float clampedTarget = std::clamp(targetPosition, 0.0f, maxPosition);
-    if (! popup.sliderAnimationInitialized)
+    if (! popup.sliderAnimation)
     {
-        popup.sliderAnimatedPosition        = clampedTarget;
-        popup.sliderAnimationStartPosition  = clampedTarget;
-        popup.sliderAnimationTargetPosition = clampedTarget;
-        popup.sliderAnimationInitialized    = true;
+        popup.sliderAnimatedPosition = clampedTarget;
+        popup.sliderAnimation        = MenuPopup::SliderStopAnimation{
+            .startPosition  = clampedTarget,
+            .targetPosition = clampedTarget,
+        };
         return;
     }
 
-    if (std::fabs(popup.sliderAnimationTargetPosition - clampedTarget) <= 0.0001f)
+    if (std::fabs(popup.sliderAnimation->targetPosition - clampedTarget) <= 0.0001f)
     {
         const Failure::Scope outerFailureScope;
         return;
     }
 
-    popup.sliderAnimationStartPosition  = popup.sliderAnimatedPosition;
-    popup.sliderAnimationTargetPosition = clampedTarget;
-    popup.sliderAnimationStartTickMs    = popup.host.GetAnimationTickMs();
-    popup.sliderAnimationActive         = ! popup.host.GetTheme().reducedMotion;
-    if (! popup.sliderAnimationActive)
+    popup.sliderAnimation->startPosition  = popup.sliderAnimatedPosition;
+    popup.sliderAnimation->targetPosition = clampedTarget;
+    popup.sliderAnimation->startTickMs    = popup.host.GetAnimationTickMs();
+    popup.sliderAnimation->active         = ! popup.host.GetTheme().reducedMotion;
+    if (! popup.sliderAnimation->active)
     {
         popup.sliderAnimatedPosition = clampedTarget;
     }
@@ -1531,29 +1580,29 @@ void SetSliderAnimationTarget(MenuPopup& popup, float targetPosition) noexcept
 
 [[nodiscard]] bool AdvanceSliderAnimation(MenuPopup& popup, uint64_t nowTickMs) noexcept
 {
-    if (! popup.sliderAnimationActive)
+    if (! popup.sliderAnimation || ! popup.sliderAnimation->active)
     {
         return false;
     }
 
     if (popup.host.GetTheme().reducedMotion)
     {
-        popup.sliderAnimatedPosition = popup.sliderAnimationTargetPosition;
-        popup.sliderAnimationActive  = false;
+        popup.sliderAnimatedPosition  = popup.sliderAnimation->targetPosition;
+        popup.sliderAnimation->active = false;
         return false;
     }
 
-    const uint64_t elapsedMs     = ElapsedTickMs(popup.sliderAnimationStartTickMs, nowTickMs);
+    const uint64_t elapsedMs     = ElapsedTickMs(popup.sliderAnimation->startTickMs, nowTickMs);
     const float progress         = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(kSliderAnimationDurationMs), 0.0f, 1.0f);
     const float inverse          = 1.0f - progress;
     const float eased            = 1.0f - (inverse * inverse * inverse);
-    popup.sliderAnimatedPosition = std::lerp(popup.sliderAnimationStartPosition, popup.sliderAnimationTargetPosition, eased);
+    popup.sliderAnimatedPosition = std::lerp(popup.sliderAnimation->startPosition, popup.sliderAnimation->targetPosition, eased);
     if (progress >= 1.0f)
     {
-        popup.sliderAnimatedPosition = popup.sliderAnimationTargetPosition;
-        popup.sliderAnimationActive  = false;
+        popup.sliderAnimatedPosition  = popup.sliderAnimation->targetPosition;
+        popup.sliderAnimation->active = false;
     }
-    return popup.sliderAnimationActive;
+    return popup.sliderAnimation->active;
 }
 
 void UpdateSliderInteractionAtPoint(MenuPopup& popup, size_t itemIndex, D2D1_POINT_2F pointDip) noexcept
@@ -1570,7 +1619,7 @@ void UpdateSliderInteractionAtPoint(MenuPopup& popup, size_t itemIndex, D2D1_POI
     }
 
     const uint32_t stopIndex = HitTestSliderStop(item, GetVisibleItemRect(popup, itemIndex), pointDip, popup.flowDirection == FlowDirection::RightToLeft);
-    if (stopIndex == ClampSliderValue(item) && popup.sliderAnimationInitialized)
+    if (stopIndex == ClampSliderValue(item) && popup.sliderAnimation.has_value())
     {
         return;
     }
@@ -1591,14 +1640,15 @@ void BeginSliderInteraction(MenuPopup& popup, size_t itemIndex, D2D1_POINT_2F po
     popup.draggingSliderItemIndex     = itemIndex;
     popup.sliderDragTargetChangeCount = 0u;
     popup.sliderInteractionStartedAt  = std::chrono::steady_clock::now();
-    if (! popup.sliderAnimationInitialized || popup.sliderAnimationItemIndex != std::optional<size_t>{itemIndex})
+    if (! popup.sliderAnimation || popup.sliderAnimation->itemIndex != std::optional<size_t>{itemIndex})
     {
-        const float currentPosition         = static_cast<float>(ClampSliderValue(popup.items[itemIndex]));
-        popup.sliderAnimationItemIndex      = itemIndex;
-        popup.sliderAnimatedPosition        = currentPosition;
-        popup.sliderAnimationStartPosition  = currentPosition;
-        popup.sliderAnimationTargetPosition = currentPosition;
-        popup.sliderAnimationInitialized    = true;
+        const float currentPosition  = static_cast<float>(ClampSliderValue(popup.items[itemIndex]));
+        popup.sliderAnimatedPosition = currentPosition;
+        popup.sliderAnimation        = MenuPopup::SliderStopAnimation{
+            .itemIndex      = itemIndex,
+            .startPosition  = currentPosition,
+            .targetPosition = currentPosition,
+        };
     }
     UpdateSliderInteractionAtPoint(popup, itemIndex, pointDip);
     InvalidatePopup(popup);
@@ -1731,37 +1781,33 @@ enum class MenuInputDisposition : uint8_t
 
 void RememberKeyboardRootSwitchMessageTime(MenuController& controller, DWORD messageTime) noexcept
 {
-    controller.lastKeyboardRootSwitchMessageTime    = messageTime;
-    controller.hasLastKeyboardRootSwitchMessageTime = true;
-    controller.hasLastRootSwitchPointerScreenPoint  = false;
-    controller.lastRootSwitchPointerScreenPoint     = {};
+    controller.lastKeyboardRootSwitchMessageTime = messageTime;
+    controller.lastRootSwitchPointerScreenPoint.reset();
 }
 
 void ClearKeyboardRootSwitchMessageTime(MenuController& controller) noexcept
 {
-    controller.hasLastKeyboardRootSwitchMessageTime = false;
-    controller.lastKeyboardRootSwitchMessageTime    = 0;
+    controller.lastKeyboardRootSwitchMessageTime.reset();
 }
 
 [[nodiscard]] bool IsStaleRootSwitchPointerMoveAfterKeyboard(const MenuController& controller, const MenuPointerEvent& event) noexcept
 {
-    if ((event.source != MenuInputSource::ModalMessage && event.source != MenuInputSource::PopupWndProc) || ! controller.hasLastKeyboardRootSwitchMessageTime)
+    if ((event.source != MenuInputSource::ModalMessage && event.source != MenuInputSource::PopupWndProc) || ! controller.lastKeyboardRootSwitchMessageTime)
     {
         return false;
     }
 
-    if (! controller.hasLastRootSwitchPointerScreenPoint)
+    if (! controller.lastRootSwitchPointerScreenPoint)
     {
         return true;
     }
 
-    return event.messageTime != 0 && ! IsMessageTimeAfter(event.messageTime, controller.lastKeyboardRootSwitchMessageTime);
+    return event.messageTime != 0 && ! IsMessageTimeAfter(event.messageTime, *controller.lastKeyboardRootSwitchMessageTime);
 }
 
 void RememberRootSwitchPointerPoint(MenuController& controller, POINT screenPoint) noexcept
 {
-    controller.lastRootSwitchPointerScreenPoint    = screenPoint;
-    controller.hasLastRootSwitchPointerScreenPoint = true;
+    controller.lastRootSwitchPointerScreenPoint = screenPoint;
 }
 
 [[nodiscard]] bool ShouldRememberRejectedRootSwitchPointer(const MenuPointerEvent& event) noexcept
@@ -2028,7 +2074,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const Failure::Scope outerFailureScope;
             auto request       = TakeMessagePayload<MenuAccessibilityRequest>(hwnd, msg, lp);
             const size_t index = request ? request->index : SIZE_MAX;
-            if (request && request->target == hwnd && controller && controller->running && index < popup->itemCount && popup->IsNavigableItem(index))
+            if (request && request->target == hwnd && controller && controller->IsRunning() && index < popup->itemCount && popup->IsNavigableItem(index))
             {
                 // Close the submenus above this popup; a popup outside the chain (never expected) is left alone.
                 while (controller->popups.size() > 1u && controller->GetTopmostPopup() != popup)
@@ -2037,7 +2083,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     return 0;
                 popup->keyboardIndex = index;
                 static_cast<void>(ProcessMenuPopupMessage(*controller, hwnd, WM_KEYDOWN, VK_RETURN, 0));
-                if (controller->asyncSession && ! controller->running)
+                if (controller->IsAsyncSession() && ! controller->IsRunning())
                     FinalizeAsyncMenuController(*controller);
             }
             return 0;
@@ -2062,10 +2108,10 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (WndMsg::MenuPopupForwardCursor().Matches(msg))
         {
             // Read everything first: the forwarded WM_SETCURSOR may run code that closes the menu and frees both.
-            if (! controller || ! controller->running || ! controller->cursorForwardPending)
+            if (! controller || ! controller->IsRunning() || ! controller->cursorForwardPoint)
                 return 0;
-            controller->cursorForwardPending = false;
-            const POINT point                = controller->cursorForwardPoint;
+            const POINT point = *controller->cursorForwardPoint;
+            controller->cursorForwardPoint.reset();
             if (! ForwardSetCursorToThreadWindowAt(point))
                 ShowArrowCursor();
             return 0;
@@ -2074,7 +2120,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             // The window operation that delivered the failed reflow has unwound. A running session
             // (for example one that reused this HWND) ignores a stale request.
-            if (controller && controller->asyncSession && ! controller->running)
+            if (controller && controller->IsAsyncSession() && ! controller->IsRunning())
                 FinalizeAsyncMenuController(*controller);
             return 0;
         }
@@ -2167,7 +2213,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // handler synchronously from DestroyMenuPopupWindow's DestroyWindow
             // call; finalizing here would delete the controller and its popups
             // while that caller is still using them.
-            if (controller && controller->asyncSession && ! controller->asyncFinalizing && ! controller->destroyingPopupWindow)
+            if (controller && controller->IsAsyncSession() && ! controller->IsAsyncFinalizing() && ! controller->destroyingPopupWindow)
             {
                 // The owner may be in the middle of its own DestroyWindow: no window is messaged to choose a cursor.
                 controller->cursorChosen = false;
@@ -2193,8 +2239,8 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return HTCLIENT;
         }
 
-        if (controller && controller->running && (! controller->asyncSession || controller->asyncInteractionActive) && ! controller->asyncFinalizing &&
-            ! controller->destroyingPopupWindow)
+        if (controller && controller->IsRunning() && (! controller->IsAsyncSession() || controller->IsAsyncInteractionActive()) &&
+            ! controller->IsAsyncFinalizing() && ! controller->destroyingPopupWindow)
         {
             const bool dismissForActivation = (msg == WM_ACTIVATEAPP && wp == FALSE) ||
                                               (msg == WM_ACTIVATE && LOWORD(static_cast<DWORD_PTR>(wp)) == WA_INACTIVE) ||
@@ -2207,15 +2253,16 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                             TraceMenuMessageName(msg),
                                             static_cast<unsigned int>(msg),
                                             TraceHwndValue(hwnd));
+                const bool wasAsyncActive = controller->IsAsyncInteractionActive();
                 controller->Dismiss();
-                if (controller->asyncSession && controller->asyncInteractionActive)
+                if (wasAsyncActive)
                     FinalizeAsyncMenuController(*controller);
                 return 0;
             }
 
             const bool dismissForCaptureLoss =
                 msg == WM_CAPTURECHANGED && (! controller->GetRootPopup() || reinterpret_cast<HWND>(lp) != controller->GetRootPopup()->hwnd);
-            if (controller->asyncSession && controller->asyncInteractionActive && dismissForCaptureLoss)
+            if (controller->IsAsyncInteractionActive() && dismissForCaptureLoss)
             {
                 DXUI_MENU_DIAGNOSTICS_TRACE(L"menu.dismiss-cause-capture-loss",
                                             L"msg={} msgId={:#x} hwnd={:#x}",
@@ -2230,7 +2277,7 @@ static LRESULT CALLBACK MenuWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         if (controller && ProcessMenuPopupMessage(*controller, hwnd, msg, wp, lp))
         {
-            if (controller->asyncSession && ! controller->running)
+            if (controller->IsAsyncSession() && ! controller->IsRunning())
             {
                 FinalizeAsyncMenuController(*controller);
             }
@@ -3007,7 +3054,7 @@ public:
 
     bool Tick(ControlHost& host, uint64_t nowTickMs) override
     {
-        if (! popup || ! popup->sliderAnimationActive)
+        if (! popup || ! popup->sliderAnimation || ! popup->sliderAnimation->active)
         {
             return false;
         }
@@ -3176,7 +3223,7 @@ public:
                 {
                     const uint32_t sliderValue   = ClampSliderValue(item);
                     const float trackCenterY     = (trackRect.top + trackRect.bottom) * 0.5f;
-                    const float animatedPosition = popup->sliderAnimationItemIndex == std::optional<size_t>{i} && popup->sliderAnimationInitialized
+                    const float animatedPosition = popup->sliderAnimation && popup->sliderAnimation->itemIndex == std::optional<size_t>{i}
                                                        ? popup->sliderAnimatedPosition
                                                        : static_cast<float>(sliderValue);
                     const float activeT          = stopCount <= 1u ? 0.0f : animatedPosition / static_cast<float>(stopCount - 1u);
@@ -3843,7 +3890,7 @@ void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWi
             controller->Dismiss();
             // Without its registered message nothing is posted, as when the post fails.
             const WndMsg::RegisteredMessage finalize = WndMsg::MenuPopupDeferredFinalize();
-            if (controller->asyncSession && finalize)
+            if (controller->IsAsyncSession() && finalize)
                 static_cast<void>(PostMessageW(popup.hwnd, finalize.value, 0, 0));
         }
         return;
@@ -3935,12 +3982,13 @@ bool CreateMenuPopupWindow(MenuController& controller,
         const auto& item = popup->ownedItems[itemIndex];
         if (item.kind == MenuItemKind::Slider && ! item.sliderStops.empty())
         {
-            const float initialPosition          = static_cast<float>(ClampSliderValue(item));
-            popup->sliderAnimationItemIndex      = itemIndex;
-            popup->sliderAnimatedPosition        = initialPosition;
-            popup->sliderAnimationStartPosition  = initialPosition;
-            popup->sliderAnimationTargetPosition = initialPosition;
-            popup->sliderAnimationInitialized    = true;
+            const float initialPosition   = static_cast<float>(ClampSliderValue(item));
+            popup->sliderAnimatedPosition = initialPosition;
+            popup->sliderAnimation        = MenuPopup::SliderStopAnimation{
+                .itemIndex      = itemIndex,
+                .startPosition  = initialPosition,
+                .targetPosition = initialPosition,
+            };
             break;
         }
     }
@@ -4076,7 +4124,7 @@ bool CreateMenuPopupWindow(MenuController& controller,
     const int widthPx  = windowRect.right - windowRect.left;
     const int heightPx = windowRect.bottom - windowRect.top;
     SetWindowPos(hwnd, HWND_TOP, windowRect.left, windowRect.top, widthPx, heightPx, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    if (! controller.running)
+    if (! controller.IsRunning())
     {
         // Moving to a monitor with another DPI can reflow synchronously. A failed reflow dismissed the
         // session: never show or activate this popup. It stays registered, so the modal loop, the
@@ -4098,9 +4146,8 @@ bool CreateMenuPopupWindow(MenuController& controller,
                 };
                 if (const std::optional<size_t> hit = HitTestMenuItem(*registeredPopup, cursorDip); hit.has_value())
                 {
-                    registeredPopup->hoveredIndex        = hit;
-                    controller.lastPointerScreenPoint    = cursorScreen;
-                    controller.hasLastPointerScreenPoint = true;
+                    registeredPopup->hoveredIndex     = hit;
+                    controller.lastPointerScreenPoint = cursorScreen;
                 }
             }
         }
@@ -4113,11 +4160,11 @@ bool CreateMenuPopupWindow(MenuController& controller,
     // that eligible pointer row did not already acquire a timer during reentrant
     // window messages, begin the ordinary cascade delay now that it is visible.
     MenuPopup* const livePopup = controller.FindPopupForHwnd(hwnd);
-    if (controller.running && livePopup == registeredPopup && ! livePopup->keyboardIndex.has_value() && livePopup->hoveredIndex.has_value())
+    if (controller.IsRunning() && livePopup == registeredPopup && ! livePopup->keyboardIndex.has_value() && livePopup->hoveredIndex.has_value())
     {
         const size_t hoverIndex = livePopup->hoveredIndex.value();
         if (hoverIndex < livePopup->itemCount && livePopup->items[hoverIndex].enabled && ! livePopup->items[hoverIndex].children.empty() &&
-            livePopup->hoverTimerId == 0 && livePopup->hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::None)
+            ! livePopup->hoverTimer.has_value())
         {
             const std::optional<size_t> popupIndex = FindPopupIndex(controller, *livePopup);
             if (popupIndex.has_value() && ! PopupOwnsOpenChildFromItem(controller, popupIndex.value(), hoverIndex))
@@ -4205,18 +4252,14 @@ void OpenSubmenu(MenuController& controller, MenuPopup& parent, size_t itemIndex
 
 void CancelSubmenuHoverTimer(MenuPopup& popup) noexcept
 {
-    if (! popup.hoverTimerId || ! popup.hwnd)
+    if (! popup.hoverTimer || ! popup.hwnd)
     {
-        popup.hoverTimerId        = 0;
-        popup.hoverTimerKind      = MenuPopup::SubmenuHoverTimerKind::None;
-        popup.hoverTimerItemIndex = SIZE_MAX;
+        popup.hoverTimer.reset();
         return;
     }
 
     KillTimer(popup.hwnd, kSubmenuHoverTimerId);
-    popup.hoverTimerId        = 0;
-    popup.hoverTimerKind      = MenuPopup::SubmenuHoverTimerKind::None;
-    popup.hoverTimerItemIndex = SIZE_MAX;
+    popup.hoverTimer.reset();
 }
 
 void TakeKeyboardOwnership(MenuController& controller) noexcept
@@ -4259,7 +4302,7 @@ void DestroyMenuPopupWindow(MenuPopup& popup) noexcept
 
 [[nodiscard]] bool HasPendingSubmenuOpenTimer(const MenuPopup& popup) noexcept
 {
-    return popup.hoverTimerId != 0 && popup.hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::PendingOpen;
+    return popup.hoverTimer && popup.hoverTimer->kind == MenuPopup::ArmedSubmenuTimer::Kind::PendingOpen;
 }
 
 [[nodiscard]] std::optional<size_t> FindPopupIndex(const MenuController& controller, const MenuPopup& popup) noexcept
@@ -4296,22 +4339,25 @@ void ScheduleSubmenuCloseTimer(MenuPopup& popup) noexcept
 {
     if (! popup.hwnd)
     {
-        popup.hoverTimerId        = 0;
-        popup.hoverTimerKind      = MenuPopup::SubmenuHoverTimerKind::None;
-        popup.hoverTimerItemIndex = SIZE_MAX;
+        popup.hoverTimer.reset();
         return;
     }
 
-    if (popup.hoverTimerId && popup.hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::PendingClose)
+    if (popup.hoverTimer && popup.hoverTimer->kind == MenuPopup::ArmedSubmenuTimer::Kind::PendingClose)
     {
         return;
     }
 
     CancelSubmenuHoverTimer(popup);
-    popup.hoverTimerId           = SetTimer(popup.hwnd, kSubmenuHoverTimerId, static_cast<UINT>(kCascadeHoverDelayMs), nullptr);
-    popup.hoverTimerKind         = MenuPopup::SubmenuHoverTimerKind::PendingClose;
-    popup.hoverTimerItemIndex    = SIZE_MAX;
-    popup.hoverOwnershipRevision = popup.controller ? popup.controller->keyboardOwnershipRevision : 0u;
+    if (const UINT_PTR timerId = SetTimer(popup.hwnd, kSubmenuHoverTimerId, static_cast<UINT>(kCascadeHoverDelayMs), nullptr); timerId != 0)
+    {
+        popup.hoverTimer = MenuPopup::ArmedSubmenuTimer{
+            .kind              = MenuPopup::ArmedSubmenuTimer::Kind::PendingClose,
+            .id                = timerId,
+            .itemIndex         = SIZE_MAX,
+            .ownershipRevision = popup.controller ? popup.controller->keyboardOwnershipRevision : 0u,
+        };
+    }
 }
 
 void ScheduleSubmenuOpenTimer(MenuPopup& popup, size_t itemIndex) noexcept
@@ -4323,10 +4369,15 @@ void ScheduleSubmenuOpenTimer(MenuPopup& popup, size_t itemIndex) noexcept
     }
 
     CancelSubmenuHoverTimer(popup);
-    popup.hoverTimerId           = SetTimer(popup.hwnd, kSubmenuHoverTimerId, static_cast<UINT>(kCascadeHoverDelayMs), nullptr);
-    popup.hoverTimerKind         = MenuPopup::SubmenuHoverTimerKind::PendingOpen;
-    popup.hoverTimerItemIndex    = itemIndex;
-    popup.hoverOwnershipRevision = popup.controller ? popup.controller->keyboardOwnershipRevision : 0u;
+    if (const UINT_PTR timerId = SetTimer(popup.hwnd, kSubmenuHoverTimerId, static_cast<UINT>(kCascadeHoverDelayMs), nullptr); timerId != 0)
+    {
+        popup.hoverTimer = MenuPopup::ArmedSubmenuTimer{
+            .kind              = MenuPopup::ArmedSubmenuTimer::Kind::PendingOpen,
+            .id                = timerId,
+            .itemIndex         = itemIndex,
+            .ownershipRevision = popup.controller ? popup.controller->keyboardOwnershipRevision : 0u,
+        };
+    }
 }
 
 void ReconcileOpenSubmenuAfterScroll(MenuController& controller, MenuPopup& popup) noexcept
@@ -4363,32 +4414,28 @@ void CloseSubmenuChainFrom(MenuController& controller, MenuPopup& parent) noexce
 // timers through this window procedure; unrelated thread timers use normal dispatch.
 void HandleSubmenuHoverTimer(MenuController& controller, MenuPopup& popup)
 {
-    if (popup.hoverTimerId == 0 || popup.hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::None)
+    if (! popup.hoverTimer)
     {
         return;
     }
 
-    if (popup.hoverOwnershipRevision != controller.keyboardOwnershipRevision)
+    if (popup.hoverTimer->ownershipRevision != controller.keyboardOwnershipRevision)
     {
         CancelSubmenuHoverTimer(popup);
         return;
     }
 
-    if (popup.hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::PendingOpen && popup.hoverTimerItemIndex < popup.itemCount)
+    const MenuPopup::ArmedSubmenuTimer armed = *popup.hoverTimer;
+    if (armed.kind == MenuPopup::ArmedSubmenuTimer::Kind::PendingOpen && armed.itemIndex < popup.itemCount)
     {
         KillTimer(popup.hwnd, kSubmenuHoverTimerId);
-        popup.hoverTimerId         = 0;
-        popup.hoverTimerKind       = MenuPopup::SubmenuHoverTimerKind::None;
-        const size_t openItemIndex = popup.hoverTimerItemIndex;
-        popup.hoverTimerItemIndex  = SIZE_MAX;
-        OpenSubmenu(controller, popup, openItemIndex, false);
+        popup.hoverTimer.reset();
+        OpenSubmenu(controller, popup, armed.itemIndex, false);
     }
-    else if (popup.hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::PendingClose)
+    else if (armed.kind == MenuPopup::ArmedSubmenuTimer::Kind::PendingClose)
     {
         KillTimer(popup.hwnd, kSubmenuHoverTimerId);
-        popup.hoverTimerId        = 0;
-        popup.hoverTimerKind      = MenuPopup::SubmenuHoverTimerKind::None;
-        popup.hoverTimerItemIndex = SIZE_MAX;
+        popup.hoverTimer.reset();
         CloseSubmenuChainFrom(controller, popup);
     }
 }
@@ -4452,13 +4499,7 @@ void HandleMenuMouseMoveAtPointDip(MenuController& controller, MenuPopup& popup,
     if (changed)
     {
         // Start/cancel submenu hover timer
-        if (popup.hoverTimerId)
-        {
-            KillTimer(popup.hwnd, kSubmenuHoverTimerId);
-            popup.hoverTimerId        = 0;
-            popup.hoverTimerKind      = MenuPopup::SubmenuHoverTimerKind::None;
-            popup.hoverTimerItemIndex = SIZE_MAX;
-        }
+        CancelSubmenuHoverTimer(popup);
 
         if (hit.has_value())
         {
@@ -4533,7 +4574,7 @@ thread_local bool g_asyncMenuProcessExit = false;
 
     SetCapture(root->hwnd);
     ActivatePopupForKeyboard(*root);
-    controller.asyncInteractionActive = true;
+    controller.phase = MenuController::SessionPhase::AsyncActive;
     ApplyMenuCursorAtPointer(controller);
     DXUI_MENU_DIAGNOSTICS_TRACE(L"menu.async-start",
                                 L"owner={:#x} root={:#x} previousCapture={:#x} previousFocus={:#x} currentCapture={:#x} popupCount={} items={} "
@@ -4552,7 +4593,10 @@ thread_local bool g_asyncMenuProcessExit = false;
 
 void EndAsyncMenuInteraction(MenuController& controller) noexcept
 {
-    controller.asyncInteractionActive = false;
+    if (controller.phase == MenuController::SessionPhase::AsyncActive)
+    {
+        controller.phase = MenuController::SessionPhase::AsyncPendingStart;
+    }
     if (const HWND captured = GetCapture(); captured && controller.FindPopupForHwnd(captured))
     {
         DXUI_MENU_DIAGNOSTICS_TRACE(
@@ -4574,20 +4618,19 @@ MenuController::~MenuController() noexcept
     // CRT thread-local teardown can destroy a still-open async controller.
     // ReleaseCapture/DestroyWindow synchronously re-enter MenuWndProc: keep
     // finalization closed before any host/member destructor can release it.
-    asyncFinalizing = true;
-    running         = false;
+    phase = IsAsyncSession() ? SessionPhase::AsyncFinalizing : SessionPhase::ModalDismissed;
     EndAsyncMenuInteraction(*this);
     DestroyPopupChain(*this);
 }
 
 void FinalizeAsyncMenuController(MenuController& controller) noexcept
 {
-    if (! controller.asyncSession || controller.asyncFinalizing)
+    if (! controller.IsAsyncSession() || controller.IsAsyncFinalizing())
     {
         return;
     }
 
-    controller.asyncFinalizing = true;
+    controller.phase = MenuController::SessionPhase::AsyncFinalizing;
 
     std::unique_ptr<MenuController> ownedController;
     if (g_activeAsyncMenuControllers)
@@ -4746,17 +4789,22 @@ void ApplyMenuPointerCursor(MenuController& controller, POINT screenPoint, bool 
     controller.cursorChosen = true;
     if (overMenu)
     {
-        controller.cursorForwardPending = false;
+        controller.cursorForwardPoint.reset();
         ShowArrowCursor();
         return;
     }
     // Without its registered message the forward is not posted, and the arrow shows, as when the post fails.
     const MenuPopup* const root                   = controller.GetRootPopup();
     const WndMsg::RegisteredMessage forwardCursor = WndMsg::MenuPopupForwardCursor();
-    controller.cursorForwardPoint                 = screenPoint;
-    controller.cursorForwardPending               = forwardCursor && root && root->hwnd && PostMessageW(root->hwnd, forwardCursor.value, 0, 0) != FALSE;
-    if (! controller.cursorForwardPending)
+    if (forwardCursor && root && root->hwnd && PostMessageW(root->hwnd, forwardCursor.value, 0, 0) != FALSE)
+    {
+        controller.cursorForwardPoint = screenPoint;
+    }
+    else
+    {
+        controller.cursorForwardPoint.reset();
         ShowArrowCursor();
+    }
 }
 
 // One cursor choice when the menu takes or moves capture; pointer moves choose it afterwards.
@@ -4769,10 +4817,9 @@ void ApplyMenuCursorAtPointer(MenuController& controller) noexcept
         // delivered. Seed only missing history so Windows' stationary capture
         // message preserves keyboard selection. Never overwrite delivered
         // history: a genuinely pending movement must still update hover.
-        if (! controller.hasLastPointerScreenPoint)
+        if (! controller.lastPointerScreenPoint)
         {
-            controller.lastPointerScreenPoint    = pointer;
-            controller.hasLastPointerScreenPoint = true;
+            controller.lastPointerScreenPoint = pointer;
         }
         ApplyMenuPointerCursor(controller, pointer, FindPointerTargetPopup(controller, pointer) != nullptr);
     }
@@ -4882,8 +4929,8 @@ void TraceMenuPointerRoute(MenuController& controller,
         event.screenPoint.x,
         event.screenPoint.y,
         static_cast<unsigned int>(event.messageTime),
-        TraceBool(controller.hasLastKeyboardRootSwitchMessageTime),
-        static_cast<unsigned int>(controller.lastKeyboardRootSwitchMessageTime),
+        TraceBool(controller.lastKeyboardRootSwitchMessageTime.has_value()),
+        static_cast<unsigned int>(controller.lastKeyboardRootSwitchMessageTime.value_or(0)),
         TraceBool(event.deliveredPopupPointDip.has_value()),
         event.deliveredPopupPointDip.has_value() ? event.deliveredPopupPointDip->x : -1.0f,
         event.deliveredPopupPointDip.has_value() ? event.deliveredPopupPointDip->y : -1.0f,
@@ -4909,7 +4956,7 @@ void TraceMenuPointerRoute(MenuController& controller,
         TraceBool(after.keyboardIndex.has_value()),
         TraceOptionalSizeValue(after.keyboardIndex),
         controller.popups.size(),
-        TraceBool(controller.running),
+        TraceBool(controller.IsRunning()),
         controller.result.value_or(-1),
         TraceDispositionName(disposition));
 }
@@ -4927,15 +4974,14 @@ void TraceMenuPointerRoute(MenuController& controller,
     bool pointerMoved = false;
     if (! targetPopup && event.maySwitchRoot)
     {
-        pointerMoved = ! controller.hasLastRootSwitchPointerScreenPoint || routedRootSwitchPoint.x != controller.lastRootSwitchPointerScreenPoint.x ||
-                       routedRootSwitchPoint.y != controller.lastRootSwitchPointerScreenPoint.y;
+        pointerMoved = ! controller.lastRootSwitchPointerScreenPoint || routedRootSwitchPoint.x != controller.lastRootSwitchPointerScreenPoint->x ||
+                       routedRootSwitchPoint.y != controller.lastRootSwitchPointerScreenPoint->y;
     }
     else
     {
-        pointerMoved                         = ! controller.hasLastPointerScreenPoint || event.screenPoint.x != controller.lastPointerScreenPoint.x ||
-                                               event.screenPoint.y != controller.lastPointerScreenPoint.y;
-        controller.lastPointerScreenPoint    = event.screenPoint;
-        controller.hasLastPointerScreenPoint = true;
+        pointerMoved                      = ! controller.lastPointerScreenPoint || event.screenPoint.x != controller.lastPointerScreenPoint->x ||
+                                            event.screenPoint.y != controller.lastPointerScreenPoint->y;
+        controller.lastPointerScreenPoint = event.screenPoint;
     }
 
     DXUI_MENU_TRACE(L"DxUi::MenuTrace Popup route-pointer source={} kind=move hwnd={:#x} capture={:#x} screen=({}, {}) moved={} targetPopup={} popupCount={}",
@@ -4974,7 +5020,7 @@ void TraceMenuPointerRoute(MenuController& controller,
                             routedRootSwitchPoint.x,
                             routedRootSwitchPoint.y,
                             static_cast<unsigned int>(event.messageTime),
-                            static_cast<unsigned int>(controller.lastKeyboardRootSwitchMessageTime));
+                            static_cast<unsigned int>(controller.lastKeyboardRootSwitchMessageTime.value_or(0)));
             return MenuInputDisposition::Consumed;
         }
         if (IsPointInAnyPopupInteractiveRect(controller, routedRootSwitchPoint))
@@ -5129,7 +5175,7 @@ void TraceMenuPointerRoute(MenuController& controller,
         return disposition;
     };
 
-    if (! controller.running)
+    if (! controller.IsRunning())
     {
         return finish(MenuInputDisposition::Ignored);
     }
@@ -5137,7 +5183,7 @@ void TraceMenuPointerRoute(MenuController& controller,
     if (event.kind == MenuPointerKind::Move)
     {
         const MenuInputDisposition disposition = RouteMenuPointerHover(controller, event);
-        if (controller.running)
+        if (controller.IsRunning())
             ApplyMenuPointerCursor(controller, event.screenPoint, FindPointerTargetPopup(controller, event) != nullptr);
         return finish(disposition);
     }
@@ -5374,7 +5420,7 @@ void TraceMenuPointerRoute(MenuController& controller,
 [[nodiscard]] MenuInputDisposition RouteMenuKeyboardEvent(MenuController& controller, const MenuKeyboardEvent& event) noexcept
 {
     MenuPopup* topmost = controller.GetTopmostPopup();
-    if (! topmost || ! controller.running)
+    if (! topmost || ! controller.IsRunning())
     {
         return MenuInputDisposition::Ignored;
     }
@@ -5464,7 +5510,7 @@ void TraceMenuPointerRoute(MenuController& controller,
         {
             if (invokeFocusedSliderStop(0u))
             {
-                return controller.running ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
+                return controller.IsRunning() ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
             }
             auto first = topmost->FindFirstNavigableItem();
             if (first.has_value())
@@ -5486,7 +5532,7 @@ void TraceMenuPointerRoute(MenuController& controller,
                 if (item.kind == MenuItemKind::Slider && ! item.sliderStops.empty() && item.enabled)
                 {
                     static_cast<void>(invokeFocusedSliderStop(static_cast<uint32_t>(item.sliderStops.size() - 1u)));
-                    return controller.running ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
+                    return controller.IsRunning() ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
                 }
             }
             auto last = topmost->FindLastNavigableItem();
@@ -5510,7 +5556,7 @@ void TraceMenuPointerRoute(MenuController& controller,
                 if (item.kind == MenuItemKind::Slider && item.enabled)
                 {
                     static_cast<void>(invokeFocusedSliderStop(ClampSliderValue(item)));
-                    return controller.running ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
+                    return controller.IsRunning() ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
                 }
                 if (! item.children.empty() && item.enabled)
                 {
@@ -5557,7 +5603,7 @@ void TraceMenuPointerRoute(MenuController& controller,
             const bool rightToLeft = topmost->flowDirection == FlowDirection::RightToLeft;
             if (invokeFocusedSliderDelta(rightToLeft ? -1 : 1))
             {
-                return controller.running ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
+                return controller.IsRunning() ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
             }
             auto idx = topmost->keyboardIndex.has_value() ? topmost->keyboardIndex : topmost->hoveredIndex;
             if (! rightToLeft && idx.has_value() && idx.value() < topmost->itemCount && ! topmost->items[idx.value()].children.empty() &&
@@ -5594,7 +5640,7 @@ void TraceMenuPointerRoute(MenuController& controller,
             const bool rightToLeft = topmost->flowDirection == FlowDirection::RightToLeft;
             if (invokeFocusedSliderDelta(rightToLeft ? 1 : -1))
             {
-                return controller.running ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
+                return controller.IsRunning() ? MenuInputDisposition::Consumed : MenuInputDisposition::Invoked;
             }
             auto idx = topmost->keyboardIndex.has_value() ? topmost->keyboardIndex : topmost->hoveredIndex;
             if (rightToLeft && idx.has_value() && idx.value() < topmost->itemCount && ! topmost->items[idx.value()].children.empty() &&
@@ -5734,8 +5780,8 @@ void TraceMenuKeyboardRoute(const MenuController& controller,
                                 static_cast<unsigned int>(event.virtualKey),
                                 static_cast<unsigned int>(event.mnemonic),
                                 static_cast<unsigned int>(event.messageTime),
-                                TraceBool(controller.hasLastKeyboardRootSwitchMessageTime),
-                                static_cast<unsigned int>(controller.lastKeyboardRootSwitchMessageTime),
+                                TraceBool(controller.lastKeyboardRootSwitchMessageTime.has_value()),
+                                static_cast<unsigned int>(controller.lastKeyboardRootSwitchMessageTime.value_or(0)),
                                 before.popupIndex,
                                 before.popupHwnd,
                                 TraceBool(before.hoveredIndex.has_value()),
@@ -5749,14 +5795,14 @@ void TraceMenuKeyboardRoute(const MenuController& controller,
                                 TraceBool(after.keyboardIndex.has_value()),
                                 TraceOptionalSizeValue(after.keyboardIndex),
                                 controller.popups.size(),
-                                TraceBool(controller.running),
+                                TraceBool(controller.IsRunning()),
                                 controller.result.value_or(-1),
                                 TraceDispositionName(disposition));
 }
 
 [[nodiscard]] bool ProcessMenuPopupMessage(MenuController& controller, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (! controller.running)
+    if (! controller.IsRunning())
     {
         DXUI_MENU_DIAGNOSTICS_TRACE(L"menu.popup-message",
                                     L"msg={} msgId={:#x} hwnd={:#x} wParam={:#x} lParam={:#x} running=false handled=false",
@@ -6004,12 +6050,12 @@ void RunMenuModalLoop(MenuController& controller)
     const auto flushRepeatedMessageTrace = []() noexcept {};
     const auto traceLoopMessage          = [](const MSG& /*loopMessage*/, bool /*popupMessage*/, bool /*ownerOrPopupMessage*/) noexcept {};
 #endif
-    while (controller.running)
+    while (controller.IsRunning())
     {
         if (! PeekMenuModalLoopPriorityMessage(controller, msg) && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) == FALSE)
         {
             // A message another thread sent runs inside the peek and may have dismissed the menu: then nothing waits for input.
-            if (! controller.running)
+            if (! controller.IsRunning())
             {
                 break;
             }
@@ -6173,7 +6219,7 @@ void RunMenuModalLoop(MenuController& controller)
                                         static_cast<unsigned int>(msg.message),
                                         TraceHwndValue(msg.hwnd),
                                         TraceDispositionName(disposition),
-                                        TraceBool(controller.running));
+                                        TraceBool(controller.IsRunning()));
             if (disposition == MenuInputDisposition::Dismissed || disposition == MenuInputDisposition::Invoked)
             {
                 break;
@@ -6213,7 +6259,7 @@ void RunMenuModalLoop(MenuController& controller)
                                             TraceHwndValue(msg.hwnd),
                                             static_cast<unsigned int>(virtualKey),
                                             TraceDispositionName(disposition),
-                                            TraceBool(controller.running));
+                                            TraceBool(controller.IsRunning()));
                 if (disposition == MenuInputDisposition::Dismissed || disposition == MenuInputDisposition::Invoked)
                 {
                     break;
@@ -6438,7 +6484,7 @@ bool ContextMenu::ShowAsync(HWND ownerHwnd,
     controller->style            = ResolveMenuVisualStyle(theme);
     controller->sessionCallbacks = sessionCallbacks;
     controller->asyncOnClosed    = std::move(onClosed);
-    controller->asyncSession     = true;
+    controller->phase            = MenuController::SessionPhase::AsyncPendingStart;
     if (sessionCallbacks.focusFirstNavigableItem)
     {
         RememberKeyboardRootSwitchMessageTime(*controller, CurrentMessageTime());
@@ -6518,10 +6564,11 @@ bool TryGetMenuPopupState(const MenuPopup& popup, ContextMenuPopupDebugState& ou
     outState.windowRectPx                = popup.windowRectPx;
     outState.hoveredIndex                = popup.hoveredIndex;
     outState.keyboardIndex               = popup.keyboardIndex;
-    outState.hoverTimerActive            = popup.hoverTimerId != 0;
-    outState.hoverTimerPendingOpen       = popup.hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::PendingOpen;
-    outState.hoverTimerPendingClose      = popup.hoverTimerKind == MenuPopup::SubmenuHoverTimerKind::PendingClose;
-    outState.hoverTimerItemIndex         = popup.hoverTimerItemIndex != SIZE_MAX ? std::optional<size_t>{popup.hoverTimerItemIndex} : std::nullopt;
+    outState.hoverTimerActive            = popup.hoverTimer.has_value();
+    outState.hoverTimerPendingOpen       = popup.hoverTimer && popup.hoverTimer->kind == MenuPopup::ArmedSubmenuTimer::Kind::PendingOpen;
+    outState.hoverTimerPendingClose      = popup.hoverTimer && popup.hoverTimer->kind == MenuPopup::ArmedSubmenuTimer::Kind::PendingClose;
+    outState.hoverTimerItemIndex =
+        (popup.hoverTimer && popup.hoverTimer->itemIndex != SIZE_MAX) ? std::optional<size_t>{popup.hoverTimer->itemIndex} : std::nullopt;
     outState.itemTexts.reserve(popup.itemCount);
     outState.itemAcceleratorTexts.reserve(popup.itemCount);
     outState.itemSecondaryTexts.reserve(popup.itemCount);
@@ -6546,10 +6593,10 @@ bool TryGetMenuPopupState(const MenuPopup& popup, ContextMenuPopupDebugState& ou
         {
             outState.sliderValues.push_back(ClampSliderValue(popup.items[itemIndex]));
             outState.sliderStopCounts.push_back(static_cast<uint32_t>(popup.items[itemIndex].sliderStops.size()));
-            const bool ownsAnimation = popup.sliderAnimationInitialized && popup.sliderAnimationItemIndex == std::optional<size_t>{itemIndex};
+            const bool ownsAnimation = popup.sliderAnimation && popup.sliderAnimation->itemIndex == std::optional<size_t>{itemIndex};
             outState.sliderAnimatedPositions.push_back(ownsAnimation ? popup.sliderAnimatedPosition
                                                                      : static_cast<float>(ClampSliderValue(popup.items[itemIndex])));
-            outState.sliderTargetPositions.push_back(ownsAnimation ? popup.sliderAnimationTargetPosition
+            outState.sliderTargetPositions.push_back(ownsAnimation ? popup.sliderAnimation->targetPosition
                                                                    : static_cast<float>(ClampSliderValue(popup.items[itemIndex])));
             outState.sliderDragging.push_back(popup.draggingSliderItemIndex == std::optional<size_t>{itemIndex});
             std::vector<float> visualExtents;

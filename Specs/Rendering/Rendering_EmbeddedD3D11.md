@@ -390,8 +390,7 @@ accepts joins the gesture, an Up while that middle button is still down keeps th
 no button down releases it (unless a callback already chose a newer capture). A declined MiddleDown does not join, and
 a middle gesture the control captured by itself (rich-text auto-scroll) is not released by its MiddleUp. MiddleUp reaches
 the captured control, or else the control under the pointer, through `Control::OnMouseMiddleUp`; it reports handled
-when that control does or a capture is held. The view has no secondary-button action. Ordinary dispatch refuses an unacknowledged bounds revision. Keyboard continuation uses the
-same prepared interaction revision. After interaction geometry changes, a consumer calls Prepare before the next
+when that control does or a capture is held. The view has no secondary-button action. Pointer, cursor, snapshot, text-service, and UI Automation dispatch refuses an unacknowledged interaction-layout revision (and any unready, hidden, zero-sized, or failed surface). Keyboard continuation continues to dispatch keys and characters to the pruned focused control across interaction-revision changes once an interaction layout has been prepared (`LayoutPreparedStale` or `Coherent`), while refusing empty, reset, or failed readiness. After interaction geometry changes, a consumer calls Prepare before the next
 independent hit-tested gesture, or finishes arranging every live control bound and calls PrepareInteraction at the
 last successfully painted width, height and DPI. PrepareInteraction only acknowledges that layout; it does no
 painting, resource creation, cache trimming or accessibility/text-geometry publication, and changes none of the

@@ -26,6 +26,7 @@
 #include <limits>
 #include <stdexcept>
 #include <typeinfo>
+#include <variant>
 #include <wil/result.h>
 
 namespace DxUi
@@ -493,14 +494,37 @@ struct RichTextEditor::State
     std::shared_ptr<const std::function<std::optional<std::wstring>(std::wstring_view)>> htmlPasteConverter;
     std::shared_ptr<const std::function<std::optional<std::wstring>(std::span<const std::byte>, bool)>> bitmapPasteHandler;
     std::wstring codeCopyAccessibleName;
-    std::shared_ptr<const RichText::SemanticDocument> codeInkDocument;
-    std::vector<RichText::TextInkRange> codeInk, codeInkStaged;
-    std::unique_ptr<std::vector<size_t>> codeInkElements;
-    size_t codeInkCursor{};
-    std::uint64_t codeInkGeneration{};
-    std::uint64_t codeInkPublishedGeneration{};
-    float codeInkTop{}, codeInkBottom{};
-    bool codeInkComplete{}, codeCallbackActive{};
+    struct CodeInkPreparationState
+    {
+        std::shared_ptr<const RichText::SemanticDocument> document;
+        std::vector<RichText::TextInkRange> ranges, staged;
+        std::unique_ptr<std::vector<size_t>> elements;
+        size_t cursor{};
+        std::uint64_t generation{};
+        std::uint64_t publishedGeneration{};
+        float top{}, bottom{};
+        bool complete{}, callbackActive{};
+
+        void Clear() noexcept
+        {
+            document.reset();
+            ranges.clear();
+            staged.clear();
+            elements.reset();
+            cursor              = 0u;
+            generation          = 0u;
+            publishedGeneration = 0u;
+            top                 = 0.0f;
+            bottom              = 0.0f;
+            complete            = false;
+        }
+        void ClearStaged() noexcept
+        {
+            document.reset();
+            staged.clear();
+            complete = false;
+        }
+    } codeInkState;
     struct SourceEditingSession
     {
         RichText::MarkdownSourceRegion region;
@@ -518,17 +542,6 @@ struct RichTextEditor::State
         uint64_t typography{}, resources{}, binding{}, appearance{};
         bool rtl{};
     };
-    std::optional<PreparationRejection> preparationRejected;
-    bool RejectsPreparation(float width, float dpi, bool rtl, uint64_t typography, uint64_t resources) const noexcept
-    {
-        return preparationRejected && markdownRendering && preparationRejected->source.IsSameRevision(document.Snapshot()) &&
-               preparationRejected->profile == markdownProfile && preparationRejected->mode == mode && preparationRejected->width == width &&
-               preparationRejected->dpi == dpi && preparationRejected->rtl == rtl && preparationRejected->typography == typography &&
-               preparationRejected->resources == resources && preparationRejected->binding == bindingRevision &&
-               preparationRejected->appearance == appearanceRevision &&
-               preparationRejected->region == (sourceEditing ? std::optional(sourceEditing->region) : std::nullopt);
-    }
-    std::shared_ptr<const RichText::MarkdownSyntax> semanticRejected;
     struct NativeGeometryRejection
     {
         std::shared_ptr<const RichText::SemanticDocument> document;
@@ -536,7 +549,6 @@ struct RichTextEditor::State
         uint64_t typography{}, resources{}, binding{}, appearance{};
         bool rtl{};
     };
-    std::optional<NativeGeometryRejection> nativeGeometryRejected;
     struct NativeObjectRejections
     {
         NativeObjectRejections() : objects(0u)
@@ -561,7 +573,46 @@ struct RichTextEditor::State
                    resources == nextResources && binding == nextBinding && appearance == nextAppearance;
         }
     };
-    std::optional<NativeObjectRejections> nativeObjectRejections;
+    struct MarkdownCapacityRejection
+    {
+        RichText::SourceSnapshot source;
+        uint64_t revision{};
+        RichText::MarkdownProfile profile{};
+    };
+    struct PreparationRejections
+    {
+        std::optional<PreparationRejection> preparation;
+        std::shared_ptr<const RichText::MarkdownSyntax> semantic;
+        std::optional<NativeGeometryRejection> nativeGeometry;
+        std::optional<NativeObjectRejections> nativeObjects;
+        std::optional<MarkdownCapacityRejection> markdownCapacity;
+
+        void ResetForDocumentChange() noexcept
+        {
+            preparation.reset();
+            semantic.reset();
+            nativeGeometry.reset();
+            nativeObjects.reset();
+            markdownCapacity.reset();
+        }
+        void ResetForLayoutChange() noexcept
+        {
+            nativeGeometry.reset();
+        }
+        void ResetForProfileOrExtensionChange() noexcept
+        {
+            ResetForDocumentChange();
+        }
+    } rejections;
+    bool RejectsPreparation(float width, float dpi, bool rtl, uint64_t typography, uint64_t resources) const noexcept
+    {
+        return rejections.preparation && markdownRendering && rejections.preparation->source.IsSameRevision(document.Snapshot()) &&
+               rejections.preparation->profile == markdownProfile && rejections.preparation->mode == mode && rejections.preparation->width == width &&
+               rejections.preparation->dpi == dpi && rejections.preparation->rtl == rtl && rejections.preparation->typography == typography &&
+               rejections.preparation->resources == resources && rejections.preparation->binding == bindingRevision &&
+               rejections.preparation->appearance == appearanceRevision &&
+               rejections.preparation->region == (sourceEditing ? std::optional(sourceEditing->region) : std::nullopt);
+    }
     bool RejectsNativeGeometry(const std::shared_ptr<const RichText::SemanticDocument>& value,
                                float width,
                                float dpi,
@@ -569,22 +620,15 @@ struct RichTextEditor::State
                                uint64_t typography,
                                uint64_t resources) const noexcept
     {
-        return nativeGeometryRejected && nativeGeometryRejected->document == value && nativeGeometryRejected->width == width &&
-               nativeGeometryRejected->dpi == dpi && nativeGeometryRejected->rtl == rtl && nativeGeometryRejected->typography == typography &&
-               nativeGeometryRejected->resources == resources && nativeGeometryRejected->binding == bindingRevision &&
-               nativeGeometryRejected->appearance == appearanceRevision;
+        return rejections.nativeGeometry && rejections.nativeGeometry->document == value && rejections.nativeGeometry->width == width &&
+               rejections.nativeGeometry->dpi == dpi && rejections.nativeGeometry->rtl == rtl && rejections.nativeGeometry->typography == typography &&
+               rejections.nativeGeometry->resources == resources && rejections.nativeGeometry->binding == bindingRevision &&
+               rejections.nativeGeometry->appearance == appearanceRevision;
     }
-    struct MarkdownCapacityRejection
-    {
-        RichText::SourceSnapshot source;
-        uint64_t revision{};
-        RichText::MarkdownProfile profile{};
-    };
-    std::optional<MarkdownCapacityRejection> markdownCapacityRejected;
     bool HasCurrentMarkdownCapacityRejection() const noexcept
     {
-        return markdownCapacityRejected && markdownProfile && markdownCapacityRejected->revision == document.Revision() &&
-               markdownCapacityRejected->profile == *markdownProfile && markdownCapacityRejected->source.IsSameRevision(document.Snapshot());
+        return rejections.markdownCapacity && markdownProfile && rejections.markdownCapacity->revision == document.Revision() &&
+               rejections.markdownCapacity->profile == *markdownProfile && rejections.markdownCapacity->source.IsSameRevision(document.Snapshot());
     }
     std::shared_ptr<RichText::Detail::AccessibilityEpoch> accessibilityEpoch;
     bool markdownRendering  = false;
@@ -659,16 +703,62 @@ struct RichTextEditor::State
     bool readOnly                             = false;
     RichTextTaskTogglePolicy taskTogglePolicy = RichTextTaskTogglePolicy::EditableOnly;
     bool suppressTaskSpace                    = false;
-    bool dragging                             = false;
-    bool sourceMovePress                      = false;
-    D2D1_POINT_2F sourceMoveOrigin{};
-    RichText::Selection sourceMoveSelection{};
-    uint64_t sourceMoveRevision = 0, sourceMoveSelectionEpoch = 0, sourceMoveBinding = 0;
-    bool middleAutoScroll = false;
-    D2D1_POINT_2F middleAutoScrollOrigin{}, middleAutoScrollPoint{};
-    std::optional<uint64_t> middleAutoScrollTick;
-    bool scrollbarDragging = false;
-    float scrollbarDragY = 0.0f, scrollbarDragOffset = 0.0f;
+    struct SelectionDragGesture
+    {
+        std::shared_ptr<const RichText::MarkdownCommandPlan> taskPressPlan;
+        D2D1_RECT_F taskPressRect{};
+    };
+    struct SourceMovePressGesture
+    {
+        D2D1_POINT_2F origin{};
+        RichText::Selection selection{};
+        uint64_t revision = 0u, selectionEpoch = 0u, binding = 0u;
+    };
+    struct MiddleAutoScrollGesture
+    {
+        D2D1_POINT_2F origin{}, point{};
+        std::optional<uint64_t> lastTickMs;
+    };
+    struct ScrollbarDragGesture
+    {
+        float dragY = 0.0f, dragOffset = 0.0f;
+    };
+    struct CodeCopyPressGesture
+    {
+        std::shared_ptr<const RichText::SemanticDocument> document;
+        size_t element = RichText::MarkdownNoNode;
+        D2D1_RECT_F rect{};
+    };
+    using PointerGesture =
+        std::variant<std::monostate, SelectionDragGesture, SourceMovePressGesture, MiddleAutoScrollGesture, ScrollbarDragGesture, CodeCopyPressGesture>;
+    PointerGesture pointerGesture;
+    [[nodiscard]] bool IsPointerDragActive() const noexcept
+    {
+        return std::holds_alternative<SelectionDragGesture>(pointerGesture) || std::holds_alternative<SourceMovePressGesture>(pointerGesture) ||
+               std::holds_alternative<CodeCopyPressGesture>(pointerGesture);
+    }
+    [[nodiscard]] bool IsMiddleAutoScrolling() const noexcept
+    {
+        return std::holds_alternative<MiddleAutoScrollGesture>(pointerGesture);
+    }
+    [[nodiscard]] bool IsScrollbarDragging() const noexcept
+    {
+        return std::holds_alternative<ScrollbarDragGesture>(pointerGesture);
+    }
+    void CancelPointerGesture() noexcept
+    {
+        pointerGesture.emplace<std::monostate>();
+    }
+    void ClearTaskPress() noexcept
+    {
+        if (auto* selection = std::get_if<SelectionDragGesture>(&pointerGesture))
+            selection->taskPressPlan.reset();
+    }
+    void ClearCodePressDocument() noexcept
+    {
+        if (auto* codeCopy = std::get_if<CodeCopyPressGesture>(&pointerGesture))
+            codeCopy->document.reset();
+    }
     wchar_t pendingLeadSurrogate = 0;
     // Text-input copy (W7.4): at most one contiguous copy of one source revision, for text-input readers that need
     // contiguous text (a TSF lock, IMM, a public snapshot). It is keyed by textInputSource's identity, so a copy of an older
@@ -706,12 +796,6 @@ struct RichTextEditor::State
         if (affinity == RichText::CaretAffinity::Upstream)
             pendingUpstreamCaret = UpstreamCaret{document.Revision(), selectionEpoch + 1u, bindingRevision, source};
     }
-    std::shared_ptr<const RichText::MarkdownCommandPlan> taskPressPlan;
-    D2D1_RECT_F taskPressRect{};
-    std::shared_ptr<const RichText::SemanticDocument> codePressDocument;
-    size_t codePressElement = RichText::MarkdownNoNode;
-    D2D1_RECT_F codePressRect{};
-    bool codePressGesture{};
 };
 #pragma warning(pop)
 
@@ -767,9 +851,7 @@ bool RichTextEditor::ExchangeDocumentState(RichText::Document& document)
     _state->smartTypingSite.reset();
     _state->markdown.Clear();
     _state->semantic.Clear();
-    _state->semanticRejected.reset();
-    _state->preparationRejected.reset();
-    _state->nativeObjectRejections.reset();
+    _state->rejections.ResetForDocumentChange();
     ResetDocumentBinding(); // The final notification may retire this control.
     return true;
 }
@@ -777,18 +859,13 @@ void RichTextEditor::ResetDocumentBinding()
 {
     _state->sourceInk.Clear();
     _state->sourceGuides.Clear();
-    _state->codeInkDocument.reset();
-    _state->codeInk.clear();
-    _state->codeInkStaged.clear();
-    _state->codeInkElements.reset();
-    _state->codeInkComplete = false;
+    _state->codeInkState.Clear();
     _state->highlights.clear();
     _state->decorations.clear();
     _state->decorationStatus = RichTextDecorationStatus::None;
     _state->images.Cancel();
     _state->sourceEditing.reset();
-    _state->markdownCapacityRejected.reset();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.ResetForDocumentChange();
     RetireSemanticAccessibility();
     _state->sourceCaretSite     = RichText::MarkdownNoNode;
     _state->scrollDip           = 0;
@@ -835,21 +912,19 @@ bool RichTextEditor::SynchronizeReadOnlySourceSnapshot(const RichText::SourceSna
         _state->decorationStatus = RichTextDecorationStatus::None;
         _state->images.Cancel();
         _state->sourceEditing.reset();
-        _state->markdownCapacityRejected.reset();
-        _state->nativeGeometryRejected.reset();
+        _state->rejections.ResetForDocumentChange();
         RetireSemanticAccessibility();
         _state->sourceInk.Clear();
         _state->hoveredLink.reset();
         _state->caretLink.reset();
-        _state->taskPressPlan.reset();
-        _state->codePressDocument.reset();
+        _state->ClearTaskPress();
+        _state->ClearCodePressDocument();
         ++_state->fileDropEpoch;
         if (_state->layout.HasPendingPreparation())
             ++_state->cancelledPreparations;
         _state->layout.Invalidate();
         _state->markdown.Cancel();
         _state->semantic.Cancel();
-        _state->semanticRejected.reset();
         _state->markdownRequestActive = false;
         _state->requestActive         = false;
         RequestContentPreparation(false);
@@ -883,11 +958,8 @@ HRESULT RichTextEditor::TryAdoptReadOnlyMarkdownSyntax(const RichText::SourceSna
     // Rebuild only its colored ink; preserve selection, scroll and caret state.
     _state->sourceInk.Clear();
     _state->markdownRequestActive = false;
-    _state->markdownCapacityRejected.reset();
     _state->semantic.Clear();
-    _state->semanticRejected.reset();
-    _state->nativeGeometryRejected.reset();
-    _state->nativeObjectRejections.reset();
+    _state->rejections.ResetForDocumentChange();
     // Scheduling may re-enter or retire the owner. No member access follows.
     RequestContentPreparation();
     return S_OK;
@@ -910,7 +982,7 @@ RichText::SourceResult RichTextEditor::TrySetDocumentFilePath(std::wstring_view 
     ++_state->imageLocationRevision;
     _state->images.Clear();
     RetireSemanticAccessibility();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.ResetForLayoutChange();
     RetireLayout();
     // Metadata invalidation also changes the embedded transport revision.
     // Do not synchronize/cancel an active composition or edit source/history.
@@ -927,7 +999,7 @@ void RichTextEditor::SetRemoteImagesEnabled(bool enabled)
         return;
     _state->images.SetRemoteImagesEnabled(enabled);
     RetireSemanticAccessibility();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.ResetForLayoutChange();
     RetireLayout();
     RequestInvalidate();
 }
@@ -941,7 +1013,7 @@ void RichTextEditor::SetDataImagesEnabled(bool enabled)
         return;
     _state->images.SetDataImagesEnabled(enabled);
     RetireSemanticAccessibility();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.ResetForLayoutChange();
     RetireLayout();
     RequestInvalidate();
 }
@@ -955,7 +1027,7 @@ void RichTextEditor::SetSvgImagesEnabled(bool enabled)
         return;
     _state->images.SetSvgImagesEnabled(enabled);
     RetireSemanticAccessibility();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.ResetForLayoutChange();
     RetireLayout();
     RequestInvalidate();
 }
@@ -1651,13 +1723,13 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
             _state->images.Cancel();
         if (_state->semantic.TrySetSoftBreakPolicy(value.softBreakPolicy) != RichText::SourceResult::Success)
             Failure::FailContract(E_INVALIDARG);
-        _state->semanticRejected.reset();
+        _state->rejections.semantic.reset();
         RetireSemanticAccessibility();
     }
     if (geometryChanged || semanticPolicyChanged)
     {
         ++_state->appearanceRevision;
-        _state->nativeGeometryRejected.reset();
+        _state->rejections.ResetForLayoutChange();
         RetireLayout(true);
     }
     else if (sourceInkChanged)
@@ -2025,17 +2097,13 @@ RichText::SourceResult RichTextEditor::TrySetMarkdownAnalysisProfile(std::option
     _state->markdown.Clear();
     _state->images.Cancel();
     _state->sourceEditing.reset();
-    _state->markdownCapacityRejected.reset();
     _state->sourceCaretSite = RichText::MarkdownNoNode;
     _state->semantic.Clear();
-    _state->semanticRejected.reset();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.ResetForProfileOrExtensionChange();
     if (! profile)
         _state->markdownRendering = false;
     _state->markdownProfile = profile;
     _state->markdownExtensions.reset();
-    _state->preparationRejected.reset();
-    _state->nativeObjectRejections.reset();
     RetireLayout();
     SelectionChanged();
     return RichText::SourceResult::Success;
@@ -2075,12 +2143,8 @@ RichText::SourceResult RichTextEditor::TrySetMarkdownAnalysisExtensions(std::opt
     else
         _state->images.Cancel();
     _state->sourceEditing.reset();
-    _state->markdownCapacityRejected.reset();
-    _state->preparationRejected.reset();
-    _state->nativeObjectRejections.reset();
     _state->semantic.Clear();
-    _state->semanticRejected.reset();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.ResetForProfileOrExtensionChange();
     _state->sourceCaretSite = RichText::MarkdownNoNode;
     RetireLayout();
     SelectionChanged();
@@ -2105,8 +2169,8 @@ void RichTextEditor::SetAccessibilityLabels(std::shared_ptr<const RichText::Acce
     else
         _state->images.Cancel();
     _state->semantic.SetAccessibilityLabels(std::move(labels));
-    _state->semanticRejected.reset();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.semantic.reset();
+    _state->rejections.ResetForLayoutChange();
     RetireLayout();      // Marks preparation pending without calling the application.
     RequestInvalidate(); // Last owner access: scheduling can retire this control.
 }
@@ -2147,8 +2211,8 @@ RichText::SourceResult RichTextEditor::TrySetMarkdownRenderingEnabled(bool enabl
     _state->sourceEditing.reset();
     _state->sourceCaretSite = RichText::MarkdownNoNode;
     _state->semantic.Clear();
-    _state->semanticRejected.reset();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.semantic.reset();
+    _state->rejections.ResetForLayoutChange();
     RetireLayout();
     SelectionChanged();
     return RichText::SourceResult::Success;
@@ -2184,7 +2248,7 @@ MarkdownRenderingStatus RichTextEditor::GetMarkdownRenderingStatus() const noexc
             return MarkdownRenderingStatus::SourceFallback;
     }
     const auto syntax = GetMarkdownSyntax();
-    if (syntax && _state->semanticRejected == syntax)
+    if (syntax && _state->rejections.semantic == syntax)
         return MarkdownRenderingStatus::SourceFallback;
     const auto* host = GetHost();
     return host && LayoutIsCurrent(*host) && GetSemanticDocument() && _state->layout.Semantic() ? MarkdownRenderingStatus::Semantic
@@ -2297,7 +2361,7 @@ RichText::SourceResult RichTextEditor::TrySetTaskTogglePolicy(RichTextTaskToggle
     if (_state->taskTogglePolicy == policy)
         return RichText::SourceResult::Success;
     _state->taskTogglePolicy = policy;
-    _state->taskPressPlan.reset();
+    _state->ClearTaskPress();
     _state->taskFocusIntent.reset();
     _state->keyboardNavigationDocument.reset();
     _state->keyboardNavigationElement = RichText::MarkdownNoNode;
@@ -2540,8 +2604,8 @@ bool RichTextEditor::SetSemanticDisclosure(ControlHost& host, const std::shared_
         values.insert(found, {owner.blockIdentity, expanded});
     }
     _state->semantic.Clear();
-    _state->semanticRejected.reset();
-    _state->nativeGeometryRejected.reset();
+    _state->rejections.semantic.reset();
+    _state->rejections.ResetForLayoutChange();
     SourcePresentationChanged(host, false);
     return true;
 }
@@ -2579,8 +2643,8 @@ void RichTextEditor::SourcePresentationChanged(ControlHost& host, bool revealCar
     _state->images.Cancel();
     RetireSemanticAccessibility();
     _state->sourceCaretSite = RichText::MarkdownNoNode;
-    _state->dragging        = false;
-    _state->markdownCapacityRejected.reset();
+    _state->CancelPointerGesture();
+    _state->rejections.markdownCapacity.reset();
     RetireLayout(true);
     const auto lifetime = GetLifetimeToken();
     const auto binding = _state->bindingRevision, revision = Revision();
@@ -3316,11 +3380,8 @@ void RichTextEditor::SetCodeTokenizer(RichText::CodeTokenizer tokenizer)
     // Reinstalling a callback lets its owner refresh colouring after its token rules change.
     auto next = tokenizer ? std::make_shared<const RichText::CodeTokenizer>(std::move(tokenizer)) : nullptr;
     _state->codeTokenizer.swap(next);
-    _state->codeInkDocument.reset();
-    _state->codeInk.clear();
-    _state->codeInkStaged.clear();
-    _state->codeInkCursor   = 0u;
-    _state->codeInkComplete = false;
+    _state->codeInkState.Clear();
+    _state->codeInkState.cursor = 0u;
     RequestVisualContentPreparation(false);
     // The code colouring cleared above shows at the next paint, and that paint prepares the new one: ask for it.
     RequestInvalidate();
@@ -3360,7 +3421,7 @@ RichText::SourceResult RichTextEditor::TrySetOnCodeCopyRequested(std::function<v
     const bool labelChanged      = _state->codeCopyAccessibleName != accessibleName;
     _state->onCodeCopyRequested.swap(next);
     _state->codeCopyAccessibleName.swap(accessibleName);
-    _state->codePressDocument.reset();
+    _state->ClearCodePressDocument();
     if (visibilityChanged || labelChanged)
     {
         RetireSemanticAccessibility();
@@ -3438,7 +3499,7 @@ void RichTextEditor::SetOnSelectionChanged(std::function<void()> callback)
     const Failure::Scope failureScope;
     auto next                          = callback ? std::make_shared<const std::function<void()>>(std::move(callback)) : nullptr;
     _state->publishedSelection         = GetSelection();
-    _state->publishedSelectionGesture  = _state->dragging;
+    _state->publishedSelectionGesture  = _state->IsPointerDragActive();
     _state->publishedSelectionRevision = Revision();
     _state->onSelectionChanged.swap(next);
 }
@@ -3604,12 +3665,12 @@ bool RichTextEditor::SetHorizontalScrollOffsetDip(float offsetDip)
 }
 bool RichTextEditor::IsSelectionGestureActive() const noexcept
 {
-    return _state->dragging;
+    return _state->IsPointerDragActive();
 }
 void RichTextEditor::PublishSelectionChanged() noexcept
 {
     const auto selection = GetSelection();
-    const bool gesture   = _state->dragging;
+    const bool gesture   = _state->IsPointerDragActive();
     const auto revision  = Revision();
     if (_state->publishedSelection == selection && _state->publishedSelectionGesture == gesture && _state->publishedSelectionRevision == revision &&
         _state->publishedSelectionBinding == _state->bindingRevision)
@@ -3667,13 +3728,11 @@ void RichTextEditor::Changed(bool sourceChanged, bool synchronizeTextInput)
             _state->images.Cancel();
         _state->hoveredLink.reset();
         _state->sourceGuides.CancelPending();
-        _state->codeInkDocument.reset();
-        _state->codeInkStaged.clear();
-        _state->codeInkComplete = false;
+        _state->codeInkState.ClearStaged();
         UpdateSemanticSourceRegion();
         RetireSemanticAccessibility();
-        _state->taskPressPlan.reset();
-        _state->codePressDocument.reset();
+        _state->ClearTaskPress();
+        _state->ClearCodePressDocument();
         _state->sourceCaretSite = RichText::MarkdownNoNode;
         // Reject stale queries immediately, but retain bounded immutable chunks
         // for the next owner-thread preparation. Host/font/visibility retirement
@@ -3683,9 +3742,9 @@ void RichTextEditor::Changed(bool sourceChanged, bool synchronizeTextInput)
         _state->layout.Invalidate();
         _state->markdown.Cancel();
         _state->semantic.Cancel();
-        _state->semanticRejected.reset();
-        _state->nativeGeometryRejected.reset();
-        _state->markdownCapacityRejected.reset();
+        _state->rejections.semantic.reset();
+        _state->rejections.ResetForLayoutChange();
+        _state->rejections.markdownCapacity.reset();
         _state->markdownRequestActive = false;
         _state->requestActive         = false;
         RequestContentPreparation(false);
@@ -3843,15 +3902,13 @@ void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
         _state->decorationStatus = RichTextDecorationStatus::Pending;
     _state->sourceInk.CancelPending();
     _state->sourceGuides.CancelPending();
-    _state->codeInkDocument.reset();
-    _state->codeInkStaged.clear();
-    _state->codeInkComplete = false;
+    _state->codeInkState.ClearStaged();
     _state->hoveredLink.reset();
     _state->caretLink.reset();
     _state->keyboardNavigationDocument.reset();
     _state->keyboardNavigationElement = RichText::MarkdownNoNode;
-    _state->taskPressPlan.reset();
-    _state->codePressDocument.reset();
+    _state->ClearTaskPress();
+    _state->ClearCodePressDocument();
     if (_state->layout.HasPendingPreparation())
         ++_state->cancelledPreparations;
     if (retainGeometry)
@@ -4032,8 +4089,8 @@ void RichTextEditor::CancelContentPreparation() noexcept
     _state->images.Cancel();
     _state->sourceInk.Clear();
     _state->sourceGuides.Clear();
-    _state->codeInk.clear();
-    _state->codeInkElements.reset();
+    _state->codeInkState.ranges.clear();
+    _state->codeInkState.elements.reset();
     RetireLayout();
 }
 HRESULT RichTextEditor::PrepareMarkdownSyntax()
@@ -4047,9 +4104,9 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
         state.markdown.Cancel();
         state.markdownRequestActive = false;
         state.semantic.Clear();
-        state.semanticRejected.reset();
-        state.nativeGeometryRejected.reset();
-        state.markdownCapacityRejected.emplace(Snapshot(), Revision(), state.markdownProfile.value());
+        state.rejections.semantic.reset();
+        state.rejections.ResetForLayoutChange();
+        state.rejections.markdownCapacity.emplace(Snapshot(), Revision(), state.markdownProfile.value());
     };
     if (! state.markdownRequestActive || state.markdownRequestRevision != Revision() || ! state.markdown.HasPendingPreparation())
     {
@@ -4092,7 +4149,7 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
 void RichTextEditor::PrepareVisualContent(ControlHost& host) noexcept
 {
     const Failure::Scope failureScope;
-    if (_state->codeCallbackActive || ! LayoutIsCurrent(host))
+    if (_state->codeInkState.callbackActive || ! LayoutIsCurrent(host))
         return;
     const auto lifetime = GetLifetimeToken();
     const auto report   = [](HRESULT error, std::wstring_view message) noexcept
@@ -4148,12 +4205,12 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
     const Failure::Scope failureScope;
     ++DxUi::Detail::Work().rich.preparationTurns;
     auto& state = *_state;
-    if (state.codeCallbackActive)
+    if (state.codeInkState.callbackActive)
         return LayoutIsCurrent(host) ? S_OK : S_FALSE;
     const auto requestCosmetics = [&]()
     {
         const auto document = state.mode == RichText::ViewMode::Rich && state.codeTokenizer ? GetSemanticDocument() : nullptr;
-        const bool code     = document && (state.codeInkDocument != document || ! state.codeInkComplete || ! CodeInkCoversViewport());
+        const bool code     = document && (state.codeInkState.document != document || ! state.codeInkState.complete || ! CodeInkCoversViewport());
         const auto syntax   = GetMarkdownSyntax();
         const bool analysis = state.mode == RichText::ViewMode::Source && state.markdownProfile && ! syntax && ! state.HasCurrentMarkdownCapacityRejection();
         const bool source   = state.mode == RichText::ViewMode::Source && state.appearance.colorizeMarkdownSource && syntax &&
@@ -4180,8 +4237,8 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             try
             {
                 std::vector<RichText::Detail::NativeSourceFallback> objects(0u);
-                if (state.nativeObjectRejections)
-                    objects = state.nativeObjectRejections->objects;
+                if (state.rejections.nativeObjects)
+                    objects = state.rejections.nativeObjects->objects;
                 bool added           = false;
                 const auto hasScript = [&](std::size_t index)
                 {
@@ -4244,9 +4301,9 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                         disjoint.push_back(fallback);
                     }
                     objects.swap(disjoint);
-                    if (! state.nativeObjectRejections)
+                    if (! state.rejections.nativeObjects)
                     {
-                        auto& rejected      = state.nativeObjectRejections.emplace();
+                        auto& rejected      = state.rejections.nativeObjects.emplace();
                         rejected.syntax     = value->Syntax();
                         rejected.source     = Snapshot();
                         rejected.width      = std::max(1.0f, TextViewport().right - TextViewport().left);
@@ -4257,7 +4314,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                         rejected.appearance = state.appearanceRevision;
                         rejected.rtl        = IsRightToLeft();
                     }
-                    state.nativeObjectRejections->objects.swap(objects);
+                    state.rejections.nativeObjects->objects.swap(objects);
                     RetireSemanticAccessibility();
                     state.semantic.Clear();
                     state.layout.Invalidate();
@@ -4269,14 +4326,14 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             {
                 Failure::FailAllocation();
             }
-            state.nativeGeometryRejected.emplace(value,
-                                                 std::max(1.0f, TextViewport().right - TextViewport().left),
-                                                 host.GetDpi(),
-                                                 host.GetTypographyRevision(),
-                                                 host.GetResourceGeneration(),
-                                                 state.bindingRevision,
-                                                 state.appearanceRevision,
-                                                 IsRightToLeft());
+            state.rejections.nativeGeometry.emplace(value,
+                                                    std::max(1.0f, TextViewport().right - TextViewport().left),
+                                                    host.GetDpi(),
+                                                    host.GetTypographyRevision(),
+                                                    host.GetResourceGeneration(),
+                                                    state.bindingRevision,
+                                                    state.appearanceRevision,
+                                                    IsRightToLeft());
             RetireSemanticAccessibility();
             state.layout.Invalidate();
             state.requestActive = false;
@@ -4348,8 +4405,8 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             state.layout.Clear();
             state.markdown.Cancel();
             state.semantic.Clear();
-            state.semanticRejected.reset();
-            state.nativeGeometryRejected.reset();
+            state.rejections.semantic.reset();
+            state.rejections.ResetForLayoutChange();
             state.markdownRequestActive = false;
             state.requestActive         = false;
             return S_OK;
@@ -4376,9 +4433,9 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
         const auto width      = std::max(1.0f, viewport.right - viewport.left);
         const auto typography = host.GetTypographyRevision(), resources = host.GetResourceGeneration();
         const bool rejectedPreparation = state.RejectsPreparation(width, host.GetDpi(), IsRightToLeft(), typography, resources);
-        if (state.preparationRejected && ! rejectedPreparation)
+        if (state.rejections.preparation && ! rejectedPreparation)
         {
-            state.preparationRejected.reset();
+            state.rejections.preparation.reset();
             RetireSemanticAccessibility();
             state.layout.Invalidate();
             state.requestActive = false;
@@ -4424,17 +4481,17 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             state.disclosureSyntax = currentSyntax;
             state.disclosureSource = currentSource;
         }
-        if (state.nativeObjectRejections &&
-            ! state.nativeObjectRejections->Matches(
+        if (state.rejections.nativeObjects &&
+            ! state.rejections.nativeObjects->Matches(
                 nullptr, width, host.GetDpi(), IsRightToLeft(), typography, resources, state.bindingRevision, state.appearanceRevision))
         {
-            state.nativeObjectRejections.reset();
+            state.rejections.nativeObjects.reset();
             RetireSemanticAccessibility();
             state.semantic.Clear();
         }
-        if (state.nativeObjectRejections && currentSyntax && state.nativeObjectRejections->syntax != currentSyntax)
+        if (state.rejections.nativeObjects && currentSyntax && state.rejections.nativeObjects->syntax != currentSyntax)
         {
-            auto& rejected    = *state.nativeObjectRejections;
+            auto& rejected    = *state.rejections.nativeObjects;
             const auto source = Snapshot();
             const auto change = source.ChangedRangeFrom(rejected.source);
             std::vector<RichText::Detail::NativeSourceFallback> retained(0u);
@@ -4528,7 +4585,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
         {
             const auto syntax = GetMarkdownSyntax();
             semanticDocument  = GetSemanticDocument();
-            if (syntax && ! semanticDocument && state.semanticRejected != syntax)
+            if (syntax && ! semanticDocument && state.rejections.semantic != syntax)
             {
                 try
                 {
@@ -4537,12 +4594,12 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                         return S_FALSE;
                     if (! state.semantic.HasPendingPreparation())
                     {
-                        const auto admission = state.nativeObjectRejections || ! state.disclosureStates.empty()
+                        const auto admission = state.rejections.nativeObjects || ! state.disclosureStates.empty()
                                                    ? RichText::Detail::SemanticExtensionAccess::TryBeginWithTypedPresentation(
                                                          state.semantic,
                                                          syntax,
-                                                         state.nativeObjectRejections
-                                                             ? std::span<const RichText::Detail::NativeSourceFallback>(state.nativeObjectRejections->objects)
+                                                         state.rejections.nativeObjects
+                                                             ? std::span<const RichText::Detail::NativeSourceFallback>(state.rejections.nativeObjects->objects)
                                                              : std::span<const RichText::Detail::NativeSourceFallback>{},
                                                          state.disclosureStates)
                                                    : state.semantic.TryBegin(syntax);
@@ -4551,7 +4608,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                             if (admission != RichText::SourceResult::CapacityExceeded)
                                 return E_FAIL;
                             state.semantic.Clear();
-                            state.semanticRejected = syntax;
+                            state.rejections.semantic = syntax;
                             return S_FALSE;
                         }
                     }
@@ -4573,7 +4630,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                         if (advance.result != RichText::MarkdownResult::CapacityExceeded)
                             return E_FAIL;
                         state.semantic.Clear();
-                        state.semanticRejected = syntax;
+                        state.rejections.semantic = syntax;
                         return S_FALSE;
                     }
                     semanticDocument = GetSemanticDocument();
@@ -4695,9 +4752,9 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             if (layoutAdmission == RichText::LayoutPreparationStatus::Failed)
             {
                 const auto failure = state.layout.Result();
-                if (failure == E_BOUNDS && semanticDocument && state.semanticRejected != GetMarkdownSyntax())
+                if (failure == E_BOUNDS && semanticDocument && state.rejections.semantic != GetMarkdownSyntax())
                 {
-                    state.semanticRejected = GetMarkdownSyntax();
+                    state.rejections.semantic = GetMarkdownSyntax();
                     state.semantic.Clear();
                     state.layout.Invalidate();
                     return S_FALSE;
@@ -4740,9 +4797,9 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             {
                 state.requestActive = false;
                 state.partialView.reset();
-                if (advance.result == E_BOUNDS && semanticDocument && state.semanticRejected != GetMarkdownSyntax())
+                if (advance.result == E_BOUNDS && semanticDocument && state.rejections.semantic != GetMarkdownSyntax())
                 {
-                    state.semanticRejected = GetMarkdownSyntax();
+                    state.rejections.semantic = GetMarkdownSyntax();
                     state.semantic.Clear();
                     state.layout.Invalidate();
                     return S_FALSE;
@@ -4889,7 +4946,7 @@ RichTextEditorDebugState RichTextEditor::DebugGetState() const noexcept
                                    _state->layout.Generation(),
                                    _state->layout.Height(),
                                    _state->scrollDip,
-                                   _state->dragging,
+                                   _state->IsPointerDragActive(),
                                    _state->layout.ChunkCount(),
                                    preparation.preparedChunks,
                                    preparation.reusedChunks,
@@ -4917,8 +4974,8 @@ RichTextEditorDebugState RichTextEditor::DebugGetState() const noexcept
                                    _state->highlightRectangles.size(),
                                    _state->decorationRectangles.size(),
                                    _state->overlaySelectionDirty || _state->overlayHighlightsDirty};
-    value.codeInkPreparationPending      = _state->codeInkDocument && ! _state->codeInkComplete;
-    value.codeInkRangeCount              = _state->codeInk.size();
+    value.codeInkPreparationPending      = _state->codeInkState.document && ! _state->codeInkState.complete;
+    value.codeInkRangeCount              = _state->codeInkState.ranges.size();
     value.sourceGuidesPreparationPending = _state->sourceGuides.Pending();
     value.activeStage                    = value.markdownPreparationPending         ? RichTextPreparationStage::Markdown
                                            : value.semanticPreparationPending       ? RichTextPreparationStage::Semantic
@@ -5368,7 +5425,7 @@ bool RichTextEditor::ImportTextInputView(ControlHost& host, std::wstring_view te
     // A silent, exact no-op import must not discard prepared command state. The
     // document transaction above has already validated and normalized the source
     // and selection. An active gesture still needs its normal cancellation path.
-    if (! notifyChange && ! changed && selection == previousSelection && ! _state->dragging)
+    if (! notifyChange && ! changed && selection == previousSelection && ! _state->IsPointerDragActive())
     {
         // Composition clauses and conversion targets belong to the host's
         // native state, independently of source/selection and prepared commands.
@@ -5380,7 +5437,7 @@ bool RichTextEditor::ImportTextInputView(ControlHost& host, std::wstring_view te
             RequestInvalidate();
         return true;
     }
-    _state->dragging = false;
+    _state->CancelPointerGesture();
     if (changed || selection != previousSelection)
         _state->sourceCaretSite = RichText::MarkdownNoNode;
     if (notifyChange)
@@ -5395,7 +5452,7 @@ bool RichTextEditor::ImportTextInputView(ControlHost& host, std::wstring_view te
             _state->images.Cancel();
             UpdateSemanticSourceRegion();
             RetireSemanticAccessibility();
-            _state->nativeGeometryRejected.reset();
+            _state->rejections.ResetForLayoutChange();
             RetireLayout(true);
         }
         SelectionChanged(false);
@@ -5575,10 +5632,10 @@ void RichTextEditor::Paint(ControlHost& host) const
             links.inkBrushes = {
                 host.GetSolidBrush(host.GetTheme().subduedText), host.GetSolidBrush(host.GetTheme().accent), host.GetSolidBrush(host.GetTheme().accent)};
         }
-        if (state.mode == RichText::ViewMode::Rich && state.codeTokenizer && state.codeInkPublishedGeneration == state.layout.Generation() &&
-            ! state.codeInk.empty() && ! host.GetTheme().highContrast)
+        if (state.mode == RichText::ViewMode::Rich && state.codeTokenizer && state.codeInkState.publishedGeneration == state.layout.Generation() &&
+            ! state.codeInkState.ranges.empty() && ! host.GetTheme().highContrast)
         {
-            links.inkRanges = state.codeInk;
+            links.inkRanges = state.codeInkState.ranges;
             if (selection.anchor != selection.caret)
                 links.inkExclusion = RichText::MarkdownRange{projection.ToDisplay(selection.Start()), projection.ToDisplay(selection.End())};
             links.inkBrushes = {
@@ -5829,21 +5886,21 @@ void RichTextEditor::Paint(ControlHost& host) const
     {
         const auto track = ScrollbarTrack();
         const auto thumb = ComputeScrollbarThumbRect(track, ScrollbarOrientation::Vertical, height, state.layout.Height(), state.scrollDip, extent);
-        PaintScrollbar(host, track, thumb, ResolveScrollbarVisuals(host.GetTheme(), false, false, state.scrollbarDragging));
+        PaintScrollbar(host, track, thumb, ResolveScrollbarVisuals(host.GetTheme(), false, false, state.IsScrollbarDragging()));
     }
 }
 bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     auto& state = *_state;
-    if (state.middleAutoScroll && IsEnabled() && IsVisible())
+    if (auto* autoScroll = std::get_if<State::MiddleAutoScrollGesture>(&state.pointerGesture); autoScroll && IsEnabled() && IsVisible())
     {
         const auto info      = GetScrollInfo();
-        const float delta    = state.middleAutoScrollPoint.y - state.middleAutoScrollOrigin.y;
+        const float delta    = autoScroll->point.y - autoScroll->origin.y;
         const float velocity = std::abs(delta) <= 8.0f ? 0.0f : std::clamp(delta * 4.0f, -800.0f, 800.0f);
-        if (! state.middleAutoScrollTick || nowTickMs < *state.middleAutoScrollTick)
-            state.middleAutoScrollTick = nowTickMs;
-        const auto elapsed         = std::min<uint64_t>(nowTickMs - *state.middleAutoScrollTick, 50u);
-        state.middleAutoScrollTick = nowTickMs;
+        if (! autoScroll->lastTickMs || nowTickMs < *autoScroll->lastTickMs)
+            autoScroll->lastTickMs = nowTickMs;
+        const auto elapsed     = std::min<uint64_t>(nowTickMs - *autoScroll->lastTickMs, 50u);
+        autoScroll->lastTickMs = nowTickMs;
         if (info && velocity != 0.0f)
         {
             const float next = std::clamp(
@@ -6714,17 +6771,10 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
             SetZoom(next);
             return true;
         }
-        if (key == VK_ESCAPE && ! _state->sourceEditing && (_state->scrollbarDragging || _state->dragging || _state->middleAutoScroll))
+        if (key == VK_ESCAPE && ! _state->sourceEditing && ! std::holds_alternative<std::monostate>(_state->pointerGesture))
         {
-            const auto release        = ReleaseUnchangedCaptureOnExit(host, *this);
-            _state->scrollbarDragging = false;
-            _state->dragging          = false;
-            _state->sourceMovePress   = false;
-            _state->middleAutoScroll  = false;
-            _state->middleAutoScrollTick.reset();
-            _state->codePressGesture = false;
-            _state->codePressDocument.reset();
-            _state->taskPressPlan.reset();
+            const auto release = ReleaseUnchangedCaptureOnExit(host, *this);
+            _state->CancelPointerGesture();
             PublishSelectionChanged();
             return true;
         }
@@ -7280,12 +7330,9 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
             case VK_NEXT: MoveCaret(host, key, shift, control); return true;
             case VK_ESCAPE:
             {
-                if (! _state->dragging)
+                if (! _state->IsPointerDragActive())
                     return false;
-                _state->dragging         = false;
-                _state->codePressGesture = false;
-                _state->codePressDocument.reset();
-                _state->taskPressPlan.reset();
+                _state->CancelPointerGesture();
                 const auto lifetime = GetLifetimeToken();
                 host.ReleaseMouseCapture();
                 if (! lifetime.expired() && GetHost() == &host)
@@ -7423,11 +7470,10 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
     const Failure::Scope entryFailureScope;
     try
     {
-        if (_state->middleAutoScroll)
+        if (_state->IsMiddleAutoScrolling())
         {
-            const auto lifetime      = GetLifetimeToken();
-            _state->middleAutoScroll = false;
-            _state->middleAutoScrollTick.reset();
+            const auto lifetime = GetLifetimeToken();
+            _state->CancelPointerGesture();
             host.ReleaseMouseCapture();
             if (lifetime.expired() || GetHost() != &host)
                 return true;
@@ -7450,9 +7496,7 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
                     track, ScrollbarOrientation::Vertical, info->viewportHeightDip, info->contentHeightDip, info->offsetDip, extent);
                 if (point.y >= thumb.top && point.y < thumb.bottom)
                 {
-                    _state->scrollbarDragging   = true;
-                    _state->scrollbarDragY      = point.y;
-                    _state->scrollbarDragOffset = info->offsetDip;
+                    _state->pointerGesture.emplace<State::ScrollbarDragGesture>(State::ScrollbarDragGesture{point.y, info->offsetDip});
                     host.CaptureMouse(this);
                     if (! lifetime.expired() && GetHost() == &host)
                         RequestInvalidate();
@@ -7485,10 +7529,7 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
                     if (copy && point.x >= viewport.left && point.x < viewport.right && point.y >= viewport.top && point.y < viewport.bottom &&
                         point.x >= copy->left && point.x <= copy->right && point.y >= copy->top && point.y <= copy->bottom)
                     {
-                        _state->codePressDocument = document;
-                        _state->codePressElement  = index;
-                        _state->codePressRect     = *copy;
-                        _state->codePressGesture = _state->dragging = true;
+                        _state->pointerGesture.emplace<State::CodeCopyPressGesture>(State::CodeCopyPressGesture{document, index, *copy});
                         host.CaptureMouse(this);
                         return true;
                     }
@@ -7551,20 +7592,13 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
         if (_state->onSourceDragRequested && Editable() && ! taskPlan && ! ModifiersContainShift(modifiers) && ! ModifiersContainCtrl(modifiers) &&
             ! ModifiersContainAlt(modifiers) && selection.Start() < source && source < selection.End())
         {
-            _state->sourceMovePress          = true;
-            _state->sourceMoveOrigin         = point;
-            _state->sourceMoveSelection      = selection;
-            _state->sourceMoveRevision       = Revision();
-            _state->sourceMoveSelectionEpoch = _state->document._selectionEpoch;
-            _state->sourceMoveBinding        = _state->bindingRevision;
-            _state->dragging                 = true;
+            _state->pointerGesture.emplace<State::SourceMovePressGesture>(
+                State::SourceMovePressGesture{point, selection, Revision(), _state->document._selectionEpoch, _state->bindingRevision});
             host.CaptureMouse(this);
             return true;
         }
-        _state->dragging = true;
+        _state->pointerGesture.emplace<State::SelectionDragGesture>(State::SelectionDragGesture{std::move(taskPlan), taskRect});
         _state->document.SetSelection({ModifiersContainShift(modifiers) ? GetSelection().anchor : source, source});
-        _state->taskPressPlan = std::move(taskPlan);
-        _state->taskPressRect = taskRect;
         host.CaptureMouse(this);
         if (! lifetime.expired() && GetHost() == &host)
             SelectionChanged();
@@ -7590,16 +7624,15 @@ WindowHostCursorKind RichTextEditor::ResolveCursorKind(ControlHost&, D2D1_POINT_
 bool RichTextEditor::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT) noexcept
 {
     const Failure::Scope entryFailureScope;
-    if (_state->middleAutoScroll)
+    if (_state->IsMiddleAutoScrolling())
     {
-        _state->middleAutoScroll = false;
-        _state->middleAutoScrollTick.reset();
+        _state->CancelPointerGesture();
         host.ReleaseMouseCapture();
         return true;
     }
     // An existing pointer gesture owns capture until it completes or cancels.
     // Do not overlay autoscroll on that gesture or steal another control's capture.
-    if (_state->dragging || _state->sourceMovePress || _state->scrollbarDragging || host.GetCapturedControl())
+    if (! std::holds_alternative<std::monostate>(_state->pointerGesture) || host.GetCapturedControl())
         return false;
     const auto info     = GetScrollInfo();
     const auto viewport = TextViewport();
@@ -7611,12 +7644,10 @@ bool RichTextEditor::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, U
     if (lifetime.expired() || GetHost() != &host || host.GetFocusControl() != this || ! IsEnabled() || ! IsVisible())
         return true;
     const auto currentInfo = GetScrollInfo();
-    if (! currentInfo || currentInfo->contentHeightDip <= currentInfo->viewportHeightDip || _state->dragging || _state->sourceMovePress ||
-        _state->scrollbarDragging || host.GetCapturedControl())
+    if (! currentInfo || currentInfo->contentHeightDip <= currentInfo->viewportHeightDip || ! std::holds_alternative<std::monostate>(_state->pointerGesture) ||
+        host.GetCapturedControl())
         return false;
-    _state->middleAutoScroll       = true;
-    _state->middleAutoScrollOrigin = _state->middleAutoScrollPoint = point;
-    _state->middleAutoScrollTick.reset();
+    _state->pointerGesture.emplace<State::MiddleAutoScrollGesture>(State::MiddleAutoScrollGesture{point, point, std::nullopt});
     host.CaptureMouse(this);
     return true;
 }
@@ -7653,7 +7684,7 @@ bool RichTextEditor::OnMouseTripleClick(ControlHost& host, D2D1_POINT_2F point, 
             while (last < projection.DisplayLength() && projection.DisplayUnit(last) != L'\r' && projection.DisplayUnit(last) != L'\n')
                 ++last;
         }
-        _state->dragging = false;
+        _state->CancelPointerGesture();
         SetSelection({projection.ToSource(first), projection.ToSource(last, true)});
         return true;
     }
@@ -7681,7 +7712,7 @@ bool RichTextEditor::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, 
             // This line/cell has a source insertion site but no owned word.
             // Display-only lookup would select a neighboring paragraph or cell.
             // Keep the clicked affinity even when several cells share one ACP.
-            _state->dragging = false;
+            _state->CancelPointerGesture();
             _state->document.SetSelection({source, source});
             SelectionChanged();
             return true;
@@ -7694,7 +7725,7 @@ bool RichTextEditor::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, 
         else
             RichText::Detail::WindowedSelectWordAt(
                 projection.DisplayLength(), caret, caret, anchor, [&projection](size_t index) { return projection.DisplayUnit(index); });
-        _state->dragging = false;
+        _state->CancelPointerGesture();
         SetSelection({projection.ToSource(anchor.value_or(caret)), projection.ToSource(caret, true)});
         return true;
     }
@@ -7770,22 +7801,22 @@ RichTextEditor::HoveredTitleKey RichTextEditor::GetHoveredTitleKey(const Control
 bool RichTextEditor::CodeInkCoversViewport() const noexcept
 {
     const auto viewport = TextViewport();
-    return _state->codeInkGeneration == _state->layout.Generation() && _state->codeInkTop <= _state->scrollDip &&
-           _state->codeInkBottom >= _state->scrollDip + viewport.bottom - viewport.top;
+    return _state->codeInkState.generation == _state->layout.Generation() && _state->codeInkState.top <= _state->scrollDip &&
+           _state->codeInkState.bottom >= _state->scrollDip + viewport.bottom - viewport.top;
 }
 HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::SemanticDocument>& document)
 {
     auto& state = *_state;
     if (! document || ! state.codeTokenizer)
     {
-        state.codeInkDocument.reset();
-        state.codeInk.clear();
-        state.codeInkStaged.clear();
-        state.codeInkElements.reset();
-        state.codeInkComplete = false;
+        state.codeInkState.document.reset();
+        state.codeInkState.ranges.clear();
+        state.codeInkState.staged.clear();
+        state.codeInkState.elements.reset();
+        state.codeInkState.complete = false;
         return S_OK;
     }
-    if (state.codeInkDocument != document || ! CodeInkCoversViewport())
+    if (state.codeInkState.document != document || ! CodeInkCoversViewport())
     {
         const auto viewport = TextViewport();
         const auto margin   = (std::max)(16.0f, viewport.bottom - viewport.top);
@@ -7795,38 +7826,38 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
             return S_OK;
         auto visible = std::make_unique<std::vector<size_t>>();
         RETURN_IF_FAILED(geometry->TryVisibleCodeElements(top, bottom, *visible));
-        state.codeInkElements.swap(visible);
-        state.codeInkTop        = top;
-        state.codeInkBottom     = bottom;
-        state.codeInkGeneration = state.layout.Generation();
-        state.codeInkDocument   = document;
-        state.codeInkStaged.clear();
-        state.codeInkCursor   = 0u;
-        state.codeInkComplete = false;
+        state.codeInkState.elements.swap(visible);
+        state.codeInkState.top        = top;
+        state.codeInkState.bottom     = bottom;
+        state.codeInkState.generation = state.layout.Generation();
+        state.codeInkState.document   = document;
+        state.codeInkState.staged.clear();
+        state.codeInkState.cursor   = 0u;
+        state.codeInkState.complete = false;
     }
-    if (state.codeInkComplete)
+    if (state.codeInkState.complete)
         return S_OK;
     const auto elements = document->Elements();
     std::size_t work    = 0u;
-    while (state.codeInkCursor < state.codeInkElements->size() && work++ < 256u)
+    while (state.codeInkState.cursor < state.codeInkState.elements->size() && work++ < 256u)
     {
-        const auto index    = (*state.codeInkElements)[state.codeInkCursor];
+        const auto index    = (*state.codeInkState.elements)[state.codeInkState.cursor];
         const auto& element = elements[index];
         if (element.role != RichText::SemanticRole::Code || element.syntaxNode >= document->Syntax()->Nodes().size())
         {
-            ++state.codeInkCursor;
+            ++state.codeInkState.cursor;
             continue;
         }
         const auto& node = document->Syntax()->Nodes()[element.syntaxNode];
         if (node.block.kind != RichText::MarkdownBlockKind::FencedCode && node.block.kind != RichText::MarkdownBlockKind::IndentedCode)
         {
-            ++state.codeInkCursor;
+            ++state.codeInkState.cursor;
             continue;
         }
         const RichText::Detail::TextWindow display(document->Map().Display());
         if (element.display.last > display.size() || element.display.first > element.display.last)
         {
-            ++state.codeInkCursor;
+            ++state.codeInkState.cursor;
             continue;
         }
         const auto code = display.substr(element.display.first, element.display.last - element.display.first);
@@ -7842,7 +7873,7 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
         const auto* host = GetHost();
         std::vector<RichText::CodeToken> tokens(0u);
         bool accepted = false, allocationFailure = false;
-        state.codeCallbackActive = true;
+        state.codeInkState.callbackActive = true;
         try
         {
             const Failure::Scope callbackFailureScope;
@@ -7858,9 +7889,9 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
         }
         if (lifetime.expired())
             return E_ABORT;
-        _state->codeCallbackActive = false;
+        _state->codeInkState.callbackActive = false;
         if (GetHost() != host || Revision() != revision || _state->bindingRevision != binding || _state->codeTokenizer != callback ||
-            _state->codeInkDocument != document)
+            _state->codeInkState.document != document)
             return S_FALSE;
         if (allocationFailure)
         {
@@ -7872,7 +7903,7 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
                    ! (code[offset] >= 0xDC00 && code[offset] <= 0xDFFF && code[offset - 1u] >= 0xD800 && code[offset - 1u] <= 0xDBFF);
         };
         std::size_t previous = 0u;
-        bool valid           = accepted && tokens.size() <= RichText::MaximumCodeTokens - _state->codeInkStaged.size();
+        bool valid           = accepted && tokens.size() <= RichText::MaximumCodeTokens - _state->codeInkState.staged.size();
         for (const auto& token : tokens)
         {
             if (token.text.first < previous || token.text.first >= token.text.last || token.text.last > code.size() ||
@@ -7886,19 +7917,19 @@ HRESULT RichTextEditor::PrepareCodeInk(const std::shared_ptr<const RichText::Sem
         }
         if (valid)
         {
-            _state->codeInkStaged.reserve(_state->codeInkStaged.size() + tokens.size());
+            _state->codeInkState.staged.reserve(_state->codeInkState.staged.size() + tokens.size());
             for (const auto& token : tokens)
-                _state->codeInkStaged.push_back(
+                _state->codeInkState.staged.push_back(
                     {{element.display.first + token.text.first, element.display.first + token.text.last}, static_cast<RichText::TextInkRole>(token.role)});
         }
-        ++_state->codeInkCursor;
+        ++_state->codeInkState.cursor;
         return S_FALSE; // One potentially expensive borrowed-input callback per owner turn.
     }
-    if (state.codeInkCursor < state.codeInkElements->size())
+    if (state.codeInkState.cursor < state.codeInkState.elements->size())
         return S_FALSE;
-    state.codeInk.swap(state.codeInkStaged);
-    state.codeInkPublishedGeneration = state.layout.Generation();
-    state.codeInkComplete            = true;
+    state.codeInkState.ranges.swap(state.codeInkState.staged);
+    state.codeInkState.publishedGeneration = state.layout.Generation();
+    state.codeInkState.complete            = true;
     return S_OK;
 }
 HRESULT RichTextEditor::PrepareSourceGuides(ControlHost& host)
@@ -7980,24 +8011,24 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
     const Failure::Scope entryFailureScope;
     try
     {
-        if (_state->middleAutoScroll)
+        if (auto* autoScroll = std::get_if<State::MiddleAutoScrollGesture>(&_state->pointerGesture))
         {
             if (! std::isfinite(point.x) || ! std::isfinite(point.y))
                 return false;
-            _state->middleAutoScrollPoint = point;
+            autoScroll->point = point;
             host.RequestAnimation(*this);
             return true;
         }
-        if (_state->sourceMovePress)
+        if (const auto* sourceMove = std::get_if<State::SourceMovePressGesture>(&_state->pointerGesture))
         {
-            if (Revision() != _state->sourceMoveRevision || _state->document._selectionEpoch != _state->sourceMoveSelectionEpoch ||
-                _state->bindingRevision != _state->sourceMoveBinding || GetSelection() != _state->sourceMoveSelection || ! Editable())
+            if (Revision() != sourceMove->revision || _state->document._selectionEpoch != sourceMove->selectionEpoch ||
+                _state->bindingRevision != sourceMove->binding || GetSelection() != sourceMove->selection || ! Editable())
             {
-                _state->sourceMovePress = _state->dragging = false;
+                _state->CancelPointerGesture();
                 host.ReleaseMouseCapture();
                 return true;
             }
-            const auto origin      = _state->sourceMoveOrigin;
+            const auto origin      = sourceMove->origin;
             const float thresholdX = std::max(1.0f, host.PixelsToDip(static_cast<float>(GetSystemMetrics(SM_CXDRAG))));
             const float thresholdY = std::max(1.0f, host.PixelsToDip(static_cast<float>(GetSystemMetrics(SM_CYDRAG))));
             if (std::abs(point.x - origin.x) < thresholdX && std::abs(point.y - origin.y) < thresholdY)
@@ -8008,7 +8039,7 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
             const auto selectionEpoch = _state->document._selectionEpoch;
             const auto revision       = Revision();
             const auto snapshot       = Snapshot();
-            _state->sourceMovePress = _state->dragging = false;
+            _state->CancelPointerGesture();
             host.ReleaseMouseCapture();
             if (lifetime.expired() || GetHost() != &host || ! callback || _state->onSourceDragRequested != callback || Revision() != revision ||
                 _state->document._selectionEpoch != selectionEpoch || GetSelection() != selection || ! Snapshot().IsSameRevision(snapshot))
@@ -8043,7 +8074,7 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
             }
             return true;
         }
-        if (_state->scrollbarDragging)
+        if (const auto* scrollbarDrag = std::get_if<State::ScrollbarDragGesture>(&_state->pointerGesture))
         {
             const auto info = GetScrollInfo();
             if (! info || ! IsEnabled() || ControlCaptureAccess::GestureOwner(host) != this || ! std::isfinite(point.y))
@@ -8053,7 +8084,7 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
             const auto thumb =
                 ComputeScrollbarThumbHitRect(track, ScrollbarOrientation::Vertical, info->viewportHeightDip, info->contentHeightDip, info->offsetDip, extent);
             const float travel = (track.bottom - track.top) - (thumb.bottom - thumb.top);
-            return travel > 0.0f && SetScrollOffsetDip(_state->scrollbarDragOffset + (point.y - _state->scrollbarDragY) * extent / travel);
+            return travel > 0.0f && SetScrollOffsetDip(scrollbarDrag->dragOffset + (point.y - scrollbarDrag->dragY) * extent / travel);
         }
         const auto hover = IsEnabled() && IsVisible() && _state->linkUnderlinePolicy == RichTextLinkUnderlinePolicy::HoverOrCaret
                                ? HoveredLinkDisplayRange(host, point)
@@ -8066,20 +8097,20 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
             if (lifetime.expired() || GetHost() != &host)
                 return true;
         }
-        if (! _state->dragging || ! IsEnabled())
+        if (! _state->IsPointerDragActive() || ! IsEnabled())
             return false;
-        if (_state->codePressGesture)
+        if (auto* codeCopy = std::get_if<State::CodeCopyPressGesture>(&_state->pointerGesture))
         {
-            const auto rect = _state->codePressRect;
+            const auto rect = codeCopy->rect;
             if (point.x < rect.left || point.x > rect.right || point.y < rect.top || point.y > rect.bottom)
-                _state->codePressDocument.reset();
+                codeCopy->document.reset();
             return true;
         }
-        if (_state->taskPressPlan)
+        if (auto* selectionDrag = std::get_if<State::SelectionDragGesture>(&_state->pointerGesture); selectionDrag && selectionDrag->taskPressPlan)
         {
-            const auto rect = _state->taskPressRect;
+            const auto rect = selectionDrag->taskPressRect;
             if (point.x < rect.left || point.x > rect.right || point.y < rect.top || point.y > rect.bottom)
-                _state->taskPressPlan.reset();
+                selectionDrag->taskPressPlan.reset();
             else
                 return true;
         }
@@ -8088,7 +8119,7 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
         {
             const auto lifetime = GetLifetimeToken();
             static_cast<void>(SetScrollOffsetDip(_state->scrollDip + (point.y < viewport.top ? -20.0f : 20.0f)));
-            if (lifetime.expired() || GetHost() != &host || ! LayoutIsCurrent(host) || ! _state->dragging)
+            if (lifetime.expired() || GetHost() != &host || ! LayoutIsCurrent(host) || ! _state->IsPointerDragActive())
                 return true;
         }
         if (! LayoutIsCurrent(host))
@@ -8119,21 +8150,21 @@ bool RichTextEditor::OnMouseLeave(ControlHost&) noexcept
 bool RichTextEditor::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT) noexcept
 {
     const Failure::Scope entryFailureScope;
-    if (! rightButton && _state->scrollbarDragging)
+    if (! rightButton && _state->IsScrollbarDragging())
     {
-        const auto release        = ReleaseUnchangedCaptureOnExit(host, *this);
-        _state->scrollbarDragging = false;
+        const auto release = ReleaseUnchangedCaptureOnExit(host, *this);
+        _state->CancelPointerGesture();
         RequestInvalidate();
         return true;
     }
-    if (rightButton || ! _state->dragging)
+    if (rightButton || ! _state->IsPointerDragActive())
         return false;
-    if (_state->sourceMovePress)
+    if (const auto* sourceMove = std::get_if<State::SourceMovePressGesture>(&_state->pointerGesture))
     {
-        const auto lifetime     = GetLifetimeToken();
-        const bool current      = Revision() == _state->sourceMoveRevision && _state->document._selectionEpoch == _state->sourceMoveSelectionEpoch &&
-                                  _state->bindingRevision == _state->sourceMoveBinding && GetSelection() == _state->sourceMoveSelection && Editable();
-        _state->sourceMovePress = _state->dragging = false;
+        const auto lifetime = GetLifetimeToken();
+        const bool current  = Revision() == sourceMove->revision && _state->document._selectionEpoch == sourceMove->selectionEpoch &&
+                              _state->bindingRevision == sourceMove->binding && GetSelection() == sourceMove->selection && Editable();
+        _state->CancelPointerGesture();
         if (! current || ! LayoutIsCurrent(host))
         {
             host.ReleaseMouseCapture();
@@ -8146,15 +8177,15 @@ bool RichTextEditor::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool righ
             SelectionChanged();
         return true;
     }
-    if (_state->codePressGesture)
+    if (auto* codeCopy = std::get_if<State::CodeCopyPressGesture>(&_state->pointerGesture))
     {
-        _state->dragging = _state->codePressGesture = false;
-        auto document                               = std::move(_state->codePressDocument);
-        const auto element                          = _state->codePressElement;
-        const auto rect                             = _state->codePressRect;
-        const auto lifetime                         = GetLifetimeToken();
-        const auto interaction                      = host.GetInteractionRevision();
-        const auto callback                         = _state->onCodeCopyRequested;
+        auto document      = std::move(codeCopy->document);
+        const auto element = codeCopy->element;
+        const auto rect    = codeCopy->rect;
+        _state->CancelPointerGesture();
+        const auto lifetime    = GetLifetimeToken();
+        const auto interaction = host.GetInteractionRevision();
+        const auto callback    = _state->onCodeCopyRequested;
         host.ReleaseMouseCapture();
         if (! lifetime.expired() && GetHost() == &host && host.GetInteractionRevision() == interaction && document && callback &&
             _state->onCodeCopyRequested == callback && GetAcknowledgedSemanticDocument(host) == document && element < document->Elements().size() &&
@@ -8174,10 +8205,11 @@ bool RichTextEditor::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool righ
             }
         return true; // The callback may retire the control.
     }
-    _state->dragging       = false;
+    auto* selectionDrag = std::get_if<State::SelectionDragGesture>(&_state->pointerGesture);
+    const auto plan     = selectionDrag ? std::exchange(selectionDrag->taskPressPlan, {}) : nullptr;
+    const auto rect     = selectionDrag ? selectionDrag->taskPressRect : D2D1_RECT_F{};
+    _state->CancelPointerGesture();
     const auto lifetime    = GetLifetimeToken();
-    const auto plan        = std::exchange(_state->taskPressPlan, {});
-    const auto rect        = _state->taskPressRect;
     const auto interaction = host.GetInteractionRevision();
     host.ReleaseMouseCapture();
     if (plan && ! lifetime.expired() && GetHost() == &host && host.GetInteractionRevision() == interaction && point.x >= rect.left && point.x <= rect.right &&
@@ -8254,11 +8286,7 @@ void RichTextEditor::PropagateHost(ControlHost* host) noexcept
         ++_state->bindingRevision;
         RetireLayout();
         _state->pendingLeadSurrogate = 0;
-        _state->dragging             = false;
-        _state->sourceMovePress      = false;
-        _state->middleAutoScroll     = false;
-        _state->middleAutoScrollTick.reset();
-        _state->scrollbarDragging = false;
+        _state->CancelPointerGesture();
     }
     Control::PropagateHost(host);
 }
@@ -8298,8 +8326,8 @@ void RichTextEditor::OnDensityChanged() noexcept
 void RichTextEditor::OnEnabledChanged(bool) noexcept
 {
     auto* tooltipHost              = GetHost();
-    const bool wasMiddleAutoScroll = _state->middleAutoScroll;
-    const bool wasSelecting        = _state->dragging;
+    const bool wasMiddleAutoScroll = _state->IsMiddleAutoScrolling();
+    const bool wasSelecting        = _state->IsPointerDragActive();
     const auto tooltipLifetime     = GetLifetimeToken();
     if (tooltipHost)
         tooltipHost->InvalidateRichTitleTooltip(this);
@@ -8307,11 +8335,7 @@ void RichTextEditor::OnEnabledChanged(bool) noexcept
         return;
     _state->preparedCommand.reset();
     _state->pendingLeadSurrogate = 0;
-    _state->dragging             = false;
-    _state->sourceMovePress      = false;
-    _state->middleAutoScroll     = false;
-    _state->middleAutoScrollTick.reset();
-    _state->scrollbarDragging = false;
+    _state->CancelPointerGesture();
     // A focused editor disabled draws no caret, so its caret holds no deadline; enabled again, it blinks from now.
     if (tooltipHost && HasFocus())
         CaretClockAccess::Restart(*tooltipHost, *this, Editable());
@@ -8323,8 +8347,8 @@ void RichTextEditor::OnEnabledChanged(bool) noexcept
 void RichTextEditor::OnHidden() noexcept
 {
     auto* tooltipHost              = GetHost();
-    const bool wasMiddleAutoScroll = _state->middleAutoScroll;
-    const bool wasSelecting        = _state->dragging;
+    const bool wasMiddleAutoScroll = _state->IsMiddleAutoScrolling();
+    const bool wasSelecting        = _state->IsPointerDragActive();
     const auto tooltipLifetime     = GetLifetimeToken();
     if (tooltipHost)
         tooltipHost->InvalidateRichTitleTooltip(this);
@@ -8333,11 +8357,7 @@ void RichTextEditor::OnHidden() noexcept
     _state->images.Cancel();
     RetireLayout();
     _state->pendingLeadSurrogate = 0;
-    _state->dragging             = false;
-    _state->sourceMovePress      = false;
-    _state->middleAutoScroll     = false;
-    _state->middleAutoScrollTick.reset();
-    _state->scrollbarDragging = false;
+    _state->CancelPointerGesture();
     if (wasMiddleAutoScroll && tooltipHost && ControlCaptureAccess::GestureOwner(*tooltipHost) == this)
         tooltipHost->ReleaseMouseCapture();
     if (! tooltipLifetime.expired() && GetHost() == tooltipHost && wasSelecting)
@@ -8347,25 +8367,17 @@ void RichTextEditor::OnFocusChanged(ControlHost& host, bool focused)
 {
     const Failure::Scope entryFailureScope;
     Control::OnFocusChanged(host, focused);
-    if (! focused && _state->middleAutoScroll)
+    if (! focused && _state->IsMiddleAutoScrolling())
     {
-        const auto lifetime      = GetLifetimeToken();
-        _state->middleAutoScroll = false;
-        _state->middleAutoScrollTick.reset();
+        const auto lifetime = GetLifetimeToken();
+        _state->CancelPointerGesture();
         if (ControlCaptureAccess::GestureOwner(host) == this)
             host.ReleaseMouseCapture();
         if (lifetime.expired() || GetHost() != &host)
             return;
     }
     ++_state->sourceMoveEpoch;
-    _state->middleAutoScroll = false;
-    _state->middleAutoScrollTick.reset();
-    _state->dragging          = false;
-    _state->sourceMovePress   = false;
-    _state->scrollbarDragging = false;
-    _state->taskPressPlan.reset();
-    _state->codePressDocument.reset();
-    _state->codePressGesture = false;
+    _state->CancelPointerGesture();
     if (! focused)
     {
         // Text input reads only the focused control; the copy is rebuilt on demand if focus returns.
@@ -8381,14 +8393,7 @@ void RichTextEditor::OnCaptureLost(ControlHost&)
 {
     const Failure::Scope entryFailureScope;
     ++_state->sourceMoveEpoch;
-    _state->sourceMovePress  = false;
-    _state->middleAutoScroll = false;
-    _state->middleAutoScrollTick.reset();
-    _state->dragging          = false;
-    _state->scrollbarDragging = false;
-    _state->taskPressPlan.reset();
-    _state->codePressDocument.reset();
-    _state->codePressGesture = false;
+    _state->CancelPointerGesture();
     PublishSelectionChanged();
 }
 } // namespace DxUi
