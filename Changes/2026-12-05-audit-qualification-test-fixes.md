@@ -1,3 +1,0 @@
-- Fix two qualification test regressions on `main` (`Qualify main Release` run `47397006247`):
-  - Update `TestScrollWhileGeometryHeld` in `Tests/Embedded/Embedded.Tests.AccessibilityBuildCost.h` to assert `DeferGeometryOnlyPublication` scroll coalescing (`0` updates inside the 100 ms `kGeometryPublicationIntervalMs` window and `1` incremental publication on settle) instead of the pre-DX-08 immediate scroll expectation.
-  - Update `TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect` in `Tests/Controls/Controls.Tests.PartialPresent.cpp` to assert native `WindowHost` whole-frame fallback (`work.presentsPartial == 0u && work.renders == 1u && work.presents == 1u`) instead of embedded-only `work.paintRegionRects`.
