@@ -332,8 +332,9 @@ void ComboBox::SetVariant(ComboBoxVariant variant) noexcept
                          Affects::Paint | Affects::Hit | Affects::SemanticState,
                          [this, variant]() noexcept
     {
-        const bool editable = variant == ComboBoxVariant::Edit;
-        _editable           = editable;
+        _pendingLeadSurrogate = 0;
+        const bool editable   = variant == ComboBoxVariant::Edit;
+        _editable             = editable;
         if (_editable)
         {
             if (_text->empty() && _selectedIndex && _selectedIndex.value() < _items.size())
@@ -570,8 +571,9 @@ std::wstring_view ComboBox::GetDisplayedText() const noexcept
 void ComboBox::SetText(std::wstring text)
 {
     _typeaheadBuffer.clear();
-    const auto lifetime = GetLifetimeToken();
-    _text               = MakeSharedText(std::move(text));
+    _pendingLeadSurrogate = 0;
+    const auto lifetime   = GetLifetimeToken();
+    _text                 = MakeSharedText(std::move(text));
     _committedText.reset();
     _caretIndex = _text->size();
     _selectionAnchorIndex.reset();
@@ -866,6 +868,7 @@ bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
 {
     const Failure::Scope outerFailureScope;
     _typeaheadBuffer.clear();
+    _pendingLeadSurrogate           = 0;
     ControlHost* const originalHost = GetHost();
     if (rightButton)
     {
@@ -1203,7 +1206,7 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
     if (_editable && ! KeyKeepsPendingSurrogate(virtualKey))
-        _typeaheadBuffer.clear();
+        _pendingLeadSurrogate = 0;
     ControlHost* const originalHost = GetHost();
     ResetSingleLineSelectionClickSequence(_selectionClickSequence);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
@@ -1691,7 +1694,7 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
     if (ModifiersContainAlt(modifiers) && ! ModifiersContainCtrl(modifiers))
     {
         if (_editable)
-            _typeaheadBuffer.clear();
+            _pendingLeadSurrogate = 0;
         return false;
     }
     ResetSingleLineSelectionClickSequence(_selectionClickSequence);
@@ -1751,11 +1754,10 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
 
     if (IsUtf16LeadSurrogate(ch))
     {
-        _typeaheadBuffer.assign(1u, ch);
+        _pendingLeadSurrogate = ch;
         return true;
     }
-    const wchar_t lead = _typeaheadBuffer.size() == 1u && IsUtf16LeadSurrogate(_typeaheadBuffer.front()) ? _typeaheadBuffer.front() : wchar_t{};
-    _typeaheadBuffer.clear();
+    const wchar_t lead = std::exchange(_pendingLeadSurrogate, wchar_t{});
     if (IsUtf16TrailSurrogate(ch) && ! lead)
         return true;
     if (ch == L'\r')
@@ -2016,6 +2018,7 @@ bool ComboBox::ImportTextInputText(ControlHost& host, std::shared_ptr<const std:
         return false;
     }
     _typeaheadBuffer.clear();
+    _pendingLeadSurrogate = 0;
 
     // Pinned for the comparisons below: the notification re-entry can replace _text.
     const SharedText previousText = _text;
@@ -2085,6 +2088,7 @@ ComboBox::EditHistoryState ComboBox::CaptureEditHistoryState() const
 void ComboBox::RestoreEditHistoryState(const EditHistoryState& state) noexcept
 {
     _typeaheadBuffer.clear();
+    _pendingLeadSurrogate = 0;
     _committedText.reset();
     _caretIndex = std::min(state.caretIndex, _text->size());
     if (state.selectionAnchorIndex)
@@ -2357,7 +2361,10 @@ void ComboBox::OnEnabledChanged(bool enabled) noexcept
 void ComboBox::OnFocusChanged(ControlHost& host, bool focused)
 {
     if (! focused)
+    {
         _typeaheadBuffer.clear();
+        _pendingLeadSurrogate = 0;
+    }
     Control::OnFocusChanged(host, focused);
     if (focused && _editable)
     {

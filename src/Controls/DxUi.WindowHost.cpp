@@ -1935,7 +1935,7 @@ void ControlHost::AbandonRetainedControlObserversForProcessExit() noexcept
     // session and destroys the native caret, but make it provably non-live so TSF
     // disconnects its store without traversing a tree that is being abandoned.
     _nativeTextInputControlLifetime.reset();
-    _nativeTextInputTsfControlLifetime.reset();
+    _tsfSession.controlLifetime.reset();
     ClearNativeTextInputCompositionState();
 }
 
@@ -2100,7 +2100,7 @@ void ControlHost::SetTheme(const ThemePalette& palette) noexcept
         };
         mark(mark, *_root);
     }
-    _pendingVisualPreparation = true;
+    _pendingStages.visual = true;
     if (_root && densityChanged)
     {
         _root->OnDensityChanged();
@@ -2925,7 +2925,8 @@ bool ControlHost::HasScheduledTicks() const noexcept
 
 bool ControlHost::IsScheduleSuspended() const noexcept
 {
-    return ! _embedded && (! _nativePresentationVisible || _nativeRedrawSuppressed || _animationSuspendedWhileHidden);
+    const uint8_t reasons = GetAnimationSuspendReasons();
+    return ! _embedded && (reasons & ~static_cast<uint8_t>(AnimationSuspendReason::AncestorHidden)) != 0u;
 }
 
 bool ControlHost::IsControlTickable(const Control& control) const noexcept
@@ -4070,7 +4071,7 @@ uint64_t ControlHost::GetResourceGeneration() const noexcept
 }
 bool ControlHost::HasPendingContentPreparation() const noexcept
 {
-    return _pendingContentPreparation || _preparedContentResources != GetResourceGeneration() || _preparedContentTypography != GetTypographyRevision();
+    return _pendingStages.content || _preparedContentResources != GetResourceGeneration() || _preparedContentTypography != GetTypographyRevision();
 }
 
 uint64_t ControlHost::GetInteractionRevision() const noexcept
@@ -4081,7 +4082,7 @@ bool ControlHost::PreviewFileDrop(D2D1_POINT_2F point) noexcept
 try
 {
     if (_attachmentOwnerThreadId != GetCurrentThreadId() || (! _hwnd && ! _embedded) || _capturedControl || HasPendingContentPreparation() ||
-        _nativeTextInputImeComposing || _nativeTextInputTsfComposing || _nativeTextInputCompositionStartIndex || _nativeTextInputCompositionEndIndex)
+        _imeSession.composing || _imeSession.tsfComposing || _imeSession.compositionStartIndex || _imeSession.compositionEndIndex)
         return false;
     const auto bounds = GetClientBoundsDip();
     if (! std::isfinite(point.x) || ! std::isfinite(point.y) || point.x < bounds.left || point.x >= bounds.right || point.y < bounds.top ||
@@ -5008,7 +5009,7 @@ bool ControlHost::DispatchKeyboardMessage(const MSG& message) noexcept
         GetWindowThreadProcessId(message.hwnd, nullptr) != GetCurrentThreadId())
         return false;
     if (message.hwnd != _hwnd || _detachInProgress.load(std::memory_order_acquire) ||
-        (_nativeTextInputImeComposing && NativeImeCompositionOwnsKey(static_cast<UINT>(message.wParam), GetModifierState())))
+        (_imeSession.composing && NativeImeCompositionOwnsKey(static_cast<UINT>(message.wParam), GetModifierState())))
         return false;
 
     Control* const owner                   = _focusedControl;
@@ -5132,12 +5133,12 @@ try
     if (WndMsg::NativeTextStoreDeferredWork().Matches(msg))
     {
         handled = true;
-        if (static_cast<UINT_PTR>(wp) != _nativeTextStoreDispatchCookie || ! _nativeTextStoreNotificationPosted || ! _nativeTextInputTsfActive ||
-            ! _nativeTextInputTsfTextStore)
+        if (static_cast<UINT_PTR>(wp) != _nativeTextStoreDispatchCookie || ! _nativeTextStoreNotificationPosted || ! _tsfSession.active ||
+            ! _tsfSession.textStore)
             return 0;
         _nativeTextStoreNotificationPosted = false;
         wil::com_ptr_nothrow<ITextStoreACP> textStore;
-        if (SUCCEEDED(_nativeTextInputTsfTextStore.query_to(textStore.put())) && textStore)
+        if (SUCCEEDED(_tsfSession.textStore.query_to(textStore.put())) && textStore)
             static_cast<void>(DispatchPendingTextStoreLock(textStore.get()));
         return 0;
     }
@@ -5146,9 +5147,9 @@ try
         handled = true;
         // Only the message of the turn still running ends it: one posted at an earlier gain, which the window lost before
         // the loop turned, arrives while a later turn runs or none does.
-        if (wp == _focusGainTurnId && _focusGainTurnStartedMs != 0u)
+        if (wp == _focusGainTurn.turnId && _focusGainTurn.IsActive())
         {
-            _focusGainTurnStartedMs = 0u;
+            _focusGainTurn.Reset();
             EndWindowHostFocusGainTurn(hwnd, this);
         }
         return 0;
@@ -5919,9 +5920,8 @@ try
             {
                 nativeImeModifiers |= kModifierAlt;
             }
-            if (_textInputBackend == TextInputBackend::Native && _nativeTextInputImeComposing && _focusedControl &&
-                _focusedControl == _nativeTextInputControl && _focusedControl->SupportsTextInput() &&
-                NativeImeCompositionOwnsKey(static_cast<UINT>(wp), nativeImeModifiers))
+            if (_textInputBackend == TextInputBackend::Native && _imeSession.composing && _focusedControl && _focusedControl == _nativeTextInputControl &&
+                _focusedControl->SupportsTextInput() && NativeImeCompositionOwnsKey(static_cast<UINT>(wp), nativeImeModifiers))
             {
                 return 0;
             }
@@ -6051,9 +6051,8 @@ try
                 {
                     modifiers |= kModifierAlt;
                 }
-                if (_textInputBackend == TextInputBackend::Native && _nativeTextInputImeComposing && _focusedControl &&
-                    _focusedControl == _nativeTextInputControl && _focusedControl->SupportsTextInput() &&
-                    NativeImeCompositionOwnsKey(static_cast<UINT>(wp), modifiers))
+                if (_textInputBackend == TextInputBackend::Native && _imeSession.composing && _focusedControl && _focusedControl == _nativeTextInputControl &&
+                    _focusedControl->SupportsTextInput() && NativeImeCompositionOwnsKey(static_cast<UINT>(wp), modifiers))
                 {
                     handled = true;
                     return 0;
@@ -10056,7 +10055,7 @@ try
     // paint publishes when it presents, or at the pacer's first wait timeout while the compositor stalls.
     if (SUCCEEDED(hrDraw) && SUCCEEDED(hrBatchFlush) && SUCCEEDED(hrPresent) && (presented || _renderPresentMode == RenderPresentMode::CaptureOnly))
     {
-        if (_pendingVisualPreparation)
+        if (_pendingStages.visual)
             Invalidate();
         PublishPreparedContent();
     }
@@ -10129,15 +10128,10 @@ void ControlHost::OnSetFocus() noexcept
     // Windows reports the window's new focus itself, and UI Automation answers that event (see BeginFocusGainTurn):
     // whatever this activation focuses or restores is published here and never announced on the way. In a window UI
     // Automation answers without asking for the focus, the host announces it once the turn of the gain ends.
-    const bool wasGainingWindowFocus = std::exchange(_gainingWindowFocus, true);
-    const auto endGainingWindowFocus = wil::scope_exit([this, wasGainingWindowFocus]() noexcept { _gainingWindowFocus = wasGainingWindowFocus; });
-    // What the rest of this turn of the message loop moves, such as the click that activates the window (it sets its
-    // control after WM_SETFOCUS, in the same turn), is the system's event to report in a window UI Automation has never
-    // asked for its focus (see BeginFocusGainTurn).
-    const auto beginFocusGainTurn = wil::scope_exit([this]() noexcept { BeginFocusGainTurn(); });
-    // Before anything is published: whether UI Automation will ask for what this gain focuses or restores, or answer
-    // without asking and leave it to the host at the end of the turn (a repeated WM_SETFOCUS keeps the turn it is in).
-    if (_focusGainTurnStartedMs == 0u)
+    const bool wasGainingWindowFocus = std::exchange(_focusGainTurn.gainingWindowFocus, true);
+    const auto endGainingWindowFocus = wil::scope_exit([this, wasGainingWindowFocus]() noexcept { _focusGainTurn.gainingWindowFocus = wasGainingWindowFocus; });
+    const auto beginFocusGainTurn    = wil::scope_exit([this]() noexcept { BeginFocusGainTurn(); });
+    if (! _focusGainTurn.IsActive())
         BeginWindowHostFocusGain(_hwnd, this);
     PruneStaleInteractionState();
     if (IsInteractionDiagnosticsEnabled(_hwnd))
@@ -10198,35 +10192,33 @@ void ControlHost::OnSetFocus() noexcept
 // announced a move of the turn (EndWindowHostFocusGainTurn).
 void ControlHost::BeginFocusGainTurn() noexcept
 {
-    if (_focusGainTurnStartedMs != 0u || ! _hwnd)
+    if (_focusGainTurn.IsActive() || ! _hwnd)
     {
         return;
     }
 
     // Without its registered message no turn starts, as when the post fails: the host announces the turn's moves itself.
     const WndMsg::RegisteredMessage turnEnd = WndMsg::WindowHostFocusGainTurnEnd();
-    const WPARAM turn                       = _focusGainTurnId == (std::numeric_limits<WPARAM>::max)() ? WPARAM{1u} : _focusGainTurnId + 1u;
+    const WPARAM turn                       = _focusGainTurn.turnId == (std::numeric_limits<WPARAM>::max)() ? WPARAM{1u} : _focusGainTurn.turnId + 1u;
     if (! turnEnd || PostMessageW(_hwnd, turnEnd.value, turn, 0) == FALSE)
     {
         return;
     }
 
-    _focusGainTurnId        = turn;
-    _focusGainTurnStartedMs = (std::max)(GetTickCount64(), ULONGLONG{1u});
+    _focusGainTurn.turnId    = turn;
+    _focusGainTurn.startedMs = (std::max)(GetTickCount64(), ULONGLONG{1u});
 }
 
 bool ControlHost::IsInFocusGainTurn() const noexcept
 {
-    // A window procedure that never hands the host that message would keep leaving its focus moves to the system for good.
-    constexpr ULONGLONG kFocusGainTurnLimitMs = 500u;
-    return _focusGainTurnStartedMs != 0u && GetTickCount64() - _focusGainTurnStartedMs < kFocusGainTurnLimitMs;
+    return _focusGainTurn.IsInTurn();
 }
 
 void ControlHost::OnKillFocus(bool clearRetainedFocus) noexcept
 {
     ++_keyboardOwnerEpoch;
     const uint64_t requestRevision = ++_focusRequestRevision;
-    _focusGainTurnStartedMs        = 0u;
+    _focusGainTurn.Reset();
     DeactivateTextInput();
     if (requestRevision != _focusRequestRevision)
         return;

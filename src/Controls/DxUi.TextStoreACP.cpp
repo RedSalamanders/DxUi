@@ -796,7 +796,7 @@ private:
             return true;
         if (_host->_nativeTextStoreDispatchCookie == _hostDeferredWorkCookie)
             return IsCurrentTextServiceTarget();
-        return ! (_host->_nativeTextInputTsfActive && _host->_nativeTextInputTsfControl == expectedControl);
+        return ! (_host->_tsfSession.active && _host->_tsfSession.control == expectedControl);
     }
 
     [[nodiscard]] bool IsCurrentTextServiceTarget() const noexcept

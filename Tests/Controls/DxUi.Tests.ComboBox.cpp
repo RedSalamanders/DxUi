@@ -1452,6 +1452,41 @@ void TestComboBoxTextChangeSnapshotCleanupRetiresRootBeforeCallerContinues()
     Require(cleanupRan && host.GetRoot() == nullptr, "releasing the text callback snapshot retires the root");
 }
 
+void TestComboBoxEditableSurrogateDecoupledFromTypeahead()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    auto root   = std::make_unique<Panel>();
+    auto* combo = root->AddChild<ComboBox>();
+    combo->SetItems({
+        ComboBox::Item{L"apple", L"Apple"},
+        ComboBox::Item{L"banana", L"Banana"},
+        ComboBox::Item{L"berry", L"Berry"},
+    });
+    combo->SetBounds(D2D1::RectF(10.0f, 10.0f, 220.0f, 44.0f));
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, 260.0f, 100.0f));
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(combo);
+
+    // Non-editable typeahead builds _typeaheadBuffer; switching to Edit must clear/isolate it from UTF-16 lead surrogates.
+    Require(combo->OnChar(host, L'b', 0u) && combo->OnChar(host, L'e', 0u), "selection typeahead accepts prefix characters");
+    Require(combo->GetSelectedIndex() == std::optional<size_t>{2u}, "typeahead matched Berry");
+
+    combo->SetVariant(ComboBoxVariant::Edit);
+    combo->SetText(L"");
+    Require(combo->OnChar(host, static_cast<wchar_t>(0xD83D), 0u), "editable lead surrogate is buffered");
+    Require(combo->OnChar(host, static_cast<wchar_t>(0xDE00), 0u), "editable trail surrogate pairs cleanly");
+    const std::wstring expectedEmoji{static_cast<wchar_t>(0xD83D), static_cast<wchar_t>(0xDE00)};
+    Require(combo->GetText() == expectedEmoji, "DXUI-SM-04 surrogate pair inserts cleanly without leaking typeahead prefix");
+
+    // OnMouseDown clears pending lead surrogate so a stray trail surrogate afterwards is ignored.
+    Require(combo->OnChar(host, static_cast<wchar_t>(0xD83D), 0u), "buffer second lead surrogate");
+    static_cast<void>(combo->OnMouseDown(host, D2D1::Point2F(20.0f, 24.0f), false, 0u));
+    Require(combo->OnChar(host, static_cast<wchar_t>(0xDE00), 0u) && combo->GetText() == expectedEmoji,
+            "DXUI-SM-04 stray trail surrogate after mouse down does not reuse cleared lead surrogate");
+}
+
 } // namespace
 
 void RunComboBoxTests()
@@ -1497,4 +1532,5 @@ void RunComboBoxTests()
     DXUI_RUN_TEST(TestComboBoxCompactPopupItemTextRectPreservesInsetAndWidth);
     DXUI_RUN_TEST(TestComboBoxPopupUsesRoundSmallCornerRadius);
     DXUI_RUN_TEST(TestComboBoxRainbowPopupUsesAccentDerivedHighlight);
+    DXUI_RUN_TEST(TestComboBoxEditableSurrogateDecoupledFromTypeahead);
 }

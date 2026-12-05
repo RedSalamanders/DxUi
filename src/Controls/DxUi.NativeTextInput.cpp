@@ -625,7 +625,7 @@ void ControlHost::ActivateNativeTextInputSession(Control* control, bool transfer
     const uint64_t requestedSessionRevision    = _nativeTextInputSessionRevision;
     const std::weak_ptr<int> controlLifetime   = control->GetLifetimeToken();
     uint64_t requestedFocusId                  = _nativeTextInputFocusId;
-    const uint64_t requestedTransitionRevision = _nativeTextInputTsfTransitionRevision;
+    const uint64_t requestedTransitionRevision = _tsfSession.transitionRevision;
     const auto requestIsCurrent                = [this, control, &controlLifetime, &requestedFocusId, requestedSessionRevision]() noexcept
     {
         return ! controlLifetime.expired() && control == _focusedControl && control == _nativeTextInputControl && requestedFocusId == _nativeTextInputFocusId &&
@@ -652,7 +652,7 @@ void ControlHost::ActivateNativeTextInputSession(Control* control, bool transfer
         Failure::FailAllocation();
     }
     if (controlLifetime.expired() || requestedSessionRevision != _nativeTextInputSessionRevision ||
-        requestedTransitionRevision != _nativeTextInputTsfTransitionRevision || control != _focusedControl || ! IsControlInTree(_root.get(), control) ||
+        requestedTransitionRevision != _tsfSession.transitionRevision || control != _focusedControl || ! IsControlInTree(_root.get(), control) ||
         (control == _nativeTextInputControl && ! requestIsCurrent()))
     {
         return;
@@ -665,12 +665,11 @@ void ControlHost::ActivateNativeTextInputSession(Control* control, bool transfer
             ++_nativeTextInputFocusId;
         ClearNativeTextInputCompositionState();
     }
-    else if (_nativeTextInputImeComposing && (controlState.masked || controlState.readOnly))
+    else if (_imeSession.composing && (controlState.masked || controlState.readOnly))
     {
         CancelNativeTextInputImeComposition();
         if (controlLifetime.expired() || requestedSessionRevision != _nativeTextInputSessionRevision ||
-            requestedTransitionRevision != _nativeTextInputTsfTransitionRevision || control != _nativeTextInputControl ||
-            ! IsControlInTree(_root.get(), control))
+            requestedTransitionRevision != _tsfSession.transitionRevision || control != _nativeTextInputControl || ! IsControlInTree(_root.get(), control))
             return;
         try
         {
@@ -710,11 +709,11 @@ void ControlHost::ActivateNativeTextInputSession(Control* control, bool transfer
     // SetFocus synchronously dispatches focus messages. The previous HWND's WM_KILLFOCUS handler or this
     // host's accessibility publication can replace the control tree before it returns.
     if (controlLifetime.expired() || requestedSessionRevision != _nativeTextInputSessionRevision ||
-        requestedTransitionRevision != _nativeTextInputTsfTransitionRevision || control != _focusedControl || control != _nativeTextInputControl ||
+        requestedTransitionRevision != _tsfSession.transitionRevision || control != _focusedControl || control != _nativeTextInputControl ||
         ! IsControlInTree(_root.get(), control))
     {
         if (_nativeTextInputControl == control && _nativeTextInputSessionRevision == requestedSessionRevision && _nativeTextInputFocusId == requestedFocusId &&
-            _nativeTextInputTsfTransitionRevision == requestedTransitionRevision)
+            _tsfSession.transitionRevision == requestedTransitionRevision)
         {
             // A synchronous WM_SETFOCUS may have activated a newer session on the same
             // retained control. Only this request may clean up its own failed transfer.
@@ -723,17 +722,17 @@ void ControlHost::ActivateNativeTextInputSession(Control* control, bool transfer
         return;
     }
     SetNativeWindowImeSuppressed(this, controlState.masked);
-    if (! requestIsCurrent() || requestedTransitionRevision != _nativeTextInputTsfTransitionRevision)
+    if (! requestIsCurrent() || requestedTransitionRevision != _tsfSession.transitionRevision)
         return;
     if (controlState.masked)
     {
         // Password text is never offered to TSF or the host's legacy IMM composition path.
-        uint64_t expectedTransition = _nativeTextInputTsfTransitionRevision + 1u;
+        uint64_t expectedTransition = _tsfSession.transitionRevision + 1u;
         if (expectedTransition == 0u)
             ++expectedTransition;
         DeactivateNativeTextInputTsf();
-        if (_nativeTextInputSessionRevision != requestedSessionRevision || _nativeTextInputTsfTransitionRevision != expectedTransition ||
-            controlLifetime.expired() || control != _nativeTextInputControl || ! IsControlInTree(_root.get(), control))
+        if (_nativeTextInputSessionRevision != requestedSessionRevision || _tsfSession.transitionRevision != expectedTransition || controlLifetime.expired() ||
+            control != _nativeTextInputControl || ! IsControlInTree(_root.get(), control))
             return;
         ClearNativeTextInputCompositionState();
         UpdateNativeTextInputCaret();
@@ -743,17 +742,17 @@ void ControlHost::ActivateNativeTextInputSession(Control* control, bool transfer
     // A visible inactive host can retain its cache, but may not activate an OS text service.
     if (_hwnd && GetFocus() != _hwnd)
     {
-        uint64_t expectedTransition = _nativeTextInputTsfTransitionRevision + 1u;
+        uint64_t expectedTransition = _tsfSession.transitionRevision + 1u;
         if (expectedTransition == 0u)
             ++expectedTransition;
         DeactivateNativeTextInputTsf();
-        if (_nativeTextInputSessionRevision != requestedSessionRevision || _nativeTextInputTsfTransitionRevision != expectedTransition ||
-            controlLifetime.expired() || control != _nativeTextInputControl || ! IsControlInTree(_root.get(), control))
+        if (_nativeTextInputSessionRevision != requestedSessionRevision || _tsfSession.transitionRevision != expectedTransition || controlLifetime.expired() ||
+            control != _nativeTextInputControl || ! IsControlInTree(_root.get(), control))
             return;
         UpdateNativeTextInputCaret();
         return;
     }
-    if (controlChanged || ! _nativeTextInputTsfActive)
+    if (controlChanged || ! _tsfSession.active)
     {
         static_cast<void>(ActivateNativeTextInputTsf(control));
     }
@@ -803,7 +802,7 @@ void ControlHost::DeactivateNativeTextInputSession() noexcept
     if (++_nativeTextInputSessionRevision == 0u)
         ++_nativeTextInputSessionRevision;
     const uint64_t sessionRevision        = _nativeTextInputSessionRevision;
-    const uint64_t transitionBeforeCancel = _nativeTextInputTsfTransitionRevision;
+    const uint64_t transitionBeforeCancel = _tsfSession.transitionRevision;
     const auto sessionIsCurrent           = [this, sessionControl, sessionFocusId, sessionRevision]() noexcept
     {
         // Retirement clears observers/cache even after their lifetime expires. Only a
@@ -811,7 +810,7 @@ void ControlHost::DeactivateNativeTextInputSession() noexcept
         return _nativeTextInputControl == sessionControl && _nativeTextInputFocusId == sessionFocusId && _nativeTextInputSessionRevision == sessionRevision;
     };
     CancelNativeTextInputImeComposition();
-    if (! sessionIsCurrent() || _nativeTextInputTsfTransitionRevision != transitionBeforeCancel)
+    if (! sessionIsCurrent() || _tsfSession.transitionRevision != transitionBeforeCancel)
     {
         return;
     }
@@ -819,13 +818,13 @@ void ControlHost::DeactivateNativeTextInputSession() noexcept
     uint64_t expectedTransition = transitionBeforeCancel + 1u;
     if (expectedTransition == 0u)
         ++expectedTransition;
-    if (! sessionIsCurrent() || _nativeTextInputTsfTransitionRevision != expectedTransition)
+    if (! sessionIsCurrent() || _tsfSession.transitionRevision != expectedTransition)
     {
         return;
     }
 
     SetNativeWindowImeSuppressed(this, false);
-    if (! sessionIsCurrent() || _nativeTextInputTsfTransitionRevision != expectedTransition)
+    if (! sessionIsCurrent() || _tsfSession.transitionRevision != expectedTransition)
         return;
 
     if (! _nativeTextInputControl)
@@ -855,11 +854,11 @@ bool ControlHost::ActivateNativeTextInputTsf(Control* control) noexcept
     }
     const std::weak_ptr<int> controlLifetime = control->GetLifetimeToken();
     const uint64_t requestedFocusId          = _nativeTextInputFocusId;
-    uint64_t activationRevision              = _nativeTextInputTsfTransitionRevision + 1u;
+    uint64_t activationRevision              = _tsfSession.transitionRevision + 1u;
     if (activationRevision == 0u)
         ++activationRevision;
     DeactivateNativeTextInputTsf();
-    if (_nativeTextInputTsfTransitionRevision != activationRevision)
+    if (_tsfSession.transitionRevision != activationRevision)
     {
         ++_nativeTextInputEventCounters.tsfActivationFailureCount;
         return false;
@@ -867,7 +866,7 @@ bool ControlHost::ActivateNativeTextInputTsf(Control* control) noexcept
     const auto requestIsCurrent = [this, control, &controlLifetime, requestedFocusId, activationRevision]() noexcept
     {
         if (_detachInProgress.load(std::memory_order_acquire) || controlLifetime.expired() || control != _focusedControl ||
-            control != _nativeTextInputControl || requestedFocusId != _nativeTextInputFocusId || activationRevision != _nativeTextInputTsfTransitionRevision ||
+            control != _nativeTextInputControl || requestedFocusId != _nativeTextInputFocusId || activationRevision != _tsfSession.transitionRevision ||
             ! IsControlInTree(_root.get(), control) || ! IsControlEffectivelyInteractive(_root.get(), control) ||
             _textInputBackend != TextInputBackend::Native ||
             (_hwnd && (! IsWindow(_hwnd) || ! IsWindowVisible(_hwnd) || _widthPx == 0u || _heightPx == 0u || GetFocus() != _hwnd)))
@@ -936,16 +935,16 @@ bool ControlHost::ActivateNativeTextInputTsf(Control* control) noexcept
         // If that session captured our staged association as its predecessor,
         // splice it out before this document is popped. Preserve unrelated
         // associations installed by application or TSF callbacks.
-        if (_nativeTextInputTsfActive && documentMgr && Internal::HasSameComIdentity(_nativeTextInputTsfPreviousFocusDocumentMgr.get(), documentMgr.get()))
+        if (_tsfSession.active && documentMgr && Internal::HasSameComIdentity(_tsfSession.previousFocusDocumentMgr.get(), documentMgr.get()))
         {
-            _nativeTextInputTsfPreviousFocusDocumentMgr = previousFocusDocumentMgr.get();
+            _tsfSession.previousFocusDocumentMgr = previousFocusDocumentMgr.get();
         }
         ClearThreadManagerFocusIfOwnedBy(threadMgr.get(), documentMgr.get());
-        if (associated && activationRevision == _nativeTextInputTsfTransitionRevision && ! _nativeTextInputTsfActive && _hwnd)
+        if (associated && activationRevision == _tsfSession.transitionRevision && ! _tsfSession.active && _hwnd)
         {
             RestoreThreadManagerFocusAssociation(
                 threadMgr.get(), _hwnd, documentMgr.get(), previousFocusDocumentMgr.get(), [this, activationRevision]() noexcept {
-                return activationRevision == _nativeTextInputTsfTransitionRevision && ! _nativeTextInputTsfActive;
+                return activationRevision == _tsfSession.transitionRevision && ! _tsfSession.active;
             });
         }
         if (pushed && documentMgr)
@@ -1014,15 +1013,15 @@ bool ControlHost::ActivateNativeTextInputTsf(Control* control) noexcept
         return failActivation();
     }
 
-    _nativeTextInputTsfThreadMgr                = std::move(threadMgrUnknown);
-    _nativeTextInputTsfDocumentMgr              = std::move(documentMgrUnknown);
-    _nativeTextInputTsfPreviousFocusDocumentMgr = std::move(previousFocusUnknown);
-    _nativeTextInputTsfContext                  = std::move(contextUnknown);
-    _nativeTextInputTsfTextStore                = std::move(textStoreUnknown);
-    _nativeTextInputTsfClientId                 = clientId;
-    _nativeTextInputTsfActive                   = true;
-    _nativeTextInputTsfControl                  = control;
-    _nativeTextInputTsfControlLifetime          = controlLifetime;
+    _tsfSession.threadMgr                = std::move(threadMgrUnknown);
+    _tsfSession.documentMgr              = std::move(documentMgrUnknown);
+    _tsfSession.previousFocusDocumentMgr = std::move(previousFocusUnknown);
+    _tsfSession.context                  = std::move(contextUnknown);
+    _tsfSession.textStore                = std::move(textStoreUnknown);
+    _tsfSession.clientId                 = clientId;
+    _tsfSession.active                   = true;
+    _tsfSession.control                  = control;
+    _tsfSession.controlLifetime          = controlLifetime;
     ++_nativeTextInputEventCounters.tsfActivationSuccessCount;
     // Push/SetFocus may have synchronously changed text, selection, or geometry while the
     // staged store was not yet published to SyncNativeTextInputSession. Reconcile after commit.
@@ -1032,25 +1031,24 @@ bool ControlHost::ActivateNativeTextInputTsf(Control* control) noexcept
 
 void ControlHost::DeactivateNativeTextInputTsf() noexcept
 {
-    if (++_nativeTextInputTsfTransitionRevision == 0u)
-        ++_nativeTextInputTsfTransitionRevision;
-    const uint64_t transitionRevision = _nativeTextInputTsfTransitionRevision;
+    if (++_tsfSession.transitionRevision == 0u)
+        ++_tsfSession.transitionRevision;
+    const uint64_t transitionRevision = _tsfSession.transitionRevision;
     InvalidateNativeTextStoreDeferredWork();
-    const bool wasActive = _nativeTextInputTsfActive;
-    const bool controlIsLive =
-        _nativeTextInputTsfControl && ! _nativeTextInputTsfControlLifetime.expired() && IsControlInTree(_root.get(), _nativeTextInputTsfControl);
+    const bool wasActive     = _tsfSession.active;
+    const bool controlIsLive = _tsfSession.control && ! _tsfSession.controlLifetime.expired() && IsControlInTree(_root.get(), _tsfSession.control);
 
     // Retire this session before any TSF call: SetFocus and Pop synchronously invoke
     // installed sinks, which may activate a replacement session on this host.
-    wil::com_ptr_nothrow<IUnknown> textStoreToDisconnect = std::move(_nativeTextInputTsfTextStore);
-    wil::com_ptr_nothrow<IUnknown> threadMgrUnknown      = std::move(_nativeTextInputTsfThreadMgr);
-    wil::com_ptr_nothrow<IUnknown> documentMgrUnknown    = std::move(_nativeTextInputTsfDocumentMgr);
-    wil::com_ptr_nothrow<IUnknown> previousFocusUnknown  = std::move(_nativeTextInputTsfPreviousFocusDocumentMgr);
-    wil::com_ptr_nothrow<IUnknown> contextUnknown        = std::move(_nativeTextInputTsfContext);
-    _nativeTextInputTsfClientId                          = 0u;
-    _nativeTextInputTsfActive                            = false;
-    _nativeTextInputTsfControl                           = nullptr;
-    _nativeTextInputTsfControlLifetime.reset();
+    wil::com_ptr_nothrow<IUnknown> textStoreToDisconnect = std::move(_tsfSession.textStore);
+    wil::com_ptr_nothrow<IUnknown> threadMgrUnknown      = std::move(_tsfSession.threadMgr);
+    wil::com_ptr_nothrow<IUnknown> documentMgrUnknown    = std::move(_tsfSession.documentMgr);
+    wil::com_ptr_nothrow<IUnknown> previousFocusUnknown  = std::move(_tsfSession.previousFocusDocumentMgr);
+    wil::com_ptr_nothrow<IUnknown> contextUnknown        = std::move(_tsfSession.context);
+    _tsfSession.clientId                                 = 0u;
+    _tsfSession.active                                   = false;
+    _tsfSession.control                                  = nullptr;
+    _tsfSession.controlLifetime.reset();
 
     wil::com_ptr_nothrow<ITfThreadMgr> threadMgr;
     wil::com_ptr_nothrow<ITfDocumentMgr> documentMgr;
@@ -1071,11 +1069,11 @@ void ControlHost::DeactivateNativeTextInputTsf() noexcept
     if (threadMgr)
     {
         ClearThreadManagerFocusIfOwnedBy(threadMgr.get(), documentMgr.get());
-        if (_hwnd && transitionRevision == _nativeTextInputTsfTransitionRevision)
+        if (_hwnd && transitionRevision == _tsfSession.transitionRevision)
         {
             RestoreThreadManagerFocusAssociation(
                 threadMgr.get(), _hwnd, documentMgr.get(), previousFocusDocumentMgr.get(), [this, transitionRevision]() noexcept {
-                return transitionRevision == _nativeTextInputTsfTransitionRevision;
+                return transitionRevision == _tsfSession.transitionRevision;
             });
         }
     }
@@ -1158,8 +1156,8 @@ void ControlHost::SyncNativeTextInputSession(Control* control) noexcept
         Failure::FailAllocation();
     }
 
-    if (_nativeTextInputImeComposing && (controlState.masked || controlState.readOnly ||
-                                         (_nativeTextInputImePreviewText && ! TextInputContentEquals(controlState, _nativeTextInputImePreviewText.value()))))
+    if (_imeSession.composing &&
+        (controlState.masked || controlState.readOnly || (_imeSession.previewText && ! TextInputContentEquals(controlState, _imeSession.previewText.value()))))
     {
         CancelNativeTextInputImeComposition();
         if (! isCurrent())
@@ -1208,10 +1206,10 @@ void ControlHost::SyncNativeTextInputSession(Control* control) noexcept
     if (! isCurrent())
         return;
     UpdateNativeTextInputCaret();
-    if (isCurrent() && _nativeTextInputTsfTextStore)
+    if (isCurrent() && _tsfSession.textStore)
     {
         wil::com_ptr_nothrow<ITextStoreACP> textStore;
-        if (SUCCEEDED(_nativeTextInputTsfTextStore.query_to(textStore.put())) && textStore)
+        if (SUCCEEDED(_tsfSession.textStore.query_to(textStore.put())) && textStore)
             NotifyTextStoreChanged(textStore.get());
     }
 }
@@ -1224,8 +1222,8 @@ void ControlHost::NotifyTextInputLayoutChanged(Control* control) noexcept
     const auto lifetime = _nativeTextInputControlLifetime;
     const auto session  = _nativeTextInputSessionRevision;
     wil::com_ptr_nothrow<ITextStoreACP> store;
-    if (_nativeTextInputTsfTextStore)
-        static_cast<void>(_nativeTextInputTsfTextStore.query_to(store.put()));
+    if (_tsfSession.textStore)
+        static_cast<void>(_tsfSession.textStore.query_to(store.put()));
 #if DXUI_ENABLE_DIAGNOSTICS
     auto observer = _debugTextStoreLayoutObserver;
     if (observer && observer.get() != store.get())
@@ -1243,7 +1241,7 @@ void ControlHost::DebugSetTextStoreLayoutObserverForTest(ITextStoreACP* store) n
 bool ControlHost::ScheduleNativeTextStoreDeferredWork(Control* control, UINT_PTR sessionCookie) noexcept
 {
     if (sessionCookie != _nativeTextStoreDispatchCookie || ! control || control != _nativeTextInputControl || _nativeTextInputControlLifetime.expired() ||
-        ! IsControlInTree(_root.get(), control) || ! _hwnd || ! IsWindow(_hwnd) || ! _nativeTextInputTsfActive || ! _nativeTextInputTsfTextStore)
+        ! IsControlInTree(_root.get(), control) || ! _hwnd || ! IsWindow(_hwnd) || ! _tsfSession.active || ! _tsfSession.textStore)
         return false;
     if (_nativeTextStoreNotificationPosted)
         return true;
@@ -1340,7 +1338,7 @@ bool ControlHost::NativeTextInputSyncedUnchanged(Control* control, uint64_t sync
 {
     const Failure::Scope failureScope;
     if (! control || control != _nativeTextInputControl || ! _nativeTextInputStateCacheValid ||
-        _nativeTextInputEventCounters.synchronizationCount == synchronizationsBefore || _nativeTextInputImeComposing || _nativeTextInputTsfComposing ||
+        _nativeTextInputEventCounters.synchronizationCount == synchronizationsBefore || _imeSession.composing || _imeSession.tsfComposing ||
         _nativeTextInputControlLifetime.expired() || ! IsControlInTree(_root.get(), control) || ! SharedTextInputAccess::Shares(*control))
         return false;
     try
@@ -1374,10 +1372,10 @@ void ControlHost::SyncNativeTextInputAfterDispatch(Control* control, uint64_t sy
     // the cache does not hold; this also places the system caret) and the text store's own comparison (its viewport). Both
     // copy nothing.
     UpdateNativeTextInputCaret();
-    if (control == _nativeTextInputControl && _nativeTextInputTsfTextStore)
+    if (control == _nativeTextInputControl && _tsfSession.textStore)
     {
         wil::com_ptr_nothrow<ITextStoreACP> textStore;
-        if (SUCCEEDED(_nativeTextInputTsfTextStore.query_to(textStore.put())) && textStore)
+        if (SUCCEEDED(_tsfSession.textStore.query_to(textStore.put())) && textStore)
             NotifyTextStoreChanged(textStore.get());
     }
 }
@@ -1449,7 +1447,7 @@ void ControlHost::ApplyNativeTextInputCompositionStateToCache() noexcept
         return;
     }
 
-    if (! _nativeTextInputImeComposing && ! _nativeTextInputTsfComposing)
+    if (! _imeSession.composing && ! _imeSession.tsfComposing)
     {
         _nativeTextInputStateCache.compositionStartIndex.reset();
         _nativeTextInputStateCache.compositionEndIndex.reset();
@@ -1460,14 +1458,14 @@ void ControlHost::ApplyNativeTextInputCompositionStateToCache() noexcept
         return;
     }
 
-    _nativeTextInputStateCache.compositionStartIndex      = _nativeTextInputCompositionStartIndex;
-    _nativeTextInputStateCache.compositionEndIndex        = _nativeTextInputCompositionEndIndex;
-    _nativeTextInputStateCache.conversionTargetStartIndex = _nativeTextInputConversionTargetStartIndex;
-    _nativeTextInputStateCache.conversionTargetEndIndex   = _nativeTextInputConversionTargetEndIndex;
-    _nativeTextInputStateCache.compositionCursorIndex     = _nativeTextInputCompositionCursorIndex;
+    _nativeTextInputStateCache.compositionStartIndex      = _imeSession.compositionStartIndex;
+    _nativeTextInputStateCache.compositionEndIndex        = _imeSession.compositionEndIndex;
+    _nativeTextInputStateCache.conversionTargetStartIndex = _imeSession.conversionTargetStartIndex;
+    _nativeTextInputStateCache.conversionTargetEndIndex   = _imeSession.conversionTargetEndIndex;
+    _nativeTextInputStateCache.compositionCursorIndex     = _imeSession.compositionCursorIndex;
     try
     {
-        _nativeTextInputStateCache.compositionClauseBoundaries = _nativeTextInputCompositionClauseBoundaries;
+        _nativeTextInputStateCache.compositionClauseBoundaries = _imeSession.compositionClauseBoundaries;
     }
     catch (const std::bad_alloc&)
     {
@@ -1500,23 +1498,23 @@ bool ControlHost::SetNativeTextInputCompositionRange(Control* control,
         Failure::FailAllocation();
     }
 
-    _nativeTextInputTsfComposing           = start.has_value() && end.has_value();
-    _nativeTextInputCompositionStartIndex  = start;
-    _nativeTextInputCompositionEndIndex    = end;
-    _nativeTextInputCompositionCursorIndex = cursor;
+    _imeSession.tsfComposing           = start.has_value() && end.has_value();
+    _imeSession.compositionStartIndex  = start;
+    _imeSession.compositionEndIndex    = end;
+    _imeSession.compositionCursorIndex = cursor;
     // GUID_PROP_ATTRIBUTE metadata arrives after the edit session that moved the range. Keep the published target and
     // clauses while they still lie inside the new range; the next attribute read replaces them.
     const auto insideRange  = [&start, &end](size_t index) noexcept { return start && end && index >= *start && index <= *end; };
-    const bool targetInside = _nativeTextInputConversionTargetStartIndex && _nativeTextInputConversionTargetEndIndex &&
-                              insideRange(*_nativeTextInputConversionTargetStartIndex) && insideRange(*_nativeTextInputConversionTargetEndIndex);
+    const bool targetInside = _imeSession.conversionTargetStartIndex && _imeSession.conversionTargetEndIndex &&
+                              insideRange(*_imeSession.conversionTargetStartIndex) && insideRange(*_imeSession.conversionTargetEndIndex);
     if (! targetInside)
     {
-        _nativeTextInputConversionTargetStartIndex.reset();
-        _nativeTextInputConversionTargetEndIndex.reset();
+        _imeSession.conversionTargetStartIndex.reset();
+        _imeSession.conversionTargetEndIndex.reset();
     }
-    if (! _nativeTextInputTsfComposing ||
-        ! std::all_of(_nativeTextInputCompositionClauseBoundaries.begin(), _nativeTextInputCompositionClauseBoundaries.end(), insideRange))
-        _nativeTextInputCompositionClauseBoundaries.clear();
+    if (! _imeSession.tsfComposing ||
+        ! std::all_of(_imeSession.compositionClauseBoundaries.begin(), _imeSession.compositionClauseBoundaries.end(), insideRange))
+        _imeSession.compositionClauseBoundaries.clear();
     ApplyNativeTextInputCompositionStateToCache();
     RaiseNativeTextInputAccessibilityEvents(previousState, previousText, previousSource);
 
@@ -1535,12 +1533,12 @@ bool ControlHost::SetNativeTextInputCompositionAttributes(Control* control,
 {
     const Failure::Scope failureScope;
     if (! control || control != _nativeTextInputControl || _nativeTextInputControlLifetime.expired() || ! IsControlInTree(_root.get(), control) ||
-        ! _nativeTextInputStateCacheValid || ! _nativeTextInputTsfComposing || ! _nativeTextInputCompositionStartIndex || ! _nativeTextInputCompositionEndIndex)
+        ! _nativeTextInputStateCacheValid || ! _imeSession.tsfComposing || ! _imeSession.compositionStartIndex || ! _imeSession.compositionEndIndex)
     {
         return false;
     }
-    const size_t first   = *_nativeTextInputCompositionStartIndex;
-    const size_t last    = *_nativeTextInputCompositionEndIndex;
+    const size_t first   = *_imeSession.compositionStartIndex;
+    const size_t last    = *_imeSession.compositionEndIndex;
     const auto inside    = [first, last](size_t index) noexcept { return index >= first && index <= last; };
     const bool hasTarget = targetStart && targetEnd;
     if (targetStart.has_value() != targetEnd.has_value() || (hasTarget && (*targetEnd < *targetStart || ! inside(*targetStart) || ! inside(*targetEnd))) ||
@@ -1548,8 +1546,8 @@ bool ControlHost::SetNativeTextInputCompositionAttributes(Control* control,
     {
         return false;
     }
-    if (_nativeTextInputConversionTargetStartIndex == targetStart && _nativeTextInputConversionTargetEndIndex == targetEnd &&
-        _nativeTextInputCompositionClauseBoundaries == clauseBoundaries)
+    if (_imeSession.conversionTargetStartIndex == targetStart && _imeSession.conversionTargetEndIndex == targetEnd &&
+        _imeSession.compositionClauseBoundaries == clauseBoundaries)
     {
         return true;
     }
@@ -1559,15 +1557,15 @@ bool ControlHost::SetNativeTextInputCompositionAttributes(Control* control,
     const std::optional<RichText::SourceSnapshot> previousSource = _nativeTextInputCacheSource;
     try
     {
-        previousState                               = _nativeTextInputStateCache;
-        _nativeTextInputCompositionClauseBoundaries = clauseBoundaries;
+        previousState                           = _nativeTextInputStateCache;
+        _imeSession.compositionClauseBoundaries = clauseBoundaries;
     }
     catch (const std::bad_alloc&)
     {
         Failure::FailAllocation();
     }
-    _nativeTextInputConversionTargetStartIndex = targetStart;
-    _nativeTextInputConversionTargetEndIndex   = targetEnd;
+    _imeSession.conversionTargetStartIndex = targetStart;
+    _imeSession.conversionTargetEndIndex   = targetEnd;
     ApplyNativeTextInputCompositionStateToCache();
     RaiseNativeTextInputAccessibilityEvents(previousState, previousText, previousSource);
     return ! _nativeTextInputControlLifetime.expired() && control == _nativeTextInputControl && IsControlInTree(_root.get(), control);
@@ -1577,23 +1575,23 @@ void ControlHost::CancelNativeTextInputImeComposition() noexcept
 {
     const Failure::Scope failureScope;
     // END and queued payloads still belong to this retired IMM composition. A fresh START admits another one.
-    _nativeTextInputImeCancelledUntilStart = true;
-    Control* const control                 = _nativeTextInputControl;
-    const auto lifetime                    = _nativeTextInputControlLifetime;
-    if (! _nativeTextInputImeBaseState || ! _nativeTextInputImePreviewText || ! control || lifetime.expired() || ! IsControlInTree(_root.get(), control))
+    _imeSession.cancelledUntilStart = true;
+    Control* const control          = _nativeTextInputControl;
+    const auto lifetime             = _nativeTextInputControlLifetime;
+    if (! _imeSession.baseState || ! _imeSession.previewText || ! control || lifetime.expired() || ! IsControlInTree(_root.get(), control))
     {
         ClearNativeTextInputCompositionState();
         return;
     }
     const uint64_t sessionRevision = _nativeTextInputSessionRevision;
-    TextInputState base            = std::move(_nativeTextInputImeBaseState.value());
-    std::wstring preview           = std::move(_nativeTextInputImePreviewText.value());
+    TextInputState base            = std::move(_imeSession.baseState.value());
+    std::wstring preview           = std::move(_imeSession.previewText.value());
     ClearNativeTextInputCompositionState();
-    const uint64_t cancellationImeRevision = _nativeTextInputImeRevision;
+    const uint64_t cancellationImeRevision = _imeSession.revision;
     const auto cancellationIsCurrent       = [this, control, &lifetime, sessionRevision, cancellationImeRevision]() noexcept
     {
         return ! lifetime.expired() && control == _nativeTextInputControl && sessionRevision == _nativeTextInputSessionRevision &&
-               cancellationImeRevision == _nativeTextInputImeRevision && IsControlInTree(_root.get(), control);
+               cancellationImeRevision == _imeSession.revision && IsControlInTree(_root.get(), control);
     };
     try
     {
@@ -1615,20 +1613,20 @@ void ControlHost::CancelNativeTextInputImeComposition() noexcept
 
 void ControlHost::ClearNativeTextInputCompositionState() noexcept
 {
-    if (++_nativeTextInputImeRevision == 0u)
-        ++_nativeTextInputImeRevision;
-    _nativeTextInputImeComposing = false;
-    _nativeTextInputTsfComposing = false;
-    _nativeTextInputCompositionStartIndex.reset();
-    _nativeTextInputCompositionEndIndex.reset();
-    _nativeTextInputConversionTargetStartIndex.reset();
-    _nativeTextInputConversionTargetEndIndex.reset();
-    _nativeTextInputCompositionCursorIndex.reset();
-    _nativeTextInputCompositionClauseBoundaries.clear();
-    _nativeTextInputImeBaseState.reset();
-    if (_nativeTextInputImePreviewText)
-        SecureWipe::SecureClear(_nativeTextInputImePreviewText.value());
-    _nativeTextInputImePreviewText.reset();
+    if (++_imeSession.revision == 0u)
+        ++_imeSession.revision;
+    _imeSession.composing    = false;
+    _imeSession.tsfComposing = false;
+    _imeSession.compositionStartIndex.reset();
+    _imeSession.compositionEndIndex.reset();
+    _imeSession.conversionTargetStartIndex.reset();
+    _imeSession.conversionTargetEndIndex.reset();
+    _imeSession.compositionCursorIndex.reset();
+    _imeSession.compositionClauseBoundaries.clear();
+    _imeSession.baseState.reset();
+    if (_imeSession.previewText)
+        SecureWipe::SecureClear(_imeSession.previewText.value());
+    _imeSession.previewText.reset();
     ApplyNativeTextInputCompositionStateToCache();
 }
 
@@ -1974,14 +1972,14 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         return true;
     }
 
-    uint64_t expectedImeRevision     = _nativeTextInputImeRevision;
+    uint64_t expectedImeRevision     = _imeSession.revision;
     const auto imeOperationIsCurrent = [this, &editTargetSurvived, &expectedImeRevision]() noexcept
-    { return editTargetSurvived() && expectedImeRevision == _nativeTextInputImeRevision; };
+    { return editTargetSurvived() && expectedImeRevision == _imeSession.revision; };
     const auto beginImeOperation = [this, &expectedImeRevision]() noexcept
     {
-        if (++_nativeTextInputImeRevision == 0u)
-            ++_nativeTextInputImeRevision;
-        expectedImeRevision = _nativeTextInputImeRevision;
+        if (++_imeSession.revision == 0u)
+            ++_imeSession.revision;
+        expectedImeRevision = _imeSession.revision;
     };
 
     auto startCompositionFromCurrentRange = [this, editTarget, &imeOperationIsCurrent, &beginImeOperation]()
@@ -1991,7 +1989,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
             return false;
         }
         beginImeOperation();
-        _nativeTextInputImeCancelledUntilStart                       = false;
+        _imeSession.cancelledUntilStart                              = false;
         const NativeTextInputState previousState                     = _nativeTextInputStateCache;
         const SharedText previousText                                = _nativeTextInputCacheText;
         const std::optional<RichText::SourceSnapshot> previousSource = _nativeTextInputCacheSource;
@@ -2001,8 +1999,8 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
             return false;
         if (exported)
         {
-            _nativeTextInputImeBaseState   = baseState;
-            _nativeTextInputImePreviewText = baseState.text;
+            _imeSession.baseState   = baseState;
+            _imeSession.previewText = baseState.text;
             // The IMM path keeps its base and preview as strings: for a rich editor, two more whole-document copies beyond
             // the export's own flatten (which the document counts).
             if (_nativeTextInputCacheSource)
@@ -2013,31 +2011,30 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         }
         else
         {
-            _nativeTextInputImeBaseState.reset();
+            _imeSession.baseState.reset();
             if (_nativeTextInputCacheSource)
                 NoteRichDocumentCopy(GetNativeTextInputCacheText().size()); // The range state below copies the cached document.
         }
 
-        const TextInputState& rangeState                        = _nativeTextInputImeBaseState.has_value()
-                                                                      ? _nativeTextInputImeBaseState.value()
-                                                                      : TextInputState{
-                                                                            .text                 = std::wstring(GetNativeTextInputCacheText()),
-                                                                            .selectionAnchorIndex = _nativeTextInputStateCache.selectionAnchorIndex,
-                                                                            .caretIndex           = _nativeTextInputStateCache.caretIndex,
-                                                                            .firstVisibleLine     = _nativeTextInputStateCache.firstVisibleLine,
-                                                                            .readOnly             = _nativeTextInputStateCache.readOnly,
-                                                                            .masked               = _nativeTextInputStateCache.masked,
-                                                                            .multiline            = _nativeTextInputStateCache.multiline,
-                                                                        };
+        const TextInputState& rangeState = _imeSession.baseState.has_value() ? _imeSession.baseState.value()
+                                                                             : TextInputState{
+                                                                                   .text                 = std::wstring(GetNativeTextInputCacheText()),
+                                                                                   .selectionAnchorIndex = _nativeTextInputStateCache.selectionAnchorIndex,
+                                                                                   .caretIndex           = _nativeTextInputStateCache.caretIndex,
+                                                                                   .firstVisibleLine     = _nativeTextInputStateCache.firstVisibleLine,
+                                                                                   .readOnly             = _nativeTextInputStateCache.readOnly,
+                                                                                   .masked               = _nativeTextInputStateCache.masked,
+                                                                                   .multiline            = _nativeTextInputStateCache.multiline,
+                                                                               };
         const auto [compositionStartIndex, compositionEndIndex] = ResolveImeBaseCompositionRange(rangeState);
 
-        _nativeTextInputImeComposing          = true;
-        _nativeTextInputCompositionStartIndex = compositionStartIndex;
-        _nativeTextInputCompositionEndIndex   = compositionEndIndex;
-        _nativeTextInputConversionTargetStartIndex.reset();
-        _nativeTextInputConversionTargetEndIndex.reset();
-        _nativeTextInputCompositionCursorIndex.reset();
-        _nativeTextInputCompositionClauseBoundaries.clear();
+        _imeSession.composing             = true;
+        _imeSession.compositionStartIndex = compositionStartIndex;
+        _imeSession.compositionEndIndex   = compositionEndIndex;
+        _imeSession.conversionTargetStartIndex.reset();
+        _imeSession.conversionTargetEndIndex.reset();
+        _imeSession.compositionCursorIndex.reset();
+        _imeSession.compositionClauseBoundaries.clear();
         ApplyNativeTextInputCompositionStateToCache();
         RaiseNativeTextInputAccessibilityEvents(previousState, previousText, previousSource);
         return imeOperationIsCurrent();
@@ -2045,7 +2042,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
 
     auto ensureCompositionBaseState = [this, editTarget, &imeOperationIsCurrent]() -> bool
     {
-        if (_nativeTextInputImeBaseState.has_value())
+        if (_imeSession.baseState.has_value())
         {
             return true;
         }
@@ -2055,15 +2052,15 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         {
             return false;
         }
-        _nativeTextInputImeBaseState = baseState;
+        _imeSession.baseState = baseState;
         return true;
     };
 
     auto updateConversionTargetFromAttributes =
         [this](size_t compositionStartIndex, size_t compositionLength, const NativeTextInputImePayload& payload) noexcept
     {
-        _nativeTextInputConversionTargetStartIndex.reset();
-        _nativeTextInputConversionTargetEndIndex.reset();
+        _imeSession.conversionTargetStartIndex.reset();
+        _imeSession.conversionTargetEndIndex.reset();
 
         const size_t attributeCount = std::min(payload.compositionAttributes.size(), compositionLength);
         std::optional<size_t> targetStart;
@@ -2086,8 +2083,8 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
 
         if (targetStart.has_value())
         {
-            _nativeTextInputConversionTargetStartIndex = compositionStartIndex + targetStart.value();
-            _nativeTextInputConversionTargetEndIndex   = compositionStartIndex + targetEnd;
+            _imeSession.conversionTargetStartIndex = compositionStartIndex + targetStart.value();
+            _imeSession.conversionTargetEndIndex   = compositionStartIndex + targetEnd;
         }
     };
 
@@ -2101,13 +2098,13 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         TextInputState liveState;
         if (! editTarget->ExportTextInputState(liveState) || ! imeOperationIsCurrent())
             return false;
-        if (_nativeTextInputImePreviewText && liveState.text != _nativeTextInputImePreviewText.value())
+        if (_imeSession.previewText && liveState.text != _imeSession.previewText.value())
         {
             CancelNativeTextInputImeComposition();
             return false;
         }
 
-        TextInputState previewState                             = _nativeTextInputImeBaseState.value();
+        TextInputState previewState                             = _imeSession.baseState.value();
         const auto [compositionStartIndex, compositionEndIndex] = ResolveImeBaseCompositionRange(previewState);
         ReplaceNativeTextInputRange(previewState, compositionStartIndex, compositionEndIndex, payload.compositionString);
         if (payload.hasCursorPosition)
@@ -2122,7 +2119,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
             return false;
         }
 
-        _nativeTextInputImePreviewText = std::move(nextPreview);
+        _imeSession.previewText = std::move(nextPreview);
 
         SyncNativeTextInputSession(editTarget);
         if (! imeOperationIsCurrent())
@@ -2132,14 +2129,14 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         const NativeTextInputState previousState                     = _nativeTextInputStateCache;
         const SharedText previousText                                = _nativeTextInputCacheText;
         const std::optional<RichText::SourceSnapshot> previousSource = _nativeTextInputCacheSource;
-        _nativeTextInputImeComposing                                 = true;
-        _nativeTextInputCompositionStartIndex                        = compositionStartIndex;
-        _nativeTextInputCompositionEndIndex                          = compositionStartIndex + payload.compositionString.size();
+        _imeSession.composing                                        = true;
+        _imeSession.compositionStartIndex                            = compositionStartIndex;
+        _imeSession.compositionEndIndex                              = compositionStartIndex + payload.compositionString.size();
         updateConversionTargetFromAttributes(compositionStartIndex, payload.compositionString.size(), payload);
-        _nativeTextInputCompositionCursorIndex =
+        _imeSession.compositionCursorIndex =
             payload.hasCursorPosition ? std::optional<size_t>{compositionStartIndex + std::min(payload.cursorPosition, payload.compositionString.size())}
                                       : std::nullopt;
-        _nativeTextInputCompositionClauseBoundaries = ResolveImeClauseBoundaries(compositionStartIndex, payload.compositionString.size(), payload);
+        _imeSession.compositionClauseBoundaries = ResolveImeClauseBoundaries(compositionStartIndex, payload.compositionString.size(), payload);
         ApplyNativeTextInputCompositionStateToCache();
         RaiseNativeTextInputAccessibilityEvents(previousState, previousText, previousSource);
         if (! imeOperationIsCurrent())
@@ -2148,8 +2145,8 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         }
         UpdateNativeTextInputCaret();
         const uint64_t conversionTargetLength =
-            _nativeTextInputConversionTargetStartIndex.has_value() && _nativeTextInputConversionTargetEndIndex.has_value()
-                ? static_cast<uint64_t>(_nativeTextInputConversionTargetEndIndex.value() - _nativeTextInputConversionTargetStartIndex.value())
+            _imeSession.conversionTargetStartIndex.has_value() && _imeSession.conversionTargetEndIndex.has_value()
+                ? static_cast<uint64_t>(_imeSession.conversionTargetEndIndex.value() - _imeSession.conversionTargetStartIndex.value())
                 : 0u;
         Debug::Perf::Emit(L"dxui.textinput.composition_length",
                           L"native-ime-composition",
@@ -2170,26 +2167,26 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         TextInputState liveState;
         if (! editTarget->ExportTextInputState(liveState) || ! imeOperationIsCurrent())
             return false;
-        if (_nativeTextInputImePreviewText && liveState.text != _nativeTextInputImePreviewText.value())
+        if (_imeSession.previewText && liveState.text != _imeSession.previewText.value())
         {
             CancelNativeTextInputImeComposition();
             return false;
         }
 
-        TextInputState committedState                           = _nativeTextInputImeBaseState.value();
+        TextInputState committedState                           = _imeSession.baseState.value();
         const auto [compositionStartIndex, compositionEndIndex] = ResolveImeBaseCompositionRange(committedState);
         ReplaceNativeTextInputRange(committedState, compositionStartIndex, compositionEndIndex, payload.resultString);
         std::wstring nextPreview = committedState.text;
         // Preview imports do not create history. Restore the entry state before the single
         // notifying import so undo removes the complete composition, including an equal final preview.
-        const TextInputState entryState = _nativeTextInputImeBaseState.value();
+        const TextInputState entryState = _imeSession.baseState.value();
         if (! editTarget->ImportTextInputState(*this, entryState, false) || ! imeOperationIsCurrent())
             return false;
         // A notification can synchronize this legitimate commit or replace it. Publish its expected text before
         // the callback, including its committed cancellation base if the callback moves focus. Retain it only
         // while this operation still owns the composition and live document.
-        _nativeTextInputImeBaseState   = committedState;
-        _nativeTextInputImePreviewText = std::move(nextPreview);
+        _imeSession.baseState   = committedState;
+        _imeSession.previewText = std::move(nextPreview);
         if (! editTarget->ImportTextInputState(*this, committedState, true) || ! imeOperationIsCurrent())
         {
             return false;
@@ -2208,7 +2205,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
         {
             return false;
         }
-        _nativeTextInputImeBaseState = std::move(liveState);
+        _imeSession.baseState = std::move(liveState);
         Debug::Perf::Emit(L"dxui.textinput.composition_length", L"native-ime-result", 0u, static_cast<uint64_t>(payload.resultString.size()), 0u, S_OK);
         return true;
     };
@@ -2221,7 +2218,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
                 // Retire the preceding metadata before synchronizing this explicit START. A callback that begins
                 // another composition during synchronization owns the newer revision and cannot be overwritten.
                 ClearNativeTextInputCompositionState();
-                expectedImeRevision = _nativeTextInputImeRevision;
+                expectedImeRevision = _imeSession.revision;
                 SyncNativeTextInputSession(editTarget);
                 if (! imeOperationIsCurrent() || ! startCompositionFromCurrentRange())
                 {
@@ -2235,7 +2232,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
                 const bool hasResultPayload              = (lp & GCS_RESULTSTR) != 0;
                 const bool hasCompositionPayload         = (lp & kCompositionPayloadMask) != 0;
                 const NativeTextInputImePayload payload  = ReadNativeTextInputImePayload(lp);
-                if (_nativeTextInputImeCancelledUntilStart || ! imeOperationIsCurrent())
+                if (_imeSession.cancelledUntilStart || ! imeOperationIsCurrent())
                     break;
                 beginImeOperation();
                 if ((hasResultPayload && ! payload.hasResultString) || ((lp & GCS_COMPSTR) != 0 && ! payload.hasCompositionString))
@@ -2253,9 +2250,9 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
                                                     GCS_RESULTREADCLAUSE;
                     // No GCS flags signals cancellation. Read-only IME updates and CS_INSERTCHAR are separate
                     // message forms; they must not cancel an existing inline preview merely for lacking COMPSTR.
-                    if (_nativeTextInputImeComposing && (lp & (kAnyGcsFlags | CS_INSERTCHAR)) == 0)
+                    if (_imeSession.composing && (lp & (kAnyGcsFlags | CS_INSERTCHAR)) == 0)
                         CancelNativeTextInputImeComposition();
-                    else if (! _nativeTextInputImeComposing)
+                    else if (! _imeSession.composing)
                         ClearNativeTextInputCompositionState();
                 }
                 else if (hasResultPayload && ! hasCompositionPayload)
@@ -2266,7 +2263,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
                 }
                 else
                 {
-                    if (! _nativeTextInputImeComposing)
+                    if (! _imeSession.composing)
                     {
                         SyncNativeTextInputSession(editTarget);
                         if (! imeOperationIsCurrent() || ! startCompositionFromCurrentRange())
@@ -2304,7 +2301,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
                 break;
             }
             case WM_IME_ENDCOMPOSITION:
-                if (_nativeTextInputImeComposing)
+                if (_imeSession.composing)
                 {
                     CancelNativeTextInputImeComposition();
                 }
@@ -2324,7 +2321,7 @@ bool ControlHost::HandleNativeTextInputImeMessage(UINT msg, WPARAM wp, LPARAM lp
     Debug::Perf::Emit(L"dxui.textinput.ime_update_us",
                       L"native-ime-lifecycle",
                       Debug::Perf::ElapsedUs(inputStartedAt),
-                      _nativeTextInputImeComposing ? 1u : 0u,
+                      _imeSession.composing ? 1u : 0u,
                       static_cast<uint64_t>(msg),
                       S_OK);
     return true;
@@ -2420,7 +2417,7 @@ void ControlHost::UpdateNativeTextInputCaret() noexcept
 
     static_cast<void>(SetCaretPos(caretClientRectPx.left, caretClientRectPx.top));
     static_cast<void>(_nativeTextInputCaret.Show());
-    if (_nativeTextInputImeComposing)
+    if (_imeSession.composing)
     {
         UpdateNativeTextInputImeWindows();
     }
@@ -2443,8 +2440,7 @@ bool ControlHost::DebugHasActiveNativeTextInputSession() const noexcept
 
 bool ControlHost::DebugHasActiveNativeTextInputTsfDocument() const noexcept
 {
-    return _nativeTextInputTsfActive && _nativeTextInputTsfThreadMgr && _nativeTextInputTsfDocumentMgr && _nativeTextInputTsfContext &&
-           _nativeTextInputTsfTextStore;
+    return _tsfSession.active && _tsfSession.threadMgr && _tsfSession.documentMgr && _tsfSession.context && _tsfSession.textStore;
 }
 
 bool ControlHost::DebugGetNativeTextInputState(NativeTextInputState& outState) const noexcept
@@ -2480,7 +2476,7 @@ NativeTextInputEventCounters ControlHost::DebugGetNativeTextInputEventCounters()
 
 bool ControlHost::DebugPostActiveNativeTextStoreWorkForTest() noexcept
 {
-    return _nativeTextInputTsfActive && _nativeTextInputControl && ScheduleNativeTextStoreDeferredWork(_nativeTextInputControl, _nativeTextStoreDispatchCookie);
+    return _tsfSession.active && _nativeTextInputControl && ScheduleNativeTextStoreDeferredWork(_nativeTextInputControl, _nativeTextStoreDispatchCookie);
 }
 
 UINT_PTR ControlHost::DebugGetNativeTextStoreDispatchCookieForTest() const noexcept
@@ -2499,7 +2495,7 @@ void ControlHost::DebugGetActiveNativeTextStoreNotificationCountsForTest(uint64_
 {
     textChanges = selectionChanges = layoutChanges = 0u;
     wil::com_ptr_nothrow<ITextStoreACP> textStore;
-    if (_nativeTextInputTsfTextStore && SUCCEEDED(_nativeTextInputTsfTextStore.query_to(textStore.put())) && textStore)
+    if (_tsfSession.textStore && SUCCEEDED(_tsfSession.textStore.query_to(textStore.put())) && textStore)
         DebugGetTextStoreNotificationCountsForTest(textStore.get(), textChanges, selectionChanges, layoutChanges);
 }
 

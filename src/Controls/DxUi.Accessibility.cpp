@@ -120,7 +120,7 @@ struct EmbeddedAccessibilityAccess
 
     [[nodiscard]] static FocusMoveReporter ReporterOfFocusMove(const ControlHost& host, uint64_t focusResolutions) noexcept
     {
-        if (host._gainingWindowFocus)
+        if (host._focusGainTurn.gainingWindowFocus)
             return FocusMoveReporter::SystemAtGain;
         if (host.IsInFocusGainTurn() && focusResolutions == 0u)
             return FocusMoveReporter::SystemUnanswered;
@@ -140,16 +140,16 @@ struct EmbeddedAccessibilityAccess
     // A gain begins while `focusResolutions` fragment-root GetFocus calls have begun.
     static void BeginFocusGain(ControlHost& host, uint64_t focusResolutions) noexcept
     {
-        host._focusGainResolutions   = focusResolutions;
-        host._focusGainTurnAnnounced = false;
+        host._focusGainTurn.resolutions = focusResolutions;
+        host._focusGainTurn.announced   = false;
     }
 
     // The host announced a focus move before the gain's turn ended (a move after the turn's 500 ms limit included), so
     // the end of the turn has nothing left to report.
     static void NoteFocusMoveAnnounced(ControlHost& host) noexcept
     {
-        if (host._focusGainTurnStartedMs != 0u)
-            host._focusGainTurnAnnounced = true;
+        if (host._focusGainTurn.IsActive())
+            host._focusGainTurn.announced = true;
     }
 
     // What the gain focused or restored reaches no client unless the host announces it: UI Automation had asked for the
@@ -157,7 +157,7 @@ struct EmbeddedAccessibilityAccess
     // turn since.
     [[nodiscard]] static bool FocusGainIsUnreported(const ControlHost& host) noexcept
     {
-        return host._focusGainResolutions != 0u && ! host._focusGainTurnAnnounced;
+        return host._focusGainTurn.resolutions != 0u && ! host._focusGainTurn.announced;
     }
 
     static void CountReactivationAnnouncement(ControlHost& host) noexcept

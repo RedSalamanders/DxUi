@@ -556,7 +556,7 @@ void EmbeddedHost::SetVisible(bool visible) noexcept
 }
 bool EmbeddedHost::NeedsPreparation() const noexcept
 {
-    return _state && _state->visible && ! _state->zeroSized && (_state->dirty || _host._pendingVisualPreparation);
+    return _state && _state->visible && ! _state->zeroSized && (_state->dirty || _host._pendingStages.visual);
 }
 EmbeddedAnimationRequest EmbeddedHost::RequestFromSchedule(ControlHost::FrameScheduleWake& reported) const noexcept
 {
@@ -1038,7 +1038,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         if (! preparationIsCurrent())
             return E_ABORT;
     }
-    if (! s.dirty && ! _host._pendingVisualPreparation && s.IsCoherent() && width == s.width && height == s.height && dpi == s.dpi)
+    if (! s.dirty && ! _host._pendingStages.visual && s.IsCoherent() && width == s.width && height == s.height && dpi == s.dpi)
         return S_FALSE;
     // W4.10: a preparation may repaint only the host's paint region when the surface still holds the previous coherent frame
     // at the same size, scale and device. Anything else repaints the whole surface.
@@ -1375,7 +1375,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         // Optional visual continuation requests another owner turn while the
         // current coherent surface and content/input readiness remain usable.
         // Shown motion caught up above may need the application again too (W3.4).
-        requestAfterPreparation = requestAfterPreparation || s.dirty || _host._pendingVisualPreparation;
+        requestAfterPreparation = requestAfterPreparation || s.dirty || _host._pendingStages.visual;
         if (! s.IsCoherent())
             return E_ABORT;
         return S_OK;
@@ -1833,7 +1833,7 @@ bool EmbeddedHost::DispatchKeyImpl(UINT key, bool down, UINT modifiers, Embedded
         {
             return true;
         }
-        if (down && key == VK_ESCAPE && _host._nativeTextInputImeComposing)
+        if (down && key == VK_ESCAPE && _host._imeSession.composing)
             return ApplyTextInput(_textInputRevision + _state->revision, {}, EmbeddedTextInputAction::Cancel) == S_OK;
         if (down && key == VK_TAB)
         {
@@ -2038,7 +2038,7 @@ HRESULT EmbeddedHost::ReadTextInput(EmbeddedTextInputSnapshot& snapshot) noexcep
         TextInputState actual;
         if (! _host.TryReadTextInputState(control, actual))
             return S_FALSE;
-        if (_host._nativeTextInputImeComposing && actual.text != _host.GetNativeTextInputCacheText())
+        if (_host._imeSession.composing && actual.text != _host.GetNativeTextInputCacheText())
             _host.ClearNativeTextInputCompositionState();
         _host.SyncNativeTextInputSession(control);
         if (! _host.TryReadNativeTextInputState(control, snapshot.state))
@@ -2228,16 +2228,16 @@ HRESULT EmbeddedHost::ApplyTextInput(uint64_t revision, const NativeTextInputSta
             return E_INVALIDARG;
         if (action != EmbeddedTextInputAction::Cancel && actual.readOnly && (action == EmbeddedTextInputAction::Preview || actual.text != state.text))
             return E_ACCESSDENIED;
-        if (_host._nativeTextInputImeComposing && actual.text != _host.GetNativeTextInputCacheText())
+        if (_host._imeSession.composing && actual.text != _host.GetNativeTextInputCacheText())
             _host.ClearNativeTextInputCompositionState();
         const auto previous       = _host._nativeTextInputStateCache;
         const auto previousText   = _host._nativeTextInputCacheText;
         const auto previousSource = _host._nativeTextInputCacheSource;
         if (action == EmbeddedTextInputAction::Cancel)
         {
-            if (! _host._nativeTextInputImeComposing)
+            if (! _host._imeSession.composing)
                 return S_FALSE;
-            const auto base = _host._nativeTextInputImeBaseState;
+            const auto base = _host._imeSession.baseState;
             _host.ClearNativeTextInputCompositionState();
             if (base && ! control->ImportTextInputState(_host, *base, false))
                 return stillLive() ? E_FAIL : S_OK;
@@ -2254,25 +2254,25 @@ HRESULT EmbeddedHost::ApplyTextInput(uint64_t revision, const NativeTextInputSta
                 // Allocate the ownership marker before importing the preview so cancellation can identify
                 // exactly which text it owns even after the host's synchronized cache has changed.
                 std::wstring previewText = edit.text;
-                if (! _host._nativeTextInputImeComposing)
-                    _host._nativeTextInputImeBaseState = actual;
-                _host._nativeTextInputImeComposing                = true;
-                _host._nativeTextInputCompositionStartIndex       = state.compositionStartIndex;
-                _host._nativeTextInputCompositionEndIndex         = state.compositionEndIndex;
-                _host._nativeTextInputConversionTargetStartIndex  = state.conversionTargetStartIndex;
-                _host._nativeTextInputConversionTargetEndIndex    = state.conversionTargetEndIndex;
-                _host._nativeTextInputCompositionCursorIndex      = state.compositionCursorIndex;
-                _host._nativeTextInputCompositionClauseBoundaries = state.compositionClauseBoundaries;
+                if (! _host._imeSession.composing)
+                    _host._imeSession.baseState = actual;
+                _host._imeSession.composing                   = true;
+                _host._imeSession.compositionStartIndex       = state.compositionStartIndex;
+                _host._imeSession.compositionEndIndex         = state.compositionEndIndex;
+                _host._imeSession.conversionTargetStartIndex  = state.conversionTargetStartIndex;
+                _host._imeSession.conversionTargetEndIndex    = state.conversionTargetEndIndex;
+                _host._imeSession.compositionCursorIndex      = state.compositionCursorIndex;
+                _host._imeSession.compositionClauseBoundaries = state.compositionClauseBoundaries;
                 if (! control->ImportTextInputState(_host, edit, false))
                     return stillLive() ? E_FAIL : S_OK;
                 if (! stillLive())
                     return S_OK;
-                _host._nativeTextInputImePreviewText = std::move(previewText);
+                _host._imeSession.previewText = std::move(previewText);
             }
             else
             {
                 // Compare/notify against the pre-composition value even when the final text equals its preview.
-                const auto base = _host._nativeTextInputImeBaseState;
+                const auto base = _host._imeSession.baseState;
                 _host.ClearNativeTextInputCompositionState();
                 if (base && ! control->ImportTextInputState(_host, *base, false))
                     return stillLive() ? E_FAIL : S_OK;

@@ -2067,6 +2067,27 @@ void TestEditorControlPressesLeaveAControlTheFocusCallbackDestroyed()
     });
 }
 
+void TestColorPickerSetColorCancelsActiveDrag()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    auto root    = std::make_unique<Panel>();
+    auto* picker = root->AddChild<ColorPicker>();
+    picker->SetBounds(D2D1::RectF(0.0f, 0.0f, 360.0f, 260.0f));
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, 360.0f, 260.0f));
+    host.SetRoot(std::move(root));
+
+    const D2D1_RECT_F field = picker->GetFieldRect();
+    const D2D1_POINT_2F p0  = D2D1::Point2F(field.left + 12.0f, field.top + 12.0f);
+    const D2D1_POINT_2F p1  = D2D1::Point2F(field.right - 12.0f, field.bottom - 12.0f);
+    Require(picker->OnMouseDown(host, p0, false, 0u), "ColorPicker field drag begins");
+    picker->SetColor(0xFF112233u);
+    Require(picker->GetColor() == 0xFF112233u, "SetColor updates ColorPicker argb");
+    static_cast<void>(picker->OnMouseMove(host, p1, 0u));
+    Require(picker->GetColor() == 0xFF112233u, "1.15 subsequent mouse move after SetColor does not resume stale drag");
+}
+
 } // namespace
 
 void RunEditorControlTests()
@@ -2130,6 +2151,7 @@ void RunEditorControlTests()
     DXUI_RUN_TEST(TestNumericStepperStepButtonsCarryAutomationNames);
     DXUI_RUN_TEST(TestColorPickerCaptionSlotsFollowTheLabelWidths);
     DXUI_RUN_TEST(TestColorPickerDisabledAndPaint);
+    DXUI_RUN_TEST(TestColorPickerSetColorCancelsActiveDrag);
     DXUI_RUN_TEST(TestColorPickerCommitCallbackCanReplaceRootSafely);
     DXUI_RUN_TEST(TestColorPickerMovedOutOfARightToLeftParentIsArrangedForItsNewPlace);
     DXUI_RUN_TEST(TestColorPickerReleasesItsGradientsWhenItsHostChanges);

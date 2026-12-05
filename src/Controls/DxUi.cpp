@@ -1165,11 +1165,11 @@ void Control::SetVisible(bool visible) noexcept
         PaintExtentAccess::ExtentChanged(*this);
         if (_host)
         {
-            _host->_pendingContentPreparation = true;
-            _host->_pendingVisualPreparation  = true;
+            _host->_pendingStages.content = true;
+            _host->_pendingStages.visual  = true;
             // A shown plain container can contain layout owners outside its own ancestor chain.
             if (visible)
-                _host->_pendingIntrinsicLayout = true;
+                _host->_pendingStages.intrinsic = true;
         }
         if (_visualPreparationEnabled)
             _visualPreparationPending = true;
@@ -2336,7 +2336,7 @@ MotionScheduleAccess::CatchUpResult MotionScheduleAccess::CatchUp(ControlHost& h
         return CatchUpResult::HostGone;
     if (ticked)
         *ticked = any;
-    if (! any || ! (host._pendingPageLayout || host._pendingIntrinsicLayout || host._pendingContentPreparation || host._pendingVisualPreparation))
+    if (! any || ! (host._pendingStages.page || host._pendingStages.intrinsic || host._pendingStages.content || host._pendingStages.visual))
         return CatchUpResult::Ready;
     // Library motion changes no layout; a catch-up that did is laid out once more, never in a loop.
     ++Detail::Work().frame.catchUpLayoutRepeats;
@@ -3244,7 +3244,7 @@ void Control::InvalidateMeasure() noexcept
     // neither drops the next key nor cancels a press.
     if (hasLayoutOwner && _host)
     {
-        _host->_pendingIntrinsicLayout = true;
+        _host->_pendingStages.intrinsic = true;
         // The layout it asks for moves controls through SetBounds, which adds what moves; until then this control's paint.
         PaintExtentAccess::Invalidate(*_host, *this);
     }
@@ -3293,7 +3293,7 @@ void LayoutScopeAccess::InvalidateMeasureOfAssignment(Control& control) noexcept
     // The resolution runs at the next preparation: ask for one, as the eager path does for a control below an owner. A
     // preparation pass that is running resolves it before the walk enters its next child or when it ends, and takes another
     // turn if it left an owner pending (PreparePendingPageLayout).
-    host->_pendingIntrinsicLayout = true;
+    host->_pendingStages.intrinsic = true;
     PaintExtentAccess::Invalidate(*host, control);
 }
 
@@ -3353,7 +3353,7 @@ bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool c
             parent->_intrinsicAllocationRetryUsed = false;
             parent->_intrinsicLayoutPending       = true;
             MarkPending(*parent);
-            host._pendingIntrinsicLayout = true;
+            host._pendingStages.intrinsic = true;
         }
         if (! snapshot)
         {
@@ -3368,7 +3368,7 @@ bool LayoutScopeAccess::PropagateEntry(ControlHost& host, Control& entry, bool c
                 // A revision read can run inside layout and cannot invoke the preparation callback. The assignment
                 // already requested preparation and marked its paint; any geometry that layout changes adds its own damage.
                 else if (MarkMeasureAncestorsPending(*grandparent))
-                    host._pendingIntrinsicLayout = true;
+                    host._pendingStages.intrinsic = true;
             }
             return ran;
         }
@@ -3424,7 +3424,7 @@ void Control::RequestIntrinsicLayout() noexcept
         LayoutScopeAccess::MarkPending(*this);
         if (_host)
         {
-            _host->_pendingIntrinsicLayout = true;
+            _host->_pendingStages.intrinsic = true;
             // A layout request: what the layout then changes reaches UI Automation through each child's SetBounds, which
             // marks it (W8.2), so the repaint that asks for the layout is a declared one.
             const AttestedInvalidation layout(_host);
@@ -3450,7 +3450,7 @@ void Control::RequestContentPreparation(bool requestWake) const noexcept
     LayoutScopeAccess::MarkPending(*this);
     if (_host)
     {
-        _host->_pendingContentPreparation = true;
+        _host->_pendingStages.content = true;
         // Application scheduling may retire this control. All state is set
         // before crossing that boundary; nothing is read after it returns.
         if (requestWake)
@@ -3477,7 +3477,7 @@ void Control::RequestVisualContentPreparation(bool requestWake) const noexcept
     LayoutScopeAccess::MarkPending(*this);
     if (_host)
     {
-        _host->_pendingVisualPreparation = true;
+        _host->_pendingStages.visual = true;
         if (requestWake)
             _host->Invalidate();
     }
