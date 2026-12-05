@@ -107,3 +107,13 @@ record each run in [remaining-work qualification](RemainingWork_2026-11-04.md#d-
 
 - [ ] Run affected Controls and Embedded/Rendering coverage for host changes, and use the branch's paired budgets and source-bound receipts for performance claims. Verify both logical UIA state and the supported desktop integration when those assertions require it. Keep existing authorized deferrals and exact receiving pins.
 - [ ] Carry CI-01/02 through the shared engine rollout and verify CI-04 through the supported lint route. Before freezing a consumer API 6 pin, link the exact qualified producer result and the receiving evidence in their owning plans. Update normative contracts, then archive this WIP record with the shared audit IDs intact.
+
+### 2026-12-05 Qualification Test Fixes (`ej/dxui-audit-qual-fix-20261205`)
+
+- Diagnosed hosted `Qualify main Release` run `47397006247` (`ae64e7feee40df3b7899ac028351c06d0e168b27`):
+  - Updated `TestScrollWhileGeometryHeld` in `Tests/Embedded/Embedded.Tests.AccessibilityBuildCost.h` to assert DX-08 scroll coalescing (`update() == 0u` inside the 100 ms `kGeometryPublicationIntervalMs` hold window and `update() == 1u` on settle update).
+  - Updated `TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect` in `Tests/Controls/Controls.Tests.PartialPresent.cpp` to assert native `WindowHost` whole-frame fallback (`work.presentsPartial == 0u && work.renders == 1u && work.presents == 1u`) instead of embedded-only `paintRegionRects`.
+- Verified locally on `ej/dxui-audit-qual-fix-20261205` (with `LockApp.exe` desktop lock active):
+  - All 6 build profiles (`x64`/`ARM64` `Debug`/`Release`/`ASan Debug`) built with zero warnings/errors.
+  - Passed `Tools/tests/Test-AsanRuntime.ps1`, 15/17 non-locked `x64 Release` suites (`Foundation`, `Grid`, `Theme`, `Control`, `MenuExitLifetime`, `NewControls`, `EditorControls`, `TextField`, `MultilineText`, `ReadOnly`, `ComboBox`, `Tree`, `Tooltip`, `Accessibility`, `InteractiveLease`), standalone `DxUi.EmbeddedTests.exe` (`--test-accessibility-build-cost`, `--test-embedded-uia`, `--test-paint-regions`, `--test-remediation-embedded`, `--test-rich-incremental-preparation`), and `x64 Debug` / `x64 ASan Debug` (`--test-accessibility-build-cost`, `Control`, `Accessibility`).
+  - Remaining before moving this plan to `Done/`: merge PR #1 and pass hosted `Qualify main Release` on `main` (plus unlocked-desktop verification of `Embedded` `TestComboBoxPopupSurface`, `WindowHost` `Present1` tests, `Rendering`, `Animation`, and maintainer `-Interactive` runs), along with CI-01/02/04 rollout.
