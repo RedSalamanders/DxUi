@@ -8,7 +8,12 @@
 #include <objidl.h>
 
 #include <wincodec.h>
+// WRL owns the Windows SDK's volatile model. Scope C4746 to this SDK header.
+// Owner: DxUi maintainers; review: 2027-01-31.
+#pragma warning(push)
+#pragma warning(disable : 4746)
 #include <wrl/implements.h>
+#pragma warning(pop)
 
 namespace DxUi::RichText
 {
