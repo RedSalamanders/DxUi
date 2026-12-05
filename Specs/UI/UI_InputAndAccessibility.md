@@ -431,7 +431,7 @@ the rich model rejects malformed source. See the [data provenance and generator]
 
 UTF-16 character halves are
 buffered outside the document and retired on selection, source, focus, host,
-visibility, disabled and read-only transitions. AltGr text remains accepted.
+visibility, disabled and read-only transitions. In editable `ComboBox`, pending UTF-16 lead surrogates remain isolated from non-editable typeahead buffering and are retired on variant switches, programmatic text updates, focus loss, and history resets. AltGr text remains accepted.
 
 Native focus transfer can synchronously re-enter activation through `WM_SETFOCUS`. A failed or superseded outer
 request may retire only its own session generation, including when the newer session uses the same retained editor.
@@ -460,6 +460,7 @@ Restoring a retiring TSF document's HWND association preserves a different docum
 If a nested activation captures an outer staged document as its previous association, unwinding the outer activation
 removes that staged link so retiring the successor restores the earlier association rather than the popped document.
 After the association callback, a newer host transition or a different callback-selected document takes precedence.
+Nested or inner mutation failures during an active client text-store writable edit lock mark the lock aborted so `EndEdit` discards uncommitted staged state cleanly.
 
 Implemented capabilities are listed in [capabilities.json](../../capabilities.json); requirements for pending
 targets are acceptance contracts, not claims of current support.

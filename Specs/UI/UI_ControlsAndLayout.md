@@ -742,7 +742,7 @@ physical application DPI presentation and real assistive-technology journeys req
   PageHost participates in the same inheritance chain as Panel; its pages resolve through the PageHost rather than
   directly through the host. Root replacement snapshots the incoming control's previous inherited values before
   interaction-reset callbacks can retire its old parent, then reparents without dereferencing that old chain.
-- TabControl stages title measurements, header geometry, attached-tab path geometries and its host palette and text-format resources before painting. Host transfer, DPI, content and overflow scrolling retire the affected cache and schedule visual preparation; the first subsequent prepared frame draws the current tabs without creating a title layout or rebuilding header geometry during Paint.
+- TabControl stages title measurements, header geometry, attached-tab path geometries and its host palette and text-format resources before painting. Host transfer, DPI, content and overflow scrolling retire the affected cache and schedule visual preparation; the first subsequent prepared frame draws the current tabs without creating a title layout or rebuilding header geometry during Paint. Transitioning into a tab drag-reorder cancels any active pre-drag tab or close-button press so releasing after reorder completes without activating the pre-drag slot.
 - Tree walks go through logical children (`Control::GetLogicalChildCount`/`GetLogicalChild`): a Panel's children and a
   PageHost's current page. Membership (`IsControlInTree`), Tab order, native text input and its text store, the
   ComboBox scroll-container lookup and the UI Automation tree all use that one walk, so the content of a page takes
@@ -1085,7 +1085,7 @@ geometry and input use the replacement. Unexpected C++ allocation/callback failu
 [fatal policy](../Core/Core_FailureHandling.md) and cannot return with an uninstalled replacement.
 ### Tree refresh and input routing
 
-A model refresh reconciles identities and clamps the scroll offset without moving the viewport to an unchanged focus. Typeahead cycles after the current row on a fresh one-character search and retains the current match as the prefix grows. A first keyboard action that selects the first row reports that selection; movement reports its final landing once. Ctrl and Shift row-selection gestures do not trigger single-click invocation. A wheel event directed outward at a scroll extent bubbles to an enclosing scroller, including partial detents.
+A model refresh reconciles identities and clamps the scroll offset without moving the viewport to an unchanged focus. Typeahead cycles after the current row on a fresh one-character search and retains the current match as the prefix grows. A first keyboard action that selects the first row reports that selection; movement reports its final landing once. Ctrl and Shift row-selection gestures do not trigger single-click invocation. Replacing the model or delegate, or disabling single-click invocation while a row pointer gesture is armed or active, cancels that gesture and releases host capture before the next pointer release. A wheel event directed outward at a scroll extent bubbles to an enclosing scroller, including partial detents.
 
 ### Tree item lookup and model notifications
 
