@@ -4,6 +4,24 @@ $ErrorActionPreference='Stop'
 $script:performance=Import-Module (Join-Path $PSScriptRoot 'PerformancePolicy.psm1') -PassThru
 $script:scoped=Import-Module (Join-Path $PSScriptRoot 'DxUiBuildEvidence.psm1') -PassThru
 
+function Invoke-DxUiSdkTransientFileRetry {
+    param(
+        [Parameter(Mandatory)][scriptblock]$Operation,
+        [int]$MaxAttempts = 6,
+        [int]$BaseDelayMs = 25
+    )
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            return & $Operation
+        } catch [IO.IOException] {
+            $hr = $_.Exception.HResult
+            $isSharing = ($hr -eq -2147024864) -or ($hr -eq -2147024863) # ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+            if (-not $isSharing -or $attempt -ge $MaxAttempts) { throw }
+            Start-Sleep -Milliseconds ($BaseDelayMs * $attempt)
+        }
+    }
+}
+
 function Assert-DxUiSdkProducerTooling {
     param([Collections.IDictionary]$Tooling)
     if($null -eq $Tooling -or $Tooling.Count -ne 3 -or $Tooling.repository -cne 'RedSalamanders/DxUi' -or
@@ -56,8 +74,8 @@ function Complete-DxUiSdkSourceBuildRecord {
         diagnosticLogSha256=(Get-FileHash -LiteralPath $log).Hash.ToLowerInvariant()}
     $temporary=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     try{
-        [IO.File]::WriteAllText($temporary,($record|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
-        [IO.File]::Move($temporary,$path,$true)
+        Invoke-DxUiSdkTransientFileRetry {[IO.File]::WriteAllText($temporary,($record|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))}
+        Invoke-DxUiSdkTransientFileRetry {[IO.File]::Move($temporary,$path,$true)}
     }finally{if(Test-Path -LiteralPath $temporary){[IO.File]::Delete($temporary)}}
     return $record
 }
@@ -131,8 +149,8 @@ function Complete-DxUiSdkLibraryBuild {
         [void][IO.Directory]::CreateDirectory((Split-Path $path))
         $temporary=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
         try{
-            [IO.File]::WriteAllText($temporary,($record|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
-            [IO.File]::Move($temporary,$path,$true)
+            Invoke-DxUiSdkTransientFileRetry {[IO.File]::WriteAllText($temporary,($record|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))}
+            Invoke-DxUiSdkTransientFileRetry {[IO.File]::Move($temporary,$path,$true)}
         }finally{if(Test-Path -LiteralPath $temporary){[IO.File]::Delete($temporary)}}
         return $record
     }catch{Remove-DxUiSdkLibraryReceipt $Root $Platform;throw}
@@ -200,11 +218,12 @@ function Export-DxUiSdkLibraryInputs {
         [Parameter(Mandatory)][ValidateRange(1,100000)][int]$RunAttempt)
     $destination=Assert-DxUiSdkOwnedPath $Root (Join-Path $Root ('.build/sdk-library-transfer/'+$Platform+'/'+[guid]::NewGuid().ToString('N')))
     $lease=Enter-ScopedProfileLease $Root $Platform Release
+    $completed=$false
     try{
         $before=Assert-DxUiSdkLibraryBuild $Root $Platform -RequireClean
         [void][IO.Directory]::CreateDirectory($destination)
-        foreach($file in $before.files){[IO.File]::Copy((Join-Path $Root ".build/$Platform/Release/$($file.path)"),(Join-Path $destination $file.path),$false)}
-        [IO.File]::Copy((Get-DxUiSdkReceiptPath $Root $Platform),(Join-Path $destination 'build.json'),$false)
+        foreach($file in $before.files){Invoke-DxUiSdkTransientFileRetry {[IO.File]::Copy((Join-Path $Root ".build/$Platform/Release/$($file.path)"),(Join-Path $destination $file.path),$false)}}
+        Invoke-DxUiSdkTransientFileRetry {[IO.File]::Copy((Get-DxUiSdkReceiptPath $Root $Platform),(Join-Path $destination 'build.json'),$false)}
         $files=@(foreach($name in @('DxUi.lib','DxUi.pdb','build.json')){
             $path=Join-Path $destination $name
             [ordered]@{path=$name;length=(Get-Item -LiteralPath $path).Length;sha256=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()}
@@ -218,9 +237,13 @@ function Export-DxUiSdkLibraryInputs {
         $record=[ordered]@{schemaVersion=1;role='SdkReleaseLibraryTransfer';repository='RedSalamanders/DxUi';runId=$RunId;runAttempt=$RunAttempt;
             sourceCommit=$before.inputState.sourceCommit;platform=$Platform;files=$files}
         # A complete transfer marker is written last; the upload is authenticated by the owning workflow run.
-        [IO.File]::WriteAllText((Join-Path $destination 'transfer.json'),($record|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+        Invoke-DxUiSdkTransientFileRetry {[IO.File]::WriteAllText((Join-Path $destination 'transfer.json'),($record|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))}
+        $completed=$true
         return $destination
-    }finally{Exit-ScopedProfileLease $lease}
+    }finally{
+        if(-not $completed -and (Test-Path -LiteralPath $destination)){[IO.Directory]::Delete($destination,$true)}
+        Exit-ScopedProfileLease $lease
+    }
 }
 
 function Import-DxUiSdkLibraryInputs {
@@ -271,16 +294,20 @@ function Import-DxUiSdkLibraryInputs {
         Remove-DxUiSdkLibraryReceipt $Root $Platform
         $staging=Assert-DxUiSdkOwnedPath $Root (Join-Path $Root ('.build/sdk-library-import/'+[guid]::NewGuid().ToString('N')))
         [void][IO.Directory]::CreateDirectory($staging)
-        foreach($name in @('DxUi.lib','DxUi.pdb')){[IO.File]::Copy((Join-Path $directory $name),(Join-Path $staging $name),$false)}
-        foreach($file in @($sourceRecord.files)){
-            if($file.path -cnotin @('DxUi.lib','DxUi.pdb') -or (Get-FileHash -LiteralPath (Join-Path $staging $file.path)).Hash.ToLowerInvariant() -cne $file.sha256){throw 'SDK import source changed; retained staging is not a build result.'}
+        try{
+            foreach($name in @('DxUi.lib','DxUi.pdb')){Invoke-DxUiSdkTransientFileRetry {[IO.File]::Copy((Join-Path $directory $name),(Join-Path $staging $name),$false)}}
+            foreach($file in @($sourceRecord.files)){
+                if($file.path -cnotin @('DxUi.lib','DxUi.pdb') -or (Get-FileHash -LiteralPath (Join-Path $staging $file.path)).Hash.ToLowerInvariant() -cne $file.sha256){throw 'SDK import source changed; retained staging is not a build result.'}
+            }
+            $profile=Assert-DxUiSdkOwnedPath $Root (Join-Path $Root ".build/$Platform/Release")
+            [void][IO.Directory]::CreateDirectory($profile)
+            foreach($name in @('DxUi.lib','DxUi.pdb')){Invoke-DxUiSdkTransientFileRetry {[IO.File]::Move((Join-Path $staging $name),(Join-Path $profile $name),$true)}}
+            $receipt=Get-DxUiSdkReceiptPath $Root $Platform
+            [void][IO.Directory]::CreateDirectory((Split-Path $receipt))
+            Invoke-DxUiSdkTransientFileRetry {[IO.File]::Copy((Join-Path $directory 'build.json'),$receipt,$false)}
+        }finally{
+            if(Test-Path -LiteralPath $staging){[IO.Directory]::Delete($staging,$true)}
         }
-        $profile=Assert-DxUiSdkOwnedPath $Root (Join-Path $Root ".build/$Platform/Release")
-        [void][IO.Directory]::CreateDirectory($profile)
-        foreach($name in @('DxUi.lib','DxUi.pdb')){[IO.File]::Move((Join-Path $staging $name),(Join-Path $profile $name),$true)}
-        $receipt=Get-DxUiSdkReceiptPath $Root $Platform
-        [void][IO.Directory]::CreateDirectory((Split-Path $receipt))
-        [IO.File]::Copy((Join-Path $directory 'build.json'),$receipt,$false)
         try{$verified=Assert-DxUiSdkLibraryBuild $Root $Platform -RequireClean}
         catch{Remove-DxUiSdkLibraryReceipt $Root $Platform;throw}
         return [pscustomobject]@{hit=$true;reason='Reused exact run-bound Release library/PDB inputs; extracted SDK smoke remains required.';digest=$verified.digest}
