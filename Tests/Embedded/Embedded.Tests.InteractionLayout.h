@@ -372,7 +372,7 @@ static void TestInteractionLayoutWithoutPaint(GraphicsFixture& gpu)
               "readiness Empty before Prepare refuses both pointer and keyboard");
 
         Hr(view.Prepare(kWidth, kHeight), "readiness initial Prepare");
-        Check(view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) && view.DispatchPointer({DxUi::PointerAction::Up, 12.0f, 70.0f}) &&
+        Check(view.DispatchPointer({DxUi::PointerAction::Down, 120.0f, 70.0f}) && view.DispatchPointer({DxUi::PointerAction::Up, 120.0f, 70.0f}) &&
                   view.DispatchCharacter(L'a') && field->GetText() == L"a",
               "readiness Coherent accepts both pointer and character dispatch");
 
@@ -380,18 +380,18 @@ static void TestInteractionLayoutWithoutPaint(GraphicsFixture& gpu)
         button->SetBounds(D2D1::RectF(20.0f, 10.0f, 120.0f, 44.0f));
         Check(! view.DispatchPointer({DxUi::PointerAction::Down, 30.0f, 20.0f}), "readiness LayoutPreparedStale refuses pointer hit-testing");
         Check(view.DispatchCharacter(L'b') && field->GetText() == L"ab", "readiness LayoutPreparedStale preserves keyboard dispatch to focused control");
-        Check(view.PrepareInteraction(kWidth, kHeight) == S_OK && view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) &&
-                  view.DispatchPointer({DxUi::PointerAction::Up, 12.0f, 70.0f}),
+        Check(view.PrepareInteraction(kWidth, kHeight) == S_OK && view.DispatchPointer({DxUi::PointerAction::Down, 120.0f, 70.0f}) &&
+                  view.DispatchPointer({DxUi::PointerAction::Up, 120.0f, 70.0f}),
               "readiness LayoutPreparedStale recovers to Coherent via PrepareInteraction");
 
         // Hard invalidation (hide + show -> Empty) refuses both PrepareInteraction and keyboard until full Prepare succeeds.
         view.SetVisible(false);
         view.SetVisible(true);
-        Check(view.PrepareInteraction(kWidth, kHeight) == S_FALSE && ! view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) &&
+        Check(view.PrepareInteraction(kWidth, kHeight) == S_FALSE && ! view.DispatchPointer({DxUi::PointerAction::Down, 120.0f, 70.0f}) &&
                   ! view.DispatchCharacter(L'c') && ! view.DispatchKey(VK_BACK, true) && field->GetText() == L"ab",
               "readiness Empty after visibility reset refuses both pointer and keyboard until Prepare");
         Hr(view.Prepare(kWidth, kHeight), "readiness recovery Prepare");
-        Check(view.DispatchPointer({DxUi::PointerAction::Down, 12.0f, 70.0f}) && view.DispatchPointer({DxUi::PointerAction::Up, 12.0f, 70.0f}) &&
+        Check(view.DispatchPointer({DxUi::PointerAction::Down, 120.0f, 70.0f}) && view.DispatchPointer({DxUi::PointerAction::Up, 120.0f, 70.0f}) &&
                   view.DispatchCharacter(L'c') && field->GetText() == L"abc",
               "readiness recovers to Coherent after Prepare");
     }
