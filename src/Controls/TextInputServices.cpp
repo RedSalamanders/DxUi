@@ -99,8 +99,9 @@ public:
         const auto dispatchContext     = _dispatch.context;
         const auto ownsClientSuccessor = _dispatch.ownsClientSuccessor;
         _hwnd                          = nullptr;
-        _editing                       = false;
-        _dirty                         = false;
+        _editLock                      = EditLockState::Unlocked;
+        _rangeSupplied                 = false;
+        _geometryDirty                 = false;
         _composition.reset();
         _snapshot = {};
         _dispatch = {};
@@ -186,7 +187,7 @@ public:
     bool ApplyState(const TextInputState& state, bool) noexcept override
     {
         const Failure::Scope callbackFailureScope;
-        if (! Available() || ! _editing || ! _writable || _snapshot.state.masked || state.masked || state.text.size() > kMaximumTextUnits ||
+        if (! Available() || ! IsWritableEdit() || _snapshot.state.masked || state.masked || state.text.size() > kMaximumTextUnits ||
             state.caretIndex > state.text.size() || (state.selectionAnchorIndex && *state.selectionAnchorIndex > state.text.size()) ||
             (_snapshot.state.readOnly && state.text != _snapshot.state.text))
             return false;
@@ -197,7 +198,7 @@ public:
             _snapshot.state.caretIndex = state.caretIndex;
             _snapshot.state.selectionAnchorIndex = state.selectionAnchorIndex;
             _snapshot.state.firstVisibleLine     = state.firstVisibleLine;
-            _dirty                               = true;
+            MarkDirty();
             return true;
         }
         catch (const std::bad_alloc&)
@@ -210,7 +211,7 @@ public:
         const Failure::Scope callbackFailureScope;
         if (! Available())
             return TF_E_DISCONNECTED;
-        if (_editing)
+        if (IsEditing())
             return TS_E_SYNCHRONOUS;
         EmbeddedTextInputSnapshot current;
         const auto client = _client;
@@ -222,10 +223,7 @@ public:
         if (client != _client)
             return TF_E_DISCONNECTED;
         _snapshot      = std::move(current);
-        _editing       = true;
-        _writable      = writable;
-        _dirty         = false;
-        _failed        = false;
+        _editLock      = writable ? EditLockState::WritableClean : EditLockState::ReadOnly;
         _rangeSupplied = false;
         _geometryDirty = false;
         return S_OK;
@@ -233,17 +231,15 @@ public:
     HRESULT EndEdit(bool success) noexcept override
     {
         const Failure::Scope callbackFailureScope;
-        if (! _editing)
+        if (! IsEditing())
             return TF_E_DISCONNECTED;
-        if (! success || _failed)
+        if (! success || _editLock == EditLockState::WritableAborted)
         {
-            _editing = false;
-            _dirty   = false;
+            _editLock = EditLockState::Unlocked;
             return E_FAIL;
         }
         const HRESULT hr = Flush();
-        _editing         = false;
-        _dirty           = false;
+        _editLock        = EditLockState::Unlocked;
         return hr;
     }
 
@@ -255,7 +251,7 @@ public:
             return TF_E_DISCONNECTED;
         if (_composition || ! composition)
             return S_OK;
-        const bool ownEdit = ! _editing;
+        const bool ownEdit = ! IsEditing();
         if (ownEdit)
             RETURN_IF_FAILED(BeginEdit(true));
         size_t start = 0, end = 0;
@@ -268,7 +264,7 @@ public:
         {
             _composition = composition;
             SetCompositionRange(start, end);
-            _dirty    = true;
+            MarkDirty();
             *accepted = TRUE;
         }
         if (ownEdit)
@@ -277,6 +273,8 @@ public:
             if (SUCCEEDED(hr))
                 hr = flush;
         }
+        else if (FAILED(hr))
+            AbortEdit();
         if (FAILED(hr))
         {
             _composition.reset();
@@ -292,7 +290,7 @@ public:
         if (! _composition || _composition.get() != composition)
             return E_INVALIDARG;
         // A null new range is a notification that the old range remains in force.
-        const bool ownEdit = ! _editing;
+        const bool ownEdit = ! IsEditing();
         if (ownEdit)
             RETURN_IF_FAILED(BeginEdit(true));
         size_t start = 0, end = 0;
@@ -302,7 +300,7 @@ public:
         if (SUCCEEDED(hr))
         {
             SetCompositionRange(start, end);
-            _dirty = true;
+            MarkDirty();
         }
         if (ownEdit)
         {
@@ -310,6 +308,8 @@ public:
             if (SUCCEEDED(hr))
                 hr = flush;
         }
+        else if (FAILED(hr))
+            AbortEdit();
         return hr;
     }
     HRESULT EndComposition(ITfCompositionView* composition) noexcept override
@@ -319,12 +319,12 @@ public:
             return TF_E_DISCONNECTED;
         if (! _composition || _composition.get() != composition)
             return E_INVALIDARG;
-        const bool ownEdit = ! _editing;
+        const bool ownEdit = ! IsEditing();
         if (ownEdit)
             RETURN_IF_FAILED(BeginEdit(true));
         _composition.reset();
         ClearComposition(_snapshot.state);
-        _dirty = true;
+        MarkDirty();
         return ownEdit ? EndEdit(true) : S_OK;
     }
 
@@ -363,7 +363,7 @@ public:
         TextInputState state;
         if (! ReadState(state))
             return TS_E_INVALIDPOS;
-        if (_editing && _geometryDirty)
+        if (IsEditing() && _geometryDirty)
             return TS_E_NOLAYOUT;
         size_t index      = 0;
         const auto client = _client;
@@ -388,7 +388,7 @@ public:
             return TS_E_INVALIDPOS;
         if (start < 0 || end < start || static_cast<size_t>(end) > state.text.size())
             return TS_E_INVALIDPOS;
-        if (_editing && _geometryDirty)
+        if (IsEditing() && _geometryDirty)
             return TS_E_NOLAYOUT;
         bool wasClipped   = true;
         const auto client = _client;
@@ -414,7 +414,7 @@ private:
         if (! Available())
             return false;
         source = &_snapshot.state;
-        if (! _editing)
+        if (! IsEditing())
         {
             const auto client = _client;
             if (client->Read(current) != S_OK || client != _client || ! current.revision || current.focusId != _focusId || ! ValidState(current.state))
@@ -439,7 +439,7 @@ private:
     {
         if (! Available())
             return TF_E_DISCONNECTED;
-        if (! _dirty)
+        if (_editLock != EditLockState::WritableDirty)
             return S_OK;
         if (_composition && ! _rangeSupplied)
         {
@@ -477,6 +477,34 @@ private:
         return S_OK;
     }
 
+    enum class EditLockState : uint8_t
+    {
+        Unlocked,
+        ReadOnly,
+        WritableClean,
+        WritableDirty,
+        WritableAborted,
+    };
+
+    [[nodiscard]] bool IsEditing() const noexcept
+    {
+        return _editLock != EditLockState::Unlocked;
+    }
+    [[nodiscard]] bool IsWritableEdit() const noexcept
+    {
+        return _editLock == EditLockState::WritableClean || _editLock == EditLockState::WritableDirty;
+    }
+    void MarkDirty() noexcept
+    {
+        if (_editLock == EditLockState::WritableClean)
+            _editLock = EditLockState::WritableDirty;
+    }
+    void AbortEdit() noexcept
+    {
+        if (IsEditing())
+            _editLock = EditLockState::WritableAborted;
+    }
+
     HWND _hwnd = nullptr;
     std::shared_ptr<TextInputClient> _client;
     DWORD _thread     = 0;
@@ -484,7 +512,8 @@ private:
     TextStoreDispatch _dispatch;
     EmbeddedTextInputSnapshot _snapshot;
     wil::com_ptr_nothrow<ITfCompositionView> _composition;
-    bool _editing = false, _writable = false, _dirty = false, _failed = false, _rangeSupplied = false, _geometryDirty = false;
+    EditLockState _editLock = EditLockState::Unlocked;
+    bool _rangeSupplied = false, _geometryDirty = false;
 };
 } // namespace
 

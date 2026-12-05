@@ -961,6 +961,124 @@ inline void TestFx8RichTextInputGate()
     }
 }
 
+inline void TestClientTextStoreAbortsLockOnFailedNestedComposition()
+{
+    using namespace DxUi;
+    struct LocalClient final : TextInputClient
+    {
+        EmbeddedTextInputSnapshot snapshot{};
+        size_t previews      = 0u;
+        size_t commits       = 0u;
+        size_t cancellations = 0u;
+
+        LocalClient() noexcept
+        {
+            snapshot.focusId          = 1u;
+            snapshot.revision         = 1u;
+            snapshot.state.text       = L"ab";
+            snapshot.state.caretIndex = 2u;
+        }
+        LocalClient(const LocalClient&)            = delete;
+        LocalClient& operator=(const LocalClient&) = delete;
+
+        HRESULT Read(EmbeddedTextInputSnapshot& out) noexcept override
+        {
+            out = snapshot;
+            return S_OK;
+        }
+        HRESULT Apply(uint64_t revision, const NativeTextInputState& state, EmbeddedTextInputAction action) noexcept override
+        {
+            if (revision != snapshot.revision)
+                return S_FALSE;
+            if (action == EmbeddedTextInputAction::Commit)
+                ++commits;
+            else
+                ++previews;
+            snapshot.state = state;
+            ++snapshot.revision;
+            return S_OK;
+        }
+        void Cancel() noexcept override
+        {
+            ++cancellations;
+        }
+        HRESULT HitTest(POINT, size_t&) noexcept override
+        {
+            return TS_E_NOLAYOUT;
+        }
+        HRESULT RangeBounds(size_t, size_t, RECT&, bool&) noexcept override
+        {
+            return TS_E_NOLAYOUT;
+        }
+        HRESULT ViewportBounds(RECT&) noexcept override
+        {
+            return TS_E_NOLAYOUT;
+        }
+    };
+
+    // Case 1: failed nested OnStartComposition aborts an active write lock even if OnLockGranted returns S_OK.
+    {
+        auto client = std::make_shared<LocalClient>();
+        TsfDoubles::Sink sink;
+        TsfDoubles::Composition composition;
+        wil::com_ptr_nothrow<ITextStoreACP> store;
+        store.attach(CreateClientTextStore(nullptr, client));
+        Check(store != nullptr, "DXUI-SM-05 creates ClientTextStore for OnStartComposition abort test");
+        wil::com_ptr_nothrow<ITfContextOwnerCompositionSink> composing;
+        Hr(store.query_to(composing.put()), "DXUI-SM-05 queries composition sink");
+        Hr(store->AdviseSink(__uuidof(ITextStoreACPSink), &sink, 0u), "DXUI-SM-05 advises lock sink");
+
+        sink.onLock = [&]() noexcept -> HRESULT
+        {
+            LONG first = 0, last = 0;
+            TS_TEXTCHANGE change{};
+            RETURN_IF_FAILED(store->InsertTextAtSelection(0u, L"z", 1u, &first, &last, &change));
+            composition.range.start  = 0;
+            composition.range.length = 999; // Out of bounds -> OnStartComposition fails E_INVALIDARG.
+            BOOL accepted            = TRUE;
+            const HRESULT startHr    = composing->OnStartComposition(&composition, &accepted);
+            Check(FAILED(startHr) && accepted == FALSE, "DXUI-SM-05 out-of-bounds OnStartComposition fails");
+            return S_OK; // Intentionally ignore startHr to prove EndEdit fails closed on WritableAborted.
+        };
+        HRESULT session      = S_OK;
+        const HRESULT lockHr = store->RequestLock(TS_LF_READWRITE, &session);
+        Check(SUCCEEDED(lockHr) && FAILED(session) && client->commits == 0u && client->snapshot.state.text == L"ab",
+              "DXUI-SM-05 failed nested OnStartComposition aborts active edit lock instead of committing");
+    }
+
+    // Case 2: failed nested OnUpdateComposition aborts an active write lock even if OnLockGranted returns S_OK.
+    {
+        auto client = std::make_shared<LocalClient>();
+        TsfDoubles::Sink sink;
+        TsfDoubles::Composition composition;
+        wil::com_ptr_nothrow<ITextStoreACP> store;
+        store.attach(CreateClientTextStore(nullptr, client));
+        Check(store != nullptr, "DXUI-SM-05 creates ClientTextStore for OnUpdateComposition abort test");
+        wil::com_ptr_nothrow<ITfContextOwnerCompositionSink> composing;
+        Hr(store.query_to(composing.put()), "DXUI-SM-05 queries composition sink for update");
+        Hr(store->AdviseSink(__uuidof(ITextStoreACPSink), &sink, 0u), "DXUI-SM-05 advises lock sink for update");
+
+        sink.onLock = [&]() noexcept -> HRESULT
+        {
+            LONG first = 0, last = 0;
+            TS_TEXTCHANGE change{};
+            RETURN_IF_FAILED(store->InsertTextAtSelection(0u, L"z", 1u, &first, &last, &change));
+            composition.range.start  = 2;
+            composition.range.length = 1;
+            BOOL accepted            = FALSE;
+            RETURN_IF_FAILED(composing->OnStartComposition(&composition, &accepted));
+            composition.range.length = 999; // Out of bounds on update -> OnUpdateComposition fails E_INVALIDARG.
+            const HRESULT updateHr   = composing->OnUpdateComposition(&composition, &composition.range);
+            Check(FAILED(updateHr), "DXUI-SM-05 out-of-bounds OnUpdateComposition fails");
+            return S_OK; // Intentionally return S_OK to verify WritableAborted refuses preview/commit.
+        };
+        HRESULT session      = S_OK;
+        const HRESULT lockHr = store->RequestLock(TS_LF_READWRITE, &session);
+        Check(SUCCEEDED(lockHr) && FAILED(session) && client->commits == 0u && client->previews == 0u && client->snapshot.state.text == L"ab",
+              "DXUI-SM-05 failed nested OnUpdateComposition aborts active edit lock");
+    }
+}
+
 inline void RunBehaviour(GraphicsFixture& gpu)
 {
     TestFx7RichTextInputGate();
@@ -972,5 +1090,6 @@ inline void RunBehaviour(GraphicsFixture& gpu)
     TestWindowedReadsMatchFlattening();
     TestKeystrokeNotificationReadsInPlace();
     TestOverridesRunOnEveryInputPath(gpu);
+    TestClientTextStoreAbortsLockOnFailedNestedComposition();
 }
 } // namespace RichTextInputCopies

@@ -1666,12 +1666,36 @@ struct SemanticBuilder::Preparation
 {
     struct Visit
     {
+        enum class Kind : std::uint8_t
+        {
+            Block,
+            BlockClose,
+            FooterBlock,
+            FooterClose,
+            Inline,
+            InlineClose,
+            Backlink,
+            DefinitionPart,
+            DefinitionClose,
+        };
+
+        [[nodiscard]] constexpr bool IsClose() const noexcept
+        {
+            return kind == Kind::BlockClose || kind == Kind::FooterClose || kind == Kind::InlineClose;
+        }
+
+        [[nodiscard]] constexpr bool IsFooterRoot() const noexcept
+        {
+            return kind == Kind::FooterBlock || kind == Kind::FooterClose;
+        }
+
         std::size_t node{}, parent = MarkdownNoNode, element = MarkdownNoNode, paragraph = MarkdownNoNode;
         std::size_t table = MarkdownNoNode, row{}, column{}, columns{}, skipUntil{};
         std::size_t clipFirst{}, clipLast = MarkdownNoNode, definitionLine{}, definitionInlineStart = MarkdownNoNode;
-        unsigned flags{}, heading{}, indent{};
-        bool inlineNode{}, close{}, footerRoot{}, backlink{}, exactSource{}, definitionPart{}, definitionClose{};
         std::size_t prefixedParagraph = MarkdownNoNode;
+        unsigned flags{}, heading{}, indent{};
+        Kind kind = Kind::Block;
+        bool exactSource{};
     };
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
@@ -3197,9 +3221,9 @@ struct SemanticBuilder::Preparation
     void Inline(Visit visit)
     {
         const auto& node = document->_syntax->Inlines()[visit.node];
-        if (! visit.close && visit.clipLast != MarkdownNoNode && node.source.first >= visit.clipLast)
+        if (visit.kind == Visit::Kind::Inline && visit.clipLast != MarkdownNoNode && node.source.first >= visit.clipLast)
             return;
-        if (visit.close)
+        if (visit.kind == Visit::Kind::InlineClose)
         {
             CloseElement(visit.element);
             return;
@@ -3420,7 +3444,7 @@ struct SemanticBuilder::Preparation
                 return;
             }
             auto close    = visit;
-            close.close   = true;
+            close.kind    = Visit::Kind::InlineClose;
             close.element = element;
             visits.push_back(close);
             parent = element;
@@ -3569,14 +3593,14 @@ struct SemanticBuilder::Preparation
             return true;
         ElementAt(list).syntaxNode = visit.node;
         auto close                 = visit;
-        close.close                = true;
+        close.kind                 = Visit::Kind::BlockClose;
         close.element              = list;
         visits.push_back(close);
         for (auto line = node.lines.size(); line > 0u; --line)
         {
             auto part                  = visit;
+            part.kind                  = Visit::Kind::DefinitionPart;
             part.parent                = list;
-            part.definitionPart        = true;
             part.definitionLine        = line - 1u;
             part.definitionInlineStart = starts[line - 1u];
             visits.push_back(part);
@@ -3604,22 +3628,20 @@ struct SemanticBuilder::Preparation
             if (capacityExceeded)
                 return;
         }
-        auto close            = visit;
-        close.definitionPart  = false;
-        close.definitionClose = true;
-        close.element         = element;
-        close.paragraph       = paragraph;
-        close.clipLast        = range.last;
+        auto close      = visit;
+        close.kind      = Visit::Kind::DefinitionClose;
+        close.element   = element;
+        close.paragraph = paragraph;
+        close.clipLast  = range.last;
         visits.push_back(close);
         if (visit.definitionInlineStart != MarkdownNoNode)
         {
-            auto inlineVisit           = visit;
-            inlineVisit.definitionPart = false;
-            inlineVisit.inlineNode     = true;
-            inlineVisit.node           = visit.definitionInlineStart;
-            inlineVisit.parent         = element;
-            inlineVisit.clipFirst      = range.first;
-            inlineVisit.clipLast       = range.last;
+            auto inlineVisit      = visit;
+            inlineVisit.kind      = Visit::Kind::Inline;
+            inlineVisit.node      = visit.definitionInlineStart;
+            inlineVisit.parent    = element;
+            inlineVisit.clipFirst = range.first;
+            inlineVisit.clipLast  = range.last;
             if (! visit.definitionLine)
                 inlineVisit.flags |= Bold;
             visits.push_back(inlineVisit);
@@ -4169,7 +4191,7 @@ struct SemanticBuilder::Preparation
     Visit BeginLeafParagraph(Visit visit, bool exactSource = false)
     {
         auto close        = visit;
-        close.close       = true;
+        close.kind        = visit.IsFooterRoot() ? Visit::Kind::FooterClose : Visit::Kind::BlockClose;
         close.exactSource = exactSource;
         close.paragraph   = Paragraph(visit, visit.element);
         if (close.paragraph == MarkdownNoNode)
@@ -4241,7 +4263,7 @@ struct SemanticBuilder::Preparation
                 output.Value(content, visit.flags, 0u);
             }
             else
-                close.close = true;
+                close.kind = visit.IsFooterRoot() ? Visit::Kind::FooterClose : Visit::Kind::BlockClose;
             visits.push_back(close);
             return;
         }
@@ -4381,10 +4403,10 @@ struct SemanticBuilder::Preparation
         else if (node.firstInline != MarkdownNoNode)
         {
             visits.push_back(close);
-            auto inlineVisit       = visit;
-            inlineVisit.inlineNode = true;
-            inlineVisit.node       = node.firstInline;
-            inlineVisit.parent     = visit.element;
+            auto inlineVisit   = visit;
+            inlineVisit.kind   = Visit::Kind::Inline;
+            inlineVisit.node   = node.firstInline;
+            inlineVisit.parent = visit.element;
             visits.push_back(inlineVisit);
             return;
         }
@@ -4403,15 +4425,15 @@ struct SemanticBuilder::Preparation
         const auto& syntax = *document->_syntax;
         const auto& nodes  = syntax.Nodes();
         const auto& node   = nodes[visit.node];
-        if (visit.close)
+        if (visit.IsClose())
         {
-            if (visit.footerRoot)
+            if (visit.IsFooterRoot())
             {
                 Visit backlinks;
-                backlinks.node     = Footer(visit.node);
-                backlinks.parent   = visit.element;
-                backlinks.backlink = true;
-                backlinks.indent   = visit.indent;
+                backlinks.kind   = Visit::Kind::Backlink;
+                backlinks.node   = Footer(visit.node);
+                backlinks.parent = visit.element;
+                backlinks.indent = visit.indent;
                 visits.push_back(backlinks);
                 return;
             }
@@ -4437,7 +4459,7 @@ struct SemanticBuilder::Preparation
                 CloseElement(visit.element);
             return;
         }
-        if (! visit.footerRoot && node.nextSibling != MarkdownNoNode)
+        if (! visit.IsFooterRoot() && node.nextSibling != MarkdownNoNode)
         {
             auto sibling = visit;
             sibling.node = node.nextSibling;
@@ -4453,12 +4475,12 @@ struct SemanticBuilder::Preparation
             return;
         // Used primary definitions are projected once at the document root in
         // reference order. Unused/duplicate definitions stay literal in place.
-        if (Footer(visit.node) != MarkdownNoNode && ! visit.footerRoot)
+        if (Footer(visit.node) != MarkdownNoNode && ! visit.IsFooterRoot())
             return;
         const auto callout = FindCallout(node);
-        visit.element      = Element(visit.footerRoot ? SemanticRole::Footnote
-                                     : callout        ? SemanticRole::Callout
-                                                      : BlockRole(node.block.kind),
+        visit.element      = Element(visit.IsFooterRoot() ? SemanticRole::Footnote
+                                     : callout            ? SemanticRole::Callout
+                                                          : BlockRole(node.block.kind),
                                      node.block.source,
                                      visit.parent,
                                      node.identity);
@@ -4469,7 +4491,7 @@ struct SemanticBuilder::Preparation
         ElementAt(visit.element).alignment   = node.alignment;
         ElementAt(visit.element).tableHeader = node.tableHeader;
         ElementAt(visit.element).task        = node.task;
-        if (visit.footerRoot)
+        if (visit.IsFooterRoot())
         {
             ElementAt(visit.element).name.assign(NamedNumber(AccessibilityTextId::FootnoteName, syntax.Footnotes()[Footer(visit.node)].ordinal));
             ++visit.indent;
@@ -4478,7 +4500,7 @@ struct SemanticBuilder::Preparation
             ++visit.indent;
         visit.heading = node.block.heading;
         if (node.block.kind == MarkdownBlockKind::FencedCode || node.block.kind == MarkdownBlockKind::IndentedCode ||
-            node.block.kind == MarkdownBlockKind::FrontMatter || (node.block.kind == MarkdownBlockKind::FootnoteDefinition && ! visit.footerRoot))
+            node.block.kind == MarkdownBlockKind::FrontMatter || (node.block.kind == MarkdownBlockKind::FootnoteDefinition && ! visit.IsFooterRoot()))
             visit.flags |= Code;
         if (node.block.kind == MarkdownBlockKind::FrontMatter && ! node.block.closed)
             ElementAt(visit.element).title =
@@ -4578,9 +4600,9 @@ struct SemanticBuilder::Preparation
             ElementAt(visit.element).name.assign(syntax.SliceInBlock(callout->label));
             output.Generated(L"\n", callout->marker.last, visit.flags, 0u);
         }
-        auto close  = visit;
-        close.close = true;
-        if (visit.footerRoot && FirstVisibleChild(nodes, node) == MarkdownNoNode)
+        auto close = visit;
+        close.kind = visit.IsFooterRoot() ? Visit::Kind::FooterClose : Visit::Kind::BlockClose;
+        if (visit.IsFooterRoot() && FirstVisibleChild(nodes, node) == MarkdownNoNode)
         {
             const auto paragraph = Paragraph(visit, visit.element);
             if (paragraph == MarkdownNoNode)
@@ -4590,13 +4612,13 @@ struct SemanticBuilder::Preparation
             ParagraphAt(paragraph).display.last = output.Size();
             output.Generated(L"\n", node.block.content.last);
         }
-        else if (Leaf(node.block.kind) && ! visit.footerRoot)
+        else if (Leaf(node.block.kind) && ! visit.IsFooterRoot())
         {
             LeafBlock(visit);
             return;
         }
         visits.push_back(close);
-        if ((! Leaf(node.block.kind) || visit.footerRoot) && node.firstChild != MarkdownNoNode && (! callout || calloutExpanded))
+        if ((! Leaf(node.block.kind) || visit.IsFooterRoot()) && node.firstChild != MarkdownNoNode && (! callout || calloutExpanded))
         {
             auto child = visit;
             child.node = callout && nodes[node.firstChild].block.source.last <= callout->skipUntil ? nodes[node.firstChild].nextSibling : node.firstChild;
@@ -4607,9 +4629,9 @@ struct SemanticBuilder::Preparation
                 child.skipUntil         = callout->skipUntil;
                 child.prefixedParagraph = callout->paragraph;
             }
-            child.parent     = visit.element;
-            child.column     = 0u;
-            child.footerRoot = false;
+            child.parent = visit.element;
+            child.column = 0u;
+            child.kind   = Visit::Kind::Block;
             visits.push_back(child);
         }
     }
@@ -4680,9 +4702,9 @@ struct SemanticBuilder::Preparation
             if (nextFooter < footerOrder.size())
             {
                 Visit footer;
-                footer.node       = document->_syntax->Footnotes()[footerOrder[nextFooter++]].definition;
-                footer.parent     = 0u;
-                footer.footerRoot = true;
+                footer.kind   = Visit::Kind::FooterBlock;
+                footer.node   = document->_syntax->Footnotes()[footerOrder[nextFooter++]].definition;
+                footer.parent = 0u;
                 visits.push_back(footer);
                 return false;
             }
@@ -4701,24 +4723,28 @@ struct SemanticBuilder::Preparation
         }
         auto visit = visits.back();
         visits.pop_back();
-        if (visit.backlink)
-            Backlink(visit);
-        else if (visit.definitionPart)
-            DefinitionPart(visit);
-        else if (visit.definitionClose)
-            FinishDefinitionPart(visit);
-        else if (visit.inlineNode)
-            Inline(visit);
-        else
+        switch (visit.kind)
         {
-            if (! visit.footerRoot && ! visit.close && visit.parent == 0u && visit.node != 0u && ! TopLevel(visit))
-                return false;
-            if (visit.close && ! visit.footerRoot && visit.node == 0u)
-            {
-                RecordCut(MarkdownNoNode);
-                FinishHeadings();
-            }
-            Block(visit);
+            case Visit::Kind::Backlink: Backlink(visit); break;
+            case Visit::Kind::DefinitionPart: DefinitionPart(visit); break;
+            case Visit::Kind::DefinitionClose: FinishDefinitionPart(visit); break;
+            case Visit::Kind::Inline:
+            case Visit::Kind::InlineClose: Inline(visit); break;
+            case Visit::Kind::Block:
+                if (visit.parent == 0u && visit.node != 0u && ! TopLevel(visit))
+                    return false;
+                Block(visit);
+                break;
+            case Visit::Kind::BlockClose:
+                if (visit.node == 0u)
+                {
+                    RecordCut(MarkdownNoNode);
+                    FinishHeadings();
+                }
+                Block(visit);
+                break;
+            case Visit::Kind::FooterBlock:
+            case Visit::Kind::FooterClose: Block(visit); break;
         }
         return false;
     }

@@ -1818,7 +1818,7 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
             _childBoundsPending = true;
             LayoutScopeAccess::MarkPending(*this);
             if (auto* const host = GetHost())
-                host->_pendingPageLayout = true;
+                host->_pendingStages.page = true;
         }
         else
         {
@@ -2407,7 +2407,7 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
 
     if (host && _childBoundsPending)
     {
-        host->_pendingPageLayout = true;
+        host->_pendingStages.page = true;
         LayoutScopeAccess::MarkPending(*this);
     }
 
@@ -2590,13 +2590,12 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     _contentPreparationFailure   = S_OK;
     // W6.3: queued measure invalidations reach the ancestors they concern, or stop where a size held, before the pass.
     LayoutScopeAccess::Resolve(*this);
-    if (! _pendingPageLayout && ! _pendingIntrinsicLayout && ! _pendingContentPreparation && ! prepareAllContent && ! _pendingVisualPreparation &&
-        ! prepareAllVisual)
+    if (! _pendingStages.page && ! _pendingStages.intrinsic && ! _pendingStages.content && ! prepareAllContent && ! _pendingStages.visual && ! prepareAllVisual)
         return true;
-    _pendingPageLayout         = false;
-    _pendingIntrinsicLayout    = false;
-    _pendingContentPreparation = false;
-    _pendingVisualPreparation  = false;
+    _pendingStages.page      = false;
+    _pendingStages.intrinsic = false;
+    _pendingStages.content   = false;
+    _pendingStages.visual    = false;
     ++g_hostPreparationDepth;
     const auto endPreparationDepth = wil::scope_exit([]() noexcept { --g_hostPreparationDepth; });
     if (prepareAllVisual)
@@ -2759,8 +2758,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         const size_t remaining = control.GetLogicalChildCount();
         if (index < remaining)
         {
-            _pendingPageLayout = true;
-            intrinsicPending   = true;
+            _pendingStages.page = true;
+            intrinsicPending    = true;
         }
         // Transition pages still paint even though only the current page belongs to logical navigation.
         auto* const pageHost = PaintExtentAccess::Kind(control) == PaintKind::PageHost ? static_cast<PageHost*>(&control) : nullptr;
@@ -2803,11 +2802,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         LayoutScopeAccess::Resolve(*this);
     if (! root || rootCurrent())
     {
-        _pendingIntrinsicLayout = intrinsicPending;
+        _pendingStages.intrinsic = intrinsicPending;
         // A later callback may dirty an owner already visited in this pass.
         // Keep that request; an extra no-work traversal is safer than losing it.
-        _pendingContentPreparation = _pendingContentPreparation || contentPending;
-        _pendingVisualPreparation  = _pendingVisualPreparation || visualPending;
+        _pendingStages.content = _pendingStages.content || contentPending;
+        _pendingStages.visual  = _pendingStages.visual || visualPending;
     }
     // The Debug verification's whole layout (VerifyLayoutScopesForTest) is not input: the pass it checks already compared and
     // kept or cancelled the capture, as a pass without the verification does, and as every pass did before W6.3 (a pass that
@@ -2892,11 +2891,11 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                 return false;
             };
             if (leftPending(leftPending, *root))
-                _pendingIntrinsicLayout = true;
+                _pendingStages.intrinsic = true;
         }
     }
-    const bool layoutComplete    = complete && (! root || rootCurrent()) && ! _pendingPageLayout && ! _pendingIntrinsicLayout;
-    _contentPreparationContinues = _pendingIntrinsicLayout || (layoutComplete && _pendingContentPreparation);
+    const bool layoutComplete    = complete && (! root || rootCurrent()) && ! _pendingStages.page && ! _pendingStages.intrinsic;
+    _contentPreparationContinues = _pendingStages.intrinsic || (layoutComplete && _pendingStages.content);
     if (layoutComplete)
     {
         _preparedContentResources  = GetResourceGeneration();
@@ -2906,7 +2905,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     }
     if (layoutComplete && preparedIntrinsic)
         _contentGeometryChanged = true; // Publish deferred geometry only after the frame completes.
-    const bool prepared = layoutComplete && ! _pendingContentPreparation;
+    const bool prepared = layoutComplete && ! _pendingStages.content;
 #if defined(_DEBUG)
     if (prepared && g_hostPreparationDepth == 1u && root && rootCurrent() && Detail::LayoutScopeVerificationEnabled())
         VerifyLayoutScopesForTest(*root);
@@ -2991,10 +2990,10 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         const auto observer             = Detail::SetMeasureProbeObserverForTest(nullptr, nullptr, &observerContext);
         const bool geometryChanged      = _contentGeometryChanged;
         // The host's own state the whole layout may change: put back below, so the next pass sees what the checked pass left.
-        const bool pendingPage          = _pendingPageLayout;
-        const bool pendingIntrinsic     = _pendingIntrinsicLayout;
-        const bool pendingContent       = _pendingContentPreparation;
-        const bool pendingVisual        = _pendingVisualPreparation;
+        const bool pendingPage          = _pendingStages.page;
+        const bool pendingIntrinsic     = _pendingStages.intrinsic;
+        const bool pendingContent       = _pendingStages.content;
+        const bool pendingVisual        = _pendingStages.visual;
         const bool contentContinues     = _contentPreparationContinues;
         const HRESULT contentFailure    = _contentPreparationFailure;
         const uint64_t contentResources = _preparedContentResources;
@@ -3004,7 +3003,7 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         const uint64_t failures         = _intrinsicLayoutFailureCount;
         const Control* reportedControl  = _reportedLayoutFailureControl;
         const HRESULT reportedFailure   = _reportedLayoutFailure;
-        _pendingIntrinsicLayout         = true;
+        _pendingStages.intrinsic        = true;
         g_verifyingLayoutScopes         = true;
         const bool completed            = PreparePendingPageLayout();
         g_verifyingLayoutScopes         = false;
@@ -3144,10 +3143,10 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
             control._contentPreparationState      = entry.content;
             control._visualPreparationPending     = entry.visualPending;
         }
-        _pendingPageLayout            = pendingPage;
-        _pendingIntrinsicLayout       = pendingIntrinsic;
-        _pendingContentPreparation    = pendingContent;
-        _pendingVisualPreparation     = pendingVisual;
+        _pendingStages.page           = pendingPage;
+        _pendingStages.intrinsic      = pendingIntrinsic;
+        _pendingStages.content        = pendingContent;
+        _pendingStages.visual         = pendingVisual;
         _contentPreparationContinues  = contentContinues;
         _contentPreparationFailure    = contentFailure;
         _preparedContentResources     = contentResources;
@@ -3174,12 +3173,12 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
 
 void ControlHost::CancelPreparedVisualContent(Control* subtree) noexcept
 {
-    _pendingVisualPreparation = true;
-    Control* const root       = _root.get();
-    const auto rootLifetime   = root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{};
-    const auto rootCurrent    = [&]() noexcept { return root && ! rootLifetime.expired() && _root.get() == root; };
-    Control* const start      = subtree ? subtree : root;
-    const auto startLifetime  = start ? GetControlLifetimeToken(*start) : std::weak_ptr<int>{};
+    _pendingStages.visual    = true;
+    Control* const root      = _root.get();
+    const auto rootLifetime  = root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{};
+    const auto rootCurrent   = [&]() noexcept { return root && ! rootLifetime.expired() && _root.get() == root; };
+    Control* const start     = subtree ? subtree : root;
+    const auto startLifetime = start ? GetControlLifetimeToken(*start) : std::weak_ptr<int>{};
     if (subtree && (! rootCurrent() || subtree->GetHost() != this || ! IsControlInTree(root, subtree)))
         return;
     const auto cancel = [&](auto&& self, Control& control) noexcept -> void
@@ -3225,7 +3224,7 @@ void ControlHost::CancelPreparedVisualContent(Control* subtree) noexcept
 void ControlHost::CancelPreparedContent() noexcept
 {
     _contentGeometryChanged      = false;
-    _pendingContentPreparation   = true;
+    _pendingStages.content       = true;
     _contentPreparationContinues = false;
     Control* const root          = _root.get();
     const auto rootLifetime      = root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{};
@@ -9663,18 +9662,9 @@ void TabControl::SetTabVisible(size_t index, bool visible) noexcept
             {
                 _hoveredTabIndex.reset();
             }
-            if (_pressedTabIndex == index)
+            if (_headerGesture.index == index)
             {
-                _pressedTabIndex.reset();
-            }
-            if (_closePressedIndex == index)
-            {
-                _closePressedIndex.reset();
-            }
-            if (_draggingTabIndex == index)
-            {
-                _draggingTabIndex.reset();
-                _dragReordering = false;
+                CancelPointerGesture(GetHost());
             }
         }
 
@@ -9712,10 +9702,9 @@ void TabControl::SetTabReorderingEnabled(bool enabled) noexcept
            Affects::None,
            [this, enabled]() noexcept
     {
-        if (! enabled)
+        if (! enabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
         {
-            _draggingTabIndex.reset();
-            _dragReordering = false;
+            CancelPointerGesture(GetHost());
         }
     });
 }
@@ -10397,14 +10386,24 @@ void TabControl::ReorderTab(size_t fromIndex, size_t toIndex) noexcept
     InvalidateTabHeaderLayoutCache();
 }
 
+void TabControl::CancelPointerGesture(ControlHost* host) noexcept
+{
+    const bool hadActive = _headerGesture.IsActive();
+    _headerGesture.Reset();
+    if (hadActive && host && host->GetCapturedControl() == this)
+    {
+        host->ReleaseMouseCapture();
+    }
+}
+
 void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
-    if (! _tabReorderingEnabled || ! _draggingTabIndex.has_value())
+    if (! _tabReorderingEnabled || _headerGesture.kind != HeaderGesture::Kind::TabReorderDrag || ! _headerGesture.index.has_value())
     {
         return;
     }
 
-    const size_t dragIndex = _draggingTabIndex.value();
+    const size_t dragIndex = _headerGesture.index.value();
     if (dragIndex >= _tabs.size())
     {
         return;
@@ -10459,7 +10458,7 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     const std::weak_ptr<int> movedPageLifetime = GetControlLifetimeToken(*movedPage);
     const std::weak_ptr<int> ownerLifetime     = GetLifetimeToken();
     ReorderTab(dragIndex, target.value());
-    _draggingTabIndex = target;
+    _headerGesture.index = target;
     if (! SyncLayout() || ownerLifetime.expired())
     {
         return;
@@ -10467,10 +10466,10 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
     if (! currentIndex)
     {
-        _draggingTabIndex.reset();
+        CancelPointerGesture(&host);
         return;
     }
-    _draggingTabIndex = currentIndex;
+    _headerGesture.index = currentIndex;
     Invalidate(host);
     if (ownerLifetime.expired())
     {
@@ -10698,7 +10697,9 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             return true;
         case HeaderPart::CloseButton:
             host.CaptureMouse(this);
-            _closePressedIndex = hit.index;
+            _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
+            _headerGesture.index         = hit.index;
+            _headerGesture.reorderActive = false;
             if (IsFocusable() && ! FocusControlAndSurvive(host, *this))
             {
                 return true;
@@ -10711,13 +10712,10 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
                 return true;
             }
             host.CaptureMouse(this);
-            _pressedTabIndex = hit.index;
-            if (_tabReorderingEnabled)
-            {
-                _draggingTabIndex = hit.index;
-                _dragStartPoint   = point;
-                _dragReordering   = false;
-            }
+            _headerGesture.kind           = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
+            _headerGesture.index          = hit.index;
+            _headerGesture.dragStartPoint = point;
+            _headerGesture.reorderActive  = false;
             return true;
     }
 
@@ -10749,13 +10747,13 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
         Invalidate(host);
     }
 
-    if (_tabReorderingEnabled && _draggingTabIndex.has_value())
+    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
     {
-        if (! _dragReordering && std::fabs(point.x - _dragStartPoint.x) >= 6.0f)
+        if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.dragStartPoint.x) >= 6.0f)
         {
-            _dragReordering = true;
+            _headerGesture.reorderActive = true;
         }
-        if (_dragReordering)
+        if (_headerGesture.reorderActive)
         {
             UpdateDragReorder(host, point);
             return true;
@@ -10783,11 +10781,8 @@ bool TabControl::OnMouseLeave(ControlHost& host)
 
 void TabControl::OnCaptureLost(ControlHost& host)
 {
-    const bool hadPressedState = _pressedTabIndex.has_value() || _closePressedIndex.has_value() || _draggingTabIndex.has_value() || _dragReordering;
-    _pressedTabIndex.reset();
-    _closePressedIndex.reset();
-    _draggingTabIndex.reset();
-    _dragReordering = false;
+    const bool hadPressedState = _headerGesture.IsActive();
+    _headerGesture.Reset();
     if (hadPressedState)
     {
         Invalidate(host);
@@ -10800,24 +10795,22 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
 
     if (rightButton)
     {
+        _headerGesture.Reset();
         return false;
     }
 
-    const HeaderHitInfo hit                  = HitTestHeader(point);
-    const std::optional<size_t> closePressed = _closePressedIndex;
-    const std::optional<size_t> pressedTab   = _pressedTabIndex;
-    _closePressedIndex.reset();
-    _pressedTabIndex.reset();
-    _draggingTabIndex.reset();
-    _dragReordering = false;
+    const HeaderHitInfo hit     = HitTestHeader(point);
+    const HeaderGesture gesture = _headerGesture;
+    _headerGesture.Reset();
 
-    if (closePressed.has_value() && hit.part == HeaderPart::CloseButton && hit.index == closePressed.value())
+    if (gesture.kind == HeaderGesture::Kind::CloseButtonPress && hit.part == HeaderPart::CloseButton && gesture.index == hit.index)
     {
         CloseTab(host, hit.index);
         return true;
     }
 
-    if (pressedTab.has_value() && hit.part == HeaderPart::Tab && hit.index == pressedTab.value())
+    if ((gesture.kind == HeaderGesture::Kind::TabPress || (gesture.kind == HeaderGesture::Kind::TabReorderDrag && ! gesture.reorderActive)) &&
+        hit.part == HeaderPart::Tab && gesture.index == hit.index)
     {
         static_cast<void>(SelectTab(host, hit.index, IsFocusable()));
         return true;
@@ -12820,12 +12813,12 @@ void ScrollPanel::OnCaptureLost(ControlHost& host)
 
 bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
 {
-    if (_inspecting)
+    if (IsInspecting())
     {
         return false;
     }
     const bool nextVisible = ! text.empty();
-    if (_text == text && TooltipPointsMatch(_originDip, originDip) && IsVisible() == nextVisible && ! _hideScheduled)
+    if (_text == text && TooltipPointsMatch(_originDip, originDip) && IsVisible() == nextVisible && _mode != Mode::VisibleHideScheduled)
     {
         return false;
     }
@@ -12841,10 +12834,8 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     _text      = std::move(text);
     _originDip = originDip;
     _pendingText.clear();
-    _showScheduled = false;
-    _showTickMs    = 0u;
-    _hideScheduled = false;
-    _hideTickMs    = 0u;
+    _mode           = nextVisible ? Mode::VisiblePassive : Mode::Hidden;
+    _deadlineTickMs = 0u;
     InvalidateLayoutCache();
     PaintExtentAccess::ExtentChanged(*this);
     SetVisible(nextVisible);
@@ -12860,28 +12851,29 @@ bool TooltipLayer::Inspect(std::wstring text, const D2D1_POINT_2F& originDip)
     // Replacing an inspection starts at the first line, even for the same value (in a control tree, a scrolled one repaints).
     const std::weak_ptr<int> life = GetLifetimeToken();
     ControlHost* const treeHost   = GetHost();
-    _inspecting                   = false;
-    const bool shownAndScrolled   = HasTooltip() && _scrollOffsetDip != 0.0f;
-    const bool changed            = SetTooltip(std::move(text), originDip);
+    if (IsInspecting())
+        _mode = HasTooltip() ? Mode::VisiblePassive : Mode::Hidden;
+    const bool shownAndScrolled = HasTooltip() && _scrollOffsetDip != 0.0f;
+    const bool changed          = SetTooltip(std::move(text), originDip);
     if (life.expired() || GetHost() != treeHost)
         return false;
 
-    _scrollOffsetDip    = 0.0f;
-    _inspectionDragging = false;
-    _inspecting         = HasTooltip();
+    _scrollOffsetDip = 0.0f;
+    if (HasTooltip())
+        _mode = Mode::Inspecting;
     if (shownAndScrolled && ! changed)
         RequestInvalidate();
-    return ! life.expired() && GetHost() == treeHost && _inspecting;
+    return ! life.expired() && GetHost() == treeHost && IsInspecting();
 }
 
 bool TooltipLayer::IsInspecting() const noexcept
 {
-    return _inspecting;
+    return _mode == Mode::Inspecting || _mode == Mode::InspectingDrag;
 }
 
 bool TooltipLayer::IsDismissGestureActive() const noexcept
 {
-    return _dismissGestureActive;
+    return _dismissGestureUpMessage != 0u;
 }
 
 void TooltipLayer::ScrollInspection(ControlHost& host, float offsetDip) noexcept
@@ -12898,7 +12890,7 @@ void TooltipLayer::ScrollInspection(ControlHost& host, float offsetDip) noexcept
 
 bool TooltipLayer::HandleInspectionKey(ControlHost& host, UINT virtualKey) noexcept
 {
-    if (! _inspecting)
+    if (! IsInspecting())
         return false;
     static_cast<void>(EnsureLayoutCache(host));
     const float page = (std::max)(kTooltipFallbackLineHeightDip, _layoutCache.bounds.bottom - _layoutCache.bounds.top - 2.0f * kTooltipPaddingYDip);
@@ -12926,7 +12918,7 @@ bool TooltipLayer::HandleInspectionKey(ControlHost& host, UINT virtualKey) noexc
 
 bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1_POINT_2F point, float wheelDelta) noexcept
 {
-    if (_dismissGestureActive)
+    if (_dismissGestureUpMessage != 0u)
     {
         if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDBLCLK ||
             message == WM_MOUSEWHEEL)
@@ -12935,16 +12927,18 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
         }
         if (message == _dismissGestureUpMessage)
         {
-            _dismissGestureActive    = false;
             _dismissGestureUpMessage = 0u;
+            if (_mode == Mode::AwaitingDismissUp)
+                _mode = Mode::Hidden;
             return true;
         }
         if (message == WM_LBUTTONUP || message == WM_RBUTTONUP)
             return true;
         if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE)
         {
-            _dismissGestureActive    = false;
             _dismissGestureUpMessage = 0u;
+            if (_mode == Mode::AwaitingDismissUp)
+                _mode = Mode::Hidden;
             return true;
         }
         if (message == WM_MOUSELEAVE)
@@ -12955,7 +12949,7 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
         }
         return true;
     }
-    if (! _inspecting)
+    if (! IsInspecting())
         return false;
     const auto bounds = ComputeBoundsDip(host);
     if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDBLCLK)
@@ -12967,24 +12961,26 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
             static_cast<void>(Clear());
             if (life.expired() || GetHost() != treeHost)
                 return true;
-            _dismissGestureActive    = true;
+            _mode                    = Mode::AwaitingDismissUp;
             _dismissGestureUpMessage = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK ? WM_RBUTTONUP : WM_LBUTTONUP;
             host.Invalidate();
         }
         else
         {
-            _inspectionDragging = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
-            _inspectionDragY    = point.y;
+            _mode            = (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) ? Mode::InspectingDrag : Mode::Inspecting;
+            _inspectionDragY = point.y;
         }
     }
-    else if (message == WM_MOUSEMOVE && _inspectionDragging)
+    else if (message == WM_MOUSEMOVE && _mode == Mode::InspectingDrag)
     {
         const float offset = _scrollOffsetDip + _inspectionDragY - point.y;
         _inspectionDragY   = point.y;
         ScrollInspection(host, offset);
     }
     else if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_MOUSELEAVE)
-        _inspectionDragging = false;
+    {
+        _mode = Mode::Inspecting;
+    }
     else if (message == WM_MOUSEWHEEL)
         ScrollInspection(host, _scrollOffsetDip - wheelDelta / static_cast<float>(WHEEL_DELTA) * 3.0f * kTooltipFallbackLineHeightDip);
     // Keep hover/click dispatch away from the underlying cell while inspecting it.
@@ -12993,7 +12989,7 @@ bool TooltipLayer::HandleInspectionPointer(ControlHost& host, UINT message, D2D1
 
 bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& originDip, uint64_t nowTickMs, uint64_t delayMs)
 {
-    if (_inspecting)
+    if (IsInspecting())
         return false;
     if (text.empty())
     {
@@ -13017,7 +13013,7 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
     }
 
     const uint64_t nextShowTickMs = delayMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)() : nowTickMs + delayMs;
-    if (_showScheduled && _pendingText == text)
+    if (_mode == Mode::ShowScheduled && _pendingText == text)
     {
         // A pending tooltip paints nothing, so a moved origin is only stored: it changes no pixels and no deadline, and the
         // tooltip shows at the last pointer origin.
@@ -13027,10 +13023,8 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
 
     _pendingText      = std::move(text);
     _pendingOriginDip = originDip;
-    _showScheduled    = true;
-    _showTickMs       = nextShowTickMs;
-    _hideScheduled    = false;
-    _hideTickMs       = 0u;
+    _mode             = Mode::ShowScheduled;
+    _deadlineTickMs   = nextShowTickMs;
 
     // A layer placed in a control tree (it has a host; the host's own layer has none and the host repaints and ticks it).
     ControlHost* const treeHost            = GetHost();
@@ -13063,20 +13057,20 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
         if (lifetime.expired() || GetHost() != treeHost)
             return true;
     }
-    if (_showScheduled)
-        treeHost->RequestAnimationAt(*this, _showTickMs);
+    if (_mode == Mode::ShowScheduled)
+        treeHost->RequestAnimationAt(*this, _deadlineTickMs);
     return true;
 }
 
 bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
 {
-    if (_inspecting)
+    if (IsInspecting())
         return false;
-    if (_showScheduled)
+    if (_mode == Mode::ShowScheduled)
     {
         _pendingText.clear();
-        _showScheduled = false;
-        _showTickMs    = 0u;
+        _mode           = HasTooltip() ? Mode::VisiblePassive : Mode::Hidden;
+        _deadlineTickMs = 0u;
         // In a control tree the layer was visible only for its show (see SetTooltipDelayed): it hides again, as one outside.
         if (GetHost() && _text.empty() && IsVisible())
             SetVisible(false);
@@ -13089,40 +13083,40 @@ bool TooltipLayer::BeginHideDelay(uint64_t nowTickMs, uint64_t delayMs) noexcept
     }
 
     const uint64_t nextHideTickMs = delayMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)() : nowTickMs + delayMs;
-    if (_hideScheduled && _hideTickMs == nextHideTickMs)
+    if (_mode == Mode::VisibleHideScheduled && _deadlineTickMs == nextHideTickMs)
     {
         return false;
     }
 
-    _hideScheduled = true;
-    _hideTickMs    = nextHideTickMs;
+    _mode           = Mode::VisibleHideScheduled;
+    _deadlineTickMs = nextHideTickMs;
     // A layer in a control tree asks its host for the hide deadline itself (the host's own layer is read by its host).
     if (ControlHost* const treeHost = GetHost())
-        treeHost->RequestAnimationAt(*this, _hideTickMs);
+        treeHost->RequestAnimationAt(*this, _deadlineTickMs);
     return true;
 }
 
 bool TooltipLayer::CancelHideDelay() noexcept
 {
-    if (! _hideScheduled)
+    if (_mode != Mode::VisibleHideScheduled)
     {
         return false;
     }
 
-    _hideScheduled = false;
-    _hideTickMs    = 0u;
+    _mode           = HasTooltip() ? Mode::VisiblePassive : Mode::Hidden;
+    _deadlineTickMs = 0u;
     return true;
 }
 
 bool TooltipLayer::Clear() noexcept
 {
-    _inspecting              = false;
-    _inspectionDragging      = false;
-    _dismissGestureActive    = false;
-    _dismissGestureUpMessage = 0u;
-    _scrollOffsetDip         = 0.0f;
-    if (_text.empty() && _pendingText.empty() && ! IsVisible() && ! _showScheduled && ! _hideScheduled)
+    const bool hadScheduledDeadline = _mode == Mode::ShowScheduled || _mode == Mode::VisibleHideScheduled;
+    _dismissGestureUpMessage        = 0u;
+    _scrollOffsetDip                = 0.0f;
+    if (_text.empty() && _pendingText.empty() && ! IsVisible() && ! hadScheduledDeadline)
     {
+        _mode           = Mode::Hidden;
+        _deadlineTickMs = 0u;
         return false;
     }
 
@@ -13133,10 +13127,8 @@ bool TooltipLayer::Clear() noexcept
     _text.clear();
     _pendingText.clear();
     InvalidateLayoutCache();
-    _showScheduled = false;
-    _showTickMs    = 0u;
-    _hideScheduled = false;
-    _hideTickMs    = 0u;
+    _mode           = Mode::Hidden;
+    _deadlineTickMs = 0u;
     PaintExtentAccess::ExtentChanged(*this);
     SetVisible(false);
     if (! life.expired() && treeHost && GetHost() == treeHost)
@@ -13157,16 +13149,16 @@ std::wstring_view TooltipLayer::GetTooltipText() const noexcept
 #if DXUI_ENABLE_DIAGNOSTICS
 std::wstring_view TooltipLayer::DebugGetPendingTooltipText() const noexcept
 {
-    return _showScheduled ? std::wstring_view{_pendingText} : std::wstring_view{};
+    return _mode == Mode::ShowScheduled ? std::wstring_view{_pendingText} : std::wstring_view{};
 }
 #endif
 
 std::optional<TooltipLayer::PendingDeadline> TooltipLayer::GetPendingDeadline() const noexcept
 {
-    if (_showScheduled)
-        return PendingDeadline{true, _showTickMs};
-    if (_hideScheduled)
-        return PendingDeadline{false, _hideTickMs};
+    if (_mode == Mode::ShowScheduled)
+        return PendingDeadline{true, _deadlineTickMs};
+    if (_mode == Mode::VisibleHideScheduled)
+        return PendingDeadline{false, _deadlineTickMs};
     return std::nullopt;
 }
 
@@ -13187,9 +13179,9 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
                 host.RequestAnimationAt(*this, next->dueTickMs);
         }
     });
-    if (_showScheduled)
+    if (_mode == Mode::ShowScheduled)
     {
-        if (nowTickMs < _showTickMs)
+        if (nowTickMs < _deadlineTickMs)
         {
             return false;
         }
@@ -13204,11 +13196,9 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
         _text      = std::move(text);
         _originDip = originDip;
         _pendingText.clear();
-        _showScheduled = false;
-        _showTickMs    = 0u;
-        _hideScheduled = true;
-        _hideTickMs    = kTooltipDisplayDurationMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)()
-                                                                                                        : nowTickMs + kTooltipDisplayDurationMs;
+        _mode           = nextVisible ? Mode::VisibleHideScheduled : Mode::Hidden;
+        _deadlineTickMs = kTooltipDisplayDurationMs > (std::numeric_limits<uint64_t>::max)() - nowTickMs ? (std::numeric_limits<uint64_t>::max)()
+                                                                                                         : nowTickMs + kTooltipDisplayDurationMs;
         InvalidateLayoutCache();
         PaintExtentAccess::ExtentChanged(*this);
         SetVisible(nextVisible);
@@ -13221,18 +13211,18 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     }
 
-    if (! _hideScheduled)
+    if (_mode != Mode::VisibleHideScheduled)
     {
         return false;
     }
 
-    if (nowTickMs < _hideTickMs)
+    if (nowTickMs < _deadlineTickMs)
     {
         return false;
     }
 
-    _hideScheduled = false;
-    _hideTickMs    = 0u;
+    _mode           = Mode::VisiblePassive;
+    _deadlineTickMs = 0u;
     if (Clear() && ! lifetime.expired() && GetHost() == attachedHost)
     {
         Invalidate(host);
@@ -13344,7 +13334,7 @@ D2D1_RECT_F TooltipLayer::DebugGetBoundsDip(const ControlHost& host) const noexc
 
 bool TooltipLayer::DebugIsInspectionFinalGlyphVisible(const ControlHost& host) const noexcept
 {
-    if (! _inspecting || _text.empty() || ! EnsureLayoutCache(host) || ! _layoutCache.layout || _text.size() > (std::numeric_limits<UINT32>::max)())
+    if (! IsInspecting() || _text.empty() || ! EnsureLayoutCache(host) || ! _layoutCache.layout || _text.size() > (std::numeric_limits<UINT32>::max)())
     {
         return false;
     }

@@ -111,10 +111,10 @@ public:
     // computed on either side keep their place.
     [[nodiscard]] uint64_t GetCurrentTickMs() const noexcept
     {
-        if (! _hasTickTimestamp)
+        if (! _clockEpoch)
             return IdleTickMs();
-        if (_timerRunning || _pacedTimelines == 0u)
-            return (std::max)(_lastTickMs, _floorTickMs);
+        if (IsPeriodicTimerRunning() || _pacedTimelines == 0u)
+            return (std::max)(_clockEpoch->lastTickMs, _floorTickMs);
         return ReadPacedClock(_clock.Now());
     }
 
@@ -122,7 +122,7 @@ public:
     // every reading between two ticks is the earlier tick's time (W8.2 dates a deferral read so at the next wake).
     [[nodiscard]] bool HoldsAtPeriodicTick(uint64_t tickMs) const noexcept
     {
-        return _hasTickTimestamp && _timerRunning && tickMs == (std::max)(_lastTickMs, _floorTickMs);
+        return _clockEpoch.has_value() && IsPeriodicTimerRunning() && tickMs == (std::max)(_clockEpoch->lastTickMs, _floorTickMs);
     }
 
     // Native frame pacing (W3.6). While a paced host animates, its frames advance the same timeline as the periodic timer,
@@ -136,7 +136,7 @@ public:
     {
         if (_pacedTimelines == 0u)
             return;
-        if (--_pacedTimelines == 0u && ! _timerRunning)
+        if (--_pacedTimelines == 0u && ! IsPeriodicTimerRunning())
             ResetClock();
     }
     struct PacedSample final
@@ -150,18 +150,15 @@ public:
     // than the hitch clamp is clamped.
     [[nodiscard]] PacedSample AdvancePacedTimeline(uint64_t presentQpc, uint64_t periodUs = 0u) noexcept
     {
-        if (! _hasTickTimestamp)
+        if (! _clockEpoch)
         {
-            _tickEpochMs       = IdleTickMs();
-            _lastTickTimestamp = _clock.Now();
-            _hasTickTimestamp  = true;
-            _elapsedTickUs     = 0u;
-            _lastTickMs        = _tickEpochMs;
+            const uint64_t epochMs = IdleTickMs();
+            _clockEpoch.emplace(TickClockEpoch{epochMs, 0u, epochMs, _clock.Now()});
         }
         AdoptPublishedClockFloor();
         const DxUi::FrameTimestamp target{presentQpc <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()) ? static_cast<int64_t>(presentQpc)
                                                                                                                      : (std::numeric_limits<int64_t>::max)()};
-        const uint64_t rawDeltaUs = _clock.ElapsedUs(_lastTickTimestamp, target);
+        const uint64_t rawDeltaUs = _clock.ElapsedUs(_clockEpoch->lastTickTimestamp, target);
         const TickTiming timing   = ComputeTickTiming(rawDeltaUs);
         // The same frame-timing metrics as a periodic tick, against the compositor's period when it reported one.
         Debug::Perf::EmitDurationUs(L"dxui.animation.tick_delta_us", timing.rawDeltaUs);
@@ -169,7 +166,7 @@ public:
                                     AbsoluteDifference(timing.rawDeltaUs, periodUs != 0u ? periodUs : _frameBudget.refreshPeriodUs));
         PacedSample sample{};
         // A sample shorter than the raw step, or a target older than the published time, does not represent that target.
-        sample.clamped   = timing.callbackDeltaUs < rawDeltaUs || target.qpc < _lastTickTimestamp.qpc;
+        sample.clamped   = timing.callbackDeltaUs < rawDeltaUs || target.qpc < _clockEpoch->lastTickTimestamp.qpc;
         sample.tickMs    = AddElapsedTickUs(timing.callbackDeltaUs);
         sample.sampleQpc = presentQpc;
         if (sample.clamped)
@@ -177,7 +174,7 @@ public:
             LARGE_INTEGER frequency{};
             static_cast<void>(QueryPerformanceFrequency(&frequency));
             const uint64_t freq    = frequency.QuadPart > 0 ? static_cast<uint64_t>(frequency.QuadPart) : 0u;
-            const uint64_t baseQpc = _lastTickTimestamp.qpc > 0 ? static_cast<uint64_t>(_lastTickTimestamp.qpc) : 0u;
+            const uint64_t baseQpc = _clockEpoch->lastTickTimestamp.qpc > 0 ? static_cast<uint64_t>(_clockEpoch->lastTickTimestamp.qpc) : 0u;
             uint64_t ticksDelta    = 0u;
             if (freq != 0u && timing.callbackDeltaUs != 0u)
             {
@@ -195,10 +192,10 @@ public:
             }
             sample.sampleQpc = SaturatingAdd(baseQpc, ticksDelta);
         }
-        _lastTickMs     = sample.tickMs;
-        _lastTickRealMs = GetTickCount64();
-        if (target.qpc > _lastTickTimestamp.qpc)
-            _lastTickTimestamp = target;
+        _clockEpoch->lastTickMs = sample.tickMs;
+        _lastTickRealMs         = GetTickCount64();
+        if (target.qpc > _clockEpoch->lastTickTimestamp.qpc)
+            _clockEpoch->lastTickTimestamp = target;
         return sample;
     }
 
@@ -210,7 +207,7 @@ public:
     void RetireIdleWindow() noexcept
     {
         _retainIdleWindow = false;
-        if (! _inTick)
+        if (! IsTicking())
             EnsureTimerState();
     }
 
@@ -222,14 +219,9 @@ public:
         _subscriptions.clear();
         _pendingAdds.clear();
         // Identifiers keep counting: an owner still holding one from before finds nothing rather than a new subscriber.
-        _inTick            = false;
-        _timerRunning      = false;
-        _lastTickMs        = 0u;
-        _tickEpochMs       = 0u;
-        _elapsedTickUs     = 0u;
-        _lastTickTimestamp = {};
-        _hasTickTimestamp  = false;
-        _pacedTimelines    = 0u;
+        _runState = RunState::Stopped;
+        _clockEpoch.reset();
+        _pacedTimelines = 0u;
         _hwnd.reset();
     }
 
@@ -264,7 +256,7 @@ public:
         if (! entry || (entry->wake.kind == wake.kind && entry->wake.dueTickMs == wake.dueTickMs))
             return;
         entry->wake = wake;
-        if (! _inTick)
+        if (! IsTicking())
             EnsureTimerState();
     }
 
@@ -283,7 +275,7 @@ public:
         MarkPendingRemove(_subscriptions, id);
         MarkPendingRemove(_pendingAdds, id);
 
-        if (! _inTick)
+        if (! IsTicking())
         {
             GarbageCollect();
             EnsureTimerState();
@@ -298,7 +290,7 @@ public:
     // Whether the periodic (every-frame) timer or the one-shot deadline timer is armed, and the deadline it is armed for.
     [[nodiscard]] bool DebugIsPeriodicTimerRunningForTest() const noexcept
     {
-        return _timerRunning;
+        return IsPeriodicTimerRunning();
     }
     [[nodiscard]] bool DebugIsDeadlineTimerArmedForTest() const noexcept
     {
@@ -387,7 +379,7 @@ private:
         entry.pendingRemove = false;
         _nextSubscriptionId += 1u;
 
-        if (_inTick)
+        if (IsTicking())
         {
             _pendingAdds.push_back(entry);
         }
@@ -448,8 +440,8 @@ private:
 
     [[nodiscard]] uint64_t AddElapsedTickUs(uint64_t deltaUs) noexcept
     {
-        _elapsedTickUs = SaturatingAdd(_elapsedTickUs, deltaUs);
-        return SaturatingAdd(_tickEpochMs, _elapsedTickUs / 1'000u);
+        _clockEpoch->elapsedTickUs = SaturatingAdd(_clockEpoch->elapsedTickUs, deltaUs);
+        return SaturatingAdd(_clockEpoch->tickEpochMs, _clockEpoch->elapsedTickUs / 1'000u);
     }
 
     [[nodiscard]] static constexpr uint64_t SaturatingAdd(uint64_t value, uint64_t delta) noexcept
@@ -461,8 +453,8 @@ private:
     [[nodiscard]] uint64_t ReadPacedClock(DxUi::FrameTimestamp now) const noexcept
     {
         // Between paced samples the clock runs from the last sample at real time, so deadlines still come due.
-        const uint64_t sinceUs = SaturatingAdd(_elapsedTickUs % 1'000u, _clock.ElapsedUs(_lastTickTimestamp, now));
-        const uint64_t tickMs  = SaturatingAdd(_lastTickMs, sinceUs / 1'000u);
+        const uint64_t sinceUs = SaturatingAdd(_clockEpoch->elapsedTickUs % 1'000u, _clock.ElapsedUs(_clockEpoch->lastTickTimestamp, now));
+        const uint64_t tickMs  = SaturatingAdd(_clockEpoch->lastTickMs, sinceUs / 1'000u);
         if (tickMs > _floorTickMs)
         {
             _floorTickMs          = tickMs;
@@ -474,14 +466,14 @@ private:
 
     void AdoptPublishedClockFloor() noexcept
     {
-        if (_floorTickMs <= _lastTickMs)
+        if (! _clockEpoch || _floorTickMs <= _clockEpoch->lastTickMs)
             return;
         // An intervening clock read already published the real time since the last frame. Move both the
         // accumulator and its anchor there, including the fraction the millisecond reading could not publish.
-        _tickEpochMs       = _floorTickMs;
-        _elapsedTickUs     = _floorTickRemainderUs;
-        _lastTickMs        = _floorTickMs;
-        _lastTickTimestamp = _floorTickTimestamp;
+        _clockEpoch->tickEpochMs       = _floorTickMs;
+        _clockEpoch->elapsedTickUs     = _floorTickRemainderUs;
+        _clockEpoch->lastTickMs        = _floorTickMs;
+        _clockEpoch->lastTickTimestamp = _floorTickTimestamp;
     }
 
     [[nodiscard]] TickTiming ComputeTickTiming(uint64_t rawDeltaUs) noexcept
@@ -543,7 +535,7 @@ private:
     {
         if (timerId == kTimerId)
         {
-            _timerRunning = false;
+            _runState = IsTicking() ? RunState::TickingFromStopped : RunState::Stopped;
             ResetClock();
         }
         else if (timerId == kDeadlineTimerId)
@@ -555,7 +547,7 @@ private:
 
     void OnWindowDestroyed() noexcept
     {
-        _timerRunning  = false;
+        _runState      = IsTicking() ? RunState::TickingFromStopped : RunState::Stopped;
         _deadlineArmed = false;
         ResetClock();
         _hwnd.release();
@@ -589,7 +581,7 @@ private:
         }
 
         _hwnd.reset(hwnd);
-        _timerRunning  = false;
+        _runState      = IsTicking() ? RunState::TickingFromStopped : RunState::Stopped;
         _deadlineArmed = false;
     }
 
@@ -605,21 +597,17 @@ private:
         // Keep what the timeline lost to hitch clamping, so the idle clock continues from the last periodic tick. A paced
         // timeline may stand ahead of uptime by up to a frame: the idle clock then holds at its last sample until uptime
         // catches up, so no tick ever reads an earlier time than one before it.
-        if (_hasTickTimestamp)
+        if (_clockEpoch)
         {
-            _lagMs       = _lastTickRealMs > _lastTickMs ? _lastTickRealMs - _lastTickMs : 0u;
-            _floorTickMs = (std::max)(_floorTickMs, _lastTickMs);
+            _lagMs       = _lastTickRealMs > _clockEpoch->lastTickMs ? _lastTickRealMs - _clockEpoch->lastTickMs : 0u;
+            _floorTickMs = (std::max)(_floorTickMs, _clockEpoch->lastTickMs);
+            _clockEpoch.reset();
         }
-        _lastTickMs        = 0u;
-        _tickEpochMs       = 0u;
-        _elapsedTickUs     = 0u;
-        _lastTickTimestamp = {};
-        _hasTickTimestamp  = false;
     }
 
     void EnsureTimerRunning() noexcept
     {
-        if (_timerRunning || ! _hwnd)
+        if (IsPeriodicTimerRunning() || ! _hwnd)
         {
             return;
         }
@@ -627,17 +615,17 @@ private:
         const UINT_PTR timer = SetCoalescableTimer(_hwnd.get(), kTimerId, kFrameIntervalMs, nullptr, TIMERV_DEFAULT_COALESCING);
         if (timer != 0)
         {
-            _timerRunning = true;
+            _runState = IsTicking() ? RunState::TickingFromPeriodic : RunState::PeriodicArmed;
         }
     }
 
     void StopTimer() noexcept
     {
-        if (_timerRunning && _hwnd)
+        if (IsPeriodicTimerRunning() && _hwnd)
         {
             KillTimer(_hwnd.get(), kTimerId);
         }
-        _timerRunning = false;
+        _runState = IsTicking() ? RunState::TickingFromStopped : RunState::Stopped;
         // A paced host still advances the timeline: it keeps running until the last one ends it.
         if (_pacedTimelines == 0u)
             ResetClock();
@@ -752,20 +740,17 @@ private:
 
     [[nodiscard]] uint64_t AdvancePeriodicClock(const DxUi::FrameTimestamp timestamp) noexcept
     {
-        const bool hadPreviousTick = _hasTickTimestamp;
-        if (! _hasTickTimestamp)
+        const bool hadPreviousTick = _clockEpoch.has_value();
+        if (! _clockEpoch)
         {
             // The first tick after idle starts the timeline at the real time it runs: no frame is assumed to have passed.
             // On the idle clock's base, so starting the periodic timer never moves the clock either.
-            _tickEpochMs       = IdleTickMs();
-            _lastTickTimestamp = timestamp;
-            _hasTickTimestamp  = true;
-            _elapsedTickUs     = 0u;
-            _lastTickMs        = _tickEpochMs;
+            const uint64_t epochMs = IdleTickMs();
+            _clockEpoch.emplace(TickClockEpoch{epochMs, 0u, epochMs, timestamp});
         }
 
         AdoptPublishedClockFloor();
-        const uint64_t rawDeltaUs = hadPreviousTick ? _clock.ElapsedUs(_lastTickTimestamp, timestamp) : 0u;
+        const uint64_t rawDeltaUs = hadPreviousTick ? _clock.ElapsedUs(_clockEpoch->lastTickTimestamp, timestamp) : 0u;
         const TickTiming timing   = ComputeTickTiming(rawDeltaUs);
         const uint64_t now        = AddElapsedTickUs(timing.callbackDeltaUs);
         if (hadPreviousTick)
@@ -778,11 +763,11 @@ private:
                 Debug::Perf::EmitCounter(L"dxui.animation.tick_overrun");
             }
         }
-        _lastTickMs     = now;
-        _lastTickRealMs = GetTickCount64();
+        _clockEpoch->lastTickMs = now;
+        _lastTickRealMs         = GetTickCount64();
         // A paced frame may have advanced the timeline to a present time still ahead: never step the timestamp back.
-        if (timestamp.qpc > _lastTickTimestamp.qpc)
-            _lastTickTimestamp = timestamp;
+        if (timestamp.qpc > _clockEpoch->lastTickTimestamp.qpc)
+            _clockEpoch->lastTickTimestamp = timestamp;
         return now;
     }
 
@@ -791,7 +776,7 @@ private:
         const Failure::Scope failureScope;
         // A callback running a modal loop dispatches the next timer messages: those wakes are refused (about one per
         // periodic interval) until the callback returns, and the wake in progress arranges the timers when it ends.
-        if (_inTick)
+        if (IsTicking())
         {
             if (deadlineTimer && _hwnd)
             {
@@ -827,10 +812,10 @@ private:
         }
 
         // A deadline wake reads the idle clock; a periodic tick advances the frame timeline.
-        const uint64_t now = (deadlineTimer && ! _timerRunning) ? GetCurrentTickMs() : AdvancePeriodicClock();
+        const uint64_t now = (deadlineTimer && ! IsPeriodicTimerRunning()) ? GetCurrentTickMs() : AdvancePeriodicClock();
 
         const uint64_t epoch = _dispatchEpoch;
-        _inTick              = true;
+        _runState            = (_runState == RunState::PeriodicArmed) ? RunState::TickingFromPeriodic : RunState::TickingFromStopped;
         // Index loop: a callback may unsubscribe (marking entries), subscribe (deferred to _pendingAdds), or Shutdown()
         // (bumping _dispatchEpoch and clearing subscriptions; exit immediately so newer post-Shutdown work stays intact).
         for (size_t index = 0u; _dispatchEpoch == epoch && index < _subscriptions.size(); ++index)
@@ -867,7 +852,7 @@ private:
         }
         if (_dispatchEpoch != epoch)
             return;
-        _inTick = false;
+        _runState = (_runState == RunState::TickingFromPeriodic) ? RunState::PeriodicArmed : RunState::Stopped;
 
         GarbageCollect();
         AppendPendingAdds();
@@ -876,21 +861,42 @@ private:
     }
 
 private:
+    enum class RunState : uint8_t
+    {
+        Stopped,
+        PeriodicArmed,
+        TickingFromStopped,
+        TickingFromPeriodic,
+    };
+
+    struct TickClockEpoch final
+    {
+        uint64_t tickEpochMs   = 0u;
+        uint64_t elapsedTickUs = 0u;
+        uint64_t lastTickMs    = 0u;
+        DxUi::FrameTimestamp lastTickTimestamp{};
+    };
+
+    [[nodiscard]] bool IsTicking() const noexcept
+    {
+        return _runState == RunState::TickingFromStopped || _runState == RunState::TickingFromPeriodic;
+    }
+
+    [[nodiscard]] bool IsPeriodicTimerRunning() const noexcept
+    {
+        return _runState == RunState::PeriodicArmed || _runState == RunState::TickingFromPeriodic;
+    }
+
     wil::unique_hwnd _hwnd;
     bool _retainIdleWindow        = false;
-    bool _timerRunning            = false;
     bool _deadlineArmed           = false;
-    bool _inTick                  = false;
+    RunState _runState            = RunState::Stopped;
     uint64_t _dispatchEpoch       = 0u;
     uint64_t _armedDeadlineTickMs = 0u;
     uint64_t _nextSubscriptionId  = 1;
-    uint64_t _lastTickMs          = 0u;
-    uint64_t _tickEpochMs         = 0u;
-    uint64_t _elapsedTickUs       = 0u;
+    std::optional<TickClockEpoch> _clockEpoch;
     DxUi::FrameClock _clock;
     DxUi::FrameBudget _frameBudget{kTargetFrameUs, kHitchClampUs};
-    DxUi::FrameTimestamp _lastTickTimestamp{};
-    bool _hasTickTimestamp                 = false;
     uint64_t _lagMs                        = 0u; // uptime minus the timeline, kept across idle periods
     uint64_t _lastTickRealMs               = 0u;
     mutable uint64_t _floorTickMs          = 0u; // the last tick a timeline gave out: the idle clock never reads less

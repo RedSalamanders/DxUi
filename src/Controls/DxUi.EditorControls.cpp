@@ -1537,7 +1537,11 @@ void ColorPicker::SetColor(uint32_t argb) noexcept
     Assign(std::tie(_argb, _current, _hsv),
            std::tuple<uint32_t, uint32_t, HsvColor>(opaque, opaque, HsvFromArgb(opaque, &_hsv)),
            Affects::Paint,
-           [this]() noexcept { SyncChildren(); });
+           [this]() noexcept
+    {
+        _drag = Drag::None;
+        SyncChildren();
+    });
 }
 
 uint32_t ColorPicker::GetColor() const noexcept

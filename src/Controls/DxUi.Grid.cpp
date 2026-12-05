@@ -1511,8 +1511,7 @@ void Grid::SetModel(IGridModel* model) noexcept
     const std::optional<uint64_t> previousFocus = _currentRowId;
     ReleaseCellTextResources(); // Also returns tables the old model grew.
     GridModelQueryGuard guard(*this, lifetime, model);
-    _lastPaintHadAnimatedVisibleCells = false;
-    _animatedVisibleCellStateValid    = false;
+    _animatedVisibleCells.reset();
     _columnIds.clear();
     _columnWidths.clear();
     _columnDisplayOrder.clear();
@@ -1521,16 +1520,9 @@ void Grid::SetModel(IGridModel* model) noexcept
     _hoveredColumn.reset();
     _activeColumn.reset();
     _showCurrentCell = false;
-    _pressedHeaderColumn.reset();
-    _dragReorderColumn.reset();
-    _dragReorderTargetDisplayIndex = 0u;
-    _resizeColumn.reset();
-    _pressedHeaderOriginXDip    = 0.0f;
-    _dragVerticalThumb          = false;
-    _dragHorizontalThumb        = false;
+    CancelPointerGesture();
     _verticalScrollbarHotPart   = ScrollbarHotPart::None;
     _horizontalScrollbarHotPart = ScrollbarHotPart::None;
-    _dragThumbOffsetDip         = 0.0f;
     try
     {
         Failure::Scope failureScope;
@@ -2229,9 +2221,8 @@ void Grid::NotifyDataChanged()
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         IGridModel* const model           = _model;
         GridModelQueryGuard guard(*this, lifetime, model);
-        _lastPaintHadAnimatedVisibleCells = false;
-        _animatedVisibleCellStateValid    = false;
-        const bool hasGroups              = model && model->GetGroupCount() > 0u;
+        _animatedVisibleCells.reset();
+        const bool hasGroups = model && model->GetGroupCount() > 0u;
         if (! guard.IsCurrent())
         {
             return;
@@ -3215,14 +3206,14 @@ Grid::GridDebugPointerState Grid::DebugGetPointerState() const noexcept
     return GridDebugPointerState{
         .headerResizeDownCount                         = _debugHeaderResizeDownCount,
         .resizeMoveCount                               = _debugResizeMoveCount,
-        .resizeActive                                  = _resizeColumn.has_value(),
+        .resizeActive                                  = _pointerGesture.IsColumnResize(),
         .lastResizeDeltaDip                            = _debugLastResizeDeltaDip,
         .lastResizeWidthDip                            = _debugLastResizeWidthDip,
-        .pressedHeaderActive                           = _pressedHeaderColumn.has_value(),
-        .pressedHeaderColumn                           = _pressedHeaderColumn.value_or(0u),
-        .reorderActive                                 = _dragReorderColumn.has_value(),
-        .reorderColumn                                 = _dragReorderColumn.value_or(0u),
-        .reorderTargetDisplayIndex                     = _dragReorderTargetDisplayIndex,
+        .pressedHeaderActive                           = _pointerGesture.IsHeaderPress(),
+        .pressedHeaderColumn                           = _pointerGesture.IsHeaderPress() ? _pointerGesture.column : 0u,
+        .reorderActive                                 = _pointerGesture.IsHeaderReorder(),
+        .reorderColumn                                 = _pointerGesture.IsHeaderReorder() ? _pointerGesture.column : 0u,
+        .reorderTargetDisplayIndex                     = _pointerGesture.IsHeaderReorder() ? _pointerGesture.targetDisplayIndex : 0u,
         .headerReorderStartCount                       = _debugHeaderReorderStartCount,
         .headerReorderCommitCount                      = _debugHeaderReorderCommitCount,
         .headerReorderNoOpCount                        = _debugHeaderReorderNoOpCount,
@@ -3373,8 +3364,8 @@ GridScrollbarVisualState Grid::DebugGetScrollbarVisualState(const ThemePalette& 
     state.verticalThumbHovered    = _verticalScrollbarHotPart == ScrollbarHotPart::Thumb;
     state.horizontalTrackHovered  = _horizontalScrollbarHotPart == ScrollbarHotPart::Track;
     state.horizontalThumbHovered  = _horizontalScrollbarHotPart == ScrollbarHotPart::Thumb;
-    state.verticalThumbDragging   = _dragVerticalThumb;
-    state.horizontalThumbDragging = _dragHorizontalThumb;
+    state.verticalThumbDragging   = _pointerGesture.IsVerticalThumbDrag();
+    state.horizontalThumbDragging = _pointerGesture.IsHorizontalThumbDrag();
     const ScrollbarAnimationTargets verticalTargets =
         ResolveScrollbarAnimationTargets(state.verticalTrackHovered, state.verticalThumbHovered, state.verticalThumbDragging);
     const ScrollbarAnimationTargets horizontalTargets =
@@ -4545,8 +4536,7 @@ void Grid::Paint(ControlHost& host) const
                 entry.format.reset();
             });
         });
-        _lastPaintHadAnimatedVisibleCells  = false;
-        _animatedVisibleCellStateValid     = true;
+        _animatedVisibleCells              = false;
         auto* dc                           = host.GetDeviceContext();
         if (! dc)
         {
@@ -4650,7 +4640,7 @@ void Grid::Paint(ControlHost& host) const
             }
 
             D2D1_COLOR_F fill = headerStyle.fill;
-            if (_pressedHeaderColumn && _pressedHeaderColumn.value() == columnIndex)
+            if (_pointerGesture.IsHeaderPress() && _pointerGesture.column == columnIndex)
             {
                 fill = headerStyle.pressedFill;
             }
@@ -4882,9 +4872,9 @@ void Grid::Paint(ControlHost& host) const
                                 cellRect.bottom - 3.0f);
                 if (cellData.kind == GridCellKind::Spinner)
                 {
-                    const bool cellAnimates           = ! reducedMotion;
-                    _lastPaintHadAnimatedVisibleCells = _lastPaintHadAnimatedVisibleCells || cellAnimates;
-                    needsAnimation                    = needsAnimation || cellAnimates;
+                    const bool cellAnimates = ! reducedMotion;
+                    _animatedVisibleCells   = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    needsAnimation          = needsAnimation || cellAnimates;
                     std::wstring displayText;
                     const std::wstring_view frame = SpinnerFrameForTick(animationTickMs);
                     if (cellData.text.empty())
@@ -4910,10 +4900,10 @@ void Grid::Paint(ControlHost& host) const
                 }
                 else if (cellData.kind == GridCellKind::Marquee)
                 {
-                    const bool cellAnimates           = ! reducedMotion && cellData.progress <= 0.0f;
-                    _lastPaintHadAnimatedVisibleCells = _lastPaintHadAnimatedVisibleCells || cellAnimates;
-                    needsAnimation                    = needsAnimation || cellAnimates;
-                    const D2D1_RECT_F trackRect       = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
+                    const bool cellAnimates     = ! reducedMotion && cellData.progress <= 0.0f;
+                    _animatedVisibleCells       = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    needsAnimation              = needsAnimation || cellAnimates;
+                    const D2D1_RECT_F trackRect = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
                     if (trackRect.right > trackRect.left && trackRect.bottom > trackRect.top)
                     {
                         const GridProgressVisualStyle progressStyle = ResolveGridProgressVisualStyle(theme, rowFill, rowText, rowSelected);
@@ -5101,9 +5091,10 @@ void Grid::Paint(ControlHost& host) const
         }
         if (verticalScrollbar.right > verticalScrollbar.left && verticalScrollbar.bottom > verticalScrollbar.top)
         {
-            const bool verticalTrackHovered                 = _verticalScrollbarHotPart == ScrollbarHotPart::Track;
-            const bool verticalThumbHovered                 = _verticalScrollbarHotPart == ScrollbarHotPart::Thumb;
-            const ScrollbarAnimationTargets verticalTargets = ResolveScrollbarAnimationTargets(verticalTrackHovered, verticalThumbHovered, _dragVerticalThumb);
+            const bool verticalTrackHovered = _verticalScrollbarHotPart == ScrollbarHotPart::Track;
+            const bool verticalThumbHovered = _verticalScrollbarHotPart == ScrollbarHotPart::Thumb;
+            const ScrollbarAnimationTargets verticalTargets =
+                ResolveScrollbarAnimationTargets(verticalTrackHovered, verticalThumbHovered, _pointerGesture.IsVerticalThumbDrag());
             const ResolvedScrollbarVisuals visuals =
                 ResolveScrollbarVisuals(theme,
                                         verticalTargets,
@@ -5121,7 +5112,7 @@ void Grid::Paint(ControlHost& host) const
             const bool horizontalTrackHovered = _horizontalScrollbarHotPart == ScrollbarHotPart::Track;
             const bool horizontalThumbHovered = _horizontalScrollbarHotPart == ScrollbarHotPart::Thumb;
             const ScrollbarAnimationTargets horizontalTargets =
-                ResolveScrollbarAnimationTargets(horizontalTrackHovered, horizontalThumbHovered, _dragHorizontalThumb);
+                ResolveScrollbarAnimationTargets(horizontalTrackHovered, horizontalThumbHovered, _pointerGesture.IsHorizontalThumbDrag());
             const ResolvedScrollbarVisuals visuals =
                 ResolveScrollbarVisuals(theme,
                                         horizontalTargets,
@@ -5243,15 +5234,14 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
 
     const bool verticalScrollbarAnimating   = AdvanceScrollbarAnimation(host, _verticalScrollbarAnimation, nowTickMs);
     const bool horizontalScrollbarAnimating = AdvanceScrollbarAnimation(host, _horizontalScrollbarAnimation, nowTickMs);
-    const bool animatedVisibleCells         = _animatedVisibleCellStateValid ? _lastPaintHadAnimatedVisibleCells : HasAnimatedVisibleCells();
+    const bool animatedVisibleCells         = _animatedVisibleCells.has_value() ? *_animatedVisibleCells : HasAnimatedVisibleCells();
     if (! guard.IsCurrent())
     {
         return false;
     }
-    _lastPaintHadAnimatedVisibleCells = animatedVisibleCells;
-    _animatedVisibleCellStateValid    = true;
-    const bool sortGlyphAnimating     = _sortGlyphTransition.active && ComputeSortGlyphTransitionProgress(nowTickMs) < 1.0f;
-    const bool headerBusy             = ResolveHeaderBusyColumn().has_value();
+    _animatedVisibleCells         = animatedVisibleCells;
+    const bool sortGlyphAnimating = _sortGlyphTransition.active && ComputeSortGlyphTransitionProgress(nowTickMs) < 1.0f;
+    const bool headerBusy         = ResolveHeaderBusyColumn().has_value();
     if (! guard.IsCurrent())
     {
         return false;
@@ -5457,13 +5447,13 @@ void Grid::SyncScrollbarAnimation(ControlHost& host) noexcept
                              _verticalScrollbarAnimation,
                              _verticalScrollbarHotPart == ScrollbarHotPart::Track,
                              _verticalScrollbarHotPart == ScrollbarHotPart::Thumb,
-                             _dragVerticalThumb);
+                             _pointerGesture.IsVerticalThumbDrag());
     UpdateScrollbarAnimation(host,
                              *this,
                              _horizontalScrollbarAnimation,
                              _horizontalScrollbarHotPart == ScrollbarHotPart::Track,
                              _horizontalScrollbarHotPart == ScrollbarHotPart::Thumb,
-                             _dragHorizontalThumb);
+                             _pointerGesture.IsHorizontalThumbDrag());
 }
 
 GridCellLayoutMetrics Grid::ComputeCellLayoutMetrics(const ControlHost& host,
@@ -5584,21 +5574,21 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
-    if (_resizeColumn)
+    if (_pointerGesture.IsColumnResize())
     {
         size_t columnCount = 0u;
         if (! model || ! TryControlCallback([&] { columnCount = model->GetColumnCount(); }))
         {
-            _resizeColumn.reset();
+            CancelPointerGesture();
             return false;
         }
         if (! guard.IsCurrent())
         {
             return false;
         }
-        if (_resizeColumn.value() >= columnCount || _resizeColumn.value() >= _columnWidths.size())
+        if (_pointerGesture.column >= columnCount || _pointerGesture.column >= _columnWidths.size())
         {
-            _resizeColumn.reset();
+            CancelPointerGesture();
             return false;
         }
 
@@ -5607,22 +5597,22 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         {
             return true;
         }
-        const float delta            = (IsRightToLeft() ? -1.0f : 1.0f) * (point.x - _resizeOriginXDip);
+        const float delta            = (IsRightToLeft() ? -1.0f : 1.0f) * (point.x - _pointerGesture.originXDip);
         const GridColumnDesc* column = nullptr;
-        if (! TryControlCallback([&] { column = ResolveColumnDesc(_resizeColumn.value()); }) || ! guard.IsCurrent() || ! column)
+        if (! TryControlCallback([&] { column = ResolveColumnDesc(_pointerGesture.column); }) || ! guard.IsCurrent() || ! column)
         {
             return true;
         }
-        _columnWidths[_resizeColumn.value()] = std::max(_resizeInitialWidthDip + delta, column->minWidthDip);
+        _columnWidths[_pointerGesture.column] = std::max(_pointerGesture.initialWidthDip + delta, column->minWidthDip);
         ++_debugResizeMoveCount;
         _debugLastResizeDeltaDip = delta;
-        _debugLastResizeWidthDip = _columnWidths[_resizeColumn.value()];
+        _debugLastResizeWidthDip = _columnWidths[_pointerGesture.column];
         ClampScrollOffsets();
         Invalidate(host);
         return true;
     }
 
-    if (_dragVerticalThumb)
+    if (_pointerGesture.IsVerticalThumbDrag())
     {
         const D2D1_RECT_F track = GetVerticalScrollbarRect();
         if (! guard.IsCurrent())
@@ -5653,7 +5643,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         return true;
     }
 
-    if (_dragHorizontalThumb)
+    if (_pointerGesture.IsHorizontalThumbDrag())
     {
         const D2D1_RECT_F track = GetHorizontalScrollbarRect();
         if (! guard.IsCurrent())
@@ -5685,34 +5675,34 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         return true;
     }
 
-    if (_dragReorderColumn)
+    if (_pointerGesture.IsHeaderReorder())
     {
         const size_t nextTargetDisplayIndex = ResolveHeaderReorderTargetDisplayIndex(point.x);
         if (! guard.IsCurrent())
         {
             return true;
         }
-        if (nextTargetDisplayIndex != _dragReorderTargetDisplayIndex)
+        if (nextTargetDisplayIndex != _pointerGesture.targetDisplayIndex)
         {
-            _dragReorderTargetDisplayIndex = nextTargetDisplayIndex;
+            _pointerGesture.targetDisplayIndex = nextTargetDisplayIndex;
             Invalidate(host);
         }
         return true;
     }
 
-    if (_pressedHeaderColumn && std::fabs(point.x - _pressedHeaderOriginXDip) >= kHeaderReorderStartDip)
+    if (_pointerGesture.IsHeaderPress() && std::fabs(point.x - _pointerGesture.originXDip) >= kHeaderReorderStartDip)
     {
         const size_t nextTargetDisplayIndex = ResolveHeaderReorderTargetDisplayIndex(point.x);
         if (! guard.IsCurrent())
         {
             return true;
         }
-        _dragReorderColumn             = _pressedHeaderColumn;
-        _dragReorderTargetDisplayIndex = nextTargetDisplayIndex;
+        _pointerGesture.kind               = GridPointerGesture::Kind::HeaderReorderDrag;
+        _pointerGesture.targetDisplayIndex = nextTargetDisplayIndex;
         ++_debugHeaderReorderStartCount;
-        _debugLastHeaderReorderColumn                       = _dragReorderColumn.value_or(0u);
-        _debugLastHeaderReorderRawTargetDisplayIndex        = _dragReorderTargetDisplayIndex;
-        _debugLastHeaderReorderNormalizedTargetDisplayIndex = _dragReorderTargetDisplayIndex;
+        _debugLastHeaderReorderColumn                       = _pointerGesture.column;
+        _debugLastHeaderReorderRawTargetDisplayIndex        = nextTargetDisplayIndex;
+        _debugLastHeaderReorderNormalizedTargetDisplayIndex = nextTargetDisplayIndex;
         Invalidate(host);
         return true;
     }
@@ -5887,20 +5877,22 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                 {
                     return true;
                 }
-                _resizeColumn          = hit.columnIndex;
-                _resizeOriginXDip      = point.x;
-                _resizeInitialWidthDip = _columnWidths[hit.columnIndex];
+                _pointerGesture.kind            = GridPointerGesture::Kind::ColumnResize;
+                _pointerGesture.column          = hit.columnIndex;
+                _pointerGesture.originXDip      = point.x;
+                _pointerGesture.initialWidthDip = _columnWidths[hit.columnIndex];
                 ++_debugHeaderResizeDownCount;
                 _debugLastResizeDeltaDip = 0.0f;
-                _debugLastResizeWidthDip = _resizeInitialWidthDip;
+                _debugLastResizeWidthDip = _pointerGesture.initialWidthDip;
                 return true;
             }
             break;
         case HitZone::Header:
             if (! rightButton)
             {
-                _pressedHeaderColumn     = hit.columnIndex;
-                _pressedHeaderOriginXDip = point.x;
+                _pointerGesture.kind       = GridPointerGesture::Kind::HeaderPress;
+                _pointerGesture.column     = hit.columnIndex;
+                _pointerGesture.originXDip = point.x;
                 Invalidate(host);
                 return true;
             }
@@ -6058,8 +6050,8 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                 }
                 if (hit.onScrollbarThumb)
                 {
-                    _dragVerticalThumb  = true;
-                    _dragThumbOffsetDip = point.y - thumb.top;
+                    _pointerGesture.kind = GridPointerGesture::Kind::VerticalThumbDrag;
+                    _dragThumbOffsetDip  = point.y - thumb.top;
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = true});
                     SyncScrollbarAnimation(host);
                     InvalidateScrollbar(host, false);
@@ -6094,7 +6086,7 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                 }
                 if (hit.onScrollbarThumb)
                 {
-                    _dragHorizontalThumb = true;
+                    _pointerGesture.kind = GridPointerGesture::Kind::HorizontalThumbDrag;
                     _dragThumbOffsetDip  = point.x - thumb.left;
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::HorizontalScrollbar, .onScrollbarThumb = true});
                     SyncScrollbarAnimation(host);
@@ -6128,15 +6120,8 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 
 void Grid::OnCaptureLost(ControlHost& host)
 {
-    const bool hadDrag =
-        _resizeColumn.has_value() || _dragVerticalThumb || _dragHorizontalThumb || _dragReorderColumn.has_value() || _pressedHeaderColumn.has_value();
-    _resizeColumn.reset();
-    _dragVerticalThumb   = false;
-    _dragHorizontalThumb = false;
-    _dragThumbOffsetDip  = 0.0f;
-    _dragReorderColumn.reset();
-    _pressedHeaderColumn.reset();
-    _pressedHeaderOriginXDip = 0.0f;
+    const bool hadDrag = _pointerGesture.IsActive();
+    CancelPointerGesture();
     UpdateScrollbarHotState(HitInfo{});
     SyncScrollbarAnimation(host);
     if (hadDrag)
@@ -6357,13 +6342,17 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
-    const bool hadThumbDrag = _dragVerticalThumb || _dragHorizontalThumb;
-    const bool hadDrag      = _resizeColumn.has_value() || _dragVerticalThumb || _dragHorizontalThumb || _dragReorderColumn.has_value();
-    _resizeColumn.reset();
-    _dragVerticalThumb       = false;
-    _dragHorizontalThumb     = false;
-    _dragThumbOffsetDip      = 0.0f;
-    _pressedHeaderOriginXDip = 0.0f;
+    const bool hadThumbDrag          = _pointerGesture.IsVerticalThumbDrag() || _pointerGesture.IsHorizontalThumbDrag();
+    const bool hadDrag               = _pointerGesture.IsDragActive();
+    const GridPointerGesture gesture = _pointerGesture;
+    if (gesture.IsColumnResize() || gesture.IsVerticalThumbDrag() || gesture.IsHorizontalThumbDrag() || rightButton)
+    {
+        CancelPointerGesture();
+    }
+    else
+    {
+        _dragThumbOffsetDip = 0.0f;
+    }
 
     if (rightButton)
     {
@@ -6388,17 +6377,16 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         InvalidateScrollbar(host, _verticalScrollDip != verticalStart || _horizontalScrollDip != horizontalStart);
     }
 
-    if (_dragReorderColumn)
+    if (gesture.IsHeaderReorder())
     {
         EnsureColumnWidths();
         if (! guard.IsCurrent())
         {
             return true;
         }
-        const size_t draggedColumn         = _dragReorderColumn.value();
-        const size_t rawTargetDisplayIndex = _dragReorderTargetDisplayIndex;
-        _dragReorderColumn.reset();
-        _pressedHeaderColumn.reset();
+        const size_t draggedColumn         = gesture.column;
+        const size_t rawTargetDisplayIndex = gesture.targetDisplayIndex;
+        CancelPointerGesture();
         Invalidate(host);
 
         if (draggedColumn < _columnDisplayIndexByModel.size() && ! _columnDisplayOrder.empty())
@@ -6433,10 +6421,10 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         return true;
     }
 
-    if (_pressedHeaderColumn)
+    if (gesture.IsHeaderPress())
     {
-        const size_t pressedColumn = _pressedHeaderColumn.value();
-        _pressedHeaderColumn.reset();
+        const size_t pressedColumn = gesture.column;
+        CancelPointerGesture();
         Invalidate(host);
         if (hit.zone == HitZone::Header && hit.columnIndex == pressedColumn)
         {
@@ -7042,7 +7030,7 @@ bool Grid::OnSelectAll(ControlHost& host)
 
 WindowHostCursorKind Grid::ResolveCursorKind(ControlHost& /*host*/, D2D1_POINT_2F pointDip) const noexcept
 {
-    if (_resizeColumn.has_value())
+    if (_pointerGesture.IsColumnResize())
     {
         return WindowHostCursorKind::HorizontalResize;
     }

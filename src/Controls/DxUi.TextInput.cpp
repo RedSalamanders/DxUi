@@ -967,7 +967,7 @@ void ControlHost::SyncTextInput(Control* control) noexcept
 {
     // Embedded composition imports synchronize privately. A public control edit is newer application/input
     // state and must not be undone by cancellation of the previous OS-service preview.
-    if (_embedded && _nativeTextInputImeComposing && control && control == _nativeTextInputControl)
+    if (_embedded && _imeSession.composing && control && control == _nativeTextInputControl)
     {
         try
         {
@@ -1515,10 +1515,10 @@ void TextField::SetPasswordRevealMode(PasswordRevealMode mode) noexcept
            Affects::Layout | Affects::Paint | Affects::SemanticState,
            [this]() noexcept
     {
-        const auto lifetime            = GetLifetimeToken();
-        _passwordRevealButtonHovered   = false;
-        _passwordRevealButtonPressed   = false;
-        _passwordRevealKeyboardFocused = false;
+        const auto lifetime                        = GetLifetimeToken();
+        _passwordRevealInteraction.hovered         = false;
+        _passwordRevealInteraction.pressed         = false;
+        _passwordRevealInteraction.keyboardFocused = false;
 
         if (_passwordRevealMode == PasswordRevealMode::Visible)
         {
@@ -1661,9 +1661,9 @@ bool TextField::InvokePasswordRevealButton(ControlHost& host)
         return false;
     }
 
-    _passwordRevealButtonHovered   = false;
-    _passwordRevealButtonPressed   = false;
-    _passwordRevealKeyboardFocused = false;
+    _passwordRevealInteraction.hovered         = false;
+    _passwordRevealInteraction.pressed         = false;
+    _passwordRevealInteraction.keyboardFocused = false;
     if (_passwordRevealState == PasswordRevealState::Visible)
     {
         RemaskPasswordReveal();
@@ -1782,9 +1782,9 @@ void TextField::SetReadOnly(bool readOnly) noexcept
         const auto lifetime = GetLifetimeToken();
         if (_readOnly)
         {
-            _passwordRevealButtonHovered   = false;
-            _passwordRevealButtonPressed   = false;
-            _passwordRevealKeyboardFocused = false;
+            _passwordRevealInteraction.hovered         = false;
+            _passwordRevealInteraction.pressed         = false;
+            _passwordRevealInteraction.keyboardFocused = false;
             RemaskPasswordReveal();
             if (lifetime.expired())
                 return;
@@ -2120,18 +2120,18 @@ void TextField::Paint(ControlHost& host) const
     if (IsPasswordRevealButtonVisible())
     {
         const D2D1_RECT_F revealRect = GetPasswordRevealButtonRect();
-        if (_passwordRevealButtonHovered || _passwordRevealButtonPressed || _passwordRevealKeyboardFocused)
+        if (_passwordRevealInteraction.hovered || _passwordRevealInteraction.pressed || _passwordRevealInteraction.keyboardFocused)
         {
             const D2D1_ROUNDED_RECT hoverBg =
                 D2D1::RoundedRect(D2D1::RectF(revealRect.left + 4.0f, revealRect.top + 4.0f, revealRect.right - 4.0f, revealRect.bottom - 4.0f), 4.0f, 4.0f);
             auto* dc = host.GetDeviceContext();
-            if (auto* brush = dc ? host.GetSolidBrush(_passwordRevealButtonPressed ? host.GetTheme().pressedFill : host.GetTheme().hoverFill) : nullptr)
+            if (auto* brush = dc ? host.GetSolidBrush(_passwordRevealInteraction.pressed ? host.GetTheme().pressedFill : host.GetTheme().hoverFill) : nullptr)
             {
                 dc->FillRoundedRectangle(&hoverBg, brush);
             }
         }
         DrawCenteredText(host, L"\xE7B3", revealRect, FontRole::Icon, style.text);
-        if (_passwordRevealKeyboardFocused)
+        if (_passwordRevealInteraction.keyboardFocused)
         {
             PaintFocusRing(host, D2D1::RectF(revealRect.left + 3.0f, revealRect.top + 3.0f, revealRect.right - 3.0f, revealRect.bottom - 3.0f), 4.0f);
         }
@@ -2199,10 +2199,10 @@ void TextField::OnFocusChanged(ControlHost& host, bool focused)
         _dragSelecting = false;
         ResetSingleLineSelectionClickSequence(_selectionClickSequence);
         _preferredMultilineXOffsetDip.reset();
-        _multilineWheelDeltaRemainder  = 0.0f;
-        _passwordRevealButtonHovered   = false;
-        _passwordRevealButtonPressed   = false;
-        _passwordRevealKeyboardFocused = false;
+        _multilineWheelDeltaRemainder              = 0.0f;
+        _passwordRevealInteraction.hovered         = false;
+        _passwordRevealInteraction.pressed         = false;
+        _passwordRevealInteraction.keyboardFocused = false;
         if (_onBlur)
         {
             const std::weak_ptr<int> lifetime = GetLifetimeToken();
@@ -2222,9 +2222,9 @@ void TextField::OnEnabledChanged(bool enabled) noexcept
 {
     if (! enabled)
     {
-        _passwordRevealButtonHovered   = false;
-        _passwordRevealButtonPressed   = false;
-        _passwordRevealKeyboardFocused = false;
+        _passwordRevealInteraction.hovered         = false;
+        _passwordRevealInteraction.pressed         = false;
+        _passwordRevealInteraction.keyboardFocused = false;
         RemaskPasswordReveal();
     }
     // A focused field disabled or enabled again: its caret stops blinking, or blinks again from now.
@@ -2253,10 +2253,10 @@ bool TextField::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     if (IsPasswordRevealButtonVisible() && PointInRect(GetPasswordRevealButtonRect(), point))
     {
         ResetSingleLineSelectionClickSequence(_selectionClickSequence);
-        _dragSelecting                 = false;
-        _passwordRevealKeyboardFocused = false;
-        _passwordRevealButtonHovered   = true;
-        _passwordRevealButtonPressed   = true;
+        _dragSelecting                             = false;
+        _passwordRevealInteraction.keyboardFocused = false;
+        _passwordRevealInteraction.hovered         = true;
+        _passwordRevealInteraction.pressed         = true;
         SetPasswordRevealState(PasswordRevealState::Visible);
         ResetCaretBlink(host);
         host.SyncTextInput(this);
@@ -2268,7 +2268,7 @@ bool TextField::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     {
         const auto lifetime = GetLifetimeToken();
         ResetSingleLineSelectionClickSequence(_selectionClickSequence);
-        _passwordRevealKeyboardFocused = false;
+        _passwordRevealInteraction.keyboardFocused = false;
         SetText({});
         if (lifetime.expired())
             return true;
@@ -2287,7 +2287,7 @@ bool TextField::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     {
         return true;
     }
-    _passwordRevealKeyboardFocused = false;
+    _passwordRevealInteraction.keyboardFocused = false;
     if (_masked && _maskLengthPolicy == PasswordMaskLengthPolicy::Concealed && _passwordRevealState != PasswordRevealState::Visible && ! _multiline)
     {
         ResetSingleLineSelectionClickSequence(_selectionClickSequence);
@@ -2421,18 +2421,18 @@ bool TextField::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool 
 bool TextField::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
 {
     const Failure::Scope failureScope;
-    const bool wasClearHovered   = _clearButtonHovered;
-    const bool wasRevealHovered  = _passwordRevealButtonHovered;
-    _clearButtonHovered          = IsClearButtonVisible() && PointInRect(GetClearButtonRect(), point);
-    _passwordRevealButtonHovered = IsPasswordRevealButtonVisible() && PointInRect(GetPasswordRevealButtonRect(), point);
-    if (_clearButtonHovered != wasClearHovered || _passwordRevealButtonHovered != wasRevealHovered)
+    const bool wasClearHovered         = _clearButtonHovered;
+    const bool wasRevealHovered        = _passwordRevealInteraction.hovered;
+    _clearButtonHovered                = IsClearButtonVisible() && PointInRect(GetClearButtonRect(), point);
+    _passwordRevealInteraction.hovered = IsPasswordRevealButtonVisible() && PointInRect(GetPasswordRevealButtonRect(), point);
+    if (_clearButtonHovered != wasClearHovered || _passwordRevealInteraction.hovered != wasRevealHovered)
     {
         Invalidate(host);
     }
 
     if (! _dragSelecting)
     {
-        return _clearButtonHovered || _passwordRevealButtonHovered || _passwordRevealButtonPressed;
+        return _clearButtonHovered || _passwordRevealInteraction.hovered || _passwordRevealInteraction.pressed;
     }
 
     const D2D1_RECT_F textRect         = GetTextRect();
@@ -2476,9 +2476,9 @@ bool TextField::OnMouseUp(ControlHost& host, D2D1_POINT_2F /*point*/, bool right
         return false;
     }
 
-    if (_passwordRevealButtonPressed)
+    if (_passwordRevealInteraction.pressed)
     {
-        _passwordRevealButtonPressed = false;
+        _passwordRevealInteraction.pressed = false;
         RemaskPasswordReveal();
         ResetCaretBlink(host);
         host.SyncTextInput(this);
@@ -2498,11 +2498,11 @@ bool TextField::OnMouseUp(ControlHost& host, D2D1_POINT_2F /*point*/, bool right
 void TextField::OnCaptureLost(ControlHost& host)
 {
     const Failure::Scope failureScope;
-    const bool hadRevealPress    = _passwordRevealButtonPressed;
-    const bool wasDragging       = _dragSelecting;
-    _dragSelecting               = false;
-    _passwordRevealButtonPressed = false;
-    _passwordRevealButtonHovered = false;
+    const bool hadRevealPress          = _passwordRevealInteraction.pressed;
+    const bool wasDragging             = _dragSelecting;
+    _dragSelecting                     = false;
+    _passwordRevealInteraction.pressed = false;
+    _passwordRevealInteraction.hovered = false;
 
     if (hadRevealPress)
     {
@@ -2621,8 +2621,8 @@ bool TextField::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 
     if (virtualKey == VK_ESCAPE && _masked && _passwordRevealState != PasswordRevealState::Hidden)
     {
-        _passwordRevealButtonPressed   = false;
-        _passwordRevealKeyboardFocused = false;
+        _passwordRevealInteraction.pressed         = false;
+        _passwordRevealInteraction.keyboardFocused = false;
         RemaskPasswordReveal();
         host.SyncTextInput(this);
         Invalidate(host);
@@ -2631,10 +2631,10 @@ bool TextField::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 
     if (virtualKey == VK_TAB && ! ModifiersContainAlt(modifiers) && ! ModifiersContainCtrl(modifiers))
     {
-        if (_passwordRevealKeyboardFocused)
+        if (_passwordRevealInteraction.keyboardFocused)
         {
-            _passwordRevealKeyboardFocused = false;
-            _passwordRevealButtonPressed   = false;
+            _passwordRevealInteraction.keyboardFocused = false;
+            _passwordRevealInteraction.pressed         = false;
             RemaskPasswordReveal();
             host.SyncTextInput(this);
             Invalidate(host);
@@ -2643,9 +2643,9 @@ bool TextField::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 
         if (! ModifiersContainShift(modifiers) && IsPasswordRevealButtonVisible())
         {
-            _passwordRevealKeyboardFocused = true;
-            _passwordRevealButtonPressed   = false;
-            _passwordRevealButtonHovered   = false;
+            _passwordRevealInteraction.keyboardFocused = true;
+            _passwordRevealInteraction.pressed         = false;
+            _passwordRevealInteraction.hovered         = false;
             Invalidate(host);
             return true;
         }
@@ -2653,10 +2653,10 @@ bool TextField::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         return false;
     }
 
-    if (_passwordRevealKeyboardFocused && (virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers) &&
+    if (_passwordRevealInteraction.keyboardFocused && (virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers) &&
         ! ModifiersContainCtrl(modifiers))
     {
-        _passwordRevealButtonPressed = true;
+        _passwordRevealInteraction.pressed = true;
         SetPasswordRevealState(PasswordRevealState::Visible);
         ResetCaretBlink(host);
         host.SyncTextInput(this);
@@ -3145,15 +3145,15 @@ bool TextField::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 bool TextField::OnKeyUp(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope failureScope;
-    if (! _passwordRevealKeyboardFocused || (virtualKey != VK_SPACE && virtualKey != VK_RETURN) || ModifiersContainAlt(modifiers) ||
+    if (! _passwordRevealInteraction.keyboardFocused || (virtualKey != VK_SPACE && virtualKey != VK_RETURN) || ModifiersContainAlt(modifiers) ||
         ModifiersContainCtrl(modifiers))
     {
         return false;
     }
 
-    if (_passwordRevealButtonPressed)
+    if (_passwordRevealInteraction.pressed)
     {
-        _passwordRevealButtonPressed = false;
+        _passwordRevealInteraction.pressed = false;
         RemaskPasswordReveal();
         ResetCaretBlink(host);
         host.SyncTextInput(this);
@@ -3174,7 +3174,7 @@ bool TextField::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
         return false;
     }
     ResetSingleLineSelectionClickSequence(_selectionClickSequence);
-    if (_passwordRevealKeyboardFocused && (ch == L' ' || ch == L'\r'))
+    if (_passwordRevealInteraction.keyboardFocused && (ch == L' ' || ch == L'\r'))
     {
         _pendingLeadSurrogate = 0;
         return true;
@@ -3691,7 +3691,7 @@ void TextField::FinishEditTransactionMetric() noexcept
 
 void TextField::RegenerateConcealedMaskEpoch() const noexcept
 {
-    _concealedMaskVisibleDotCountValid = false;
+    _concealedMask.valid = false;
 }
 
 size_t TextField::GetConcealedMaskVisibleDotCount(size_t exactCount) const noexcept
@@ -3699,21 +3699,18 @@ size_t TextField::GetConcealedMaskVisibleDotCount(size_t exactCount) const noexc
     const ConcealedMaskBucket bucket = GetConcealedMaskBucket(exactCount);
     if (bucket.displayBase == 0u)
     {
-        _concealedMaskVisibleDotCountValid = false;
-        _concealedMaskBucketStart          = 0u;
-        _concealedMaskBucketEnd            = 0u;
-        _concealedMaskVisibleDotCount      = 0u;
+        _concealedMask.ResetBucket();
         return 0u;
     }
 
-    if (_concealedMaskVisibleDotCountValid && exactCount >= _concealedMaskBucketStart && exactCount <= _concealedMaskBucketEnd)
+    if (_concealedMask.valid && exactCount >= _concealedMask.bucketStart && exactCount <= _concealedMask.bucketEnd)
     {
-        return _concealedMaskVisibleDotCount;
+        return _concealedMask.visibleDots;
     }
 
-    const size_t previousDotCount = _concealedMaskVisibleDotCount;
+    const size_t previousDotCount = _concealedMask.visibleDots;
     const size_t displaySpan      = std::max<size_t>(1u, bucket.displaySpan);
-    const uint64_t mixedEpoch     = (_concealedMaskEpoch * 1103515245ull) + 12345ull + (static_cast<uint64_t>(bucket.displayBase) * 2654435761ull);
+    const uint64_t mixedEpoch     = (_concealedMask.epoch * 1103515245ull) + 12345ull + (static_cast<uint64_t>(bucket.displayBase) * 2654435761ull);
     size_t displayOffset          = static_cast<size_t>(mixedEpoch % displaySpan);
     size_t dotCount               = bucket.displayBase + displayOffset;
     if (displaySpan > 1u && dotCount == previousDotCount)
@@ -3722,12 +3719,12 @@ size_t TextField::GetConcealedMaskVisibleDotCount(size_t exactCount) const noexc
         dotCount      = bucket.displayBase + displayOffset;
     }
 
-    ++_concealedMaskEpoch;
-    _concealedMaskBucketStart          = bucket.start;
-    _concealedMaskBucketEnd            = bucket.end;
-    _concealedMaskVisibleDotCount      = dotCount;
-    _concealedMaskVisibleDotCountValid = true;
-    return _concealedMaskVisibleDotCount;
+    ++_concealedMask.epoch;
+    _concealedMask.bucketStart = bucket.start;
+    _concealedMask.bucketEnd   = bucket.end;
+    _concealedMask.visibleDots = dotCount;
+    _concealedMask.valid       = true;
+    return _concealedMask.visibleDots;
 }
 
 void TextField::BreakDirectEditMerge() noexcept
