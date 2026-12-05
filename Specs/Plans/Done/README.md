@@ -4,6 +4,10 @@ Completed plans are history: they record sequencing, rationale, and evidence, ne
 added here, newest first, in the change that moves it to Done, as a bullet that links its title to its file and
 ends with an em dash and its outcome.
 
+## Completed scopes — 5 December 2026
+
+- [Ecosystem audit remediation](EcosystemAuditRemediation_2026-12-01.md) — `DX-01`–`DX-14` host DXGI factory isolation, paint/detach guards, allocation failure routing, UIA scroll/reveal geometry, hidden-ancestor & dispatcher lifetime guards, Rich Source/Grid/Markdown/trim fixes, API 6 verification, and full hosted native `x64` and `ARM64` `Qualify main Release` (`47510441293`) at `980cc94db`.
+
 ## Completed scopes — 4 December 2026
 
 - [PR #374 review and closeout](PR374Closeout_2026-12-03.md) — the 22-item delivery and correctness review, six native builds, the x64 suite and foreground matrix, and native x64 and ARM64 Release SDK qualification after the ARM64 corrections.
