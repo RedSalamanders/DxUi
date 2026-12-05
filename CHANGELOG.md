@@ -4,6 +4,17 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Archive [the DxUi ecosystem audit remediation plan](../Specs/Plans/Done/EcosystemAuditRemediation_2026-12-01.md) to `Specs/Plans/Done/` after passing hosted `Qualify main Release` across x64 and ARM64 (`regression`, `test-gate`, and `production`) at `980cc94dbf27a639487e97df48e1169bf4d1d56f` (`https://github.com/RedSalamanders/DxUi/actions/runs/47510441293`), and record the [qualification receipt](../Measurements/EcosystemAuditRemediation_2026-12-05/README.md).
+- Fix two qualification test regressions on `main` (`Qualify main Release` run `47397006247`):
+  - Update `TestScrollWhileGeometryHeld` in `Tests/Embedded/Embedded.Tests.AccessibilityBuildCost.h` to assert `DeferGeometryOnlyPublication` scroll coalescing (`0` updates inside the 100 ms `kGeometryPublicationIntervalMs` window and `1` incremental publication on settle) instead of the pre-DX-08 immediate scroll expectation.
+  - Update `TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect` in `Tests/Controls/Controls.Tests.PartialPresent.cpp` to assert native `WindowHost` whole-frame fallback (`work.presentsPartial == 0u && work.renders == 1u && work.presents == 1u`) instead of embedded-only `work.paintRegionRects`.
+- Remediate DxUi ecosystem audit findings DX-01 through DX-14 while keeping public API 6 signatures compatible:
+  - Scope DXGI `MakeWindowAssociation(topLevelHwnd, DXGI_MWA_NO_ALT_ENTER)` to refcounted per-top-level-HWND `IDXGIFactory2` instances, preserving usable chains on recoverable association refusal and routing device-loss HRESULTs to `recoverDeviceLoss` (DX-01).
+  - Guard all `GetSolidBrush` acquisitions and checked `DrawPartial` paths in `RichTextEditor::Paint` and audited paint helpers (DX-02), and enforce active paint-tree currency across panel/overlay/batch callbacks (`DX-09`).
+  - Document `frame.pixelsPainted` partial-plus-fallback accounting (DX-10), restore `WholeFrame::kShown` / full damage when hidden hosts drop deferred paced frames across `WM_SETREDRAW` or ancestor hiding (DX-11), and verify fatal `FailureCategory::Allocation` once-only probes (DX-12).
+  - Fix UIA `TextFieldPasswordRevealButton` `IsOffscreen` to follow clipped snapshot geometry (DX-07), coalesce `Scroll` snapshot geometry diffs for listening UIA clients (DX-08), yield hidden-through-ancestor tooltip scheduling cleanly, and protect `AnimationDispatcher` against re-entrant `Shutdown` plus QPC saturation (DX-03).
+  - Bound `RichSourceWindow` `Home`/`End` windows cleanly without altering caret/affinity semantics (DX-04), guard non-finite float setters, verify `MeasureCache` bounded retention, `TextEditHistory` reopen/merge bounds, SVG `CreateSvgDocument` DXGI device-loss propagation, and `Label::Paint` fallbacks while keeping Rich read-only snapshot handshakes separate (DX-05).
+  - Disable `Grid` glyph-run prefix truncation for RTL flow and trailing reorderable text (DX-13), replace raw `memcmp` clip-rect comparison with finite-aware equality and verify Markdown lookahead + `ClearCachedResources` counters (DX-14), and clarify SDK test status vs consumer pin support in API 6 upgrade docs (DX-06).
 - Correct retained accessibility snapshot byte counts on ARM64. The counter uses the alignment overhead charged by
   the target's standard allocator. The embedded Release regression compares the counter with the bytes released.
 - Archived the DxUi #374 closeout after passing native x64 and ARM64 Release regression and SDK qualification.
