@@ -1,0 +1,1 @@
+- Plan shared native Mermaid routing and layout recovery, transparent diagram export primitives, and source-backed rich editing improvements, with explicit RedTilde adoption gates.

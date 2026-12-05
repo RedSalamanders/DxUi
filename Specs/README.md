@@ -114,8 +114,9 @@ belong under `.build/`, never under `Specs/` or `docs/`.
 - `validate.ps1` runs the five `validate-*.ps1` validators and the tooling tests and reports every failure before
   it fails. Run the appropriate tests for code.
 - A separate HOLD consumer migration does not prevent completing an independently scoped extraction plan.
-- [Remaining work — 4 November 2026](Plans/WIP/RemainingWork_2026-11-04.md) is the single current execution plan.
-  Superseded planning records in Done retain their evidence and route unfinished items to that owner. An archived
+- [Remaining work — 4 November 2026](Plans/WIP/RemainingWork_2026-11-04.md) owns general execution and qualification.
+  The [WIP index](Plans/WIP/README.md) routes scoped initiatives to their own plans. Superseded planning records in
+  Done retain their evidence and route unfinished items to the appropriate owner. An archived
   SUPERSEDED record does not claim implementation or qualification; the consolidation ledger records every transfer.
 - Status labels do not establish qualification or authorize additional scope. Align an older current status label
   when its plan is updated; preserve dated historical status and evidence under their original identities.
