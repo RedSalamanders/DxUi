@@ -40,6 +40,11 @@ also passed with the two long connections using port corridors and the three Pai
 This confirms sample admission and routing geometry. Final renderer, performance and consumer qualification
 remain tracked below.
 
+The focused x64 Release `EditorControls` run `20261205T142655380Z-9312-de3ef1e3cf694526b719ddbf0cd49e5a`
+passed all four diagram routing, fit, exact-source refusal and export cases. The native source handoff
+for RedTilde is `dcf45a5f47d47d241cc4a7666fdc2381d0555d0f`. The follow-up test distinguishes
+each exact literal fence from the rich display's spacing between blocks.
+
 - [ ] Copy exact bodies and needed container context as standalone upstream fixtures, with provenance to the
   committed RedTilde sources. Keep the fixture runner independent of a sibling checkout. The consumer census
   covers 39 intended diagrams and 56 intended equations across 23 sample documents. A hidden 96-DPI WARP

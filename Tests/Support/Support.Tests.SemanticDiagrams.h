@@ -550,8 +550,20 @@ template <typename Prepare, typename Check> inline void Editor(RichTextEditor& e
     const auto batch = editor.GetAcknowledgedSemanticDocument(host);
     check(batch && batch->Diagnostics().size() == 2u && SemanticExtensionAccess::Diagrams(*batch).empty(),
           "all oversized diagrams retain local capacity diagnostics");
-    check(editor.GetText() == source + L"\n" + source && batch->Map().Display() == editor.GetText(),
-          "multiple oversized diagrams retain both complete literal fences");
+    const auto combined = editor.GetText();
+    check(combined == source + L"\n" + source, "batched fallback preserves the exact document");
+    for (const auto& issue : batch->Diagnostics())
+    {
+        check(issue.kind == SemanticDiagnosticKind::DiagramCapacity && issue.element < batch->Elements().size(),
+              "each refusal has a current source-backed owner");
+        const auto& owner = batch->Elements()[issue.element];
+        std::wstring buffer;
+        const auto display = batch->Map().DisplayText(owner.display, buffer);
+        check(owner.role == SemanticRole::Code && owner.source == issue.source &&
+                  std::wstring_view(combined).substr(owner.source.first, owner.source.last - owner.source.first).starts_with(source) &&
+                  display.starts_with(source),
+              "each oversized diagram retains its complete literal fence");
+    }
     const auto settledBatch = editor.DebugGetState().semanticPreparationAdvances;
     prepare(50u);
     check(editor.DebugGetState().semanticPreparationAdvances == settledBatch, "the settled batch has no repeated fallback preparation");
