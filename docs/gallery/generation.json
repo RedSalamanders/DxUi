@@ -1,6 +1,6 @@
 {
   "command": "gallery.ps1 -PublishDocs",
-  "sourceCommit": "ab5fbfc4a52e9f122775ee41854637c26e223809",
+  "sourceCommit": "c566e52dc0c349203fe4fc3050a0142e5957f106",
   "sourceDirty": false,
   "configuration": "Release",
   "platform": "x64",
@@ -8,28 +8,28 @@
   "controlCount": 35,
   "images": [
     {
-      "sha256": "86D2FE80791134ABFF1B352051CF471AEC0F88ADAADB6B1BC743EAC0373B1240",
-      "file": "embedded-controls.png"
+      "file": "embedded-controls.png",
+      "sha256": "86D2FE80791134ABFF1B352051CF471AEC0F88ADAADB6B1BC743EAC0373B1240"
     },
     {
-      "sha256": "330823CA1E6ADD111FC6785D40370878E22FC427995C3A24B57EE5ED94798FFF",
-      "file": "theme-controls-dark.png"
+      "file": "theme-controls-dark.png",
+      "sha256": "F82D9F909B7EE8C3ADD09D681CEF32F0F498044682DE7781E4C3D1A5EB8CABA6"
     },
     {
-      "sha256": "67D8D18D64B3C2E08B1ACC8BD593C33F70159E6FCD260F4D3EDF7B7FBD8C4929",
-      "file": "theme-controls-high-contrast.png"
+      "file": "theme-controls-high-contrast.png",
+      "sha256": "03C1522CC8584E8D66B98E86506E95E6A01A483B6838E466682BB89C78C3F61C"
     },
     {
-      "sha256": "C11571A729B89E699FF48DF06209B84F85862CD3B6DADAEC8D56FE66E1BD1915",
-      "file": "theme-controls-light.png"
+      "file": "theme-controls-light.png",
+      "sha256": "84CB4CEA8A286F1E269C467F63870DD325E02E3FB0C49BB2AF395B9DBBA9F92E"
     },
     {
-      "sha256": "FC715DBF4BD0716E67679F38FB8476A9EFC8440FC4143A58AB4285389FA3B518",
-      "file": "theme-controls-rainbow-dark.png"
+      "file": "theme-controls-rainbow-dark.png",
+      "sha256": "E810785FAA3E1976FA40A61DB761239C0AB0B027FD8CA5E3CDDC42ABEC89FF4D"
     },
     {
-      "sha256": "B4A0C23038E3EE1CEE8C64F32AD6D3F6C9FE225D6B44D8879CEFB74FD7B72B1E",
-      "file": "theme-controls-rainbow-light.png"
+      "file": "theme-controls-rainbow-light.png",
+      "sha256": "D65ECA43FFE4813396F53DE7148972E4442D8CC1EF97BA454F65EE6A13C8347A"
     }
   ]
 }
