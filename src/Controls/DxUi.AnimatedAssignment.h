@@ -42,7 +42,11 @@ namespace DxUi::Detail
     return IsFiniteColor(ToMotionRgba(color));
 }
 
-// One animated scalar: exactly one MotionValue (24 bytes).
+// One animated scalar: one MotionValue and the instant it lands (32 bytes). The landing instant is computed once per retarget
+// (a spring's settle solve), as MotionColor keeps its own, so a frame of a moving field (its paint read, its Advance, its wake
+// and its fold into StateAnimatedMotion) solves nothing: below that instant a spring is sampled by its closed form
+// (MotionValue::SampleUnlanded), at it the field lands on its target. A timed motion's end is arithmetic and is sampled as
+// the core samples it.
 class AnimatedFloat final
 {
 public:
@@ -54,7 +58,18 @@ public:
     // The value at the host's animation clock; at rest exactly the target.
     [[nodiscard]] float Value(const ControlHost& host) const noexcept
     {
-        return _motion.SampleAt(AnimationClockUs(host.GetAnimationTickMs())).value;
+        return Sample(AnimationClockUs(host.GetAnimationTickMs())).value;
+    }
+    // The value and velocity at nowUs: what MotionValue::SampleAt gives, with no settle solve.
+    [[nodiscard]] MotionSample Sample(uint64_t nowUs) const noexcept
+    {
+        if (_motion.IsAtRest())
+            return MotionSample{_motion.Target(), 0.0f};
+        if (! IsSpring())
+            return _motion.SampleAt(nowUs);
+        if (nowUs >= _settleUs)
+            return MotionSample{_motion.Target(), 0.0f};
+        return _motion.SampleUnlanded(nowUs);
     }
     [[nodiscard]] float Target() const noexcept
     {
@@ -71,28 +86,54 @@ public:
     void Snap(float value) noexcept
     {
         _motion.Snap(value);
+        _settleUs = 0u;
     }
     // At rest on its target.
     void Land() noexcept
     {
-        _motion.Snap(_motion.Target());
+        Snap(_motion.Target());
     }
-    // Toward `target` under `token`, value and velocity continuous; a change of token carries the motion's state across.
+    // Toward `target` under `token`, value and velocity continuous; a change of token carries the motion's state across. A
+    // field retargeted at or after its landing instant, before an Advance landed it, lands first and starts from rest (unless
+    // its motion started at this very instant: the same-instant rule).
     void Retarget(float target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept
     {
-        _motion.Retarget(target, nowUs, policy, token);
+        if (! _motion.IsAtRest() && nowUs >= _settleUs && nowUs > _motion.StartUs())
+            LandAtEnd(nowUs, policy);
+        // Below its landing instant a spring's unlanded state is its sample: RetargetUnlanded continues from it with no solve,
+        // and the one settle solve of the retarget is the new landing instant.
+        _motion.RetargetUnlanded(target, nowUs, policy, token);
+        _settleUs = _motion.IsAtRest() ? 0u : _motion.SettleUs();
     }
+    // Lands the field once nowUs reaches its landing instant (or at once under reduced motion); returns whether it still moves.
     bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
     {
-        return _motion.Advance(nowUs, policy);
+        if (_motion.IsAtRest())
+            return false;
+        if (! policy.ShouldAnimate() || nowUs >= _settleUs)
+        {
+            LandAtEnd(nowUs, policy);
+            return false;
+        }
+        return true;
     }
+    // MotionValue::NextWake, with no settle solve.
     [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept
     {
-        return _motion.NextWake(nowUs);
+        if (_motion.IsAtRest())
+            return MotionWake{};
+        if (! IsSpring())
+            return _motion.NextWake(nowUs);
+        if (nowUs < _motion.StartUs())
+            return MotionWake{MotionWake::Kind::Deadline, _motion.StartUs()};
+        if (nowUs >= _settleUs)
+            return MotionWake{MotionWake::Kind::Deadline, nowUs}; // due now: it lands
+        return MotionWake{MotionWake::Kind::Frame, 0u};
     }
+    // The instant the field lands (UINT64_MAX for a loop); 0 at rest.
     [[nodiscard]] uint64_t SettleUs() const noexcept
     {
-        return _motion.IsAtRest() ? 0u : _motion.SettleUs();
+        return _motion.IsAtRest() ? 0u : _settleUs;
     }
     // A field has no delay: a motion that starts after now belongs to a clock that went back.
     [[nodiscard]] bool StartsAfter(uint64_t nowUs) const noexcept
@@ -101,14 +142,29 @@ public:
     }
 
 private:
-    MotionValue _motion{};
-};
-static_assert(sizeof(AnimatedFloat) == sizeof(MotionValue), "an animated scalar costs one MotionValue");
+    [[nodiscard]] bool IsSpring() const noexcept
+    {
+        return GetMotionSpec(_motion.Token()).IsSpring();
+    }
+    // At rest where the motion ends: a spring on its target (no solve), a timed motion as the core lands it (arithmetic).
+    void LandAtEnd(uint64_t nowUs, const MotionPolicy& policy) noexcept
+    {
+        if (IsSpring())
+            _motion.Snap(_motion.Target());
+        else if (_motion.Advance((std::max)(nowUs, _settleUs), policy))
+            _motion.Snap(_motion.Target()); // not reached: the landing instant is the core's own
+        _settleUs = 0u;
+    }
 
-// One animated color: a MotionColor (four premultiplied channels, the exact target, its landing instant and the space; 128
-// bytes). Value returns the straight color a brush takes, the channels divided back by alpha. The space is chosen when the
-// color starts from rest and kept while it moves (MotionColor): a near pair in flight retargeted to a far color finishes in
-// premultiplied sRGB, as BlendColor does.
+    MotionValue _motion{};
+    uint64_t _settleUs = 0u; // the instant the motion lands, while it moves (UINT64_MAX for a loop)
+};
+static_assert(sizeof(AnimatedFloat) <= 32u, "an animated scalar costs one MotionValue and its landing instant");
+
+// One animated color: a MotionColor (four premultiplied channels, the exact target, the color it last started from rest at,
+// its landing instant and the space; 144 bytes). Value returns the straight color a brush takes, the channels divided back by
+// alpha. The space is chosen when the color starts from rest and kept while it moves (MotionColor): a near pair in flight
+// retargeted to a far color finishes in premultiplied sRGB, as BlendColor does.
 class AnimatedColor final
 {
 public:
@@ -196,6 +252,10 @@ template <typename... Fields> [[nodiscard]] bool AnyAnimated(const Fields&... fi
 // frame's transition brushes set to its value (TransitionBrushScope::ScratchBrush), never kept beyond the draw. Drawing an
 // in-between color through the keyed brushes (GetSolidBrush, DrawRoundedRect and the like) adds a brush-cache entry for each
 // new color, about one allocation a frame, even inside a TransitionBrushScope (measured over FX11).
+// Fetch, then draw at once: a frame has 64 transition brushes (ControlHost::kTransitionBrushLimit), each request of the frame
+// taking one no earlier request took; past them every request returns the one shared fallback brush set to its color, so a
+// Paint that fetched two moving colors' brushes before drawing with either would draw both in the second color. Each such
+// request is counted (WorkCounters frame.transitionBrushFallbacks).
 [[nodiscard]] inline ID2D1SolidColorBrush* AnimatedBrush(const ControlHost& host, const AnimatedColor& field)
 {
     if (field.IsAtRest())
@@ -225,24 +285,26 @@ namespace AnimatedAssignmentDetail
 // Asks `host` for what the fields need next and returns whether that is the next frame. Frames go through the motion
 // schedule (MotionScheduleAccess::Request with the fields' settle tick, kMotionLoop for a loop), so the host holds them
 // while the control cannot be seen. A field that only waits for a deadline (a steps curve between jumps, or due now to land)
-// asks for one tick then (RequestAnimationAt, the due time rounded up to the host's millisecond), unless its class states its
-// motion: a plain request would untag that class's motion request (W3.4: unknown work is never held), so a stated class asks
-// for tagged frames instead.
+// asks for one tick then, the due time rounded up to the host's millisecond (MotionScheduleAccess::RequestAt): a tagged
+// deadline on a class that states its motion, held while unseen like its frames (a loop then wakes nothing, a finite motion
+// wakes once when it settles, so a held control still lands), and a plain RequestAnimationAt on any other class. So a steps
+// field is ticked, and its control repainted, only at its jumps, whatever the class.
 template <typename... Fields> bool RequestWake(ControlHost& host, const Control& control, uint64_t nowUs, const Fields&... fields) noexcept
 {
     MotionWake wake{};
     ((wake = Earlier(wake, fields.NextWake(nowUs))), ...);
     if (wake.kind == MotionWake::Kind::None)
         return false;
-    if (MotionScheduleAccess::Facts stated; wake.kind == MotionWake::Kind::Deadline && ! MotionScheduleAccess::State(host, control, stated))
-    {
-        host.RequestAnimationAt(control, (wake.dueUs + 999u) / 1'000u);
-        return false;
-    }
     bool loop             = false;
     uint64_t settleTickMs = 0u;
     StateAnimatedMotion(loop, settleTickMs, fields...);
-    MotionScheduleAccess::Request(host, control, loop ? kMotionLoop : (std::max)(settleTickMs, host.GetAnimationTickMs()));
+    const uint64_t settle = loop ? kMotionLoop : (std::max)(settleTickMs, host.GetAnimationTickMs());
+    if (wake.kind == MotionWake::Kind::Deadline)
+    {
+        MotionScheduleAccess::RequestAt(host, control, (wake.dueUs + 999u) / 1'000u, settle);
+        return false;
+    }
+    MotionScheduleAccess::Request(host, control, settle);
     return true;
 }
 } // namespace AnimatedAssignmentDetail
@@ -250,7 +312,8 @@ template <typename... Fields> bool RequestWake(ControlHost& host, const Control&
 // Control::Assign for an animated field.
 // - An equal target (AssignEquality::Same against the field's target) is no change: it returns false and routes nothing, so a
 //   motion in flight keeps its velocity; a field in flight asks for its wake again (its request may have been dropped when
-//   the control moved to another host).
+//   the control moved to another host). One whose motion started on a clock ahead of the host's lands on that target
+//   instead, routes `affects` once and returns true.
 // - A target with a non-finite component changes nothing at rest (false); a field in flight lands on its last finite target
 //   once (routes `affects`, true).
 // - A changed target retargets the field's motion under `token` from its current value and velocity, routes `affects` once
@@ -273,9 +336,18 @@ bool AssignAnimated(Control& control, Field& field, const Target& target, Motion
     }
     if (AssignEquality::Same(field.Target(), target))
     {
-        if (host && ! field.IsAtRest())
-            static_cast<void>(AnimatedAssignmentDetail::RequestWake(*host, control, AnimationClockUs(host->GetAnimationTickMs()), field));
-        return false;
+        if (! host || field.IsAtRest())
+            return false;
+        const uint64_t nowUs = AnimationClockUs(host->GetAnimationTickMs());
+        if (! field.StartsAfter(nowUs))
+        {
+            static_cast<void>(AnimatedAssignmentDetail::RequestWake(*host, control, nowUs, field));
+            return false;
+        }
+        // Its motion started on a clock ahead of this host's: it lands on that target now (it showed its start meanwhile).
+        field.Land();
+        AssignAccess::Route(control, affects);
+        return true;
     }
     if (! host)
     {
