@@ -460,7 +460,9 @@ timer callback defers window destruction until the callback returns; no private 
 
 DxUi prepares content on the host's owner thread and creates no worker for it. An application that already runs a thread pool may lend it to a host,
 exactly as it lends the device: `host.SetWorkScheduler(scheduler)` on an embedded view's `Controls()` or on a native
-`ControlHost`, from the host's owner thread (a call from another thread is refused). `DXUI_HAS_WORK_SCHEDULER` marks
+`ControlHost`, from the host's owner thread (once the host has one, a call from another thread is refused; before a
+window host's `Attach`, after its `Detach`, or before an embedded view's first `Attach`, any thread may set it, ordered
+before the attachment by the application). `DXUI_HAS_WORK_SCHEDULER` marks
 headers that have it. Without a scheduler (the default, and after `SetWorkScheduler(nullptr)`) a `RichTextEditor` keeps
 slicing its Markdown parse and semantic build cooperatively on the owner thread, as before.
 
@@ -491,19 +493,29 @@ The contract for a scheduler:
 - `Execute` may run on any thread, at most once; it touches only the item's own CPU objects (no device, no DirectWrite,
   no control). `Complete` must run on the host's owner thread, exactly once, after `Execute` returned or instead of it: an
   item completed without `Execute` is dropped and its work is done on the owner thread at the next preparation.
-- Complete every accepted item, or replace or remove the scheduler. A scheduler that never runs an item leaves that
-  editor waiting: the view withholds the editor's new content and asks for no further preparation until the item
-  completes, an edit, or a scheduler change. `SetWorkScheduler` with another scheduler or `nullptr` (also from inside
-  `Submit`) takes back every item that has not started or has executed and resumes the waiting editors on the owner; a
-  running item finishes alone and its result is discarded.
-- An item may outlive its editor and its host: it owns everything `Execute` reads, and its `Complete` after the editor
-  is gone does nothing. A scheduler destroyed with items it never ran frees them without calling them.
+- Complete every accepted item, or replace or remove the scheduler. A scheduler that never runs an item holds the whole
+  host's frame (see below) until the scheduler is replaced or removed; an edit does not end it, because the new
+  request's leftover work goes to the same scheduler. `SetWorkScheduler` with another scheduler or `nullptr` (also from
+  inside `Submit`) takes back every item that has not started or has executed and resumes the waiting editors on the
+  owner; a running item finishes alone and its result is discarded.
+- The host keeps its own reference to every item it submitted until the item comes back, so a scheduler that lets go of
+  an item without calling it frees nothing while the host waits for it. An item may outlive its editor and its host: it
+  owns everything `Execute` reads, and its `Complete` after the editor is gone does nothing but release the item's work
+  on the owner thread.
+- `Execute` runs DxUi's Markdown parse and semantic build steps on your thread inside DxUi's failure scope, as any call
+  to them does: your registered failure services are entered from that thread, and `UnregisterModule` reports busy while
+  a step runs. The parser, builder and the objects they share with you (accessibility labels, an adopted syntax's owner,
+  with any deleter you gave them) are released on the owner thread, never on yours, as long as you keep this contract.
 
-While an item is away the editor shows what it last published, and an embedded `Prepare` returns `S_FALSE` without a
-frame, with `NeedsPreparation` false: text and keyboard input stay open on the source and edits are accepted, pointer
-input waits for the frame, and a gesture captured over the editor is cancelled, as while a cooperative preparation
-continues. The completion asks for a turn as a cooperative continuation does (`requestPreparation` on an embedded view, a
-continuation frame on a window host). A result is published only at the next preparation and only when it was computed
+Waiting holds the whole host's frame. While an item is away the host presents no new frame, as during a cooperative
+preparation, for as long as the scheduler takes: a window host does not paint the frame, and an embedded view's `Prepare`
+returns `S_FALSE`. Meanwhile the last frame stays, text and keyboard input stay open, and edits are accepted. An item that
+is never completed holds the frame until the scheduler is replaced or removed. An embedded view also reports
+`NeedsPreparation` false, refuses pointer input and cancels a gesture captured over the waiting editor, as while a
+cooperative preparation continues. The completion asks for a turn as that host's cooperative continuation does: an
+embedded view calls `requestPreparation`, with no whole repaint and no UI Automation invalidation of its own; a window host
+invalidates for a continuation frame, which repaints the whole window and raises an undeclared UI Automation invalidation,
+as every window host continuation does. A result is published only at the next preparation and only when it was computed
 for the current text: an edit while an item is pending or running withdraws or cancels it
 ([contract](../Specs/Core/Core_PerformanceAndResources.md#borrowed-scheduler)).
 ## Device recovery and ownership

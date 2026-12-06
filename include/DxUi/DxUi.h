@@ -7119,14 +7119,19 @@ private:
 // image requests and decodes them where it chooses); the library decodes nothing. Without a scheduler every host keeps its
 // cooperative owner-thread slicing, unchanged.
 //
-// While an item holds a control's work the host waits. A waiting view withholds that control's new content as it does while a
-// cooperative preparation continues: the last painted frame stays, an embedded view refuses pointer input and a gesture
-// captured over the control is cancelled, text and keyboard input stay open on the source, and edits are accepted (an edit cancels the item: an unstarted one
-// is taken back at once, a running one stops at its next step and its result is discarded). It does not ask for a turn of its own: an embedded view's
-// NeedsPreparation is false until something else changes or the item completes, and a window host schedules no frame for it. The item's Complete asks for the
-// turn, as a cooperative continuation does (no whole repaint or UI Automation invalidation of its own). The application must therefore complete every accepted
-// item, or replace or remove the scheduler; until it does, that control's new content never appears. A one-character edit is prepared in its first slice and
-// submits nothing; a request larger than its first slice takes one round trip for the rest of its parse and one for the rest of its build.
+// Waiting holds the whole host's frame. While an item is away the host presents no new frame, as during a cooperative
+// preparation, for as long as the scheduler takes: a window host does not paint the frame, and an embedded view's Prepare
+// returns S_FALSE. Meanwhile the last frame stays, text and keyboard input stay open, and edits are accepted. An item that is
+// never completed holds the frame until the scheduler is replaced or removed. (An embedded view also refuses pointer input
+// and cancels a gesture captured over the waiting control, as while a cooperative preparation continues. An edit cancels the
+// item: an unstarted one is taken back at once, a running one stops at its next step and its result is discarded; the new
+// request's own leftover work goes to the same scheduler.) The host asks for no turn of its own while it waits: an embedded
+// view's NeedsPreparation is false until something else changes or the item completes, and a window host schedules no frame
+// for it. The item's Complete asks for the turn as that host's cooperative continuation does: an embedded view calls
+// requestPreparation, with no whole repaint and no UI Automation invalidation of its own; a window host invalidates for a
+// continuation frame, which repaints the whole window and raises an undeclared UI Automation invalidation, as every window
+// host continuation does. A one-character edit is prepared in its first slice and submits nothing; a request larger than its
+// first slice takes one round trip for the rest of its parse and one for the rest of its build.
 //
 // A work item reads and writes only state it owns. Execute does the work, on any thread, at most once, and never touches a
 // host, a control, Direct2D, Direct3D, DirectWrite or UI Automation. Complete returns the item to its host: it is called
@@ -7145,9 +7150,10 @@ public:
 // The application's scheduler. Submit is called on the host's UI thread during a preparation, and returns at once. S_OK
 // accepts the item (the scheduler then owns its Execute and Complete calls as WorkItem says); any failure refuses it, the
 // scheduler never calls it, and the host does that work cooperatively. Submit may run the item synchronously, Execute and
-// even Complete, before it returns. A scheduler that never completes an accepted item leaves its control waiting: the host
-// withholds that control's new content, as it does while a cooperative preparation continues, but asks for no further
-// turn; replacing or removing the scheduler (SetWorkScheduler) gives the work back to the host.
+// even Complete, before it returns. A scheduler that never completes an accepted item holds the whole host's frame (see
+// "Waiting" above) and the host asks for no further turn; replacing or removing the scheduler (SetWorkScheduler) gives the
+// work back to the host. The host keeps its own reference to every item it submitted until the item comes back: a scheduler
+// that lets go of an item without calling it frees nothing while the host waits for it.
 class IWorkScheduler
 {
 public:
@@ -7354,8 +7360,10 @@ public:
     [[nodiscard]] uint64_t GetResourceGeneration() const noexcept;
     [[nodiscard]] bool HasPendingContentPreparation() const noexcept;
     // W10.2: the application's scheduler this host hands the Markdown parse and semantic build to after a request's first slice
-    // (IWorkScheduler), or null (the default) for cooperative owner-thread preparation. UI thread only: a call from another
-    // thread is refused and reported (Debug::Error). It may be called from inside Submit. Replacing or removing it gives every outstanding item's work
+    // (IWorkScheduler), or null (the default) for cooperative owner-thread preparation. Owner thread only once the host has
+    // one: a call from another thread is refused and reported (Debug::Error). A host without an owner thread (a window host
+    // before Attach or after Detach, an embedded view before its first Attach) accepts the call from any thread; the
+    // application then orders it before the attachment. It may be called from inside Submit. Replacing or removing it gives every outstanding item's work
     // back to the host: its controls prepare that work again, through the new scheduler or cooperatively, and an outstanding
     // item's later completion publishes nothing. An embedded host sets it through EmbeddedHost::Controls().
     void SetWorkScheduler(std::shared_ptr<IWorkScheduler> scheduler) noexcept;

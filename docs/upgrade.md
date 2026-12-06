@@ -98,8 +98,10 @@ Additive; no code change is needed. `DXUI_HAS_WORK_SCHEDULER` marks headers with
 `DxUi::WorkItem` and `ControlHost::SetWorkScheduler`/`GetWorkScheduler`. An application that owns a thread pool may lend
 it to a host so a `RichTextEditor` hands the rest of its Markdown parse and semantic build, after each request's first
 slice on the owner thread, to work items; text layout stays on the owner thread and DxUi itself still creates no worker
-for it. Without a scheduler nothing changes. See
-[hosting](hosting.md#borrowed-work-scheduler) for the contract. `ControlHost` gains two data members, so rebuild against
+for it. Without a scheduler preparation stays cooperative on the owner thread as before, with one change that applies to
+every embedded view: `PrepareInteraction` no longer closes text input for pending content (it keeps the state and
+withdraws only an interaction layout it cannot acknowledge), which restores the behaviour from before pull request 388.
+See [hosting](hosting.md#borrowed-work-scheduler) for the contract. `ControlHost` gains two data members, so rebuild against
 the same headers and library.
 ### One user-settings call
 
