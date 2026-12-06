@@ -1,8 +1,9 @@
 #pragma once
 // Touch and pen contacts on the EmbeddedHost (plan W5.8; Specs/UI/UI_InputAndAccessibility.md, "Touch and pen contacts"):
 // DispatchPointer carries the pointer's identity and kind (PointerEvent::pointer, API revision 6) to the control that
-// handles it, two contacts down at once keep separate capture, a canceled contact ends only itself, and a touch under a pen
-// in range is rejected. Included once, from Embedded.Tests.Embedded.cpp (GraphicsFixture, Check, Hr, StoppedTestClock).
+// handles it, two contacts down at once keep separate capture, a canceled contact ends only itself, a Cancel naming no contact
+// leaves a secondary contact alone, pointer id 0 is never tracked, the barrel button is decided at the press, and a touch
+// under a pen in range is rejected. Included once, from Embedded.Tests.Embedded.cpp (GraphicsFixture, Check, Hr, StoppedTestClock).
 #include "Support.Tests.PointerContacts.h"
 
 #include <memory>
@@ -163,10 +164,81 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedTouchUnderAHoveringP
     Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "as a click");
 }
 
+// Review finding 9: a Cancel that names no contact (the application's WM_CANCELMODE or its own capture loss) ends the mouse's
+// and the primary contact's gesture only; a live secondary contact keeps its own.
+__declspec(noinline) inline void TestPointerContactsEmbeddedCancelWithoutAContactKeepsTheSecondary(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "the first contact presses the upper control");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, ContactScene::Touch(2u)), "the second presses the lower control");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Cancel, 0.0f, 0.0f}), "the application cancels without naming a contact");
+    Check(scene.upperLog.captureLost == 1u && host.GetCapturedControl() == nullptr, "the primary contact's gesture ends");
+    Check(scene.lowerLog.captureLost == 0u && DxUi::PointerContactAccess::ContactCapture(host, 2u) == scene.lower,
+          "W5.8 finding 9: the live secondary contact keeps its gesture");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, ContactScene::Touch(2u)), "and lifts");
+    Check(scene.lowerLog.up == 1u, "as a click");
+}
+
+// Review finding 10: pointer id 0 names no contact: a touch or pen event without an id is never tracked, so it can neither
+// hold a slot of its own nor reject a touch, and it acts as the mouse does.
+__declspec(noinline) inline void TestPointerContactsEmbeddedPointerIdZeroIsNeverTracked(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    const DxUi::PointerDetails anonymousPen{.device = DxUi::PointerDevice::Pen, .id = 0u};
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 150.0f, 230.0f, anonymousPen));
+    Check(DxUi::PointerContactAccess::TrackedContacts(host) == 0u, "W5.8 finding 10: a pen with no id is never tracked");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(6u)), "so it rejects no touch");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(6u)), "which lifts");
+    Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "as a click");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Leave, 40.0f, 40.0f, ContactScene::Touch(6u)));
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, ContactScene::Touch(0u)), "a touch with no id presses");
+    Check(DxUi::PointerContactAccess::TrackedContacts(host) == 0u && host.GetCapturedControl() == scene.lower, "untracked, as the mouse");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, ContactScene::Touch(0u)), "and lifts");
+    Check(scene.lowerLog.up == 1u && DxUi::PointerContactAccess::TrackedContacts(host) == 0u, "as a click, leaving nothing tracked");
+}
+
+// Review finding 8, embedded: the pen's barrel button is the secondary button for a primary contact as for a secondary one,
+// decided at the press and kept to the release, and the keys a control reads are built the same way for both roles.
+__declspec(noinline) inline void TestPointerContactsEmbeddedButtonIsDecidedAtThePress(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::PointerDetails barrel{.device = DxUi::PointerDevice::Pen, .id = 4u, .pressure = 0.5f, .confident = true, .barrel = true};
+    DxUi::PointerDetails released = barrel;
+    released.barrel               = false;
+    const auto dispatch           = [&](DxUi::PointerAction action, float x, float y, const DxUi::PointerDetails& pointer)
+    {
+        DxUi::PointerEvent event{action, x, y, MK_SHIFT};
+        event.pointer = pointer;
+        return scene.view.DispatchPointer(event);
+    };
+    Check(dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, barrel), "a primary pen presses with its barrel button");
+    Check(scene.upperLog.rightDown == 1u && scene.upperLog.down == 0u, "W5.8 finding 8: the primary press is the secondary button");
+    Check(dispatch(DxUi::PointerAction::Move, 44.0f, 40.0f, released), "moves with the barrel released");
+    Check(dispatch(DxUi::PointerAction::Up, 44.0f, 40.0f, released), "and lifts");
+    Check(scene.upperLog.rightUp == 1u && scene.upperLog.up == 0u, "the release keeps the button of the press");
+    const UINT primaryDown = scene.upperLog.downModifiers;
+    const UINT primaryMove = scene.upperLog.moveModifiers;
+    Check((primaryMove & MK_RBUTTON) != 0u && (primaryMove & MK_SHIFT) != 0u, "its moves carry that button and the application's keys");
+    static_cast<void>(dispatch(DxUi::PointerAction::Leave, 44.0f, 40.0f, released));
+
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 20.0f, ContactScene::Touch(1u)), "a finger presses the upper control");
+    Check(dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, barrel), "a secondary pen presses with its barrel button");
+    Check(dispatch(DxUi::PointerAction::Move, 44.0f, 150.0f, released), "moves with the barrel released");
+    Check(dispatch(DxUi::PointerAction::Up, 44.0f, 150.0f, released), "and lifts");
+    Check(scene.lowerLog.rightDown == 1u && scene.lowerLog.rightUp == 1u && scene.lowerLog.up == 0u, "the secondary pen keeps the button of its press");
+    Check(scene.lowerLog.downModifiers == primaryDown && scene.lowerLog.moveModifiers == primaryMove,
+          "W5.8 finding 8: a secondary contact's keys are built as a primary contact's");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestPointerContactsEmbeddedDispatchRoundTripsIdentityAndKind(gpu);
     TestPointerContactsEmbeddedTwoContactsKeepSeparateCapture(gpu);
     TestPointerContactsEmbeddedTouchUnderAHoveringPenIsRejected(gpu);
+    TestPointerContactsEmbeddedCancelWithoutAContactKeepsTheSecondary(gpu);
+    TestPointerContactsEmbeddedPointerIdZeroIsNeverTracked(gpu);
+    TestPointerContactsEmbeddedButtonIsDecidedAtThePress(gpu);
 }
 } // namespace EmbeddedPointerContacts

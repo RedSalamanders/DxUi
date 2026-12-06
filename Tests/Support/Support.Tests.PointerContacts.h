@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 namespace PointerContactsTest
 {
@@ -27,6 +28,10 @@ struct ContactLog
     DxUi::PointerDetails downDetails{}; // the pointer as the latest press read it
     DxUi::PointerDetails lastDetails{}; // the pointer as the latest callback read it
     D2D1_POINT_2F lastPoint{};
+    UINT downModifiers = 0u; // the keys the latest press read
+    UINT moveModifiers = 0u; // and the latest move
+    // Runs inside the press's callback, after it is recorded (a nested message loop, a cancel, a removal).
+    std::function<void(DxUi::ControlHost& host)> onDown;
 };
 
 // Existing identity traits delete these implicit operations. Owner: DxUi maintainers; review: 2027-01-31.
@@ -44,17 +49,21 @@ public:
     {
     }
 
-    bool OnMouseDown(DxUi::ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/) override
+    bool OnMouseDown(DxUi::ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override
     {
         ++(rightButton ? _log->rightDown : _log->down);
         Note(host, point);
-        _log->downDetails = _log->lastDetails;
+        _log->downDetails   = _log->lastDetails;
+        _log->downModifiers = modifiers;
+        if (_log->onDown)
+            _log->onDown(host);
         return true;
     }
 
-    bool OnMouseMove(DxUi::ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/) override
+    bool OnMouseMove(DxUi::ControlHost& host, D2D1_POINT_2F point, UINT modifiers) override
     {
         ++_log->move;
+        _log->moveModifiers = modifiers;
         Note(host, point);
         return true;
     }
@@ -151,6 +160,12 @@ public:
     {
         return _reads;
     }
+    // The time stamp (POINTER_INFO::dwTime, milliseconds) of the samples set from now on: the long press reads it, so a test
+    // sets the time a contact is held instead of waiting.
+    void SetTimeMs(DWORD timeMs) noexcept
+    {
+        _timeMs = timeMs;
+    }
 
 private:
     DxUi::Detail::PointerSample& Set(UINT32 id, POINTER_INPUT_TYPE type, POINT pointPx, POINTER_FLAGS flags, DWORD keyStates) noexcept
@@ -164,6 +179,7 @@ private:
         sample.info.pointerFlags            = flags;
         sample.info.ptPixelLocation         = pointPx;
         sample.info.dwKeyStates             = keyStates;
+        sample.info.dwTime                  = _timeMs;
         _known[slot]                        = id < kIds;
         return sample;
     }
@@ -180,5 +196,6 @@ private:
     std::array<DxUi::Detail::PointerSample, kIds> _samples{};
     std::array<bool, kIds> _known{};
     size_t _reads = 0u;
+    DWORD _timeMs = 0u;
 };
 } // namespace PointerContactsTest

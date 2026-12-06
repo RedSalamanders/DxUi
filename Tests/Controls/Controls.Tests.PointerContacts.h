@@ -3,11 +3,20 @@
 // Touch and pen contacts on the WindowHost (plan W5.8; Specs/UI/UI_InputAndAccessibility.md, "Touch and pen contacts").
 // Every WM_POINTER* message here is sent to the host's own window procedure (or to a host without a window), and the
 // pointer details it reads come from the private pointer seam's test reader: no input is injected into the desktop.
-void TestPointerContactsTouchDragHandlesNoPromotedMouse();
-void TestPointerContactsFx9NativeTouchDragHandlesNoPromotedMouse();
+void TestPointerContactsTouchDragMessagesAreAllHandled();
+void TestPointerContactsFx9NativeTouchDragLeavesNoMessageToWindows();
 void TestPointerContactsTwoContactsKeepSeparateCapture();
 void TestPointerContactsPenPressureAndTiltReachTheControl();
 void TestPointerContactsCanceledContactEndsAsCaptureLoss();
 void TestPointerContactsTouchUnderAHoveringPenIsRejected();
-void TestPointerContactsLongPressClicksTheSecondaryButton();
-void TestPointerContactsLeaveResetsHover();
+void TestPointerContactsLongPressEndsAsASecondaryClickOnLift();
+void TestPointerContactsOnlyTheHoverOwnersLeaveEndsHover();
+void TestPointerContactsNestedLoopInASecondaryHandlerKeepsEachCapture();
+void TestPointerContactsRoleIsDecidedAtEachPress();
+void TestPointerContactsStaleAndReusedContactsEndProperly();
+void TestPointerContactsRemovedControlIsToldAndNeverTouched();
+void TestPointerContactsButtonIsDecidedAtThePress();
+void TestPointerContactsMouseAndTouchAtOnce();
+void TestPointerContactsControlsSeeContactCapturesOutsideAPointerEvent();
+void TestPointerContactsOnANonActivatingWindow();
+void TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents();
