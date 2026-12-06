@@ -7,7 +7,7 @@
 - **Owner**: DxUi maintainers
 - **Planned-at commit**: `f51be47b812372a97a77c58ab74411bc8feacb0b` (`RedSalamanders/DxUi`)
 - **Owning contracts**: [repository guidance](../../../AGENTS.md), [specification authority](../../README.md), [architecture](../../Core/Core_Architecture.md), [failure handling](../../Core/Core_FailureHandling.md), [performance and resources](../../Core/Core_PerformanceAndResources.md), [controls and layout](../../UI/UI_ControlsAndLayout.md), [input and accessibility](../../UI/UI_InputAndAccessibility.md), [validation](../../Testing/Testing_Validation.md), and [run evidence](../../Testing/Testing_RunEvidence.md)
-- **Coordinated plans**: [Remaining work and qualification](RemainingWork_2026-11-04.md), [Performance and motion](PerformanceAndMotion_2026-11-13.md) (coordinated API revision bump in its `A8`), and [Explicit state machines and lifetime safety](ExplicitStateMachines_2026-11-10.md)
+- **Coordinated plans**: [Remaining work and qualification](RemainingWork_2026-11-04.md), [Performance and motion](PerformanceAndMotion_2026-11-13.md) (coordinated API revision bump in its `A8`), and [Explicit state machines and lifetime safety](../Done/ExplicitStateMachines_2026-11-10.md)
 - **Consumer counterpart**: `RedTilde/Specs/Plans/WIP/DxUiProofingSimplification_2026-11-24.md` (currently `HOLD` behind this producer wave and a subsequent `Dependencies/DxUi.lock.json` pin update)
 
 ---

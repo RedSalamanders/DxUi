@@ -8,7 +8,7 @@ Review the exact performance branch before implementation. The audit used `d7c18
 
 Use this plan for the open audit fixes and characterization. Update the linked Remaining Work, Performance and Motion,
 and explicit-state-machine items when a shared slice advances. [Remaining work](../WIP/RemainingWork_2026-11-04.md) ·
-[Performance and Motion](../WIP/PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](../WIP/ExplicitStateMachines_2026-11-10.md).
+[Performance and Motion](../WIP/PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](ExplicitStateMachines_2026-11-10.md).
 
 The [PR #374 review and closeout](PR374Closeout_2026-12-03.md) records the 22 delivered items, the review
 dispositions and the native Release qualification on the merged tree.

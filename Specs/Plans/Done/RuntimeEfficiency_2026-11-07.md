@@ -47,7 +47,7 @@ review's decisions and the frontier triage.
   [toolchain and consumption](../../Build/Build_ToolchainAndConsumption.md),
   [validation](../../Testing/Testing_Validation.md) and [documentation](../../Core/Core_Documentation.md).
 - **Coordinated plans**: [remaining work](../WIP/RemainingWork_2026-11-04.md) owns D-P1 (the timing policy), D-Q1
-  (platform/consumer acceptance) and every closed item cited below; [explicit state machines](../WIP/ExplicitStateMachines_2026-11-10.md)
+  (platform/consumer acceptance) and every closed item cited below; [explicit state machines](ExplicitStateMachines_2026-11-10.md)
   owns private non-breaking state-machine refactors and lifetime fixes (`DXUI-SM-01`..`DXUI-SM-08`) coordinated with
   `P2.1`/`P2.3`/`P1.15`; [frontier](Frontier_2026-11-11.md) orders this plan's items through its triage (kept
   separate by its `FD1`, confirmed 11 November 2026): it records a 16-claim re-read of this ledger, disputes `E7` and
@@ -958,7 +958,7 @@ Proposed (revised 11 November 2026); each needs the developer's confirmation bef
     wakes while minimized/hidden **0**; detach fuzz passes ASan with **0** stale pointers.
   - **Challenged (12 November 2026)**: an embedded host may own no timer, so `SetCoalescableTimer` wakes apply to
     `WindowHost` only and embedded deadlines go through `P2.4`; the item overlaps the
-    [explicit state machines](../WIP/ExplicitStateMachines_2026-11-10.md) plan without declaring it, and the `200 µs` budget is
+    [explicit state machines](ExplicitStateMachines_2026-11-10.md) plan without declaring it, and the `200 µs` budget is
     a timing gate; the review keeps it native-only with a named fixture — see the
     [challenge review](RuntimeEfficiencyReview_2026-11-12.md#7-item-dispositions).
 - [ ] **P2.2 Shared caret policy (`E2`, `E3`).** One `CaretBlinkClock` across `TextField`, `ComboBox` and
@@ -974,7 +974,7 @@ Proposed (revised 11 November 2026); each needs the developer's confirmation bef
   wakes while shown drop from ~320 to **≤ 2**.
 
   **Challenged (12 November 2026)**: a five-state machine conflicts with the seven-state `TooltipLayer::Mode` in
-  [explicit state machines](../WIP/ExplicitStateMachines_2026-11-10.md), and while a tooltip is pending every mouse move over
+  [explicit state machines](ExplicitStateMachines_2026-11-10.md), and while a tooltip is pending every mouse move over
   the control repaints the whole window (`DxUi.Controls.cpp:12044-12050`); the review proposes merging into that
   machine and adding that fix — see the [challenge review](RuntimeEfficiencyReview_2026-11-12.md#37-scope-and-bookkeeping).
 - [ ] **P2.4 Embedded animation request (`D3.1`).**
