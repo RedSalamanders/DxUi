@@ -93,19 +93,19 @@ public:
         if (! _phase.compare_exchange_strong(expected, Phase::Withdrawn, std::memory_order_acquire, std::memory_order_acquire) && expected == Phase::Running)
             Failure::FailContract(E_ILLEGAL_STATE_CHANGE);
         _completed = true;
-        if (_submitting)
-            return; // completed inside Submit: the editor reads it when Submit returns
-        if (_held)
+        if (! _held)
         {
-            // The editor's wrapper holds the item and takes its object back at its next preparation.
-            if (const auto sink = _sink.lock(); sink && sink->wake)
-                sink->wake(sink->context, *this);
+            // Nobody holds the item any more (its wrapper left it to finish alone: replaced, or destroyed with its editor, also
+            // inside Submit): its object, and the publication it left with, are released here on the owner thread, not wherever
+            // the scheduler lets the item go.
+            static_cast<void>(TakeWork());
             return;
         }
-        // Nobody holds the item any more (its wrapper left it to finish alone: replaced, or destroyed with its editor): its
-        // object, and the publication it left with, are released here on the owner thread, not wherever the scheduler lets
-        // the item go.
-        static_cast<void>(TakeWork());
+        if (_submitting)
+            return; // completed inside Submit: the editor reads it when Submit returns
+        // The editor's wrapper holds the item and takes its object back at its next preparation.
+        if (const auto sink = _sink.lock(); sink && sink->wake)
+            sink->wake(sink->context, *this);
     }
 
     // Owner thread only, below.
@@ -353,8 +353,10 @@ public:
         job->SetSubmitting(false);
         if (lifetime.expired())
             return PreparationSubmission::Gone; // its destruction took the object back, or left a running item to release it
-        // Submit may have changed the editor, which took the item back (Cancel, Clear).
-        if (_job != job)
+        // Submit may have changed the editor, which took the item back (Cancel, Clear), or asked the item, running then, to stop
+        // (Cancel: AwayCancelled). Either way the item no longer serves the current request, even when Submit also completed
+        // it: its result is never used here, and a still-away item is reclaimed, cancelled, at the next preparation.
+        if (_job != job || _custody == Custody::AwayCancelled)
             return PreparationSubmission::Superseded;
         if (FAILED(submitted))
         {
@@ -372,6 +374,13 @@ public:
     }
 
 protected:
+    // An away item whose completion is not yet taken back may not be advanced past: a home-only operation reached while away is
+    // a contract failure of the editor's own flow (it resolves an away item first).
+    void RequireHome() const noexcept
+    {
+        if (Away())
+            Failure::FailContract(E_ILLEGAL_STATE_CHANGE);
+    }
     // Clear: the object, and what the editor shows, start empty.
     void ForgetPredecessor() noexcept
     {
@@ -394,9 +403,11 @@ protected:
     Custody _custody = Custody::Home;
 };
 
-// The editor's MarkdownParser. Begin, Advance and adoption act on the object at home (after a reclaim or replacement). The
-// editor resolves an away item at its preparation start (PrepareMarkdownSyntax) before it begins or advances, so those calls
-// never replace a running parser; the one place that does is that preparation start, which is told so by ReclaimOrReplace.
+// The editor's MarkdownParser. A parser replaced while its item runs numbers its nodes afresh, under a new document identity, so
+// every replacement is reported to the editor, which drops the disclosure states it kept for the old numbering. Begin and
+// Advance never replace: the editor resolves an away item at its preparation start (PrepareMarkdownSyntax, told by
+// ReclaimOrReplace) before it begins or advances, and they require the parser at home (a contract failure otherwise).
+// Adoption may replace a running parser and says so (`replaced`); Clear replaces too and starts over, as without a scheduler.
 class ScheduledMarkdownParser final : public ScheduledWork<MarkdownParser>
 {
 public:
@@ -408,7 +419,7 @@ public:
                                           MarkdownProfile profile,
                                           std::optional<MarkdownExtensions> extensions)
     {
-        ReclaimOrReplace();
+        RequireHome();
         return _work->TryBegin(source, revision, profile, extensions);
     }
     [[nodiscard]] MarkdownResult TryBeginSourceRegion(const SourceSnapshot& source,
@@ -417,21 +428,23 @@ public:
                                                       MarkdownProfile profile,
                                                       std::optional<MarkdownExtensions> extensions)
     {
-        ReclaimOrReplace();
+        RequireHome();
         return _work->TryBeginSourceRegion(source, revision, region, profile, extensions);
     }
     MarkdownAdvance Advance(std::size_t maximumWorkUnits = kScheduledAdvanceBudget)
     {
-        ReclaimOrReplace();
+        RequireHome();
         return _work->Advance(maximumWorkUnits);
     }
+    // `replaced`: the parser was replaced because its item runs now (it finishes alone), whatever the adoption's result.
     [[nodiscard]] bool TryAdoptParsedSnapshot(const SourceSnapshot& source,
                                               std::uint64_t revision,
                                               const std::shared_ptr<const MarkdownSyntax>& syntax,
                                               MarkdownProfile profile,
-                                              std::optional<MarkdownExtensions> extensions)
+                                              std::optional<MarkdownExtensions> extensions,
+                                              bool& replaced)
     {
-        ReclaimOrReplace();
+        replaced = ReclaimOrReplace();
         return _work->TryAdoptParsedSnapshot(source, revision, syntax, profile, extensions);
     }
     void Clear() noexcept

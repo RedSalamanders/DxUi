@@ -1079,8 +1079,23 @@ HRESULT RichTextEditor::TryAdoptReadOnlyMarkdownSyntax(const RichText::SourceSna
     const auto previous = _state->markdown.Published();
     try
     {
-        if (! _state->markdown.TryAdoptParsedSnapshot(source, Revision(), syntax, *_state->markdownProfile, _state->markdownExtensions))
+        bool replaced = false;
+        if (! _state->markdown.TryAdoptParsedSnapshot(source, Revision(), syntax, *_state->markdownProfile, _state->markdownExtensions, replaced))
+        {
+            if (! replaced)
+                return S_FALSE;
+            // W10.2: the adoption replaced a parser whose item runs now (it finishes alone) and was refused. The fresh parser
+            // numbers its nodes afresh, so the disclosure states kept for the old numbering are dropped, as at a preparation
+            // start that replaces the parser, and the request begins again here: the left item's completion wakes nothing.
+            _state->disclosureStates.clear();
+            _state->markdownRequestActive = false;
+            _state->preparationSlice      = State::PreparationSlice::Owner;
+            if (_state->mode == RichText::ViewMode::Source)
+                RequestVisualContentPreparation(false);
+            // Scheduling may re-enter or retire the owner. No member access follows.
+            RequestContentPreparation();
             return S_FALSE;
+        }
     }
     catch (const std::bad_alloc&)
     {
@@ -4420,8 +4435,10 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
         {
             // Its scheduler was replaced or removed while it runs: it finishes alone, and the request begins again here on a
             // fresh parser, which numbers its nodes afresh under a new document identity. A kept disclosure state names a node
-            // of the old numbering and could attach to another block of the new one: they are dropped (only here; an adopted
-            // syntax keeps its parser's node identities, and Clear starts over as without a scheduler).
+            // of the old numbering and could attach to another block of the new one: they are dropped (here, and in a refused
+            // adoption that replaced the parser). A successful adoption keeps them: the adopted syntax carries the node identities
+            // of the application's parser, which stay stable only while every adoption comes from that same parser. Clear starts
+            // over as without a scheduler.
             if (state.markdown.ReclaimOrReplace())
                 state.disclosureStates.clear();
             state.markdownRequestActive = false;
