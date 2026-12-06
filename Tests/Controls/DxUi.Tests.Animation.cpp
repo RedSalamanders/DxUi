@@ -1911,4 +1911,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestAnimatedAssignmentStatedClassTagsItsWakes);
     DXUI_RUN_TEST(TestAnimatedBrushesInOnePaintAndTheirOverflow);
     DXUI_RUN_TEST(TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting);
+    DXUI_RUN_TEST(TestAnimatedFloatEntersLoopsAndStepsInFlight);
+    DXUI_RUN_TEST(TestAnimatedAssignmentTwoStepsFieldsKeepTheEarlierJump);
+    DXUI_RUN_TEST(TestAnimatedAssignmentMovedToAHostBehindAsksForAFrame);
 }
