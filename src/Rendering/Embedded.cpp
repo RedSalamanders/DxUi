@@ -1150,15 +1150,19 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         if (! layoutReady)
         {
             // W10.2: a control waiting for a work item keeps the frame withheld, as a continuing preparation does, and text
-            // input open; only a continuing preparation asks the application for another turn.
-            s.readiness                  = _host._contentPreparationContinues ? State::SurfaceReadiness::ContentPending
-                                           : _host._contentPreparationWaiting ? State::SurfaceReadiness::ContentWaiting
-                                                                              : State::SurfaceReadiness::Empty;
+            // input open; only pending work asks the application for another turn. Content left pending by the pass (a
+            // completion delivered during the walk, after its control was visited) is pending, not waiting, even when the pass
+            // ended incomplete. A view waits at the revision it saw before the walk: a change made during the walk is not seen.
+            const bool waiting           = _host._contentPreparationWaiting && ! _host._contentPreparationContinues && ! _host._pendingStages.content;
+            s.readiness                  = _host._contentPreparationContinues || (_host._contentPreparationWaiting && _host._pendingStages.content)
+                                               ? State::SurfaceReadiness::ContentPending
+                                           : waiting ? State::SurfaceReadiness::ContentWaiting
+                                                     : State::SurfaceReadiness::Empty;
             s.contentInteractionRevision = _host._interactionRevision;
             if (s.IsContentPending())
             {
-                requestAfterPreparation = _host._contentPreparationContinues;
-                s.waitingRevision       = s.revision;
+                requestAfterPreparation = ! waiting;
+                s.waitingRevision       = observedRevision;
                 return S_FALSE;
             }
             // Supersession is handled above. An unchanged deterministic content

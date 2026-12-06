@@ -12,6 +12,14 @@
 // immutable inputs that object already holds (source snapshots, a parsed syntax, labels: all immutable and safe to read from
 // any thread), thread-local work counters and process-wide atomic identity counters. Nothing here creates a thread, a timer or
 // a wait.
+//
+// What runs or is released on the scheduler's thread: Execute runs the object's Advance steps there, inside DxUi's failure
+// scope (MarkdownParser::Advance and SemanticBuilder::Advance open their own, as on any thread that calls them), so the
+// application's registered failure services are entered from that thread. The object itself is never released there while
+// the scheduler keeps the contract: the editor takes it back on the owner thread, and an item nobody holds any more (its
+// editor left it to finish alone, or is gone) releases its object in Complete, on the owner thread. The item also keeps the
+// publication its object had when it left, so a publication that Advance replaces is never released there for the last time.
+// Only what Advance itself allocates and frees while it works (its own temporaries) is freed on the scheduler's thread.
 #include <DxUi/DxUi.h>
 #include <DxUi/Failure.h>
 #include <DxUi/MarkdownSyntax.h>
@@ -52,8 +60,11 @@ inline std::atomic<PreparationStepObserver*> preparationStepObserverForTest{null
 template <typename Work> class PreparationJob final : public WorkItem
 {
 public:
-    PreparationJob(std::unique_ptr<Work> work, std::weak_ptr<PreparationSink> sink) noexcept
+    using Publication = decltype(std::declval<const Work&>().Published());
+
+    PreparationJob(std::unique_ptr<Work> work, Publication departed, std::weak_ptr<PreparationSink> sink) noexcept
         : _work(std::move(work)),
+          _departed(std::move(departed)),
           _sink(std::move(sink)),
           _owner(GetCurrentThreadId())
     {
@@ -84,8 +95,17 @@ public:
         _completed = true;
         if (_submitting)
             return; // completed inside Submit: the editor reads it when Submit returns
-        if (const auto sink = _sink.lock(); sink && sink->wake)
-            sink->wake(sink->context, *this);
+        if (_held)
+        {
+            // The editor's wrapper holds the item and takes its object back at its next preparation.
+            if (const auto sink = _sink.lock(); sink && sink->wake)
+                sink->wake(sink->context, *this);
+            return;
+        }
+        // Nobody holds the item any more (its wrapper left it to finish alone: replaced, or destroyed with its editor): its
+        // object, and the publication it left with, are released here on the owner thread, not wherever the scheduler lets
+        // the item go.
+        static_cast<void>(TakeWork());
     }
 
     // Owner thread only, below.
@@ -112,9 +132,15 @@ public:
     {
         _submitting = submitting;
     }
-    // Valid once withdrawn, or once Execute has returned (HasExecuted).
+    // The wrapper lets go of a running item, which finishes alone: its Complete releases the object.
+    void LetGo() noexcept
+    {
+        _held = false;
+    }
+    // Valid once withdrawn, or once Execute has returned (HasExecuted). The item lets go of the publication it left with too.
     [[nodiscard]] std::unique_ptr<Work> TakeWork() noexcept
     {
+        _departed = {};
         return std::move(_work);
     }
     [[nodiscard]] const MarkdownAdvance& Result() const noexcept
@@ -155,6 +181,7 @@ private:
     }
 
     std::unique_ptr<Work> _work;
+    Publication _departed; // the object's publication when the item left; released on the owner thread with the object
     std::weak_ptr<PreparationSink> _sink;
     MarkdownAdvance _result{};
     std::atomic<Phase> _phase{Phase::Submitted};
@@ -162,18 +189,20 @@ private:
     DWORD _owner     = 0u;
     bool _completed  = false;
     bool _submitting = false;
+    bool _held       = true; // a wrapper holds the item (owner thread): false once it left the item to finish alone
 };
 
-// How an item's object came back.
+// How an item's object came back (TryReclaim).
 enum class PreparationReturn : uint8_t
 {
-    Withdrawn, // taken back before Execute started (by the editor, or completed unstarted by the scheduler: dropped)
+    Home,      // nothing was away: the object was home already
+    Withdrawn, // taken back before Execute started, by the editor
+    Dropped,   // the scheduler completed it without running it: the editor does that work itself
     Executed,  // Execute ran: advance is its last step
 };
 struct PreparationOutcome final
 {
-    PreparationReturn kind = PreparationReturn::Withdrawn;
-    bool dropped           = false; // Withdrawn because the scheduler completed it without running it
+    PreparationReturn kind = PreparationReturn::Home;
     MarkdownAdvance advance{};
 };
 enum class PreparationSubmission : uint8_t
@@ -197,29 +226,29 @@ public:
     }
     ~ScheduledWork()
     {
-        if (! _job)
+        if (_custody == Custody::Home)
             return;
-        // Teardown while away: an unstarted item is withdrawn and its object freed here; a running one finishes alone, owning
-        // its object, and its completion reports nowhere.
+        // Teardown while away: an unstarted or executed item gives its object back and it is freed here; a running one is asked
+        // to stop and finishes alone, owning its object, which its Complete releases on the owner thread (it reports nowhere).
         _job->RequestCancel();
-        if (_job->TryWithdraw())
-            static_cast<void>(_job->TakeWork());
+        if (! TryReclaim())
+            _job->LetGo();
     }
     ScheduledWork(const ScheduledWork&)            = delete;
     ScheduledWork& operator=(const ScheduledWork&) = delete;
 
     [[nodiscard]] bool Away() const noexcept
     {
-        return static_cast<bool>(_job);
+        return _custody != Custody::Home;
     }
     // Away, and its scheduler completed it: the next preparation reclaims it.
     [[nodiscard]] bool Returned() const noexcept
     {
-        return _job && _job->Completed();
+        return Away() && _job->Completed();
     }
     [[nodiscard]] bool Holds(const WorkItem& item) const noexcept
     {
-        return _job.get() == &item;
+        return Away() && _job.get() == &item;
     }
     // Whether the outstanding item went to this scheduler (the same object as when it left).
     [[nodiscard]] bool BelongsTo(const std::shared_ptr<IWorkScheduler>& scheduler) const noexcept
@@ -231,13 +260,19 @@ public:
     {
         return *_work;
     }
+    // What the editor shows: while away, the publication captured when the item left; at home, the object's own, or, after a
+    // running item was left to finish alone and until the fresh object publishes, the publication the left item started from
+    // (as a cooperative parser or builder keeps its publication while it prepares the next one).
     [[nodiscard]] Publication Published() const noexcept
     {
-        return _job ? _departed : _work->Published();
+        if (Away())
+            return _departed;
+        auto own = _work->Published();
+        return own ? own : _predecessor;
     }
     [[nodiscard]] bool HasPendingPreparation() const noexcept
     {
-        return _job ? true : _work->HasPendingPreparation();
+        return Away() || _work->HasPendingPreparation();
     }
     // Stops the preparation: an item that is not running now is taken back and its object cancelled here; a running one is
     // asked to stop at its next step boundary, and its object is cancelled when it comes back.
@@ -248,35 +283,39 @@ public:
         else
         {
             _job->RequestCancel();
-            _cancelOnReturn = true;
+            _custody = Custody::AwayCancelled;
         }
     }
-    // Takes the object back unless the item's Execute is running now: an unstarted item is withdrawn (it never runs), an
-    // executed one returns its object with its last step, completed or not. Nothing when home.
+    // Takes the object back unless the item's Execute is running now: an unstarted item is withdrawn (it never runs) or was
+    // dropped, an executed one returns its object with its last step, completed or not. Home when nothing was away.
     [[nodiscard]] std::optional<PreparationOutcome> TryReclaim() noexcept
     {
-        if (! _job)
-            return PreparationOutcome{};
         PreparationOutcome outcome;
-        if (_job->TryWithdraw())
-            outcome.dropped = _job->Completed();
-        else if (_job->HasExecuted())
+        if (Away())
         {
-            outcome.kind    = PreparationReturn::Executed;
-            outcome.advance = _job->Result();
+            if (_job->TryWithdraw())
+                outcome.kind = _job->Completed() ? PreparationReturn::Dropped : PreparationReturn::Withdrawn;
+            else if (_job->HasExecuted())
+            {
+                outcome.kind    = PreparationReturn::Executed;
+                outcome.advance = _job->Result();
+            }
+            else
+                return std::nullopt; // running now
+            _work = _job->TakeWork();
+            _job.reset();
+            _departed = {};
+            _scheduler.reset();
+            if (std::exchange(_custody, Custody::Home) == Custody::AwayCancelled)
+                _work->Cancel();
         }
-        else
-            return std::nullopt; // running now
-        _work = _job->TakeWork();
-        _job.reset();
-        _departed = {};
-        _scheduler.reset();
-        if (std::exchange(_cancelOnReturn, false))
-            _work->Cancel();
+        if (_work->Published())
+            _predecessor = {};
         return outcome;
     }
-    // Brings the object home, or leaves a running item to finish alone and starts again with a fresh object (as after Clear).
-    // Returns true when the object was replaced.
+    // Brings the object home, or leaves a running item to finish alone and starts again with a fresh object (as after Clear,
+    // except that the left item's publication stands until the fresh object publishes). Returns true when the object was
+    // replaced: a replaced parser numbers its nodes afresh, under a new document identity.
     bool ReclaimOrReplace() noexcept
     {
         if (TryReclaim())
@@ -286,11 +325,12 @@ public:
         if (! fresh)
             Failure::FailAllocation(sizeof(Work));
         _job->RequestCancel();
+        _job->LetGo();
         _job.reset();
-        _departed = {};
+        _predecessor = std::exchange(_departed, {});
         _scheduler.reset();
-        _work           = std::move(fresh);
-        _cancelOnReturn = false;
+        _work    = std::move(fresh);
+        _custody = Custody::Home;
         return true;
     }
     // Hands the home object, with the work its first slice left, to a new item and submits it to `scheduler`. `lifetime` is
@@ -300,17 +340,19 @@ public:
                                                std::weak_ptr<PreparationSink> sink,
                                                const std::weak_ptr<int>& lifetime)
     {
-        Publication departed = _work->Published();
+        Publication departed = Published();
         // The item is allocated before it takes the object: a failed allocation leaves the object home.
-        auto job   = std::make_shared<Job>(std::move(_work), std::move(sink));
-        _departed  = std::move(departed);
-        _job       = job;
-        _scheduler = scheduler;
+        auto job     = std::make_shared<Job>(std::move(_work), departed, std::move(sink));
+        _departed    = std::move(departed);
+        _predecessor = {};
+        _job         = job;
+        _scheduler   = scheduler;
+        _custody     = Custody::Away;
         job->SetSubmitting(true);
         const HRESULT submitted = scheduler->Submit(job);
         job->SetSubmitting(false);
         if (lifetime.expired())
-            return PreparationSubmission::Gone; // the item owns its object and is freed with it
+            return PreparationSubmission::Gone; // its destruction took the object back, or left a running item to release it
         // Submit may have changed the editor, which took the item back (Cancel, Clear).
         if (_job != job)
             return PreparationSubmission::Superseded;
@@ -321,22 +363,40 @@ public:
                 Failure::FailContract(E_ILLEGAL_METHOD_CALL);
             _work = job->TakeWork();
             _job.reset();
-            _departed = {};
+            _predecessor = std::exchange(_departed, {});
             _scheduler.reset();
+            _custody = Custody::Home;
             return PreparationSubmission::Refused;
         }
         return job->Completed() ? PreparationSubmission::Completed : PreparationSubmission::Waiting;
     }
 
 protected:
+    // Clear: the object, and what the editor shows, start empty.
+    void ForgetPredecessor() noexcept
+    {
+        _predecessor = {};
+    }
+
+    // Where the object is (explicit state, Specs/Plans/WIP/ExplicitStateMachines_2026-11-10.md). `_job` is set exactly while
+    // the object is away.
+    enum class Custody : uint8_t
+    {
+        Home,          // the object is here
+        Away,          // an item holds it
+        AwayCancelled, // an item holds it and was asked to stop: the object is cancelled when it comes back
+    };
     std::unique_ptr<Work> _work;
     std::shared_ptr<Job> _job;
-    Publication _departed;
+    Publication _departed;    // while away: the publication when the item left
+    Publication _predecessor; // at home after a replacement: the left item's publication, until the fresh object publishes
     std::weak_ptr<IWorkScheduler> _scheduler;
-    bool _cancelOnReturn = false;
+    Custody _custody = Custody::Home;
 };
 
-// The editor's MarkdownParser. Begin, Advance and adoption act on the object at home (after a reclaim or replacement).
+// The editor's MarkdownParser. Begin, Advance and adoption act on the object at home (after a reclaim or replacement). The
+// editor resolves an away item at its preparation start (PrepareMarkdownSyntax) before it begins or advances, so those calls
+// never replace a running parser; the one place that does is that preparation start, which is told so by ReclaimOrReplace.
 class ScheduledMarkdownParser final : public ScheduledWork<MarkdownParser>
 {
 public:
@@ -376,9 +436,10 @@ public:
     }
     void Clear() noexcept
     {
-        // A running item is left to finish alone: the parser it is replaced with is already empty.
+        // A running item is left to finish alone: the parser it is replaced with is already empty, and shows nothing.
         if (! ReclaimOrReplace())
             _work->Clear();
+        ForgetPredecessor();
     }
 };
 
@@ -408,7 +469,7 @@ public:
     }
     [[nodiscard]] const std::shared_ptr<const AccessibilityLabels>& AccessibilityLabelSet() const noexcept
     {
-        return _job ? _labels : _work->AccessibilityLabelSet();
+        return Away() ? _labels : _work->AccessibilityLabelSet();
     }
     [[nodiscard]] SourceResult TryBegin(std::shared_ptr<const MarkdownSyntax> syntax)
     {
@@ -434,6 +495,7 @@ public:
             Reapply();
         else
             _work->Clear();
+        ForgetPredecessor();
     }
 
 private:
