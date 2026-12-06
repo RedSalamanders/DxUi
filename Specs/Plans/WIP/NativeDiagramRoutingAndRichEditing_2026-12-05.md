@@ -157,6 +157,10 @@ choice and the connector geometry as starting points for the routing work.
   reproduced. Cover ATX/Setext, quote/list nesting, empty title, literal hashes, grapheme-safe joins,
   hidden markers, revision-current maps and exact one-transaction Undo. Keep RedTilde's original path
   in its consumer tests.
+  - [x] `TestRichMarkdownHeadingBackspaceBeforePreparation` reproduces the source-space deletion
+    on RedTilde's pinned library and passes with the shared boundary fix. It exercises immediate
+    repeat input, ATX and Setext titles, a quoted heading with closing hashes, an emptied title,
+    a literal hash, Source mode, and exact Undo and Redo.
 - [ ] Extend existing heading lookup, table commands and menu or popup primitives only for demonstrated
   gaps. Test duplicate/Unicode/encoded heading fragments and stale target rejection. For tables, carry
   revision-local cell identities and affinity through wrap and padding; validate any new range, move or

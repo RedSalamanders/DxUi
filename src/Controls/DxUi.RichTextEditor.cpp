@@ -65,6 +65,18 @@ bool MarkdownCommandInputBlocked(const ControlHost* host, const Control* control
     const auto composition = host->GetNativeTextCompositionActive(control);
     return (host->HasActiveNativeTextInputSession() && ! composition) || composition.value_or(false);
 }
+bool IsMarkdownHeading(RichText::MarkdownBlockKind kind) noexcept
+{
+    return kind == RichText::MarkdownBlockKind::AtxHeading || kind == RichText::MarkdownBlockKind::SetextHeading;
+}
+size_t MarkdownJoinBoundary(const RichText::SemanticDocument& document, const RichText::MarkdownNode& node, bool backwards)
+{
+    auto edge = backwards ? node.block.content.first : node.block.content.last;
+    if (backwards && node.firstInline != RichText::MarkdownNoNode)
+        edge = document.Syntax()->Inlines()[node.firstInline].source.first;
+    const auto& map = document.Map();
+    return map.ToSource(map.ToDisplay(edge), backwards ? RichText::MappingAffinity::Leading : RichText::MappingAffinity::Trailing);
+}
 std::optional<RichText::MarkdownListKind> UniformListKind(const RichText::MarkdownSyntax& syntax,
                                                           std::size_t first,
                                                           std::size_t last,
@@ -482,8 +494,8 @@ struct RichTextEditor::State
     // the immutable publication, so its elements are scanned once per publication, not once per turn (plan item W7.1).
     std::weak_ptr<const RichText::SemanticDocument> taskScanDocument;
     bool taskScanFound{};
-    std::shared_ptr<const RichText::MarkdownSyntax> disclosureSyntax;
-    std::optional<RichText::SourceSnapshot> disclosureSource;
+    std::shared_ptr<const RichText::MarkdownSyntax> preparedRichSyntax;
+    std::optional<RichText::SourceSnapshot> preparedRichSource;
     RichText::Detail::RichSourceInk sourceInk;
     std::uint64_t sourceInkPublishedRevision{};
     RichText::Detail::RichSourceGuides sourceGuides;
@@ -4476,10 +4488,10 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 return syntax;
         }
         const auto currentSyntax = GetMarkdownSyntax();
-        if (currentSyntax && state.disclosureSyntax != currentSyntax)
+        if (currentSyntax && state.preparedRichSyntax != currentSyntax)
         {
             const auto currentSource = Snapshot();
-            if (state.disclosureSource && currentSource.ChangedRangeFrom(*state.disclosureSource).kind == RichText::SourceChangeKind::FullReplacement)
+            if (state.preparedRichSource && currentSource.ChangedRangeFrom(*state.preparedRichSource).kind == RichText::SourceChangeKind::FullReplacement)
                 state.disclosureStates.clear();
             if (! state.disclosureStates.empty())
             {
@@ -4491,8 +4503,8 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 std::ranges::sort(identities);
                 std::erase_if(state.disclosureStates, [&](const auto& value) { return ! std::ranges::binary_search(identities, value.identity); });
             }
-            state.disclosureSyntax = currentSyntax;
-            state.disclosureSource = currentSource;
+            state.preparedRichSyntax = currentSyntax;
+            state.preparedRichSource = currentSource;
         }
         if (state.rejections.nativeObjects &&
             ! state.rejections.nativeObjects->Matches(
@@ -6085,6 +6097,70 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
     state.preferredCaretX = preferredX;
     SelectionChanged(true, true);
 }
+std::optional<bool> RichTextEditor::ErasePendingMarkdownHeading(ControlHost& host, RichText::Selection selection)
+{
+    using namespace RichText;
+    const auto syntax = _state->preparedRichSyntax;
+    if (! syntax || syntax != _state->markdown.Published() || syntax->SourceRegion() || ! _state->preparedRichSource)
+        return std::nullopt;
+    const auto previous = *_state->preparedRichSource;
+    const auto source   = Snapshot();
+    const auto change   = source.ChangedRangeFrom(previous);
+    if (change.kind == SourceChangeKind::FullReplacement ||
+        (change.kind == SourceChangeKind::TrackedEdits && (selection.caret > change.begin || change.currentEnd != change.begin)))
+        return std::nullopt;
+
+    // Consecutive keys may arrive before the next owner preparation turn. A
+    // tracked erasure inside the title leaves its opening marker and visible
+    // start in place. Use the retained heading only with that source proof.
+    const auto document = _state->semantic.Published();
+    for (const auto& node : syntax->Nodes())
+    {
+        const auto body = node.block.content;
+        if (! IsMarkdownHeading(node.block.kind) || selection.caret < body.first || selection.caret > body.last)
+            continue;
+        if (change.kind == SourceChangeKind::TrackedEdits)
+        {
+            if (change.begin < body.first || change.previousEnd > body.last)
+                continue;
+            const auto bodyStart = previous.LocationAt(body.first);
+            const auto eraseEnd  = previous.LocationAt(change.previousEnd);
+            if (! bodyStart || ! eraseEnd || bodyStart->line != eraseEnd->line)
+                continue;
+        }
+        const auto boundary = document && document->Syntax() == syntax ? MarkdownJoinBoundary(*document, node, true) : body.first;
+        if (selection.caret != boundary)
+            continue;
+        if (MarkdownCommandInputBlocked(&host, this))
+            return false;
+        MarkdownCommandRequest request;
+        request.command = MarkdownCommand::JoinBackward;
+        std::optional<MarkdownCommandPlan> plan;
+        if (TryBuildMarkdownCommand(previous, syntax->Revision(), syntax, selection, request, plan) != SourceResult::Success || ! plan->IsApplicable())
+            return false;
+        std::vector<SourceEdit> edits(0u);
+        edits.reserve(plan->Edits().size());
+        for (const auto& edit : plan->Edits())
+        {
+            auto range = edit.source;
+            if (! edit.replacement.empty())
+                return false;
+            if (change.kind == SourceChangeKind::TrackedEdits && range.last > change.begin)
+            {
+                if (range.first < change.previousEnd)
+                    return false;
+                const auto removed = change.previousEnd - change.currentEnd;
+                range.first -= removed;
+                range.last -= removed;
+            }
+            edits.push_back({range, {}});
+        }
+        // The caret and any opening-marker edit lie at or before the erased
+        // text. Only marker edits after it needed their offsets rebased.
+        return ApplySourceEdits(source, Revision(), edits, plan->After());
+    }
+    return std::nullopt;
+}
 bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool coalesceHistory)
 {
     if (! Editable())
@@ -6129,21 +6205,15 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
         return ReplaceSelection({});
     }
     if (_state->markdownRendering && _state->mode == RichText::ViewMode::Rich)
+    {
         if (const auto document = GetSemanticDocument())
         {
-            const auto& map = document->Map();
             for (const auto& node : document->Syntax()->Nodes())
             {
-                const bool heading =
-                    node.block.kind == RichText::MarkdownBlockKind::AtxHeading || node.block.kind == RichText::MarkdownBlockKind::SetextHeading;
-                if ((node.block.kind != RichText::MarkdownBlockKind::Paragraph && ! (backwards && heading)) || selection.caret < node.block.content.first ||
-                    selection.caret > node.block.content.last)
+                if ((node.block.kind != RichText::MarkdownBlockKind::Paragraph && ! (backwards && IsMarkdownHeading(node.block.kind))) ||
+                    selection.caret < node.block.content.first || selection.caret > node.block.content.last)
                     continue;
-                const auto edge    = backwards && node.firstInline != RichText::MarkdownNoNode ? document->Syntax()->Inlines()[node.firstInline].source.first
-                                     : backwards                                               ? node.block.content.first
-                                                                                               : node.block.content.last;
-                const auto visible = map.ToSource(map.ToDisplay(edge), backwards ? RichText::MappingAffinity::Leading : RichText::MappingAffinity::Trailing);
-                if (selection.caret != visible)
+                if (selection.caret != MarkdownJoinBoundary(*document, node, backwards))
                     continue;
                 RichText::MarkdownCommandRequest request;
                 request.command = backwards ? RichText::MarkdownCommand::JoinBackward : RichText::MarkdownCommand::JoinForward;
@@ -6152,6 +6222,12 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
                 break;
             }
         }
+        else if (backwards)
+        {
+            if (const auto erased = ErasePendingMarkdownHeading(host, selection))
+                return erased.value();
+        }
+    }
     if (LayoutIsCurrent(host))
         if (const auto* geometry = _state->layout.SemanticGeometry(); geometry && geometry->IsEmptySourceSite(selection.caret, _state->sourceCaretSite))
         {
