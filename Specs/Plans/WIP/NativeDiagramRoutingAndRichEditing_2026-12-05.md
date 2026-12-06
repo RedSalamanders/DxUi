@@ -69,6 +69,11 @@ each exact literal fence from the rich display's spacing between blocks.
 The December 6 refinement covers straight unobstructed F04 links, distinct interior channels and
 crossing treatment for dense joins, smaller state entry and exit, date ticks and scale for Gantt,
 and rounded semantic task markers. RedTilde owns stable zoom and drag-to-pan on the fitted scene.
+
+The sample follow-up reproduced an exterior detour on a straight same-group connection.
+Native geometry cases exercise a clear connection in all four orientations and a blocked skip link
+that still needs clearance around an intervening node. The same interior-lane check also applies
+to unlabeled forward skip links in mixed graphs.
 The hidden x64 Release WARP comparison with Compose typography found 11, 22, 32, 32 and 32
 native diagrams on the previous pin at 320, 480, 760, 1,280 and 1,920 px. All 39 positive diagrams
 prepare and export at each width with the fitted placement. The 13 intentional refusals remain local.

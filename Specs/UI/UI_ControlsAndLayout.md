@@ -3510,7 +3510,11 @@ branch labels have separate room. Dense labeled ranks in ungrouped flowcharts wi
 ports and separate departure, arrival, and label space in the inter-rank corridor. A proper solid-line
 crossing with clearance can use a bridge and a gap in the underlying line, in the same prepared geometry
 used for display and export. Wider labels expand LR/RL separation and taller labels expand TB/BT
-separation. Complex routes can use exterior lanes. Geometry and label placement stay bounded.
+separation. Unlabeled forward flowchart links between nodes with the same group membership can reuse a
+clear interior lane. The bounded search prefers fewer bends, then less travel, while preserving the original
+ports and clearance from nodes, unrelated groups and labels. It keeps exterior lanes for obstacles,
+parallel links and routes whose interior alternatives introduce a shared segment or extra crossings.
+Geometry and label placement stay bounded.
 Painting reuses the prepared paths and text layouts.
 HTML `mark` shares the bounded retained inline-surface geometry in either Markdown
 presentation. Its theme-resolved neutral fill keeps ordinary text ink; high
