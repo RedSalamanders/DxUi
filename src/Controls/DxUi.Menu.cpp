@@ -6316,6 +6316,17 @@ void RunMenuModalLoop(MenuController& controller)
 
 } // anonymous namespace
 
+namespace Detail
+{
+// W5.2's animated color registry (DxUi.AnimatedAssignment.h): the row highlight through the menu's own resolvers.
+D2D1_COLOR_F ResolveMenuRowHighlightColor(const ThemePalette& theme) noexcept
+{
+    MenuFlyoutItem item;
+    item.enabled = true;
+    return ResolveMenuItemPaintStyle(theme, ResolveMenuVisualStyle(theme), item, std::wstring_view{}, true).fill;
+}
+} // namespace Detail
+
 void DismissAsyncMenusForProcessExit() noexcept
 {
     g_asyncMenuProcessExit = true;

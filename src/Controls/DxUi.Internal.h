@@ -1834,6 +1834,11 @@ struct AssignAccess
     {
         control.RouteAffects(affects);
     }
+    // An animated frame: attested paint invalidation only, no accessibility geometry mark.
+    static void InvalidateFrame(Control& control) noexcept
+    {
+        control.RequestInvalidate();
+    }
 };
 // Item icon text (Grid cells, Tree rows): private-use glyphs need the icon font; letters, digits and symbols keep the
 // small UI font, which the icon font would draw as missing-glyph boxes.
