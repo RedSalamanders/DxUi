@@ -5,6 +5,9 @@
 // solid brush. The layout is laid out in natural measuring mode with no pixels-per-DIP argument, so its runs are DIPs that
 // no DPI, device or rendering parameter changes: the capture takes them unsnapped, relative to the layout's origin, and
 // every draw snaps them as DirectWrite's own draw of the layout would at that transform and DPI.
+// The same capture and draw serve the host's retained text table (plan item W6.5, ControlHost::RetainedTextLayout and
+// TextLayoutCacheAccess in DxUi.WindowHost.cpp; Specs/Core/Core_PerformanceAndResources.md, "Retained text glyph runs"),
+// whose strings are drawn into any render target, a command list's included.
 #include <DxUi/Failure.h>
 #include <d2d1_1.h>
 #include <d2d1helper.h>
@@ -81,6 +84,8 @@ struct CellGlyphRuns
         return sizeof(CellGlyphRuns) + uint64_t(more.capacity()) * sizeof(CellGlyphRun) + uint64_t(glyphs.capacity());
     }
 };
+// RetainedTextInk (DxUi.h) tags a pointer to runs in its lowest bit.
+static_assert(alignof(CellGlyphRuns) >= 2u);
 
 // Whether a font face draws only outline glyphs: a colour font, or one with bitmap or SVG glyph images, keeps its layout.
 [[nodiscard]] inline bool IsPlainOutlineFace(IDWriteFontFace* face) noexcept
@@ -302,7 +307,7 @@ struct CellGlyphRunDrawOptions
 // Draws the runs with their layout's origin at `origin`. false (nothing drawn): the transform is not axis-aligned, which
 // no snapping here reproduces; the caller draws a layout instead.
 [[nodiscard]] inline bool DrawCellGlyphRuns(
-    ID2D1DeviceContext& dc, const CellGlyphRuns& runs, D2D1_POINT_2F origin, ID2D1Brush* brush, CellGlyphRunDrawOptions options = {}) noexcept
+    ID2D1RenderTarget& dc, const CellGlyphRuns& runs, D2D1_POINT_2F origin, ID2D1Brush* brush, CellGlyphRunDrawOptions options = {}) noexcept
 {
     D2D1_MATRIX_3X2_F transform{};
     dc.GetTransform(&transform);
@@ -336,7 +341,7 @@ struct CellGlyphRunDrawOptions
         glyphRun.glyphOffsets       = run.offsetsAt != kNoGlyphOffsets ? reinterpret_cast<const DWRITE_GLYPH_OFFSET*>(data + run.offsetsAt) : nullptr;
         glyphRun.isSideways         = FALSE;
         glyphRun.bidiLevel          = run.bidiLevel;
-        dc.DrawGlyphRun(D2D1::Point2F(x, y), &glyphRun, nullptr, brush, static_cast<DWRITE_MEASURING_MODE>(run.measuringMode));
+        dc.DrawGlyphRun(D2D1::Point2F(x, y), &glyphRun, brush, static_cast<DWRITE_MEASURING_MODE>(run.measuringMode));
     }
     if (clip)
         dc.PopAxisAlignedClip();

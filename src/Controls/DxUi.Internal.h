@@ -491,7 +491,9 @@ void EndTextLayoutPaint(std::vector<Entry>& table, uint64_t generation, size_t i
 // paint. A paint of a region only (W4.10, W4.9) starts no generation, so it evicts nothing its view still shows, and ends one
 // for the strings inside the region (W9.5): every entry records where its ink is on screen, and an entry that two region
 // paints in a row painted over without drawing it is released. A hidden, detached or device-replaced host and a new
-// typography revision keep none.
+// typography revision keep none. An entry whose layout draws only plain glyph runs on one line keeps those runs in place of the
+// layout (W6.5, RetainedTextInk; about 0.2 KB against about 18 KB), so the layout bytes below are a ceiling that only refused
+// strings (colour fonts, several lines, trimming signs, strings first drawn rotated or mirrored) still reach.
 inline constexpr size_t kTextLayoutCacheInitialEntries = 32u;
 // The bound balances memory against layout work (W2.1 receipt, "Bound"). DirectWrite keeps about 18 KB of live heap per
 // retained short string (about 27 KB of private bytes with the heap's own retention), which the registry's byte count (the
@@ -583,7 +585,10 @@ public:
     // Returns every layout, string and the table itself.
     static void Release(ControlHost& host) noexcept;
     [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
-    // The table's own storage: its entries and their heap strings (DirectWrite keeps the layouts' storage).
+    // Of the live entries, those held as captured glyph runs, their layout released (W6.5).
+    [[nodiscard]] static size_t GlyphRunEntries(const ControlHost& host) noexcept;
+    // The table's own storage: its entries, their heap strings and their captured glyph runs (DirectWrite keeps the layouts'
+    // storage).
     [[nodiscard]] static uint64_t ResidentBytes(const ControlHost& host) noexcept;
 };
 // Brackets one host paint of the tree (native render, embedded preparation).

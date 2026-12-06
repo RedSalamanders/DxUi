@@ -33,6 +33,12 @@ void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
 // same-binary baseline of the W9.5 receipt and the negative control of its tests. Set it between paints.
 void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept;
 [[nodiscard]] bool TextLayoutRegionReleaseEnabled() noexcept;
+// W6.5: the host's text table keeps the glyph runs captured from a new string's layout and releases the layout (on by default,
+// process-wide). Off, every retained string keeps its layout and is drawn with DrawTextLayout, as before W6.5: the same-binary
+// baseline of the W6.5 receipt and of performance-timing.ps1 (-CandidateEnvironment DXUI_TEXT_GLYPH_RUNS=0, read by the embedded
+// test executable). Only new captures follow it; set it before a paint, or release the table.
+void SetTextGlyphRunsEnabledForTest(bool enabled) noexcept;
+[[nodiscard]] bool TextGlyphRunsEnabled() noexcept;
 // W9.5: draws that showed none of their string's ink, since the process started, by what became of the entry's place: kept where
 // its ink was last on screen, given the visible part of the drawing control, or nowhere (TextLayoutCacheAccess::BeginPaint).
 void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t& nowhere) noexcept;

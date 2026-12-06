@@ -36,6 +36,7 @@
 #include <windowsx.h>
 
 #include "DxUi.FramePacer.h"
+#include "DxUi.GridGlyphRuns.h"
 #include "DxUi.PointerContacts.h"
 #include "DxUi.Typography.h"
 #include "DxUi/FrameRuntime.h"
@@ -7523,6 +7524,9 @@ namespace
 // W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region; off, as before
 // (Detail::SetTextLayoutRegionReleaseForTest).
 bool g_textLayoutRegionRelease = true;
+// W6.5: a new retained string keeps the glyph runs captured from its layout in place of the layout; off, as before
+// (Detail::SetTextGlyphRunsEnabledForTest).
+bool g_textGlyphRuns = true;
 // The region paints in a row that must paint over an entry's place without drawing it before it is released.
 constexpr uint8_t kTextLayoutRegionAbsences = 2u;
 // RetainedTextLayout::placeFlags. kTextLayoutPlaceKept: the last draw showed no ink and kept the place (or gave one to an entry
@@ -7611,6 +7615,16 @@ void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept
 bool TextLayoutRegionReleaseEnabled() noexcept
 {
     return g_textLayoutRegionRelease;
+}
+
+void SetTextGlyphRunsEnabledForTest(bool enabled) noexcept
+{
+    g_textGlyphRuns = enabled;
+}
+
+bool TextGlyphRunsEnabled() noexcept
+{
+    return g_textGlyphRuns;
 }
 
 void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t& nowhere) noexcept
@@ -7816,6 +7830,42 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
             SetSecondAbsences(entry, 0u);
             entry.placeFlags |= kTextLayoutSecondJoined | kTextLayoutDrawnSecond;
         };
+        // W6.5: whether glyph runs reproduce this draw. They reproduce DrawTextLayout's snapping of the baseline under an
+        // axis-aligned transform with positive scales; a mirrored, rotated or skewed transform, or a draw without snapping,
+        // needs the layout.
+        const auto runsDrawThis = [&]() noexcept
+        {
+            D2D1_MATRIX_3X2_F current{};
+            target->GetTransform(&current);
+            return (options & D2D1_DRAW_TEXT_OPTIONS_NO_SNAP) == 0 && current._12 == 0.0f && current._21 == 0.0f && current._11 > 0.0f && current._22 > 0.0f;
+        };
+        // Draws a live entry at the box's origin: from its captured runs when it holds them and they reproduce this draw (with
+        // the box clipped per primitive as D2D1_DRAW_TEXT_OPTIONS_CLIP clips it), otherwise with its layout. An entry held as
+        // runs that meets a draw they cannot make gets its layout back, rebuilt once and kept until the entry is released.
+        const auto drawEntry = [&](ControlHost::RetainedTextLayout& entry)
+        {
+            const D2D1_POINT_2F origin = D2D1::Point2F(rect.left, rect.top);
+            if (const Detail::CellGlyphRuns* const runs = entry.ink.GlyphRuns())
+            {
+                const Detail::CellGlyphRunDrawOptions runOptions{Detail::CellGlyphRunSnap::Vertical,
+                                                                 (options & D2D1_DRAW_TEXT_OPTIONS_CLIP) != 0 ? Detail::CellGlyphRunClip::PerPrimitive
+                                                                                                              : Detail::CellGlyphRunClip::Never};
+                if (runsDrawThis() && Detail::DrawCellGlyphRuns(*target, *runs, origin, brush, runOptions))
+                {
+                    ++Detail::Work().text.textGlyphRunDraws;
+                    return;
+                }
+                wil::com_ptr<IDWriteTextLayout> rebuilt;
+                if (FAILED(CountedCreateTextLayout(factory, text.data(), static_cast<UINT32>(text.size()), format, width, height, rebuilt.put())) || ! rebuilt)
+                {
+                    drawText();
+                    return;
+                }
+                ++Detail::Work().text.textGlyphRunRebuilds;
+                entry.ink.SetLayout(std::move(rebuilt));
+            }
+            target->DrawTextLayout(origin, entry.ink.Layout(), brush, options);
+        };
         bool hit    = false;
         auto& entry = FindTextLayoutEntry(host._textLayoutCache,
                                           keyHash,
@@ -7830,19 +7880,20 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
 #if defined(_DEBUG)
             // Host text formats are immutable once created: the key holds a format by identity and hashes only some of its
             // properties. A layout keeps every property of the format it was made from, so a hit compares the rest.
-            if (! RetainedLayoutMatchesFormat(*entry.layout, *format))
+            // An entry held as glyph runs has no layout to compare (W6.5).
+            if (IDWriteTextLayout* const layout = entry.ink.Layout(); layout && ! RetainedLayoutMatchesFormat(*layout, *format))
                 Debug::Error(L"DxUi::ControlHost: a text format changed after a retained layout was made from it; host formats must not change.");
 #endif
             ++Detail::Work().text.textLayoutCacheHits;
             entry.lastUse = generation;
             notePlace(entry, inkPixels(entry.overhang), ! ownTarget);
             noteInk(entry.overhang);
-            target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
+            drawEntry(entry);
             return;
         }
         // At the bound a full set offers the least recently used way; when this paint drew every way, evicting one would
         // lay its string out again later in the paint, so the string is drawn without retention instead.
-        if (entry.layout && entry.lastUse == generation)
+        if (entry.ink && entry.lastUse == generation)
         {
             ++Detail::Work().text.textLayoutCacheOverflows;
             drawText();
@@ -7866,7 +7917,7 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         // W9.5: the string laid out again where a region paint released it (that slot of its set still holds its key).
         const auto ways = std::span(host._textLayoutCache).subspan(FindTextLayoutSetStart(keyHash, host._textLayoutCache.size()), kTextLayoutWays);
         for (ControlHost::RetainedTextLayout& way : ways)
-            if (way.releasedByRegion && ! way.layout && way.keyHash == keyHash && way.width == width && way.height == height &&
+            if (way.releasedByRegion && ! way.ink && way.keyHash == keyHash && way.width == width && way.height == height &&
                 EqualRect(&way.drawnPx, &placePx) != FALSE && way.text == text)
             {
                 ++Detail::Work().text.textLayoutCacheRegionRemisses;
@@ -7875,8 +7926,21 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
             }
         ReserveTextStorage(entry.text, text.size());
         entry.text.assign(text);
-        entry.format           = format;
-        entry.layout           = std::move(layout);
+        entry.format = format;
+        entry.ink.SetLayout(std::move(layout));
+        // W6.5: a layout that draws nothing but plain outline glyph runs on one line is kept as those runs, about 6 bytes a
+        // glyph, and released (about 18 KB of DirectWrite storage). A layout that draws more (an underline, an inline object
+        // such as a trimming sign, a colour or bitmap font, sideways text, several lines) is refused and kept; so is one first
+        // drawn where the runs cannot reproduce the draw. The test seam keeps every layout.
+        if (g_textGlyphRuns && runsDrawThis())
+        {
+            ++Detail::Work().text.textGlyphRunCaptures;
+            std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs(new Detail::CellGlyphRuns());
+            if (Detail::CaptureCellGlyphRuns(*entry.ink.Layout(), *runs, text.size()))
+                entry.ink.SetGlyphRuns(std::move(runs));
+            else
+                ++Detail::Work().text.textGlyphRunRefusals;
+        }
         entry.keyHash          = keyHash;
         entry.lastUse          = generation;
         entry.width            = width;
@@ -7891,7 +7955,7 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         entry.regionAbsences   = 0u;
         noteInk(entry.overhang);
         ++Detail::Work().text.textLayoutCacheMisses;
-        target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
+        drawEntry(entry);
     }
     catch (const std::bad_alloc&)
     {
@@ -7963,7 +8027,7 @@ void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
                        kTextLayoutCacheInitialEntries,
                        [](ControlHost::RetainedTextLayout& entry) noexcept
     {
-        entry.layout.reset();
+        entry.ink.Reset();
         entry.format.reset();
         // A whole paint that does not draw a string shows it nowhere: a later miss of it is not a region's early release.
         entry.releasedByRegion = false;
@@ -7986,7 +8050,7 @@ void TextLayoutCacheAccess::CountRegionAbsences(ControlHost& host) noexcept
         uint64_t released = 0u;
         for (ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
         {
-            if (! entry.layout)
+            if (! entry.ink)
                 continue;
             // Each place this paint painted over without drawing the string there counts an absence. An entry placed nowhere
             // (an empty place) is absent from every completed region paint that does not draw it.
@@ -8009,7 +8073,7 @@ void TextLayoutCacheAccess::CountRegionAbsences(ControlHost& host) noexcept
             const bool secondDropped = secondPlaced && secondAbsences >= kTextLayoutRegionAbsences;
             if (firstDropped && (! secondPlaced || secondDropped) && ! drawn)
             {
-                entry.layout.reset();
+                entry.ink.Reset();
                 entry.format.reset();
                 entry.releasedByRegion = true;
                 ++released;
@@ -8045,8 +8109,7 @@ void TextLayoutCacheAccess::Release(ControlHost& host) noexcept
 
 size_t TextLayoutCacheAccess::Entries(const ControlHost& host) noexcept
 {
-    return static_cast<size_t>(
-        std::ranges::count_if(host._textLayoutCache, [](const ControlHost::RetainedTextLayout& entry) { return entry.layout != nullptr; }));
+    return static_cast<size_t>(std::ranges::count_if(host._textLayoutCache, [](const ControlHost::RetainedTextLayout& entry) { return entry.IsLive(); }));
 }
 
 uint64_t TextLayoutCacheAccess::ResidentBytes(const ControlHost& host) noexcept
@@ -8056,9 +8119,20 @@ uint64_t TextLayoutCacheAccess::ResidentBytes(const ControlHost& host) noexcept
     constexpr size_t inlineCapacity = (16u / sizeof(wchar_t)) - 1u;
     uint64_t bytes                  = uint64_t(host._textLayoutCache.capacity()) * sizeof(ControlHost::RetainedTextLayout);
     for (const ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
+    {
         if (entry.text.capacity() > inlineCapacity)
             bytes += uint64_t(entry.text.capacity() + 1u) * sizeof(wchar_t);
+        // W6.5: captured glyph runs are DxUi's own storage, counted by capacity (a layout's is DirectWrite's, not seen here).
+        if (const Detail::CellGlyphRuns* const runs = entry.ink.GlyphRuns())
+            bytes += runs->ResidentBytes();
+    }
     return bytes;
+}
+
+size_t TextLayoutCacheAccess::GlyphRunEntries(const ControlHost& host) noexcept
+{
+    return static_cast<size_t>(
+        std::ranges::count_if(host._textLayoutCache, [](const ControlHost::RetainedTextLayout& entry) { return entry.ink.GlyphRuns() != nullptr; }));
 }
 
 void DrawHostText(ControlHost& host,
@@ -8111,14 +8185,14 @@ size_t ControlHost::DebugCountGlyphRunEligibleTextLayouts() const noexcept
     size_t eligible = 0u;
     for (const RetainedTextLayout& entry : _textLayoutCache)
     {
-        if (! entry.layout || ! entry.format || std::ranges::any_of(entry.text, [](wchar_t unit) { return IS_HIGH_SURROGATE(unit); }))
+        if (! entry.ink.Layout() || ! entry.format || std::ranges::any_of(entry.text, [](wchar_t unit) { return IS_HIGH_SURROGATE(unit); }))
             continue;
         DWRITE_TRIMMING trimming{};
         wil::com_ptr<IDWriteInlineObject> sign;
         DWRITE_LINE_METRICS line{};
         UINT32 lines = 0u;
         if (SUCCEEDED(entry.format->GetTrimming(&trimming, sign.put())) && trimming.granularity == DWRITE_TRIMMING_GRANULARITY_NONE &&
-            SUCCEEDED(entry.layout->GetLineMetrics(&line, 1u, &lines)) && lines == 1u)
+            SUCCEEDED(entry.ink.Layout()->GetLineMetrics(&line, 1u, &lines)) && lines == 1u)
             ++eligible;
     }
     return eligible;

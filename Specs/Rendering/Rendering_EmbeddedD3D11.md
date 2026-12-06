@@ -362,8 +362,10 @@ rebuild against current format identities before Paint. Trimming never occurs on
 change geometry or input-readiness state.
 
 The view's host retains a text layout for each string of plain text its last preparation drew
-([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)). A string new to that table is
-laid out in preparation, never in Composite, which creates no layout and makes no allocation. Releasing the surface
+([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)), or, for a string drawn as
+plain glyph runs on one line, the glyph runs captured from it in place of the layout
+([retained text glyph runs](../Core/Core_PerformanceAndResources.md#retained-text-glyph-runs)). A string new to that
+table is laid out and captured in preparation, never in Composite, which creates no layout and makes no allocation. Releasing the surface
 (hidden, zero extent, device replacement, detach) releases the table too. Its entries and bytes are reported by
 `retainedCacheEntries` and `retainedCacheBytes` (registry row `ControlHost._textLayoutCache`), not by
 `retainedTextLayouts`, which counts what controls and the tooltip keep.

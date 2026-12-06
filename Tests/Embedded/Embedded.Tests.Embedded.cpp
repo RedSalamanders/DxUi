@@ -1986,6 +1986,10 @@ __declspec(noinline) static int RunFunctionalTests()
     // -CandidateEnvironment compares one executable with itself under it).
     if (wchar_t value[8]{}; GetEnvironmentVariableW(L"DXUI_PAINT_REGIONS", value, 8u) == 1u && value[0] == L'0')
         DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+    // W6.5: DXUI_TEXT_GLYPH_RUNS=0 keeps every retained host string as its layout for the whole process (performance-timing.ps1
+    // -CandidateEnvironment compares one executable with itself under it; the memory probe --measure-text-layout-bound too).
+    if (wchar_t value[8]{}; GetEnvironmentVariableW(L"DXUI_TEXT_GLYPH_RUNS", value, 8u) == 1u && value[0] == L'0')
+        DxUi::Detail::SetTextGlyphRunsEnabledForTest(false);
     // The failed-check self-test (Tools/tests/Test-TestWatchdog.ps1): a check that fails while a window host and a UI Automation
     // provider are alive must end the run at once with its message, exit code 1 and no dump or fail-fast from the failure host.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--failed-check-self-test")

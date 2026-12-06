@@ -346,6 +346,10 @@ Plain text a control draws through its host goes through `DrawHostText` (which `
 frame. A hover frame of the ComplexUi fixture (`FX5`) creates no text layout. The
 [contract](../Specs/Core/Core_PerformanceAndResources.md#retained-text-layouts) states the key, the bound, what releases
 the layouts and the oracle that proves they draw exactly what `DrawText` draws; `--test-retained-text-layouts` runs the gate.
+A string drawn as plain glyph runs on one line keeps those runs instead of its layout
+([retained text glyph runs](../Specs/Core/Core_PerformanceAndResources.md#retained-text-glyph-runs),
+[receipt](../Measurements/PerformanceAndMotion_2026-11-13/W6.5/README.md)): about 434 B per string all-in against about
+18 KB, so the dense `FX12` screen keeps 0.44 MB for its 1,014 strings instead of 18.2 MB, with the same pixels.
 
 Popups keep what their surface draws with: an open `ComboBox` list or menu popup makes its shadow masks and effects,
 its backdrop's clip, its blurred backdrop (one bitmap) and its gradients once and reuses them until the popup's size,

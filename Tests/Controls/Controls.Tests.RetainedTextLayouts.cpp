@@ -10,8 +10,10 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -250,6 +252,7 @@ struct MatrixTotals
     uint64_t hits      = 0u;
     uint64_t bypass    = 0u;
     size_t formatTrims = 0u; // retained frames that began by trimming the host's format cache
+    uint64_t runs      = 0u; // strings the retained frames drew from captured glyph runs (W6.5)
 };
 
 // Draws `cases` on an embedded view at `dpi` three times per frame of cells: through DrawText (the seam), through the table
@@ -336,6 +339,7 @@ void RunMatrixOnEmbedded(std::span<const TextCase> cases, float dpi, MatrixTotal
             ++totals.formatTrims;
         totals.created += created.text.textLayoutCacheMisses;
         totals.hits += retained.text.textLayoutCacheHits;
+        totals.runs += retained.text.textGlyphRunDraws;
         totals.bypass += retained.text.textLayoutCacheBypasses;
         totals.cases += count;
         ++totals.frames;
@@ -374,7 +378,9 @@ void RunMatrixOnWindow(std::span<const TextCase> cases, MatrixTotals& totals)
         {
             host.DebugSetTextLayoutCacheEnabledForTest(retained);
             WindowHostBitmapCapture bitmap;
+            const Detail::WorkCounterScope scope;
             Require(host.DebugCaptureBitmap(bitmap), "the equivalence window renders and captures a frame");
+            totals.runs += scope.Delta().text.textGlyphRunDraws;
             return bitmap;
         };
         for (size_t first = 0u; first < cases.size(); first += kCellsPerFrame)
@@ -419,21 +425,352 @@ void TestRetainedTextLayoutsDrawWhatDrawTextDraws()
     {
         MatrixTotals totals;
         RunMatrixOnEmbedded(cases, dpi, totals);
-        std::cerr << std::format("    [W2.1] embedded {} DPI: {} cases in {} frames identical to DrawText ({} layouts created, {} retained draws, {} bypassed, "
-                                 "{} frames after a format trim)\n",
+        std::cerr << std::format("    [W2.1] embedded {} DPI: {} cases in {} frames identical to DrawText ({} layouts created, {} retained draws, {} of them "
+                                 "from glyph runs, {} bypassed, {} frames after a format trim)\n",
                                  dpi,
                                  totals.cases,
                                  totals.frames,
                                  totals.created,
                                  totals.hits,
+                                 totals.runs,
                                  totals.bypass,
                                  totals.formatTrims);
-        Require(totals.created > 0u && totals.hits > 0u && totals.bypass > 0u && totals.formatTrims < totals.frames,
-                "the matrix exercises created, retained and bypassed strings");
+        Require(totals.created > 0u && totals.hits > 0u && totals.bypass > 0u && totals.formatTrims < totals.frames &&
+                    (totals.runs > 0u || ! Detail::TextGlyphRunsEnabled()),
+                "the matrix exercises created, retained (from layouts and from glyph runs) and bypassed strings");
     }
     MatrixTotals window;
     RunMatrixOnWindow(cases, window);
-    std::cerr << std::format("    [W2.1] native window: {} cases in {} frames identical to DrawText\n", window.cases, window.frames);
+    std::cerr << std::format(
+        "    [W2.1] native window: {} cases in {} frames identical to DrawText ({} draws from glyph runs)\n", window.cases, window.frames, window.runs);
+    Require(window.runs > 0u || ! Detail::TextGlyphRunsEnabled(), "the native window draws retained strings from glyph runs too (ClearType)");
+}
+
+// ---- W6.5: retained strings held as glyph runs -------------------------------------------------------------------------
+namespace
+{
+// How a glyph-run case is drawn: DrawCenteredText (kTextDrawOptions), the host text with D2D1_DRAW_TEXT_OPTIONS_CLIP alone or
+// with no option (no clip), under a rotation or a horizontal mirror (transforms the runs do not reproduce), or in a format
+// that trims with an ellipsis sign (an inline object).
+enum class RunMode : uint8_t
+{
+    Centered,
+    ClipOnly,
+    NoClip,
+    Rotated,
+    Mirrored,
+    TrimmingSign,
+};
+
+// What the table must hold a case's string as: its captured runs, its layout because the capture refused it, or its layout
+// because the string was first drawn where the runs cannot reproduce the draw (no capture tried).
+enum class RunHolding : uint8_t
+{
+    GlyphRuns,
+    Refused,
+    NotCaptured,
+};
+
+struct RunScript
+{
+    std::string_view name;
+    std::wstring_view text;
+    FlowDirection flow;
+};
+
+// Latin, right-to-left (Arabic and Hebrew with digits), CJK (through font fallback from Segoe UI), combining marks, and
+// fallback fonts for Devanagari and Thai: the gate's scripts, as W9.4 drew them in Grid cells. Then the classes that must keep
+// their layout: a colour emoji (a colour font), a hard line break (two lines).
+constexpr std::array kRunScripts{
+    RunScript{"latin", L"Record 0050000 report.dat", FlowDirection::LeftToRight},
+    RunScript{"rtl", L"\x0645\x0631\x062D\x0628\x0627 \x05E9\x05DC\x05D5\x05DD 2026", FlowDirection::RightToLeft},
+    RunScript{"cjk", L"\x65E5\x672C\x8A9E\x306E\x30C6\x30AD\x30B9\x30C8 \x4E2D\x6587 \xD55C\xAD6D\xC5B4", FlowDirection::LeftToRight},
+    RunScript{"combining", L"e\x0301 a\x0308 o\x0302\x0323 n\x0303 Z\x030C\x0327", FlowDirection::LeftToRight},
+    RunScript{"fallback", L"\x0939\x093F\x0928\x094D\x0926\x0940 \x0E20\x0E32\x0E29\x0E32\x0E44\x0E17\x0E22", FlowDirection::LeftToRight},
+};
+constexpr RunScript kEmojiScript{"emoji", L"Mood \U0001F600 \U0001F44D\U0001F3FD", FlowDirection::LeftToRight};
+constexpr RunScript kTwoLineScript{"two-lines", L"First line\nSecond line", FlowDirection::LeftToRight};
+
+struct RunCase
+{
+    RunScript script;
+    RunMode mode                    = RunMode::Centered;
+    DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+    D2D1_RECT_F box                 = {}; // relative to the cell origin; every case's width differs, so every case is its own key
+    RunHolding holding              = RunHolding::GlyphRuns;
+};
+
+std::vector<RunCase> BuildRunCases()
+{
+    std::vector<RunCase> cases;
+    float unique   = 0.0f;
+    const auto add = [&](const RunScript& script, RunMode mode, DWRITE_TEXT_ALIGNMENT alignment, float boxWidth, RunHolding holding)
+    {
+        // Fractional origins, each width its own.
+        const float left  = 3.0f + 0.37f * unique - std::floor(0.37f * unique);
+        const float top   = 6.0f + 0.61f * unique - std::floor(0.61f * unique);
+        const float width = boxWidth + 0.125f * unique;
+        unique += 1.0f;
+        cases.push_back(RunCase{script, mode, alignment, D2D1::RectF(left, top, left + width, top + 22.0f), holding});
+    };
+    // A box the text fits (as far as a 104 DIP box can) and one it overflows.
+    for (const RunScript& script : kRunScripts)
+        for (const RunMode mode : {RunMode::Centered, RunMode::ClipOnly, RunMode::NoClip})
+            for (const DWRITE_TEXT_ALIGNMENT alignment : kAlignments)
+                for (const float boxWidth : {98.0f, 46.0f})
+                    add(script, mode, alignment, boxWidth, RunHolding::GlyphRuns);
+    for (const RunScript& script : kRunScripts)
+    {
+        add(script, RunMode::Rotated, DWRITE_TEXT_ALIGNMENT_CENTER, 98.0f, RunHolding::NotCaptured);
+        add(script, RunMode::Mirrored, DWRITE_TEXT_ALIGNMENT_LEADING, 98.0f, RunHolding::NotCaptured);
+        // Trimmed in a 26 DIP box: the ellipsis sign is an inline object.
+        add(script, RunMode::TrimmingSign, DWRITE_TEXT_ALIGNMENT_LEADING, 26.0f, RunHolding::Refused);
+    }
+    // A trimming format whose text fits draws no sign: captured.
+    add(RunScript{"latin", L"Ok", FlowDirection::LeftToRight}, RunMode::TrimmingSign, DWRITE_TEXT_ALIGNMENT_LEADING, 98.0f, RunHolding::GlyphRuns);
+    for (const DWRITE_TEXT_ALIGNMENT alignment : kAlignments)
+    {
+        add(kEmojiScript, RunMode::Centered, alignment, 98.0f, RunHolding::Refused);
+        add(kTwoLineScript, RunMode::Centered, alignment, 98.0f, RunHolding::Refused);
+    }
+    return cases;
+}
+
+// Paints one glyph-run case per cell, as RetainedTextLayouts' TextCaseSheet does. `rotateFirst` draws case 0 rotated, under the
+// same key it was first drawn with (an entry held as runs that meets a draw the runs cannot make).
+class RunCaseSheet final : public Control
+{
+public:
+    RunCaseSheet()                               = default;
+    RunCaseSheet(const RunCaseSheet&)            = delete;
+    RunCaseSheet& operator=(const RunCaseSheet&) = delete;
+    RunCaseSheet(RunCaseSheet&&)                 = delete;
+    RunCaseSheet& operator=(RunCaseSheet&&)      = delete;
+    ~RunCaseSheet() override                     = default;
+
+    std::span<const RunCase> cases;
+    wil::com_ptr<IDWriteTextFormat> trimmingFormat;
+    bool rotateFirst = false;
+
+    void Paint(ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        const D2D1_COLOR_F ink = host.GetTheme().text;
+        auto* const brush      = host.GetSolidBrush(ink);
+        for (size_t index = 0u; index < cases.size() && index < kCellsPerFrame; ++index)
+        {
+            const RunCase& value       = cases[index];
+            const float left           = static_cast<float>(index % kColumns) * kCellWidthDip;
+            const float top            = static_cast<float>(index / kColumns) * kCellHeightDip;
+            const D2D1_RECT_F cell     = D2D1::RectF(left, top, left + kCellWidthDip, top + kCellHeightDip);
+            const D2D1_RECT_F rect     = D2D1::RectF(left + value.box.left, top + value.box.top, left + value.box.right, top + value.box.bottom);
+            const D2D1_POINT_2F centre = D2D1::Point2F(left + kCellWidthDip * 0.5f, top + kCellHeightDip * 0.5f);
+            auto* const format =
+                host.GetTextFormat(FontRole::Body, value.alignment, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(value.script.flow));
+            dc->PushAxisAlignedClip(cell, D2D1_ANTIALIAS_MODE_ALIASED);
+            D2D1_MATRIX_3X2_F previous{};
+            dc->GetTransform(&previous);
+            if (value.mode == RunMode::Rotated || (index == 0u && rotateFirst))
+                dc->SetTransform(D2D1::Matrix3x2F::Rotation(30.0f, centre) * previous);
+            else if (value.mode == RunMode::Mirrored)
+                dc->SetTransform(D2D1::Matrix3x2F::Scale(-1.0f, 1.0f, centre) * previous);
+            if (format && brush)
+                switch (value.mode)
+                {
+                    case RunMode::Centered:
+                    case RunMode::Rotated:
+                    case RunMode::Mirrored: DrawHostText(host, dc, value.script.text, format, rect, brush, kTextDrawOptions); break;
+                    case RunMode::ClipOnly: DrawHostText(host, dc, value.script.text, format, rect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP); break;
+                    case RunMode::NoClip: DrawHostText(host, dc, value.script.text, format, rect, brush, D2D1_DRAW_TEXT_OPTIONS_NONE); break;
+                    case RunMode::TrimmingSign:
+                        if (trimmingFormat)
+                            DrawHostText(host, dc, value.script.text, trimmingFormat.get(), rect, brush, kTextDrawOptions);
+                        break;
+                }
+            dc->SetTransform(previous);
+            dc->PopAxisAlignedClip();
+        }
+    }
+};
+
+// Differing pixels inside case `index`'s cell.
+size_t CaseDifference(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, UINT width, float scale, size_t index)
+{
+    const auto x0 = static_cast<size_t>(std::floor(static_cast<float>(index % kColumns) * kCellWidthDip * scale));
+    const auto y0 = static_cast<size_t>(std::floor(static_cast<float>(index / kColumns) * kCellHeightDip * scale));
+    const auto x1 = (std::min)(static_cast<size_t>(std::ceil(static_cast<float>(index % kColumns + 1u) * kCellWidthDip * scale)), static_cast<size_t>(width));
+    const auto y1 = static_cast<size_t>(std::ceil(static_cast<float>(index / kColumns + 1u) * kCellHeightDip * scale));
+    size_t count  = 0u;
+    for (size_t y = y0; y < y1; ++y)
+        for (size_t x = x0; x < x1; ++x)
+        {
+            const size_t offset = (y * width + x) * 4u;
+            if (offset + 4u <= a.size() && offset + 4u <= b.size() && std::memcmp(a.data() + offset, b.data() + offset, 4u) != 0)
+                ++count;
+        }
+    return count;
+}
+} // namespace
+
+void TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws()
+{
+    const std::vector<RunCase> cases = BuildRunCases();
+    Require(cases.size() <= kCellsPerFrame, "every glyph-run case fits one frame");
+    size_t runCases = 0u, refusedCases = 0u, uncapturedCases = 0u;
+    for (const RunCase& value : cases)
+    {
+        runCases += value.holding == RunHolding::GlyphRuns ? 1u : 0u;
+        refusedCases += value.holding == RunHolding::Refused ? 1u : 0u;
+        uncapturedCases += value.holding == RunHolding::NotCaptured ? 1u : 0u;
+    }
+    const bool switchBefore = Detail::TextGlyphRunsEnabled();
+    const auto restore      = wil::scope_exit([switchBefore] { Detail::SetTextGlyphRunsEnabledForTest(switchBefore); });
+    for (const float dpi : {96.0f, 144.0f, 192.0f})
+    {
+        const float scale = dpi / 96.0f;
+        const auto width  = static_cast<UINT>(std::ceil(kCellWidthDip * static_cast<float>(kColumns) * scale));
+        const auto height = static_cast<UINT>(std::ceil(kCellHeightDip * static_cast<float>(kRows) * scale));
+        GraphicsFixture gpu;
+        gpu.width  = width;
+        gpu.height = height;
+        RequireSucceeded(gpu.Create(), "glyph-run WARP device");
+        std::shared_ptr<GraphicsDevice> graphics;
+        RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), graphics), "glyph-run graphics device");
+        EmbeddedHost view;
+        RequireSucceeded(view.Attach(std::move(graphics), StoppedTestClock()), "glyph-run view attaches");
+        auto theme          = MakeDefaultThemePalette(true);
+        theme.reducedMotion = true;
+        view.Controls().SetTheme(theme);
+        auto sheetOwner     = std::make_unique<RunCaseSheet>();
+        RunCaseSheet& sheet = *sheetOwner;
+        sheet.cases         = cases;
+        view.Controls().SetRoot(std::move(sheetOwner));
+        ControlHost& host = view.Controls();
+        // The trimming format: the Body format's font with character trimming and an ellipsis sign, as a typography override
+        // that trims would give.
+        {
+            IDWriteFactory* const factory = host.GetWriteFactory();
+            IDWriteTextFormat* const body = host.GetTextFormat(FontRole::Body);
+            Require(factory && body, "the host has a DirectWrite factory and a Body format");
+            std::array<wchar_t, 128> family{};
+            Require(SUCCEEDED(body->GetFontFamilyName(family.data(), static_cast<UINT32>(family.size()))), "the Body family name");
+            RequireSucceeded(factory->CreateTextFormat(family.data(),
+                                                       nullptr,
+                                                       body->GetFontWeight(),
+                                                       body->GetFontStyle(),
+                                                       body->GetFontStretch(),
+                                                       body->GetFontSize(),
+                                                       L"en-us",
+                                                       sheet.trimmingFormat.put()),
+                             "trimming format");
+            RequireSucceeded(sheet.trimmingFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP), "trimming format wrapping");
+            RequireSucceeded(sheet.trimmingFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "trimming format paragraph");
+            wil::com_ptr<IDWriteInlineObject> sign;
+            RequireSucceeded(factory->CreateEllipsisTrimmingSign(sheet.trimmingFormat.get(), sign.put()), "ellipsis sign");
+            const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0u, 0u};
+            RequireSucceeded(sheet.trimmingFormat->SetTrimming(&trimming, sign.get()), "trimming format trimming");
+        }
+        const auto frame = [&](Detail::WorkCounters& work)
+        {
+            view.MarkDirty();
+            const Detail::WorkCounterScope scope;
+            RequireSucceeded(view.Prepare(width, height, dpi), "glyph-run preparation");
+            work = scope.Delta();
+            gpu.Bind();
+            RequireSucceeded(view.Composite(gpu.context.get(), gpu.Viewport()), "glyph-run composition");
+            std::vector<uint8_t> pixels;
+            RequireSucceeded(gpu.Read(pixels), "glyph-run readback");
+            return pixels;
+        };
+        // A frame through DrawText empties the table: the next frame through it creates every entry again.
+        const auto oracle = [&]()
+        {
+            Detail::WorkCounters work{};
+            host.DebugSetTextLayoutCacheEnabledForTest(false);
+            std::vector<uint8_t> pixels = frame(work);
+            host.DebugSetTextLayoutCacheEnabledForTest(true);
+            Require(host.DebugGetTextLayoutCacheEntries() == 0u, "a frame through DrawText leaves the table empty");
+            return pixels;
+        };
+        const auto requireEqual = [&](const std::vector<uint8_t>& reference, const std::vector<uint8_t>& candidate, std::string_view what)
+        {
+            std::map<std::string_view, size_t> perScript;
+            size_t total = 0u;
+            for (size_t index = 0u; index < cases.size(); ++index)
+            {
+                const size_t differing = CaseDifference(reference, candidate, width, scale, index);
+                perScript[cases[index].script.name] += differing;
+                total += differing;
+                if (differing != 0u)
+                    std::cerr << std::format("    [W6.5] {} DPI, {}: case {} ({}, mode {}, alignment {}) differs in {} pixels\n",
+                                             dpi,
+                                             what,
+                                             index,
+                                             cases[index].script.name,
+                                             static_cast<int>(cases[index].mode),
+                                             static_cast<int>(cases[index].alignment),
+                                             differing);
+            }
+            std::string line;
+            for (const auto& [name, differing] : perScript)
+                line += std::format(" {} {}", name, differing);
+            std::cerr << std::format("    [W6.5] {} DPI, {}: differing pixels per script against DrawTextLayout:{}\n", dpi, what, line);
+            Require(total == 0u && reference == candidate, "glyph runs draw exactly what DrawTextLayout draws");
+        };
+
+        // The reference: every string through DrawText, then the table with every string held as its layout (as before W6.5).
+        const std::vector<uint8_t> drawText = oracle();
+        Detail::SetTextGlyphRunsEnabledForTest(false);
+        Detail::WorkCounters work{};
+        const std::vector<uint8_t> layouts = frame(work);
+        Require(work.text.textGlyphRunCaptures == 0u && work.text.textGlyphRunDraws == 0u && TextLayoutCacheAccess::GlyphRunEntries(host) == 0u,
+                "with the switch off every retained string keeps its layout");
+        Require(layouts == drawText, "the table's layouts draw what DrawText draws");
+        Detail::SetTextGlyphRunsEnabledForTest(true);
+        static_cast<void>(oracle());
+
+        // The tier: the frame that creates every entry and captures it, then the frame that draws every entry retained.
+        const std::vector<uint8_t> created = frame(work);
+        Require(work.text.textLayoutCacheMisses == cases.size() && work.text.textGlyphRunCaptures == cases.size() - uncapturedCases &&
+                    work.text.textGlyphRunRefusals == refusedCases && work.text.textGlyphRunDraws == runCases,
+                "every string first drawn where runs reproduce the draw is captured; the refused ones keep their layout");
+        Require(TextLayoutCacheAccess::GlyphRunEntries(host) == runCases && host.DebugGetTextLayoutCacheEntries() == cases.size(),
+                "the table holds the qualifying strings as runs and the others as layouts");
+        Require(host.DebugCountGlyphRunEligibleTextLayouts() == uncapturedCases, "no qualifying string keeps its layout but those never captured");
+        requireEqual(drawText, created, "created");
+        const std::vector<uint8_t> retained = frame(work);
+        Require(work.text.textLayoutCacheHits == cases.size() && work.resources.textLayout.created == 0u && work.text.textGlyphRunDraws == runCases &&
+                    work.text.textGlyphRunRebuilds == 0u && work.text.textGlyphRunCaptures == 0u,
+                "a retained frame draws the runs and lays nothing out");
+        requireEqual(drawText, retained, "retained");
+
+        // An entry held as runs drawn under a rotation gets its layout back once, rebuilt, and keeps it.
+        sheet.rotateFirst                 = true;
+        const std::vector<uint8_t> turned = oracle();
+        static_cast<void>(frame(work)); // creates the entries again, case 0 under rotation: not captured
+        sheet.rotateFirst = false;
+        static_cast<void>(oracle());
+        static_cast<void>(frame(work)); // case 0 captured unrotated
+        Require(work.text.textGlyphRunDraws == runCases, "case 0 is held as runs");
+        sheet.rotateFirst                      = true;
+        const std::vector<uint8_t> rebuiltOnce = frame(work);
+        Require(work.text.textGlyphRunRebuilds == 1u && work.resources.textLayout.created == 1u && work.text.textGlyphRunDraws == runCases - 1u,
+                "a draw the runs cannot make rebuilds the entry's layout once");
+        requireEqual(turned, rebuiltOnce, "rebuilt for a rotation");
+        static_cast<void>(frame(work));
+        Require(work.text.textGlyphRunRebuilds == 0u && work.resources.textLayout.created == 0u, "the rebuilt layout is kept");
+        sheet.rotateFirst = false;
+        view.Detach();
+        std::cerr << std::format("    [W6.5] embedded {} DPI: {} cases identical to DrawTextLayout; {} held as glyph runs, {} refused (colour font, "
+                                 "two lines, trimming sign), {} not captured (rotated, mirrored)\n",
+                                 dpi,
+                                 cases.size(),
+                                 runCases,
+                                 refusedCases,
+                                 uncapturedCases);
+    }
 }
 
 namespace

@@ -1445,6 +1445,54 @@ entries, against 9,000 without the table). The table holds only what the last pa
 FX13 21 layouts (about 0.4 MB), FX5 34 (about 0.65 MB), FX1 none. Releasing it when a visible host goes idle is
 planned with `W9.2`. Text measurement reads the first line's metrics into a 16-line stack buffer, so a `Label`
 measure makes no C++ allocation; text with more lines reads them into a heap buffer (`text.lineMetricsHeapFallbacks`).
+Since `W6.5` most retained strings no longer keep that layout: see the next section.
+
+### Retained text glyph runs
+
+Plan item `W6.5`. When the host's table creates a layout for a string, it captures the layout's glyph runs with the
+private renderer of [Grid cell glyph runs](#grid-cell-glyph-runs) (`src/Controls/DxUi.GridGlyphRuns.h`, the same
+capture and the same draw, generalised to any render target) and releases the layout. The entry then holds the runs
+(per run a font face, em size, unsnapped baseline, bidi level and measuring mode; per glyph its index and advance, and
+its offset only when one is not zero) and the layout's overhang, read before the release. Every later draw of the
+string replays the runs with `DrawGlyphRun` and the caller's brush: the baseline's y is rounded to whole device pixels
+through the current transform and DPI as DirectWrite's draw of a layout rounds it, and the box is clipped per primitive
+when the caller's options hold `D2D1_DRAW_TEXT_OPTIONS_CLIP`, and not clipped otherwise. The entry stores its layout or
+its runs in one tagged pointer (`Detail::RetainedTextInk`), so it keeps its 128 bytes in Release.
+
+What keeps its layout and `DrawTextLayout`:
+- a layout that draws more than plain outline glyph runs on one line: two or more lines, an inline object (a trimming
+  sign, when the text is trimmed), an underline or strikethrough, a drawing effect, a sideways run, a colour font or a face
+  with bitmap or SVG glyph images (an emoji). Host text formats have no underline, strikethrough or trimming of their own;
+  DirectWrite draws no mnemonic, so an ampersand is an ordinary glyph. The refusal stands until the entry is released or
+  re-keyed;
+- a string whose first draw is under a transform that is not axis-aligned with positive scales (a rotation, a skew, a
+  mirror) or with `D2D1_DRAW_TEXT_OPTIONS_NO_SNAP`: it is not captured;
+- an entry held as runs that later meets such a draw gets its layout back, rebuilt once (`text.textGlyphRunRebuilds`) and
+  kept until the entry is released, so a rotating chevron does not rebuild per frame.
+
+Nothing hit-tests, places a caret or selects through this table: editors, fields, labels with a typography override, the
+Grid and the tooltip keep their own layouts, which `W6.5` does not change. A layout is needed again only for a draw the
+runs cannot make, at the cost of one layout creation (as a miss), and every other question about the string (its
+measurement) is answered by its control's own measuring path, not by the table.
+
+On WARP the runs draw exactly what `DrawTextLayout` draws (0 differing pixels): Latin, right-to-left, CJK through font
+fallback, combining marks, and Devanagari and Thai fallback fonts, every alignment, a box the text fits and one it
+overflows, with `kTextDrawOptions`, `CLIP` alone and no option, at 96, 144 and 192 DPI on the embedded host
+(`TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws`, which also proves the refusals and the rebuild), and the 1,782
+cases of the equivalence oracle above at 96 to 192 DPI and with ClearType on a native window.
+
+Memory, measured with `DxUi.EmbeddedTests.exe --measure-text-layout-bound FX<N> 2048 30 Warp|Hardware runs|layouts`
+(x64 Release; the live heap that releasing the table returns, the same to the byte on the RTX 5080 and on WARP and in
+three runs): a retained string costs 434 B (FX12) to 439 B (FX5) all-in with runs, against 17,952 B and 18,048 B with
+its layout: of those 434 B, 176 B are the runs and the rest is the table's entry and key share. FX12's 1,014 strings
+hold 440,647 B against 18,203,544 B, at 1080p and at 4K alike; FX5's 34 strings 14,951 B against 613,655 B. The
+process's private bytes on FX12 fall by about 20 MB on both adapters. The registry row `ControlHost._textLayoutCache`
+now counts the runs in its resident bytes. A steady frame makes no more C++ allocations than before (0 on FX12, 2 on
+FX5, with runs and with layouts). The work counters are `text.textGlyphRunCaptures`, `text.textGlyphRunRefusals`,
+`text.textGlyphRunDraws` and `text.textGlyphRunRebuilds`; `Detail::SetTextGlyphRunsEnabledForTest(false)`, or
+`DXUI_TEXT_GLYPH_RUNS=0` in the embedded test program, keeps every string as its layout, as before, for same-binary
+comparisons. The CPU clause of `W6.5` (FX12 frame CPU lower by more than the `W0.2` noise floor, hardware and WARP) waits
+for a judged run on a quiet machine.
 
 ### Retained drawing
 
