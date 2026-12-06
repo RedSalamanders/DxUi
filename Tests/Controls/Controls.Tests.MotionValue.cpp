@@ -8,6 +8,7 @@
 #include "GraphicsFixture.h"
 #include "Support.Tests.EmbeddedClock.h"
 #include "Support/Motion.h"
+#include "Support/WorkCounters.h"
 
 #include <DxUi/Embedded.h>
 
@@ -1197,6 +1198,13 @@ void TestMotionNonFiniteInputSnaps()
     huge.Retarget(7.0f, Ms(1'010u), kAnimate);
     Require(huge.IsAtRest() && huge.Target() == 7.0f && huge.NextWake(Ms(1'010u)).kind == MotionWake::Kind::None,
             "a non-finite velocity snaps to the target and asks for no tick");
+    // Its value stays finite all along: the displacement is added to the target in double before the cast (a float sum of
+    // 3e38 and -6e38 overflows to -infinity).
+    MotionValue wide(0.0f, MotionToken::SpringControl);
+    wide.Start(-3e38f, 3e38f, Ms(1'000u), 0u, kAnimate);
+    for (uint64_t at = Ms(1'000u); at <= Ms(1'400u); at += 3'000u)
+        Require(std::isfinite(wide.SampleAt(at).value) && std::isfinite(wide.SampleUnlanded(at).value),
+                "a spring between huge finite values samples finite values");
     std::cout << "PASS non-finite motion input snaps to the last finite target\n";
 }
 
@@ -1256,6 +1264,208 @@ void TestMotionSameInstantRetargetsAndAlternatingTarget()
                 value.SampleAt(Ms(1'000u), alternating).value == 10.0f,
             "and the value ends on that target");
     std::cout << "PASS same-instant retargets and alternating targets\n";
+}
+
+// The same-instant rule for every pair of change kinds: a first change of any kind (a retarget under each token, one that
+// lands at the current value, RetargetUnlanded, Restart, SetToken), then a last change at the same instant, gives exactly
+// (bit for bit, value and velocity) what the last change alone gives, from a moving spring and from a moving timed curve,
+// where the velocity limits bite. The review's case: a SpringMicro value 0 to 100 at +20 ms (x = 20.484, v = 1518.4/s)
+// retargeted to x + 1 under CurveFade then under SpringMicro keeps 1518.4/s and peaks at 34.088 (the first change's
+// Hermite limit, 3/T = 21.4/s, carried into the spring, peaked at 21.484). The one exception: a last change back to the
+// motion before the first continues from that instant's state, the same path up to rounding.
+void TestMotionSameInstantChangesOfEveryKind()
+{
+    const uint64_t startUs = Ms(1'000u);
+    const uint64_t turnUs  = startUs + Ms(20u);
+    // The review's numbers.
+    {
+        MotionValue base(0.0f, MotionToken::SpringMicro);
+        base.Retarget(100.0f, startUs, kAnimate);
+        const MotionSample here = base.SampleAt(turnUs);
+        std::cout << "  SpringMicro 0 to 100 at +20 ms: x " << here.value << ", v " << here.velocity << "/s\n";
+        Require(std::fabs(here.value - 20.484f) <= 2e-3f && std::fabs(here.velocity - 1518.4f) <= 0.1f, "the review's state at +20 ms");
+        MotionValue once  = base;
+        MotionValue twice = base;
+        once.Retarget(here.value + 1.0f, turnUs, kAnimate, MotionToken::SpringMicro);
+        twice.Retarget(here.value + 1.0f, turnUs, kAnimate, MotionToken::CurveFade);
+        twice.Retarget(here.value + 1.0f, turnUs, kAnimate, MotionToken::SpringMicro);
+        float peak = 0.0f;
+        for (uint64_t at = turnUs; at <= turnUs + Ms(600u); at += 100u)
+        {
+            const MotionSample a = once.SampleAt(at);
+            const MotionSample b = twice.SampleAt(at);
+            Require(a.value == b.value && a.velocity == b.velocity, "CurveFade then SpringMicro equals SpringMicro alone");
+            peak = (std::max)(peak, b.value);
+        }
+        std::cout << "  same instant: v at the turn " << twice.SampleAt(turnUs).velocity << "/s, peak " << peak << '\n';
+        Require(twice.SampleAt(turnUs).velocity == here.velocity && std::fabs(peak - 34.088f) <= 5e-3f, "it keeps 1518.4/s and peaks at 34.088");
+        Require(once.SettleUs() == twice.SettleUs(), "and lands at the same instant");
+    }
+    // Every pair of kinds, from a moving spring and from a moving timed curve.
+    using Change = std::function<void(MotionValue&, float)>;
+    struct Named
+    {
+        const char* name;
+        Change change;
+    };
+    const auto retarget = [&](MotionToken token, float offset)
+    { return Change([=](MotionValue& value, float x) { value.Retarget(x + offset, turnUs, kAnimate, token); }); };
+    const std::vector<Named> firsts{
+        Named{"retarget under CurveFade", retarget(MotionToken::CurveFade, 37.0f)},
+        Named{"retarget under CurvePage", retarget(MotionToken::CurvePage, -12.0f)},
+        Named{"retarget under SpringSpatial", retarget(MotionToken::SpringSpatial, 37.0f)},
+        Named{"retarget under SpringMicro", retarget(MotionToken::SpringMicro, 5.0f)},
+        Named{"retarget under CurveFade to the current value (lands)", retarget(MotionToken::CurveFade, 0.0f)},
+        Named{"retarget under SpringControl to the current value", retarget(MotionToken::SpringControl, 0.0f)},
+        Named{"RetargetUnlanded", Change([&](MotionValue& value, float x) { value.RetargetUnlanded(x + 9.0f, turnUs, kAnimate, MotionToken::SpringControl); })},
+        Named{"Restart under CurveLoop", Change([&](MotionValue& value, float x) { value.Restart(x + 30.0f, turnUs, kAnimate, MotionToken::CurveLoop); })},
+        Named{"Restart under SpringControl",
+              Change([&](MotionValue& value, float x) { value.Restart(x - 30.0f, turnUs, kAnimate, MotionToken::SpringControl); })},
+        Named{"SetToken CurveFade", Change([&](MotionValue& value, float) { value.SetToken(MotionToken::CurveFade, turnUs); })},
+        Named{"SetToken SpringSpatial", Change([&](MotionValue& value, float) { value.SetToken(MotionToken::SpringSpatial, turnUs); })},
+    };
+    const std::vector<Named> lasts{
+        Named{"retarget to x + 1 under SpringMicro", retarget(MotionToken::SpringMicro, 1.0f)},
+        Named{"retarget to x + 1 under CurveFade", retarget(MotionToken::CurveFade, 1.0f)},
+        Named{"retarget to x + 1 under SpringSpatial", retarget(MotionToken::SpringSpatial, 1.0f)},
+        Named{"retarget to x - 40 under CurvePage", retarget(MotionToken::CurvePage, -40.0f)},
+        Named{"RetargetUnlanded to x + 2",
+              Change([&](MotionValue& value, float x) { value.RetargetUnlanded(x + 2.0f, turnUs, kAnimate, MotionToken::SpringMicro); })},
+        Named{"Restart under CurveBlink", Change([&](MotionValue& value, float x) { value.Restart(x + 3.0f, turnUs, kAnimate, MotionToken::CurveBlink); })},
+    };
+    size_t pairs = 0u;
+    for (const MotionToken baseToken : {MotionToken::SpringMicro, MotionToken::CurvePage})
+    {
+        MotionValue base(0.0f, baseToken);
+        base.Retarget(100.0f, startUs, kAnimate);
+        const float x = base.SampleAt(turnUs).value;
+        for (const Named& first : firsts)
+        {
+            for (const Named& last : lasts)
+            {
+                MotionValue once  = base;
+                MotionValue twice = base;
+                last.change(once, x);
+                first.change(twice, x);
+                last.change(twice, x);
+                Require(once.IsAtRest() == twice.IsAtRest() && once.Target() == twice.Target() && once.Token() == twice.Token(), "the same motion");
+                for (uint64_t at = turnUs; at <= turnUs + Ms(800u); at += 1'300u)
+                {
+                    const MotionSample a = once.SampleAt(at);
+                    const MotionSample b = twice.SampleAt(at);
+                    if (a.value != b.value || a.velocity != b.velocity)
+                        std::cerr << "  from " << (baseToken == MotionToken::SpringMicro ? "a spring" : "a timed curve") << ", " << first.name << " then "
+                                  << last.name << ": at +" << (at - turnUs) << " us " << b.value << ", " << b.velocity << " against " << a.value << ", "
+                                  << a.velocity << '\n';
+                    Require(a.value == b.value && a.velocity == b.velocity, "two changes in one instant give what the last alone gives");
+                }
+                Require(once.SettleUs() == twice.SettleUs(), "and land at the same instant");
+                ++pairs;
+            }
+        }
+        // A token change after a same-instant change acts as if that change had been made with the new token.
+        MotionValue once  = base;
+        MotionValue twice = base;
+        once.Retarget(x + 1.0f, turnUs, kAnimate, MotionToken::CurveFade);
+        twice.Retarget(x + 1.0f, turnUs, kAnimate, MotionToken::SpringMicro);
+        twice.SetToken(MotionToken::CurveFade, turnUs);
+        for (uint64_t at = turnUs; at <= turnUs + Ms(300u); at += 1'300u)
+            Require(once.SampleAt(at).value == twice.SampleAt(at).value && once.SampleAt(at).velocity == twice.SampleAt(at).velocity,
+                    "SetToken after a change in the same instant equals that change under the new token");
+        // The exception: a last change back to the motion before the first continues from the state at that instant, the same
+        // path up to rounding.
+        MotionValue back = base;
+        back.Retarget(x + 37.0f, turnUs, kAnimate, MotionToken::CurveFade);
+        back.Retarget(100.0f, turnUs, kAnimate, baseToken);
+        float worst = 0.0f;
+        for (uint64_t at = turnUs; at <= turnUs + Ms(800u); at += 1'300u)
+            worst = (std::max)(worst, std::fabs(back.SampleAt(at).value - base.SampleAt(at).value));
+        std::cout << "  back to the motion before the first change, from " << (baseToken == MotionToken::SpringMicro ? "a spring" : "a timed curve")
+                  << ": largest difference " << worst << '\n';
+        if (baseToken == MotionToken::SpringMicro)
+            Require(worst <= 1e-3f, "a spring back to its own motion takes the same path up to rounding");
+        else
+            Require(back.Target() == 100.0f && ! back.IsAtRest(), "a timed curve back to its target continues as a Hermite segment toward it");
+    }
+    std::cout << "PASS " << pairs << " same-instant pairs of change kinds give what the last change alone gives\n";
+}
+
+// Restart starts the token's curve from the unlanded value with no velocity (what Start from that value gives); it lands
+// under reduced motion and on a non-finite target. RetargetUnlanded continues a spring past its own settle instant from its
+// closed form, where Retarget continues from its target. SampleUnlanded is SampleAt before the settle instant, the closed
+// form after it, and solves no settle bound.
+void TestMotionRestartRetargetUnlandedAndSampleUnlanded()
+{
+    const uint64_t startUs = Ms(1'000u);
+    MotionValue base(0.0f, MotionToken::SpringMicro);
+    base.Retarget(100.0f, startUs, kAnimate);
+    const uint64_t turnUs   = startUs + Ms(20u);
+    const MotionSample here = base.SampleAt(turnUs);
+    for (const MotionToken token : {MotionToken::CurvePage, MotionToken::CurveLoop, MotionToken::CurveBlink, MotionToken::SpringControl})
+    {
+        MotionValue restarted = base;
+        restarted.Restart(200.0f, turnUs, kAnimate, token);
+        MotionValue started(here.value, token);
+        started.Start(here.value, 200.0f, turnUs, 0u, kAnimate);
+        Require(restarted.Token() == token && restarted.Target() == 200.0f && ! restarted.IsAtRest(), "a restart moves under the new token");
+        for (uint64_t at = turnUs; at <= turnUs + Ms(900u); at += 2'300u)
+            Require(restarted.SampleAt(at).value == started.SampleAt(at).value && restarted.SampleAt(at).velocity == started.SampleAt(at).velocity,
+                    "a restart is the curve from the current value with no velocity");
+    }
+    {
+        MotionValue reduced = base;
+        reduced.Restart(200.0f, turnUs, MotionPolicy{true}, MotionToken::CurvePage);
+        Require(reduced.IsAtRest() && reduced.Target() == 200.0f, "a restart under reduced motion lands");
+        MotionValue bad = base;
+        bad.Restart(std::numeric_limits<float>::quiet_NaN(), turnUs, kAnimate, MotionToken::CurvePage);
+        Require(bad.IsAtRest() && bad.Target() == 100.0f, "a restart to a non-finite target lands on the last finite one");
+        MotionValue same = base;
+        same.Restart(here.value, turnUs, kAnimate, MotionToken::SpringControl);
+        Require(same.IsAtRest() && same.Target() == here.value, "a spring restart at its own value lands");
+    }
+    // Past the spring's own settle instant.
+    const uint64_t settleUs     = base.SettleUs();
+    const uint64_t pastUs       = settleUs + Ms(1u);
+    const MotionSample unlanded = base.SampleUnlanded(pastUs);
+    Require(base.SampleAt(pastUs).value == 100.0f && base.SampleAt(pastUs).velocity == 0.0f, "SampleAt lands the spring past its settle instant");
+    Require(unlanded.value != 100.0f && std::fabs(unlanded.value - 100.0f) <= DxUi::Detail::GetMotionSpec(MotionToken::SpringMicro).settleEpsilon,
+            "SampleUnlanded is the closed form there, within the settle tolerance");
+    for (uint64_t at = startUs; at < settleUs; at += 3'100u)
+        Require(base.SampleUnlanded(at).value == base.SampleAt(at).value && base.SampleUnlanded(at).velocity == base.SampleAt(at).velocity,
+                "before the settle instant SampleUnlanded is SampleAt");
+    {
+        MotionValue fromClosedForm = base;
+        MotionValue fromTarget     = base;
+        fromClosedForm.RetargetUnlanded(50.0f, pastUs, kAnimate, MotionToken::SpringControl);
+        fromTarget.Retarget(50.0f, pastUs, kAnimate, MotionToken::SpringControl);
+        Require(fromClosedForm.SampleAt(pastUs).value == unlanded.value && fromClosedForm.SampleAt(pastUs).velocity == unlanded.velocity,
+                "RetargetUnlanded continues from the closed form");
+        Require(fromTarget.SampleAt(pastUs).value == 100.0f && fromTarget.SampleAt(pastUs).velocity == 0.0f, "Retarget continues from the target");
+    }
+    // A timed motion and a value at rest sample as SampleAt does.
+    MotionValue timed(0.0f, MotionToken::CurveFade);
+    timed.Retarget(10.0f, startUs, kAnimate);
+    for (uint64_t at = startUs; at <= startUs + Ms(300u); at += 9'000u)
+        Require(timed.SampleUnlanded(at).value == timed.SampleAt(at).value, "a timed motion samples unlanded as SampleAt");
+    const MotionValue rest(4.0f, MotionToken::SpringMicro);
+    Require(rest.SampleUnlanded(startUs).value == 4.0f && rest.SampleUnlanded(startUs).velocity == 0.0f, "a value at rest samples its target");
+    // The settle solves: none for SampleUnlanded, one for each SampleAt and SettleUs of a moving spring.
+    uint64_t unlandedSolves = 0u;
+    uint64_t sampleSolves   = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        for (uint64_t at = startUs; at <= startUs + Ms(300u); at += 1'000u)
+            static_cast<void>(base.SampleUnlanded(at));
+        unlandedSolves = work.Delta().frame.motionSpringSettleSolves;
+    }
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        static_cast<void>(base.SampleAt(turnUs));
+        sampleSolves = work.Delta().frame.motionSpringSettleSolves;
+    }
+    std::cout << "  settle solves: " << unlandedSolves << " for 301 unlanded samples, " << sampleSolves << " for one SampleAt of a moving spring\n";
+    Require(unlandedSolves == 0u && sampleSolves == 1u, "SampleUnlanded solves no settle bound");
+    std::cout << "PASS Restart, RetargetUnlanded and SampleUnlanded\n";
 }
 
 // MotionSequence::Play on a moving value: a first segment without a delay is a retarget that keeps value and velocity; one

@@ -18,5 +18,7 @@ void TestMotionSpecChangeInFlightKeepsValueAndVelocity();
 void TestMotionSpringSettleBoundIsTrueAndTight();
 void TestMotionNonFiniteInputSnaps();
 void TestMotionSameInstantRetargetsAndAlternatingTarget();
+void TestMotionSameInstantChangesOfEveryKind();
+void TestMotionRestartRetargetUnlandedAndSampleUnlanded();
 void TestMotionSequencePlayOnMovingValue();
 void TestMotionTimeAndPolicyRules();

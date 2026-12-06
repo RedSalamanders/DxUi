@@ -1887,6 +1887,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestMotionSpringSettleBoundIsTrueAndTight);
     DXUI_RUN_TEST(TestMotionNonFiniteInputSnaps);
     DXUI_RUN_TEST(TestMotionSameInstantRetargetsAndAlternatingTarget);
+    DXUI_RUN_TEST(TestMotionSameInstantChangesOfEveryKind);
+    DXUI_RUN_TEST(TestMotionRestartRetargetUnlandedAndSampleUnlanded);
     DXUI_RUN_TEST(TestMotionSequencePlayOnMovingValue);
     DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
@@ -1903,4 +1905,10 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestAnimatedAssignmentNonFiniteTarget);
     DXUI_RUN_TEST(TestAnimatedAssignmentStepsTokenWaitsForItsJumps);
     DXUI_RUN_TEST(TestAnimatedAssignmentSurvivesLeavingItsHost);
+    DXUI_RUN_TEST(TestAnimatedColorSameInstantAndPastSettleChooseTheSpaceAgain);
+    DXUI_RUN_TEST(TestAnimatedColorOkLabHasNoDarkFringe);
+    DXUI_RUN_TEST(TestAnimatedFieldsSolveNoSettleBoundPerFrame);
+    DXUI_RUN_TEST(TestAnimatedAssignmentStatedClassTagsItsWakes);
+    DXUI_RUN_TEST(TestAnimatedBrushesInOnePaintAndTheirOverflow);
+    DXUI_RUN_TEST(TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting);
 }
