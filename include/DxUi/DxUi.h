@@ -1469,6 +1469,71 @@ struct CellGlyphRunsDeleter
 {
     void operator()(CellGlyphRuns* runs) const noexcept;
 };
+// What a string retained by the host's text table draws with (ControlHost::RetainedTextLayout, plan item W6.5): the layout
+// it was laid out in, or the glyph runs captured from that layout, which is then released. One owning pointer whose lowest
+// bit tells which (both are at least 8-byte aligned), so the entry keeps its size.
+class RetainedTextInk final
+{
+public:
+    RetainedTextInk() noexcept                         = default;
+    RetainedTextInk(const RetainedTextInk&)            = delete;
+    RetainedTextInk& operator=(const RetainedTextInk&) = delete;
+    RetainedTextInk(RetainedTextInk&& other) noexcept : _bits(std::exchange(other._bits, uintptr_t{0u}))
+    {
+    }
+    RetainedTextInk& operator=(RetainedTextInk&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Reset();
+            _bits = std::exchange(other._bits, uintptr_t{0u});
+        }
+        return *this;
+    }
+    ~RetainedTextInk()
+    {
+        Reset();
+    }
+    [[nodiscard]] explicit operator bool() const noexcept
+    {
+        return _bits != 0u;
+    }
+    // The layout, or null when the entry holds runs or nothing.
+    [[nodiscard]] IDWriteTextLayout* Layout() const noexcept
+    {
+        return (_bits & kGlyphRunsTag) == 0u ? reinterpret_cast<IDWriteTextLayout*>(_bits) : nullptr;
+    }
+    // The captured runs, or null when the entry holds a layout or nothing.
+    [[nodiscard]] CellGlyphRuns* GlyphRuns() const noexcept
+    {
+        return (_bits & kGlyphRunsTag) != 0u ? reinterpret_cast<CellGlyphRuns*>(_bits & ~kGlyphRunsTag) : nullptr;
+    }
+    void SetLayout(wil::com_ptr<IDWriteTextLayout> layout) noexcept
+    {
+        Reset();
+        _bits = reinterpret_cast<uintptr_t>(layout.detach());
+    }
+    void SetGlyphRuns(std::unique_ptr<CellGlyphRuns, CellGlyphRunsDeleter> runs) noexcept
+    {
+        Reset();
+        if (runs)
+            _bits = reinterpret_cast<uintptr_t>(runs.release()) | kGlyphRunsTag;
+    }
+    void Reset() noexcept
+    {
+        const uintptr_t bits = std::exchange(_bits, uintptr_t{0u});
+        if (bits == 0u)
+            return;
+        if ((bits & kGlyphRunsTag) != 0u)
+            CellGlyphRunsDeleter{}(reinterpret_cast<CellGlyphRuns*>(bits & ~kGlyphRunsTag));
+        else
+            reinterpret_cast<IDWriteTextLayout*>(bits)->Release();
+    }
+
+private:
+    static constexpr uintptr_t kGlyphRunsTag = 1u;
+    uintptr_t _bits                          = 0u;
+};
 } // namespace Detail
 
 class IGridDelegate
@@ -8318,7 +8383,9 @@ private:
     {
         std::wstring text;
         wil::com_ptr<IDWriteTextFormat> format;
-        wil::com_ptr<IDWriteTextLayout> layout;
+        // Its layout, or (plan item W6.5) the glyph runs captured from it when the layout draws nothing but plain glyph runs
+        // on one line: the layout is then released, and rebuilt only for a draw the runs cannot make.
+        Detail::RetainedTextInk ink;
         uint64_t keyHash = 0u;
         uint64_t lastUse = 0u; // the paint generation that last drew the entry
         float width      = 0.0f;
@@ -8338,7 +8405,18 @@ private:
         uint8_t regionAbsences = 0u;    // region paints in a row that painted over drawnPx without drawing it there (dropped at 2)
         // Which places the last paint drew it at, whether its last draw showed no ink, whether secondPx is a union, and the region
         // paints in a row that painted over secondPx without drawing it there (TextLayoutCacheAccess, DxUi.WindowHost.cpp).
-        uint8_t placeFlags = 0u;
+        uint8_t placeFlags                                           = 0u;
+        RetainedTextLayout() noexcept                                = default;
+        RetainedTextLayout(const RetainedTextLayout&)                = delete;
+        RetainedTextLayout& operator=(const RetainedTextLayout&)     = delete;
+        RetainedTextLayout(RetainedTextLayout&&) noexcept            = default;
+        RetainedTextLayout& operator=(RetainedTextLayout&&) noexcept = default;
+        ~RetainedTextLayout()                                        = default;
+        // Live: the entry draws its string, from its layout or from its captured runs.
+        [[nodiscard]] bool IsLive() const noexcept
+        {
+            return static_cast<bool>(ink);
+        }
     };
     friend struct TextLayoutCacheAccess;
     mutable std::vector<RetainedTextLayout> _textLayoutCache;

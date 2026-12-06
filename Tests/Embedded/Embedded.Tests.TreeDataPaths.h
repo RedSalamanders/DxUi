@@ -457,13 +457,17 @@ inline void TestFx11TreeSlideCreatesLayoutsOnlyForNewRowsEmbedded()
                 const uint64_t hits  = PerformanceFixtures::Summarize(record, "text.textLayoutCacheHits").total;
                 const uint64_t miss  = PerformanceFixtures::Summarize(record, "text.textLayoutCacheMisses").total;
                 const uint64_t drawn = PerformanceFixtures::Summarize(record, "resources.implicitTextLayout.created").total;
+                // W6.5: the expander glyph, held as glyph runs, rotates over the transition: its layout is rebuilt once and kept.
+                const uint64_t rebuilt = PerformanceFixtures::Summarize(record, "text.textGlyphRunRebuilds").total;
                 std::cout << "FX11 " << Fx11::kPhases[phase].name << " (embedded, region release " << (regionRelease ? "on" : "off")
-                          << "): text layouts created " << made << ", table hits " << hits << ", misses " << miss << ", implicit " << drawn << '\n';
+                          << "): text layouts created " << made << " (" << rebuilt << " rebuilt from glyph runs), table hits " << hits << ", misses " << miss
+                          << ", implicit " << drawn << '\n';
                 Check(drawn == 0u, "W6.3 FX11: the Tree transitions draw no text through DrawText (embedded)");
+                Check(rebuilt <= 1u, "W6.5 FX11: at most the rotating expander glyph rebuilds its layout from glyph runs, once (embedded)");
                 if (transition == Fx11::Transition::TreeExpand)
-                    Check(made == Fx11::MotionTreeModel::kChildren, "W6.3 FX11: a Tree expand creates layouts for its new rows only (embedded)");
+                    Check(made == Fx11::MotionTreeModel::kChildren + rebuilt, "W6.3 FX11: a Tree expand creates layouts for its new rows only (embedded)");
                 else
-                    Check(made <= Fx11::MotionTreeModel::kChildren + 1u,
+                    Check(made <= Fx11::MotionTreeModel::kChildren + 1u + rebuilt,
                           "W6.3 FX11: a Tree collapse creates layouts only for the strings that come into view (embedded)");
             }
     }

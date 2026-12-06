@@ -121,6 +121,10 @@
     X(text, lineMetricsHeapFallbacks)   /* Text measurements with more lines than the stack buffer, which read their line metrics into a heap buffer. */       \
     X(text, nativeTextInputStateCopies) /* Text-input states copied with their document (TryReadNativeTextInputState). */                                      \
     X(text, setTextRenderingParams)     /* ID2D1RenderTarget::SetTextRenderingParams calls a host made to bind or clear rendering parameters. */               \
+    X(text, textGlyphRunCaptures)       /* Layouts the host's text table created whose glyph runs it tried to capture, refusals included (W6.5). */            \
+    X(text, textGlyphRunDraws)          /* Host-drawn strings drawn from the glyph runs the host's text table captured, with DrawGlyphRun (W6.5). */           \
+    X(text, textGlyphRunRebuilds)       /* Layouts rebuilt for a retained string held as glyph runs, for a draw the runs cannot make (W6.5). */                \
+    X(text, textGlyphRunRefusals)       /* Captures the host's text table refused: the layout draws more than plain glyph runs on one line (W6.5). */          \
     X(text, textLayoutCacheBypasses)  /* Host-drawn strings the host's layout table did not serve, drawn through DrawText: no paint in progress, a box that is \
                                          \                                                                                                                     \
                                          not positive and finite, a string over 4,096 units, or the test seam. */                                              \

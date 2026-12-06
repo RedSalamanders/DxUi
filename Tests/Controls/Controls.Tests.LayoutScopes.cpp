@@ -172,21 +172,25 @@ void TestFx11TreeExpandCreatesLayoutsOnlyForNewRows()
                 const auto hits      = Summarize(record, "text.textLayoutCacheHits");
                 const auto misses    = Summarize(record, "text.textLayoutCacheMisses");
                 const uint64_t first = record.steps.empty() ? 0u : CounterValue(record.steps.front(), "resources.textLayout.created").value_or(0u);
-                PrintLine(std::format("    [W6.3] FX11 {} (window, region release {}): text layouts created {} (first step {}), table hits {}, misses {}, "
-                                      "implicit {}\n",
+                // W6.5: the expander glyph, held as glyph runs, rotates over the transition: its layout is rebuilt once and kept.
+                const uint64_t rebuilt = Summarize(record, "text.textGlyphRunRebuilds").total;
+                PrintLine(std::format("    [W6.3] FX11 {} (window, region release {}): text layouts created {} (first step {}, {} rebuilt from glyph runs), "
+                                      "table hits {}, misses {}, implicit {}\n",
                                       Fx11::kPhases[phase].name,
                                       regionRelease ? "on" : "off",
                                       created.total,
                                       first,
+                                      rebuilt,
                                       hits.total,
                                       misses.total,
                                       implicit.total));
                 Require(implicit.total == 0u, "W6.3 FX11: the Tree transitions draw no text through DrawText");
+                Require(rebuilt <= 1u, "W6.5 FX11: at most the rotating expander glyph rebuilds its layout from glyph runs, once");
                 if (transition == Fx11::Transition::TreeExpand)
-                    Require(created.total == kNewRows && first == kNewRows,
+                    Require(created.total == kNewRows + rebuilt && first == kNewRows,
                             "W6.3 FX11: a Tree expand creates text layouts for its newly shown rows only, in its first frame and over the animation");
                 else
-                    Require(created.total <= kNewRows + 1u && first == 0u,
+                    Require(created.total <= kNewRows + 1u + rebuilt && first == 0u,
                             "W6.3 FX11: a Tree collapse creates layouts only for the strings that come into view");
             }
     }

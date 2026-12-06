@@ -5,6 +5,12 @@
 // through DrawText (the DebugSetTextLayoutCacheEnabledForTest seam) on WARP and requires identical BGRA; the lifetime test
 // covers the key, the bound and what hiding, detaching, a device replacement and a DPI change do to the table.
 void TestRetainedTextLayoutsDrawWhatDrawTextDraws();
+// W6.5: a retained string whose layout draws only plain glyph runs on one line is held as those runs and its layout released.
+// Embedded on WARP at 96, 144 and 192 DPI: Latin, right-to-left, CJK, combining marks and fallback fonts, every alignment, a box
+// the text fits and one it overflows, with kTextDrawOptions, CLIP alone and no option, drawn from runs byte-identical to
+// DrawText and to the table's layouts; a colour emoji, two lines and a trimming sign are refused and keep their layouts; a
+// rotated or mirrored first draw is not captured; an entry held as runs drawn under a rotation rebuilds its layout once.
+void TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws();
 void TestRetainedTextLayoutsKeyBoundAndLifetime();
 void TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint();
 // W9.5: a region paint releases the strings it painted over and did not draw, on the embedded host and on a window host (WARP):
