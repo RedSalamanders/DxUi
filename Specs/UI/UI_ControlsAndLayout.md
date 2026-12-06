@@ -221,21 +221,40 @@ equality; `AssignEquality::Detail` and `AssignAccess` are the library's own and 
 A library control assigns a property that animates through `Detail::AssignAnimated(control, field, target, token)`
 (`src/Controls/DxUi.AnimatedAssignment.h`, performance and motion plan W5.2; library-internal, nothing public). The field is
 declared where the plain value would be: `Detail::AnimatedFloat` (one `MotionValue`, 24 bytes) for a scalar,
-`Detail::AnimatedColor` (one `MotionColor`, 120 bytes, [UI_ThemeAndTypography.md](UI_ThemeAndTypography.md#animated-colors))
+`Detail::AnimatedColor` (one `MotionColor`, 128 bytes, [UI_ThemeAndTypography.md](UI_ThemeAndTypography.md#animated-colors))
 for a colour. The base `Control` keeps no motion state: a control without an animated field pays nothing.
 
 - An equal target (`AssignEquality::Same` against the field's target) is no change: `AssignAnimated` returns `false` and
-  touches nothing, so a motion in flight keeps its velocity, whatever token the call names.
+  routes nothing, so a motion in flight keeps its velocity, whatever token the call names. A field in flight asks for its
+  wake again (the host drops a control's requests when it leaves).
+- A target with a non-finite component changes nothing at rest (`false`, no paint, no request); a field in flight lands on
+  its last finite target once (one routing, `true`).
 - A changed target retargets the field from its value and velocity at the host's animation clock under `token`, routes
-  `Affects::Paint` once, never `Layout` (geometry moves through a transform), then asks the host for the field's next wake:
-  `RequestAnimation` while it moves, `RequestAnimationAt` for a deadline, nothing at rest. Without a host the field takes
-  the target at once and only routes `Paint`. Routing can destroy the control; the wake is asked only while it lives.
+  `affects` once (a defaulted parameter, `Affects::Paint`; never `Layout`: geometry moves through a transform, and W5.3
+  passes what a transform field moves), then asks the host for the field's next wake. A motion that started on a clock
+  ahead of the host's (a control moved to a host whose clock is behind) lands first. Without a host the field takes the
+  target at once and only routes. Routing can destroy the control; the wake is asked only while it lives.
+- Wakes follow the unseen-motion schedule ([Rendering_Win32Host.md](../Rendering/Rendering_Win32Host.md), "Unseen motion"):
+  frames are asked through `MotionScheduleAccess::Request` with the fields' settle tick (rounded up; `kMotionLoop` for a
+  loop), so a stated class's request is held while it cannot be seen. A field that only waits for a deadline (a steps curve
+  between jumps) asks for one tick then (`RequestAnimationAt`, rounded up) on a class that states no motion; a stated class
+  asks for tagged frames instead, since a plain request would untag its motion.
+- A stated class (the Button family, Slider, ProgressBar, ThroughputGraph, Tree, Grid) that declares animated fields folds
+  them into its `StateMotion` with `Detail::StateAnimatedMotion(loop, settleTickMs, fields...)`, so a Tick that asks for
+  more is put back with the fields' settle time.
 - The control's `Tick` makes one `Detail::AdvanceAnimated(control, host, nowTickMs, fields...)` call for all its animated
-  fields: each advances (landing at its settle instant), `Affects::Paint` is routed once if any of them was moving, the
-  earliest deadline among those that wait is requested, and the call returns whether any needs the next frame. A settled
-  control is not routed, requests nothing and is ticked no more.
-- `Paint` reads `field.Value(host)`: the sample at the host's animation clock, exactly the target at rest.
-- Under reduced motion a changed target lands at once: one `Paint`, no request, no tick.
+  fields: each advances (landing at its settle instant, at once when its motion started on a clock ahead of this one), the
+  control is repainted once if any of them was moving (`RequestInvalidate`, an attested paint invalidation like the Ticks it
+  replaces: no accessibility geometry mark), the fields' next wake is asked, and the call returns whether that is the next
+  frame. A settled control is not repainted, requests nothing and is ticked no more.
+- `Detail::LandAnimated(fields...)` lands every field on its target at once, for a control whose motion must not survive
+  (it leaves its host, or is hidden or disabled for good).
+- `Paint` reads `field.Value(host)`: the sample at the host's animation clock, exactly the target at rest. It draws an
+  animated colour with `Detail::AnimatedBrush(host, field)`: the keyed brush of the target at rest, one of the frame's
+  transition brushes while it moves. An in-between colour drawn through the keyed brushes (`GetSolidBrush`,
+  `DrawRoundedRect`) adds a brush-cache entry per new colour, about one allocation a frame.
+- Under reduced motion a changed target lands at once: one routing, no request, no tick; turned on in flight, the next tick
+  lands every field.
 
 ## Painted extent
 
