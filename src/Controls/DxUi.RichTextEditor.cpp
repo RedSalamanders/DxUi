@@ -563,8 +563,10 @@ struct RichTextEditor::State
     uint64_t markdownItemRevision = 0u;
     std::shared_ptr<const RichText::MarkdownSyntax> semanticItemSyntax;
     // Where the current request's parse and build run while the host lends a scheduler (decision of 6 December 2026: the first
-    // slice stays on the owner). Without a scheduler it is not read. A request ends when its parse and build are done or
-    // abandoned (RetireLayout, an invisible editor), and the next one starts at Owner.
+    // slice stays on the owner). Without a scheduler it is not read. The slice belongs to the request: every request starts at
+    // Owner, whether the one before it finished (its parse and build done), was abandoned (RetireLayout, an invisible editor)
+    // or was cut short: an edit, a new read-only snapshot or adopted syntax, a parse begun afresh (a new revision or region,
+    // or after its parser was replaced), a build begun again on a replaced builder, or a Submit that changed the editor.
     enum class PreparationSlice : uint8_t
     {
         Owner,       // the request's first slice (one cooperative turn's budget) runs on the owner, as without a scheduler
@@ -1059,6 +1061,7 @@ bool RichTextEditor::SynchronizeReadOnlySourceSnapshot(const RichText::SourceSna
         _state->semantic.Cancel();
         _state->markdownRequestActive = false;
         _state->requestActive         = false;
+        _state->preparationSlice      = State::PreparationSlice::Owner; // W10.2: the new snapshot begins a new request
         RequestContentPreparation(false);
     }
     _state->sourceCaretSite = RichText::MarkdownNoNode;
@@ -1091,6 +1094,7 @@ HRESULT RichTextEditor::TryAdoptReadOnlyMarkdownSyntax(const RichText::SourceSna
     _state->sourceInk.Clear();
     _state->markdownRequestActive = false;
     _state->semantic.Clear();
+    _state->preparationSlice = State::PreparationSlice::Owner; // W10.2: the adopted syntax's build is a new request
     _state->rejections.ResetForDocumentChange();
     // Scheduling may re-enter or retire the owner. No member access follows.
     RequestContentPreparation();
@@ -3971,6 +3975,7 @@ void RichTextEditor::Changed(bool sourceChanged, bool synchronizeTextInput)
         _state->rejections.markdownCapacity.reset();
         _state->markdownRequestActive = false;
         _state->requestActive         = false;
+        _state->preparationSlice      = State::PreparationSlice::Owner; // W10.2: the edit begins a new request
         RequestContentPreparation(false);
         _state->revealCaret = true;
     }
@@ -4405,7 +4410,7 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
         {
             // Completed, or its scheduler was replaced or removed and it does not run now: the parser is home, with the work
             // an unstarted or dropped item took (it continues here or in a new item), or with the executed item's result.
-            if (outcome->dropped)
+            if (outcome->kind == RichText::Detail::PreparationReturn::Dropped)
                 state.preparationSlice = State::PreparationSlice::Cooperative;
             if (outcome->kind == RichText::Detail::PreparationReturn::Executed && current &&
                 outcome->advance.status != RichText::MarkdownPreparationStatus::Pending)
@@ -4413,8 +4418,12 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
         }
         else
         {
-            // Its scheduler was replaced or removed while it runs: it finishes alone, and the request begins again here.
-            static_cast<void>(state.markdown.ReclaimOrReplace());
+            // Its scheduler was replaced or removed while it runs: it finishes alone, and the request begins again here on a
+            // fresh parser, which numbers its nodes afresh under a new document identity. A kept disclosure state names a node
+            // of the old numbering and could attach to another block of the new one: they are dropped (only here; an adopted
+            // syntax keeps its parser's node identities, and Clear starts over as without a scheduler).
+            if (state.markdown.ReclaimOrReplace())
+                state.disclosureStates.clear();
             state.markdownRequestActive = false;
         }
     }
@@ -4429,6 +4438,9 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
         const bool fresh = ! state.markdownRequestActive || state.markdownRequestRevision != Revision() || ! state.markdown.HasPendingPreparation();
         if (fresh)
         {
+            // W10.2: a new request (a new revision or region, or one begun again after its parse was cancelled or its parser
+            // replaced) runs its first slice on the owner, whatever the request before it spent (decision A of 6 December 2026).
+            state.preparationSlice = State::PreparationSlice::Owner;
             // Source mode has usable geometry while this bounded analysis continues.
             const auto admission = state.sourceEditing
                                        ? state.markdown.TryBeginSourceRegion(
@@ -4462,8 +4474,11 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
             state.markdownItemRevision = Revision();
             switch (state.markdown.Submit(scheduler, state.preparationSink, GetLifetimeToken()))
             {
-                case RichText::Detail::PreparationSubmission::Gone:
-                case RichText::Detail::PreparationSubmission::Superseded: return S_FALSE;
+                case RichText::Detail::PreparationSubmission::Gone: return S_FALSE;
+                case RichText::Detail::PreparationSubmission::Superseded:
+                    // Submit changed the editor and took the work back: whatever runs next is a new request.
+                    state.preparationSlice = State::PreparationSlice::Owner;
+                    return S_FALSE;
                 case RichText::Detail::PreparationSubmission::Waiting:
                     ++DxUi::Detail::Work().rich.scheduledWorkItems;
                     // Submit is application code: when it replaced or removed the scheduler, the host's walk found this
@@ -4834,10 +4849,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
         if (currentSyntax && state.preparedRichSyntax != currentSyntax)
         {
             const auto currentSource = Snapshot();
-            // Node identities belong to their syntax's document identity: a parse that began a new numbering (a replaced or
-            // cleared parser, an adopted syntax) could give a kept identity to another block, so the states are dropped.
-            if ((state.preparedRichSource && currentSource.ChangedRangeFrom(*state.preparedRichSource).kind == RichText::SourceChangeKind::FullReplacement) ||
-                (state.preparedRichSyntax && state.preparedRichSyntax->DocumentIdentity() != currentSyntax->DocumentIdentity()))
+            if (state.preparedRichSource && currentSource.ChangedRangeFrom(*state.preparedRichSource).kind == RichText::SourceChangeKind::FullReplacement)
                 state.disclosureStates.clear();
             if (! state.disclosureStates.empty())
             {
@@ -4980,18 +4992,22 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                         }
                         else if (const auto outcome = state.semantic.TryReclaim())
                         {
-                            if (outcome->dropped)
+                            if (outcome->kind == RichText::Detail::PreparationReturn::Dropped)
                                 state.preparationSlice = State::PreparationSlice::Cooperative;
-                            if (outcome->kind == RichText::Detail::PreparationReturn::Executed)
-                            {
-                                if (state.semanticItemSyntax != syntax)
-                                    state.semantic.Cancel(); // built for an older parse: as an edit cancels a cooperative build
-                                else if (outcome->advance.status != RichText::MarkdownPreparationStatus::Pending)
-                                    returned = outcome->advance;
-                            }
+                            // Built, or begun, for an older parse, whatever way it came back: cancelled, as an edit cancels a
+                            // cooperative build, and the build begins again below for the current syntax.
+                            if (state.semanticItemSyntax != syntax)
+                                state.semantic.Cancel();
+                            else if (outcome->kind == RichText::Detail::PreparationReturn::Executed &&
+                                     outcome->advance.status != RichText::MarkdownPreparationStatus::Pending)
+                                returned = outcome->advance;
                         }
                         else
-                            state.semantic.Replace(); // replaced or removed while it runs: it finishes alone, the build begins again
+                        {
+                            // Replaced or removed while it runs: it finishes alone, and the build begins again as a new request.
+                            state.semantic.Replace();
+                            state.preparationSlice = State::PreparationSlice::Owner;
+                        }
                     }
                     if (! returned && state.lastAdvanceMarkdownWork >= sharedWorkBudget)
                     {
@@ -5059,8 +5075,10 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                             state.semanticItemSyntax = syntax;
                             switch (state.semantic.Submit(scheduler, state.preparationSink, GetLifetimeToken()))
                             {
-                                case RichText::Detail::PreparationSubmission::Gone:
-                                case RichText::Detail::PreparationSubmission::Superseded: return S_FALSE;
+                                case RichText::Detail::PreparationSubmission::Gone: return S_FALSE;
+                                case RichText::Detail::PreparationSubmission::Superseded:
+                                    state.preparationSlice = State::PreparationSlice::Owner; // as the parse's
+                                    return S_FALSE;
                                 case RichText::Detail::PreparationSubmission::Waiting:
                                     ++DxUi::Detail::Work().rich.scheduledWorkItems;
                                     // As the parse: a Submit that replaced or removed the scheduler leaves this editor pending.
