@@ -1821,6 +1821,19 @@ struct AssignAccess
             control.RouteAffectsAt(affects, static_cast<uint8_t>(site));
         return true;
     }
+    // Animated assignment (W5.2, DxUi.AnimatedAssignment.h): the control's host, its lifetime and its routing.
+    [[nodiscard]] static ControlHost* Host(const Control& control) noexcept
+    {
+        return control.GetHost();
+    }
+    [[nodiscard]] static std::weak_ptr<int> Lifetime(const Control& control) noexcept
+    {
+        return control._lifetimeToken;
+    }
+    static void Route(Control& control, Control::Affects affects) noexcept
+    {
+        control.RouteAffects(affects);
+    }
 };
 // Item icon text (Grid cells, Tree rows): private-use glyphs need the icon font; letters, digits and symbols keep the
 // small UI font, which the icon font would draw as missing-glyph boxes.

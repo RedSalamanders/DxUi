@@ -426,7 +426,7 @@ void MotionValue::SetToken(MotionToken token, uint64_t nowUs) noexcept
     const float finalValue   = FinalValue(current);
     const MotionSample state = StateAt(nowUs, current);
     _token                   = static_cast<uint16_t>(token);
-    Continue(finalValue, nowUs, state, next);
+    Continue(finalValue, nowUs, state, next, ! current.IsSpring());
 }
 
 MotionSample MotionValue::StateAt(uint64_t& nowUs, const MotionSpec& spec) const noexcept
@@ -441,16 +441,15 @@ MotionSample MotionValue::StateAt(uint64_t& nowUs, const MotionSpec& spec) const
     return SampleAt(nowUs, spec);
 }
 
-void MotionValue::Continue(float target, uint64_t atUs, MotionSample state, const MotionSpec& spec) noexcept
+void MotionValue::Continue(float target, uint64_t atUs, MotionSample state, const MotionSpec& spec, bool fromTimed) noexcept
 {
     if (! std::isfinite(target) || ! std::isfinite(state.value) || ! std::isfinite(state.velocity))
     {
         Snap(target);
         return;
     }
-    // _mode is still the motion the state was read from: only a velocity that comes from a timed motion is limited on its
-    // way into a spring; a spring's own velocity never is.
-    if (spec.IsSpring() && (_mode == Mode::Timed || _mode == Mode::Hermite))
+    // Only a velocity that comes from a timed motion is limited on its way into a spring; a spring's own velocity never is.
+    if (spec.IsSpring() && fromTimed)
         state.velocity = static_cast<float>(SpringHandOffVelocity(state.value, state.velocity, target, Omega(spec)));
     // Already there: at rest, or under a timed spec, whose limit of 3 |target - value| / T leaves no velocity to carry (a
     // segment of no length would only hold the value and ask for frames through its duration).
@@ -504,7 +503,21 @@ void MotionValue::Retarget(float target, uint64_t nowUs, const MotionPolicy& pol
         Snap(target);
         return;
     }
-    Continue(target, nowUs, state, next);
+    Continue(target, nowUs, state, next, _mode != Mode::Rest && ! current.IsSpring());
+}
+
+void MotionValue::Redirect(float value, float velocity, float target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept
+{
+    // The caller sampled the state under the token the value had: a velocity read from a timed token is limited on its way
+    // into a spring, as in a retarget, whatever this value itself was doing (a color's channel may rest while the others move).
+    const bool fromTimed = ! GetMotionSpec(Token()).IsSpring();
+    _token               = static_cast<uint16_t>(token);
+    if (! policy.ShouldAnimate())
+    {
+        Snap(target);
+        return;
+    }
+    Continue(target, nowUs, MotionSample{value, velocity}, GetMotionSpec(token), fromTimed);
 }
 
 void MotionValue::Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy) noexcept
@@ -767,5 +780,304 @@ bool MotionSequence::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcep
 MotionWake MotionSequence::NextWake(uint64_t nowUs) const noexcept
 {
     return _value.NextWake(nowUs);
+}
+
+// ---- Colors ---------------------------------------------------------------------------------------------------------
+
+namespace
+{
+// The sRGB transfer function and its inverse, extended to negative values by symmetry (an out-of-gamut channel in flight).
+[[nodiscard]] float SrgbToLinear(float encoded) noexcept
+{
+    const float magnitude = std::fabs(encoded);
+    const float linear    = magnitude <= 0.04045f ? magnitude / 12.92f : std::pow((magnitude + 0.055f) / 1.055f, 2.4f);
+    return std::copysign(linear, encoded);
+}
+
+[[nodiscard]] float LinearToSrgb(float linear) noexcept
+{
+    const float magnitude = std::fabs(linear);
+    const float encoded   = magnitude <= 0.0031308f ? magnitude * 12.92f : 1.055f * std::pow(magnitude, 1.0f / 2.4f) - 0.055f;
+    return std::copysign(encoded, linear);
+}
+
+[[nodiscard]] float ClampUnitChannel(float value) noexcept
+{
+    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+}
+
+// OKLab to gamma-encoded sRGB without clamping.
+[[nodiscard]] MotionRgba OkLabToSrgbUnclamped(const OkLab& lab, float alpha) noexcept
+{
+    const float lPrime = lab.l + 0.3963377774f * lab.a + 0.2158037573f * lab.b;
+    const float mPrime = lab.l - 0.1055613458f * lab.a - 0.0638541728f * lab.b;
+    const float sPrime = lab.l - 0.0894841775f * lab.a - 1.2914855480f * lab.b;
+    const float l      = lPrime * lPrime * lPrime;
+    const float m      = mPrime * mPrime * mPrime;
+    const float s      = sPrime * sPrime * sPrime;
+    return MotionRgba{LinearToSrgb(4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s),
+                      LinearToSrgb(-1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s),
+                      LinearToSrgb(-0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s),
+                      alpha};
+}
+
+// Premultiplied channels back to a straight color without clamping (alpha at or below zero: all zeros).
+[[nodiscard]] MotionRgba FromChannelsUnclamped(const MotionRgba& channels, MotionColorSpace space) noexcept
+{
+    if (! (channels.a > 0.0f))
+        return MotionRgba{};
+    if (space == MotionColorSpace::PremultipliedSrgb)
+        return MotionRgba{channels.r / channels.a, channels.g / channels.a, channels.b / channels.a, channels.a};
+    return OkLabToSrgbUnclamped(OkLab{channels.r / channels.a, channels.g / channels.a, channels.b / channels.a}, channels.a);
+}
+
+[[nodiscard]] MotionRgba ToChannelsUnclamped(const MotionRgba& straight, MotionColorSpace space) noexcept
+{
+    if (! (straight.a > 0.0f))
+        return MotionRgba{};
+    if (space == MotionColorSpace::PremultipliedSrgb)
+        return MotionRgba{straight.r * straight.a, straight.g * straight.a, straight.b * straight.a, straight.a};
+    const OkLab lab = SrgbToOkLab(straight.r, straight.g, straight.b);
+    return MotionRgba{lab.l * straight.a, lab.a * straight.a, lab.b * straight.a, straight.a};
+}
+
+[[nodiscard]] MotionRgba ConvertChannels(const MotionRgba& channels, MotionColorSpace from, MotionColorSpace to) noexcept
+{
+    return from == to ? channels : ToChannelsUnclamped(FromChannelsUnclamped(channels, from), to);
+}
+
+[[nodiscard]] float& Channel(MotionRgba& color, size_t index) noexcept
+{
+    switch (index)
+    {
+        case 0u: return color.r;
+        case 1u: return color.g;
+        case 2u: return color.b;
+        default: break;
+    }
+    return color.a;
+}
+
+[[nodiscard]] float ChannelOf(const MotionRgba& color, size_t index) noexcept
+{
+    switch (index)
+    {
+        case 0u: return color.r;
+        case 1u: return color.g;
+        case 2u: return color.b;
+        default: break;
+    }
+    return color.a;
+}
+
+[[nodiscard]] bool SameColor(const MotionRgba& left, const MotionRgba& right) noexcept
+{
+    return left.r == right.r && left.g == right.g && left.b == right.b && left.a == right.a;
+}
+} // namespace
+
+OkLab SrgbToOkLab(float r, float g, float b) noexcept
+{
+    const float red   = SrgbToLinear(r);
+    const float green = SrgbToLinear(g);
+    const float blue  = SrgbToLinear(b);
+    const float l     = std::cbrt(0.4122214708f * red + 0.5363325363f * green + 0.0514459929f * blue);
+    const float m     = std::cbrt(0.2119034982f * red + 0.6806995451f * green + 0.1073969566f * blue);
+    const float s     = std::cbrt(0.0883024619f * red + 0.2817188376f * green + 0.6299787005f * blue);
+    return OkLab{0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+                 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+                 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s};
+}
+
+MotionRgba OkLabToSrgb(const OkLab& lab, float alpha) noexcept
+{
+    const MotionRgba color = OkLabToSrgbUnclamped(lab, alpha);
+    return MotionRgba{ClampUnitChannel(color.r), ClampUnitChannel(color.g), ClampUnitChannel(color.b), ClampUnitChannel(alpha)};
+}
+
+float OkLabDistance(const OkLab& left, const OkLab& right) noexcept
+{
+    const float dl = left.l - right.l;
+    const float da = left.a - right.a;
+    const float db = left.b - right.b;
+    return std::sqrt(dl * dl + da * da + db * db);
+}
+
+MotionRgba ToMotionChannels(const MotionRgba& straight, MotionColorSpace space) noexcept
+{
+    return ToChannelsUnclamped(straight, space);
+}
+
+MotionRgba FromMotionChannels(const MotionRgba& channels, MotionColorSpace space) noexcept
+{
+    const MotionRgba color = FromChannelsUnclamped(channels, space);
+    return MotionRgba{ClampUnitChannel(color.r), ClampUnitChannel(color.g), ClampUnitChannel(color.b), ClampUnitChannel(color.a)};
+}
+
+MotionRgba InterpolateMotionColor(const MotionRgba& from, const MotionRgba& to, float t, MotionColorSpace space) noexcept
+{
+    const MotionRgba a = ToChannelsUnclamped(from, space);
+    const MotionRgba b = ToChannelsUnclamped(to, space);
+    return FromMotionChannels(MotionRgba{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t}, space);
+}
+
+float MotionColorMidpointDifference(const MotionRgba& from, const MotionRgba& to) noexcept
+{
+    const MotionRgba srgbMid = InterpolateMotionColor(from, to, 0.5f, MotionColorSpace::PremultipliedSrgb);
+    const MotionRgba a       = ToChannelsUnclamped(from, MotionColorSpace::PremultipliedOkLab);
+    const MotionRgba b       = ToChannelsUnclamped(to, MotionColorSpace::PremultipliedOkLab);
+    const float alpha        = 0.5f * (a.a + b.a);
+    if (! (alpha > 0.0f))
+        return 0.0f;
+    const OkLab perceptualMid{0.5f * (a.r + b.r) / alpha, 0.5f * (a.g + b.g) / alpha, 0.5f * (a.b + b.b) / alpha};
+    return OkLabDistance(SrgbToOkLab(srgbMid.r, srgbMid.g, srgbMid.b), perceptualMid);
+}
+
+MotionColorSpace ChooseMotionColorSpace(const MotionRgba& from, const MotionRgba& to) noexcept
+{
+    return MotionColorMidpointDifference(from, to) > kMotionColorPerceptualThreshold ? MotionColorSpace::PremultipliedOkLab
+                                                                                     : MotionColorSpace::PremultipliedSrgb;
+}
+
+MotionColor::MotionColor(const MotionRgba& value, MotionToken token) noexcept
+{
+    for (MotionValue& channel : _channels)
+        channel = MotionValue(0.0f, token);
+    Snap(value);
+}
+
+void MotionColor::Snap(const MotionRgba& value) noexcept
+{
+    _target                   = value;
+    const MotionRgba channels = ToChannelsUnclamped(value, _space);
+    for (size_t index = 0u; index < _channels.size(); ++index)
+        _channels[index].Snap(ChannelOf(channels, index));
+}
+
+void MotionColor::Retarget(const MotionRgba& target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept
+{
+    const bool moving = ! IsAtRest();
+    if (moving && SameColor(target, _target))
+        return;
+    // Where the color is now and how fast its channels move, in the space it has moved in so far, sampled under the token
+    // it has moved with; the new token governs only the motion that starts now.
+    MotionRgba value{};
+    MotionRgba velocity{};
+    if (moving)
+        SampleChannels(nowUs, value, velocity);
+    else
+        value = ToChannelsUnclamped(_target, _space);
+    if (! policy.ShouldAnimate())
+    {
+        Snap(target);
+        for (MotionValue& channel : _channels)
+            channel.SetToken(token, nowUs); // at rest: only the token changes
+        return;
+    }
+    const MotionRgba current        = moving ? FromMotionChannels(value, _space) : _target;
+    const MotionColorSpace newSpace = ChooseMotionColorSpace(current, target);
+    if (newSpace != _space)
+    {
+        if (moving)
+        {
+            // Velocity through the change of space: the Jacobian of the map along the velocity, by central difference over
+            // one millisecond either side of now.
+            constexpr float kStepSeconds = 0.001f;
+            MotionRgba ahead{};
+            MotionRgba behind{};
+            for (size_t index = 0u; index < 4u; ++index)
+            {
+                Channel(ahead, index)  = ChannelOf(value, index) + ChannelOf(velocity, index) * kStepSeconds;
+                Channel(behind, index) = ChannelOf(value, index) - ChannelOf(velocity, index) * kStepSeconds;
+            }
+            const MotionRgba mappedAhead  = ConvertChannels(ahead, _space, newSpace);
+            const MotionRgba mappedBehind = ConvertChannels(behind, _space, newSpace);
+            for (size_t index = 0u; index < 4u; ++index)
+                Channel(velocity, index) = (ChannelOf(mappedAhead, index) - ChannelOf(mappedBehind, index)) / (2.0f * kStepSeconds);
+        }
+        value  = ConvertChannels(value, _space, newSpace);
+        _space = newSpace;
+    }
+    const MotionRgba goal = ToChannelsUnclamped(target, _space);
+    for (size_t index = 0u; index < _channels.size(); ++index)
+        _channels[index].Redirect(ChannelOf(value, index), ChannelOf(velocity, index), ChannelOf(goal, index), token, nowUs, policy);
+    _target = target;
+}
+
+// The color lands as a whole, at the latest instant any of its channels would land alone: a spring channel's own settle
+// bound depends on its amplitude, and landing channels one by one would break the premultiplied proportion (a channel on
+// its target while alpha is still moving). Until then every channel follows its closed form, sampled under its token with
+// a negligible settle tolerance, so the channels of a fade stay exactly the color times the alpha.
+// The channels' sampling tolerance: far below anything visible, so a channel's own bound always falls after the color's
+// (a zero tolerance would land a spring at once).
+constexpr float kChannelSampleEpsilon = 1e-30f;
+
+uint64_t MotionColor::SettleUs() const noexcept
+{
+    uint64_t settleUs = 0u;
+    for (const MotionValue& channel : _channels)
+        if (! channel.IsAtRest())
+            settleUs = (std::max)(settleUs, channel.SettleUs());
+    return settleUs;
+}
+
+MotionRgba MotionColor::SampleAt(uint64_t nowUs) const noexcept
+{
+    if (IsAtRest() || nowUs >= SettleUs())
+        return _target;
+    MotionRgba value{};
+    MotionRgba velocity{};
+    SampleChannels(nowUs, value, velocity);
+    return FromMotionChannels(value, _space);
+}
+
+void MotionColor::SampleChannels(uint64_t nowUs, MotionRgba& value, MotionRgba& velocity) const noexcept
+{
+    const bool landed  = ! IsAtRest() && nowUs >= SettleUs();
+    MotionSpec spec    = GetMotionSpec(_channels[0].Token());
+    spec.settleEpsilon = kChannelSampleEpsilon;
+    for (size_t index = 0u; index < _channels.size(); ++index)
+    {
+        const MotionSample sample = landed ? MotionSample{_channels[index].Target(), 0.0f} : _channels[index].SampleAt(nowUs, spec);
+        Channel(value, index)     = sample.value;
+        Channel(velocity, index)  = sample.velocity;
+    }
+}
+
+bool MotionColor::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
+{
+    if (IsAtRest())
+        return false;
+    if (! policy.ShouldAnimate() || nowUs >= SettleUs())
+    {
+        Snap(_target);
+        return false;
+    }
+    return true;
+}
+
+MotionWake MotionColor::NextWake(uint64_t nowUs) const noexcept
+{
+    if (IsAtRest())
+        return MotionWake{};
+    if (nowUs >= SettleUs())
+        return MotionWake{MotionWake::Kind::Deadline, nowUs}; // due now: it lands
+    MotionSpec spec    = GetMotionSpec(_channels[0].Token());
+    spec.settleEpsilon = kChannelSampleEpsilon;
+    MotionWake wake{};
+    for (const MotionValue& channel : _channels)
+    {
+        const MotionWake next = channel.NextWake(nowUs, spec);
+        if (next.kind == MotionWake::Kind::Frame)
+            return next;
+        if (next.kind == MotionWake::Kind::Deadline && (wake.kind == MotionWake::Kind::None || next.dueUs < wake.dueUs))
+            wake = next;
+    }
+    return wake;
+}
+
+bool MotionColor::IsAtRest() const noexcept
+{
+    return std::ranges::all_of(_channels, [](const MotionValue& channel) noexcept { return channel.IsAtRest(); });
 }
 } // namespace DxUi::Detail

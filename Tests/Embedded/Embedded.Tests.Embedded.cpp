@@ -2568,10 +2568,11 @@ __declspec(noinline) static int RunFunctionalTests()
         UnseenMotionTests::RunAll(gpu);
         return 0;
     }
-    // Plan W5.1 alone: the motion core's allocation clause over FX11 (no device, no window).
+    // Plans W5.1 and W5.2 alone: the allocation clauses over FX11 (the core without a device; animated assignment on a WARP view, no window).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-motion-allocations")
     {
         MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
+        MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
         return 0;
     }
     // W3.4: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
@@ -2907,6 +2908,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
+    MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);
