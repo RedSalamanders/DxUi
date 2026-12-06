@@ -772,10 +772,16 @@ inline constexpr uint64_t kMotionLoop = UINT64_MAX;
 struct MotionScheduleAccess final
 {
     static void Request(ControlHost& host, const Control& control, uint64_t settleTickMs) noexcept;
+    // Request's frames for motion that may loop and settle at once (W5.2: a looping field beside a finite one): held while
+    // unseen, a held control wakes once at settleTickMs (0: none, a loop alone wakes nothing), loop or not, as the host keeps
+    // a loop together with a settle time.
+    static void RequestMotion(ControlHost& host, const Control& control, bool loop, uint64_t settleTickMs) noexcept;
     // One tick at dueTickMs for motion that waits between frames (W5.2: a steps curve between its jumps), tagged as Request's
-    // frames are: held while unseen (a loop then wakes nothing, a transition wakes once when it settles at settleTickMs).
-    // A class that does not state its motion is asked a plain deadline (RequestAnimationAt).
-    static void RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, uint64_t settleTickMs) noexcept;
+    // frames are: held while unseen (a held control wakes once at settleTickMs, none when it is 0). A class that does not
+    // state its motion is asked a plain deadline (RequestAnimationAt). Either way the control's earlier deadline, if it has
+    // one, is kept: a wake that comes early is harmless (the Tick computes the next one from all its fields), a late one
+    // paints a jump late.
+    static void RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, bool loop, uint64_t settleTickMs) noexcept;
     // What a control's motion is now, as the control itself states it (W3.4): whether it loops, and when the transition
     // in flight settles (0: none). Only the exact tagged library classes state it (ProgressBar, Slider, ThroughputGraph, the
     // Button family, Tree, Grid); false for anything else, a derived class included, whose requests stay plain. The frame

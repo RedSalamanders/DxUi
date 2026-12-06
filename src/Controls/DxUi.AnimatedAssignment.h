@@ -100,9 +100,14 @@ public:
     {
         if (! _motion.IsAtRest() && nowUs >= _settleUs && nowUs > _motion.StartUs())
             LandAtEnd(nowUs, policy);
-        // Below its landing instant a spring's unlanded state is its sample: RetargetUnlanded continues from it with no solve,
-        // and the one settle solve of the retarget is the new landing instant.
-        _motion.RetargetUnlanded(target, nowUs, policy, token);
+        // A moving field into a looping, repeating, alternating or steps token restarts that curve from where it is, as a color
+        // does (a retarget would carry its velocity into a Hermite segment that glides once and lands). Otherwise, below its
+        // landing instant a spring's unlanded state is its sample: RetargetUnlanded continues from it with no solve, and the one
+        // settle solve of the retarget is the new landing instant.
+        if (! _motion.IsAtRest() && MotionRunsAsWhole(GetMotionSpec(token)))
+            _motion.Restart(target, nowUs, policy, token);
+        else
+            _motion.RetargetUnlanded(target, nowUs, policy, token);
         _settleUs = _motion.IsAtRest() ? 0u : _motion.SettleUs();
     }
     // Lands the field once nowUs reaches its landing instant (or at once under reduced motion); returns whether it still moves.
@@ -117,15 +122,16 @@ public:
         }
         return true;
     }
-    // MotionValue::NextWake, with no settle solve.
+    // MotionValue::NextWake, with no settle solve. A motion that starts after now belongs to a clock ahead of this one (the
+    // control moved to a host whose clock is behind): the next frame, whose tick lands it, never a wake at that start.
     [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept
     {
         if (_motion.IsAtRest())
             return MotionWake{};
+        if (StartsAfter(nowUs))
+            return MotionWake{MotionWake::Kind::Frame, 0u};
         if (! IsSpring())
             return _motion.NextWake(nowUs);
-        if (nowUs < _motion.StartUs())
-            return MotionWake{MotionWake::Kind::Deadline, _motion.StartUs()};
         if (nowUs >= _settleUs)
             return MotionWake{MotionWake::Kind::Deadline, nowUs}; // due now: it lands
         return MotionWake{MotionWake::Kind::Frame, 0u};
@@ -205,8 +211,11 @@ public:
     {
         return _motion.Advance(nowUs, policy);
     }
+    // MotionColor::NextWake; a motion that starts after now asks for the next frame, whose tick lands it (AnimatedFloat).
     [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept
     {
+        if (_motion.StartsAfter(nowUs))
+            return MotionWake{MotionWake::Kind::Frame, 0u};
         return _motion.NextWake(nowUs);
     }
     [[nodiscard]] uint64_t SettleUs() const noexcept
@@ -232,14 +241,18 @@ static_assert(sizeof(AnimatedColor) == sizeof(MotionColor), "an animated color c
 // is put back with the fields' settle time and a held request is woken when they land.
 template <typename... Fields> void StateAnimatedMotion(bool& loop, uint64_t& settleTickMs, const Fields&... fields) noexcept
 {
-    const auto fold = [&](uint64_t settleUs) noexcept
+    // A moving field is told from one at rest by the field itself, not by its landing instant: one that lands at 0 us (a host
+    // clock at 0) still states a settle tick, at least 1, since a settle tick of 0 means none.
+    const auto fold = [&](bool moving, uint64_t settleUs) noexcept
     {
+        if (! moving)
+            return;
         if (settleUs == UINT64_MAX)
             loop = true;
-        else if (settleUs != 0u)
-            settleTickMs = (std::max)(settleTickMs, (settleUs + 999u) / 1'000u);
+        else
+            settleTickMs = (std::max)(settleTickMs, (std::max)(uint64_t{1u}, (settleUs + 999u) / 1'000u));
     };
-    (fold(fields.IsAtRest() ? 0u : fields.SettleUs()), ...);
+    (fold(! fields.IsAtRest(), fields.IsAtRest() ? 0u : fields.SettleUs()), ...);
 }
 
 // Whether any field moves.
@@ -283,12 +296,15 @@ namespace AnimatedAssignmentDetail
 }
 
 // Asks `host` for what the fields need next and returns whether that is the next frame. Frames go through the motion
-// schedule (MotionScheduleAccess::Request with the fields' settle tick, kMotionLoop for a loop), so the host holds them
-// while the control cannot be seen. A field that only waits for a deadline (a steps curve between jumps, or due now to land)
-// asks for one tick then, the due time rounded up to the host's millisecond (MotionScheduleAccess::RequestAt): a tagged
-// deadline on a class that states its motion, held while unseen like its frames (a loop then wakes nothing, a finite motion
-// wakes once when it settles, so a held control still lands), and a plain RequestAnimationAt on any other class. So a steps
-// field is ticked, and its control repainted, only at its jumps, whatever the class.
+// schedule (MotionScheduleAccess::RequestMotion with whether a field loops and the finite fields' settle tick), so the host
+// holds them while the control cannot be seen and wakes a held control once at that settle tick, loop or not, so a finite
+// field still lands beside a looping one. A field that only waits for a deadline (a steps curve between jumps, or due now
+// to land) asks for one tick then, the due time rounded up to the host's millisecond (MotionScheduleAccess::RequestAt): a
+// tagged deadline on a class that states its motion, held while unseen like its frames (a loop alone then wakes nothing),
+// and a plain RequestAnimationAt on any other class; either way the earlier of the control's deadlines is kept, so a field
+// assigned alone never delays another field's jump. So a steps field is ticked, and its control repainted, only at its
+// jumps, whatever the class and whatever token it moved from. A motion that started on a clock ahead of the host's asks for
+// the next frame (NextWake), whose tick lands it.
 template <typename... Fields> bool RequestWake(ControlHost& host, const Control& control, uint64_t nowUs, const Fields&... fields) noexcept
 {
     MotionWake wake{};
@@ -298,13 +314,14 @@ template <typename... Fields> bool RequestWake(ControlHost& host, const Control&
     bool loop             = false;
     uint64_t settleTickMs = 0u;
     StateAnimatedMotion(loop, settleTickMs, fields...);
-    const uint64_t settle = loop ? kMotionLoop : (std::max)(settleTickMs, host.GetAnimationTickMs());
+    // 0: no finite field moves (a loop alone).
+    const uint64_t settle = settleTickMs == 0u ? 0u : (std::max)(settleTickMs, host.GetAnimationTickMs());
     if (wake.kind == MotionWake::Kind::Deadline)
     {
-        MotionScheduleAccess::RequestAt(host, control, (wake.dueUs + 999u) / 1'000u, settle);
+        MotionScheduleAccess::RequestAt(host, control, (wake.dueUs + 999u) / 1'000u, loop, settle);
         return false;
     }
-    MotionScheduleAccess::Request(host, control, settle);
+    MotionScheduleAccess::RequestMotion(host, control, loop, settle);
     return true;
 }
 } // namespace AnimatedAssignmentDetail

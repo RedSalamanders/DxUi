@@ -2269,15 +2269,29 @@ void MotionScheduleAccess::Request(ControlHost& host, const Control& control, ui
     host.AddScheduleRequest(control, ControlHost::TickRequestKind::Continuous, 0u, true, loop, loop ? 0u : settleTickMs);
 }
 
-void MotionScheduleAccess::RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, uint64_t settleTickMs) noexcept
+void MotionScheduleAccess::RequestMotion(ControlHost& host, const Control& control, bool loop, uint64_t settleTickMs) noexcept
 {
+    if (Facts stated; ! State(host, control, stated))
+    {
+        host.RequestAnimation(control);
+        return;
+    }
+    host.AddScheduleRequest(control, ControlHost::TickRequestKind::Continuous, 0u, true, loop, settleTickMs);
+}
+
+void MotionScheduleAccess::RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, bool loop, uint64_t settleTickMs) noexcept
+{
+    // A control has one deadline (a new one replaces the old): keep the earlier, so one field's later jump never delays
+    // another's. A destroyed control's request at a reused address is not this control's.
+    for (const ControlHost::TickRequest& request : host._tickRequests)
+        if (request.control == &control && ! request.lifetime.expired() && request.kind == ControlHost::TickRequestKind::Deadline)
+            dueTickMs = (std::min)(dueTickMs, request.dueTickMs);
     if (Facts stated; ! State(host, control, stated))
     {
         host.RequestAnimationAt(control, dueTickMs);
         return;
     }
-    const bool loop = settleTickMs == kMotionLoop;
-    host.AddScheduleRequest(control, ControlHost::TickRequestKind::Deadline, dueTickMs, true, loop, loop ? 0u : settleTickMs);
+    host.AddScheduleRequest(control, ControlHost::TickRequestKind::Deadline, dueTickMs, true, loop, settleTickMs);
 }
 
 bool MotionScheduleAccess::State(const ControlHost& host, const Control& control, Facts& facts) noexcept
