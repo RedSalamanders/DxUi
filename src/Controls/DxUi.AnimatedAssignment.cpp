@@ -15,9 +15,14 @@ namespace
 {
     return ResolveButtonVisualStyle(theme, true, true, after, false, false, primary, 1.0f, 0.0f, false);
 }
-[[nodiscard]] ButtonVisualStyle ButtonFocus(const ThemePalette& theme, bool after) noexcept
+[[nodiscard]] ButtonVisualStyle ButtonFocus(const ThemePalette& theme, bool primary, bool after) noexcept
 {
-    return ResolveButtonVisualStyle(theme, true, false, false, true, true, false, 0.0f, after ? 1.0f : 0.0f, false);
+    return ResolveButtonVisualStyle(theme, true, false, false, true, true, primary, 0.0f, after ? 1.0f : 0.0f, false);
+}
+// Hovered or not while keyboard-focused: a primary Button's focus ring takes its color from its fill.
+[[nodiscard]] ButtonVisualStyle ButtonHoverFocused(const ThemePalette& theme, bool primary, bool after) noexcept
+{
+    return ResolveButtonVisualStyle(theme, true, after, false, true, true, primary, after ? 1.0f : 0.0f, 1.0f, false);
 }
 [[nodiscard]] ToggleVisualStyle ToggleChecked(const ThemePalette& theme, bool after) noexcept
 {
@@ -91,6 +96,29 @@ namespace
 {
     return ResolveComboBoxVisualStyle(theme, ComboBoxVariant::Edit, true, after, false, false, false);
 }
+// HAND-COPIED from Slider::Paint (DxUi.Controls.cpp), which blends its thumb inline (enabled): the accent, toward the hover
+// accent by the hover progress, then toward the pressed accent by the press progress; the accent alone in High Contrast.
+[[nodiscard]] D2D1_COLOR_F SliderThumb(const ThemePalette& theme, float hover, float press) noexcept
+{
+    if (theme.highContrast)
+        return theme.accent;
+    return BlendColor(BlendColor(theme.accent, theme.accentHover, hover), theme.accentPressed, press);
+}
+[[nodiscard]] D2D1_COLOR_F SliderThumbHover(const ThemePalette& theme, bool after) noexcept
+{
+    return SliderThumb(theme, after ? 1.0f : 0.0f, 0.0f);
+}
+[[nodiscard]] D2D1_COLOR_F SliderThumbPress(const ThemePalette& theme, bool after) noexcept
+{
+    return SliderThumb(theme, 1.0f, after ? 1.0f : 0.0f);
+}
+// HAND-COPIED from Slider::Paint: the touch halo, nothing at rest; the accent at the halo opacity (kSliderTouchHaloOpacity,
+// 0.24, times the touch progress) when touched; a ring of the selection fill in High Contrast.
+[[nodiscard]] D2D1_COLOR_F SliderTouchHalo(const ThemePalette& theme, bool after) noexcept
+{
+    const D2D1_COLOR_F halo = theme.highContrast ? theme.selectionFill : D2D1::ColorF(theme.accent.r, theme.accent.g, theme.accent.b, 0.24f);
+    return after ? halo : Transparent(halo);
+}
 [[nodiscard]] D2D1_COLOR_F MenuPopupRow(const ThemePalette& theme, bool after) noexcept
 {
     const D2D1_COLOR_F fill = ResolveMenuRowHighlightColor(theme);
@@ -107,10 +135,27 @@ constexpr std::array kAnimatedColorPairs{
         "Button", "hover, focus tint", "border", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonHover(t, false, after).border; }},
     AnimatedColorPair{
         "Button", "hover, focus tint", "primary fill", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonHover(t, true, after).fill; }},
-    AnimatedColorPair{
-        "Button", "hover, focus tint", "focus ring", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonFocus(t, after).focus; }},
+    AnimatedColorPair{"Button",
+                      "hover, focus tint",
+                      "border (focus)",
+                      kMicro,
+                      [](const ThemePalette& t, bool after) noexcept { return ButtonFocus(t, false, after).border; }},
+    AnimatedColorPair{"Button",
+                      "hover, focus tint",
+                      "primary border (focus)",
+                      kMicro,
+                      [](const ThemePalette& t, bool after) noexcept { return ButtonFocus(t, true, after).border; }},
+    // The ring appears by opacity (a scalar, below); a primary Button's ring also follows its fill when hovered while focused.
+    AnimatedColorPair{"Button",
+                      "hover, focus tint",
+                      "primary focus ring (hover)",
+                      kMicro,
+                      [](const ThemePalette& t, bool after) noexcept { return ButtonHoverFocused(t, true, after).focus; }},
     AnimatedColorPair{"Button", "press", "fill", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonPress(t, false, after).fill; }},
+    AnimatedColorPair{"Button", "press", "border", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonPress(t, false, after).border; }},
     AnimatedColorPair{"Button", "press", "primary fill", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonPress(t, true, after).fill; }},
+    AnimatedColorPair{
+        "Button", "press", "primary border", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonPress(t, true, after).border; }},
     AnimatedColorPair{"Toggle",
                       "track fill and border",
                       "track fill",
@@ -123,6 +168,11 @@ constexpr std::array kAnimatedColorPairs{
                       [](const ThemePalette& t, bool after) noexcept { return ToggleChecked(t, after).trackBorder; }},
     AnimatedColorPair{
         "Toggle", "track fill and border", "knob fill", kControl, [](const ThemePalette& t, bool after) noexcept { return ToggleChecked(t, after).knobFill; }},
+    AnimatedColorPair{"Toggle",
+                      "track fill and border",
+                      "knob border",
+                      kControl,
+                      [](const ThemePalette& t, bool after) noexcept { return ToggleChecked(t, after).knobBorder; }},
     AnimatedColorPair{"Toggle, Checkbox, RadioButton",
                       "hover, focus tint",
                       "Toggle row fill",
@@ -130,9 +180,9 @@ constexpr std::array kAnimatedColorPairs{
                       [](const ThemePalette& t, bool after) noexcept { return ToggleTint(t, after ? 1.0f : 0.0f, 0.0f).rowFill; }},
     AnimatedColorPair{"Toggle, Checkbox, RadioButton",
                       "hover, focus tint",
-                      "Toggle focus ring",
+                      "Toggle row fill (focus)",
                       kMicro,
-                      [](const ThemePalette& t, bool after) noexcept { return ToggleTint(t, 0.0f, after ? 1.0f : 0.0f).focus; }},
+                      [](const ThemePalette& t, bool after) noexcept { return ToggleTint(t, 0.0f, after ? 1.0f : 0.0f).rowFill; }},
     AnimatedColorPair{"Toggle, Checkbox, RadioButton",
                       "hover, focus tint",
                       "Checkbox hover fill",
@@ -160,6 +210,12 @@ constexpr std::array kAnimatedColorPairs{
                       "circle border",
                       kControl,
                       [](const ThemePalette& t, bool after) noexcept { return RadioChecked(t, after).circleBorder; }},
+    // The dot, drawn only when checked, from nothing (the resolver's transparent dotFill) to its color, as its diameter grows.
+    AnimatedColorPair{
+        "RadioButton", "selected dot", "dot fill", kControl, [](const ThemePalette& t, bool after) noexcept { return RadioChecked(t, after).dotFill; }},
+    AnimatedColorPair{"Slider", "thumb hover, press, touch halo", "thumb (hover)", kMicro, SliderThumbHover},
+    AnimatedColorPair{"Slider", "thumb hover, press, touch halo", "thumb (press)", kMicro, SliderThumbPress},
+    AnimatedColorPair{"Slider", "thumb hover, press, touch halo", "touch halo", kMicro, SliderTouchHalo},
     AnimatedColorPair{"Scrollbar (`Grid`, `Tree`)",
                       "track and thumb hot color",
                       "track",
@@ -184,17 +240,9 @@ constexpr std::array kAnimatedColorPairs{
     const D2D1_COLOR_F fill = ResolveComboBoxVisualStyle(t, ComboBoxVariant::Modern, true, false, true, true, false).popupActiveFill;
     return after ? fill : Transparent(fill);
 }},
+    // The ring is one color, shown or not: it appears by opacity, a scalar (below).
     AnimatedColorPair{
         "TextField", "focus border and ring", "border", kMicro, [](const ThemePalette& t, bool after) noexcept { return TextFieldFocus(t, after).border; }},
-    AnimatedColorPair{"TextField",
-                      "focus border and ring",
-                      "focus ring",
-                      kMicro,
-                      [](const ThemePalette& t, bool after) noexcept
-{
-    const D2D1_COLOR_F ring = TextFieldFocus(t, true).focus;
-    return after ? ring : Transparent(ring);
-}},
     AnimatedColorPair{"Splitter, NumericStepper, ColorSwatch, TagPicker, ColorPicker",
                       "hover, press, selection",
                       "ColorSwatch fill (hover)",
@@ -247,7 +295,9 @@ constexpr std::array kAnimatedColorPairs{
     AnimatedColorPair{"MenuPopup", "row highlight", "row fill", kMicro, MenuPopupRow},
     AnimatedColorPair{"MenuBar", "item highlight", "item fill", kMicro, MenuBarHighlight},
     AnimatedColorPair{"MenuBar", "item highlight", "item fill (press)", kMicro, MenuBarPress},
-    // The focus ring's appear and disappear (PaintFocusRing) is an opacity, a scalar: an AnimatedFloat, not a color pair.
+    // A focus ring that appears and disappears by opacity is a scalar, an AnimatedFloat, not a color pair: PaintFocusRing's,
+    // and the rings the Button family, Checkbox and TextField resolve as one color scaled by the focus amount or shown at all.
+    // A ring whose color changes is a pair (the primary Button's, above).
 };
 } // namespace
 

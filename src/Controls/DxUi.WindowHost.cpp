@@ -4422,6 +4422,9 @@ ID2D1SolidColorBrush* ControlHost::GetTransitionBrush(const D2D1_COLOR_F& color,
     }
     if (! orFallback)
         return nullptr;
+    // One shared brush for every request past the frame's transition brushes: a caller that fetches two before drawing draws
+    // both in the last color (Detail::AnimatedBrush: fetch, then draw at once).
+    ++Detail::Work().frame.transitionBrushFallbacks;
     if (! _fallbackBrush)
         static_cast<void>(CountedCreateSolidColorBrush(_d2dContext, color, _fallbackBrush.addressof()));
     if (_fallbackBrush)

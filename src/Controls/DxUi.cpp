@@ -2269,6 +2269,17 @@ void MotionScheduleAccess::Request(ControlHost& host, const Control& control, ui
     host.AddScheduleRequest(control, ControlHost::TickRequestKind::Continuous, 0u, true, loop, loop ? 0u : settleTickMs);
 }
 
+void MotionScheduleAccess::RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, uint64_t settleTickMs) noexcept
+{
+    if (Facts stated; ! State(host, control, stated))
+    {
+        host.RequestAnimationAt(control, dueTickMs);
+        return;
+    }
+    const bool loop = settleTickMs == kMotionLoop;
+    host.AddScheduleRequest(control, ControlHost::TickRequestKind::Deadline, dueTickMs, true, loop, loop ? 0u : settleTickMs);
+}
+
 bool MotionScheduleAccess::State(const ControlHost& host, const Control& control, Facts& facts) noexcept
 {
     // Exact library classes only, as Request: each tagged class states its own motion; a derived class is never asked.
