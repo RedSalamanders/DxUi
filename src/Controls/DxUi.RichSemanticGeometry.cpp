@@ -959,7 +959,8 @@ struct SemanticBox
     float x{}, y{}, width{}, height{}, codeGutter{};
     D2D1_RECT_F frame{};
     std::optional<MarkdownEmptyLine> sourceCaret;
-    bool caretOnly{}, markerOnly{}, markerLayout{}, rtl{}, taskMarker{};
+    std::optional<D2D1_RECT_F> taskBounds;
+    bool caretOnly{}, markerOnly{}, markerLayout{}, rtl{}, taskChecked{};
     bool authoredColorSurfaceKnown = true;
     const NativeDiagramPlacement* native{};
     const NativeImageGeometry* images{};
@@ -1865,8 +1866,10 @@ struct PreparedSemanticGeometry::Preparation
         // SemanticBuilder emits the owned checkbox followed by one generated
         // space, after any ordered-list number. Authored body glyphs never
         // enter this marker-only input.
-        box->taskMarker  = markerText.size() >= 2u && (markerText[markerText.size() - 2u] == L'\u2610' || markerText[markerText.size() - 2u] == L'\u2611');
-        const auto& node = state->document->Syntax()->Nodes()[content.syntaxNode];
+        const auto taskGlyph = markerText.size() >= 2u ? markerText[markerText.size() - 2u] : L'\0';
+        const bool task      = taskGlyph == L'\u2610' || taskGlyph == L'\u2611';
+        box->taskChecked     = taskGlyph == L'\u2611';
+        const auto& node     = state->document->Syntax()->Nodes()[content.syntaxNode];
         // Reuse is decided against the document's own display and runs, before
         // any input copy (W7.1).
         const bool reused = FindReusableBox(node.identity,
@@ -1884,7 +1887,8 @@ struct PreparedSemanticGeometry::Preparation
                 previousState->document->Syntax()->SliceInBlock(oldNodes[old.paragraph.syntaxNode].block.source) !=
                     state->document->Syntax()->SliceInBlock(node.block.source))
                 return false;
-            box->layout = old.layout;
+            box->layout     = old.layout;
+            box->taskBounds = old.taskBounds;
             ++state->reusedBoxes;
             return true;
         });
@@ -1892,9 +1896,37 @@ struct PreparedSemanticGeometry::Preparation
         {
             PreparedLayoutAccess::SemanticInput projection;
             SemanticDisplayInput(*state->document, box->paragraph.display, projection);
-            nativeFailure = PreparedLayoutAccess::PrepareSemantic(box->layout, state->factory.get(), projection, options, true);
+            wil::com_ptr<IDWriteInlineObject> placeholder;
+            const auto offset = task ? static_cast<UINT32>(markerText.size() - 2u) : 0u;
+            if (task)
+            {
+                const auto em     = options.fontSizeDip;
+                const auto object = Microsoft::WRL::Make<SemanticObjectPlaceholder>(DWRITE_INLINE_OBJECT_METRICS{em, em, em * .8f, FALSE});
+                if (! object)
+                    Failure::FailAllocation();
+                placeholder = object.Get();
+            }
+            const PreparedLayoutAccess::InlineObject marker{.object = placeholder.get(), .first = offset, .length = 1u};
+            nativeFailure = PreparedLayoutAccess::PrepareSemantic(box->layout,
+                                                                  state->factory.get(),
+                                                                  projection,
+                                                                  options,
+                                                                  true,
+                                                                  nullptr,
+                                                                  0u,
+                                                                  task ? std::span(&marker, 1u) : std::span<const PreparedLayoutAccess::InlineObject>{});
             if (FAILED(nativeFailure))
                 return false;
+            if (task)
+            {
+                std::vector<D2D1_RECT_F> slot(0u);
+                nativeFailure = box->layout.TryRange(offset, static_cast<std::size_t>(offset) + 1u, slot);
+                if (FAILED(nativeFailure))
+                    return false;
+                if (slot.size() != 1u)
+                    Failure::FailContract(E_UNEXPECTED);
+                box->taskBounds = slot.front();
+            }
         }
         const auto width = PreparedLayoutAccess::HorizontalTextBounds(box->layout).second;
         if (! std::isfinite(width) || width < 0.0f)
@@ -2718,16 +2750,22 @@ struct PreparedSemanticGeometry::Preparation
                     }
             if (native)
             {
-                const auto textBounds = PreparedLayoutAccess::HorizontalTextBounds(box->layout);
-                if (textBounds.second > options.widthDip + 0.01f)
-                    next.Reject(native->element);
-                std::vector<D2D1_RECT_F> rectangles;
+                std::vector<D2D1_RECT_F> rectangles(0u);
                 nativeFailure = box->layout.TryRange(objectOffset, objectOffset + 1u, rectangles);
                 if (FAILED(nativeFailure))
                     return;
                 if (rectangles.size() != 1u)
                     Failure::FailContract(E_UNEXPECTED);
-                native->bounds      = rectangles.front();
+                // A fence is one graphic. DirectWrite's paragraph metrics
+                // also count trailing whitespace and may exceed the layout
+                // width when a centered graphic fills its column. Use the
+                // measured placeholder origin and the actual drawing extent.
+                const auto extent   = native->paint->Geometry()->extent;
+                const auto width    = std::min(options.widthDip, static_cast<float>(extent.width) * native->scale);
+                const auto height   = static_cast<float>(extent.height) * native->scale;
+                const auto slot     = rectangles.front();
+                const auto left     = std::clamp(slot.left, 0.0f, options.widthDip - width);
+                native->bounds      = D2D1::RectF(left, slot.top, left + width, slot.top + height);
                 native->caretHeight = options.fontSizeDip;
                 native->rtl         = localRtl;
                 box->native         = native;
@@ -4952,20 +4990,34 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
                 }
             auto localLinks = links ? *links : LinkDrawing{};
             localLinks.displayOrigin += box->paragraph.display.first;
-            const auto taskEnd = box->paragraph.display.last - (box->taskMarker ? 1u : 0u);
-            const TextInkRange taskInk{{taskEnd - (box->taskMarker ? 1u : 0u), taskEnd}, TextInkRole::Accent};
-            if (box->taskMarker && calloutAccent)
-            {
-                // The owned marker alone receives accent ink. Its native
-                // metrics, hit target, source mapping and selected-text pass
-                // stay unchanged; high contrast supplies foreground ink.
-                localLinks.inkRanges                                                 = std::span<const TextInkRange>(&taskInk, 1u);
-                localLinks.inkBrushes[static_cast<std::size_t>(TextInkRole::Accent)] = calloutAccent;
-            }
-            drawResult =
-                box->layout.TryDraw(target, boxText, D2D1::Point2F(origin.x + box->x, origin.y + box->y), links || box->taskMarker ? &localLinks : nullptr);
+            const auto boxOrigin = D2D1::Point2F(origin.x + box->x, origin.y + box->y);
+            drawResult           = box->layout.TryDraw(target, boxText, boxOrigin, links ? &localLinks : nullptr);
             if (FAILED(drawResult))
                 return;
+            if (box->taskBounds)
+            {
+                const auto slot        = box->taskBounds.value();
+                const auto size        = (slot.right - slot.left) * .83f;
+                const auto x           = boxOrigin.x + (slot.left + slot.right - size) / 2.0f;
+                const auto y           = boxOrigin.y + (slot.top + slot.bottom - size) / 2.0f;
+                const auto rounded     = D2D1::RoundedRect(D2D1::RectF(x, y, x + size, y + size), size * .20f, size * .20f);
+                auto* ink              = emphasized || ! calloutAccent ? boxText : calloutAccent;
+                auto* check            = ink;
+                const auto strokeWidth = std::max(1.0f, size * .09f);
+                if (box->taskChecked && fill && ! emphasized)
+                {
+                    target->FillRoundedRectangle(rounded, ink);
+                    check = fill;
+                }
+                else
+                    target->DrawRoundedRectangle(rounded, ink, strokeWidth);
+                if (box->taskChecked)
+                {
+                    const auto bend = D2D1::Point2F(x + size * .43f, y + size * .67f);
+                    target->DrawLine(D2D1::Point2F(x + size * .24f, y + size * .49f), bend, check, strokeWidth * 1.25f);
+                    target->DrawLine(bend, D2D1::Point2F(x + size * .76f, y + size * .32f), check, strokeWidth * 1.25f);
+                }
+            }
             if (box->native &&
                 ! box->native->paint->Draw(target,
                                            boxText,

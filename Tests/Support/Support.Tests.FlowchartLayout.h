@@ -159,6 +159,12 @@ template <typename Check> inline void Geometry(Check&& check)
               Near(ganttPlan->nodes[0u].bounds.x + ganttPlan->nodes[0u].bounds.width, ganttPlan->nodes[1u].bounds.x) &&
               ganttPlan->nodes[0u].bounds.y < ganttPlan->nodes[1u].bounds.y,
           "Gantt task bars follow independently calculated dates, durations and source order");
+    const auto days = GetGanttDays(*gantt);
+    constexpr std::array<std::int64_t, 5u> leapWeek{19780, 19781, 19783, 19784, 19785}; // Feb 27, Feb 28, Mar 1, Mar 2, Mar 3 of 2024.
+    check(days.count == leapWeek.size() && days.values == leapWeek, "the time axis samples real elapsed days through leap day");
+    for (std::size_t tick = 0u; tick < days.count; ++tick)
+        check(Near(ganttPlan->ganttTickLabels[tick].x, ganttPlan->ganttAxis.x + 64.0 * static_cast<double>(leapWeek[tick] - leapWeek.front())),
+              "date tick and task bar positions share the same day scale");
     for (const auto invalid :
          {L"gantt\nBad : 2023-02-29, 1d\n", L"gantt\nBad : 2024-01-01, 0d\n", L"gantt\nBad : after task, 3d\n", L"gantt\nBad : 2024-01-01, 367d\n"})
     {
@@ -221,6 +227,14 @@ template <typename Check> inline void Geometry(Check&& check)
         check(bar.shape == FlowchartShape::Bar && (horizontal ? bar.bounds.height > bar.bounds.width : bar.bounds.width > bar.bounds.height),
               "fork bars stay perpendicular to the selected graph direction");
     }
+    const auto terminals = Place(Graph(L"stateDiagram-v2\ndirection LR\n[*] --> Draft\nDraft --> [*]\n"), check);
+    check(terminals->nodes.size() == 3u && terminals->nodes[0u].shape == FlowchartShape::StateInitial &&
+              terminals->nodes[2u].shape == FlowchartShape::StateFinal && Near(terminals->nodes[0u].bounds.width, 12.0) &&
+              Near(terminals->nodes[2u].bounds.width, 18.0) && terminals->nodes[1u].bounds.width > terminals->nodes[2u].bounds.width,
+          "state entry and exit use distinct compact markers with independent sizes");
+    check(Near(terminals->edges[0u].path.front().x, terminals->nodes[0u].bounds.x + terminals->nodes[0u].bounds.width) &&
+              Near(terminals->edges[1u].path.back().x, terminals->nodes[2u].bounds.x),
+          "both state symbols retain boundary attachments");
     const auto choice = Place(Graph(L"stateDiagram-v2\nstate C <<choice>>\nA --> C\nC --> B : yes\n"), check);
     check(choice->nodes.size() == 3u && choice->nodes[0u].shape == FlowchartShape::Diamond && choice->edges.size() == 2u,
           "state choice pseudostates retain diamond geometry and both transitions");
@@ -286,6 +300,33 @@ template <typename Check> inline void Geometry(Check&& check)
     check(pipelinePlan->edges[7u].path.back().x < pipelinePlan->edges[5u].path.back().x &&
               pipelinePlan->edges[5u].path.back().x < pipelinePlan->edges[6u].path.back().x,
           "the three inputs have distinct correctly ordered Paint attachment points");
+    for (const auto edge : {0u, 2u, 5u})
+    {
+        const auto& path = pipelinePlan->edges[edge].path;
+        check(std::ranges::all_of(path, [&](auto point) { return Near(point.x, path.front().x); }) && path.front().y > path.back().y,
+              "F04's available attachment faces give a straight bottom-to-top arrow");
+    }
+    const auto dense =
+        Place(Graph(L"flowchart TD\nDraft -->|review| Summary\nNotes -->|check| Preview\nDraft -->|preview| Preview\nNotes -->|summarize| Summary"), check);
+    check(dense->issue == FlowchartLayoutIssue::None && dense->edges.size() == 4u, "the reported dense join retains all four relationships");
+    const auto leftSide  = [](const auto& node) { return node.bounds.x; };
+    const auto rightSide = [](const auto& node) { return node.bounds.x + node.bounds.width; };
+    const auto left      = leftSide(std::ranges::min(dense->nodes, {}, leftSide));
+    const auto right     = rightSide(std::ranges::max(dense->nodes, {}, rightSide));
+    for (std::size_t index = 0u; index < dense->edges.size(); ++index)
+    {
+        const auto& edge = dense->edges[index];
+        check(edge.separateCrossings && std::ranges::all_of(edge.path, [left, right](auto point) { return point.x >= left && point.x <= right; }),
+              "every dense join stays in the rank's interior channels");
+        for (std::size_t prior = 0u; prior < index; ++prior)
+        {
+            const auto& a = dense->edges[prior].label;
+            const auto& b = edge.label;
+            check(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y,
+                  "dense relationship labels each have exclusive space");
+        }
+    }
+    check(ProperRouteCrossings(dense->edges) == 1u, "the two-by-two join has one proper crossing rather than a shared line");
     for (const auto edge : {4u, 9u})
     {
         const auto& path    = pipelinePlan->edges[edge].path;

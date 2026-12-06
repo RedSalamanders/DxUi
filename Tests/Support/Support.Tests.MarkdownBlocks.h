@@ -616,6 +616,8 @@ inline wchar_t ShapeCode(FlowchartShape shape) noexcept
         case FlowchartShape::ReverseTrapezoid: return L'V';
         case FlowchartShape::Ellipse: return L'E';
         case FlowchartShape::Note: return L'N';
+        case FlowchartShape::StateInitial: return L'I';
+        case FlowchartShape::StateFinal: return L'F';
     }
     return L'?';
 }

@@ -457,19 +457,35 @@ template <typename Prepare, typename Check> inline void Editor(RichTextEditor& e
     const std::wstring source = L"```mermaid\n" + LayoutCapacityBody() + L"\n```\n";
     editor.SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
     editor.SetMarkdownRenderingEnabled(true);
-    for (const auto example : diagramFitSamples)
+    const auto originalAppearance = editor.GetAppearance();
+    auto subtle                   = originalAppearance;
+    subtle.markdownPresentation   = MarkdownPresentationStyle::Subtle;
+    subtle.bodyFontSizeDip        = 16.0f;
+    subtle.lineHeightMultiplier   = 1.65f;
+    subtle.maximumTextWidthDip    = 740.0f;
+    for (const auto& appearance : {originalAppearance, subtle})
     {
-        editor.SetText(std::wstring(example));
-        prepare(480u);
-        const auto publication = editor.GetAcknowledgedSemanticDocument(host);
-        check(publication && publication->Diagnostics().empty() && publication->Syntax()->Source() == example && ! editor.CanUndo(),
-              "each positive consumer sample fits without a capacity diagnostic or source edits");
-        const auto diagrams = SemanticExtensionAccess::Diagrams(*publication);
-        check(diagrams.size() == 1u, "fitting publishes one native Diagram per positive sample");
-        const auto bounds = editor.GetSemanticElementBounds(host, diagrams.front().element);
-        check(bounds && bounds->right - bounds->left > 0.0f && bounds->right <= 480.01f && bounds->bottom > bounds->top,
-              "fitted diagram has visible bounds inside the editor");
+        editor.SetAppearance(appearance);
+        for (const auto example : diagramFitSamples)
+        {
+            editor.SetText(std::wstring(example));
+            for (const auto width : {480u, 801u})
+            {
+                prepare(width);
+                const auto publication = editor.GetAcknowledgedSemanticDocument(host);
+                check(publication && publication->Diagnostics().empty() && publication->Syntax()->Source() == example && ! editor.CanUndo(),
+                      "each positive sample fits in ordinary and centered Compose typography without a diagnostic or source edits");
+                const auto diagrams = SemanticExtensionAccess::Diagrams(*publication);
+                check(diagrams.size() == 1u, "fitting publishes one native Diagram per positive sample");
+                const auto bounds    = editor.GetSemanticElementBounds(host, diagrams.front().element);
+                const auto placement = editor.GetSemanticElementBounds(host, diagrams.front().element, false);
+                check(bounds && placement && bounds->right - bounds->left > 0.0f && bounds->right <= static_cast<float>(width) + 0.01f &&
+                          bounds->bottom > bounds->top && bounds->top >= placement->top && bounds->bottom <= placement->bottom,
+                      "the fitted drawing and its visible clip stay inside the editor at the reported widths");
+            }
+        }
     }
+    editor.SetAppearance(originalAppearance);
     editor.SetText(source);
     prepare(480u);
     const auto wide = editor.GetAcknowledgedSemanticDocument(host);

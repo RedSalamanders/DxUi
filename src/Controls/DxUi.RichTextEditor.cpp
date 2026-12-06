@@ -2279,6 +2279,10 @@ void RichTextEditor::RetireSemanticAccessibility() const noexcept
 }
 std::optional<D2D1_RECT_F> RichTextEditor::GetSemanticElementBounds(const ControlHost& host, size_t element) const noexcept
 {
+    return GetSemanticElementBounds(host, element, true);
+}
+std::optional<D2D1_RECT_F> RichTextEditor::GetSemanticElementBounds(const ControlHost& host, size_t element, bool clipToViewport) const noexcept
+{
     const auto document = GetAcknowledgedSemanticDocument(host);
     if (! document || element >= document->Elements().size())
         return std::nullopt;
@@ -2288,10 +2292,19 @@ std::optional<D2D1_RECT_F> RichTextEditor::GetSemanticElementBounds(const Contro
     if (bounds)
     {
         const auto viewport = TextViewport();
-        bounds->left        = std::max(viewport.left, bounds->left + viewport.left + HorizontalTranslation());
-        bounds->right       = std::min(viewport.right, bounds->right + viewport.left + HorizontalTranslation());
-        bounds->top         = std::max(viewport.top, bounds->top + viewport.top - _state->scrollDip);
-        bounds->bottom      = std::min(viewport.bottom, bounds->bottom + viewport.top - _state->scrollDip);
+        const auto x        = viewport.left + HorizontalTranslation();
+        const auto y        = viewport.top - _state->scrollDip;
+        bounds->left += x;
+        bounds->right += x;
+        bounds->top += y;
+        bounds->bottom += y;
+        if (clipToViewport)
+        {
+            bounds->left   = std::max(viewport.left, bounds->left);
+            bounds->right  = std::min(viewport.right, bounds->right);
+            bounds->top    = std::max(viewport.top, bounds->top);
+            bounds->bottom = std::min(viewport.bottom, bounds->bottom);
+        }
         if (bounds->left >= bounds->right || bounds->top >= bounds->bottom)
             bounds.reset();
     }

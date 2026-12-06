@@ -26,6 +26,25 @@ void Shift(FlowchartRect& rect, FlowchartPoint delta) noexcept
     rect.y += delta.y;
 }
 } // namespace
+GanttDays GetGanttDays(const FlowchartModel& graph) noexcept
+{
+    if (graph.family != NativeDiagramFamily::Gantt || graph.nodes.empty())
+        return {};
+    auto minimum = graph.nodes.front().ganttStart;
+    auto maximum = graph.nodes.front().ganttEnd;
+    for (const auto& task : graph.nodes)
+    {
+        minimum = std::min(minimum, task.ganttStart);
+        maximum = std::max(maximum, task.ganttEnd);
+    }
+    const auto span = maximum - minimum;
+    GanttDays days{};
+    days.count           = static_cast<std::size_t>(std::min<std::int64_t>(static_cast<std::int64_t>(days.values.size()), span + 1));
+    const auto divisions = static_cast<std::int64_t>(days.count) - 1;
+    for (std::int64_t index = 0; index <= divisions; ++index)
+        days.values[static_cast<std::size_t>(index)] = minimum + (span * index + divisions / 2) / divisions;
+    return days;
+}
 struct NativeFlowchartLayout::Preparation
 {
     Preparation(const Preparation&)            = delete;
@@ -67,6 +86,7 @@ struct NativeFlowchartLayout::Preparation
         RouteCompare,
         RestoreNodes,
         ShortenRoutes,
+        DenseLabels,
         TransformNodes,
         TransformGroups,
         TransformEdges,
@@ -86,6 +106,7 @@ struct NativeFlowchartLayout::Preparation
     std::array<FlowchartSize, Edges> edgeLabels{};
     std::array<FlowchartSize, Edges> fromCardinalities{}, toCardinalities{};
     std::array<FlowchartSize, 16u> groupLabels{};
+    std::array<FlowchartSize, 5u> ganttTickSizes{};
     std::array<std::size_t, Nodes> head{}, tail{}, rank{}, indegree{}, before{}, after{}, color{}, incoming{}, outgoing{}, rowCount{};
     std::array<std::size_t, Nodes> pairTargets{};
     std::array<std::size_t, Nodes> rankOrder{};
@@ -103,7 +124,11 @@ struct NativeFlowchartLayout::Preparation
     std::array<int, Nodes> mindSide{};
     std::array<double, 16u> groupColumnWidth{};
     std::array<bool, Nodes> ranked{};
-    std::array<bool, Nodes> denseRanks{};
+    std::array<bool, Nodes> denseRanks{}, labeledRanks{};
+    std::array<double, Nodes> denseLabelHeight{}, denseLabelFallback{}, denseArrivalDepth{};
+    std::array<std::size_t, Nodes> denseArrivals{};
+    std::array<double, Edges> denseLabelOffset{};
+    bool hasDenseRoutes{};
     std::array<std::size_t, Edges> next{}, startPort{}, endPort{};
     struct AttachmentSide
     {
@@ -148,7 +173,8 @@ struct NativeFlowchartLayout::Preparation
                 std::span<const FlowchartSize> edges,
                 std::span<const FlowchartSize> from,
                 std::span<const FlowchartSize> to,
-                std::span<const FlowchartSize> groups)
+                std::span<const FlowchartSize> groups,
+                std::span<const FlowchartSize> ganttTicks)
         : graph(std::move(value)),
           plan(std::make_shared<FlowchartLayoutPlan>())
     {
@@ -157,6 +183,7 @@ struct NativeFlowchartLayout::Preparation
         std::copy(from.begin(), from.end(), fromCardinalities.begin());
         std::copy(to.begin(), to.end(), toCardinalities.begin());
         std::copy(groups.begin(), groups.end(), groupLabels.begin());
+        std::copy(ganttTicks.begin(), ganttTicks.end(), ganttTickSizes.begin());
         head.fill(NoIndex);
         tail.fill(NoIndex);
         next.fill(NoIndex);
@@ -265,21 +292,36 @@ struct NativeFlowchartLayout::Preparation
             }
             else if (graph->family == NativeDiagramFamily::Gantt)
             {
-                ganttMinimum = graph->nodes.front().ganttStart;
-                ganttMaximum = graph->nodes.front().ganttEnd;
+                const auto days = GetGanttDays(*graph);
+                ganttMinimum    = days.values.front();
+                ganttMaximum    = days.values[days.count - 1u];
                 for (std::size_t index = 0u; index < graph->nodes.size(); ++index)
-                {
-                    ganttMinimum    = std::min(ganttMinimum, graph->nodes[index].ganttStart);
-                    ganttMaximum    = std::max(ganttMaximum, graph->nodes[index].ganttEnd);
                     ganttLabelWidth = std::max(ganttLabelWidth, nodeLabels[index].width);
+                const auto title = groupLabels.front();
+                plan->ganttTitle = {Margin, Margin, title.width, title.height};
+                const auto span  = static_cast<double>(ganttMaximum - ganttMinimum);
+                ganttScale       = 320.0 / span;
+                double tickHeight{};
+                for (std::size_t index = 0u; index < days.count; ++index)
+                {
+                    tickHeight = std::max(tickHeight, ganttTickSizes[index].height);
+                    if (index)
+                    {
+                        const auto gap = static_cast<double>(days.values[index] - days.values[index - 1u]);
+                        ganttScale     = std::max(ganttScale, ((ganttTickSizes[index].width + ganttTickSizes[index - 1u].width) / 2.0 + 10.0) / gap);
+                    }
                 }
-                const auto title   = groupLabels[0u];
-                plan->ganttTitle   = {Margin, Margin, title.width, title.height};
-                const double axisX = Margin + ganttLabelWidth + 24.0;
-                const double axisY = Margin + title.height + (title.height ? 12.0 : 0.0) + 8.0;
-                plan->ganttAxis    = {axisX, axisY, 320.0, 0.0};
-                ganttScale         = 320.0 / static_cast<double>(ganttMaximum - ganttMinimum);
-                ganttY             = axisY + 12.0;
+                const auto axisX   = Margin + std::max(ganttLabelWidth + 16.0, ganttTickSizes.front().width / 2.0);
+                const auto tickTop = Margin + title.height + (title.height ? 12.0 : 0.0);
+                const auto axisY   = tickTop + tickHeight + 8.0;
+                plan->ganttAxis    = {axisX, axisY, ganttScale * span, 0.0};
+                for (std::size_t index = 0u; index < days.count; ++index)
+                {
+                    const auto size              = ganttTickSizes[index];
+                    const auto x                 = axisX + static_cast<double>(days.values[index] - ganttMinimum) * ganttScale;
+                    plan->ganttTickLabels[index] = {x - size.width / 2.0, tickTop, size.width, size.height};
+                }
+                ganttY = axisY + 8.0;
                 Then(Stage::GanttNodes);
             }
             else if (graph->family == NativeDiagramFamily::Pie)
@@ -324,6 +366,12 @@ struct NativeFlowchartLayout::Preparation
         auto width       = std::max(40.0, nodeLabels[index].width + 24.0);
         auto height      = std::max(32.0, nodeLabels[index].height + 16.0);
         const auto shape = graph->nodes[index].shape;
+        if (shape == FlowchartShape::StateInitial || shape == FlowchartShape::StateFinal)
+        {
+            const double size = shape == FlowchartShape::StateInitial ? 12.0 : 18.0;
+            plan->nodes.push_back({shape, 0u, {0.0, 0.0, size, size}, {}});
+            return;
+        }
         if (shape == FlowchartShape::Bar)
         {
             // Canonical top-to-bottom coordinates rotate with the graph, so the bar remains perpendicular to the flow.
@@ -400,7 +448,11 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == plan->nodes.size())
         {
-            plan->extent = {std::max(plan->ganttAxis.x + plan->ganttAxis.width, plan->ganttTitle.x + plan->ganttTitle.width) + Margin, ganttY + Margin};
+            plan->ganttAxis.height = ganttY - plan->ganttAxis.y;
+            double right           = std::max(plan->ganttAxis.x + plan->ganttAxis.width, plan->ganttTitle.x + plan->ganttTitle.width);
+            for (const auto& tick : plan->ganttTickLabels)
+                right = std::max(right, tick.x + tick.width);
+            plan->extent = {right + Margin, ganttY + Margin};
             if (! Valid(plan->extent))
             {
                 Fail(FlowchartLayoutIssue::DiagramExtent);
@@ -859,7 +911,10 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == graph->edges.size())
         {
-            if (compactRouting)
+            if (graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() && ! hasNotes && ! hasCardinality)
+                for (std::size_t row = 0u; ! hasDenseRoutes && row < graph->nodes.size(); ++row)
+                    hasDenseRoutes = denseRanks[row] && labeledRanks[row];
+            if ((compactRouting || hasDenseRoutes) && ! relationshipAttachments)
                 for (std::size_t node = 0u; node < graph->nodes.size(); ++node)
                     if (incoming[node] > 1u || outgoing[node] > 1u)
                     {
@@ -871,17 +926,14 @@ struct NativeFlowchartLayout::Preparation
         }
         const auto index = cursor++;
         const auto& edge = graph->edges[index];
-        // A rank mixing fan-out and fan-in can put distinct edge midpoints
-        // at the same position (for example a complete two-by-two join).
-        // Classify one edge per event and retain separate exterior label lanes
-        // for that band; unlabeled paths keep their existing direct routing.
-        if (edge.relation != FlowchartRelation::Note && plan->edges[index].route == FlowchartRoute::Forward && rank[edge.to] == rank[edge.from] + 1u &&
-            outgoing[edge.from] > 1u && incoming[edge.to] > 1u)
+        if (edge.relation == FlowchartRelation::Note || plan->edges[index].route != FlowchartRoute::Forward || rank[edge.to] != rank[edge.from] + 1u)
+            return;
+        const auto row    = rank[edge.from];
+        labeledRanks[row] = labeledRanks[row] || ! edge.label.empty();
+        if (outgoing[edge.from] > 1u && incoming[edge.to] > 1u)
         {
-            denseRanks[rank[edge.from]] = true;
-            // A many-to-many join needs separate routing levels. Sharing its
-            // midpoint would merge unrelated horizontal segments.
-            compactRouting = false;
+            denseRanks[row] = true;
+            compactRouting  = false;
         }
     }
     void Ports()
@@ -895,8 +947,16 @@ struct NativeFlowchartLayout::Preparation
         const auto& edge = graph->edges[index];
         if (edge.relation == FlowchartRelation::Note)
             return;
-        const auto back = plan->edges[index].route == FlowchartRoute::Back;
-        if (relationshipAttachments)
+        auto& placed        = plan->edges[index];
+        const auto back     = placed.route == FlowchartRoute::Back;
+        const auto parallel = std::ranges::count_if(graph->edges, [&](const auto& other) { return other.from == edge.from && other.to == edge.to; }) > 1;
+        const auto row      = rank[edge.from];
+        const bool adjacent = ! parallel && graph->groups.empty() && ! hasNotes && placed.route == FlowchartRoute::Forward && rank[edge.to] == row + 1u;
+        // Use the separate approach lanes where a dense rank needs room for labels.
+        // Unlabeled joins keep the existing direct corridors and rank ordering.
+        placed.separateCrossings = adjacent && hasDenseRoutes && denseRanks[row] && labeledRanks[row] && FlatAttachmentSide(graph->nodes[edge.from].shape) &&
+                                   FlatAttachmentSide(graph->nodes[edge.to].shape);
+        if (relationshipAttachments && (compactRouting || hasCardinality || placed.separateCrossings))
         {
             const auto reserve = [&](std::size_t node, std::size_t side, FlowchartSize label)
             {
@@ -913,10 +973,14 @@ struct NativeFlowchartLayout::Preparation
             if (hasCardinality || FlatAttachmentSide(graph->nodes[edge.to].shape))
                 relationshipAttachments->to[index] = reserve(edge.to, back ? 1u : 0u, toCardinalities[index]);
         }
-        const auto parallel = std::ranges::count_if(graph->edges, [&](const auto& other) { return other.from == edge.from && other.to == edge.to; }) > 1;
-        direct[index]       = alignedPairs || (! parallel && graph->groups.empty() && ! hasNotes && plan->edges[index].route == FlowchartRoute::Forward &&
-                                               rank[edge.to] == rank[edge.from] + 1u && (edge.label.empty() || ! denseRanks[rank[edge.from]]));
-        if (compactRouting && direct[index])
+        direct[index] = alignedPairs || (adjacent && (placed.separateCrossings || edge.label.empty() || ! denseRanks[row]));
+        if (placed.separateCrossings)
+        {
+            startPort[index]       = ++after[row];
+            endPort[index]         = ++denseArrivals[row];
+            denseArrivalDepth[row] = Margin + static_cast<double>(endPort[index]) * PortGap;
+        }
+        else if (compactRouting && direct[index])
         {
             startPort[index] = endPort[index] = 1u;
             after[rank[edge.from]]            = std::max(after[rank[edge.from]], std::size_t{1u});
@@ -945,6 +1009,16 @@ struct NativeFlowchartLayout::Preparation
             // centers therefore need twice the measured cross-axis space at
             // the sibling boxes. Keep box sizes independent of label lengths.
             nodeGap = std::max(nodeGap, 2.0 * Cross(edgeLabels[index]) + 2.0 * Margin);
+            if (placed.separateCrossings)
+            {
+                const auto height     = Major(edgeLabels[index]) + Margin;
+                denseLabelHeight[row] = std::max(denseLabelHeight[row], height);
+                if (incoming[edge.to] > 2u)
+                {
+                    denseLabelOffset[index] = denseLabelFallback[row];
+                    denseLabelFallback[row] += height;
+                }
+            }
         }
         if (direct[index])
             return;
@@ -961,8 +1035,8 @@ struct NativeFlowchartLayout::Preparation
         {
             const auto first = std::min(rank[edge.from], rank[edge.to]);
             const auto last  = std::max(rank[edge.from], rank[edge.to]);
-            for (auto row = first; row <= last; ++row)
-                occupied[row / 64u] |= std::uint64_t{1u} << (row % 64u);
+            for (auto coveredRank = first; coveredRank <= last; ++coveredRank)
+                occupied[coveredRank / 64u] |= std::uint64_t{1u} << (coveredRank % 64u);
             for (std::size_t slot = 0u; slot < laneCount; ++slot)
             {
                 if (! laneSlotReusable[slot] || laneSlotLeft[slot] != left)
@@ -1027,7 +1101,8 @@ struct NativeFlowchartLayout::Preparation
         }
         const auto row = cursor++;
         rowTop[row]    = rowY + static_cast<double>(before[row]) * PortGap;
-        rowY           = rowTop[row] + rowHeight[row] + static_cast<double>(after[row]) * PortGap + std::max(RankGap, rowLabelGap[row]);
+        const auto gap = std::max({RankGap, rowLabelGap[row], denseArrivalDepth[row] + denseLabelHeight[row] + denseLabelFallback[row] + Margin});
+        rowY           = rowTop[row] + rowHeight[row] + static_cast<double>(after[row]) * PortGap + gap;
         if (rowTop[row] + rowHeight[row] + Margin > MaximumExtent)
         {
             Fail(FlowchartLayoutIssue::DiagramExtent);
@@ -1261,7 +1336,9 @@ struct NativeFlowchartLayout::Preparation
                 return node.bounds.x + node.bounds.width / 2.0;
             const auto& side = relationshipAttachments->sides[nodeIndex][sideIndex];
             auto offset      = source ? relationshipAttachments->from[index] : relationshipAttachments->to[index];
-            if (side.count > 1u && graph->family == NativeDiagramFamily::Flowchart)
+            if (offset == 0.0)
+                return node.bounds.x + node.bounds.width / 2.0;
+            if (side.count > 1u && (compactRouting || placed.separateCrossings))
             {
                 const auto opposite = source ? edge.to : edge.from;
                 const auto center   = [&](std::size_t nodeId)
@@ -1272,9 +1349,11 @@ struct NativeFlowchartLayout::Preparation
                 std::size_t preceding{};
                 for (std::size_t other = 0u; other < graph->edges.size(); ++other)
                 {
-                    const auto& candidate = graph->edges[other];
-                    const bool otherBack  = plan->edges[other].route == FlowchartRoute::Back;
-                    if ((source ? candidate.from : candidate.to) != nodeIndex || (source ? (otherBack ? 0u : 1u) : (otherBack ? 1u : 0u)) != sideIndex)
+                    const auto& candidate      = graph->edges[other];
+                    const bool otherBack       = plan->edges[other].route == FlowchartRoute::Back;
+                    const auto candidateOffset = source ? relationshipAttachments->from[other] : relationshipAttachments->to[other];
+                    if (candidateOffset == 0.0 || (source ? candidate.from : candidate.to) != nodeIndex ||
+                        (source ? (otherBack ? 0u : 1u) : (otherBack ? 1u : 0u)) != sideIndex)
                         continue;
                     const auto target = source ? candidate.to : candidate.from;
                     if (center(target) < center(opposite) || (center(target) == center(opposite) && other < index))
@@ -1284,8 +1363,21 @@ struct NativeFlowchartLayout::Preparation
             }
             return node.bounds.x + (side.count > 1u ? (node.bounds.width - side.width) / 2.0 + offset : node.bounds.width / 2.0);
         };
-        const auto fromX = attachment(from, edge.from, back ? 0u : 1u, true);
-        const auto toX   = attachment(to, edge.to, back ? 1u : 0u, false);
+        auto fromX = attachment(from, edge.from, back ? 0u : 1u, true);
+        auto toX   = attachment(to, edge.to, back ? 1u : 0u, false);
+        if (compactRouting && direct[index] && relationshipAttachments)
+        {
+            // Keep the shared ports fixed and move an unshared attachment onto
+            // the opposite port when both faces admit a straight route.
+            const auto admits = [](const FlowchartPlacedNode& node, double x) noexcept
+            { return FlatAttachmentSide(node.shape) && x >= node.bounds.x + Margin && x <= node.bounds.x + node.bounds.width - Margin; };
+            const auto soleSource = relationshipAttachments->sides[edge.from][1u].count == 1u;
+            const auto soleTarget = relationshipAttachments->sides[edge.to][0u].count == 1u;
+            if (soleSource && admits(from, toX))
+                fromX = toX;
+            else if (soleTarget && admits(to, fromX))
+                toX = fromX;
+        }
         // Adjacent ranks have a measured, empty label corridor. Long/back and
         // parallel routes retain their separate exterior lanes.
         const auto cross       = direct[index]      ? toX
@@ -1293,7 +1385,19 @@ struct NativeFlowchartLayout::Preparation
                                                     : bandLeft + bandWidth + Margin + laneOffset[index];
         placed.path            = {{{fromX, start}, {fromX, first}, {cross, first}, {cross, last}, {toX, last}, {toX, end}}};
         const auto labelMiddle = (first + last) / 2.0;
-        if (direct[index] && (compactRouting || ! edge.label.empty()))
+        if (placed.separateCrossings)
+        {
+            // Departing and arriving segments occupy separate bands. Cross
+            // the rank between their port columns, with reverse approaches
+            // biased toward opposite sides of the corridor.
+            const auto row          = from.rank;
+            const auto departureEnd = rowTop[row] + rowHeight[row] + static_cast<double>(after[row]) * PortGap;
+            const auto arrival      = departureEnd + Margin + static_cast<double>(endPort[index]) * PortGap;
+            const auto offset       = std::copysign(std::min(std::abs(fromX - toX) / 4.0, 12.0), toX - fromX);
+            const auto column       = (fromX + toX) / 2.0 + offset;
+            placed.path             = {{{fromX, start}, {fromX, first}, {column, first}, {column, arrival}, {toX, arrival}, {toX, end}}};
+        }
+        else if (direct[index] && (compactRouting || ! edge.label.empty()))
             placed.path = {{{fromX, start}, {fromX, labelMiddle}, {fromX, labelMiddle}, {toX, labelMiddle}, {toX, labelMiddle}, {toX, end}}};
         if (useOrdering && ! restoringRoutes)
         {
@@ -1303,7 +1407,12 @@ struct NativeFlowchartLayout::Preparation
             const auto oldTo   = originalX[edge.to] + toX - to.bounds.x;
             original[0u].x = original[1u].x = oldFrom;
             original[4u].x = original[5u].x = oldTo;
-            if (direct[index])
+            if (placed.separateCrossings)
+            {
+                const auto offset = std::copysign(std::min(std::abs(oldFrom - oldTo) / 4.0, 12.0), oldTo - oldFrom);
+                original[2u].x = original[3u].x = (oldFrom + oldTo) / 2.0 + offset;
+            }
+            else if (direct[index])
             {
                 original[2u].x = compactRouting || ! edge.label.empty() ? oldFrom : oldTo;
                 original[3u].x = oldTo;
@@ -1381,7 +1490,7 @@ struct NativeFlowchartLayout::Preparation
     }
     Stage AfterRouting() const noexcept
     {
-        return compactRouting ? Stage::ShortenRoutes : Stage::TransformNodes;
+        return compactRouting ? Stage::ShortenRoutes : hasDenseRoutes ? Stage::DenseLabels : Stage::TransformNodes;
     }
     void ShortenRoutes()
     {
@@ -1457,6 +1566,58 @@ struct NativeFlowchartLayout::Preparation
                 edge.path = candidate;
                 best      = travel;
             }
+        }
+    }
+    void DenseLabels()
+    {
+        if (cursor == plan->edges.size())
+        {
+            Then(Stage::TransformNodes);
+            return;
+        }
+        const auto index = cursor++;
+        auto& placed     = plan->edges[index];
+        if (! placed.separateCrossings || ! placed.hasLabel)
+            return;
+        const auto& edge    = graph->edges[index];
+        const auto row      = rank[edge.from];
+        const auto& target  = plan->nodes[edge.to].bounds;
+        const auto x        = placed.path.back().x;
+        const auto width    = Cross(edgeLabels[index]);
+        const auto height   = Major(edgeLabels[index]);
+        const auto labelTop = rowTop[row] + rowHeight[row] + static_cast<double>(after[row]) * PortGap + denseArrivalDepth[row] + Margin / 2.0;
+        placed.label        = {x + (x <= target.x + target.width / 2.0 ? -width - 4.0 : 4.0), labelTop, width, height};
+
+        // An adjacent label goes beside its own last leg. If it would touch
+        // another label or line, reserve a separate row next to that same leg.
+        const auto overlaps  = [](double a, double b, double c, double d) noexcept { return std::max(std::min(a, b), c) < std::min(std::max(a, b), d); };
+        const auto conflicts = [&](const FlowchartRect& label)
+        {
+            const auto left = label.x - 2.0, right = label.x + label.width + 2.0;
+            const auto top = label.y - 2.0, bottom = label.y + label.height + 2.0;
+            for (std::size_t other = 0u; other < plan->edges.size(); ++other)
+            {
+                if (other == index || plan->edges[other].style == FlowchartLineStyle::Invisible)
+                    continue;
+                const auto& route = plan->edges[other];
+                const auto& box   = route.label;
+                if (route.hasLabel && (other < index || ! route.separateCrossings) && overlaps(box.x - 2.0, box.x + box.width + 2.0, left, right) &&
+                    overlaps(box.y - 2.0, box.y + box.height + 2.0, top, bottom))
+                    return true;
+                for (std::size_t leg = 1u; leg < route.path.size(); ++leg)
+                {
+                    const auto a = route.path[leg - 1u], b = route.path[leg];
+                    if ((a.x == b.x && left < a.x && a.x < right && overlaps(a.y, b.y, top, bottom)) ||
+                        (a.y == b.y && top < a.y && a.y < bottom && overlaps(a.x, b.x, left, right)))
+                        return true;
+                }
+            }
+            return false;
+        };
+        if (incoming[edge.to] > 2u && conflicts(placed.label))
+        {
+            placed.label.x = x - width / 2.0;
+            placed.label.y += denseLabelHeight[row] + denseLabelOffset[index];
         }
     }
     void TransformNodes()
@@ -1665,6 +1826,7 @@ struct NativeFlowchartLayout::Preparation
             case Stage::RouteCompare: CompareRoutes(); break;
             case Stage::RestoreNodes: RestoreNodes(); break;
             case Stage::ShortenRoutes: ShortenRoutes(); break;
+            case Stage::DenseLabels: DenseLabels(); break;
             case Stage::TransformNodes: TransformNodes(); break;
             case Stage::TransformGroups: TransformGroups(); break;
             case Stage::TransformEdges: TransformEdges(); break;
@@ -1717,7 +1879,8 @@ SourceResult NativeFlowchartLayout::Begin(std::shared_ptr<const FlowchartModel> 
                                           std::span<const FlowchartSize> edgeLabels,
                                           std::span<const FlowchartSize> fromCardinalities,
                                           std::span<const FlowchartSize> toCardinalities,
-                                          std::span<const FlowchartSize> groupLabels)
+                                          std::span<const FlowchartSize> groupLabels,
+                                          std::span<const FlowchartSize> ganttTickLabels)
 {
     const Failure::Scope failureScope;
     if (! graph || graph->outcome != FlowchartOutcome::Prepared || graph->nodes.size() > NativeFlowchartParser::MaximumNodes ||
@@ -1749,7 +1912,9 @@ SourceResult NativeFlowchartLayout::Begin(std::shared_ptr<const FlowchartModel> 
     for (const auto& value : groupLabels)
         if (! Valid(value))
             return SourceResult::InvalidArgument;
-    auto next    = std::make_unique<Preparation>(std::move(graph), nodeLabels, edgeLabels, fromCardinalities, toCardinalities, groupLabels);
+    if (! ganttTickLabels.empty() && (ganttTickLabels.size() != GetGanttDays(*graph).count || ! std::ranges::all_of(ganttTickLabels, Valid)))
+        return SourceResult::InvalidArgument;
+    auto next    = std::make_unique<Preparation>(std::move(graph), nodeLabels, edgeLabels, fromCardinalities, toCardinalities, groupLabels, ganttTickLabels);
     _preparation = std::move(next);
     return SourceResult::Success;
 }

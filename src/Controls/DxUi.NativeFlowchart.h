@@ -62,7 +62,9 @@ enum class FlowchartShape
     Trapezoid,
     ReverseTrapezoid,
     Ellipse,
-    Note
+    Note,
+    StateInitial,
+    StateFinal
 };
 enum class FlowchartRelation
 {
@@ -535,7 +537,8 @@ inline bool ValidFlowchartModel(const FlowchartModel& graph) noexcept
             ! ValidLabelStyles(node.styles, node.label.size(), graph.family == NativeDiagramFamily::Flowchart) ||
             (graph.family != NativeDiagramFamily::Flowchart && (node.strokeWidth != 1u || node.borderDashed || node.fillColor != NoDiagramColor ||
                                                                 node.strokeColor != NoDiagramColor || node.textColor != NoDiagramColor)) ||
-            node.label.size() > NativeFlowchartParser::MaximumLabelUnits || node.shape < FlowchartShape::Rectangle || node.shape > FlowchartShape::Note ||
+            node.label.size() > NativeFlowchartParser::MaximumLabelUnits || node.shape < FlowchartShape::Rectangle || node.shape > FlowchartShape::StateFinal ||
+            (node.shape >= FlowchartShape::StateInitial && graph.family != NativeDiagramFamily::State) ||
             ((node.shape >= FlowchartShape::DoubleCircle && node.shape <= FlowchartShape::Ellipse) && graph.family != NativeDiagramFamily::Flowchart) ||
             node.groupMask >= (1u << graph.groups.size()) || node.compartmentCount > node.compartmentStarts.size() ||
             (node.compartmentCount && graph.family != NativeDiagramFamily::Class && graph.family != NativeDiagramFamily::EntityRelationship))

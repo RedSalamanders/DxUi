@@ -1851,9 +1851,10 @@ Class-diagram direction follows the written relationship order. For `classDiagra
 `Document <|-- Markdown`, Document is left of Markdown and the hollow triangle points at Document.
 The marker does not reverse the diagram. A leading triangle or diamond shortens its own connector end and
 keeps the opposite node connected. Pipeline flowcharts align independent inputs near their shared
-successor, give plain fan-in separate box attachments, and prefer a clear shorter corridor for long links.
-Exterior lanes carry connections with occupied interior corridors. Plain flowchart connectors round
-right-angle bends with original arrow attachments. Dense joins and labeled routes retain their own clearance.
+successor and give fan-in separate box attachments. A short unobstructed link uses a straight path when both
+faces allow it. Longer links use the shortest available port corridor. Dense labeled joins reserve separate ports, routing
+channels and label space. An unobstructed solid crossing can display a small bridge over a break in the other line.
+State diagrams use a compact dot for entry and a ringed dot for exit.
 The rich editor fits admitted diagrams proportionately to the text column and keeps their editable source.
 
 Math accents sit close to the visible letters with a remaining gap; dots stay visible and a wide-tilde
@@ -1865,12 +1866,12 @@ not enlarge ordinary inner-product brackets. Tall matrices still request the tal
 
 Styled Mermaid labels retain valid style ranges after unquoted trailing-space trimming. ER/class fan-in and
 fan-out relationships reserve separate endpoint slots and measured cardinality space; unsupported or genuinely
-over-capacity geometry still retains exact source. Task checkboxes replace unordered bullets, while ordered
-task numbering stays visible. Subtle code language badges and line numbers use foreground text ink in all themes.
+over-capacity geometry still retains exact source. Task checkboxes replace unordered bullets and use a rounded
+outline or a filled checkmark with the same layout in either state. Ordered task numbering stays visible. Subtle code language badges and line numbers use foreground text ink in all themes.
 
 Adjacent labeled links reserve measured text space between boxes and use that corridor directly in LR/RL/TB/BT
-diagrams. Branching links also reserve cross-axis room between sibling boxes. Dense joins that mix fan-in and
-fan-out retain distinct exterior label lanes, as do other complex routes. Subtle table cells have ten-DIP side insets
+diagrams. Branching links also reserve cross-axis room between sibling boxes. Exterior lanes provide room for
+routes with occupied interior corridors. Subtle table cells have ten-DIP side insets
 when space permits; inline-code chips add three DIP at each text endpoint in native layout metrics. A Subtle table's
 column measurements are kept from one preparation to the next while the table's top-level block is reused unchanged:
 typing outside a table or resizing the editor then does not measure its cells again (a resize lays out only the cells at
@@ -2126,9 +2127,9 @@ caret; a replacement document cannot inherit the previous document's scroll anch
 sets an explicit tab interval independently of typed indentation. Both remain
 optional; existing Source view typography is preserved by default.
 The bounded `gantt` profile draws up to 32 dated tasks on a shared day scale,
-with optional title and sections. Tasks use an ISO start and either a positive
-whole-day duration or an ISO end, with half-open intervals and a 366-day chart
-limit. Dependencies, task IDs, status tags and other unsupported syntax retain
+with optional title and sections. The axis shows ISO dates at measured intervals, and each bar starts and
+ends on the same day scale. Tasks use an ISO start and either a positive whole-day duration or an ISO end,
+with half-open intervals and a 366-day chart limit. Dependencies, task IDs, status tags and other unsupported syntax retain
 the exact source with a diagnostic.
 
 The bounded `erDiagram` profile renders named entities, plain attribute blocks,

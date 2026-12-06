@@ -66,6 +66,14 @@ each exact literal fence from the rich display's spacing between blocks.
 
 ## 2. Improve flowchart path routing
 
+The December 6 refinement covers straight unobstructed F04 links, distinct interior channels and
+crossing treatment for dense joins, smaller state entry and exit, date ticks and scale for Gantt,
+and rounded semantic task markers. RedTilde owns stable zoom and drag-to-pan on the fitted scene.
+The hidden x64 Release WARP comparison with Compose typography found 11, 22, 32, 32 and 32
+native diagrams on the previous pin at 320, 480, 760, 1,280 and 1,920 px. All 39 positive diagrams
+prepare and export at each width with the fitted placement. The 13 intentional refusals remain local.
+Keep consumer viewport and clipboard qualification open until its product runs complete.
+
 The supplied comparison is the same `graph BT` preparation pipeline in `layout-and-math-regressions.md`
 and `complex-flowcharts.md` F04. The graph has nine nodes and ten edges, including nine arrows and one
 undirected link. The first screenshot has sharp corners, long exterior legs and short jogs near
