@@ -166,11 +166,15 @@ public:
     void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
     // The same, changing the spec from `current` (the one the value moves under) to `next`.
     void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& current, const MotionSpec& next) noexcept;
-    // Moves toward `target` under `token` from the given value and velocity at nowUs, as a Retarget with that token does
-    // from the value's own (W5.2): the state a caller sampled under the token the value had and carried across a change of
-    // color space. The velocity is limited as a retarget's is (into a timed token; from a timed token into a spring). A
-    // value at rest on its target rests. Under reduced motion, or with a non-finite input, it lands.
-    void Redirect(float value, float velocity, float target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    // Retarget with a new token, continuing from the unlanded state (SampleUnlanded): a spring past its own settle instant
+    // continues from its closed form instead of its target. For a caller that keeps its own landing instant (MotionColor: a
+    // channel of small amplitude settles alone before its siblings, and continuing it from its target would break the
+    // premultiplied proportion of the four channels).
+    void RetargetUnlanded(float target, uint64_t nowUs, const MotionPolicy& policy, MotionToken token) noexcept;
+    // Starts `token`'s curve toward `target` from the (unlanded) value the motion has at nowUs, carrying no velocity (W5.2: a color
+    // moving into a looping or steps token, so its four channels run that curve together). Two restarts at the same instant
+    // give the motion the last one alone gives. Under reduced motion, or with a non-finite target, it lands.
+    void Restart(float target, uint64_t nowUs, const MotionPolicy& policy, MotionToken token) noexcept;
     // Starts from rest at `from` delayUs after nowUs, holding `from` until then. Under reduced motion it lands.
     void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy) noexcept;
     void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
@@ -178,6 +182,11 @@ public:
     // The value and velocity at nowUs. Pure: the same instant gives the same sample whatever was sampled before.
     [[nodiscard]] MotionSample SampleAt(uint64_t nowUs) const noexcept;
     [[nodiscard]] MotionSample SampleAt(uint64_t nowUs, const MotionSpec& spec) const noexcept;
+    // The same without testing whether a spring has landed (no settle solve): the spring's closed form at nowUs, however
+    // close to its target. For a caller that keeps its own landing instant (MotionColor lands its four channels together, at
+    // the latest of their settle instants, so no channel lands before the others). A timed motion past its end, and a value
+    // at rest, sample as SampleAt does.
+    [[nodiscard]] MotionSample SampleUnlanded(uint64_t nowUs) const noexcept;
     // Lands the value once nowUs reaches the instant it settles (or at once under reduced motion) and returns whether it still
     // moves. Landing changes no sample: a settled value samples at its target, which is where it lands.
     bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
@@ -201,6 +210,12 @@ public:
     {
         return static_cast<MotionToken>(_token);
     }
+    // The instant the motion started (or starts, after a delay); meaningless at rest. A caller that has no delay reads a
+    // start after now as a clock that went back (W5.2: a control moved to a host whose animation clock is behind).
+    [[nodiscard]] uint64_t StartUs() const noexcept
+    {
+        return _t0Us;
+    }
 
 private:
     enum class Mode : uint8_t
@@ -212,8 +227,12 @@ private:
                  // the limit, which SampleAt applies, so a second retarget at _t0Us starts from the same state as the first
     };
     [[nodiscard]] float FinalValue(const MotionSpec& spec) const noexcept;
-    // The value, velocity and instant a change at nowUs continues from: the stored start at or before _t0Us, else a sample.
-    [[nodiscard]] MotionSample StateAt(uint64_t& nowUs, const MotionSpec& spec) const noexcept;
+    // The value, velocity and instant a change at nowUs continues from: the stored start at or before _t0Us, else a sample
+    // (with `unlanded`, a spring's closed form even past its settle instant).
+    [[nodiscard]] MotionSample StateAt(uint64_t& nowUs, const MotionSpec& spec, bool unlanded = false) const noexcept;
+    void RetargetFrom(float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& current, const MotionSpec& next, bool unlanded) noexcept;
+    // The closed form after the start and before the motion lands.
+    [[nodiscard]] MotionSample Evaluate(uint64_t nowUs, const MotionSpec& spec) const noexcept;
     // Continues from `state` at atUs toward `target` under `spec`; fromTimed says the state was read from a timed motion.
     void Continue(float target, uint64_t atUs, MotionSample state, const MotionSpec& spec, bool fromTimed) noexcept;
 
@@ -322,18 +341,34 @@ inline constexpr float kMotionColorPerceptualThreshold = 0.02f;
 // OKLab when MotionColorMidpointDifference exceeds kMotionColorPerceptualThreshold, else premultiplied sRGB.
 [[nodiscard]] MotionColorSpace ChooseMotionColorSpace(const MotionRgba& from, const MotionRgba& to) noexcept;
 
+// Whether every component of a color is finite.
+[[nodiscard]] bool IsFiniteColor(const MotionRgba& color) noexcept;
+
 // One animated color: four MotionValues, one per premultiplied channel of its space, the exact straight target (what it
-// samples at rest) and the space. A retarget picks the space of the pair (current color, new target); every channel keeps
-// its value and velocity, mapped through the change of space when the space changes (the Jacobian of the map, by central
-// difference along the velocity), so the brush color stays C1. Allocates nothing.
+// samples at rest), the instant it lands and the space. Allocates nothing.
+// - Space: chosen only when the color starts from rest, from the pair (rest color, new target). While it moves it keeps the
+//   space it has, whatever the new target, so no moving state is ever converted between spaces; each channel retargets
+//   through MotionValue::RetargetUnlanded, which keeps its value and velocity continuous (from its unlanded state, so a
+//   channel of small amplitude past its own settle instant does not continue from its target) and makes two retargets at
+//   the same instant give what the last one alone gives. Consequence: a near pair in flight retargeted to a far color finishes in
+//   premultiplied sRGB, as BlendColor does today; the next start from rest takes the perceptual path again.
+// - Tokens: a looping, repeating, alternating or steps token restarts every channel from its current value with no carried
+//   velocity (MotionValue::Restart), so the four channels run the same curve and the color loops or steps as a whole.
+// - Landing: the color lands as a whole at SettleUs, the latest instant any of its channels would land alone (computed when
+//   it is retargeted); until then each channel is sampled by its closed form with no settle solve (SampleUnlanded), so the
+//   premultiplied channels keep their proportion to the end and a frame costs no solve.
+// - Non-finite: the target is always finite. A target with a non-finite component lands a moving color on its last finite
+//   target and changes nothing at rest.
 class MotionColor final
 {
 public:
     MotionColor() noexcept = default;
     MotionColor(const MotionRgba& value, MotionToken token) noexcept;
 
+    // At rest at `value` in the space it has (on its last finite target when `value` is not finite).
     void Snap(const MotionRgba& value) noexcept;
-    // An equal target (every component the same) keeps the motion as it is. Under reduced motion it lands.
+    // An equal target keeps the motion as it is in flight (with the same token) and changes nothing at rest. Under reduced
+    // motion it lands.
     void Retarget(const MotionRgba& target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept;
     // The straight color at nowUs; at rest exactly the target.
     [[nodiscard]] MotionRgba SampleAt(uint64_t nowUs) const noexcept;
@@ -342,10 +377,14 @@ public:
     // Lands the whole color once nowUs reaches SettleUs (or at once under reduced motion); returns whether it still moves.
     bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
     [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept;
-    // The instant the color lands: the latest instant any moving channel would land alone. Until then every channel follows
-    // its closed form (no channel lands early), so the premultiplied channels keep their proportion to the end.
-    [[nodiscard]] uint64_t SettleUs() const noexcept;
+    // The instant the color lands (UINT64_MAX for a loop; 0 at rest).
+    [[nodiscard]] uint64_t SettleUs() const noexcept
+    {
+        return _settleUs;
+    }
     [[nodiscard]] bool IsAtRest() const noexcept;
+    // Whether a moving color started after nowUs: a color has no delay, so its clock went back.
+    [[nodiscard]] bool StartsAfter(uint64_t nowUs) const noexcept;
     [[nodiscard]] const MotionRgba& Target() const noexcept
     {
         return _target;
@@ -356,9 +395,12 @@ public:
     }
 
 private:
+    void Land() noexcept;
+
     std::array<MotionValue, 4> _channels{};
     MotionRgba _target{};
+    uint64_t _settleUs      = 0u;
     MotionColorSpace _space = MotionColorSpace::PremultipliedSrgb;
 };
-static_assert(sizeof(MotionColor) <= 120u, "an animated color is four MotionValues, its target and its space");
+static_assert(sizeof(MotionColor) <= 128u, "an animated color is four MotionValues, its target, its landing instant and its space");
 } // namespace DxUi::Detail

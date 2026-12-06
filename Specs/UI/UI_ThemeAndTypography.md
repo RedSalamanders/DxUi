@@ -190,9 +190,11 @@ progress) also serves `EvaluateEasing`.
   chain is the same at every frame rate. Played on a moving value, a first segment without a delay is a retarget with its
   token (value and velocity kept); one with a delay starts at rest from the current value and holds it through the delay.
   Neither type allocates.
-- `Redirect(value, velocity, target, token, ...)` continues under `token` from a value and velocity the caller carries
-  across a change of color space (W5.2), as a retarget with that token continues from the value's own, under the same
-  velocity limits.
+- `Restart(target, now, policy, token)` starts `token`'s curve from the value the motion has now, with no velocity (W5.2:
+  the channels of a color moving into a looping or steps token run that curve together); two restarts at one instant
+  give what the last one alone gives. `SampleUnlanded` samples a spring's closed form without the settle solve, for a
+  caller that keeps its own landing instant, and `RetargetUnlanded(target, now, policy, token)` retargets from that
+  unlanded state (a spring past its own settle instant continues from its closed form, not from its target).
 
 ### Animated colors
 
@@ -200,8 +202,8 @@ Status: implemented (performance and motion plan item W5.2) as a private facilit
 static `BlendColor` derivations of the theme resolvers are not animations and keep `BlendColor`, which still lerps the
 gamma-encoded components and alpha straight.
 
-`Detail::MotionColor` (`src/Support/Motion.h`, at most 120 bytes) is one animated color: four `MotionValue`s, one per
-channel, the exact target and the space the channels move in. It never allocates.
+`Detail::MotionColor` (`src/Support/Motion.h`, at most 128 bytes) is one animated color: four `MotionValue`s, one per
+channel, the exact target, the instant it lands and the space the channels move in. It never allocates.
 
 - Channels are premultiplied: `(r*a, g*a, b*a, a)` in gamma-encoded sRGB, or `(L*a, A*a, B*a, a)` in OKLab (Ottosson's
   matrices, float math, no table). A brush takes the straight color: the channels divided back by alpha; an alpha at or
@@ -209,12 +211,18 @@ channel, the exact target and the space the channels move in. It never allocates
   end is all zeros, so a fade from or to transparency keeps the other end's components at every instant: no dark fringe.
 - A pair moves in OKLab when the deltaE_OK between its premultiplied-sRGB midpoint and its premultiplied-OKLab midpoint
   exceeds `motion.color.perceptualThreshold` (0.02, the just-noticeable difference in deltaE_OK), otherwise in
-  premultiplied sRGB. The pair is the color where it is now and the new target, decided at each retarget.
+  premultiplied sRGB. The space is chosen only when the color starts from rest, for the pair (rest color, new target);
+  while it moves it keeps its space whatever the new target, so no moving state is converted between spaces. Each channel
+  retargets through `MotionValue::Retarget` (value and velocity continuous, under the core's velocity limits; two
+  retargets at one instant give what the last one alone gives). Consequence: a near pair in flight retargeted to a far
+  color finishes in premultiplied sRGB, as `BlendColor` would; its next start from rest takes the perceptual path again.
+- A looping, repeating, alternating or steps token restarts every channel from where it is with no velocity, so the color
+  loops or steps as a whole; a steps color waits for its jumps (`NextWake` gives the next one).
 - A color lands as a whole, at the latest instant any of its moving channels would land alone (a spring channel's settle
-  bound depends on its amplitude); until then every channel follows its closed form, so the premultiplied channels keep
-  their exact proportion to the end. At rest a color samples exactly its target. A retarget to an equal target (every component the same) keeps the motion.
-  A retarget samples every channel's value and velocity under the token it moved with, then continues under the new token
-  through `Redirect`; when the space changes, the value is mapped through the change of space and the velocity through the
-  map's Jacobian (a central difference over one millisecond along the velocity), so the brush color and its rate of change
-  stay continuous.
+  bound depends on its amplitude), computed once when it is retargeted; until then every channel follows its closed form
+  with no settle solve, so the premultiplied channels keep their exact proportion to the end and a frame solves nothing. At
+  rest a color samples exactly its target, and a retarget to that target changes nothing. A retarget in flight to the target
+  it already has, under the same token, keeps the motion.
+- The target is always finite: a target with a non-finite component lands a moving color on its last finite target and
+  changes nothing at rest.
 - Under reduced motion a retarget lands at once.
