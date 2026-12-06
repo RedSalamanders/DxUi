@@ -2310,12 +2310,19 @@ owner thread, unchanged.
   reclaimed before `Submit` returns. A failed `Submit` returns the work to the owner, which does it cooperatively. An
   item completed without `Execute` is dropped and its request runs cooperatively. A `Submit` may edit or destroy the
   editor, or replace or remove the scheduler: the editor never waits on a scheduler that is no longer its host's. A
-  scheduler that never runs an item leaves the host waiting until the scheduler is replaced or removed (an edit begins a
-  new request, whose leftover work goes to the same scheduler); `SetWorkScheduler` takes back unstarted and executed items
-  and resumes waiting editors, the Source view included; a running item finishes alone and its result is discarded, and
-  the request begins again on a fresh parser or builder. A fresh parser starts a new document identity: the editor then
-  drops the disclosure states it kept, on that explicit replacement signal and on no other (an adoption of a read-only
-  snapshot's syntax keeps them, as before this item). Until the fresh object publishes, the editor reads the publication
+  scheduler that never runs an item leaves the host waiting until the scheduler is replaced or removed. An edit withdraws
+  the unstarted item and begins a new request on the owner: it ends the wait only when that request's parse and build
+  both fit in its owner slice; work it leaves after the slice goes to the same scheduler, and the wait goes on.
+  `SetWorkScheduler` takes back unstarted and executed items and resumes waiting editors, the Source view included; a
+  running item finishes alone and its result is discarded, and the request begins again on a fresh parser or builder. A
+  fresh parser starts a new document identity, and every replacement of a running parser is reported to the editor: at
+  a preparation start, and in an adoption of a read-only snapshot's syntax, which may replace a running parser. The editor
+  drops the disclosure states it kept when the replacement is not followed by a successful adoption (the preparation
+  start, or a refused adoption); a successful adoption keeps them, as before this item, because the adopted syntax carries
+  the node identities of the application's parser (stable only while every adoption comes from that same parser). Begin
+  and Advance never replace a running parser. An edit made inside `Submit` while the item runs, even one whose item then
+  runs to its end and is completed inside `Submit`, supersedes it: its result is never used for the current request.
+  Until the fresh object publishes, the editor reads the publication
   the left item started from, as a cooperative parser keeps its publication while it prepares, so heading demotion
   before preparation completes behaves as without a scheduler. The host holds every submitted item until it returns: a
   scheduler that lets go of one without calling it frees nothing. `SetWorkScheduler` from another thread is refused once
@@ -2329,7 +2336,7 @@ owner thread, unchanged.
   builder, the publication it left with and the application objects they share (accessibility labels, an adopted
   syntax's owner, with any deleter the application gave them) are never released on the scheduler's thread while the
   scheduler keeps the contract: the editor takes them back on the owner, and an item nobody holds any more releases them
-  in `Complete`, on the owner. Only the temporaries an `Advance` step allocates and frees itself are freed there.
+  in `Complete`, on the owner, also when it is let go and completed inside `Submit`. Only the temporaries an `Advance` step allocates and frees itself are freed there.
 - **Validation.** `DxUi.EmbeddedTests.exe --test-borrowed-scheduler [name]`: on `FX8` (rendered and Source variants) with
   a test scheduler, in lockstep with cooperative preparation, every request settled: 0 pixel differences at every step,
   at most one Markdown parse step and one semantic build step on the owner per request (`markdownAdvances`,
@@ -2345,8 +2352,10 @@ owner thread, unchanged.
   while an item is held, executed or running (one owner step before anything is submitted) and a one-character edit
   mid-request (nothing submitted); a completion during the view's walk while another editor waits; an abandoned item
   releasing its work on the owner; a scheduler replaced by another while items are away; an editor moved to another
-  host; a scheduler destructor that completes its items; and heading demotion with a deferred scheduler, also after a
-  replacement. `DxUi.ControlTests.exe` (`EditorControls`) covers a window host: frames while an item is away submit and
+  host; a scheduler destructor that completes its items; heading demotion with a deferred scheduler, also after a
+  replacement; an item let go and completed inside `Submit` (editor cleared or destroyed there) releasing its work on the
+  owner; an edit inside `Submit` after the item ran to its end; and a refused adoption while an item runs.
+  `DxUi.ControlTests.exe` (`EditorControls`) covers a window host: frames while an item is away submit and
   invalidate nothing, and the settled pixels equal cooperative preparation's (WARP).
 ## Independent measurement ownership
 
