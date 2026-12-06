@@ -1,0 +1,172 @@
+#pragma once
+// Touch and pen contacts on the EmbeddedHost (plan W5.8; Specs/UI/UI_InputAndAccessibility.md, "Touch and pen contacts"):
+// DispatchPointer carries the pointer's identity and kind (PointerEvent::pointer, API revision 6) to the control that
+// handles it, two contacts down at once keep separate capture, a canceled contact ends only itself, and a touch under a pen
+// in range is rejected. Included once, from Embedded.Tests.Embedded.cpp (GraphicsFixture, Check, Hr, StoppedTestClock).
+#include "Support.Tests.PointerContacts.h"
+
+#include <memory>
+
+namespace EmbeddedPointerContacts
+{
+using PointerContactsTest::ContactLog;
+using PointerContactsTest::ContactProbe;
+
+// Scenes are owned in place and never copied. Owner: DxUi maintainers; review: 2027-01-31.
+#pragma warning(push)
+#pragma warning(disable : 4623 4625 4626 5026 5027)
+// An EmbeddedHost at 96 DPI on the suite's WARP device: two probes, one above the other, and two Sliders below them.
+class ContactScene final
+{
+public:
+    explicit ContactScene(ID3D11Device* device)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(device, graphics), "contact scene graphics pool");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "contact scene attachment");
+        auto theme          = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion = true;
+        view.Controls().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        upper     = root->AddChild<ContactProbe>(upperLog);
+        upper->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 100.0f));
+        lower = root->AddChild<ContactProbe>(lowerLog);
+        lower->SetBounds(D2D1::RectF(0.0f, 120.0f, 200.0f, 220.0f));
+        first = root->AddChild<DxUi::Slider>();
+        first->SetBounds(D2D1::RectF(0.0f, 240.0f, 220.0f, 288.0f));
+        first->SetValue(50.0);
+        second = root->AddChild<DxUi::Slider>();
+        second->SetBounds(D2D1::RectF(0.0f, 300.0f, 220.0f, 348.0f));
+        second->SetValue(50.0);
+        view.Controls().SetRoot(std::move(root));
+        Hr(view.Prepare(320, 360), "prepare the contact scene");
+    }
+    ~ContactScene()
+    {
+        view.Detach();
+    }
+    bool Dispatch(DxUi::PointerAction action, float x, float y, const DxUi::PointerDetails& pointer)
+    {
+        DxUi::PointerEvent event{action, x, y};
+        event.pointer = pointer;
+        return view.DispatchPointer(event);
+    }
+    [[nodiscard]] static DxUi::PointerDetails Touch(uint32_t id) noexcept
+    {
+        return DxUi::PointerDetails{.device = DxUi::PointerDevice::Touch, .id = id};
+    }
+
+    DxUi::EmbeddedHost view;
+    ContactLog upperLog;
+    ContactLog lowerLog;
+    ContactProbe* upper  = nullptr;
+    ContactProbe* lower  = nullptr;
+    DxUi::Slider* first  = nullptr;
+    DxUi::Slider* second = nullptr;
+};
+#pragma warning(pop)
+
+[[nodiscard]] inline bool SameDetails(const DxUi::PointerDetails& a, const DxUi::PointerDetails& b) noexcept
+{
+    return a.device == b.device && a.id == b.id && a.pressure == b.pressure && a.tiltXDegrees == b.tiltXDegrees && a.tiltYDegrees == b.tiltYDegrees &&
+           a.confident == b.confident && a.barrel == b.barrel && a.inverted == b.inverted;
+}
+
+// Gate clause "embedded dispatch round-trips identity and kind": the control reads exactly the pointer the application
+// dispatched, on each press, move and release, and so does the host afterwards. A mouse event names no contact.
+__declspec(noinline) inline void TestPointerContactsEmbeddedDispatchRoundTripsIdentityAndKind(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::PointerDetails pen{.device       = DxUi::PointerDevice::Pen,
+                                   .id           = 41u,
+                                   .pressure     = 0.25f,
+                                   .tiltXDegrees = -12.0f,
+                                   .tiltYDegrees = 33.0f,
+                                   .confident    = true,
+                                   .barrel       = false,
+                                   .inverted     = true};
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, pen), "a pen press is handled");
+    Check(SameDetails(scene.upperLog.downDetails, pen), "W5.8 gate: the control reads the dispatched pen's identity, kind, pressure and tilt unchanged");
+    DxUi::PointerDetails moved = pen;
+    moved.pressure             = 0.75f;
+    moved.tiltXDegrees         = 5.0f;
+    Check(scene.Dispatch(DxUi::PointerAction::Move, 50.0f, 40.0f, moved), "the pen moves");
+    Check(SameDetails(scene.upperLog.lastDetails, moved), "each move carries its own pressure and tilt");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 50.0f, 40.0f, moved), "the pen lifts");
+    Check(scene.upperLog.up == 1u && SameDetails(scene.upperLog.lastDetails, moved), "the release reads it too");
+    Check(SameDetails(scene.view.Controls().GetPointerDetails(), moved), "and the host keeps the pointer of the event it handled");
+    Check(scene.view.Controls().GetPointerDevice() == DxUi::PointerDevice::Pen, "GetPointerDevice reads the same pointer");
+
+    // A lifted pen stays in range (and would reject a touch) until it leaves.
+    Check(DxUi::PointerContactAccess::TrackedContacts(scene.view.Controls()) == 1u, "the lifted pen is still in range");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Leave, 0.0f, 0.0f, pen));
+    Check(DxUi::PointerContactAccess::TrackedContacts(scene.view.Controls()) == 0u, "the pen that left range is forgotten");
+
+    const DxUi::PointerDetails touch{.device = DxUi::PointerDevice::Touch, .id = 9u, .confident = false};
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, touch), "a touch press is handled");
+    Check(SameDetails(scene.lowerLog.downDetails, touch), "the control reads the touch contact's identity and confidence");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, touch), "the touch lifts");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Leave, 40.0f, 150.0f, touch));
+    Check(DxUi::PointerContactAccess::TrackedContacts(scene.view.Controls()) == 0u, "no contact remains");
+
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 40.0f}), "a mouse press is handled");
+    Check(scene.upperLog.downDetails.device == DxUi::PointerDevice::Mouse && scene.upperLog.downDetails.id == 0u,
+          "an event that names no pointer is the mouse");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 40.0f}), "the mouse releases");
+    Check(DxUi::PointerContactAccess::TrackedContacts(scene.view.Controls()) == 0u, "the mouse is never a tracked contact");
+}
+
+// Gate clause "two simultaneous contacts keep separate capture", embedded: each contact drags its own Slider, and Cancel
+// with a contact's id ends that contact only.
+__declspec(noinline) inline void TestPointerContactsEmbeddedTwoContactsKeepSeparateCapture(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const D2D1_RECT_F firstThumb  = scene.first->DebugGetThumbRect();
+    const D2D1_RECT_F secondThumb = scene.second->DebugGetThumbRect();
+    const float firstY            = (firstThumb.top + firstThumb.bottom) * 0.5f;
+    const float secondY           = (secondThumb.top + secondThumb.bottom) * 0.5f;
+    Check(scene.Dispatch(DxUi::PointerAction::Down, (firstThumb.left + firstThumb.right) * 0.5f, firstY, ContactScene::Touch(1u)),
+          "the first contact presses the first Slider");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, (secondThumb.left + secondThumb.right) * 0.5f, secondY, ContactScene::Touch(2u)),
+          "the second contact presses the second while the first holds");
+    const DxUi::ControlHost& host = scene.view.Controls();
+    Check(DxUi::PointerContactAccess::ContactCapture(host, 1u) == scene.first && host.GetCapturedControl() == scene.first,
+          "the first contact holds the host's capture");
+    Check(DxUi::PointerContactAccess::ContactCapture(host, 2u) == scene.second, "W5.8 gate: the second contact holds a capture of its own");
+    Check(scene.first->DebugGetTouchHaloProgress() == 1.0f && scene.second->DebugGetTouchHaloProgress() == 1.0f, "both Sliders show their touch halo");
+
+    Check(scene.Dispatch(DxUi::PointerAction::Move, 4.0f, firstY, ContactScene::Touch(1u)), "the first contact drags");
+    Check(scene.first->GetValue() < 10.0 && scene.second->GetValue() == 50.0, "only its Slider moves");
+    Check(scene.Dispatch(DxUi::PointerAction::Move, 216.0f, secondY, ContactScene::Touch(2u)), "the second contact drags");
+    Check(scene.second->GetValue() > 90.0 && scene.first->GetValue() < 10.0, "only its Slider moves");
+
+    Check(scene.Dispatch(DxUi::PointerAction::Cancel, 216.0f, secondY, ContactScene::Touch(2u)), "the second contact is canceled");
+    Check(scene.second->DebugGetTouchHaloProgress() == 0.0f && DxUi::PointerContactAccess::ContactCapture(host, 2u) == nullptr, "its Slider loses its gesture");
+    Check(host.GetCapturedControl() == scene.first && scene.first->DebugGetTouchHaloProgress() == 1.0f, "the first contact still drags its own");
+    Check(scene.Dispatch(DxUi::PointerAction::Move, 30.0f, firstY, ContactScene::Touch(1u)), "and drags on");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 30.0f, firstY, ContactScene::Touch(1u)), "and lifts");
+    Check(host.GetCapturedControl() == nullptr && DxUi::PointerContactAccess::TrackedContacts(host) == 0u, "no contact and no capture remain");
+}
+
+// Palm rejection, embedded: while the application's pen is in range a touch is not handled and reaches no control.
+__declspec(noinline) inline void TestPointerContactsEmbeddedTouchUnderAHoveringPenIsRejected(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::PointerDetails pen{.device = DxUi::PointerDevice::Pen, .id = 5u};
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 150.0f, 230.0f, pen));
+    Check(! scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(6u)), "a touch while the pen hovers is not handled");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(6u)));
+    Check(scene.upperLog.down == 0u && scene.upperLog.up == 0u, "and reaches no control");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Leave, 150.0f, 230.0f, pen));
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(7u)), "after the pen leaves a touch presses");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(7u)), "and lifts");
+    Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "as a click");
+}
+
+inline void Run(GraphicsFixture& gpu)
+{
+    TestPointerContactsEmbeddedDispatchRoundTripsIdentityAndKind(gpu);
+    TestPointerContactsEmbeddedTwoContactsKeepSeparateCapture(gpu);
+    TestPointerContactsEmbeddedTouchUnderAHoveringPenIsRejected(gpu);
+}
+} // namespace EmbeddedPointerContacts

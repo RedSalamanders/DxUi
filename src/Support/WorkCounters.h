@@ -49,6 +49,7 @@
     X(frame, paintRegionRects)       /* Region rectangles embedded preparations repainted alone, each cleared and painted under its own clip (W4.10). */       \
     X(frame, pixelsPainted)          /* Device pixels inside the area a preparation or render cleared and repainted. */                                        \
     X(frame, plainLabelPreparations) /* Label::PrepareVisualContent calls on a Label with neither a typography override nor a mnemonic. */                     \
+    X(frame, pointerContactMessages) /* Client WM_POINTER* messages of a touch or pen contact a native host handled itself, never promoted (W5.8). */          \
     X(frame, pointerFlushesStale)    /* Posted pointer-move flushes a native host ignored: no move pending, or another flush's identity (W3.7). */             \
     X(frame, pointerMoveDispatches)  /* Native client pointer moves dispatched to the controls (hover, OnMouseMove), at once or after waiting (W3.7). */       \
     X(frame, pointerMoveOwedRenders) /* Renders a second move brought forward: the frame the previous move owed, rendered before it (W3.7). */                 \
@@ -62,6 +63,7 @@
     X(frame, presentsPartial)               /* Native presents made with dirty rectangles (Present1), the paint region of W4.10 (W4.9). */                     \
     X(frame, presentStatuses)               /* Native presents that returned a success status other than S_OK (W3.6: the credit is kept). */                   \
     X(frame, presentsWithoutCredit)         /* Native presents made while the paced host held no frame-latency credit; must stay 0 (W3.6). */                  \
+    X(frame, promotedMouseMessages)         /* Mouse messages a native host handled that Windows promoted from a touch or pen contact (W5.8: 0 on its own). */ \
     X(frame, renders)                       /* Native WindowHost render passes (BeginDraw to EndDraw). */                                                      \
     X(frame, shadowPasses)                  /* Shadow effect passes drawn (DrawShadowEffectPass): popups, cards and other elevated surfaces. */                \
     X(frame, showPaintsValidated)           /* WM_PAINTs at a show validated without a render: the frame presented for the show was current (W2.4). */         \

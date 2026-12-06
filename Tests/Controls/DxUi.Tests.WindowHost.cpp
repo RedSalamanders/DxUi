@@ -7,6 +7,7 @@
 #include "Controls.Tests.NativeDevicePolicy.h"
 #include "Controls.Tests.PartialPresent.h"
 #include "Controls.Tests.PartialPresentSequences.h"
+#include "Controls.Tests.PointerContacts.h"
 #include "Controls.Tests.PointerPacing.h"
 #include "Controls.Tests.PopupShow.h"
 #include "Controls.Tests.PresentationModes.h"
@@ -8382,6 +8383,14 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPointerPacingReleasedChainFlushesByIdentity);
     DXUI_RUN_TEST(TestPointerPacingKeyboardIsNotCoalesced);
     DXUI_RUN_TEST(TestPointerPacingInputToPresentOnHardware);
+    DXUI_RUN_TEST(TestPointerContactsTouchDragHandlesNoPromotedMouse);
+    DXUI_RUN_TEST(TestPointerContactsFx9NativeTouchDragHandlesNoPromotedMouse);
+    DXUI_RUN_TEST(TestPointerContactsTwoContactsKeepSeparateCapture);
+    DXUI_RUN_TEST(TestPointerContactsPenPressureAndTiltReachTheControl);
+    DXUI_RUN_TEST(TestPointerContactsCanceledContactEndsAsCaptureLoss);
+    DXUI_RUN_TEST(TestPointerContactsTouchUnderAHoveringPenIsRejected);
+    DXUI_RUN_TEST(TestPointerContactsLongPressClicksTheSecondaryButton);
+    DXUI_RUN_TEST(TestPointerContactsLeaveResetsHover);
     DXUI_RUN_TEST(TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLoss);
     DXUI_RUN_TEST(TestDxUiTypographyMapsFontRolesToSegoeUiVariableFamilies);
     DXUI_RUN_TEST(TestWindowHostKeyboardInputMarksFocusVisible);

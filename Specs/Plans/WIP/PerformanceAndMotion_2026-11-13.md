@@ -1224,7 +1224,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
   - **Gate**: `FX3` 60 fractional deltas move the offset by their sum within 1e-3 DIP; `FX9` 0 frames at rest after
     settle and `W0.5` parity at rest; `G6` on `FX9` at 120 Hz on hardware (`A6`); harness gallery capture of edge fades.
   - **Needs**: `W5.1`, `W1.2`, `W5.8`. **Size**: M.
-- [ ] **W5.8 Pointer input (API 6 for the embedded part).**
+- [x] **W5.8 Pointer input (API 6 for the embedded part).**
   - **Why**: `src` has zero `WM_POINTER`, `PT_TOUCH`, `IDirectManipulation`, `InteractionContext` or `WM_GESTURE`
     references, so native touch arrives as promoted mouse and pen pressure is lost; embedded dispatch
     carries only a device kind (`PointerEvent::device`).

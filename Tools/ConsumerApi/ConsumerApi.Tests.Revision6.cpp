@@ -211,6 +211,33 @@ inline std::vector<std::pair<std::wstring, std::wstring>> Links(const SemanticDo
     return links;
 }
 } // namespace Revision6SemanticRecords
+// 5. Pointer identity in embedded dispatch (W5.8): PointerEvent::pointer is a PointerDetails (device, contact id, pen
+// pressure and tilt, confidence, barrel, inverted), the shape controls read from ControlHost::GetPointerDetails in both
+// hosts; PointerEvent::device is gone.
+namespace Revision6PointerDetails
+{
+static_assert(DXUI_HAS_POINTER_DETAILS == 1);
+static_assert(std::is_same_v<decltype(DxUi::PointerEvent{}.pointer), DxUi::PointerDetails>);
+static_assert(std::is_same_v<decltype(DxUi::PointerDetails{}.device), DxUi::PointerDevice> && std::is_same_v<decltype(DxUi::PointerDetails{}.id), uint32_t> &&
+              std::is_same_v<decltype(DxUi::PointerDetails{}.pressure), float> && std::is_same_v<decltype(DxUi::PointerDetails{}.tiltXDegrees), float> &&
+              std::is_same_v<decltype(DxUi::PointerDetails{}.tiltYDegrees), float> && std::is_same_v<decltype(DxUi::PointerDetails{}.confident), bool> &&
+              std::is_same_v<decltype(DxUi::PointerDetails{}.barrel), bool> && std::is_same_v<decltype(DxUi::PointerDetails{}.inverted), bool>);
+static_assert(DxUi::PointerDetails{}.device == DxUi::PointerDevice::Mouse && DxUi::PointerDetails{}.id == 0u && DxUi::PointerDetails{}.confident);
+static_assert(std::is_same_v<decltype(&DxUi::ControlHost::GetPointerDetails), const DxUi::PointerDetails& (DxUi::ControlHost::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::ControlHost::GetPointerDevice), DxUi::PointerDevice (DxUi::ControlHost::*)() const noexcept>);
+// The revision-5 form no longer compiles.
+template <class Event>
+concept HasDeviceMember = requires(Event& event) { event.device; };
+static_assert(! HasDeviceMember<DxUi::PointerEvent>);
+
+// The smallest revision-6 dispatch of one pen contact: its id, pressure and tilt reach the control that handles it.
+inline bool DispatchPen(DxUi::EmbeddedHost& view, float x, float y, uint32_t pointerId, uint32_t pressure1024)
+{
+    DxUi::PointerEvent event{DxUi::PointerAction::Down, x, y};
+    event.pointer = DxUi::PointerDetails{.device = DxUi::PointerDevice::Pen, .id = pointerId, .pressure = static_cast<float>(pressure1024) / 1024.0f};
+    return view.DispatchPointer(event);
+}
+} // namespace Revision6PointerDetails
 // Additive in revision 6, no source break (and so no number in the list above): the painted extent (W4.10). A control
 // outside the library declares how far its Paint draws outside its bounds, so a host repaints only its region and may skip
 // it when it lies outside the area being painted. Revision-5 controls compile unchanged and stay undeclared.

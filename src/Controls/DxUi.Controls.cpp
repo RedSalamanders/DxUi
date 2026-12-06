@@ -7803,7 +7803,7 @@ bool Slider::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButto
     ++_dragEpoch;
     _dragInitialValue          = _value;
     _dragging                  = true;
-    _touchDragging             = host.GetPointerDevice() == PointerDevice::Touch;
+    _touchDragging             = host.GetPointerDetails().device == PointerDevice::Touch;
     const D2D1_POINT_2F center = GetThumbCenter();
     // Grab uses the unpainted 48 DIP hit band, not the painted halo or inner thumb.
     const float grabRadius = kSliderHitExtentDip * 0.5f;

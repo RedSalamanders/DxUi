@@ -126,9 +126,14 @@ including capture established by a release callback.
 
 Pass view-local physical pixel coordinates to `DispatchPointer`. Convert application screen/client coordinates
 through the actual displayed viewport transform, including animation offsets. Pass Move/Down/Up/Wheel/Leave/Cancel
-and the appropriate modifiers. Set `device` to the contact's device so a touch drag gets touch feedback (a slider's touch
-halo): for a mouse message your window received, `PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())` while you
-handle it. An event that names no device is the mouse. Pass MiddleDown/MiddleUp too: the release reaches the control
+and the appropriate modifiers. Set `pointer.device` to the contact's device so a touch drag gets touch feedback (a
+slider's touch halo): for a mouse message your window received, `PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())`
+while you handle it. An event that names no device is the mouse. If your window handles `WM_POINTER*` for touch and pen,
+also set `pointer.id` to `GET_POINTERID_WPARAM(wParam)` and, for a pen, its pressure (`POINTER_PEN_INFO::pressure / 1024`)
+and tilt: two contacts down at once then keep separate capture, `Cancel` or `Leave` with an id ends that contact only, and
+a touch while your pen is in range is rejected (see [touch and pen contacts](../Specs/UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)).
+A native window host does this itself: it handles `WM_POINTER*` for touch and pen in its client area, so Windows promotes
+none of them to mouse messages, and turns a contact held still for 800 ms into a right click. Pass MiddleDown/MiddleUp too: the release reaches the control
 (`OnMouseMiddleUp`), and a captured primary drag that the control let a middle press join keeps its capture until the
 last of the two buttons is up. A paint-dirty view still accepts hit-tested pointer gestures while its geometry is
 coherent; Prepare before composition, and after bounds, tree, visibility or enabled changes that bump the interaction

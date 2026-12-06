@@ -14,6 +14,7 @@ Changes in API 6:
 2. [One user-settings call](#one-user-settings-call)
 3. [Markdown syntax records read on demand](#markdown-syntax-records-read-on-demand)
 4. [Semantic document records and display map read on demand](#semantic-document-records-and-display-map-read-on-demand)
+5. [Pointer identity in embedded dispatch](#pointer-identity-in-embedded-dispatch)
 
 Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
 layout differs from revision 5's; rebuild every module that includes DxUi headers against the same headers and library.
@@ -225,6 +226,35 @@ Lifetime: an element's or heading's views, and the display text and spans, borro
 `std::shared_ptr<const SemanticDocument>` alive while you use them: a copied `SemanticElement` is a set of views, not an
 owned copy, so it dangles as soon as its publication is released, with no compile error. A sequence and a `TextSequence`
 belong to one thread, as above.
+
+### Pointer identity in embedded dispatch
+
+An embedded application says which pointer an event comes from, and controls read the same shape in both hosts.
+`PointerEvent::device` is replaced by `PointerEvent::pointer`, a `DxUi::PointerDetails` (device, the contact's pointer
+id, pen pressure and tilt, confidence, barrel and eraser). Revision-5 code that names the member fails with `'device': is
+not a member of 'DxUi::PointerEvent'`. Code that passed the device as the sixth value of a braced `PointerEvent` still
+compiles, because the device is the first member of `PointerDetails`; wrap it in braces (`{device}`) to keep `/Wall`
+quiet (warning C5246). `DXUI_HAS_POINTER_DETAILS` marks headers that have the new member. A control reads the pointer
+from `ControlHost::GetPointerDetails()`; `GetPointerDevice()` stays and returns its `device`.
+
+| Revision 5 | Revision 6 |
+| --- | --- |
+| `event.device = DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo());` | `event.pointer.device = DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo());` (a mouse message: nothing else) |
+| `DxUi::PointerEvent{action, x, y, keys, 0.0f, device}` | `DxUi::PointerEvent{action, x, y, keys, 0.0f, {device}}` |
+| one touch or pen contact at a time, as the mouse | from `WM_POINTER*`: `event.pointer.id = GET_POINTERID_WPARAM(wParam)` and, for a pen, `pressure` (`POINTER_PEN_INFO::pressure / 1024.0f`) and `tiltXDegrees`/`tiltYDegrees`; two contacts down at once then keep separate capture |
+| `Cancel` ends the gesture | `Cancel` (or `Leave`) with a contact's id ends that contact only; `Cancel` naming no contact still ends every gesture |
+| a control tests `host.GetPointerDevice()` | unchanged, or `host.GetPointerDetails()` for the rest |
+
+While the application's pen is in range, a touch contact is a resting hand: `DispatchPointer` returns false for it.
+The embedded host has no long press; an application that wants press-and-hold to open a context menu dispatches the
+secondary button itself.
+
+Behavior change in native hosting (no code change needed): a window host now handles `WM_POINTER*` for touch and pen
+in its client area, so Windows no longer promotes those contacts to mouse messages for that window. An application whose
+window procedure watched the promoted `WM_LBUTTONDOWN` of a touch after `HandleMessage` left it unhandled no longer
+sees it; read `WM_POINTER*` in your window procedure before you forward it. Windows' press-and-hold right click is replaced by the host's own
+long press (800 ms within 8 DIP); the mouse, the touchpad, menu popups and non-client pointer messages are unchanged.
+`ControlHost` gains data members, so rebuild every module against the same headers and library.
 
 ## API 5
 
