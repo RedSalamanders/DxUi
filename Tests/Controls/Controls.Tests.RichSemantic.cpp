@@ -103,6 +103,55 @@ void TestRichMarkdownNativeHostStructuralRouting()
                                                        [&](wchar_t value, UINT) { return message(WM_CHAR, value); });
     });
 }
+void TestRichMarkdownHeadingBackspaceBeforePreparation()
+{
+    using namespace DxUi::RichText;
+    AttachedHostWindow window;
+    auto& host         = window.Host();
+    auto root          = std::make_unique<DxUi::RichTextEditor>();
+    auto* const editor = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    editor->SetBounds(D2D1::RectF(0.f, 0.f, 440.f, 220.f));
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(editor, false);
+    const auto check = [&](ViewMode mode,
+                           std::wstring_view source,
+                           std::wstring_view afterGraphemes,
+                           std::wstring_view afterBoundary,
+                           size_t title,
+                           size_t boundary,
+                           size_t graphemes = 1u)
+    {
+        editor->SetViewMode(mode);
+        editor->SetText(std::wstring(source));
+        Require(PrepareNativeContentForTests(host), "prepare the native title before editing");
+        editor->SetSelection({title + graphemes, title + graphemes});
+        for (size_t erased = 0u; erased < graphemes; ++erased)
+            Require(editor->OnKeyDown(host, VK_BACK, 0u), "Backspace erases a heading grapheme");
+        Require(editor->GetText() == afterGraphemes && editor->GetSelection() == Selection{title, title},
+                "ordinary Backspace removes visible graphemes and reaches the title start");
+        Require(! editor->GetAcknowledgedSemanticDocument(host), "the boundary Backspace arrives before the replacement frame");
+        const bool handled = editor->OnKeyDown(host, VK_BACK, 0u);
+        const bool correct = handled && editor->GetText() == afterBoundary && editor->GetSelection() == Selection{boundary, boundary};
+        if (! correct)
+            std::cerr << "Backspace handled " << handled << ", source '" << EncodeUtf8(editor->GetText()) << "', caret " << editor->GetSelection().caret
+                      << '\n';
+        Require(correct, "the boundary Backspace follows the visible heading or explicit source ownership");
+        Require(editor->Undo() && editor->GetText() == afterGraphemes && editor->GetSelection() == Selection{title, title},
+                "undo restores the exact title source and caret in one transaction");
+        Require(editor->Redo() && editor->GetText() == afterBoundary && editor->GetSelection() == Selection{boundary, boundary},
+                "redo restores the structural edit and rendered caret anchor");
+    };
+
+    check(
+        ViewMode::Rich, L"Before\r\n\r\n# Title\r\n\r\nAfter\r\n", L"Before\r\n\r\n# itle\r\n\r\nAfter\r\n", L"Before\r\n\r\nitle\r\n\r\nAfter\r\n", 12u, 10u);
+    check(ViewMode::Rich, L"> ### XXTitle ###\r\n", L"> ### Title ###\r\n", L"> Title \r\n", 6u, 2u, 2u);
+    check(ViewMode::Rich, L"Title\r\n=====\r\n\r\nAfter\r\n", L"itle\r\n=====\r\n\r\nAfter\r\n", L"itle\r\n\r\nAfter\r\n", 0u, 0u);
+    check(ViewMode::Rich, L"# T\n", L"# \n", L"\n", 2u, 0u);
+    check(ViewMode::Rich, L"\\# Title\n", L"\\# itle\n", L"\\#itle\n", 3u, 2u);
+    check(ViewMode::Source, L"# Title\n", L"# itle\n", L"#itle\n", 2u, 1u);
+}
 } // namespace
 void RunRichSemanticTests()
 {
@@ -117,4 +166,5 @@ void RunRichSemanticTests()
     DXUI_RUN_TEST(TestRichMarkdownStructuralGuardsAndDeletion);
     DXUI_RUN_TEST(TestRichMarkdownNativeStructuralCommands);
     DXUI_RUN_TEST(TestRichMarkdownNativeHostStructuralRouting);
+    DXUI_RUN_TEST(TestRichMarkdownHeadingBackspaceBeforePreparation);
 }

@@ -2165,6 +2165,13 @@ execution; current style and list presentation remain queryable.
 At the start of a heading's visible content, `JoinBackward` removes its ATX or
 setext heading spelling through the same structural heading conversion; inside
 the heading it remains unavailable. The operation is a single undo transaction.
+In Rich view, a Backspace at that boundary can arrive before preparation for a
+preceding grapheme deletion. When the source change is a tracked deletion confined
+to the heading's first body line, the editor preserves the structural Backspace.
+It validates the retained heading against the source change and applies the
+marker edits to the exact current revision. A deletion that empties the title
+followed by Backspace leaves an ordinary editing line. Explicit source editing
+and source fallback continue to use their visible source ranges.
 At the first paragraph of a quote, a backward join outdents the entire quote
 only when its outer prefixes are proven; parser-owned lazy continuation lines
 remain exact. Otherwise it leaves the source intact. The nearest quote or list

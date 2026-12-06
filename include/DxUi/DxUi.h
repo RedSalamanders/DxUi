@@ -4227,6 +4227,7 @@ private:
     void PublishScrollChanged() noexcept;
     void PublishSelectionChanged() noexcept;
     void MoveCaret(ControlHost& host, UINT key, bool extend, bool byWord);
+    std::optional<bool> ErasePendingMarkdownHeading(ControlHost& host, RichText::Selection selection);
     bool Erase(ControlHost& host, bool backwards, bool byWord, bool coalesceHistory = false);
     [[nodiscard]] size_t HitSource(ControlHost& host, D2D1_POINT_2F point) const;
     [[nodiscard]] std::optional<RichText::MarkdownRange> CaretLinkDisplayRange() const noexcept;
