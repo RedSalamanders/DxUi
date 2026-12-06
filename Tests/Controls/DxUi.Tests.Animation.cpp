@@ -1,3 +1,4 @@
+#include "Controls.Tests.AnimatedAssignment.h"
 #include "Controls.Tests.AnimationClock.h"
 #include "Controls.Tests.CaretClock.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
@@ -1888,4 +1889,10 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestMotionSameInstantRetargetsAndAlternatingTarget);
     DXUI_RUN_TEST(TestMotionSequencePlayOnMovingValue);
     DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
+    DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
+    DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
+    DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsVelocityAcrossSpaces);
+    DXUI_RUN_TEST(TestAnimatedAssignmentNoOpMakesNoInvalidation);
+    DXUI_RUN_TEST(TestAnimatedAssignmentRoutesPaintEachFrameNeverLayout);
+    DXUI_RUN_TEST(TestAnimatedAssignmentLandsAtOnceUnderReducedMotion);
 }

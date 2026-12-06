@@ -190,3 +190,31 @@ progress) also serves `EvaluateEasing`.
   chain is the same at every frame rate. Played on a moving value, a first segment without a delay is a retarget with its
   token (value and velocity kept); one with a delay starts at rest from the current value and holds it through the delay.
   Neither type allocates.
+- `Redirect(value, velocity, target, token, ...)` continues under `token` from a value and velocity the caller carries
+  across a change of color space (W5.2), as a retarget with that token continues from the value's own, under the same
+  velocity limits.
+
+### Animated colors
+
+Status: implemented (performance and motion plan item W5.2) as a private facility; controls adopt it in W5.4. The 172
+static `BlendColor` derivations of the theme resolvers are not animations and keep `BlendColor`, which still lerps the
+gamma-encoded components and alpha straight.
+
+`Detail::MotionColor` (`src/Support/Motion.h`, at most 120 bytes) is one animated color: four `MotionValue`s, one per
+channel, the exact target and the space the channels move in. It never allocates.
+
+- Channels are premultiplied: `(r*a, g*a, b*a, a)` in gamma-encoded sRGB, or `(L*a, A*a, B*a, a)` in OKLab (Ottosson's
+  matrices, float math, no table). A brush takes the straight color: the channels divided back by alpha; an alpha at or
+  below zero gives transparent black, and every component is clamped to `[0, 1]` (a spring may overshoot). A transparent
+  end is all zeros, so a fade from or to transparency keeps the other end's components at every instant: no dark fringe.
+- A pair moves in OKLab when the deltaE_OK between its premultiplied-sRGB midpoint and its premultiplied-OKLab midpoint
+  exceeds `motion.color.perceptualThreshold` (0.02, the just-noticeable difference in deltaE_OK), otherwise in
+  premultiplied sRGB. The pair is the color where it is now and the new target, decided at each retarget.
+- A color lands as a whole, at the latest instant any of its moving channels would land alone (a spring channel's settle
+  bound depends on its amplitude); until then every channel follows its closed form, so the premultiplied channels keep
+  their exact proportion to the end. At rest a color samples exactly its target. A retarget to an equal target (every component the same) keeps the motion.
+  A retarget samples every channel's value and velocity under the token it moved with, then continues under the new token
+  through `Redirect`; when the space changes, the value is mapped through the change of space and the velocity through the
+  map's Jacobian (a central difference over one millisecond along the velocity), so the brush color and its rate of change
+  stay continuous.
+- Under reduced motion a retarget lands at once.

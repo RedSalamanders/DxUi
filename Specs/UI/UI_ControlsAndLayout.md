@@ -216,6 +216,27 @@ outside the library assigns its properties the same way: `Assign`, `RouteAffects
 subclass and add no storage, and `AssignEquality::Same` with the `SameAssignedValue` extension point is the public
 equality; `AssignEquality::Detail` and `AssignAccess` are the library's own and not API.
 
+### Animated assignment
+
+A library control assigns a property that animates through `Detail::AssignAnimated(control, field, target, token)`
+(`src/Controls/DxUi.AnimatedAssignment.h`, performance and motion plan W5.2; library-internal, nothing public). The field is
+declared where the plain value would be: `Detail::AnimatedFloat` (one `MotionValue`, 24 bytes) for a scalar,
+`Detail::AnimatedColor` (one `MotionColor`, 120 bytes, [UI_ThemeAndTypography.md](UI_ThemeAndTypography.md#animated-colors))
+for a colour. The base `Control` keeps no motion state: a control without an animated field pays nothing.
+
+- An equal target (`AssignEquality::Same` against the field's target) is no change: `AssignAnimated` returns `false` and
+  touches nothing, so a motion in flight keeps its velocity, whatever token the call names.
+- A changed target retargets the field from its value and velocity at the host's animation clock under `token`, routes
+  `Affects::Paint` once, never `Layout` (geometry moves through a transform), then asks the host for the field's next wake:
+  `RequestAnimation` while it moves, `RequestAnimationAt` for a deadline, nothing at rest. Without a host the field takes
+  the target at once and only routes `Paint`. Routing can destroy the control; the wake is asked only while it lives.
+- The control's `Tick` makes one `Detail::AdvanceAnimated(control, host, nowTickMs, fields...)` call for all its animated
+  fields: each advances (landing at its settle instant), `Affects::Paint` is routed once if any of them was moving, the
+  earliest deadline among those that wait is requested, and the call returns whether any needs the next frame. A settled
+  control is not routed, requests nothing and is ticked no more.
+- `Paint` reads `field.Value(host)`: the sample at the host's animation clock, exactly the target at rest.
+- Under reduced motion a changed target lands at once: one `Paint`, no request, no tick.
+
 ## Painted extent
 
 A host repaints and culls each control by its painted extent: its bounds plus its reach, `Control::GetPaintOverhang`, the

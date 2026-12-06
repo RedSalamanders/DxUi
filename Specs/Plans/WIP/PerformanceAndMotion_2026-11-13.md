@@ -1089,7 +1089,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     1e-5 at shared instants; settle ≤ `t_s` + one frame; 0 ticks after settle; 0 ticks under reduced motion; 0
     allocations (`W0.1`) over `FX11`.
   - **Needs**: `W0.1`, `W0.4`, `W3.1`, `W3.6`. **Size**: M.
-- [ ] **W5.2 Animated assignment.**
+- [x] **W5.2 Animated assignment.**
   - **Why**: each control stores and advances its own transition state (`include/DxUi/DxUi.h:2271-2310`, `2793-2850`, `5225-5253`);
     `BlendColor` lerps straight, gamma-encoded components including alpha
     ([DxUi.Theme.cpp](../../../src/Controls/DxUi.Theme.cpp) `:198-202`), and the strongly different checked-track pair

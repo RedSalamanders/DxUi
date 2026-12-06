@@ -166,6 +166,11 @@ public:
     void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
     // The same, changing the spec from `current` (the one the value moves under) to `next`.
     void Retarget(float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& current, const MotionSpec& next) noexcept;
+    // Moves toward `target` under `token` from the given value and velocity at nowUs, as a Retarget with that token does
+    // from the value's own (W5.2): the state a caller sampled under the token the value had and carried across a change of
+    // color space. The velocity is limited as a retarget's is (into a timed token; from a timed token into a spring). A
+    // value at rest on its target rests. Under reduced motion, or with a non-finite input, it lands.
+    void Redirect(float value, float velocity, float target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept;
     // Starts from rest at `from` delayUs after nowUs, holding `from` until then. Under reduced motion it lands.
     void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy) noexcept;
     void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
@@ -209,8 +214,8 @@ private:
     [[nodiscard]] float FinalValue(const MotionSpec& spec) const noexcept;
     // The value, velocity and instant a change at nowUs continues from: the stored start at or before _t0Us, else a sample.
     [[nodiscard]] MotionSample StateAt(uint64_t& nowUs, const MotionSpec& spec) const noexcept;
-    // Continues from `state` at atUs toward `target` under `spec`.
-    void Continue(float target, uint64_t atUs, MotionSample state, const MotionSpec& spec) noexcept;
+    // Continues from `state` at atUs toward `target` under `spec`; fromTimed says the state was read from a timed motion.
+    void Continue(float target, uint64_t atUs, MotionSample state, const MotionSpec& spec, bool fromTimed) noexcept;
 
     uint64_t _t0Us  = 0u;
     float _target   = 0.0f;
@@ -270,4 +275,90 @@ private:
     uint8_t _count = 0u;
     uint8_t _next  = 0u;
 };
+
+// ---- Colors (W5.2; Specs/UI/UI_ThemeAndTypography.md, "Animated colors") ----------------------------------------------
+
+// A straight (not premultiplied) color with gamma-encoded sRGB components, as a Direct2D brush takes it.
+struct MotionRgba
+{
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    float a = 0.0f;
+};
+
+struct OkLab
+{
+    float l = 0.0f;
+    float a = 0.0f;
+    float b = 0.0f;
+};
+
+// The space a color's four channels move in; both premultiplied by alpha, so a transparent end is all zeros and takes the
+// other end's hue: (r*a, g*a, b*a, a) in gamma-encoded sRGB, or (L*a, A*a, B*a, a) in OKLab for a perceptual pair.
+enum class MotionColorSpace : uint8_t
+{
+    PremultipliedSrgb,
+    PremultipliedOkLab,
+};
+
+// tokens.json motion.color.perceptualThreshold: the deltaE_OK above which the sRGB midpoint of a pair is visibly off its
+// perceptual midpoint (0.02, the just-noticeable difference CSS Color 4 uses in deltaE_OK), so the pair moves in OKLab.
+inline constexpr float kMotionColorPerceptualThreshold = 0.02f;
+
+// Ottosson's OKLab of a gamma-encoded sRGB color; components outside [0, 1] extend the transfer function by symmetry.
+[[nodiscard]] OkLab SrgbToOkLab(float r, float g, float b) noexcept;
+// The gamma-encoded sRGB color of an OKLab color, each component clamped to [0, 1], with the given alpha.
+[[nodiscard]] MotionRgba OkLabToSrgb(const OkLab& lab, float alpha) noexcept;
+[[nodiscard]] float OkLabDistance(const OkLab& left, const OkLab& right) noexcept;
+// The four premultiplied channels of a straight color in `space`, and back (alpha at or below zero: transparent black;
+// components clamped to [0, 1]).
+[[nodiscard]] MotionRgba ToMotionChannels(const MotionRgba& straight, MotionColorSpace space) noexcept;
+[[nodiscard]] MotionRgba FromMotionChannels(const MotionRgba& channels, MotionColorSpace space) noexcept;
+// The straight color at `t` of a linear interpolation of the channels from `from` to `to` in `space`.
+[[nodiscard]] MotionRgba InterpolateMotionColor(const MotionRgba& from, const MotionRgba& to, float t, MotionColorSpace space) noexcept;
+// deltaE_OK between the premultiplied-sRGB midpoint of the pair and its premultiplied-OKLab midpoint.
+[[nodiscard]] float MotionColorMidpointDifference(const MotionRgba& from, const MotionRgba& to) noexcept;
+// OKLab when MotionColorMidpointDifference exceeds kMotionColorPerceptualThreshold, else premultiplied sRGB.
+[[nodiscard]] MotionColorSpace ChooseMotionColorSpace(const MotionRgba& from, const MotionRgba& to) noexcept;
+
+// One animated color: four MotionValues, one per premultiplied channel of its space, the exact straight target (what it
+// samples at rest) and the space. A retarget picks the space of the pair (current color, new target); every channel keeps
+// its value and velocity, mapped through the change of space when the space changes (the Jacobian of the map, by central
+// difference along the velocity), so the brush color stays C1. Allocates nothing.
+class MotionColor final
+{
+public:
+    MotionColor() noexcept = default;
+    MotionColor(const MotionRgba& value, MotionToken token) noexcept;
+
+    void Snap(const MotionRgba& value) noexcept;
+    // An equal target (every component the same) keeps the motion as it is. Under reduced motion it lands.
+    void Retarget(const MotionRgba& target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    // The straight color at nowUs; at rest exactly the target.
+    [[nodiscard]] MotionRgba SampleAt(uint64_t nowUs) const noexcept;
+    // The premultiplied channels and their velocities (per second) in Space() at nowUs.
+    void SampleChannels(uint64_t nowUs, MotionRgba& value, MotionRgba& velocity) const noexcept;
+    // Lands the whole color once nowUs reaches SettleUs (or at once under reduced motion); returns whether it still moves.
+    bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept;
+    // The instant the color lands: the latest instant any moving channel would land alone. Until then every channel follows
+    // its closed form (no channel lands early), so the premultiplied channels keep their proportion to the end.
+    [[nodiscard]] uint64_t SettleUs() const noexcept;
+    [[nodiscard]] bool IsAtRest() const noexcept;
+    [[nodiscard]] const MotionRgba& Target() const noexcept
+    {
+        return _target;
+    }
+    [[nodiscard]] MotionColorSpace Space() const noexcept
+    {
+        return _space;
+    }
+
+private:
+    std::array<MotionValue, 4> _channels{};
+    MotionRgba _target{};
+    MotionColorSpace _space = MotionColorSpace::PremultipliedSrgb;
+};
+static_assert(sizeof(MotionColor) <= 120u, "an animated color is four MotionValues, its target and its space");
 } // namespace DxUi::Detail

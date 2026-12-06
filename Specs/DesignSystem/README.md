@@ -39,6 +39,7 @@ The `motion` group of the tokens names the shared motion system. Controls move o
 - **Loops and blinks** take their phase from the clock: `curve.loop` (2 s, linear) never settles, `curve.blink` (530 ms off, 530 ms on) wakes only at each flip.
 - **Stagger** group members by `stagger` (30 ms) per index; **sequence** at most four steps, each starting the instant the previous one lands.
 - Motion looks the same at every refresh rate: a value is a function of time, never of the frames drawn. A value at rest, landed within `settleEpsilon` of its target, asks for no frame.
+- **Colors move premultiplied**, so a fade from or to transparency never darkens. A pair whose sRGB midpoint is visibly off its perceptual midpoint (more than `motion.color.perceptualThreshold`, deltaE_OK 0.02) moves in OKLab: a light neutral turning into the accent, for example, keeps its brightness and hue instead of dulling halfway.
 - **Reduced motion** lands every token on its target at once and asks for no frame.
 
 ## Typography
