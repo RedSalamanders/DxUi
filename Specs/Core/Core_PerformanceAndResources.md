@@ -2282,28 +2282,54 @@ owner thread, unchanged.
   the item returns, and reads the publication it had when the item left. DirectWrite text layout and geometry, Direct2D
   and Direct3D resources, painting, UI Automation and every control stay on the owner thread. Image decoding is the
   application's own work: the library never decodes; the application receives image requests and completes them.
-- **Publication.** `Complete` runs on the owner thread and asks for a turn as a cooperative continuation does: an embedded
-  view's preparation request, a window host's continuation frame; no whole repaint and no UI Automation invalidation of
-  its own. The result is reclaimed and published at the next preparation, and only when it was prepared for the current
-  request; for every completion order the published result equals cooperative preparation. An edit withdraws an item
-  that has not started, takes back an executed one at once, and cancels a running one (it stops at its next step
-  boundary, at most `4096` units); a stale result is discarded and the current request begins again on the owner.
-- **Waiting.** While an item is really away (submitted and not yet returned) the editor reports its content waiting, and
-  only then. The host withholds that control's new content as it does while a cooperative preparation continues: the
-  last frame stays, text and keyboard input stay open on the source, an embedded view refuses pointer input, a gesture
-  captured over the control is cancelled, and edits are accepted. `PrepareInteraction` keeps that state. The host asks
-  for no turn of its own: an embedded view's `NeedsPreparation` is false and a window host schedules no frame until the
-  completion or another change. The application must complete every accepted item, or replace or remove the scheduler.
+- **The first slice belongs to the request.** Every request begins on the owner with `PreparationSlice::Owner`: a new
+  revision or region, a submission the editor superseded, and every cancellation that does not go through layout
+  retirement (an edit, a read-only snapshot synchronisation, an adoption) reset it, for the parse and for the build. An
+  edit made while an item is held, executed or running therefore runs exactly one owner step of the new request before
+  anything is submitted, and a one-character edit made mid-request submits nothing. A dropped item turns its slice
+  `Cooperative`: the editor does that request on the owner.
+- **Publication.** `Complete` runs on the owner thread and asks for a turn as that host's cooperative continuation does.
+  An embedded view calls `requestPreparation`, with no whole repaint and no UI Automation invalidation of its own. A
+  window host invalidates for a continuation frame, which repaints the whole window and raises an undeclared UI
+  Automation invalidation, as every window host continuation does. The result is reclaimed and published at the next
+  preparation, and only when it was prepared for the current request; for every completion order the published result
+  equals cooperative preparation. An edit withdraws an item that has not started, takes back an executed one at once,
+  and cancels a running one (it stops at its next step boundary, at most `4096` units); a stale result is discarded,
+  whatever way the item came back (withdrawn, dropped or executed), and the current request begins again on the owner.
+- **Waiting.** Waiting holds the whole host's frame. While an item is away the host presents no new frame, as during a
+  cooperative preparation, for as long as the scheduler takes: a window host does not paint the frame, and an embedded
+  view's `Prepare` returns `S_FALSE`. Meanwhile the last frame stays, text and keyboard input stay open, and edits are
+  accepted. An item that is never completed holds the frame until the scheduler is replaced or removed. The editor
+  reports its content waiting only while an item is really away (submitted and not yet returned). An embedded view also
+  refuses pointer input and cancels a gesture captured over the waiting control, and `PrepareInteraction` keeps that
+  state. The host asks for no turn of its own: an embedded view's `NeedsPreparation` is false and a window host
+  schedules no frame until the completion or another change. An embedded view's preparation that sees content still
+  pending after a completion during its own walk reports it pending, against the revision it observed before the walk,
+  so the completion's request is not swallowed.
 - **Misbehaving schedulers.** A scheduler that runs `Execute` and `Complete` inside `Submit` is valid; the work is
   reclaimed before `Submit` returns. A failed `Submit` returns the work to the owner, which does it cooperatively. An
   item completed without `Execute` is dropped and its request runs cooperatively. A `Submit` may edit or destroy the
   editor, or replace or remove the scheduler: the editor never waits on a scheduler that is no longer its host's. A
-  scheduler that never runs an item leaves its editor waiting until an edit or a scheduler change; `SetWorkScheduler`
-  takes back unstarted and executed items and resumes waiting editors, the Source view included; a running item finishes
-  alone and its result is discarded, and the request begins again on a fresh parser or builder, whose node identities
-  start a new document identity (disclosure states kept for the old identities are dropped). `SetWorkScheduler` from
-  another thread is refused. `Complete` off the owner thread or twice, or while `Execute` runs, is a contract failure.
-  An item that runs or completes after its editor or host is gone owns everything it reads and reports nowhere.
+  scheduler that never runs an item leaves the host waiting until the scheduler is replaced or removed (an edit begins a
+  new request, whose leftover work goes to the same scheduler); `SetWorkScheduler` takes back unstarted and executed items
+  and resumes waiting editors, the Source view included; a running item finishes alone and its result is discarded, and
+  the request begins again on a fresh parser or builder. A fresh parser starts a new document identity: the editor then
+  drops the disclosure states it kept, on that explicit replacement signal and on no other (an adoption of a read-only
+  snapshot's syntax keeps them, as before this item). Until the fresh object publishes, the editor reads the publication
+  the left item started from, as a cooperative parser keeps its publication while it prepares, so heading demotion
+  before preparation completes behaves as without a scheduler. The host holds every submitted item until it returns: a
+  scheduler that lets go of one without calling it frees nothing. `SetWorkScheduler` from another thread is refused once
+  the host has an owner thread; a host without one (a window host before `Attach` or after `Detach`, an embedded view
+  before its first `Attach`) accepts it from any thread. `Complete` off the owner thread or twice, or while `Execute`
+  runs, is a contract failure. An item that runs or completes after its editor or host is gone owns everything it reads
+  and reports nowhere.
+- **The scheduler's thread.** `Execute` runs `MarkdownParser::Advance` or `SemanticBuilder::Advance` there, and each
+  opens its own `Failure::Scope` as on any thread that calls it: the application's registered failure services are
+  entered from the scheduler's thread, and `UnregisterModule` reports busy while such a step runs. The parser or
+  builder, the publication it left with and the application objects they share (accessibility labels, an adopted
+  syntax's owner, with any deleter the application gave them) are never released on the scheduler's thread while the
+  scheduler keeps the contract: the editor takes them back on the owner, and an item nobody holds any more releases them
+  in `Complete`, on the owner. Only the temporaries an `Advance` step allocates and frees itself are freed there.
 - **Validation.** `DxUi.EmbeddedTests.exe --test-borrowed-scheduler [name]`: on `FX8` (rendered and Source variants) with
   a test scheduler, in lockstep with cooperative preparation, every request settled: 0 pixel differences at every step,
   at most one Markdown parse step and one semantic build step on the owner per request (`markdownAdvances`,
@@ -2314,8 +2340,14 @@ owner thread, unchanged.
   a test seam; an edit while an item is held, executed or running and two edits in a row; teardown with items
   outstanding (under ASan Debug); synchronous, refusing, dropping, never-running, editing, destroying and
   scheduler-replacing schedulers; every completion order of the outstanding items; `PrepareInteraction` while waiting;
-  the Source view's resumption; a gesture over waiting content; a foreign-thread `SetWorkScheduler`; disclosure states
-  across a parser replacement; and the round trips. `DxUi.ControlTests.exe` (`EditorControls`) covers a window host.
+  the Source view's resumption; a gesture over waiting content; a foreign-thread `SetWorkScheduler`, attached and not;
+  disclosure states across a parser replacement and across an adoption after a partial change; the round trips; an edit
+  while an item is held, executed or running (one owner step before anything is submitted) and a one-character edit
+  mid-request (nothing submitted); a completion during the view's walk while another editor waits; an abandoned item
+  releasing its work on the owner; a scheduler replaced by another while items are away; an editor moved to another
+  host; a scheduler destructor that completes its items; and heading demotion with a deferred scheduler, also after a
+  replacement. `DxUi.ControlTests.exe` (`EditorControls`) covers a window host: frames while an item is away submit and
+  invalidate nothing, and the settled pixels equal cooperative preparation's (WARP).
 ## Independent measurement ownership
 
 DxUi owns its samples, synthetic data, benchmark workloads and baseline receipts. They MUST build and run using
