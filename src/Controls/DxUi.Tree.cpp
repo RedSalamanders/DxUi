@@ -449,9 +449,11 @@ void Tree::CancelRowPointerGesture(ControlHost* host) noexcept
     ClearReorderDrag();
     _singleClickInvokeItemId.reset();
     _rowGesture = RowPointerGestureKind::None;
-    if (releaseCapture && host && host->GetCapturedControl() == this)
+    // From a setter, a key or a model change too (no pointer event): whichever capture holds the gesture, a touch or pen
+    // contact's slot or the host's (W5.8).
+    if (releaseCapture && host)
     {
-        host->ReleaseMouseCapture();
+        ControlCaptureAccess::ReleaseCaptureOf(*host, *this);
     }
 }
 
