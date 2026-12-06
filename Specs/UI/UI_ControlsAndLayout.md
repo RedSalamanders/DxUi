@@ -235,17 +235,22 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   its last finite target once (one routing, `true`).
 - A changed target retargets the field from its value and velocity at the host's animation clock under `token`, routes
   `affects` once (a defaulted parameter, `Affects::Paint`; never `Layout`: geometry moves through a transform, and W5.3
-  passes what a transform field moves), then asks the host for the field's next wake. A motion that started on a clock
+  passes what a transform field moves), then asks the host for the field's next wake. A moving field given a looping,
+  repeating, alternating or steps token restarts that curve from where it is, with no velocity (a scalar as a colour
+  does), so it loops or steps instead of gliding once to its target. A motion that started on a clock
   ahead of the host's (a control moved to a host whose clock is behind) lands first; so does a field at or after its
   landing instant that no tick has landed yet (a colour then chooses its space again). Without a host the field takes the
   target at once and only routes. Routing can destroy the control, or move it to another host; the wake is asked only
   while it lives, of the host it has then.
 - Wakes follow the unseen-motion schedule ([Rendering_Win32Host.md](../Rendering/Rendering_Win32Host.md), "Unseen motion"):
-  frames are asked through `MotionScheduleAccess::Request` with the fields' settle tick (rounded up; `kMotionLoop` for a
-  loop), so a stated class's request is held while it cannot be seen. A field that only waits for a deadline (a steps curve
-  between jumps) asks for one tick then, rounded up, through `MotionScheduleAccess::RequestAt`: a tagged deadline on a
-  stated class, held while unseen as its frames are (a loop wakes nothing, a finite motion wakes once when it settles), a
-  plain `RequestAnimationAt` on any other class. A steps field so ticks, and repaints its control, only at its jumps.
+  frames are asked through `MotionScheduleAccess::RequestMotion` with whether a field loops and the finite fields' settle
+  tick (rounded up, at least 1), so a stated class's request is held while it cannot be seen and a held control wakes once
+  at that settle tick, loop or not (a finite field beside a looping one still lands; a loop alone wakes nothing). A field
+  that only waits for a deadline (a steps curve between jumps) asks for one tick then, rounded up, through
+  `MotionScheduleAccess::RequestAt`: a tagged deadline on a stated class, held while unseen as its frames are, a plain
+  `RequestAnimationAt` on any other class; the control's earlier deadline is kept, so assigning one steps field never
+  delays another's jump. A steps field so ticks, and repaints its control, only at its jumps. A field whose motion started
+  on a clock ahead of the host's asks for the next frame, whose tick lands it, never a wake at that far start.
 - A stated class (the Button family, Slider, ProgressBar, ThroughputGraph, Tree, Grid) that declares animated fields folds
   them into its `StateMotion` with `Detail::StateAnimatedMotion(loop, settleTickMs, fields...)`, so a Tick that asks for
   more is put back with the fields' settle time.
