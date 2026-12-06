@@ -32,9 +32,11 @@
     X(frame, inkEscapes)             /* Controls whose paint first drew text beyond their bounds plus reach (W4.10): their extent becomes unbounded. */        \
     X(frame, invalidations)          /* ControlHost::Invalidate requests (a native InvalidateRect or an embedded invalidation callback), changed or not. */    \
     X(frame, motionSeenRefreshes) /* Tests of whether every motion request's control can be seen, run because a revision that can change it moved (W3.4). */   \
-    X(frame, pacedFrames)         /* Native paced frames (W3.6): a paced-frame message or skip timer that sampled the compositor clock and ticked. */          \
-    X(frame, pacerDeferredPaints) /* WM_PAINT a paced native host validated and deferred to its next credit instead of rendering. */                           \
-    X(frame, pacerExcessUnits)    /* Frame-latency units absorbed while the credit was held: a kept credit's frame had queued (W3.6). */                       \
+    X(frame,                                                                                                                                                   \
+      motionSpringSettleSolves) /* Spring settle-instant solves (SpringSettleSeconds): one per spring retarget of an animated field, none per frame (W5.2). */ \
+    X(frame, pacedFrames)       /* Native paced frames (W3.6): a paced-frame message or skip timer that sampled the compositor clock and ticked. */            \
+    X(frame, pacerDeferredPaints)      /* WM_PAINT a paced native host validated and deferred to its next credit instead of rendering. */                      \
+    X(frame, pacerExcessUnits)         /* Frame-latency units absorbed while the credit was held: a kept credit's frame had queued (W3.6). */                  \
     X(frame, pacerInvariantViolations) /* Debug: pacer transitions that left a deferred paint or pending move without a wake (0). */                           \
     X(frame, pacerStaleFrames)         /* Paced-frame messages a native host ignored: their request was cancelled, replaced or belongs to an earlier chain. */ \
     X(frame, pacerStatsFallbacks)      /* Paced frames sampled at the current time because the compositor's frame statistics were unavailable. */              \
@@ -80,12 +82,14 @@
     X(frame, tooltipShowsDropped)      /* Pending tooltip shows a host dropped because it was hidden before they came due. */                                  \
     X(frame, tooltipTargetMarks)       /* Changes that marked a pending or shown supplemental tooltip's target for re-resolution at the next wake. */          \
     X(frame, tooltipTargetValidations) /* Wakes that resolved the supplemental tooltip's target again: marked, or at the tooltip's own deadline. */            \
-    X(frame, treeVisitsHitTest)        /* Controls a hit test examined: the root and each child a container offered to it. */                                  \
-    X(frame, treeVisitsPaint)          /* Controls a paint walk examined, visible or not. */                                                                   \
-    X(frame, treeVisitsPreparation)    /* Controls a host preparation pass (PreparePendingPageLayout) entered, visible or not (W6.3). */                       \
-    X(frame, treeVisitsStatistics)     /* Controls an EmbeddedHost::GetStatistics retained-resource walk examined. */                                          \
-    X(frame, treeVisitsTick)           /* Controls an animation tick walk examined, visible or not. */                                                         \
-    X(frame, wholeFramesBufferReset)   /* Native whole frames forced by a new, resized or recovered swap chain: its buffers hold no frame (W4.9). */           \
+    X(frame,                                                                                                                                                   \
+      transitionBrushFallbacks)      /* Transition-brush requests a frame served with the one shared fallback brush: all 64 taken, or none created (W5.2). */  \
+    X(frame, treeVisitsHitTest)      /* Controls a hit test examined: the root and each child a container offered to it. */                                    \
+    X(frame, treeVisitsPaint)        /* Controls a paint walk examined, visible or not. */                                                                     \
+    X(frame, treeVisitsPreparation)  /* Controls a host preparation pass (PreparePendingPageLayout) entered, visible or not (W6.3). */                         \
+    X(frame, treeVisitsStatistics)   /* Controls an EmbeddedHost::GetStatistics retained-resource walk examined. */                                            \
+    X(frame, treeVisitsTick)         /* Controls an animation tick walk examined, visible or not. */                                                           \
+    X(frame, wholeFramesBufferReset) /* Native whole frames forced by a new, resized or recovered swap chain: its buffers hold no frame (W4.9). */             \
     X(frame, wholeFramesClipDependent) /* Native region frames repainted whole because a rectangle cut a drawing that depends on the clip (W4.9). */           \
     X(frame, wholeFramesDpi)           /* Native whole frames forced by a DPI change (W4.9). */                                                                \
     X(frame, wholeFramesInkEscape)     /* Native region frames repainted whole because text newly escaped its control's extent (W4.9). */                      \
