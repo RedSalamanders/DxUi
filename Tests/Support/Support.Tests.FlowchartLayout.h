@@ -87,6 +87,31 @@ template <typename Check> inline void Geometry(Check&& check)
               "unambiguous adjacent ranks use the independent direct centerline oracle");
     check(plan->edges[0u].hasArrow && Near(plan->edges[0u].arrow[1u].x, 24.0) && Near(plan->edges[0u].arrow[1u].y, 88.0),
           "arrow head ends on the target shape boundary");
+    for (const auto direction : {L"TB", L"BT", L"LR", L"RL"})
+    {
+        const auto grouped = Graph(std::wstring(L"flowchart ") + direction + L"\nsubgraph Review[Review]\nDraft --> Saved\nend\n");
+        const auto layout  = Place(grouped, check);
+        check(layout->issue == FlowchartLayoutIssue::None && layout->groups.size() == 1u && layout->edges.size() == 1u,
+              "the two-step group preserves its members and the authored connection");
+        const auto& edge      = layout->edges.front();
+        const bool horizontal = direction[0] == L'L' || direction[0] == L'R';
+        const auto major      = [horizontal](FlowchartPoint point) { return horizontal ? point.x : point.y; };
+        const auto minor      = [horizontal](FlowchartPoint point) { return horizontal ? point.y : point.x; };
+        const bool forward    = direction[0] == L'T' || direction[0] == L'L';
+        check(std::ranges::all_of(edge.path, [&](auto point) { return Near(minor(point), minor(edge.path.front())); }) &&
+                  ((major(edge.path.front()) < major(edge.path.back())) == forward),
+              "an unobstructed aligned connection stays straight within its group in all four directions");
+        check(edge.hasArrow && Near(edge.arrow.front().x, edge.path.back().x) && Near(edge.arrow.front().y, edge.path.back().y),
+              "the straight group connection preserves the authored arrow attachment");
+    }
+    const auto blocked = Place(Graph(L"flowchart TB\nsubgraph Review[Review]\nDraft --> Check --> Saved\nDraft --> Saved\nend\n"), check);
+    check(blocked->issue == FlowchartLayoutIssue::None && blocked->edges.size() == 3u && blocked->nodes.size() == 3u,
+          "the group retains the skip link around an intervening node");
+    const auto& obstacle = blocked->nodes[1u].bounds;
+    const auto& detour   = blocked->edges[2u].path;
+    check(std::ranges::any_of(detour, [&](auto point) { return point.x < obstacle.x || point.x > obstacle.x + obstacle.width; }),
+          "shortening keeps an exterior corner when a straight path would cross Check");
+
     const auto sequence = Graph(L"sequenceDiagram\nparticipant Alice as Client\nparticipant Bob\nBob->>Alice: request\nAlice-->>Bob: reply\nBob-)Bob: self\n");
     const auto timeline = Place(sequence, check);
     check(sequence->outcome == FlowchartOutcome::Prepared && sequence->family == NativeDiagramFamily::Sequence && sequence->nodes.size() == 2u &&

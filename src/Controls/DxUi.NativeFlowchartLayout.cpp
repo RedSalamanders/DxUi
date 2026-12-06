@@ -1,8 +1,10 @@
 #include "DxUi.NativeFlowchartLayout.h"
 #include <DxUi/Failure.h>
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace DxUi::RichText::Detail
 {
@@ -145,6 +147,7 @@ struct NativeFlowchartLayout::Preparation
     std::unique_ptr<RelationshipAttachments> relationshipAttachments;
     std::array<double, Edges> laneOffset{}, laneWidth{};
     std::array<bool, Edges> direct{}, leftRoute{};
+    std::bitset<Edges> canShorten{};
     std::array<std::array<std::uint64_t, RankWords>, Edges> laneRanks{};
     std::array<double, Edges> laneSlotOffset{};
     std::array<bool, Edges> laneSlotLeft{}, laneSlotReusable{};
@@ -973,7 +976,14 @@ struct NativeFlowchartLayout::Preparation
             if (hasCardinality || FlatAttachmentSide(graph->nodes[edge.to].shape))
                 relationshipAttachments->to[index] = reserve(edge.to, back ? 1u : 0u, toCardinalities[index]);
         }
-        direct[index] = alignedPairs || (adjacent && (placed.separateCrossings || edge.label.empty() || ! denseRanks[row]));
+        direct[index]        = alignedPairs || (adjacent && (placed.separateCrossings || edge.label.empty() || ! denseRanks[row]));
+        const auto groupMask = graph->nodes[edge.from].groupMask;
+        // Keep authored bundles and labeled paths in their reserved lanes.
+        // A same-group edge or a forward skip link can use an interior lane
+        // even in a graph that needs ordinary port spacing elsewhere.
+        canShorten[index] = graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && ! direct[index] && ! parallel &&
+                            placed.route == FlowchartRoute::Forward && edge.label.empty() && groupMask == graph->nodes[edge.to].groupMask &&
+                            (groupMask != 0u || rank[edge.to] > row + 1u);
         if (placed.separateCrossings)
         {
             startPort[index]       = ++after[row];
@@ -1490,7 +1500,9 @@ struct NativeFlowchartLayout::Preparation
     }
     Stage AfterRouting() const noexcept
     {
-        return compactRouting ? Stage::ShortenRoutes : hasDenseRoutes ? Stage::DenseLabels : Stage::TransformNodes;
+        if (hasDenseRoutes)
+            return Stage::DenseLabels;
+        return canShorten.any() ? Stage::ShortenRoutes : Stage::TransformNodes;
     }
     void ShortenRoutes()
     {
@@ -1499,30 +1511,30 @@ struct NativeFlowchartLayout::Preparation
             Then(Stage::TransformNodes);
             return;
         }
-        const auto index  = cursor++;
-        const auto& model = graph->edges[index];
-        auto& edge        = plan->edges[index];
-        if (direct[index] || edge.route != FlowchartRoute::Forward || rank[model.to] <= rank[model.from] + 1u)
+        const auto index = cursor++;
+        auto& edge       = plan->edges[index];
+        if (! canShorten[index])
             return;
 
         constexpr double clearance = 6.0;
         const auto first = edge.path[1u], last = edge.path[4u];
         const auto low = std::min(first.y, last.y), high = std::max(first.y, last.y);
-        const auto length   = [&](double cross) { return std::abs(cross - first.x) + std::abs(cross - last.x); };
+        const auto groupMask = graph->nodes[graph->edges[index].from].groupMask;
+        const auto score     = [&](double cross)
+        {
+            const auto travel = std::abs(cross - first.x) + std::abs(cross - last.x);
+            const auto bends  = (cross == first.x ? 0u : 2u) + (cross == last.x ? 0u : 2u);
+            return std::pair{bends, travel};
+        };
         const auto overlaps = [](double a, double b, double c, double d)
         { return std::max(std::min(a, b), std::min(c, d)) < std::min(std::max(a, b), std::max(c, d)); };
-        const auto obstructed = [&](const auto& candidate)
+        const auto obstructs = [&](FlowchartRect rect, double cross)
         {
-            for (const auto& node : plan->nodes)
-            {
-                const auto left = node.bounds.x - clearance, right = node.bounds.x + node.bounds.width + clearance;
-                const auto top = node.bounds.y - clearance, bottom = node.bounds.y + node.bounds.height + clearance;
-                if ((left < candidate[2u].x && candidate[2u].x < right && overlaps(low, high, top, bottom)) ||
-                    (top < first.y && first.y < bottom && overlaps(first.x, candidate[2u].x, left, right)) ||
-                    (top < last.y && last.y < bottom && overlaps(last.x, candidate[3u].x, left, right)))
-                    return true;
-            }
-            return false;
+            const auto left = rect.x - clearance, right = rect.x + rect.width + clearance;
+            const auto top = rect.y - clearance, bottom = rect.y + rect.height + clearance;
+            return (left < cross && cross < right && overlaps(low, high, top, bottom)) ||
+                   (top < first.y && first.y < bottom && overlaps(first.x, cross, left, right)) ||
+                   (top < last.y && last.y < bottom && overlaps(last.x, cross, left, right));
         };
         const auto sharesSegment = [&](const auto& candidate, const auto& other)
         {
@@ -1539,23 +1551,35 @@ struct NativeFlowchartLayout::Preparation
         };
         // Bound the search to the two port lanes and their midpoint. Keep the
         // original exterior route when the interior corridors are occupied.
-        auto best = length(edge.path[2u].x);
+        auto best = score(edge.path[2u].x);
         for (const auto cross : {first.x, last.x, (first.x + last.x) / 2.0})
         {
-            const auto travel = length(cross);
-            if (travel >= best)
+            const auto candidateScore = score(cross);
+            if (candidateScore >= best || std::ranges::any_of(plan->nodes, [&](const auto& node) { return obstructs(node.bounds, cross); }))
+                continue;
+            bool groupBlocked{};
+            for (std::size_t group = 0u; group < plan->groups.size(); ++group)
+            {
+                const auto& placed  = plan->groups[group];
+                const bool enclosed = (groupMask & (1u << group)) != 0u;
+                if (obstructs(enclosed ? placed.label : placed.bounds, cross))
+                {
+                    groupBlocked = true;
+                    break;
+                }
+            }
+            if (groupBlocked)
                 continue;
             auto candidate  = edge.path;
             candidate[2u].x = candidate[3u].x = cross;
-            if (obstructed(candidate))
-                continue;
             bool conflict{};
             for (std::size_t other = 0u; other < plan->edges.size(); ++other)
             {
                 if (other == index)
                     continue;
-                const auto& path = plan->edges[other].path;
-                if (sharesSegment(candidate, path) || ProperCrossings(candidate, path) > ProperCrossings(edge.path, path))
+                const auto& route = plan->edges[other];
+                if ((route.hasLabel && obstructs(route.label, cross)) || sharesSegment(candidate, route.path) ||
+                    ProperCrossings(candidate, route.path) > ProperCrossings(edge.path, route.path))
                 {
                     conflict = true;
                     break;
@@ -1564,7 +1588,7 @@ struct NativeFlowchartLayout::Preparation
             if (! conflict)
             {
                 edge.path = candidate;
-                best      = travel;
+                best      = candidateScore;
             }
         }
     }
@@ -1572,7 +1596,7 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == plan->edges.size())
         {
-            Then(Stage::TransformNodes);
+            Then(canShorten.any() ? Stage::ShortenRoutes : Stage::TransformNodes);
             return;
         }
         const auto index = cursor++;
