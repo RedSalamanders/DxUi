@@ -1891,8 +1891,16 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
-    DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsVelocityAcrossSpaces);
+    DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);
+    DXUI_RUN_TEST(TestAnimatedColorAtRestIgnoresItsOwnTarget);
+    DXUI_RUN_TEST(TestAnimatedColorLoopsAndStepsAsAWhole);
+    DXUI_RUN_TEST(TestAnimatedColorIgnoresNonFiniteTargets);
+    DXUI_RUN_TEST(TestAnimatedMotionStateFoldsTheFields);
     DXUI_RUN_TEST(TestAnimatedAssignmentNoOpMakesNoInvalidation);
     DXUI_RUN_TEST(TestAnimatedAssignmentRoutesPaintEachFrameNeverLayout);
     DXUI_RUN_TEST(TestAnimatedAssignmentLandsAtOnceUnderReducedMotion);
+    DXUI_RUN_TEST(TestAnimatedAssignmentLandsWhenReducedMotionTurnsOn);
+    DXUI_RUN_TEST(TestAnimatedAssignmentNonFiniteTarget);
+    DXUI_RUN_TEST(TestAnimatedAssignmentStepsTokenWaitsForItsJumps);
+    DXUI_RUN_TEST(TestAnimatedAssignmentSurvivesLeavingItsHost);
 }

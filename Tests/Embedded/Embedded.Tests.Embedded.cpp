@@ -2907,6 +2907,7 @@ __declspec(noinline) static int RunFunctionalTests()
     UnseenMotionTests::RunAll(gpu);
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
+    MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);

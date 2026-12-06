@@ -141,8 +141,9 @@ inline void TestMotionCoreAllocatesNothingOverFx11()
 }
 // W5.2's allocation clause: animated assignment on a host over FX11's schedule. A control with two animated colors (the
 // Toggle track pair of the W5.4 list) and one animated scalar is assigned at each FX11 state change and retargeted in flight
-// (crossing between sRGB and OKLab), and the view advances on FX11's step clock: AssignAnimated, its routing and requests,
-// and every AdvanceAnimated tick allocate nothing once the view is warm.
+// (toward transparent and under other tokens), and the view advances and prepares (paints) on FX11's step clock:
+// AssignAnimated, its routing and requests, every AdvanceAnimated tick and the Paint that reads the fields' values into a
+// brush allocate nothing once the view is warm.
 class AnimatedFx11Probe final : public DxUi::Control
 {
 public:
@@ -152,9 +153,28 @@ public:
     AnimatedFx11Probe(AnimatedFx11Probe&&)                 = delete;
     AnimatedFx11Probe& operator=(AnimatedFx11Probe&&)      = delete;
     ~AnimatedFx11Probe() override                          = default;
-    void Paint(DxUi::ControlHost&) const override
+    void Paint(DxUi::ControlHost& host) const override
     {
+        ++paints;
+        const float radius = 2.0f + 0.1f * knob.Value(host);
+        if (keyed)
+        {
+            // The negative control: in-between colors through the host's keyed brushes.
+            DxUi::DrawRoundedRect(host, GetBounds(), trackFill.Value(host), trackBorder.Value(host), radius);
+            return;
+        }
+        // As a control draws animated colors: through AnimatedBrush, which takes a transition brush while a color moves.
+        const D2D1_ROUNDED_RECT rounded{GetBounds(), radius, radius};
+        ID2D1DeviceContext* const context = host.GetDeviceContext();
+        if (! context)
+            return;
+        if (ID2D1SolidColorBrush* const fill = DxUi::Detail::AnimatedBrush(host, trackFill))
+            context->FillRoundedRectangle(rounded, fill);
+        if (ID2D1SolidColorBrush* const border = DxUi::Detail::AnimatedBrush(host, trackBorder))
+            context->DrawRoundedRectangle(rounded, border, 1.0f);
     }
+    mutable size_t paints = 0u;
+    bool keyed            = false;
     bool Tick(DxUi::ControlHost& host, uint64_t nowTickMs) override
     {
         ++ticks;
@@ -217,20 +237,23 @@ inline void TestAnimatedAssignmentAllocatesNothingOverFx11()
         static_cast<void>(DxUi::Detail::AssignAnimated(*probe, probe->knob, 10.0f, MotionToken::SpringMicro));
     };
     // Warm: every path once (assignments, frames, a turn, landing) before the sink counts.
-    for (size_t step = 0u; step < 120u; ++step)
+    // Both states, each turned in flight and left to land (the keyed brushes of every target, the peak of transition brushes).
+    for (size_t step = 0u; step < 240u; ++step)
     {
-        if (step == 0u || step == 40u)
+        if (step % 60u == 0u)
             change();
-        if (step == 10u)
+        if (step % 60u == 10u)
             turn();
         clockMs += 16u;
         static_cast<void>(view.AdvanceAnimation(clockMs));
+        Hr(view.Prepare(120u, 80u), "W5.2 FX11 warm frame");
     }
 
     const bool wasCounting = countAllocations;
     countAllocations       = true;
     const size_t before    = allocations;
     const size_t ticks     = probe->ticks;
+    const size_t paints    = probe->paints;
     size_t frames          = 0u;
     for (size_t phase = 1u; phase < Fx11::kPhases.size(); ++phase)
     {
@@ -244,14 +267,84 @@ inline void TestAnimatedAssignmentAllocatesNothingOverFx11()
             else if (step == Fx11::kPhases[phase].steps / 4u)
                 turn();
             static_cast<void>(view.AdvanceAnimation(clockMs));
+            if (FAILED(view.Prepare(120u, 80u)))
+                Check(false, "W5.2 FX11 frame");
             ++frames;
         }
     }
     const size_t made = allocations - before;
-    countAllocations  = wasCounting;
-    std::cout << "FX11 animated assignment: " << frames << " frames, " << (probe->ticks - ticks) << " ticks, " << made << " allocations\n";
+    std::cout << "FX11 animated assignment: " << frames << " frames, " << (probe->ticks - ticks) << " ticks, " << (probe->paints - paints) << " paints, "
+              << made << " allocations\n";
     Check(probe->ticks - ticks > frames / 2u, "the animated fields ticked through FX11's windows");
+    Check(probe->paints - paints > frames / 2u, "and the probe painted their values");
     Check(made == 0u, "W5.2: animated assignment allocates nothing over FX11");
+
+    // The negative control: the same transitions drawn through the host's keyed brushes allocate (a cache entry per new
+    // in-between color), so the count above sees the paint path.
+    probe->keyed            = true;
+    const size_t keyedStart = allocations;
+    for (size_t step = 0u; step < 60u; ++step)
+    {
+        if (step == 0u)
+            change();
+        clockMs += 16u;
+        static_cast<void>(view.AdvanceAnimation(clockMs));
+        Hr(view.Prepare(120u, 80u), "W5.2 FX11 keyed frame");
+    }
+    const size_t keyedMade = allocations - keyedStart;
+    countAllocations       = wasCounting;
+    probe->keyed           = false;
+    std::cout << "FX11 negative control: in-between colors through keyed brushes, 60 frames, " << keyedMade << " allocations\n";
+    Check(keyedMade > 0u, "the negative control: keyed brushes for in-between colors allocate, and the count sees them");
     std::cout << "PASS animated assignment allocates nothing over FX11\n";
+}
+
+// W5.2 (finding 2 of its review): a frame of animated fields repaints its control as the Ticks it replaces do (an attested
+// paint invalidation) and adds no accessibility mark to a published view: a color moves no geometry. The assignment itself
+// routes Affects::Paint as Assign does, which marks the control's geometry once (the negative control shows the mark).
+inline void TestAnimatedFramesMarkNoAccessibilityGeometry()
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(true), "W5.2 accessibility WARP device");
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.2 accessibility graphics");
+    DxUi::EmbeddedHost view;
+    Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.2 accessibility attach");
+    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion      = false;
+    view.Controls().SetTheme(theme);
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* probe = root->AddChild<AnimatedFx11Probe>();
+    probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 40.0f, 24.0f));
+    view.Controls().SetRoot(std::move(root));
+    Hr(view.Prepare(120u, 80u), "W5.2 accessibility prepare");
+    uint64_t clockMs = PerformanceFixtures::kClockOriginMs;
+    static_cast<void>(view.AdvanceAnimation(clockMs));
+    AccessibilityBuildCost::Client client(view, 0x5202u, 120u, 80u);
+    static_cast<void>(client.Publish()); // Settles the attachment.
+
+    // Negative control: a routed paint on a published view marks the control's geometry.
+    uint64_t marked = DxUi::Detail::Work().accessibility.recordsMarked;
+    DxUi::AssignAccess::Route(*probe, DxUi::Control::Affects::Paint);
+    Check(DxUi::Detail::Work().accessibility.recordsMarked > marked, "a routed paint marks the published control (the check can fail)");
+    static_cast<void>(client.Publish());
+
+    static_cast<void>(DxUi::Detail::AssignAnimated(*probe, probe->trackFill, D2D1::ColorF(0.0f, 0.47f, 0.83f, 1.0f), MotionToken::SpringControl));
+    marked              = DxUi::Detail::Work().accessibility.recordsMarked;
+    const size_t ticks  = probe->ticks;
+    const size_t paints = probe->paints;
+    for (size_t frame = 0u; frame < 20u && ! probe->trackFill.IsAtRest(); ++frame)
+    {
+        clockMs += 16u;
+        static_cast<void>(view.AdvanceAnimation(clockMs));
+        Hr(view.Prepare(120u, 80u), "W5.2 accessibility frame");
+    }
+    const uint64_t frameMarks = DxUi::Detail::Work().accessibility.recordsMarked - marked;
+    std::cout << "W5.2 animated frames on a published view: " << (probe->ticks - ticks) << " ticks, " << (probe->paints - paints) << " paints, " << frameMarks
+              << " accessibility marks\n";
+    Check(probe->ticks - ticks >= 10u && probe->paints - paints >= 10u, "the color moved and repainted over the frames");
+    Check(frameMarks == 0u, "W5.2: an animated frame adds no accessibility mark");
+    view.Controls().CancelAnimation(*probe);
+    std::cout << "PASS animated frames repaint without marking accessibility geometry\n";
 }
 } // namespace MotionValueFx11
