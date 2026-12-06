@@ -2712,9 +2712,9 @@ void RichTextEditor::SourcePresentationChanged(ControlHost& host, bool revealCar
     const auto binding = _state->bindingRevision, revision = Revision();
     const auto region = GetSemanticSourceRegion();
     // A presentation transition cancels its old gesture. Native ReleaseCapture
-    // can re-enter the owner, so finish mutation before crossing that boundary.
-    if (host.GetCapturedControl() == this)
-        host.ReleaseMouseCapture();
+    // can re-enter the owner, so finish mutation before crossing that boundary. A key or UI Automation reaches here outside a
+    // pointer event: whichever capture holds the gesture, a touch or pen contact's slot or the host's (W5.8).
+    ControlCaptureAccess::ReleaseCaptureOf(host, *this);
     if (lifetime.expired() || GetHost() != &host || _state->bindingRevision != binding || Revision() != revision || GetSemanticSourceRegion() != region)
         return;
     SelectionChanged(true, false, revealCaret, revealCaret);
@@ -7701,7 +7701,9 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                     return false;
                 _state->CancelPointerGesture();
                 const auto lifetime = GetLifetimeToken();
-                host.ReleaseMouseCapture();
+                // A drag a touch or pen contact's capture slot carries ends there (W5.8); the host's capture is the mouse's.
+                if (! ControlCaptureAccess::ReleaseContactGestureOf(host, *this))
+                    host.ReleaseMouseCapture();
                 if (! lifetime.expired() && GetHost() == &host)
                     PublishSelectionChanged();
                 return true;

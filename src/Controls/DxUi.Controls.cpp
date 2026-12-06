@@ -1455,15 +1455,20 @@ std::unique_ptr<Control> Panel::TakeChild(size_t index) noexcept
         if (Control* focused = host->GetFocusControl(); host->_focusRequestRevision != focusBeforeObservers && focused && IsControlInTree(requested, focused))
             return {};
         const uint64_t focusBeforeCancellation = host->_focusRequestRevision;
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(requested, captured))
+        // The host's own capture (the mouse, the primary contact), whatever capture scope a pointer callback opened, and every
+        // touch or pen contact's capture slot inside the subtree (W5.8).
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(requested, captured))
             host->CancelCapturedControlInteraction();
+        if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
+            return {};
+        ControlCaptureAccess::CancelContactCapturesIn(*host, *requested);
         if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
             return {};
         // Cancellation can choose newer focus (including reaffirming it) or start another gesture.
         if (Control* focused = host->GetFocusControl();
             host->_focusRequestRevision != focusBeforeCancellation && focused && IsControlInTree(requested, focused))
             return {};
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(requested, captured))
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(requested, captured))
             return {};
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(requested, focused))
             host->SetFocusControl(nullptr);
@@ -1472,7 +1477,7 @@ std::unique_ptr<Control> Panel::TakeChild(size_t index) noexcept
         // Preserve focus/capture restored by the callback instead of detaching its live target.
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(requested, focused))
             return {};
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(requested, captured))
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(requested, captured))
             return {};
     }
 
@@ -4839,7 +4844,8 @@ bool Button::OnMouseLeave(ControlHost& host)
                            _pressedDropDown ? 1 : 0,
                            IsEnabled() ? 1 : 0,
                            IsVisible() ? 1 : 0);
-    if (_pressed && host.GetCapturedControl() != this)
+    // A press a touch or pen contact's capture slot holds (W5.8) is kept too: the mouse's leave is not its end.
+    if (_pressed && ! ControlCaptureAccess::HoldsAnyCapture(host, *this))
     {
         _pressed         = false;
         _pressedDropDown = false;
@@ -9525,7 +9531,9 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
     {
         if (Control* focused = host->GetFocusControl(); host->_focusRequestRevision != focusBeforeObservers && focused && IsControlInTree(page, focused))
             return false;
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(page, captured))
+        // The host's own capture, whatever capture scope a pointer callback opened, and every touch or pen contact's capture slot
+        // inside the page (W5.8).
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(page, captured))
         {
             const uint64_t focusBeforeCancellation = host->_focusRequestRevision;
             host->CancelCapturedControlInteraction();
@@ -9533,12 +9541,18 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
                 return false;
             if (Control* focused = host->GetFocusControl(); host->_focusRequestRevision != focusBeforeCancellation && focused && IsControlInTree(page, focused))
                 return false;
-            if (Control* restoredCapture = host->GetCapturedControl(); restoredCapture && IsControlInTree(page, restoredCapture))
+            if (Control* restoredCapture = host->_capturedControl; restoredCapture && IsControlInTree(page, restoredCapture))
                 return false;
             currentIndex = FindTabIndex(page, pageLifetime);
             if (! currentIndex)
                 return false;
         }
+        ControlCaptureAccess::CancelContactCapturesIn(*host, *page);
+        if (controlLifetime.expired() || pageLifetime.expired() || GetHost() != host)
+            return false;
+        currentIndex = FindTabIndex(page, pageLifetime);
+        if (! currentIndex)
+            return false;
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(page, focused))
         {
             // A focus callback may destroy the TabControl, remove the requested page, or shift it among its siblings.
@@ -9564,7 +9578,7 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
         }
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(page, focused))
             return false;
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(page, captured))
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(page, captured))
             return false;
     }
 
@@ -10434,9 +10448,10 @@ void TabControl::CancelPointerGesture(ControlHost* host) noexcept
 {
     const bool hadActive = _headerGesture.IsActive();
     _headerGesture.Reset();
-    if (hadActive && host && host->GetCapturedControl() == this)
+    // From a public setter too (no pointer event): whichever capture holds the gesture, a contact's slot or the host's (W5.8).
+    if (hadActive && host)
     {
-        host->ReleaseMouseCapture();
+        ControlCaptureAccess::ReleaseCaptureOf(*host, *this);
     }
 }
 
@@ -11844,10 +11859,11 @@ Control* ScrollPanel::LiveInnerCaptured() const noexcept
 
 bool ScrollPanel::HostCaptureCarriesGesture(const ControlHost& host) const noexcept
 {
-    const Control* const captured = host.GetCapturedControl();
+    // Any capture carries it: the host's (the mouse, the primary contact) or a touch or pen contact's slot (W5.8), so another
+    // pointer's move or leave never mistakes a contact's live gesture for an ended one.
     for (const Control* control = this; control; control = control->_parent)
     {
-        if (control == captured)
+        if (ControlCaptureAccess::HoldsAnyCapture(host, *control))
             return true;
     }
     return false;
@@ -11866,8 +11882,9 @@ void ScrollPanel::OnDescendantDetaching(Control& subtree) noexcept
             static_cast<void>(TryControlCallback([&] { captured->OnCaptureLost(*host); }));
             if (selfLifetime.expired() || GetHost() != host || _parent != parent)
                 return;
-            if (! _dragThumb && host->GetCapturedControl() == this)
-                host->ReleaseMouseCapture();
+            // The capture that carried the child's gesture, a contact's slot or the host's (W5.8).
+            if (! _dragThumb)
+                ControlCaptureAccess::ReleaseCaptureOf(*host, *this);
         }
     }
 }

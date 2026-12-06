@@ -91,7 +91,11 @@ struct ControlCaptureAccess
 {
     [[nodiscard]] static Control* GestureOwner(const ControlHost& host) noexcept
     {
-        Control* owner = host.GetCapturedControl();
+        return GestureOwnerOf(host.GetCapturedControl());
+    }
+    // The control whose gesture a capture of `owner` carries, through nested ScrollPanel forwarding.
+    [[nodiscard]] static Control* GestureOwnerOf(Control* owner) noexcept
+    {
         while (const auto* panel = dynamic_cast<const ScrollPanel*>(owner))
         {
             Control* const child = panel->LiveInnerCaptured();
@@ -101,10 +105,38 @@ struct ControlCaptureAccess
         }
         return owner;
     }
+    // W5.8 (UI_InputAndAccessibility.md, "Touch and pen contacts"): a control can hold the host's capture (the mouse, the
+    // primary contact) or a secondary contact's capture slot. GetCapturedControl answers the slot only while the host calls that
+    // contact's control; code that runs outside such a call (a key, a timer, a hover change, a tree change) asks these instead.
+    [[nodiscard]] static bool HoldsAnyCapture(const ControlHost& host, const Control& control) noexcept
+    {
+        return host.HoldsAnyPointerCapture(&control);
+    }
+    // Ends the capture that carries `control`'s gesture without telling it (as ReleaseMouseCapture): a contact's slot when one
+    // carries it, else the host's capture when that is `control` itself.
+    static void ReleaseCaptureOf(ControlHost& host, const Control& control) noexcept
+    {
+        if (host.ReleaseContactCapturesOf(&control) || host._capturedControl != &control)
+            return;
+        const ControlHost::ContactCaptureKey scope = std::exchange(host._contactCaptureScope, ControlHost::ContactCaptureKey{});
+        host.ReleaseMouseCapture();
+        host._contactCaptureScope = scope;
+    }
+    // Ends a contact capture slot that carries `control`'s gesture, if one does (true); the host's capture is left alone.
+    static bool ReleaseContactGestureOf(ControlHost& host, const Control& control) noexcept
+    {
+        return host.ReleaseContactCapturesOf(&control);
+    }
+    // Cancels (OnCaptureLost) every contact capture slot whose control is inside `subtree`, which is leaving the tree.
+    static void CancelContactCapturesIn(ControlHost& host, const Control& subtree) noexcept
+    {
+        host.CancelContactCapturesInSubtree(&subtree);
+    }
 };
 
 // A cancellation callback can replace the tree or capture another control. Release only the cancelling control's
-// unchanged gesture, including nested ScrollPanel forwarding. Weak tokens reject address reuse after destruction.
+// unchanged gesture, including nested ScrollPanel forwarding. Weak tokens reject address reuse after destruction. A gesture a
+// touch or pen contact's capture slot carries (W5.8) is released from that slot.
 [[nodiscard]] inline auto ReleaseUnchangedCaptureOnExit(ControlHost& host, Control& cancelling) noexcept
 {
     Control* const gesture     = &cancelling;
@@ -113,9 +145,12 @@ struct ControlCaptureAccess
     const auto gestureLifetime = GetControlLifetimeToken(cancelling);
     return wil::scope_exit([&host, captured, gesture, lifetime, gestureLifetime]() noexcept
     {
-        if (captured && ! lifetime.expired() && ! gestureLifetime.expired() && host.GetCapturedControl() == captured &&
-            ControlCaptureAccess::GestureOwner(host) == gesture)
+        if (gestureLifetime.expired())
+            return;
+        if (captured && ! lifetime.expired() && host.GetCapturedControl() == captured && ControlCaptureAccess::GestureOwner(host) == gesture)
             host.ReleaseMouseCapture();
+        else
+            static_cast<void>(ControlCaptureAccess::ReleaseContactGestureOf(host, *gesture));
     });
 }
 
