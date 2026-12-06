@@ -177,12 +177,12 @@ struct SwatchView
     SwatchView(SwatchView&&)                 = delete;
     SwatchView& operator=(SwatchView&&)      = delete;
     ~SwatchView()                            = default;
-    explicit SwatchView(bool reducedMotion, uint64_t startMs = 50'000u) : nowMs(startMs)
+    explicit SwatchView(bool reducedMotion, uint64_t startMs = 50'000u, DxUi::EmbeddedCallbacks callbacks = {}) : nowMs(startMs)
     {
         RequireSucceeded(gpu.Create(), "create the animated assignment WARP device");
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         RequireSucceeded(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "share the animated assignment graphics");
-        RequireSucceeded(view.Attach(graphics, StoppedTestClock()), "attach the animated assignment view");
+        RequireSucceeded(view.Attach(graphics, StoppedTestClock(callbacks)), "attach the animated assignment view");
         DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(false);
         theme.reducedMotion      = reducedMotion;
         view.Controls().SetTheme(theme);
@@ -308,20 +308,30 @@ void TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold()
     {
         const OkLab core = DxUi::Detail::SrgbToOkLab(color[0], color[1], color[2]);
         const Lab ref    = SrgbReference(color[0], color[1], color[2]);
-        if (std::fabs(core.l - ref.l) > 1e-3 || std::fabs(core.a - ref.a) > 1e-3 || std::fabs(core.b - ref.b) > 1e-3)
+        if (std::fabs(core.l - ref.l) > 2e-4 || std::fabs(core.a - ref.a) > 2e-4 || std::fabs(core.b - ref.b) > 2e-4)
             std::cerr << "OKLab of (" << color[0] << ", " << color[1] << ", " << color[2] << "): core " << core.l << ' ' << core.a << ' ' << core.b
                       << ", reference " << ref.l << ' ' << ref.a << ' ' << ref.b << '\n';
-        Require(std::fabs(core.l - ref.l) <= 1e-3 && std::fabs(core.a - ref.a) <= 1e-3 && std::fabs(core.b - ref.b) <= 1e-3,
-                "the core's OKLab matches the reference");
+        Require(std::fabs(core.l - ref.l) <= 2e-4 && std::fabs(core.a - ref.a) <= 2e-4 && std::fabs(core.b - ref.b) <= 2e-4,
+                "the core's OKLab matches the reference to 2e-4");
     }
-    // And the published OKLab of red (MDN's oklab() page: oklab(0.627966 0.22488 0.125859)).
-    const OkLab red = DxUi::Detail::SrgbToOkLab(1.0f, 0.0f, 0.0f);
-    Require(std::fabs(red.l - 0.627966f) < 2e-4f && std::fabs(red.a - 0.22488f) < 2e-4f && std::fabs(red.b - 0.125859f) < 2e-4f, "OKLab of sRGB red");
+    // And the OKLab of sRGB red through Ottosson's linear-sRGB matrices (his article's linear_srgb_to_oklab, evaluated in
+    // double: 0.627955 0.224863 0.125846), which the core folds into its own; the XYZ reference path above gives a value
+    // within 5e-5 of it, and MDN's oklab() page (0.627966 0.22488 0.125859) within 2e-5.
+    const OkLab red  = DxUi::Detail::SrgbToOkLab(1.0f, 0.0f, 0.0f);
+    const Lab redRef = SrgbReference(1.0, 0.0, 0.0);
+    std::cout << std::setprecision(7) << "  OKLab of sRGB red: core " << red.l << ' ' << red.a << ' ' << red.b << ", XYZ reference " << redRef.l << ' '
+              << redRef.a << ' ' << redRef.b << '\n'
+              << std::defaultfloat;
+    Require(std::fabs(red.l - 0.627955f) < 2e-6f && std::fabs(red.a - 0.224863f) < 2e-6f && std::fabs(red.b - 0.125846f) < 2e-6f,
+            "the core's OKLab of sRGB red is Ottosson's");
+    Require(std::fabs(redRef.l - 0.627955) < 5e-5 && std::fabs(redRef.a - 0.224863) < 5e-5 && std::fabs(redRef.b - 0.125846) < 5e-5,
+            "the XYZ reference path agrees to 5e-5");
     const MotionRgba back = DxUi::Detail::OkLabToSrgb(red, 1.0f);
     Require(std::fabs(back.r - 1.0f) < 1e-4f && back.g < 1e-4f && back.b < 1e-4f, "OKLab round-trips sRGB red");
 
     const auto pairs = DxUi::Detail::GetAnimatedColorPairs();
-    Require(pairs.size() == 40u, "the registry lists the W5.4 table's 40 animated colors");
+    std::cout << "  the registry lists " << pairs.size() << " animated color pairs\n";
+    Require(pairs.size() == 48u, "the registry lists the W5.4 table's 48 animated colors");
     const auto listed = [&](std::string_view control, std::string_view change)
     {
         for (const auto& pair : pairs)
@@ -329,9 +339,25 @@ void TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold()
                 return true;
         return false;
     };
+    const auto field = [&](std::string_view control, std::string_view name)
+    {
+        for (const auto& pair : pairs)
+            if (control == pair.control && name == pair.field)
+                return true;
+        return false;
+    };
     Require(listed("Toggle", "track fill and border") && listed("Checkbox", "indicator fill") && listed("MenuPopup", "row highlight") &&
                 listed("MenuBar", "item highlight") && listed("Splitter, NumericStepper, ColorSwatch, TagPicker, ColorPicker", "hover, press, selection"),
             "the W5.4 rows are listed");
+    // The rows the second review found missing: the Slider thumb's hover and press and its touch halo, the Toggle knob border,
+    // the selected RadioButton's dot; and focus rings that appear by opacity are scalars, not pairs (only the primary Button's
+    // ring, which changes color, is a pair).
+    Require(field("Slider", "thumb (hover)") && field("Slider", "thumb (press)") && field("Slider", "touch halo") && field("Toggle", "knob border") &&
+                field("RadioButton", "dot fill"),
+            "the Slider thumb, its halo, the Toggle knob border and the RadioButton dot are listed");
+    Require(! field("Button", "focus ring") && ! field("Toggle", "Toggle focus ring") && ! field("TextField", "focus ring") &&
+                field("Button", "primary focus ring (hover)"),
+            "opacity focus rings are scalars; the primary Button's color-changing ring is a pair");
 
     size_t perceptual = 0u;
     size_t measured   = 0u;
@@ -994,4 +1020,490 @@ void TestAnimatedAssignmentSurvivesLeavingItsHost()
         Require(swatch->fill.IsAtRest() && DxUi::AssignEquality::Same(swatch->fill.Value(later.Host()), white), "it lands on the later host");
     }
     std::cout << "PASS an animated field never stalls when its control leaves its host\n";
+}
+
+// A color that starts from rest and is retargeted again in that instant starts from its rest color, its space chosen for
+// (rest color, last target): grey to a near grey (sRGB alone) then to a far blue in one instant is exactly grey to blue
+// (OKLab). A retarget at or after the landing instant, before an advance landed the color, lands it first and chooses the
+// space again. The same for a scalar: past its landing instant it continues from its target at rest.
+void TestAnimatedColorSameInstantAndPastSettleChooseTheSpaceAgain()
+{
+    const MotionRgba grey{0.5f, 0.5f, 0.5f, 1.0f};
+    const MotionRgba warmGrey{0.56f, 0.5f, 0.44f, 1.0f};
+    const MotionRgba blue{0.0f, 0.0f, 1.0f, 1.0f};
+    const MotionRgba red{0.9f, 0.1f, 0.1f, 1.0f};
+    const uint64_t startUs = Ms(2'000u);
+    MotionColor alone(grey, MotionToken::SpringControl);
+    alone.Retarget(blue, MotionToken::SpringControl, startUs, kAnimate);
+    Require(alone.Space() == MotionColorSpace::PremultipliedOkLab, "grey to blue alone moves in OKLab");
+    const auto same = [&](const MotionColor& left, const MotionColor& right, const char* what)
+    {
+        Require(left.Space() == right.Space() && left.SettleUs() == right.SettleUs(), what);
+        for (uint64_t atUs = startUs; atUs <= startUs + Ms(1'200u); atUs += 3'000u)
+            Require(SameRgba(left.SampleAt(atUs), right.SampleAt(atUs)), what);
+    };
+    {
+        MotionColor twice(grey, MotionToken::SpringControl);
+        twice.Retarget(warmGrey, MotionToken::SpringControl, startUs, kAnimate);
+        Require(twice.Space() == MotionColorSpace::PremultipliedSrgb, "grey to a near grey alone moves in sRGB");
+        twice.Retarget(blue, MotionToken::SpringControl, startUs, kAnimate);
+        same(alone, twice, "grey to a near grey then to blue in one instant is grey to blue alone: its space, its path, its landing");
+    }
+    {
+        MotionColor thrice(grey, MotionToken::SpringControl);
+        thrice.Retarget(warmGrey, MotionToken::CurveFade, startUs, kAnimate);
+        thrice.Retarget(red, MotionToken::CurveLoop, startUs, kAnimate);
+        thrice.Retarget(blue, MotionToken::SpringControl, startUs, kAnimate);
+        same(alone, thrice, "three changes of token and target in one instant give what the last alone gives");
+    }
+    {
+        MotionColor back(grey, MotionToken::SpringControl);
+        back.Retarget(warmGrey, MotionToken::SpringControl, startUs, kAnimate);
+        back.Retarget(grey, MotionToken::SpringControl, startUs, kAnimate);
+        Require(back.IsAtRest() && SameRgba(back.Target(), grey), "back to the rest color in the same instant is at rest");
+    }
+    // Past the landing instant, not yet advanced: lands first, then chooses the space for (blue, near blue) from rest.
+    const MotionRgba nearBlue{0.02f, 0.02f, 1.0f, 1.0f};
+    Require(DxUi::Detail::ChooseMotionColorSpace(blue, nearBlue) == MotionColorSpace::PremultipliedSrgb, "blue to a near blue from rest is sRGB");
+    const uint64_t pastUs = alone.SettleUs() + Ms(5u);
+    MotionColor late      = alone;
+    late.Retarget(nearBlue, MotionToken::SpringControl, pastUs, kAnimate);
+    MotionColor fromRest(blue, MotionToken::SpringControl);
+    fromRest.Retarget(nearBlue, MotionToken::SpringControl, pastUs, kAnimate);
+    Require(late.Space() == MotionColorSpace::PremultipliedSrgb && late.SettleUs() == fromRest.SettleUs(),
+            "a retarget past the landing instant lands first and chooses the space again");
+    for (uint64_t atUs = pastUs; atUs <= pastUs + Ms(800u); atUs += 3'000u)
+        Require(SameRgba(late.SampleAt(atUs), fromRest.SampleAt(atUs)), "and moves as the landed color retargeted from rest");
+    // A scalar past its landing instant continues from its target at rest.
+    AnimatedFloat scalar(0.0f, MotionToken::SpringMicro);
+    scalar.Retarget(100.0f, MotionToken::SpringMicro, startUs, kAnimate);
+    const uint64_t scalarPastUs = scalar.SettleUs() + Ms(3u);
+    scalar.Retarget(40.0f, MotionToken::SpringControl, scalarPastUs, kAnimate);
+    AnimatedFloat scalarRest(100.0f, MotionToken::SpringMicro);
+    scalarRest.Retarget(40.0f, MotionToken::SpringControl, scalarPastUs, kAnimate);
+    Require(scalar.SettleUs() == scalarRest.SettleUs(), "a scalar past its landing instant lands first");
+    for (uint64_t atUs = scalarPastUs; atUs <= scalarPastUs + Ms(800u); atUs += 3'000u)
+        Require(scalar.Sample(atUs).value == scalarRest.Sample(atUs).value && scalar.Sample(atUs).velocity == scalarRest.Sample(atUs).velocity,
+                "and moves as from rest at its target");
+    std::cout << "PASS same-instant and past-settle color retargets choose the space again\n";
+}
+
+// The OKLab path keeps the color between its ends at any alpha: from an opaque color toward a nearly transparent one under
+// curves from rest, every sample's four channels are the same fraction of the way, so the straight color is the
+// alpha-weighted mix of the two ends with non-negative weights and its lightness never leaves them (no dark fringe). With a
+// hue change in flight (a spring turned toward a third color) each channel is the same affine mix of the three colors'
+// channels, as the specification states (weights may turn negative there).
+void TestAnimatedColorOkLabHasNoDarkFringe()
+{
+    const MotionRgba from{0.95f, 0.85f, 0.1f, 1.0f}; // a yellow
+    // The most transparent end, of a few, for which the pair from rest still moves in OKLab.
+    MotionRgba to{};
+    for (const float alpha : {0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.5f})
+    {
+        const MotionRgba candidate{0.1f, 0.2f, 0.9f, alpha};
+        if (DxUi::Detail::ChooseMotionColorSpace(from, candidate) == MotionColorSpace::PremultipliedOkLab)
+        {
+            to = candidate;
+            break;
+        }
+    }
+    std::cout << "  yellow to blue at alpha " << to.a << " moves in OKLab\n";
+    Require(to.a > 0.0f && to.a <= 0.3f, "a pair toward a nearly transparent color moves in OKLab");
+    const Lab fromLab = SrgbReference(from.r, from.g, from.b);
+    const Lab toLab   = SrgbReference(to.r, to.g, to.b);
+    size_t samples    = 0u;
+    for (const MotionToken token : {MotionToken::CurveFade, MotionToken::CurvePage})
+    {
+        for (const bool towardTransparent : {true, false})
+        {
+            const MotionRgba start = towardTransparent ? from : to;
+            const MotionRgba end   = towardTransparent ? to : from;
+            MotionColor color(start, token);
+            color.Retarget(end, token, Ms(1'000u), kAnimate);
+            Require(color.Space() == MotionColorSpace::PremultipliedOkLab, "the pair moves in OKLab");
+            const MotionRgba a = DxUi::Detail::ToMotionChannels(start, color.Space());
+            const MotionRgba b = DxUi::Detail::ToMotionChannels(end, color.Space());
+            for (uint64_t atUs = Ms(1'000u); atUs <= color.SettleUs(); atUs += 2'000u)
+            {
+                MotionRgba channels{};
+                MotionRgba velocity{};
+                color.SampleChannels(atUs, channels, velocity);
+                const float p = (channels.a - a.a) / (b.a - a.a);
+                for (size_t index = 0u; index < 3u; ++index)
+                    Require(std::fabs(Component(channels, index) - (Component(a, index) + p * (Component(b, index) - Component(a, index)))) <= 2e-6f,
+                            "every channel is at the same fraction of the way");
+                Require(p >= -1e-6f && p <= 1.0f + 1e-6f, "a curve from rest keeps the weights non-negative");
+                // The straight color's lightness lies between the ends' (the reference path, through the brush color).
+                const MotionRgba brush = color.SampleAt(atUs);
+                const Lab lab          = SrgbReference(std::clamp(brush.r, 0.0f, 1.0f), std::clamp(brush.g, 0.0f, 1.0f), std::clamp(brush.b, 0.0f, 1.0f));
+                Require(lab.l >= (std::min)(fromLab.l, toLab.l) - 2e-3 && lab.l <= (std::max)(fromLab.l, toLab.l) + 2e-3, "no dark fringe in OKLab");
+                ++samples;
+            }
+        }
+    }
+    // A hue change in flight: yellow toward blue under a spring, turned toward red; every channel is the same affine mix
+    // c = from + u (blue - from) + w (red - from) of the three colors' channels (solved on alpha and one other channel, then
+    // checked on the rest).
+    {
+        const MotionRgba opaqueBlue{0.1f, 0.2f, 0.9f, 0.6f};
+        const MotionRgba redEnd{0.9f, 0.1f, 0.1f, 0.2f};
+        MotionColor color(from, MotionToken::SpringControl);
+        color.Retarget(opaqueBlue, MotionToken::SpringControl, Ms(1'000u), kAnimate);
+        Require(color.Space() == MotionColorSpace::PremultipliedOkLab, "yellow to translucent blue moves in OKLab");
+        color.Retarget(redEnd, MotionToken::SpringControl, Ms(1'060u), kAnimate);
+        const MotionRgba c0 = DxUi::Detail::ToMotionChannels(from, color.Space());
+        const MotionRgba c1 = DxUi::Detail::ToMotionChannels(opaqueBlue, color.Space());
+        const MotionRgba c2 = DxUi::Detail::ToMotionChannels(redEnd, color.Space());
+        double worst        = 0.0;
+        for (uint64_t atUs = Ms(1'060u); atUs <= Ms(1'900u); atUs += 3'000u)
+        {
+            MotionRgba channels{};
+            MotionRgba velocity{};
+            color.SampleChannels(atUs, channels, velocity);
+            // Solve u, w on channels 3 (alpha) and 0 (lightness times alpha).
+            const double a11 = Component(c1, 3u) - Component(c0, 3u), a12 = Component(c2, 3u) - Component(c0, 3u);
+            const double a21 = Component(c1, 0u) - Component(c0, 0u), a22 = Component(c2, 0u) - Component(c0, 0u);
+            const double r1 = Component(channels, 3u) - Component(c0, 3u), r2 = Component(channels, 0u) - Component(c0, 0u);
+            const double det = a11 * a22 - a12 * a21;
+            Require(std::fabs(det) > 1e-3, "the three colors are independent on the two channels");
+            const double u = (r1 * a22 - a12 * r2) / det;
+            const double w = (a11 * r2 - r1 * a21) / det;
+            for (size_t index = 1u; index < 3u; ++index)
+            {
+                const double mixed =
+                    Component(c0, index) + u * (Component(c1, index) - Component(c0, index)) + w * (Component(c2, index) - Component(c0, index));
+                worst = (std::max)(worst, std::fabs(mixed - Component(channels, index)));
+            }
+            ++samples;
+        }
+        std::cout << "  hue change in flight: largest distance from the three-color mix " << worst << '\n';
+        Require(worst <= 1e-5, "with a hue change in flight every channel is the same mix of the three colors");
+    }
+    std::cout << "PASS " << samples << " OKLab samples near alpha 0 and through a hue change keep their proportion: no dark fringe\n";
+}
+
+// A frame of a moving field solves no spring settle bound: each retarget solves once for a scalar and at most once per moving
+// channel for a color, and every frame after (Tick, paint read, wake, StateAnimatedMotion) solves none.
+void TestAnimatedFieldsSolveNoSettleBoundPerFrame()
+{
+    SwatchView scene(false);
+    AnimatedSwatch& swatch = *scene.swatch;
+    uint64_t scalarSolves  = 0u;
+    uint64_t colorSolves   = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        Require(swatch.SetWidth(64.0f), "assign the scalar");
+        scalarSolves = work.Delta().frame.motionSpringSettleSolves;
+    }
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        Require(swatch.SetFill(D2D1::ColorF(0.95f, 0.85f, 0.1f, 1.0f)), "assign the color");
+        colorSolves = work.Delta().frame.motionSpringSettleSolves;
+    }
+    std::cout << "  settle solves per retarget: scalar " << scalarSolves << ", color " << colorSolves << " ("
+              << (swatch.fill.Motion().Space() == MotionColorSpace::PremultipliedOkLab ? "OKLab" : "sRGB") << ")\n";
+    Require(scalarSolves == 1u && colorSolves >= 1u && colorSolves <= 4u, "one solve per retarget, at most one per moving channel");
+    size_t frames     = 0u;
+    uint64_t perFrame = 0u;
+    for (; frames < 300u && ! swatch.landed; ++frames)
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        scene.Frame(16u);
+        RequireSucceeded(scene.view.Prepare(120u, 80u), "paint the frame");
+        static_cast<void>(swatch.width.Value(scene.Host()));
+        static_cast<void>(swatch.fill.Value(scene.Host()));
+        bool loop             = false;
+        uint64_t settleTickMs = 0u;
+        DxUi::Detail::StateAnimatedMotion(loop, settleTickMs, swatch.fill, swatch.width);
+        perFrame += work.Delta().frame.motionSpringSettleSolves;
+    }
+    std::cout << "  settle solves over " << frames << " moving frames: " << perFrame << '\n';
+    Require(swatch.landed && frames > 3u && perFrame == 0u, "no frame solves a settle bound");
+    std::cout << "PASS a frame of a moving field solves no settle bound\n";
+}
+
+// On a class that states its motion (a Slider here), each branch of RequestWake is a tagged request: a frame field asks for
+// frames (held while unseen, waking once at its settle tick), a steps field asks for a tagged deadline at its next jump
+// (seen: that tick; unseen and looping: nothing), and a finite deadline unseen wakes at its settle tick.
+void TestAnimatedAssignmentStatedClassTagsItsWakes()
+{
+    SwatchView scene(false);
+    DxUi::Slider* slider = scene.root->AddChild<DxUi::Slider>();
+    slider->SetBounds(D2D1::RectF(0.0f, 44.0f, 100.0f, 70.0f));
+    RequireSucceeded(scene.view.Prepare(120u, 80u), "prepare the slider");
+    scene.Frame(16u);
+    DxUi::ControlHost& host = scene.Host();
+    host.CancelAnimation(*slider);
+    const uint64_t baseTickMs = host.GetAnimationTickMs();
+    const uint64_t nowUs      = Ms(baseTickMs);
+    AnimatedColor blink(D2D1::ColorF(0.5f, 0.5f, 0.5f, 1.0f), MotionToken::CurveBlink);
+    blink.Retarget(D2D1::ColorF(0.0f, 0.47f, 0.83f, 1.0f), MotionToken::CurveBlink, nowUs, kAnimate);
+    AnimatedFloat spring(0.0f, MotionToken::SpringControl);
+    spring.Retarget(50.0f, MotionToken::SpringControl, nowUs, kAnimate);
+    struct FiniteDeadline
+    {
+        uint64_t dueUs    = 0u;
+        uint64_t settleUs = 0u;
+        [[nodiscard]] MotionWake NextWake(uint64_t) const noexcept
+        {
+            return MotionWake{MotionWake::Kind::Deadline, dueUs};
+        }
+        [[nodiscard]] bool IsAtRest() const noexcept
+        {
+            return false;
+        }
+        [[nodiscard]] uint64_t SettleUs() const noexcept
+        {
+            return settleUs;
+        }
+    };
+    const FiniteDeadline finite{Ms(baseTickMs + 100u), Ms(baseTickMs + 400u)};
+    namespace Detail = DxUi::Detail::AnimatedAssignmentDetail;
+    // Seen.
+    Require(! Detail::RequestWake(host, *slider, nowUs, blink), "a steps field asks for no frame");
+    auto wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind == 2u && wake.dueTickMs == baseTickMs + 530u, "seen, a steps field on a stated class wakes at its first jump");
+    host.CancelAnimation(*slider);
+    Require(Detail::RequestWake(host, *slider, nowUs, spring), "a spring field asks for frames");
+    Require(host.DebugGetFrameScheduleWakeForTest().kind == 1u, "seen, every frame");
+    host.CancelAnimation(*slider);
+    // Unseen: the slider scrolled out of the view.
+    slider->SetBounds(D2D1::RectF(500.0f, 500.0f, 600.0f, 526.0f));
+    RequireSucceeded(scene.view.Prepare(120u, 80u), "prepare the moved slider");
+    host.CancelAnimation(*slider);
+    Require(! Detail::RequestWake(host, *slider, nowUs, blink), "a steps field asks for no frame");
+    wake = host.DebugGetFrameScheduleWakeForTest();
+    std::cout << "  unseen steps loop: wake kind " << static_cast<unsigned>(wake.kind) << '\n';
+    Require(wake.kind == 0u, "unseen, a looping steps field is held and wakes nothing (a plain deadline would wake at each jump)");
+    host.CancelAnimation(*slider);
+    Require(Detail::RequestWake(host, *slider, nowUs, spring), "a spring field asks for frames");
+    wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind == 2u && wake.dueTickMs == (spring.SettleUs() + 999u) / 1'000u, "unseen, frames are held and wake once at the settle tick");
+    host.CancelAnimation(*slider);
+    Require(! Detail::RequestWake(host, *slider, nowUs, finite), "a deadline asks for no frame");
+    wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind == 2u && wake.dueTickMs == baseTickMs + 400u, "unseen, a finite deadline wakes at its settle tick, so the control still lands");
+    host.CancelAnimation(*slider);
+    std::cout << "PASS a stated class's animated fields ask for tagged wakes\n";
+}
+
+namespace
+{
+// A control whose Paint fetches the brushes of many moving colors, each drawn (here: read back) at once.
+class BrushProbe final : public DxUi::Control
+{
+public:
+    static constexpr size_t kColors          = 70u;
+    BrushProbe() noexcept                    = default;
+    BrushProbe(const BrushProbe&)            = delete;
+    BrushProbe& operator=(const BrushProbe&) = delete;
+    BrushProbe(BrushProbe&&)                 = delete;
+    BrushProbe& operator=(BrushProbe&&)      = delete;
+    ~BrushProbe() override                   = default;
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        for (size_t index = 0u; index < kColors; ++index)
+        {
+            ID2D1SolidColorBrush* const brush = DxUi::Detail::AnimatedBrush(host, colors[index]);
+            brushes[index]                    = brush;
+            drawn[index]                      = brush != nullptr ? brush->GetColor() : D2D1_COLOR_F{};
+            expected[index]                   = colors[index].Value(host);
+        }
+        ++paints;
+    }
+
+    std::array<AnimatedColor, kColors> colors{};
+    mutable std::array<ID2D1SolidColorBrush*, kColors> brushes{};
+    mutable std::array<D2D1_COLOR_F, kColors> drawn{};
+    mutable std::array<D2D1_COLOR_F, kColors> expected{};
+    mutable size_t paints = 0u;
+};
+} // namespace
+
+// Several animated brushes in one paint: each fetched and drawn at once has its own color; the first 64 are distinct
+// transition brushes, and past them every request is the shared fallback (set to its color at the fetch) and is counted.
+void TestAnimatedBrushesInOnePaintAndTheirOverflow()
+{
+    SwatchView scene(false);
+    BrushProbe* probe = scene.root->AddChild<BrushProbe>();
+    probe->SetBounds(D2D1::RectF(44.0f, 0.0f, 100.0f, 40.0f));
+    RequireSucceeded(scene.view.Prepare(120u, 80u), "prepare the brush probe");
+    scene.Frame(16u);
+    for (size_t index = 0u; index < BrushProbe::kColors; ++index)
+    {
+        const float t = static_cast<float>(index) / static_cast<float>(BrushProbe::kColors);
+        static_cast<void>(DxUi::Detail::AssignAnimated(*probe, probe->colors[index], D2D1::ColorF(t, 1.0f - t, 0.5f, 1.0f), MotionToken::SpringControl));
+    }
+    scene.Frame(16u);
+    const size_t paints = probe->paints;
+    uint64_t fallbacks  = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        RequireSucceeded(scene.view.Prepare(120u, 80u), "paint the moving colors");
+        fallbacks = work.Delta().frame.transitionBrushFallbacks;
+    }
+    Require(probe->paints == paints + 1u, "the probe painted once");
+    std::cout << "  " << BrushProbe::kColors << " moving brushes in one paint: " << fallbacks << " fallbacks\n";
+    constexpr size_t kLimit = 64u;
+    for (size_t index = 0u; index < BrushProbe::kColors; ++index)
+    {
+        Require(! probe->colors[index].IsAtRest() && probe->brushes[index] != nullptr, "every color moves and has a brush");
+        const D2D1_COLOR_F& drawn    = probe->drawn[index];
+        const D2D1_COLOR_F& expected = probe->expected[index];
+        Require(std::fabs(drawn.r - expected.r) <= 1e-6f && std::fabs(drawn.g - expected.g) <= 1e-6f && std::fabs(drawn.b - expected.b) <= 1e-6f &&
+                    std::fabs(drawn.a - expected.a) <= 1e-6f,
+                "each brush, drawn at once, has its own color");
+        for (size_t other = 0u; other < index && index < kLimit; ++other)
+            Require(probe->brushes[other] != probe->brushes[index], "the first 64 are distinct transition brushes");
+        if (index > kLimit)
+            Require(probe->brushes[index] == probe->brushes[kLimit], "past them, the one fallback brush");
+    }
+    Require(probe->brushes[kLimit] != probe->brushes[kLimit - 1u], "the fallback is none of the transition brushes");
+    Require(fallbacks == BrushProbe::kColors - kLimit, "each fallback is counted");
+    std::cout << "PASS several animated brushes in one paint, and their overflow\n";
+}
+
+namespace
+{
+// What the application's preparation callback does when an animated assignment routes its paint.
+struct RouteProbe
+{
+    enum class Action
+    {
+        Destroy,
+        Move,
+    };
+    Action action         = Action::Destroy;
+    bool armed            = false;
+    bool fired            = false;
+    DxUi::Panel* root     = nullptr;
+    DxUi::ControlHost* to = nullptr;
+    static void Prepare(void* context) noexcept
+    {
+        auto* const probe = static_cast<RouteProbe*>(context);
+        if (! probe->armed)
+            return;
+        probe->armed                         = false;
+        probe->fired                         = true;
+        std::unique_ptr<DxUi::Control> taken = probe->root->TakeChild(0u);
+        if (probe->action == Action::Move && probe->to)
+            probe->to->SetRoot(std::move(taken));
+        // Destroy: `taken` goes out of scope here, inside the routing.
+    }
+};
+} // namespace
+
+// A field in flight moved to another host: added to a live tree (a PageHost's page), its first tick there lands it when
+// that host's clock is behind; an equal target there lands it at once (true, one paint); on the window host the same. And
+// inside the routing of an assignment the application may destroy the control (nothing touches it after) or move it to
+// another host (the wake is asked of that host).
+void TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting()
+{
+    const D2D1_COLOR_F white = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+    const auto inFlightAhead = [&](SwatchView& ahead, SwatchView& behind)
+    {
+        ahead.Host().DebugSetAnimationClockForTest(behind.Host().GetAnimationTickMs() + 900'000u);
+        Require(ahead.swatch->SetFill(white) && ahead.swatch->SetWidth(80.0f), "assign both fields");
+        ahead.Frame(16u);
+        std::unique_ptr<DxUi::Control> taken = ahead.root->TakeChild(0u);
+        Require(taken != nullptr && ! static_cast<AnimatedSwatch*>(taken.get())->fill.IsAtRest(), "detached in flight");
+        return taken;
+    };
+    // Added to a live tree, as a PageHost's page.
+    {
+        SwatchView behind(false, 10'000u);
+        auto* page = behind.root->AddChild<DxUi::PageHost>();
+        page->SetBounds(D2D1::RectF(44.0f, 0.0f, 100.0f, 40.0f));
+        RequireSucceeded(behind.view.Prepare(120u, 80u), "prepare the page host");
+        behind.Frame(16u);
+        SwatchView ahead(false, 900'000u);
+        std::unique_ptr<DxUi::Control> taken = inFlightAhead(ahead, behind);
+        auto* swatch                         = static_cast<AnimatedSwatch*>(taken.get());
+        swatch->ticks                        = 0u;
+        page->SetPage(std::move(taken));
+        RequireSucceeded(behind.view.Prepare(120u, 80u), "prepare the page");
+        for (size_t frame = 0u; frame < 3u && swatch->ticks == 0u; ++frame)
+            behind.Frame(16u);
+        Require(swatch->ticks > 0u, "the swatch added to the live tree is ticked");
+        Require(swatch->fill.IsAtRest() && swatch->width.IsAtRest() && DxUi::AssignEquality::Same(swatch->fill.Value(behind.Host()), white) &&
+                    swatch->width.Value(behind.Host()) == 80.0f,
+                "its first tick on a host whose clock is behind lands it on its targets");
+    }
+    // An equal target on the host whose clock is behind lands it at once.
+    {
+        SwatchView behind(false, 10'000u);
+        SwatchView ahead(false, 900'000u);
+        std::unique_ptr<DxUi::Control> taken = inFlightAhead(ahead, behind);
+        auto* swatch                         = static_cast<AnimatedSwatch*>(taken.get());
+        behind.Host().SetRoot(std::move(taken));
+        RequireSucceeded(behind.view.Prepare(120u, 80u), "prepare the moved swatch");
+        Require(! swatch->fill.IsAtRest() && swatch->fill.StartsAfter(DxUi::Detail::AnimationClockUs(behind.Host().GetAnimationTickMs())),
+                "still in flight, started after this host's clock");
+        const DxUi::Detail::WorkCounterScope work;
+        Require(swatch->SetFill(white), "an equal target whose motion started after now is a change");
+        Require(swatch->fill.IsAtRest() && DxUi::AssignEquality::Same(swatch->fill.Value(behind.Host()), white), "it lands on that target");
+        Require(work.Delta().frame.invalidations >= 1u && work.Delta().layout.measureInvalidations == 0u, "routing one paint");
+        behind.Host().CancelAnimation(*swatch);
+    }
+    // On the window host.
+    {
+        AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+        DxUi::WindowHost& host = window.Host();
+        uint64_t clock         = 10'000u;
+        host.DebugSetAnimationClockForTest(clock);
+        host.SetRoot(std::make_unique<DxUi::Panel>());
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages(20u);
+        SwatchView ahead(false, 900'000u);
+        ahead.Host().DebugSetAnimationClockForTest(clock + 900'000u);
+        Require(ahead.swatch->SetFill(white) && ahead.swatch->SetWidth(80.0f), "assign both fields");
+        ahead.Frame(16u);
+        std::unique_ptr<DxUi::Control> taken = ahead.root->TakeChild(0u);
+        auto* swatch                         = static_cast<AnimatedSwatch*>(taken.get());
+        Require(swatch != nullptr && ! swatch->fill.IsAtRest(), "detached in flight");
+        swatch->ticks = 0u;
+        host.SetRoot(std::move(taken));
+        for (size_t frame = 0u; frame < 5u && swatch->ticks == 0u; ++frame)
+        {
+            window.PumpMessages(5u);
+            clock += 16u;
+            host.DebugSetAnimationClockForTest(clock);
+            static_cast<void>(host.DebugAnimationTickForTest(clock));
+        }
+        Require(swatch->ticks > 0u, "the swatch is ticked on the window host");
+        Require(swatch->fill.IsAtRest() && swatch->width.IsAtRest() && swatch->width.Value(host) == 80.0f,
+                "its first tick on a window host whose clock is behind lands it");
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    }
+    // Inside the routing: destroyed.
+    {
+        RouteProbe probe;
+        SwatchView scene(false, 50'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
+        probe.root                   = scene.root;
+        AnimatedSwatch* const swatch = scene.swatch;
+        probe.action                 = RouteProbe::Action::Destroy;
+        probe.armed                  = true;
+        // Through AssignAnimated itself: the swatch's own setter would touch it after the call.
+        Require(DxUi::Detail::AssignAnimated(*swatch, swatch->fill, white, MotionToken::SpringControl), "the assignment is a change");
+        Require(probe.fired, "the application's callback ran inside the routing and destroyed the control");
+        Require(! AnimationRequested(scene.view.GetAnimationRequest()), "nothing asks for a wake for the destroyed control");
+    }
+    // Inside the routing: moved to another host.
+    {
+        SwatchView other(false, 50'000u);
+        RouteProbe probe;
+        SwatchView scene(false, 50'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
+        probe.root                   = scene.root;
+        probe.to                     = &other.Host();
+        probe.action                 = RouteProbe::Action::Move;
+        AnimatedSwatch* const swatch = scene.swatch;
+        probe.armed                  = true;
+        Require(swatch->SetFill(white), "the assignment is a change");
+        Require(probe.fired && DxUi::AssignAccess::Host(*swatch) == &other.Host(), "the callback moved the control to the other host inside the routing");
+        Require(other.Host().DebugGetFrameScheduleWakeForTest().kind != 0u, "the wake is asked of the host the control moved to");
+        Require(! AnimationRequested(scene.view.GetAnimationRequest()), "and not of the one it left");
+        other.Host().CancelAnimation(*swatch);
+    }
+    std::cout << "PASS animated fields survive moves to a live tree, to a window host and inside routing\n";
 }
