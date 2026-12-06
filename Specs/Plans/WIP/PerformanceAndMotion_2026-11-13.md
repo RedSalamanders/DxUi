@@ -1861,6 +1861,16 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
   - **Needs**: `W2.5`, `W2.6`, `W4.2`, `W4.8`. **Size**: L.
 
 - [x] **W10.2 Borrowed scheduler.**
+  - **Decided by the developer** (6 December 2026), after the independent review of the first implementation. (1) The
+    first slice of a request, the cooperative budget of 4,096 work units, runs on the owner thread as it does without
+    a scheduler, and only the work left after it goes to the scheduler: a one-character edit otherwise waits for two
+    round trips through the application's pool before it shows, and the whole view withholds its frame and its pointer
+    input meanwhile. The `FX8` clause "0 decode and parse calls on the owner thread" is read as "0 parse calls on the
+    owner thread after the first slice of a request". (2) The item is accepted with the Markdown parse and the
+    semantic build on the scheduler. Text preparation (DirectWrite layout and geometry) stays on the owner thread:
+    moving it needs a split of the rich text layout code and is not part of this item. Image decode is the
+    application's work (`TakePendingImageRequests`, `CompleteImageRequest`) and the library decodes nothing, so the
+    decode clause does not apply. `G12` is measured with this limit.
   - **Why**: decode, Markdown parse and text preparation run on the owner thread in cooperative slices, and DxUi owns no
     worker (`A10`), so large documents spend UI-thread time on every edit (`G12`).
   - **Change**: additive `IWorkScheduler`, supplied by the application exactly as the device is, in both hosts; the
