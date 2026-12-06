@@ -1224,33 +1224,62 @@ windows keep Windows' promoted mouse messages; `ComboBox` lists and tooltips are
 these rules. A mouse message that Windows did promote (from another window's contact) still names its device as before.
 
 - **Contacts.** A host tracks each contact from its press (a pen also from its first hover move) until it lifts, leaves
-  or is canceled; at most 10 at once, beyond which a new contact is ignored. The first contact down while no mouse
-  gesture holds the capture is the primary contact: its messages become the mouse messages promotion would have made
-  (press, move, release, leave at its point), with its details, and use the host's own capture, hover, click counting
-  and the mouse's control callbacks. A pen's barrel press is the secondary button. A contact does not move the cursor,
-  so the host arms no mouse-leave tracking for it; its `WM_POINTERLEAVE` ends its hover.
-- **Separate capture.** A contact that presses while another holds the capture is secondary: it hit-tests its own
-  target and holds that control as its own capture, which the host revalidates through the control's lifetime token at
-  each event. A control that another contact holds takes no second gesture. While the host calls a secondary contact's
-  control, `GetCapturedControl`, `CaptureMouse` and `ReleaseMouseCapture` act on that contact's capture, never on the
-  primary gesture or the window's mouse capture. A secondary contact gives no hover.
+  or is canceled; at most 10 at once, beyond which a new contact is ignored. Pointer id 0 names no contact (the mouse, or
+  a pointer the application cannot name): it is never tracked and acts as the mouse. A press for an id the host still
+  holds as pressed (an end that never reached the host, or an id Windows reused) first ends the old contact as a capture
+  loss and then starts a fresh one. Before a press's role depends on another contact, a window host asks Windows whether
+  that contact still exists, and ends one Windows no longer reports.
+- **Roles, decided at each press.** A contact that presses while no other contact is pressed as primary and no mouse
+  press holds the host's capture is the primary contact: its messages become the mouse messages promotion would have
+  made (press, move, release at its point), with its details, and use the host's own capture, hover, focus, overlay
+  dismissal, click counting and the mouse's control callbacks. Any other press is secondary. A pen that lifts keeps
+  hovering; its next press is decided afresh. A hovering pen gives the host's hover only while no primary contact is
+  pressed and no capture is held. A contact does not move the cursor, so the host arms no mouse-leave tracking for it.
+- **Button and keys.** A contact's button is decided at its press: the pen's barrel button makes it the secondary
+  button, in both hosts and both roles, and the contact keeps that button for its moves and its release whatever the
+  barrel does meanwhile. The keys a control reads are the keyboard's modifier keys (a window host: Windows' key states;
+  an embedded host: `PointerEvent::modifiers`) with the contact's button while it is in contact, built the same way for
+  a primary and a secondary contact.
+- **Separate capture.** A secondary contact hit-tests its own target and holds that control as its own capture, which
+  the host revalidates through the control's lifetime token at each event. One control serves one pointer at a time: a
+  control the host's capture or another contact holds takes no second gesture, and that press is consumed. While the
+  host calls a secondary contact's control (and only then), `GetCapturedControl`, `CaptureMouse` and
+  `ReleaseMouseCapture` act on that contact's capture slot, never on the primary gesture or the window's mouse capture;
+  a message dispatched re-entrantly inside that call (a nested message loop) resolves to its own contact or to the
+  host's capture. Outside a pointer event, controls ask the host whether any pointer (the host's capture or a contact)
+  holds them, and release their own slot (Escape, a hidden tab, a model change). A secondary contact does not take
+  focus, dismiss an open overlay, count double clicks or give the hover.
+- **Hover and leave.** The contact whose events last gave the host's hover (the primary contact, or a hovering pen)
+  owns it; only its `WM_POINTERLEAVE` (embedded: `Leave` with its id) becomes the mouse's leave. Another contact's leave
+  changes nothing for the others. Windows sends no `WM_POINTERLEAVE` while a contact is maintained, so a leave never
+  ends a pressed contact.
 - **Ending.** A contact Windows cancels (`POINTER_FLAG_CANCELED`: a palm or a lost contact), or whose capture Windows
   moves (`WM_POINTERCAPTURECHANGED`), or that Windows no longer knows, ends as a capture loss: its control receives
-  `OnCaptureLost`, never a release or click. A primary contact that leaves while still pressed is canceled the same way.
-  A control a secondary contact holds that becomes disabled or hidden is canceled at that contact's next event; one
-  that leaves the tree is dropped without a call. Resetting the host's interaction state (detach, a new root) cancels
-  every secondary contact's control.
+  `OnCaptureLost`, never a release or click. A move a paced host still holds for the contact is delivered first. A
+  control a contact holds that leaves the tree (`Panel::TakeChild`, a removed tab page) is told it lost its capture
+  while still in the tree, and the contact never reaches it again; one that becomes disabled or hidden is canceled at
+  that contact's next event. Every capture ends, each control told once and none installed again, when another window
+  takes the window's mouse capture (`WM_CAPTURECHANGED` naming another window; the host's own `ReleaseCapture` ends only
+  the mouse and primary gesture), at `WM_CANCELMODE`, when the window is deactivated, and when the host's interaction
+  state is reset (detach, a new root).
 - **Palm rejection.** While a pen is in range, a new touch contact is a resting hand: the host consumes it and no
   control sees it. Windows' `POINTER_FLAG_CONFIDENCE` is reported as `confident`.
-- **Long press.** Handling `WM_POINTER` ends Windows' press-and-hold right click, so the host makes its own: a primary
-  touch or pen contact held for 800 ms within 8 DIP of its press first cancels its press (`OnCaptureLost`), then
-  presses and releases the secondary button at the press point, so a context menu opens as for a right click; the rest
-  of that contact is consumed. Only a window host has the timer: an embedded application makes its own long press.
+- **Long press.** Handling `WM_POINTER` ends Windows' press-and-hold right click, so a window host makes its own, decided
+  when the contact lifts, from the pointer samples' times (no timer): a primary touch contact that stayed within 8 DIP of
+  its press, lifts at least 800 ms after it, kept its capture, and saw no other press meanwhile first cancels its press
+  (`OnCaptureLost`), then presses and releases the secondary button at the press point, so a context menu opens as for a
+  right click. Nothing happens while the contact is held, so holding a thumb still and then dragging is an ordinary drag.
+  The 800 ms and 8 DIP are DxUi's values (Windows documents neither its hold time nor its tolerance). A pen has no long
+  press: its barrel button is the secondary button. An embedded host has no long press: a touch held still and lifted is
+  an ordinary click there.
+- **Double tap.** A primary contact's taps count as the mouse's clicks, with the system's double-click time and
+  rectangle; Windows documents no separate tolerance for touch.
 
-An embedded host routes `PointerEvent`s whose `pointer.device` is touch or pen by `pointer.id` with the same roles:
-the first contact down uses the host's capture and hover, a contact down while another holds the capture keeps its own,
+An embedded host routes `PointerEvent`s whose `pointer.device` is touch or pen and whose `pointer.id` is not 0 by that
+id, with the same roles; it cannot ask Windows whether a contact still exists, so it trusts the application's events.
 `Cancel` or `Leave` with an id ends that contact only, and a touch while the application's pen is in range is not
-handled (`DispatchPointer` returns false). `Cancel` of an id no contact holds ends every gesture, as before.
+handled (`DispatchPointer` returns false). A `Cancel` that names no contact (the mouse's, or an application releasing
+its capture) ends the mouse's and the primary contact's gesture only; a live secondary contact's gesture goes on.
 Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
 `pointerContactMessages` the pointer messages it handled as contacts.
 

@@ -129,11 +129,13 @@ through the actual displayed viewport transform, including animation offsets. Pa
 and the appropriate modifiers. Set `pointer.device` to the contact's device so a touch drag gets touch feedback (a
 slider's touch halo): for a mouse message your window received, `PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())`
 while you handle it. An event that names no device is the mouse. If your window handles `WM_POINTER*` for touch and pen,
-also set `pointer.id` to `GET_POINTERID_WPARAM(wParam)` and, for a pen, its pressure (`POINTER_PEN_INFO::pressure / 1024`)
-and tilt: two contacts down at once then keep separate capture, `Cancel` or `Leave` with an id ends that contact only, and
-a touch while your pen is in range is rejected (see [touch and pen contacts](../Specs/UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)).
+also set `pointer.id` to `GET_POINTERID_WPARAM(wParam)` and, for a pen, its pressure (`POINTER_PEN_INFO::pressure / 1024`),
+tilt and barrel button: two contacts down at once then keep separate capture, `Cancel` or `Leave` with an id ends that
+contact only, a `Cancel` naming no contact leaves a second contact's gesture alone, and a touch while your pen is in range
+is rejected (see [touch and pen contacts](../Specs/UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)). Pointer id 0
+names no contact: it is never tracked and acts as the mouse. The embedded host has no long press.
 A native window host does this itself: it handles `WM_POINTER*` for touch and pen in its client area, so Windows promotes
-none of them to mouse messages, and turns a contact held still for 800 ms into a right click. Pass MiddleDown/MiddleUp too: the release reaches the control
+none of them to mouse messages, and turns a touch held still for 800 ms into a right click when it lifts. Pass MiddleDown/MiddleUp too: the release reaches the control
 (`OnMouseMiddleUp`), and a captured primary drag that the control let a middle press join keeps its capture until the
 last of the two buttons is up. A paint-dirty view still accepts hit-tested pointer gestures while its geometry is
 coherent; Prepare before composition, and after bounds, tree, visibility or enabled changes that bump the interaction
