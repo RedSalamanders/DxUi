@@ -8,13 +8,14 @@
   of its own. Waiting holds the whole host's frame: while an item is away the host presents no new frame (a window host
   does not paint, an embedded view's `Prepare` returns `S_FALSE`) for as long as the scheduler takes, while the last frame
   stays, text and keyboard input stay open and edits are accepted; an item never completed holds the frame until the
-  scheduler is replaced or removed. The view requests no turn while it waits; the completion asks for one as that host's
+  scheduler is replaced or removed, or an edit withdraws it with a request that fits its owner slice. The view requests no turn while it waits; the completion asks for one as that host's
   cooperative continuation does (an embedded view's `requestPreparation`; a window host's continuation frame, with its
   whole repaint and undeclared UI Automation invalidation). An embedded view also cancels a gesture captured over the
   waiting editor. `PrepareInteraction` no longer closes text input for pending or waiting content, with or without a
   scheduler, which restores the behaviour from before pull request 388. `SetWorkScheduler` is refused off the owner thread
   once the host has one, may be called inside `Submit`, and resumes the Source view too. Disclosure states are dropped
-  only when a running item's parser is replaced by a fresh one. The parser, builder and the application objects they
+  when a running item's parser is replaced by a fresh one and no adoption succeeds on it (at a preparation start, or a
+  refused adoption of a read-only snapshot's syntax). The parser, builder and the application objects they
   share are released on the owner thread, never on the scheduler's. DirectWrite text layout, painting and UI Automation
   stay on the owner thread, and image decoding stays the application's. New counters `rich.scheduledWorkItems`,
   `rich.imageDecodes`, `rich.markdownAdvances` and `rich.semanticAdvances`. `DxUi.EmbeddedTests.exe

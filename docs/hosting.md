@@ -494,8 +494,9 @@ The contract for a scheduler:
   no control). `Complete` must run on the host's owner thread, exactly once, after `Execute` returned or instead of it: an
   item completed without `Execute` is dropped and its work is done on the owner thread at the next preparation.
 - Complete every accepted item, or replace or remove the scheduler. A scheduler that never runs an item holds the whole
-  host's frame (see below) until the scheduler is replaced or removed; an edit does not end it, because the new
-  request's leftover work goes to the same scheduler. `SetWorkScheduler` with another scheduler or `nullptr` (also from
+  host's frame (see below) until the scheduler is replaced or removed. An edit withdraws the unstarted item and begins a
+  new request on the owner thread: the wait ends when that request's parse and build fit in its first slice, but work it
+  leaves after that slice goes to the same scheduler, and the wait goes on. `SetWorkScheduler` with another scheduler or `nullptr` (also from
   inside `Submit`) takes back every item that has not started or has executed and resumes the waiting editors on the
   owner; a running item finishes alone and its result is discarded.
 - The host keeps its own reference to every item it submitted until the item comes back, so a scheduler that lets go of
