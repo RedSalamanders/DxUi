@@ -388,6 +388,8 @@ public:
     {
         std::unique_lock lock(_mutex);
         ++_steps;
+        if (_steps == _holdAt)
+            _holding = true;
         _changed.notify_all();
         _changed.wait(lock, [&] { return ! _holding; });
     }
@@ -395,6 +397,12 @@ public:
     {
         const std::lock_guard lock(_mutex);
         _holding = true;
+    }
+    // Holds the item that takes step `step` (counted from this gate's creation) after that step, until Release.
+    void HoldAt(size_t step)
+    {
+        const std::lock_guard lock(_mutex);
+        _holdAt = step;
     }
     void Release()
     {
@@ -418,8 +426,9 @@ public:
 private:
     std::mutex _mutex;
     std::condition_variable _changed;
-    size_t _steps = 0u;
-    bool _holding = false;
+    size_t _steps  = 0u;
+    size_t _holdAt = 0u; // 0: no step is held by number
+    bool _holding  = false;
 };
 
 // The work an item did on the worker thread, from the worker's thread-local counters.
@@ -465,7 +474,12 @@ public:
         ++submitted;
         submittedItems.push_back(item);
         if (onSubmit)
-            onSubmit(); // application code inside Submit: it may edit, destroy or replace
+        {
+            // Application code inside Submit: it may edit, destroy or replace, and reset onSubmit; the copy keeps the running
+            // closure alive.
+            const std::function<void()> call = onSubmit;
+            call();
+        }
         switch (_mode)
         {
             case Mode::Refusing: return E_FAIL;
@@ -1736,9 +1750,218 @@ inline void TestAbandonedItemReleasesItsWorkOnTheOwner()
     Check(thread == GetCurrentThreadId(), "an item left to finish alone releases its object on the owner thread, in Complete");
 }
 
+// The same inside Submit: the application's Submit starts the build on its worker, then (still inside Submit) clears the editor
+// (a profile change replaces the running builder) or destroys it, waits for its worker and completes the item there, on the
+// owner thread. Nobody holds the item any more, so its Complete releases the builder, and the application's labels it holds,
+// on the owner thread, not where the scheduler lets the item go afterwards.
+inline void TestItemLetGoInsideSubmitReleasesItsWorkOnTheOwner()
+{
+    using DxUi::RichText::AccessibilityLabels;
+    for (const bool destroy : {false, true})
+    {
+        const std::string name = destroy ? "destroyed" : "cleared";
+        Worker worker;
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+        EditorScene scene(1u, scheduler);
+        auto* const editor = scene.editors[0];
+        std::atomic<DWORD> releasedOn{0u};
+        editor->SetAccessibilityLabels(std::shared_ptr<const AccessibilityLabels>(new AccessibilityLabels(),
+                                                                                  [&](const AccessibilityLabels* labels)
+        {
+            releasedOn.store(GetCurrentThreadId(), std::memory_order_release);
+            delete labels;
+        }));
+        Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u, (name + ": the parse waits in an item").c_str());
+        static_cast<void>(scheduler->RunAll(Order::Fifo));
+        bool ran = false;
+        {
+            StepGate gate;
+            scheduler->onSubmit = [&]
+            {
+                if (std::exchange(ran, true))
+                    return; // once; the closure is not reset while it runs
+                const auto item = scheduler->submittedItems.back().lock();
+                gate.Hold();
+                scheduler->Start(item);
+                gate.WaitForSteps(1u); // the build runs on the worker
+                if (destroy)
+                    static_cast<void>(scene.panel->TakeChild(0u));
+                else
+                {
+                    editor->SetMarkdownAnalysisProfile(std::nullopt); // replaces the running builder: it is left to finish alone
+                    editor->SetAccessibilityLabels(nullptr);
+                }
+                Check(releasedOn.load(std::memory_order_acquire) == 0u, (name + ": the left build still holds the application's labels").c_str());
+                gate.Release();
+                worker.Wait();
+                item->Complete(); // inside Submit, on the owner thread
+            };
+            static_cast<void>(scene.Prepare());
+        }
+        Check(ran, (name + ": the build's Submit ran the application's code").c_str());
+        if (destroy)
+            scene.editors.clear();
+        worker.Run([&] { static_cast<void>(scheduler->Take(Order::Fifo)); }); // the scheduler lets the item go on its own thread
+        const DWORD thread = releasedOn.load(std::memory_order_acquire);
+        std::cout << "  W10.2 an item let go inside Submit (" << name << ") releases its object on "
+                  << (thread == GetCurrentThreadId() ? "the owner thread"
+                      : thread == worker.Id()        ? "the scheduler's thread"
+                                                     : "no thread")
+                  << '\n';
+        Check(thread == GetCurrentThreadId(), (name + ": an item let go and completed inside Submit releases its object on the owner thread").c_str());
+    }
+}
+
+// An edit made inside Submit after the item has run to its end: the application's Submit runs the item on its worker, held
+// after its last step, edits the editor (which asks the running item to stop: too late, its result is complete) and completes
+// it, all inside Submit. The completed result was made for the request the edit replaced: it is discarded, never used as the
+// current request's (no layout from it in that turn), and the view ends as cooperative preparation of the edited text.
+inline void TestEditInsideSubmitAfterItsItemRanToItsEnd()
+{
+    constexpr std::array<std::wstring_view, 1u> edits{L"x"};
+    const auto expected = CooperativeFrames(1u, edits);
+    for (const bool build : {false, true})
+    {
+        const std::string name = build ? "build" : "parse";
+        // The steps the item takes, measured on an identical scene.
+        size_t steps = 0u;
+        {
+            Worker worker;
+            auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+            EditorScene scene(1u, scheduler);
+            Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u, (name + ": calibration: the parse waits in an item").c_str());
+            if (build)
+            {
+                static_cast<void>(scheduler->RunAll(Order::Fifo));
+                Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u, (name + ": calibration: the build waits in an item").c_str());
+            }
+            StepGate gate;
+            auto items = scheduler->Take(Order::Fifo);
+            scheduler->Execute(items[0]);
+            steps = gate.Steps();
+            items[0]->Complete();
+        }
+        Check(steps != 0u, (name + ": the item takes steps").c_str());
+        Worker worker;
+        auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+        EditorScene scene(1u, scheduler);
+        if (build)
+        {
+            Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u, (name + ": the parse waits in an item").c_str());
+            static_cast<void>(scheduler->RunAll(Order::Fifo));
+        }
+        bool ran            = false;
+        uint64_t chunksLaid = 0u;
+        {
+            StepGate gate;
+            scheduler->onSubmit = [&]
+            {
+                if (std::exchange(ran, true))
+                    return; // once; the closure is not reset while it runs
+                const auto item = scheduler->submittedItems.back().lock();
+                gate.HoldAt(steps);
+                scheduler->Start(item);
+                gate.WaitForSteps(steps); // held after its last step: its result is complete
+                scene.Type(0u, edits[0]); // asks the running item to stop: too late
+                gate.Release();
+                worker.Wait();
+                item->Complete();
+            };
+            const DxUi::Detail::WorkCounterScope turn;
+            static_cast<void>(scene.Prepare());
+            chunksLaid = turn.Delta().rich.chunksLaid;
+        }
+        std::cout << "  W10.2 edit inside Submit after the " << name << " item ran to its end: " << chunksLaid << " chunks laid in that turn\n";
+        Check(ran, (name + ": the Submit ran the application's code").c_str());
+        Check(chunksLaid == 0u, (name + ": the stale result completed inside Submit is not used as the current request's").c_str());
+        static_cast<void>(scheduler->Take(Order::Fifo)); // the item completed inside Submit: the scheduler lets it go uncalled
+        scene.Settle(scheduler.get());
+        Check(DifferingPixels(Surface(scene.view), expected.back()) == 0u, (name + ": an edit inside Submit ends as cooperative preparation").c_str());
+    }
+}
+
+// A read-only Source view whose parse item runs while the application offers a syntax the view refuses: the adoption replaces
+// the running parser (the item is left to finish alone) and is refused, so the next parse numbers its nodes afresh, in source
+// order. A section typed before the collapsed one would take its old identity; the disclosure states kept for the old
+// numbering are dropped instead, as at a preparation start that replaces the parser.
+inline void TestRefusedAdoptionWhileAnItemRunsDropsDisclosureStates()
+{
+    namespace Rich = DxUi::RichText;
+    using Rich::SemanticRole;
+    const std::wstring text = L"<details open>\n<summary>Second</summary>\nText.\n</details>\n\n" + LongDocument(0u, 60u);
+    Worker worker;
+    auto scheduler = std::make_shared<TestScheduler>(Mode::Deferred, &worker);
+    EditorScene scene(1u, scheduler, false, {text});
+    auto* const editor     = scene.editors[0];
+    const auto disclosures = [&]
+    {
+        std::vector<bool> expanded;
+        if (const auto document = editor->GetAcknowledgedSemanticDocument(scene.view.Controls()))
+            for (const auto& element : document->Elements())
+                if (element.role == SemanticRole::Disclosure)
+                    expanded.push_back(element.disclosureExpanded);
+        return expanded;
+    };
+    scene.Settle(scheduler.get());
+    {
+        const auto document = editor->GetAcknowledgedSemanticDocument(scene.view.Controls());
+        Check(document != nullptr, "the Rich view builds its document");
+        const auto& elements = document->Elements();
+        const auto found     = std::ranges::find_if(elements, [](const auto& value) { return value.role == SemanticRole::Disclosure; });
+        Check(found != elements.end() && found->disclosureExpanded, "the disclosure starts open");
+        Check(editor->SetSemanticDisclosure(scene.view.Controls(), document, static_cast<size_t>(found - elements.begin()), false), "the user collapses it");
+    }
+    scene.Settle(scheduler.get());
+    Check(disclosures() == std::vector<bool>{false}, "the disclosure is collapsed");
+    // A section typed before it: its parse (the rest of it in an item) runs on the worker while the view becomes a read-only
+    // Source view, and the application offers that view a syntax it refuses.
+    // (Long enough that its parse needs more than the first slice.)
+    const std::wstring typed = L"<details open>\n<summary>First</summary>\nText.\n</details>\n\n" + LongDocument(1u, 40u);
+    Check(text.size() + typed.size() < 65536u, "the typed section keeps the document below the editor's cap");
+    scene.Type(0u, typed, 0u);
+    Check(scene.Prepare() == S_FALSE && scheduler->Held() == 1u, "the edit's parse waits in an item");
+    auto items = scheduler->Take(Order::Fifo);
+    {
+        StepGate gate;
+        gate.Hold();
+        scheduler->Start(items[0]);
+        gate.WaitForSteps(1u); // the parse runs on the worker
+        editor->SetReadOnly(true);
+        editor->SetViewMode(Rich::ViewMode::Source);
+        const auto primarySnapshot = editor->Snapshot();
+        // A syntax of other text: the view refuses it, after the adoption replaced the running parser.
+        Rich::Document other(L"Other text.\n");
+        Rich::MarkdownParser parser;
+        Check(parser.TryBegin(other.Snapshot(), 1u, Rich::MarkdownProfile::RichMarkdown, std::nullopt) == Rich::MarkdownResult::Success,
+              "the application begins a parse of other text");
+        for (size_t turn = 0u; parser.HasPendingPreparation(); ++turn)
+        {
+            Check(turn < kMaximumTurns, "the application's parse finishes");
+            static_cast<void>(parser.Advance(4096u));
+        }
+        Check(editor->TryAdoptReadOnlyMarkdownSyntax(primarySnapshot, parser.Published()) == S_FALSE, "the view refuses a syntax of other text");
+        gate.Release();
+        worker.Wait();
+    }
+    items[0]->Complete(); // late: the parser it held was replaced
+    items.clear();
+    scene.Settle(scheduler.get());
+    editor->SetViewMode(Rich::ViewMode::Rich);
+    scene.Settle(scheduler.get());
+    // The fresh parser numbers the sections in source order: the first section may take the identity the collapsed state names.
+    const auto states = disclosures();
+    std::cout << "  W10.2 disclosure after a refused adoption replaced a running parser:";
+    for (const bool open : states)
+        std::cout << (open ? " open" : " collapsed");
+    std::cout << '\n';
+    Check(states == std::vector<bool>{true, true},
+          "a refused adoption that replaced a running parser drops the disclosure states kept for the old numbering (no section collapses)");
+}
+
 // A read-only Source view that adopts the application's parse keeps the disclosure states of the Rich view across an adoption
 // after a partial change (a streaming append): adoption wraps the application's parse in a new document identity, but its node
-// identities are the application parser's and stay stable. Without a scheduler; the rule is the same with one.
+// identities are the application parser's, stable here because every adoption comes from that same parser. Without a
+// scheduler; the rule is the same with one.
 inline void TestDisclosureSurvivesAdoptionAfterPartialChange()
 {
     namespace Rich = DxUi::RichText;
@@ -2026,6 +2249,9 @@ inline void RunAll(std::wstring_view only = {})
         Entry{L"EditMidRequestRunsItsFirstSliceOnTheOwner", &TestEditMidRequestRunsItsFirstSliceOnTheOwner},
         Entry{L"CompletionDuringTheWalkIsNotSwallowed", &TestCompletionDuringTheWalkIsNotSwallowed},
         Entry{L"AbandonedItemReleasesItsWorkOnTheOwner", &TestAbandonedItemReleasesItsWorkOnTheOwner},
+        Entry{L"ItemLetGoInsideSubmitReleasesItsWorkOnTheOwner", &TestItemLetGoInsideSubmitReleasesItsWorkOnTheOwner},
+        Entry{L"EditInsideSubmitAfterItsItemRanToItsEnd", &TestEditInsideSubmitAfterItsItemRanToItsEnd},
+        Entry{L"RefusedAdoptionWhileAnItemRunsDropsDisclosureStates", &TestRefusedAdoptionWhileAnItemRunsDropsDisclosureStates},
         Entry{L"DisclosureSurvivesAdoptionAfterPartialChange", &TestDisclosureSurvivesAdoptionAfterPartialChange},
         Entry{L"SchedulerReplacedByAnotherWhileItemsAreAway", &TestSchedulerReplacedByAnotherWhileItemsAreAway},
         Entry{L"EditorMovedToAnotherHostWhileAnItemIsAway", &TestEditorMovedToAnotherHostWhileAnItemIsAway},
