@@ -437,6 +437,12 @@ void MotionValue::SetToken(MotionToken token, uint64_t nowUs) noexcept
         _token = static_cast<uint16_t>(token);
         return;
     }
+    // A restart at this instant: the same restart under the new token (from the state before it, with no velocity).
+    if ((_flags & kRestarted) != 0u && nowUs <= _t0Us)
+    {
+        Restart(_target, nowUs, MotionPolicy{false}, token);
+        return;
+    }
     const float finalValue   = landedNow ? _target : FinalValue(current);
     bool fromTimed           = false;
     const MotionSample state = StateAt(nowUs, current, false, fromTimed);
@@ -1026,15 +1032,10 @@ bool IsFiniteColor(const MotionRgba& color) noexcept
     return std::isfinite(color.r) && std::isfinite(color.g) && std::isfinite(color.b) && std::isfinite(color.a);
 }
 
-namespace
-{
-// A token whose curve the four channels must run together: a loop, a repeat, an alternation or steps. A channel carrying
-// velocity into such a token would take a Hermite segment that lands while its siblings loop or step.
-[[nodiscard]] bool RunsAsWhole(const MotionSpec& spec) noexcept
+bool MotionRunsAsWhole(const MotionSpec& spec) noexcept
 {
     return ! spec.IsSpring() && (spec.easing == MotionEasing::Steps || spec.repeatCount != 1u || spec.alternate);
 }
-} // namespace
 
 MotionColor::MotionColor(const MotionRgba& value, MotionToken token) noexcept
 {
@@ -1120,7 +1121,7 @@ void MotionColor::Retarget(const MotionRgba& target, MotionToken token, uint64_t
     // In flight the color keeps its space: each channel retargets from its own value and velocity (continuous; a second
     // retarget at the same instant acts on the state before the first, MotionValue's same-instant rule).
     const MotionRgba goal = ToChannelsUnclamped(target, _space);
-    const bool whole      = RunsAsWhole(GetMotionSpec(token));
+    const bool whole      = MotionRunsAsWhole(GetMotionSpec(token));
     for (size_t index = 0u; index < _channels.size(); ++index)
     {
         if (whole)
