@@ -1852,7 +1852,7 @@ Class-diagram direction follows the written relationship order. For `classDiagra
 The marker does not reverse the diagram. A leading triangle or diamond shortens its own connector end and
 keeps the opposite node connected. Pipeline flowcharts align independent inputs near their shared
 successor and give fan-in separate box attachments. A short unobstructed link uses a straight path when both
-faces allow it. Longer links use the shortest available port corridor. Dense joins reserve separate ports, routing
+faces allow it. Longer links use the shortest available port corridor. Dense labeled joins reserve separate ports, routing
 channels and label space. An unobstructed solid crossing can display a small bridge over a break in the other line.
 State diagrams use a compact dot for entry and a ringed dot for exit.
 The rich editor fits admitted diagrams proportionately to the text column and keeps their editable source.

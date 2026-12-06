@@ -124,7 +124,7 @@ struct NativeFlowchartLayout::Preparation
     std::array<int, Nodes> mindSide{};
     std::array<double, 16u> groupColumnWidth{};
     std::array<bool, Nodes> ranked{};
-    std::array<bool, Nodes> denseRanks{};
+    std::array<bool, Nodes> denseRanks{}, labeledRanks{};
     std::array<double, Nodes> denseLabelHeight{}, denseLabelFallback{}, denseArrivalDepth{};
     std::array<std::size_t, Nodes> denseArrivals{};
     std::array<double, Edges> denseLabelOffset{};
@@ -911,6 +911,9 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == graph->edges.size())
         {
+            if (graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() && ! hasNotes && ! hasCardinality)
+                for (std::size_t row = 0u; ! hasDenseRoutes && row < graph->nodes.size(); ++row)
+                    hasDenseRoutes = denseRanks[row] && labeledRanks[row];
             if ((compactRouting || hasDenseRoutes) && ! relationshipAttachments)
                 for (std::size_t node = 0u; node < graph->nodes.size(); ++node)
                     if (incoming[node] > 1u || outgoing[node] > 1u)
@@ -923,14 +926,14 @@ struct NativeFlowchartLayout::Preparation
         }
         const auto index = cursor++;
         const auto& edge = graph->edges[index];
-        // Mixing fan-out and fan-in needs distinct channels between these ranks.
-        // Plain flowchart faces can take independent ports in the interior band.
-        if (edge.relation != FlowchartRelation::Note && plan->edges[index].route == FlowchartRoute::Forward && rank[edge.to] == rank[edge.from] + 1u &&
-            outgoing[edge.from] > 1u && incoming[edge.to] > 1u)
+        if (edge.relation == FlowchartRelation::Note || plan->edges[index].route != FlowchartRoute::Forward || rank[edge.to] != rank[edge.from] + 1u)
+            return;
+        const auto row    = rank[edge.from];
+        labeledRanks[row] = labeledRanks[row] || ! edge.label.empty();
+        if (outgoing[edge.from] > 1u && incoming[edge.to] > 1u)
         {
-            denseRanks[rank[edge.from]] = true;
-            hasDenseRoutes              = graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() && ! hasNotes && ! hasCardinality;
-            compactRouting              = false;
+            denseRanks[row] = true;
+            compactRouting  = false;
         }
     }
     void Ports()
@@ -944,8 +947,16 @@ struct NativeFlowchartLayout::Preparation
         const auto& edge = graph->edges[index];
         if (edge.relation == FlowchartRelation::Note)
             return;
-        const auto back = plan->edges[index].route == FlowchartRoute::Back;
-        if (relationshipAttachments)
+        auto& placed        = plan->edges[index];
+        const auto back     = placed.route == FlowchartRoute::Back;
+        const auto parallel = std::ranges::count_if(graph->edges, [&](const auto& other) { return other.from == edge.from && other.to == edge.to; }) > 1;
+        const auto row      = rank[edge.from];
+        const bool adjacent = ! parallel && graph->groups.empty() && ! hasNotes && placed.route == FlowchartRoute::Forward && rank[edge.to] == row + 1u;
+        // Use the separate approach lanes where a dense rank needs room for labels.
+        // Unlabeled joins keep the existing direct corridors and rank ordering.
+        placed.separateCrossings = adjacent && hasDenseRoutes && denseRanks[row] && labeledRanks[row] && FlatAttachmentSide(graph->nodes[edge.from].shape) &&
+                                   FlatAttachmentSide(graph->nodes[edge.to].shape);
+        if (relationshipAttachments && (compactRouting || hasCardinality || placed.separateCrossings))
         {
             const auto reserve = [&](std::size_t node, std::size_t side, FlowchartSize label)
             {
@@ -962,14 +973,7 @@ struct NativeFlowchartLayout::Preparation
             if (hasCardinality || FlatAttachmentSide(graph->nodes[edge.to].shape))
                 relationshipAttachments->to[index] = reserve(edge.to, back ? 1u : 0u, toCardinalities[index]);
         }
-        const auto parallel = std::ranges::count_if(graph->edges, [&](const auto& other) { return other.from == edge.from && other.to == edge.to; }) > 1;
-        const auto row      = rank[edge.from];
-        const bool adjacent =
-            ! parallel && graph->groups.empty() && ! hasNotes && plan->edges[index].route == FlowchartRoute::Forward && rank[edge.to] == row + 1u;
-        auto& placed             = plan->edges[index];
-        placed.separateCrossings = adjacent && hasDenseRoutes && denseRanks[row] && FlatAttachmentSide(graph->nodes[edge.from].shape) &&
-                                   FlatAttachmentSide(graph->nodes[edge.to].shape);
-        direct[index]            = alignedPairs || (adjacent && (placed.separateCrossings || edge.label.empty() || ! denseRanks[row]));
+        direct[index] = alignedPairs || (adjacent && (placed.separateCrossings || edge.label.empty() || ! denseRanks[row]));
         if (placed.separateCrossings)
         {
             startPort[index]       = ++after[row];
@@ -1332,7 +1336,9 @@ struct NativeFlowchartLayout::Preparation
                 return node.bounds.x + node.bounds.width / 2.0;
             const auto& side = relationshipAttachments->sides[nodeIndex][sideIndex];
             auto offset      = source ? relationshipAttachments->from[index] : relationshipAttachments->to[index];
-            if (side.count > 1u && graph->family == NativeDiagramFamily::Flowchart)
+            if (offset == 0.0)
+                return node.bounds.x + node.bounds.width / 2.0;
+            if (side.count > 1u && (compactRouting || placed.separateCrossings))
             {
                 const auto opposite = source ? edge.to : edge.from;
                 const auto center   = [&](std::size_t nodeId)
@@ -1343,9 +1349,11 @@ struct NativeFlowchartLayout::Preparation
                 std::size_t preceding{};
                 for (std::size_t other = 0u; other < graph->edges.size(); ++other)
                 {
-                    const auto& candidate = graph->edges[other];
-                    const bool otherBack  = plan->edges[other].route == FlowchartRoute::Back;
-                    if ((source ? candidate.from : candidate.to) != nodeIndex || (source ? (otherBack ? 0u : 1u) : (otherBack ? 1u : 0u)) != sideIndex)
+                    const auto& candidate      = graph->edges[other];
+                    const bool otherBack       = plan->edges[other].route == FlowchartRoute::Back;
+                    const auto candidateOffset = source ? relationshipAttachments->from[other] : relationshipAttachments->to[other];
+                    if (candidateOffset == 0.0 || (source ? candidate.from : candidate.to) != nodeIndex ||
+                        (source ? (otherBack ? 0u : 1u) : (otherBack ? 1u : 0u)) != sideIndex)
                         continue;
                     const auto target = source ? candidate.to : candidate.from;
                     if (center(target) < center(opposite) || (center(target) == center(opposite) && other < index))

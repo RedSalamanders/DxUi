@@ -3499,7 +3499,7 @@ source, selection, revision, command history or accessibility text. Marker metri
 
 Adjacent labeled flowchart/ER/class ranks without groups, notes or parallel links reserve measured label and
 cardinality space along the graph's major axis, plus measured cross-axis clearance between sibling boxes so
-branch labels have separate room. Dense ungrouped flowcharts with flat-sided endpoints keep distinct
+branch labels have separate room. Dense labeled ranks in ungrouped flowcharts with flat-sided endpoints keep distinct
 ports and separate departure, arrival, and label space in the inter-rank corridor. A proper solid-line
 crossing with clearance can use a bridge and a gap in the underlying line, in the same prepared geometry
 used for display and export. Wider labels expand LR/RL separation and taller labels expand TB/BT
