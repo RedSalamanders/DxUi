@@ -593,6 +593,27 @@ enum class PointerDevice : uint8_t
 // PointerEvent::device with it.
 [[nodiscard]] PointerDevice PointerDeviceFromMessageExtraInfo(LPARAM extraInfo) noexcept;
 
+// The pointer behind the event a control handles, the same in both hosts (API revision 6): ControlHost::GetPointerDetails
+// while the event is handled, and EmbeddedHost::DispatchPointer's PointerEvent::pointer. A native host fills it from
+// WM_POINTER for a touch or pen contact and reports the mouse as { Mouse, 0 }.
+struct PointerDetails
+{
+    PointerDevice device = PointerDevice::Mouse;
+    // The contact's identity while it lasts: Windows' pointer id of a touch or pen contact, 0 for the mouse. Two contacts
+    // down at once have different ids, and each keeps its own captured control.
+    uint32_t id = 0u;
+    // Pen pressure from 0 to 1: Windows' 0..1024 divided by 1024, which is exact. 0 when the device reports none.
+    float pressure = 0.0f;
+    // Pen tilt from -90 to 90 degrees along x (positive to the right) and y (positive toward the user); 0 when not reported.
+    float tiltXDegrees = 0.0f;
+    float tiltYDegrees = 0.0f;
+    // The digitizer's palm-rejection hint (POINTER_FLAG_CONFIDENCE): set when it reports the contact as intended. The mouse
+    // and a contact whose device reports no such hint read true.
+    bool confident = true;
+    bool barrel    = false; // the pen's barrel button is pressed (a native host routes the contact as the right button)
+    bool inverted  = false; // the pen's eraser end
+};
+
 enum class Density : uint8_t
 {
     Standard,
@@ -7315,8 +7336,11 @@ public:
     [[nodiscard]] POINT DipPointToScreenPoint(D2D1_POINT_2F pointDip) const noexcept;
     [[nodiscard]] InputModality GetInputModality() const noexcept;
     // The device of the pointer event being handled, kept until the next one: the window host reads it from each mouse
-    // message, an embedded host from PointerEvent::device.
+    // message or touch and pen WM_POINTER message, an embedded host from PointerEvent::pointer. GetPointerDetails().device.
     [[nodiscard]] PointerDevice GetPointerDevice() const noexcept;
+    // The pointer of the event being handled, kept until the next one: its device, contact identity, pen pressure, tilt and
+    // flags (API revision 6).
+    [[nodiscard]] const PointerDetails& GetPointerDetails() const noexcept;
     [[nodiscard]] bool IsKeyboardFocusVisible() const noexcept;
     [[nodiscard]] PresentationMode GetPresentationMode() const noexcept
     {
@@ -7583,6 +7607,7 @@ private:
     friend struct EmbeddedAccessibilityAccess;
     friend struct RetainedCacheAccess;
     friend class TransitionBrushScope;
+    friend struct PointerContactAccess; // library-internal (src/Controls/DxUi.PointerContacts.h): W5.8 contact state; not API
     struct InitialRootChildBatchFrame final
     {
         Panel* root                  = nullptr;
@@ -7982,6 +8007,64 @@ private:
     void UpdateModifierStateForKey(UINT virtualKey, bool keyDown, bool systemKey) noexcept;
     void SetInputModality(InputModality modality) noexcept;
     void SetPointerDevice(PointerDevice device) noexcept;
+    void SetPointerDetails(const PointerDetails& details) noexcept;
+    // W5.8 pointer input (UI_InputAndAccessibility.md, "Touch and pen contacts"). Native: a client WM_POINTER* message of a
+    // touch or pen contact, translated in place into the mouse message its primary contact stands for (`msg`, `wp`, `lp`
+    // rewritten) or handled here whole; returns false to leave the message to the application and DefWindowProc.
+    struct PointerContacts;
+    struct PointerContactsDeleter
+    {
+        void operator()(PointerContacts* contacts) const noexcept;
+    };
+    // A contact's role, from its first event to its end.
+    enum class ContactRole : uint8_t
+    {
+        Primary,   // the existing mouse path, with the contact's details
+        Secondary, // its own capture: DispatchSecondaryContact
+        Rejected,  // palm rejection or no room: never dispatched
+    };
+    enum class ContactEvent : uint8_t
+    {
+        Down,
+        Move,
+        Up,
+        Cancel, // canceled by Windows (palm), capture taken by another window, or the application's Cancel
+        Leave,
+    };
+    struct ContactRoute
+    {
+        ContactRole role = ContactRole::Primary;
+        bool tracked     = false; // false: a contact the host does not know (no Down seen), routed as the mouse was
+    };
+    enum class PointerMessageRoute : uint8_t
+    {
+        NotOurs,  // the mouse, a touchpad, an unreadable pointer: Windows' as before
+        Consumed, // handled here whole; nothing left to dispatch
+        Mouse,    // rewritten into the primary contact's mouse message: dispatch it as such, then FinishPointerContact
+    };
+    struct PointerMessagePlan
+    {
+        PointerMessageRoute route = PointerMessageRoute::NotOurs;
+        PointerDetails details{};
+        std::optional<ContactEvent> finish; // the contact event to finish after the rewritten message is handled
+    };
+    [[nodiscard]] PointerMessagePlan RoutePointerMessage(UINT& msg, WPARAM& wp, LPARAM& lp) noexcept;
+    // The role of contact `details.id` for `event`; Down (and a hovering pen's first move, `inContact` false) starts tracking.
+    [[nodiscard]] ContactRoute TrackPointerContact(const PointerDetails& details, ContactEvent event, bool inContact, D2D1_POINT_2F pointDip) noexcept;
+    // After the contact's Up, Cancel or Leave was dispatched: a pen's Up leaves it hovering, anything else forgets it.
+    void FinishPointerContact(uint32_t id, ContactEvent event) noexcept;
+    // A secondary contact's event: its own captured control receives it, swapped into the capture for the callback.
+    bool DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
+    // Ends every tracked contact; live secondary captures get OnCaptureLost when `notify`.
+    void ResetPointerContacts(bool notify) noexcept;
+    // Secondary captures whose control left the tree or stopped being interactive: canceled (PruneStaleInteractionState).
+    void PruneContactCaptures() noexcept;
+    [[nodiscard]] bool IsDispatchingPointerContact() const noexcept;
+    // Native long press of a primary touch or pen contact: the press becomes a secondary-button click (W5.8).
+    void ArmPointerHold(uint32_t id) noexcept;
+    void CancelPointerHold() noexcept;
+    void OnPointerHoldDue() noexcept;
+    static void CALLBACK PointerHoldTimerProc(HWND hwnd, UINT message, UINT_PTR timerId, DWORD time) noexcept;
     [[nodiscard]] D2D1_POINT_2F PointFromLParam(LPARAM lp) const noexcept;
     [[nodiscard]] UINT GetModifierState() const noexcept;
     // Frame schedule (W3.1; Specs/Rendering/Rendering_Win32Host.md, "Frame schedule").
@@ -8542,9 +8625,9 @@ private:
     // pointerMovePending is set), and what the trace reports of the moves it stands for.
     struct PendingPointerMove final
     {
-        WPARAM wParam         = 0u;
-        LPARAM lParam         = 0;
-        PointerDevice device  = PointerDevice::Mouse;
+        WPARAM wParam = 0u;
+        LPARAM lParam = 0;
+        PointerDetails pointer{};
         uint64_t firstInput   = 0u; // trace input numbers of the first and the latest move it absorbed (0: nothing listened)
         uint64_t lastInput    = 0u;
         uint64_t firstArrival = 0u; // and their arrival times, QueryPerformanceCounter ticks (0: nothing listened)
@@ -8564,9 +8647,21 @@ private:
     std::shared_ptr<const std::function<bool(bool reverse)>> _onTabBoundary;
     std::shared_ptr<const std::function<bool()>> _onEscape;
     std::shared_ptr<const std::function<void(Control* control)>> _onFocusChanged;
-    UINT _modifierState                = 0u;
-    InputModality _inputModality       = InputModality::Pointer;
-    PointerDevice _pointerDevice       = PointerDevice::Mouse;
+    UINT _modifierState          = 0u;
+    InputModality _inputModality = InputModality::Pointer;
+    PointerDetails _pointerDetails{};
+    // W5.8: touch and pen contacts being tracked (allocated at the first contact), which one is being dispatched, and the
+    // native long-press timer of the primary contact.
+    std::unique_ptr<PointerContacts, PointerContactsDeleter> _pointerContacts;
+    enum class ContactDispatch : uint8_t
+    {
+        None,
+        Primary,     // a primary contact's mouse message is being handled
+        PrimaryNext, // the next HandleMessage is a primary contact's mouse message the host made itself (a long press)
+        Secondary,   // a secondary contact's control is being called with that contact's capture
+    };
+    ContactDispatch _contactDispatch   = ContactDispatch::None;
+    UINT_PTR _pointerHoldTimerId       = 0u;
     PresentationMode _presentationMode = PresentationMode::HwndSwapChain;
     bool _batchInitialRootChildren     = false;
     bool _smokeOverlayVisible          = false;

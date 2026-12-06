@@ -63,9 +63,14 @@ struct PointerEvent
     float yPixels        = 0;
     UINT modifiers       = 0;
     float wheelDelta     = 0;
-    // The contact's device; a touch drag shows touch feedback (PointerDeviceFromMessageExtraInfo for mouse messages).
-    PointerDevice device = PointerDevice::Mouse;
+    // The pointer, as controls read it from ControlHost::GetPointerDetails (API revision 6; it replaced PointerDevice device,
+    // which is now pointer.device). For a mouse message fill only pointer.device
+    // (PointerDeviceFromMessageExtraInfo). For WM_POINTER input give each touch or pen contact its pointer id, so two contacts
+    // down at once keep separate capture, and its pen pressure and tilt; Cancel or Leave with that id ends that contact only.
+    PointerDetails pointer{};
 };
+// Header capability: PointerEvent carries PointerDetails (pointer identity, device, pen pressure and tilt; API revision 6).
+#define DXUI_HAS_POINTER_DETAILS 1
 // Owned snapshot for an application-side text service; never pass this C++ record across a plugin ABI.
 // The revision belongs to this EmbeddedHost instance and is invalidated by any view change.
 struct EmbeddedTextInputSnapshot
@@ -316,7 +321,8 @@ private:
     bool DispatchKeyImpl(UINT virtualKey, bool down, UINT modifiers, EmbeddedKeyDispatchReceipt* receipt) noexcept;
     // traceFrameReason names why, for the trace provider (src/Support/Trace.h, FrameReason).
     void RequestPreparation(uint8_t traceFrameReason) noexcept;
-    void CancelPointer(bool clearPendingDoubleClick = true) noexcept;
+    // allContacts false: a primary touch or pen contact's own Cancel, which leaves the other contacts' gestures alone (W5.8).
+    void CancelPointer(bool clearPendingDoubleClick = true, bool allContacts = true) noexcept;
     // A drag may continue across a bounds revision while its control is still in the tree and it and every ancestor
     // are enabled and visible. Hiding or disabling it or an ancestor, removing it, or resizing the view still cancels.
     [[nodiscard]] bool CapturedDragContinues() const noexcept;

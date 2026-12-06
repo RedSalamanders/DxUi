@@ -36,6 +36,7 @@
 #include <windowsx.h>
 
 #include "DxUi.FramePacer.h"
+#include "DxUi.PointerContacts.h"
 #include "DxUi.Typography.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support/AnimationDispatcher.h"
@@ -1642,6 +1643,12 @@ bool PressStillOwnsPointer(const ControlHost& host, bool rightButton) noexcept
     {
         return false;
     }
+    // A touch or pen contact the host handles as WM_POINTER (W5.8) sets no mouse button state; Windows keeps the contact's
+    // messages coming to this window until it lifts, as the mouse capture would.
+    if (PointerContactAccess::DispatchingContact(host))
+    {
+        return true;
+    }
     // The thread's button state advances as its loops read pointer messages. Either button covers swapped buttons.
     return ! rightButton || GetKeyState(VK_RBUTTON) < 0 || GetKeyState(VK_LBUTTON) < 0;
 }
@@ -1922,6 +1929,7 @@ void ControlHost::AbandonRetainedControlObserversForProcessExit() noexcept
     // transition. Clear every non-owning observer before ReleaseCapture or TSF can
     // synchronously re-enter the host and before any retained-tree membership walk.
     ClearPendingPointerDoubleClick();
+    ResetPointerContacts(false);
     _capturedControl = nullptr;
     _hoveredControl  = nullptr;
     _focusedControl  = nullptr;
@@ -3838,8 +3846,9 @@ void ControlHost::CaptureMouse(Control* control) noexcept
     _capturedControl = control;
     _capturedBounds  = control ? control->GetBounds() : D2D1_RECT_F{};
     // Some controls capture during their own mouse-down handling; avoid a
-    // redundant SetCapture that can immediately re-enter capture-lost cleanup.
-    if (_hwnd && GetCapture() != _hwnd)
+    // redundant SetCapture that can immediately re-enter capture-lost cleanup. A secondary touch or pen contact's capture is
+    // its own (W5.8): Windows already delivers its messages here, and the mouse capture belongs to the primary gesture.
+    if (_hwnd && GetCapture() != _hwnd && _contactDispatch != ContactDispatch::Secondary)
     {
         SetCapture(_hwnd);
     }
@@ -3862,7 +3871,7 @@ void ControlHost::ReleaseMouseCapture() noexcept
 {
     ++_captureRequestRevision;
     _capturedControl = nullptr;
-    if (_hwnd && GetCapture() == _hwnd)
+    if (_hwnd && GetCapture() == _hwnd && _contactDispatch != ContactDispatch::Secondary)
     {
         ReleaseCapture();
     }
@@ -4036,7 +4045,12 @@ InputModality ControlHost::GetInputModality() const noexcept
 
 PointerDevice ControlHost::GetPointerDevice() const noexcept
 {
-    return _pointerDevice;
+    return _pointerDetails.device;
+}
+
+const PointerDetails& ControlHost::GetPointerDetails() const noexcept
+{
+    return _pointerDetails;
 }
 
 bool ControlHost::IsKeyboardFocusVisible() const noexcept
@@ -5060,6 +5074,43 @@ try
     }
     const uint64_t attachment = _nativeAttachmentRevision;
     const NativeHostCall hostCall(*this);
+    // W5.8: a touch or pen contact's client WM_POINTER* message is this host's (UI_InputAndAccessibility.md, "Touch and pen
+    // contacts"): handled here, so DefWindowProc never promotes it to mouse messages. The primary contact's message becomes
+    // the mouse message promotion would have produced and runs the mouse path below with the contact's details; a secondary
+    // contact, a rejected one and an ending are handled whole. The mouse, a touchpad and non-client messages stay Windows'.
+    PointerMessagePlan pointerPlan;
+    bool contactFrame                   = false;
+    const ContactDispatch outerDispatch = _contactDispatch;
+    if (msg >= WM_POINTERUPDATE && msg <= WM_POINTERCAPTURECHANGED)
+    {
+        pointerPlan = RoutePointerMessage(msg, wp, lp);
+        if (pointerPlan.route == PointerMessageRoute::Consumed)
+        {
+            handled = true;
+            if (hostCall.IsAlive())
+                EndPointerHitEvent();
+            return 0;
+        }
+        contactFrame = pointerPlan.route == PointerMessageRoute::Mouse;
+        if (contactFrame)
+            _contactDispatch = ContactDispatch::Primary;
+    }
+    else if (_contactDispatch == ContactDispatch::PrimaryNext)
+    {
+        contactFrame     = true;
+        _contactDispatch = ContactDispatch::Primary;
+    }
+    const auto endContactFrame = wil::scope_exit([&]() noexcept
+    {
+        // The pointer message is the host's whatever the mouse path did with it: DefWindowProc must never promote it.
+        if (pointerPlan.route == PointerMessageRoute::Mouse)
+            handled = true;
+        if (! contactFrame || ! hostCall.IsAlive())
+            return;
+        _contactDispatch = outerDispatch == ContactDispatch::PrimaryNext ? ContactDispatch::None : outerDispatch;
+        if (pointerPlan.finish)
+            FinishPointerContact(pointerPlan.details.id, *pointerPlan.finish);
+    });
     if (Detail::Trace::Listening()) [[unlikely]]
         TraceWindowHostInput(_trace, msg);
     // W3.7: whether a handler of this host is pumping messages (a pending move then never renders its owed frame from here).
@@ -5183,8 +5234,17 @@ try
     if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)
     {
         // A touch or pen contact promoted to this mouse message says so in the extra information of the message being
-        // handled now, and the control that handles it reads the device from the host.
-        SetPointerDevice(PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo()));
+        // handled now, and the control that handles it reads the device from the host. A contact this host handles as
+        // WM_POINTER (W5.8) brings its own details; a promoted message (another window's contact, or Windows' own) is counted.
+        if (pointerPlan.route == PointerMessageRoute::Mouse)
+            SetPointerDetails(pointerPlan.details);
+        else if (! contactFrame)
+        {
+            const PointerDevice device = PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo());
+            if (device != PointerDevice::Mouse)
+                ++Detail::Work().frame.promotedMouseMessages;
+            SetPointerDevice(device);
+        }
     }
 
     LRESULT accessibilityResult = 0;
@@ -5551,11 +5611,15 @@ try
             const auto point = D2D1::Point2F(PixelsToDip(static_cast<float>(client.x)), PixelsToDip(static_cast<float>(client.y)));
             if (HandleTooltipInspectionPointer(msg, point))
                 return 0;
-            TRACKMOUSEEVENT tme{};
-            tme.cbSize    = sizeof(tme);
-            tme.dwFlags   = TME_LEAVE | (nonClient ? TME_NONCLIENT : 0u);
-            tme.hwndTrack = hwnd;
-            TrackMouseEvent(&tme);
+            // A touch or pen contact (W5.8) does not move the cursor: its WM_POINTERLEAVE ends its hover, not the mouse's leave.
+            if (! contactFrame)
+            {
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize    = sizeof(tme);
+                tme.dwFlags   = TME_LEAVE | (nonClient ? TME_NONCLIENT : 0u);
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&tme);
+            }
             if (nonClient)
             {
                 ++_pointerMoveRevision;
@@ -8472,11 +8536,11 @@ bool ControlHost::DeferPointerMove(WPARAM wParam, LPARAM lParam) noexcept
             return false;
     }
     ++Detail::Work().frame.pointerMovesCoalesced;
-    auto& pending  = _pendingPointerMove;
-    pending.wParam = wParam;
-    pending.lParam = lParam;
-    pending.device = _pointerDevice;
-    pending.moves  = merging ? pending.moves + 1u : 1u;
+    auto& pending   = _pendingPointerMove;
+    pending.wParam  = wParam;
+    pending.lParam  = lParam;
+    pending.pointer = _pointerDetails;
+    pending.moves   = merging ? pending.moves + 1u : 1u;
     // The latest move's event replaces a merged one's: the dispatch is at the latest point.
     pending.hit = std::move(eventHit);
     if (Detail::Trace::Listening()) [[unlikely]]
@@ -8534,9 +8598,9 @@ void ControlHost::FlushPendingPointerMove() noexcept
     _framePacer->pointerMovePending = false;
     _framePacer->pointerFlushPosted = false;
     // The move's own device while it is dispatched; then the device of the message being handled, if any, again.
-    const uint64_t attachment   = _nativeAttachmentRevision;
-    const PointerDevice current = _pointerDevice;
-    SetPointerDevice(move.device);
+    const uint64_t attachment    = _nativeAttachmentRevision;
+    const PointerDetails current = _pointerDetails;
+    SetPointerDetails(move.pointer);
     // W2.9: the move is dispatched in its own pointer event, with the hit result its cursor query left (none when it had no
     // cursor query: an event of its own); then the event of the message being handled, if any, again.
     const bool outerEventOpen     = _pointerHitEventOpen;
@@ -8546,7 +8610,7 @@ void ControlHost::FlushPendingPointerMove() noexcept
     DispatchPointerMove(move.wParam, move.lParam, move.firstInput, move.lastInput, move.firstArrival, move.lastArrival, move.moves);
     if (hostCall.IsAlive() && IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment)
     {
-        SetPointerDevice(current);
+        SetPointerDetails(current);
         _pointerHitEventOpen = outerEventOpen;
         _pointerHitCache     = outerEventOpen ? std::move(outerEventHit) : PointerHitCache{};
     }
@@ -10403,7 +10467,7 @@ void ControlHost::CancelCapturedControlInteraction() noexcept
 
     const std::weak_ptr<int> lifetime = captured->GetLifetimeToken();
     _capturedControl                  = nullptr;
-    if (_hwnd && GetCapture() == _hwnd)
+    if (_hwnd && GetCapture() == _hwnd && _contactDispatch != ContactDispatch::Secondary)
     {
         // Re-enters HandleMessage with no captured control; this method owns the one cancellation callback.
         ReleaseCapture();
@@ -10469,11 +10533,12 @@ void ControlHost::PruneStaleInteractionState(MessagePrunePass* pass) noexcept
     {
         _capturedControl = nullptr;
         prunedCapture    = true;
-        if (_hwnd && GetCapture() == _hwnd)
+        if (_hwnd && GetCapture() == _hwnd && _contactDispatch != ContactDispatch::Secondary)
         {
             ReleaseCapture();
         }
     }
+    PruneContactCaptures();
 
     const ControlInteractionState hoveredState = classifyInteractionState(_hoveredControl, MessagePruneObserverIndex::Hover);
     if (_hoveredControl && ! hoveredState.effectivelyInteractive)
@@ -10582,6 +10647,9 @@ void ControlHost::ResetRootInteractionState() noexcept
     }
     if (Control* const live = RevalidateDispatchedControl(focusedLifetime, _root.get(), focused); live && live != _focusedControl)
         NotifyControlFocusChanged(live, false);
+    // W5.8: every touch and pen contact ends with the interaction state; a secondary contact's control still in the tree
+    // loses its capture as the primary's does, and the contacts' later messages are consumed.
+    ResetPointerContacts(true);
 }
 
 void ControlHost::AdvanceHitRevision() noexcept
@@ -10951,7 +11019,602 @@ void ControlHost::SetInputModality(InputModality modality) noexcept
 
 void ControlHost::SetPointerDevice(PointerDevice device) noexcept
 {
-    _pointerDevice = device;
+    _pointerDetails = PointerDetails{.device = device};
+}
+
+void ControlHost::SetPointerDetails(const PointerDetails& details) noexcept
+{
+    _pointerDetails = details;
+}
+
+// W5.8 pointer input (UI_InputAndAccessibility.md, "Touch and pen contacts").
+namespace Detail
+{
+namespace
+{
+struct PointerSampleOverride final
+{
+    PointerSampleReader reader = nullptr;
+    void* context              = nullptr;
+};
+thread_local constinit PointerSampleOverride t_pointerSampleOverride{};
+} // namespace
+
+bool ReadPointerSample(UINT32 pointerId, PointerSample& sample) noexcept
+{
+    sample = PointerSample{};
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_pointerSampleOverride.reader)
+        return t_pointerSampleOverride.reader(t_pointerSampleOverride.context, pointerId, sample);
+#endif
+    if (GetPointerType(pointerId, &sample.type) == FALSE)
+        return false;
+    if (sample.type == PT_PEN)
+    {
+        if (GetPointerPenInfo(pointerId, &sample.pen) == FALSE)
+            return false;
+        sample.info = sample.pen.pointerInfo;
+        return true;
+    }
+    return GetPointerInfo(pointerId, &sample.info) != FALSE;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void SetPointerSampleReaderForTest(PointerSampleReader reader, void* context) noexcept
+{
+    t_pointerSampleOverride = PointerSampleOverride{reader, reader ? context : nullptr};
+}
+#endif
+
+PointerDetails PointerDetailsFromSample(const PointerSample& sample) noexcept
+{
+    PointerDetails details;
+    details.device = sample.type == PT_PEN ? PointerDevice::Pen : PointerDevice::Touch;
+    details.id     = sample.info.pointerId;
+    if (sample.type == PT_PEN)
+    {
+        // Pressure is 0..1024: dividing by a power of two keeps every value exact.
+        if ((sample.pen.penMask & PEN_MASK_PRESSURE) != 0u)
+            details.pressure = static_cast<float>((std::min)(sample.pen.pressure, UINT32{1024u})) / 1024.0f;
+        if ((sample.pen.penMask & PEN_MASK_TILT_X) != 0u)
+            details.tiltXDegrees = static_cast<float>(sample.pen.tiltX);
+        if ((sample.pen.penMask & PEN_MASK_TILT_Y) != 0u)
+            details.tiltYDegrees = static_cast<float>(sample.pen.tiltY);
+        details.barrel   = (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
+        details.inverted = (sample.pen.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0u;
+    }
+    else
+        details.confident = (sample.info.pointerFlags & POINTER_FLAG_CONFIDENCE) != 0u;
+    return details;
+}
+} // namespace Detail
+
+void ControlHost::PointerContactsDeleter::operator()(PointerContacts* contacts) const noexcept
+{
+    delete contacts;
+}
+
+bool ControlHost::IsDispatchingPointerContact() const noexcept
+{
+    return _contactDispatch != ContactDispatch::None;
+}
+
+ControlHost::ContactRoute ControlHost::TrackPointerContact(const PointerDetails& details, ContactEvent event, bool inContact, D2D1_POINT_2F pointDip) noexcept
+{
+    using Contact    = PointerContacts::Contact;
+    Contact* contact = _pointerContacts ? _pointerContacts->Find(details.id) : nullptr;
+    if (contact)
+    {
+        contact->details = details;
+        if (event == ContactEvent::Down && contact->phase == Contact::Phase::InRange)
+        {
+            contact->phase    = Contact::Phase::Pressed;
+            contact->pressDip = pointDip;
+        }
+        return ContactRoute{contact->role, true};
+    }
+    // Tracking starts at a press, or at a hovering pen's first move (a pen in range rejects touch: palm rejection).
+    const bool starts = event == ContactEvent::Down || (event == ContactEvent::Move && ! inContact && details.device == PointerDevice::Pen);
+    if (! starts)
+        return ContactRoute{ContactRole::Primary, false};
+    if (! _pointerContacts)
+    {
+        _pointerContacts.reset(new (std::nothrow) PointerContacts());
+        if (! _pointerContacts)
+            return ContactRoute{ContactRole::Rejected, false};
+    }
+    PointerContacts& table = *_pointerContacts;
+    ContactRole role       = ContactRole::Primary;
+    if (table.count == table.contacts.size())
+        role = ContactRole::Rejected;
+    else if (details.device == PointerDevice::Touch && table.PenInRange())
+        role = ContactRole::Rejected;
+    // The primary slot is the host's own capture and hover: free when no tracked contact holds it and the mouse holds no
+    // capture of its own.
+    else if (table.FindRole(ContactRole::Primary) || _capturedControl)
+        role = ContactRole::Secondary;
+    if (role == ContactRole::Rejected && table.count == table.contacts.size())
+        return ContactRoute{role, false};
+    Contact& added = table.contacts[table.count++];
+    added          = Contact{};
+    added.id       = details.id;
+    added.device   = details.device;
+    added.role     = role;
+    added.phase    = event == ContactEvent::Down ? Contact::Phase::Pressed : Contact::Phase::InRange;
+    added.pressDip = pointDip;
+    added.details  = details;
+    return ContactRoute{role, true};
+}
+
+void ControlHost::FinishPointerContact(uint32_t id, ContactEvent event) noexcept
+{
+    if (! _pointerContacts)
+        return;
+    PointerContacts& table = *_pointerContacts;
+    if (table.holdContactId == id)
+        CancelPointerHold();
+    auto* const contact = table.Find(id);
+    if (! contact)
+        return;
+    // A pen that lifts stays in range, hovering, until it leaves.
+    if (event == ContactEvent::Up && contact->device == PointerDevice::Pen)
+    {
+        contact->phase    = PointerContacts::Contact::Phase::InRange;
+        contact->captured = nullptr;
+        contact->capturedLifetime.reset();
+        contact->secondButton = false;
+        return;
+    }
+    if (event == ContactEvent::Up || event == ContactEvent::Cancel || event == ContactEvent::Leave)
+        table.Remove(id);
+}
+
+bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1_POINT_2F pointDip, UINT modifiers) noexcept
+{
+    if (! _pointerContacts)
+        return false;
+    auto* contact = _pointerContacts->Find(id);
+    if (! contact || contact->role != ContactRole::Secondary)
+        return false;
+    // The contact's capture, through its lifetime token: a control destroyed or moved out of the tree is never touched.
+    Control* captured =
+        contact->captured && ! contact->capturedLifetime.expired() && IsControlInTree(_root.get(), contact->captured) ? contact->captured : nullptr;
+    const bool interactive = captured && IsControlEffectivelyInteractive(_root.get(), captured);
+    Control* target        = nullptr;
+    switch (event)
+    {
+        case ContactEvent::Down:
+            if (captured)
+                return true; // a pen pressing again in one gesture
+            contact->captured = nullptr;
+            contact->capturedLifetime.reset();
+            // A hovering secondary pen presses here: no hover, so the hit test is its own.
+            target = HitTestControl(pointDip);
+            if (! target)
+                return false;
+            // One control, one contact: a control another contact holds does not take a second gesture.
+            if (target == _capturedControl)
+                return true;
+            for (size_t index = 0u; index < _pointerContacts->count; ++index)
+                if (_pointerContacts->contacts[index].captured == target && ! _pointerContacts->contacts[index].capturedLifetime.expired())
+                    return true;
+            break;
+        case ContactEvent::Move:
+        case ContactEvent::Up:
+            if (! captured || ! interactive)
+            {
+                if (! captured && contact->captured)
+                {
+                    contact->captured = nullptr;
+                    contact->capturedLifetime.reset();
+                    return false;
+                }
+                if (! captured)
+                    return false;
+                event = ContactEvent::Cancel; // disabled or hidden while held: its gesture is canceled
+            }
+            target = captured;
+            break;
+        case ContactEvent::Cancel:
+        case ContactEvent::Leave:
+            if (! captured)
+            {
+                contact->captured = nullptr;
+                contact->capturedLifetime.reset();
+                return false;
+            }
+            target = captured;
+            break;
+    }
+
+    // The contact's capture stands in for the host's while its control is called: a control reads, takes and releases its
+    // gesture through GetCapturedControl, CaptureMouse and ReleaseMouseCapture as for the mouse, and the primary gesture and
+    // its mouse capture are untouched (CaptureMouse and the releases leave the OS capture alone while _contactDispatch is
+    // Secondary).
+    const NativeHostCall hostCall(*this);
+    Control* const primary               = _capturedControl;
+    const std::weak_ptr<int> primaryLife = primary ? primary->GetLifetimeToken() : std::weak_ptr<int>{};
+    const D2D1_RECT_F primaryBounds      = _capturedBounds;
+    const ContactDispatch outerDispatch  = std::exchange(_contactDispatch, ContactDispatch::Secondary);
+    const std::weak_ptr<int> targetLife  = target->GetLifetimeToken();
+    const PointerDetails details         = contact->details;
+    _capturedControl                     = captured;
+    _capturedBounds                      = contact->capturedBounds;
+    _pointerDetails                      = details;
+    SetInputModality(InputModality::Pointer);
+    bool handled = false;
+    switch (event)
+    {
+        case ContactEvent::Down: handled = target->OnMouseDown(*this, pointDip, details.barrel, modifiers | (details.barrel ? MK_RBUTTON : MK_LBUTTON)); break;
+        case ContactEvent::Move: handled = target->OnMouseMove(*this, pointDip, modifiers | MK_LBUTTON); break;
+        case ContactEvent::Up: handled = target->OnMouseUp(*this, pointDip, details.barrel, modifiers); break;
+        case ContactEvent::Cancel:
+        case ContactEvent::Leave:
+            _capturedControl = nullptr;
+            target->OnCaptureLost(*this);
+            handled = true;
+            break;
+    }
+    if (! hostCall.IsAlive())
+        return handled;
+    Control* gesture          = _capturedControl;
+    D2D1_RECT_F gestureBounds = _capturedBounds;
+    _capturedControl          = primary && ! primaryLife.expired() ? primary : nullptr;
+    _capturedBounds           = primaryBounds;
+    _contactDispatch          = outerDispatch;
+    // A handled press holds its control for the contact, as the host captures a handled mouse press.
+    if (event == ContactEvent::Down && handled && ! gesture)
+    {
+        gesture = RevalidateInteractiveDispatchedControl(targetLife, _root.get(), target);
+        if (gesture)
+            gestureBounds = gesture->GetBounds();
+    }
+    if (event != ContactEvent::Down && event != ContactEvent::Move)
+        gesture = nullptr;
+    // The callbacks may have ended every contact (a detach, a new root) or this one.
+    contact = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
+    if (contact)
+    {
+        contact->captured         = gesture;
+        contact->capturedLifetime = gesture ? gesture->GetLifetimeToken() : std::weak_ptr<int>{};
+        contact->capturedBounds   = gestureBounds;
+    }
+    return handled;
+}
+
+void ControlHost::ResetPointerContacts(bool notify) noexcept
+{
+    CancelPointerHold();
+    if (! _pointerContacts || _pointerContacts->count == 0u)
+        return;
+    // Forget every contact first: a callback below cannot reach a contact being ended.
+    std::array<std::pair<Control*, std::weak_ptr<int>>, Detail::kMaxPointerContacts> lost{};
+    size_t lostCount = 0u;
+    for (size_t index = 0u; index < _pointerContacts->count; ++index)
+    {
+        auto& contact = _pointerContacts->contacts[index];
+        if (contact.role == ContactRole::Secondary && contact.captured && ! contact.capturedLifetime.expired())
+            lost[lostCount++] = {contact.captured, std::move(contact.capturedLifetime)};
+        contact = PointerContacts::Contact{};
+    }
+    _pointerContacts->count = 0u;
+    _pointerContacts->holdContactId.reset();
+    if (! notify)
+        return;
+    const NativeHostCall hostCall(*this);
+    for (size_t index = 0u; index < lostCount && hostCall.IsAlive(); ++index)
+    {
+        Control* const live = RevalidateDispatchedControl(lost[index].second, _root.get(), lost[index].first);
+        if (! live)
+            continue;
+        Control* const primary               = _capturedControl;
+        const std::weak_ptr<int> primaryLife = primary ? primary->GetLifetimeToken() : std::weak_ptr<int>{};
+        const ContactDispatch outerDispatch  = std::exchange(_contactDispatch, ContactDispatch::Secondary);
+        _capturedControl                     = nullptr;
+        static_cast<void>(TryControlCallback([&] { live->OnCaptureLost(*this); }));
+        if (! hostCall.IsAlive())
+            return;
+        _capturedControl = primary && ! primaryLife.expired() ? primary : nullptr;
+        _contactDispatch = outerDispatch;
+    }
+}
+
+void ControlHost::PruneContactCaptures() noexcept
+{
+    if (! _pointerContacts || _pointerContacts->count == 0u || _contactDispatch == ContactDispatch::Secondary)
+        return;
+    // Silent, as the primary capture's prune: a control that left the tree is never called; one still in the tree but no
+    // longer interactive is canceled at its contact's next event (DispatchSecondaryContact).
+    for (size_t index = 0u; index < _pointerContacts->count; ++index)
+    {
+        auto& contact = _pointerContacts->contacts[index];
+        if (contact.captured && (contact.capturedLifetime.expired() || ! IsControlInTree(_root.get(), contact.captured)))
+        {
+            contact.captured = nullptr;
+            contact.capturedLifetime.reset();
+        }
+    }
+}
+
+ControlHost::PointerMessagePlan ControlHost::RoutePointerMessage(UINT& msg, WPARAM& wp, LPARAM& lp) noexcept
+{
+    PointerMessagePlan plan;
+    switch (msg)
+    {
+        case WM_POINTERDOWN:
+        case WM_POINTERUPDATE:
+        case WM_POINTERUP:
+        case WM_POINTERENTER:
+        case WM_POINTERLEAVE:
+        case WM_POINTERCAPTURECHANGED: break;
+        default: return plan;
+    }
+    using Contact     = PointerContacts::Contact;
+    const UINT32 id   = GET_POINTERID_WPARAM(wp);
+    Contact* tracked  = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
+    const auto ending = [&](ContactEvent event) noexcept
+    {
+        // The pending paced move is dispatched first, as before any other input (W3.7).
+        if (_framePacer && _framePacer->pointerMovePending)
+            FlushPendingPointerMove();
+        if (tracked && tracked->role == ContactRole::Secondary)
+            static_cast<void>(DispatchSecondaryContact(id, event, D2D1::Point2F(), 0u));
+        else if (tracked && tracked->role == ContactRole::Primary)
+        {
+            const ContactDispatch outerDispatch = std::exchange(_contactDispatch, ContactDispatch::Primary);
+            const NativeHostCall hostCall(*this);
+            CancelCapturedControlInteraction();
+            if (! hostCall.IsAlive())
+                return;
+            _contactDispatch = outerDispatch;
+            ClearPendingPointerDoubleClick();
+        }
+        FinishPointerContact(id, ContactEvent::Cancel);
+    };
+    Detail::PointerSample sample;
+    // Another window took the pointer's capture: Windows sends this contact nothing more. The pointer may already be gone.
+    if (msg == WM_POINTERCAPTURECHANGED)
+    {
+        if (! tracked)
+            return plan;
+        ++Detail::Work().frame.pointerContactMessages;
+        plan.route = PointerMessageRoute::Consumed;
+        ending(ContactEvent::Cancel);
+        return plan;
+    }
+    if (! Detail::ReadPointerSample(id, sample) || (sample.type != PT_TOUCH && sample.type != PT_PEN))
+    {
+        // A contact this host tracks that Windows no longer knows has ended.
+        if (tracked)
+        {
+            plan.route = PointerMessageRoute::Consumed;
+            ending(ContactEvent::Cancel);
+        }
+        return plan;
+    }
+    ++Detail::Work().frame.pointerContactMessages;
+    plan.route                = PointerMessageRoute::Consumed;
+    plan.details              = Detail::PointerDetailsFromSample(sample);
+    const POINTER_FLAGS flags = sample.info.pointerFlags;
+    const bool inContact      = (flags & POINTER_FLAG_INCONTACT) != 0u;
+    const bool canceled       = (flags & POINTER_FLAG_CANCELED) != 0u;
+    POINT clientPx            = sample.info.ptPixelLocation;
+    if (_hwnd)
+        static_cast<void>(ScreenToClient(_hwnd, &clientPx));
+    const D2D1_POINT_2F pointDip = D2D1::Point2F(PixelsToDip(static_cast<float>(clientPx.x)), PixelsToDip(static_cast<float>(clientPx.y)));
+    const UINT modifiers         = static_cast<UINT>(sample.info.dwKeyStates) & (MK_SHIFT | MK_CONTROL);
+    const LPARAM clientLp        = MAKELPARAM(static_cast<short>(clientPx.x), static_cast<short>(clientPx.y));
+
+    ContactEvent event = ContactEvent::Move;
+    switch (msg)
+    {
+        case WM_POINTERDOWN: event = ContactEvent::Down; break;
+        case WM_POINTERUP: event = ContactEvent::Up; break;
+        case WM_POINTERLEAVE: event = ContactEvent::Leave; break;
+        case WM_POINTERENTER:
+            // A touch enters just before it presses; a pen enters when it comes in range and hovers.
+            if (sample.type == PT_TOUCH)
+                return plan;
+            break;
+        default: break;
+    }
+    // Windows cancels a contact it judged accidental (a palm) or lost: its gesture ends as a capture loss, never a click.
+    if (canceled && event != ContactEvent::Leave)
+    {
+        if (tracked)
+            ending(ContactEvent::Cancel);
+        return plan;
+    }
+    const ContactRoute route = TrackPointerContact(plan.details, event, inContact, pointDip);
+    tracked                  = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
+    if (route.role == ContactRole::Rejected)
+    {
+        if (event == ContactEvent::Up || event == ContactEvent::Leave)
+            FinishPointerContact(id, event);
+        return plan;
+    }
+    if (route.role == ContactRole::Secondary)
+    {
+        if (_framePacer && _framePacer->pointerMovePending)
+            FlushPendingPointerMove();
+        if (! _pointerContacts || ! _pointerContacts->Find(id))
+            return plan;
+        if (event != ContactEvent::Move || inContact)
+            static_cast<void>(DispatchSecondaryContact(id, event, pointDip, modifiers));
+        if (event == ContactEvent::Up || event == ContactEvent::Leave)
+            FinishPointerContact(id, event);
+        return plan;
+    }
+    // Primary: the contact's message becomes the mouse message promotion would have produced, handled by the mouse path.
+    if (! route.tracked)
+    {
+        // A contact the host does not track (no press seen here): its hover and leave are the mouse's; anything else ends.
+        if (event == ContactEvent::Leave)
+        {
+            msg        = WM_MOUSELEAVE;
+            wp         = 0u;
+            lp         = 0;
+            plan.route = PointerMessageRoute::Mouse;
+        }
+        else if (event == ContactEvent::Move && ! inContact)
+        {
+            msg        = WM_MOUSEMOVE;
+            wp         = modifiers;
+            lp         = clientLp;
+            plan.route = PointerMessageRoute::Mouse;
+        }
+        return plan;
+    }
+    Contact& contact = *tracked;
+    if (contact.phase == Contact::Phase::Held && event != ContactEvent::Leave)
+    {
+        // Its long press already clicked the secondary button: the rest of the contact is consumed.
+        if (event == ContactEvent::Up)
+            FinishPointerContact(id, event);
+        return plan;
+    }
+    plan.route = PointerMessageRoute::Mouse;
+    switch (event)
+    {
+        case ContactEvent::Down:
+            contact.secondButton = plan.details.barrel;
+            msg                  = contact.secondButton ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
+            wp                   = modifiers | (contact.secondButton ? MK_RBUTTON : MK_LBUTTON);
+            lp                   = clientLp;
+            if (! contact.secondButton)
+                ArmPointerHold(id);
+            break;
+        case ContactEvent::Move:
+            if (inContact && contact.phase == Contact::Phase::Pressed)
+            {
+                const float dx = pointDip.x - contact.pressDip.x;
+                const float dy = pointDip.y - contact.pressDip.y;
+                if (dx * dx + dy * dy > Detail::kPointerHoldSlopDip * Detail::kPointerHoldSlopDip)
+                {
+                    contact.phase = Contact::Phase::Moved;
+                    CancelPointerHold();
+                }
+            }
+            msg = WM_MOUSEMOVE;
+            wp  = modifiers | (inContact ? (contact.secondButton ? MK_RBUTTON : MK_LBUTTON) : 0u);
+            lp  = clientLp;
+            break;
+        case ContactEvent::Up:
+            CancelPointerHold();
+            msg         = contact.secondButton ? WM_RBUTTONUP : WM_LBUTTONUP;
+            wp          = modifiers;
+            lp          = clientLp;
+            plan.finish = ContactEvent::Up;
+            break;
+        case ContactEvent::Leave:
+        case ContactEvent::Cancel:
+            CancelPointerHold();
+            // Leaving while still pressed (no Up first): the press never completes, as a cancel.
+            if (contact.phase == Contact::Phase::Pressed || contact.phase == Contact::Phase::Moved)
+            {
+                const ContactDispatch outerDispatch = std::exchange(_contactDispatch, ContactDispatch::Primary);
+                const NativeHostCall hostCall(*this);
+                CancelCapturedControlInteraction();
+                if (! hostCall.IsAlive())
+                {
+                    plan.route = PointerMessageRoute::Consumed;
+                    return plan;
+                }
+                _contactDispatch = outerDispatch;
+                ClearPendingPointerDoubleClick();
+            }
+            msg         = WM_MOUSELEAVE;
+            wp          = 0u;
+            lp          = 0;
+            plan.finish = ContactEvent::Leave;
+            break;
+    }
+    return plan;
+}
+
+namespace
+{
+// The long-press timer: a primary touch or pen contact held still becomes a secondary-button click (W5.8).
+constexpr UINT_PTR kPointerHoldTimerTag = 0x44785048u;
+} // namespace
+
+void ControlHost::ArmPointerHold(uint32_t id) noexcept
+{
+    CancelPointerHold();
+    if (! _pointerContacts)
+        return;
+    _pointerContacts->holdContactId = id;
+    // A host without a window arms no timer: only a test fires the hold (PointerContactAccess::FirePointerHold).
+    if (! _hwnd)
+        return;
+    const UINT_PTR timerId = NextWindowHostTimerId(kPointerHoldTimerTag);
+    if (SetTimer(_hwnd, timerId, Detail::kPointerHoldMs, &ControlHost::PointerHoldTimerProc) == 0u)
+    {
+        Debug::Error(L"DxUi::ControlHost: SetTimer for the pointer hold failed: {}", GetLastError());
+        _pointerContacts->holdContactId.reset();
+        return;
+    }
+    _pointerHoldTimerId = timerId;
+}
+
+void ControlHost::CancelPointerHold() noexcept
+{
+    if (_pointerContacts)
+        _pointerContacts->holdContactId.reset();
+    const UINT_PTR timerId = std::exchange(_pointerHoldTimerId, 0u);
+    if (_hwnd && timerId != 0u)
+        static_cast<void>(KillTimer(_hwnd, timerId));
+}
+
+void CALLBACK ControlHost::PointerHoldTimerProc(HWND hwnd, UINT, UINT_PTR timerId, DWORD) noexcept
+{
+    ControlHost* host = nullptr;
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        const auto& hosts = GetAttachedWindowHosts();
+        const auto found  = std::ranges::find(hosts, hwnd, &WindowHostAttachment::hwnd);
+        if (found != hosts.end() && found->ownerThreadId == GetCurrentThreadId())
+            host = found->host;
+    }
+    if (host && host->_pointerHoldTimerId == timerId)
+        host->OnPointerHoldDue();
+    else
+        static_cast<void>(KillTimer(hwnd, timerId)); // an earlier attachment's: the timer repeats until killed
+}
+
+void ControlHost::OnPointerHoldDue() noexcept
+{
+    const std::optional<uint32_t> id = _pointerContacts ? _pointerContacts->holdContactId : std::nullopt;
+    CancelPointerHold();
+    auto* const contact = id && _pointerContacts ? _pointerContacts->Find(*id) : nullptr;
+    if (! contact || contact->role != ContactRole::Primary || contact->phase != PointerContacts::Contact::Phase::Pressed)
+        return;
+    // Windows' press-and-hold, which promotion gave before: the press's gesture is canceled, then the secondary button
+    // clicks at the press point (a context menu opens on its press), and the rest of the contact is consumed.
+    contact->phase               = PointerContacts::Contact::Phase::Held;
+    const PointerDetails details = contact->details;
+    const D2D1_POINT_2F pressDip = contact->pressDip;
+    const HWND hwnd              = _hwnd;
+    const NativeHostCall hostCall(*this);
+    const ContactDispatch outerDispatch = std::exchange(_contactDispatch, ContactDispatch::Primary);
+    SetPointerDetails(details);
+    CancelCapturedControlInteraction();
+    if (! hostCall.IsAlive())
+        return;
+    ClearPendingPointerDoubleClick();
+    const LPARAM lp = MAKELPARAM(static_cast<short>(std::lround(DipsToPixels(pressDip.x))), static_cast<short>(std::lround(DipsToPixels(pressDip.y))));
+    bool handled    = false;
+    for (const auto& [message, keys] :
+         {std::pair{static_cast<UINT>(WM_RBUTTONDOWN), static_cast<WPARAM>(MK_RBUTTON)}, std::pair{static_cast<UINT>(WM_RBUTTONUP), WPARAM{0u}}})
+    {
+        if (_hwnd != hwnd)
+            return;
+        _contactDispatch = ContactDispatch::PrimaryNext;
+        static_cast<void>(HandleMessage(hwnd, message, keys, lp, handled));
+        if (! hostCall.IsAlive())
+            return;
+    }
+    _contactDispatch = outerDispatch;
 }
 
 void ControlHost::UpdateModifierStateForKey(UINT virtualKey, bool keyDown, bool /*systemKey*/) noexcept

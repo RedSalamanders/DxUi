@@ -103,6 +103,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.GridGlyphRuns.h"
 #include "Embedded.Tests.MathDiagramsFx8.h"
 #include "Embedded.Tests.MathPaintAllocations.h"
+#include "Embedded.Tests.PointerContacts.h"
 #include "Embedded.Tests.PointerHit.h"
 #include "Embedded.Tests.PopupSurfaces.h"
 #include "Embedded.Tests.TablesFx8.h"
@@ -529,7 +530,7 @@ __declspec(noinline) static void TestPointerGesturesOnPaintDirtyView(GraphicsFix
     Check(scene.enabled, "a second contact on the still-dirty view activates again");
 }
 
-// The application says which device a contact came from (PointerEvent::device): a touch contact that drags the slider shows
+// The application says which device a contact came from (PointerEvent::pointer.device): a touch contact that drags the slider shows
 // its touch halo until it lifts, and an event that names no device is the mouse, whose drag shows none.
 __declspec(noinline) static void TestEmbeddedTouchDragShowsTheSliderTouchHalo(GraphicsFixture& gpu)
 {
@@ -539,10 +540,10 @@ __declspec(noinline) static void TestEmbeddedTouchDragShowsTheSliderTouchHalo(Gr
     const D2D1_RECT_F thumb = scene.slider->DebugGetThumbRect();
     const float x           = (thumb.left + thumb.right) * 0.5f;
     const float y           = (thumb.top + thumb.bottom) * 0.5f;
-    Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, x, y, 0u, 0.0f, DxUi::PointerDevice::Touch}), "a touch contact grabs the slider");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, x, y, 0u, 0.0f, {DxUi::PointerDevice::Touch}}), "a touch contact grabs the slider");
     Check(scene.view.Controls().GetPointerDevice() == DxUi::PointerDevice::Touch, "the host keeps the device of the event it handles");
     Check(scene.slider->DebugGetTouchHaloProgress() == 1.0f, "the slider shows its touch halo while the contact drags (reduced motion snaps it)");
-    Check(scene.view.DispatchPointer({DxUi::PointerAction::Up, x, y, 0u, 0.0f, DxUi::PointerDevice::Touch}), "the contact lifts");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Up, x, y, 0u, 0.0f, {DxUi::PointerDevice::Touch}}), "the contact lifts");
     Check(scene.slider->DebugGetTouchHaloProgress() == 0.0f, "and the halo is gone");
     Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, x, y}), "a press that names no device grabs the slider");
     Check(scene.view.Controls().GetPointerDevice() == DxUi::PointerDevice::Mouse, "an event that names no device is the mouse");
@@ -3248,6 +3249,7 @@ __declspec(noinline) static int RunFunctionalTests()
     TestEmbeddedMultilineGridFrenchCells(gpu);
     TestPointerGesturesOnPaintDirtyView(gpu);
     TestEmbeddedTouchDragShowsTheSliderTouchHalo(gpu);
+    EmbeddedPointerContacts::Run(gpu);
     TestEmbeddedFailedSurfaceRecreationIsReportedAndRecovers(gpu);
     TestEmbeddedCaptureEndsWithTheLastButtonUp(gpu);
     TestEmbeddedScrollPanelForwardsTheMiddleRelease(gpu);

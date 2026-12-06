@@ -1,6 +1,7 @@
 #include <DxUi/Failure.h>
 
 #include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.PointerContacts.h"
 #include "Controls/DxUi.RetainedCaches.h"
 #include "Controls/DxUi.TextEditHistory.h"
 #include "Support/Diagnostics.h"
@@ -1532,7 +1533,7 @@ bool EmbeddedHost::CapturedDragContinues() const noexcept
     return bounds.left == capturedAt.left && bounds.top == capturedAt.top && bounds.right == capturedAt.right && bounds.bottom == capturedAt.bottom;
 }
 
-void EmbeddedHost::CancelPointer(bool clearPendingDoubleClick) noexcept
+void EmbeddedHost::CancelPointer(bool clearPendingDoubleClick, bool allContacts) noexcept
 {
     const Failure::Scope failureScope;
     auto* captured         = _host._capturedControl;
@@ -1545,6 +1546,9 @@ void EmbeddedHost::CancelPointer(bool clearPendingDoubleClick) noexcept
         // membership is resolved without dereferencing a possibly removed captured pointer.
         if (captured && IsControlInTree(_host._root.get(), captured))
             captured->OnCaptureLost(_host);
+        // Every touch and pen contact's own gesture ends too (W5.8), unless one contact canceled only itself.
+        if (allContacts)
+            _host.ResetPointerContacts(true);
         // A host commonly releases OS capture after every successful Up, which produces a Cancel notification even
         // though no press remains active. Keep that completed click as a candidate for the next double-click. A real
         // cancellation of an active press or an internal suspension/device-loss reset invalidates the candidate.
@@ -1653,9 +1657,53 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
             event.action == PointerAction::Wheel || event.action == PointerAction::MiddleDown || event.action == PointerAction::MiddleUp)
         {
             _host.SetInputModality(InputModality::Pointer);
-            _host.SetPointerDevice(event.device);
+            _host.SetPointerDetails(event.pointer);
         }
         const auto point = D2D1::Point2F(event.xPixels * 96 / _state->dpi, event.yPixels * 96 / _state->dpi);
+        // W5.8 (UI_InputAndAccessibility.md, "Touch and pen contacts"): a touch or pen contact is tracked by its pointer id
+        // from its Down. The first contact down takes the host's own capture and hover (the primary path below, as the mouse);
+        // one down while another holds them keeps a capture of its own; a touch under a pen in range is rejected. Cancel and
+        // Leave with an id end that contact only.
+        std::optional<ControlHost::ContactEvent> contactEvent;
+        if (event.pointer.device != PointerDevice::Mouse)
+        {
+            switch (event.action)
+            {
+                case PointerAction::Down: contactEvent = ControlHost::ContactEvent::Down; break;
+                case PointerAction::Move: contactEvent = ControlHost::ContactEvent::Move; break;
+                case PointerAction::Up: contactEvent = ControlHost::ContactEvent::Up; break;
+                case PointerAction::Cancel: contactEvent = ControlHost::ContactEvent::Cancel; break;
+                case PointerAction::Leave: contactEvent = ControlHost::ContactEvent::Leave; break;
+                case PointerAction::Wheel:
+                case PointerAction::MiddleDown:
+                case PointerAction::MiddleUp: break;
+            }
+        }
+        ControlHost::ContactRoute contactRoute{};
+        bool contactInContact = event.action == PointerAction::Down;
+        if (contactEvent)
+        {
+            if (event.action == PointerAction::Move && _host._pointerContacts)
+                if (const auto* contact = _host._pointerContacts->Find(event.pointer.id))
+                    contactInContact = contact->phase != ControlHost::PointerContacts::Contact::Phase::InRange;
+            contactRoute = _host.TrackPointerContact(event.pointer, *contactEvent, contactInContact, point);
+        }
+        // After the contact's last event is dispatched: a pen that lifts hovers on, anything else is forgotten.
+        const auto finishContact = wil::scope_exit([&]() noexcept
+        {
+            if (contactRoute.tracked && contactEvent &&
+                (*contactEvent == ControlHost::ContactEvent::Up || *contactEvent == ControlHost::ContactEvent::Cancel ||
+                 *contactEvent == ControlHost::ContactEvent::Leave))
+                _host.FinishPointerContact(event.pointer.id, *contactEvent);
+        });
+        if (contactRoute.role == ControlHost::ContactRole::Rejected)
+            return false;
+        if (contactRoute.role == ControlHost::ContactRole::Secondary)
+        {
+            if (event.action == PointerAction::Move && ! contactInContact)
+                return false; // a second pen hovering: no hover of its own
+            return _host.DispatchSecondaryContact(event.pointer.id, *contactEvent, point, event.modifiers);
+        }
         {
             UINT inspectionMessage = WM_MOUSEMOVE;
             switch (event.action)
@@ -1677,7 +1725,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         }
         if (event.action == PointerAction::Cancel)
         {
-            CancelPointer(_host._capturedControl != nullptr);
+            CancelPointer(_host._capturedControl != nullptr, ! contactRoute.tracked);
             return true;
         }
         if (event.action == PointerAction::Leave)

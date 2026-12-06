@@ -327,6 +327,10 @@ snapshot, delta and receipt.
   or merged into the pending one; `pointerMoveOwedRenders` renders a second move brought forward (the frame the previous
   move owed); `pointerFlushesStale` posted pointer-move flushes ignored by their identity. `pacerInvariantViolations` also
   counts a pending move left without a wake.
+- **Touch and pen contacts** ([input](../UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)).
+  `pointerContactMessages` counts `WM_POINTER*` messages a window host handled as touch or pen contacts;
+  `promotedMouseMessages` mouse messages it handled that Windows promoted from a contact (0 for its own window's
+  contacts, which are never promoted).
 - **Wakes by source.** `animationTimer` (the animation dispatcher's periodic `WM_TIMER`), `deadlineTimer` (its one-shot
   wake for the earliest deadline), `menuHoverTimer`, `paintMessage`
   (`WM_PAINT`), `pacedFrame` (a paced-frame message from the pacer's thread-pool wait, stale ones included), `pacerTimer`

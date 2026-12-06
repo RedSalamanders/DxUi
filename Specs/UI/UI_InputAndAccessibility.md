@@ -1139,8 +1139,9 @@ never by changing the user's setting.
 EmbeddedHost dispatches pointer Down/Move/Up/Wheel/Leave/Cancel, keyboard down/up and character events to its retained
 tree, with stale-focus/capture pruning. A second Down on the same control within the system double-click interval and a
 16 DIP slop calls `OnMouseDoubleClick` (word selection, row activation) instead of `OnMouseDown`. Pointer Down/Move/Up/Wheel switch the host to pointer modality so keyboard-only
-focus chrome does not appear on a touch. They also record the event's `PointerEvent::device` (the mouse when the
-application names none), which `ControlHost::GetPointerDevice` reports to the control that handles it. A window host
+focus chrome does not appear on a touch. They also record the event's `PointerEvent::pointer` (the mouse when the
+application names none), which `ControlHost::GetPointerDetails` reports to the control that handles it (see
+[touch and pen contacts](#touch-and-pen-contacts)). A window host
 records the device of each mouse message it handles from the thread's extra message information: Windows marks a message
 it promoted from a touch or pen contact with 0xFF515700 in the upper 24 of its low 32 bits and sets 0x80 for touch
 (`PointerDeviceFromMessageExtraInfo`), and anything else is the mouse. Hit-testing stays valid while the cached surface is paint-dirty. A changed interaction revision makes a new hit
@@ -1192,7 +1193,7 @@ ComboBox/PopupLayer overlays or host-owned menu services.
 Slider::SetOnChange reports Preview while dragging and exactly one Commit on accepted release, including an
 unchanged final value. Capture loss, Escape, hiding or detach reports Cancel and restores the initial value. Keyboard
 steps report Commit. Hover and press ease painted chrome only: a 6 DIP track, inner thumb 14→20 DIP hover and 20→16 DIP
-pressed, inside a fixed 24 DIP gray chrome disc. A drag that a touch contact began (`ControlHost::GetPointerDevice` at the
+pressed, inside a fixed 24 DIP gray chrome disc. A drag that a touch contact began (`ControlHost::GetPointerDetails` at the
 press) also eases in a 48 DIP touch halo and eases it out after the release; Cancel removes it at once. The 48 DIP hit
 band and 24 DIP grab radius do not change with hover, press or the halo. Keyboard steps and
 RequestValue ease the painted thumb to the committed value, then stop requesting ticks. Pointer drags and SetValue snap
@@ -1204,6 +1205,54 @@ SetValue updates from externally acknowledged state without firing an input call
 animation when the acknowledged value equals its accepted target. Existing
 SetOnValueChanged remains the legacy live-value observer; AV uses SetOnChange and calls the OS setter only on Commit.
 Callback-driven root replacement is supported and covered by a regression test.
+
+### Touch and pen contacts
+
+A host tells a control which pointer it is handling through one shape in both hosts, `PointerDetails`
+(`ControlHost::GetPointerDetails`, plan item W5.8): the device (mouse, touch or pen), the contact's pointer id (0 for the
+mouse), the pen's pressure (0 to 1, the digitizer's 0..1024 divided by 1024, so exact) and tilt in degrees, whether
+Windows judged a touch contact intentional (`confident`), and the pen's barrel button and inverted (eraser) end. A control
+reads it during the callback of the event; `GetPointerDevice` is its `device`. An embedded application passes it in
+`PointerEvent::pointer` (API revision 6); a mouse event leaves it at its default.
+
+A window host handles `WM_POINTERDOWN`, `WM_POINTERUPDATE`, `WM_POINTERUP`, `WM_POINTERENTER`, `WM_POINTERLEAVE` and
+`WM_POINTERCAPTURECHANGED` for touch and pen pointers of its client area, and marks them handled, so `DefWindowProc` never
+sees them and Windows promotes none of them to mouse messages. The mouse stays on mouse messages (the host never calls
+`EnableMouseInPointer`), and so do a touchpad and any pointer Windows no longer knows; non-client pointer messages,
+`WM_POINTERWHEEL`, `WM_POINTERHWHEEL`, `WM_POINTERACTIVATE` and `WM_TOUCHHITTESTING` stay with `DefWindowProc`. Menu popup
+windows keep Windows' promoted mouse messages; `ComboBox` lists and tooltips are overlays in the host's window and follow
+these rules. A mouse message that Windows did promote (from another window's contact) still names its device as before.
+
+- **Contacts.** A host tracks each contact from its press (a pen also from its first hover move) until it lifts, leaves
+  or is canceled; at most 10 at once, beyond which a new contact is ignored. The first contact down while no mouse
+  gesture holds the capture is the primary contact: its messages become the mouse messages promotion would have made
+  (press, move, release, leave at its point), with its details, and use the host's own capture, hover, click counting
+  and the mouse's control callbacks. A pen's barrel press is the secondary button. A contact does not move the cursor,
+  so the host arms no mouse-leave tracking for it; its `WM_POINTERLEAVE` ends its hover.
+- **Separate capture.** A contact that presses while another holds the capture is secondary: it hit-tests its own
+  target and holds that control as its own capture, which the host revalidates through the control's lifetime token at
+  each event. A control that another contact holds takes no second gesture. While the host calls a secondary contact's
+  control, `GetCapturedControl`, `CaptureMouse` and `ReleaseMouseCapture` act on that contact's capture, never on the
+  primary gesture or the window's mouse capture. A secondary contact gives no hover.
+- **Ending.** A contact Windows cancels (`POINTER_FLAG_CANCELED`: a palm or a lost contact), or whose capture Windows
+  moves (`WM_POINTERCAPTURECHANGED`), or that Windows no longer knows, ends as a capture loss: its control receives
+  `OnCaptureLost`, never a release or click. A primary contact that leaves while still pressed is canceled the same way.
+  A control a secondary contact holds that becomes disabled or hidden is canceled at that contact's next event; one
+  that leaves the tree is dropped without a call. Resetting the host's interaction state (detach, a new root) cancels
+  every secondary contact's control.
+- **Palm rejection.** While a pen is in range, a new touch contact is a resting hand: the host consumes it and no
+  control sees it. Windows' `POINTER_FLAG_CONFIDENCE` is reported as `confident`.
+- **Long press.** Handling `WM_POINTER` ends Windows' press-and-hold right click, so the host makes its own: a primary
+  touch or pen contact held for 800 ms within 8 DIP of its press first cancels its press (`OnCaptureLost`), then
+  presses and releases the secondary button at the press point, so a context menu opens as for a right click; the rest
+  of that contact is consumed. Only a window host has the timer: an embedded application makes its own long press.
+
+An embedded host routes `PointerEvent`s whose `pointer.device` is touch or pen by `pointer.id` with the same roles:
+the first contact down uses the host's capture and hover, a contact down while another holds the capture keeps its own,
+`Cancel` or `Leave` with an id ends that contact only, and a touch while the application's pen is in range is not
+handled (`DispatchPointer` returns false). `Cancel` of an id no contact holds ends every gesture, as before.
+Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
+`pointerContactMessages` the pointer messages it handled as contacts.
 
 ### Pointer hit result
 
