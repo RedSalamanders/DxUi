@@ -66,7 +66,8 @@ struct PointerEvent
     // The pointer, as controls read it from ControlHost::GetPointerDetails (API revision 6; it replaced PointerDevice device,
     // which is now pointer.device). For a mouse message fill only pointer.device
     // (PointerDeviceFromMessageExtraInfo). For WM_POINTER input give each touch or pen contact its pointer id, so two contacts
-    // down at once keep separate capture, and its pen pressure and tilt; Cancel or Leave with that id ends that contact only.
+    // down at once keep separate capture, and its pen pressure, tilt and barrel button; Cancel or Leave with that id ends that
+    // contact only. Pointer id 0 names no contact: it is never tracked and acts as the mouse.
     PointerDetails pointer{};
 };
 // Header capability: PointerEvent carries PointerDetails (pointer identity, device, pen pressure and tilt; API revision 6).
