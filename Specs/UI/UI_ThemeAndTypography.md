@@ -171,7 +171,7 @@ progress) also serves `EvaluateEasing`.
   first would alone have kept that motion, which is gone; it continues from that instant's value and velocity instead
   (for a spring the same path up to the rounding of its stored start; for a timed token a Hermite segment instead of the
   rest of its curve). A token change (`SetToken`) after a change at the same instant makes that change as if it had been
-  made with the new token. A `steps` curve that jumps at its start (`jump-start`, `jump-both`), changed at its start
+  made with the new token (a `Restart` included: it restarts under the new token, with no velocity). A `steps` curve that jumps at its start (`jump-start`, `jump-both`), changed at its start
   instant, continues from the value before its jump; no design-system token jumps at its start.
 - A value's spec is fixed between two starts. Changing it in flight (`SetToken(token, now)`, a retarget with a new token
   or a second spec) samples the motion with the old spec and continues with the new one from that value and velocity,
