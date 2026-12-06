@@ -34,8 +34,8 @@
 //   those of the motion before the first would alone have kept that motion as it was, and that motion is gone; it continues
 //   from the state at that instant instead (for a spring the same path up to the rounding of its stored start, for a timed
 //   token a Hermite segment instead of the rest of its curve). SetToken after a change at the same instant makes that change
-//   as if it had been made with the new token. A steps curve that jumps at its start (jump-start, jump-both), changed at its
-//   start instant, so continues from the value before its jump: no design-system token jumps at its start.
+//   as if it had been made with the new token (a Restart included: restarted under the new token, with no velocity). A steps curve that jumps at its start
+//   (jump-start, jump-both), changed at its start instant, so continues from the value before its jump: no design-system token jumps at its start.
 // - Non-finite input: a non-finite target, start or velocity snaps the value to its last finite target (0 when it never had
 //   one), and it asks for no tick.
 // - Policy: SampleAt and NextWake take no MotionPolicy. A value moving when reduced motion turns on keeps asking for a frame
@@ -103,6 +103,11 @@ struct MotionSpec
 
 // The design-system token's specification (tokens.json "motion").
 [[nodiscard]] const MotionSpec& GetMotionSpec(MotionToken token) noexcept;
+// Whether a token's curve must run as a whole from rest: a loop, a repeat, an alternation or steps (not a spring). A value
+// moving into such a token restarts the curve from where it is (MotionValue::Restart): retargeting would carry its velocity
+// into a Hermite segment, which ignores easing, steps and repeats, so it would glide once and land instead of looping or
+// stepping.
+[[nodiscard]] bool MotionRunsAsWhole(const MotionSpec& spec) noexcept;
 // index * token.staggerUs: the delay of the member at `index` of a staggered group.
 [[nodiscard]] uint64_t MotionStaggerDelayUs(size_t index, MotionToken token) noexcept;
 
