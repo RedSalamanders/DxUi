@@ -1372,6 +1372,20 @@ void TestMotionSameInstantChangesOfEveryKind()
         for (uint64_t at = turnUs; at <= turnUs + Ms(300u); at += 1'300u)
             Require(once.SampleAt(at).value == twice.SampleAt(at).value && once.SampleAt(at).velocity == twice.SampleAt(at).velocity,
                     "SetToken after a change in the same instant equals that change under the new token");
+        // The same after a Restart: restarted under the new token, from rest (not a Hermite segment carrying the velocity the
+        // restart kept for a second change).
+        MotionValue restartedOnce  = base;
+        MotionValue restartedTwice = base;
+        restartedOnce.Restart(x + 30.0f, turnUs, kAnimate, MotionToken::CurveFade);
+        restartedTwice.Restart(x + 30.0f, turnUs, kAnimate, MotionToken::CurveLoop);
+        restartedTwice.SetToken(MotionToken::CurveFade, turnUs);
+        Require(restartedTwice.Token() == MotionToken::CurveFade && restartedTwice.SampleAt(turnUs).velocity == 0.0f,
+                "SetToken after a Restart in the same instant starts from rest");
+        for (uint64_t at = turnUs; at <= turnUs + Ms(300u); at += 1'300u)
+            Require(restartedOnce.SampleAt(at).value == restartedTwice.SampleAt(at).value &&
+                        restartedOnce.SampleAt(at).velocity == restartedTwice.SampleAt(at).velocity,
+                    "SetToken after a Restart in the same instant equals that Restart under the new token");
+        Require(restartedOnce.SettleUs() == restartedTwice.SettleUs(), "and lands with it");
         // The exception: a last change back to the motion before the first continues from the state at that instant, the same
         // path up to rounding.
         MotionValue back = base;
@@ -1385,7 +1399,24 @@ void TestMotionSameInstantChangesOfEveryKind()
         if (baseToken == MotionToken::SpringMicro)
             Require(worst <= 1e-3f, "a spring back to its own motion takes the same path up to rounding");
         else
-            Require(back.Target() == 100.0f && ! back.IsAtRest(), "a timed curve back to its target continues as a Hermite segment toward it");
+        {
+            // A Hermite segment from (x, v) at the turn to (100, 0) over the token's duration, v limited to 3 |100 - x| / T,
+            // computed here independently and compared sample by sample.
+            const MotionSpec& page = DxUi::Detail::GetMotionSpec(MotionToken::CurvePage);
+            const MotionSample at  = base.SampleAt(turnUs);
+            const double seconds   = static_cast<double>(page.durationUs) / 1e6;
+            const double v         = LimitedVelocity(at.velocity, at.value, 100.0, page, page);
+            Require(back.Target() == 100.0f && ! back.IsAtRest() && back.SettleUs() == turnUs + page.durationUs,
+                    "a timed curve back to its target continues as a Hermite segment over its duration");
+            for (uint64_t atUs = turnUs; atUs <= turnUs + page.durationUs; atUs += 1'300u)
+            {
+                const double s = static_cast<double>(atUs - turnUs) / static_cast<double>(page.durationUs);
+                const double expected =
+                    (2.0 * s * s * s - 3.0 * s * s + 1.0) * at.value + (s * s * s - 2.0 * s * s + s) * v * seconds + (-2.0 * s * s * s + 3.0 * s * s) * 100.0;
+                Require(std::fabs(back.SampleAt(atUs).value - expected) <= 1e-3, "the Hermite segment's samples");
+            }
+            Require(back.SampleAt(turnUs + page.durationUs).value == 100.0f, "it ends on its target");
+        }
     }
     std::cout << "PASS " << pairs << " same-instant pairs of change kinds give what the last change alone gives\n";
 }

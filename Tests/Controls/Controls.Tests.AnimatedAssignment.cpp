@@ -702,6 +702,24 @@ void TestAnimatedMotionStateFoldsTheFields()
         Require(! looping && settleTickMs == 7u, "a field at rest adds nothing");
     }
     {
+        // A moving field that lands at 0 us (a host clock at 0) still states a settle tick: 0 would mean none.
+        struct LandsAtZero
+        {
+            [[nodiscard]] bool IsAtRest() const noexcept
+            {
+                return false;
+            }
+            [[nodiscard]] uint64_t SettleUs() const noexcept
+            {
+                return 0u;
+            }
+        };
+        bool looping          = false;
+        uint64_t settleTickMs = 0u;
+        DxUi::Detail::StateAnimatedMotion(looping, settleTickMs, LandsAtZero{});
+        Require(! looping && settleTickMs == 1u, "a moving field landing at 0 us states settle tick 1");
+    }
+    {
         bool looping          = false;
         uint64_t settleTickMs = 0u;
         DxUi::Detail::StateAnimatedMotion(looping, settleTickMs, rest, spring, fade);
@@ -1260,17 +1278,21 @@ void TestAnimatedAssignmentStatedClassTagsItsWakes()
     const FiniteDeadline finite{Ms(baseTickMs + 100u), Ms(baseTickMs + 400u)};
     namespace Detail = DxUi::Detail::AnimatedAssignmentDetail;
     // Seen.
-    Require(! Detail::RequestWake(host, *slider, nowUs, blink), "a steps field asks for no frame");
-    auto wake = host.DebugGetFrameScheduleWakeForTest();
-    Require(wake.kind == 2u && wake.dueTickMs == baseTickMs + 530u, "seen, a steps field on a stated class wakes at its first jump");
-    host.CancelAnimation(*slider);
     Require(Detail::RequestWake(host, *slider, nowUs, spring), "a spring field asks for frames");
     Require(host.DebugGetFrameScheduleWakeForTest().kind == 1u, "seen, every frame");
     host.CancelAnimation(*slider);
-    // Unseen: the slider scrolled out of the view.
+    Require(! Detail::RequestWake(host, *slider, nowUs, blink), "a steps field asks for no frame");
+    auto wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind == 2u && wake.dueTickMs == baseTickMs + 530u, "seen, a steps field on a stated class wakes at its first jump");
+    // Tagged, not plain: once the slider scrolls out of the view, the host holds that deadline (a looping field wakes
+    // nothing), where a plain RequestAnimationAt would still wake at the jump.
     slider->SetBounds(D2D1::RectF(500.0f, 500.0f, 600.0f, 526.0f));
     RequireSucceeded(scene.view.Prepare(120u, 80u), "prepare the moved slider");
+    scene.Frame(16u);
+    Require(host.DebugScheduleHoldsControlForTest(slider) && host.DebugGetFrameScheduleWakeForTest().kind == 0u,
+            "the seen steps request was a tagged deadline: held once its control cannot be seen");
     host.CancelAnimation(*slider);
+    // Unseen: the slider scrolled out of the view.
     Require(! Detail::RequestWake(host, *slider, nowUs, blink), "a steps field asks for no frame");
     wake = host.DebugGetFrameScheduleWakeForTest();
     std::cout << "  unseen steps loop: wake kind " << static_cast<unsigned>(wake.kind) << '\n';
@@ -1279,6 +1301,12 @@ void TestAnimatedAssignmentStatedClassTagsItsWakes()
     Require(Detail::RequestWake(host, *slider, nowUs, spring), "a spring field asks for frames");
     wake = host.DebugGetFrameScheduleWakeForTest();
     Require(wake.kind == 2u && wake.dueTickMs == (spring.SettleUs() + 999u) / 1'000u, "unseen, frames are held and wake once at the settle tick");
+    host.CancelAnimation(*slider);
+    // A looping field beside a finite one: held, the control still wakes once when the finite field settles, to land it.
+    Require(Detail::RequestWake(host, *slider, nowUs, blink, spring), "a spring beside a steps loop asks for frames");
+    wake = host.DebugGetFrameScheduleWakeForTest();
+    std::cout << "  unseen loop beside a spring: wake kind " << static_cast<unsigned>(wake.kind) << " at " << wake.dueTickMs << '\n';
+    Require(wake.kind == 2u && wake.dueTickMs == (spring.SettleUs() + 999u) / 1'000u, "unseen, a loop beside a finite field wakes once at its settle tick");
     host.CancelAnimation(*slider);
     Require(! Detail::RequestWake(host, *slider, nowUs, finite), "a deadline asks for no frame");
     wake = host.DebugGetFrameScheduleWakeForTest();
@@ -1379,6 +1407,7 @@ struct RouteProbe
     bool fired            = false;
     DxUi::Panel* root     = nullptr;
     DxUi::ControlHost* to = nullptr;
+    DxUi::PageHost* page  = nullptr; // when set, the move adds the control to that live tree (no discovery tick)
     static void Prepare(void* context) noexcept
     {
         auto* const probe = static_cast<RouteProbe*>(context);
@@ -1387,7 +1416,9 @@ struct RouteProbe
         probe->armed                         = false;
         probe->fired                         = true;
         std::unique_ptr<DxUi::Control> taken = probe->root->TakeChild(0u);
-        if (probe->action == Action::Move && probe->to)
+        if (probe->action == Action::Move && probe->page)
+            probe->page->SetPage(std::move(taken));
+        else if (probe->action == Action::Move && probe->to)
             probe->to->SetRoot(std::move(taken));
         // Destroy: `taken` goes out of scope here, inside the routing.
     }
@@ -1501,9 +1532,179 @@ void TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting()
         probe.armed                  = true;
         Require(swatch->SetFill(white), "the assignment is a change");
         Require(probe.fired && DxUi::AssignAccess::Host(*swatch) == &other.Host(), "the callback moved the control to the other host inside the routing");
-        Require(other.Host().DebugGetFrameScheduleWakeForTest().kind != 0u, "the wake is asked of the host the control moved to");
+        // The control's own request (SetRoot's discovery tick on an embedded host is the tree's, not the control's).
+        Require(other.Host().DebugScheduleHoldsControlForTest(swatch), "the wake is asked of the host the control moved to");
+        Require(! scene.Host().DebugScheduleHoldsControlForTest(swatch), "not of the one it left");
         Require(! AnimationRequested(scene.view.GetAnimationRequest()), "and not of the one it left");
         other.Host().CancelAnimation(*swatch);
     }
     std::cout << "PASS animated fields survive moves to a live tree, to a window host and inside routing\n";
+}
+
+// A scalar moving under a spring, given a steps or looping token, restarts that curve from where it is (as a color does):
+// it keeps blinking or looping instead of gliding once to its target and landing; a looping scalar retargeted while it
+// loops keeps looping; and on a host a steps scalar is ticked at its jumps only, never every frame.
+void TestAnimatedFloatEntersLoopsAndStepsInFlight()
+{
+    const uint64_t startUs = Ms(1'000u);
+    const uint64_t turnUs  = Ms(1'050u);
+    {
+        AnimatedFloat field(0.0f, MotionToken::SpringControl);
+        field.Retarget(100.0f, MotionToken::SpringControl, startUs, kAnimate);
+        const float from = field.Sample(turnUs).value;
+        field.Retarget(0.0f, MotionToken::CurveBlink, turnUs, kAnimate);
+        Require(field.SettleUs() == (std::numeric_limits<uint64_t>::max)(), "a blinking scalar never lands");
+        size_t atStart = 0u;
+        size_t atGoal  = 0u;
+        for (uint64_t atUs = turnUs; atUs <= turnUs + Ms(5'000u); atUs += 7'000u)
+        {
+            Require(field.Advance(atUs, kAnimate), "it keeps moving");
+            const float value = field.Sample(atUs).value;
+            Require(value == from || value == 0.0f, "a steps scalar is at one end or the other");
+            atStart += value == from ? 1u : 0u;
+            atGoal += value == 0.0f ? 1u : 0u;
+            const MotionWake wake = field.NextWake(atUs);
+            Require(wake.kind == MotionWake::Kind::Deadline && wake.dueUs > atUs, "a steps scalar waits for its next jump, never a frame");
+        }
+        Require(atStart > 50u && atGoal > 50u, "and blinks between them");
+    }
+    {
+        AnimatedFloat field(0.0f, MotionToken::SpringControl);
+        field.Retarget(100.0f, MotionToken::SpringControl, startUs, kAnimate);
+        field.Retarget(0.0f, MotionToken::CurveLoop, turnUs, kAnimate);
+        Require(field.SettleUs() == (std::numeric_limits<uint64_t>::max)(), "a looping scalar never lands");
+        Require(field.Sample(turnUs).velocity == 0.0f, "the loop starts from rest at the current value");
+        // Retargeted while it loops, it loops on.
+        const uint64_t loopingUs = turnUs + Ms(700u);
+        field.Retarget(50.0f, MotionToken::CurveLoop, loopingUs, kAnimate);
+        Require(field.SettleUs() == (std::numeric_limits<uint64_t>::max)(), "retargeted while it loops, it still never lands");
+        float low  = 1e9f;
+        float high = -1e9f;
+        for (uint64_t atUs = loopingUs + Ms(5'000u); atUs <= loopingUs + Ms(10'000u); atUs += 9'000u)
+        {
+            Require(field.Advance(atUs, kAnimate) && field.NextWake(atUs).kind == MotionWake::Kind::Frame, "it keeps looping");
+            low  = (std::min)(low, field.Sample(atUs).value);
+            high = (std::max)(high, field.Sample(atUs).value);
+        }
+        Require(high - low > 1.0f, "seconds later it still moves between its ends");
+    }
+    // On a host: ticked at the jumps only.
+    {
+        SwatchView scene(false);
+        AnimatedSwatch& swatch = *scene.swatch;
+        Require(swatch.SetWidth(64.0f), "a spring");
+        for (size_t frame = 0u; frame < 3u; ++frame)
+            scene.Frame(16u);
+        Require(! swatch.width.IsAtRest(), "moving");
+        Require(swatch.SetWidth(0.0f, MotionToken::CurveBlink), "now blinking");
+        // The spring's frame request stands until the next tick (a frame outranks a deadline); from then on, deadlines only.
+        const size_t ticks = swatch.ticks;
+        scene.Frame(16u);
+        Require(scene.Host().DebugGetFrameScheduleWakeForTest().kind == 2u, "a blinking scalar asks for a deadline, not frames");
+        for (size_t frame = 0u; frame < 70u; ++frame)
+            scene.Frame(16u);
+        std::cout << "  ticks of a blinking scalar over 71 frames: " << (swatch.ticks - ticks) << '\n';
+        Require(swatch.ticks - ticks <= 4u && swatch.ticks > ticks, "it is ticked at its jumps only");
+        Require(! swatch.width.IsAtRest(), "and keeps blinking");
+        scene.Host().CancelAnimation(swatch);
+    }
+    std::cout << "PASS a scalar entering a loop or steps in flight keeps looping or stepping\n";
+}
+
+// Two steps fields of one control: assigning the second (whose jump is later) keeps the first's earlier jump as the
+// control's deadline; each jump is ticked on time.
+void TestAnimatedAssignmentTwoStepsFieldsKeepTheEarlierJump()
+{
+    SwatchView scene(false);
+    AnimatedSwatch& swatch     = *scene.swatch;
+    DxUi::ControlHost& host    = scene.Host();
+    const uint64_t firstTickMs = host.GetAnimationTickMs();
+    Require(swatch.SetFill(D2D1::ColorF(0.0f, 0.47f, 0.83f, 1.0f), MotionToken::CurveBlink), "the first steps field");
+    auto wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind == 2u && wake.dueTickMs == firstTickMs + 530u, "it waits for its jump");
+    // The idle view's next advance takes its baseline; then 200 ms pass.
+    static_cast<void>(scene.view.AdvanceAnimation(scene.nowMs));
+    scene.Frame(200u);
+    const uint64_t secondTickMs = host.GetAnimationTickMs();
+    Require(secondTickMs > firstTickMs && secondTickMs < firstTickMs + 530u, "the clock moved, before the first jump");
+    Require(swatch.SetWidth(30.0f, MotionToken::CurveBlink), "the second steps field");
+    wake = host.DebugGetFrameScheduleWakeForTest();
+    std::cout << "  deadline after the second steps field: +" << (wake.dueTickMs - firstTickMs) << " ms\n";
+    Require(wake.kind == 2u && wake.dueTickMs == firstTickMs + 530u, "the first field's earlier jump is kept");
+    const size_t ticks = swatch.ticks;
+    scene.nowMs += firstTickMs + 530u - secondTickMs;
+    static_cast<void>(scene.view.AdvanceAnimation(scene.nowMs));
+    Require(swatch.ticks == ticks + 1u && host.GetAnimationTickMs() == firstTickMs + 530u, "ticked at the first jump");
+    Require(DxUi::AssignEquality::Same(swatch.fill.Value(host), D2D1::ColorF(0.0f, 0.47f, 0.83f, 1.0f)), "which painted on time");
+    wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind == 2u && wake.dueTickMs == secondTickMs + 530u, "then the second field's jump");
+    host.CancelAnimation(swatch);
+    std::cout << "PASS two steps fields of one control keep the earlier jump\n";
+}
+
+// A control moved inside routing to a host whose clock is behind (the field was retargeted on the old host's clock): its
+// field asks the new host for the next frame, never a wake at its far start, and that tick lands it; on an embedded host
+// (the control added to a live tree: no discovery tick) and on a window host.
+void TestAnimatedAssignmentMovedToAHostBehindAsksForAFrame()
+{
+    // Embedded.
+    {
+        SwatchView behind(false, 10'000u);
+        auto* page = behind.root->AddChild<DxUi::PageHost>();
+        page->SetBounds(D2D1::RectF(44.0f, 0.0f, 100.0f, 40.0f));
+        RequireSucceeded(behind.view.Prepare(120u, 80u), "prepare the page host");
+        behind.Frame(16u);
+        RouteProbe probe;
+        SwatchView ahead(false, 900'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
+        ahead.Host().DebugSetAnimationClockForTest(behind.Host().GetAnimationTickMs() + 900'000u);
+        probe.root                   = ahead.root;
+        probe.page                   = page;
+        probe.action                 = RouteProbe::Action::Move;
+        AnimatedSwatch* const swatch = ahead.swatch;
+        swatch->ticks                = 0u;
+        probe.armed                  = true;
+        Require(DxUi::Detail::AssignAnimated(*swatch, swatch->width, 80.0f, MotionToken::SpringControl), "the assignment is a change");
+        Require(probe.fired && DxUi::AssignAccess::Host(*swatch) == &behind.Host(), "moved inside the routing to the host behind");
+        Require(swatch->width.StartsAfter(DxUi::Detail::AnimationClockUs(behind.Host().GetAnimationTickMs())), "its motion starts after this clock");
+        const auto wake = behind.Host().DebugGetFrameScheduleWakeForTest();
+        std::cout << "  embedded host behind: wake kind " << static_cast<unsigned>(wake.kind) << '\n';
+        Require(behind.Host().DebugScheduleHoldsControlForTest(swatch) && wake.kind == 1u, "it asks the new host for the next frame");
+        for (size_t frame = 0u; frame < 3u && swatch->ticks == 0u; ++frame)
+            behind.Frame(16u);
+        Require(swatch->ticks > 0u && swatch->width.IsAtRest() && swatch->width.Value(behind.Host()) == 80.0f, "whose tick lands it");
+    }
+    // A window host.
+    {
+        AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+        DxUi::WindowHost& host = window.Host();
+        uint64_t clock         = 10'000u;
+        host.DebugSetAnimationClockForTest(clock);
+        host.SetRoot(std::make_unique<DxUi::Panel>());
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages(20u);
+        RouteProbe probe;
+        SwatchView ahead(false, 900'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
+        ahead.Host().DebugSetAnimationClockForTest(clock + 900'000u);
+        probe.root                   = ahead.root;
+        probe.to                     = &host;
+        probe.action                 = RouteProbe::Action::Move;
+        AnimatedSwatch* const swatch = ahead.swatch;
+        swatch->ticks                = 0u;
+        probe.armed                  = true;
+        Require(DxUi::Detail::AssignAnimated(*swatch, swatch->width, 80.0f, MotionToken::SpringControl), "the assignment is a change");
+        Require(probe.fired && DxUi::AssignAccess::Host(*swatch) == &host, "moved inside the routing to the window host");
+        const auto wake = host.DebugGetFrameScheduleWakeForTest();
+        std::cout << "  window host behind: wake kind " << static_cast<unsigned>(wake.kind) << '\n';
+        Require(host.DebugScheduleHoldsControlForTest(swatch) && wake.kind == 1u, "it asks the window host for the next frame");
+        for (size_t frame = 0u; frame < 3u && swatch->ticks == 0u; ++frame)
+        {
+            window.PumpMessages(5u);
+            clock += 16u;
+            host.DebugSetAnimationClockForTest(clock);
+            static_cast<void>(host.DebugAnimationTickForTest(clock));
+        }
+        Require(swatch->ticks > 0u && swatch->width.IsAtRest() && swatch->width.Value(host) == 80.0f, "whose tick lands it");
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    }
+    std::cout << "PASS a control moved to a host whose clock is behind asks for a frame and lands\n";
 }

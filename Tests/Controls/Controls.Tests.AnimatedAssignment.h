@@ -24,3 +24,6 @@ void TestAnimatedFieldsSolveNoSettleBoundPerFrame();
 void TestAnimatedAssignmentStatedClassTagsItsWakes();
 void TestAnimatedBrushesInOnePaintAndTheirOverflow();
 void TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting();
+void TestAnimatedFloatEntersLoopsAndStepsInFlight();
+void TestAnimatedAssignmentTwoStepsFieldsKeepTheEarlierJump();
+void TestAnimatedAssignmentMovedToAHostBehindAsksForAFrame();
