@@ -12,6 +12,7 @@
 #include "Controls.Tests.PopupShow.h"
 #include "Controls.Tests.PresentationModes.h"
 #include "Controls.Tests.PresentedFrame.h"
+#include "Controls.Tests.ScrollPrototype.h"
 #include "Controls.Tests.SharedDeviceStack.h"
 #include "Controls.Tests.TextInputSyncOnce.h"
 #include "Controls.Tests.VideoMemory.h"
@@ -8305,6 +8306,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPresentationModeScopeAnchorsResolve);
     DXUI_RUN_TEST(TestPresentationModeComparisonOnWarp);
     DXUI_RUN_TEST(TestPresentationModeComparisonOnHardware);
+    DXUI_RUN_TEST(TestScrollPrototypePresentedImageEqualsWholeRepaint);
+    DXUI_RUN_TEST(TestScrollPrototypeTimedRun);
     DXUI_RUN_TEST(TestFramePacingWaitableSemanticsOnWarp);
     DXUI_RUN_TEST(TestFramePacingIdleArmsNothing);
     DXUI_RUN_TEST(TestFramePacingHideDuringArmedWaitWakesNothing);

@@ -10,6 +10,7 @@
 #include "Support/AnimationDispatcher.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/ScrollPrototype.Tests.Hooks.h"
 
 #include "Support.Tests.FailureHost.h"
 #include "Support.Tests.FailureReports.h"
@@ -343,6 +344,19 @@ __declspec(noinline) int RunHostedCommand(int argc, wchar_t** argv)
         return 0;
     }
 
+    // W0.10: DXUI_SCROLL_PROTOTYPE=band|layer turns a scroll prototype on for the whole process (src/Support/ScrollPrototype.Tests.Hooks.h).
+    if (wchar_t value[16]{}; GetEnvironmentVariableW(L"DXUI_SCROLL_PROTOTYPE", value, 16u) != 0u)
+    {
+        if (_wcsicmp(value, L"band") == 0)
+            DxUi::Detail::SetScrollPrototypeForTest(DxUi::Detail::ScrollPrototypeForTest::Band);
+        else if (_wcsicmp(value, L"layer") == 0)
+            DxUi::Detail::SetScrollPrototypeForTest(DxUi::Detail::ScrollPrototypeForTest::Layer);
+        else if (_wcsicmp(value, L"off") != 0)
+        {
+            std::wcerr << L"DXUI_SCROLL_PROTOTYPE must be band, layer or off.\n";
+            return 2;
+        }
+    }
     // A performance fixture's WARP receipt on the window host (Tests/README.md, "Performance fixtures").
     if (argc >= 2 && std::wstring_view(argv[1]) == L"--fixture-receipt")
         return RunWindowFixtureReceiptCommand(argc, argv);

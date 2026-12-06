@@ -115,6 +115,8 @@
   "Tests/Controls/Controls.Tests.RichSemanticSeams.h",
   "Tests/Controls/Controls.Tests.RichSourceChanges.cpp",
   "Tests/Controls/Controls.Tests.RichSourceChanges.h",
+  "Tests/Controls/Controls.Tests.ScrollPrototype.cpp",
+  "Tests/Controls/Controls.Tests.ScrollPrototype.h",
   "Tests/Controls/Controls.Tests.RichTextAccessibility.cpp",
   "Tests/Controls/Controls.Tests.RichTextAccessibility.h",
   "Tests/Controls/Controls.Tests.RichTextEditor.cpp",
@@ -356,5 +358,6 @@
   "src/Support/FramePacing.Tests.Hooks.h",
   "src/Support/LayoutScopes.Tests.Hooks.h",
   "src/Support/MeasureCache.Tests.Hooks.h",
-  "src/Support/RetainedCaches.Tests.Hooks.h"
+  "src/Support/RetainedCaches.Tests.Hooks.h",
+  "src/Support/ScrollPrototype.Tests.Hooks.h"
 ]

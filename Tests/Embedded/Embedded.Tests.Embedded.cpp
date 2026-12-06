@@ -18,6 +18,7 @@
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/PostedPayload.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/ScrollPrototype.Tests.Hooks.h"
 #include <DxUi/AccessibilityTextUnits.h>
 #include <DxUi/ControlCatalog.h>
 #include <DxUi/Diagnostics.h>
@@ -2016,6 +2017,28 @@ __declspec(noinline) static int RunFunctionalTests()
         std::fputs("The failed check returned instead of ending the run.\n", stderr);
         return 0;
     }
+    // W0.10: DXUI_SCROLL_PROTOTYPE=band turns the embedded band prototype on for the whole process (layer is window-host only).
+    if (wchar_t value[16]{}; GetEnvironmentVariableW(L"DXUI_SCROLL_PROTOTYPE", value, 16u) != 0u)
+    {
+        if (_wcsicmp(value, L"band") == 0)
+            DxUi::Detail::SetScrollPrototypeForTest(DxUi::Detail::ScrollPrototypeForTest::Band);
+        else if (_wcsicmp(value, L"off") != 0)
+        {
+            std::wcerr << L"DXUI_SCROLL_PROTOTYPE must be band or off for the embedded host.\n";
+            return 2;
+        }
+    }
+    // What the prototype did, at exit: its preparations are checked by the frame verifier (Debug), which compares each region
+    // frame with a whole repaint.
+    const auto reportScrollPrototype = wil::scope_exit([]
+    {
+        if (DxUi::Detail::GetScrollPrototypeForTest() == DxUi::Detail::ScrollPrototypeForTest::Off)
+            return;
+        const auto statistics = DxUi::Detail::GetScrollPrototypeStatisticsForTest();
+        std::cout << "[W0.10] embedded band prototype on this thread: scroll preparations " << statistics.scrollFrames << ", whole " << statistics.wholeFrames
+                  << ", fallbacks " << statistics.fallbacks << ", scratch bytes " << statistics.scratchBytes << ", pure scrolls without a region "
+                  << statistics.embeddedNotRegion << ", region beyond the scroller " << statistics.embeddedOutsideRegion << '\n';
+    });
     if (__argc == 2 &&
         (std::wstring_view(__wargv[1]) == L"--test-embedded-input-wake" || std::wstring_view(__wargv[1]) == L"--test-direct-textfield-retirement" ||
          std::wstring_view(__wargv[1]) == L"--test-direct-combobox-retirement" || std::wstring_view(__wargv[1]) == L"--test-form-clear-retirement"))

@@ -6,6 +6,7 @@
 
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
+#include "DxUi.ScrollPrototype.h"
 #include "Support/Diagnostics.h"
 
 #include <algorithm>
@@ -4741,10 +4742,19 @@ void Grid::Paint(ControlHost& host) const
         GridCellData cellData;
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+        // W0.10 prototype (off unless a test program turns it on): a band repaint paints only the rows its clip meets.
+        const bool cullRowsForPrototype = Detail::ScrollPrototype::Mode() != Detail::ScrollPrototypeForTest::Off;
+        D2D1_MATRIX_3X2_F rowTransform{};
+        if (cullRowsForPrototype) [[unlikely]]
+            dc->GetTransform(&rowTransform);
         for (const VisibleBodyItem& item : visibleBodyItems)
         {
             const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
             if (! IsNonEmptyRect(visibleItemRect))
+            {
+                continue;
+            }
+            if (cullRowsForPrototype && PaintExtentAccess::MissesClip(host, rowTransform, visibleItemRect)) [[unlikely]]
             {
                 continue;
             }
@@ -5805,7 +5815,11 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     }
     if (scrollbarHotChanged || hoverChanged || tooltipChanged)
     {
+        // W0.10 prototype (off unless a test program turns it on): a hover that only moved between rows names the two rows.
+        const uint64_t invalidationsBefore = Detail::ScrollPrototype::BeginScroll(host);
         Invalidate(host);
+        if (Detail::ScrollPrototype::Mode() != Detail::ScrollPrototypeForTest::Off && ! scrollbarHotChanged && ! tooltipChanged) [[unlikely]]
+            Detail::ScrollPrototype::NoteRows(host, *this, invalidationsBefore, previousHoveredRow, _hoveredRow);
     }
     return hit.zone != HitZone::None;
 }
@@ -6505,7 +6519,12 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
         // record and rebuilds the rectangles instead of building the whole window.
         NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
         const AttestedInvalidation declared(&host);
+        // W0.10 prototype (off unless a test program turns it on): what this scroll moved, for the host's next frame.
+        const uint64_t invalidationsBefore = Detail::ScrollPrototype::BeginScroll(host);
         Invalidate(host);
+        if (Detail::ScrollPrototype::Mode() != Detail::ScrollPrototypeForTest::Off) [[unlikely]]
+            Detail::ScrollPrototype::NoteScroll(
+                host, *this, invalidationsBefore, GetContentRect(), GetVerticalScrollbarRect(), _verticalScrollDip - beforeScrollDip, _verticalScrollDip);
     }
     return true;
 }

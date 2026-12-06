@@ -38,6 +38,7 @@
 #include "DxUi.FramePacer.h"
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.PointerContacts.h"
+#include "DxUi.ScrollPrototype.h"
 #include "DxUi.Typography.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support/AnimationDispatcher.h"
@@ -1833,6 +1834,7 @@ ControlHost::~ControlHost()
     // In a render catch-up, Detach leaves device and tree retirement to the frame. The abandoned frame cannot run it.
     if (_frameInFlight)
         EndFrameInFlight();
+    Detail::ScrollPrototype::Forget(*this);
 }
 
 bool ControlHost::Attach(HWND hwnd) noexcept
@@ -2480,6 +2482,22 @@ bool ControlHost::DebugIsTooltipInspectionAtEnd() const noexcept
 }
 #endif
 
+// W0.10 prototype switch (src/Support/ScrollPrototype.Tests.Hooks.h).
+void Detail::SetScrollPrototypeForTest(ScrollPrototypeForTest mode) noexcept
+{
+    ScrollPrototype::g_mode.store(mode, std::memory_order_relaxed);
+}
+
+Detail::ScrollPrototypeForTest Detail::GetScrollPrototypeForTest() noexcept
+{
+    return ScrollPrototype::Mode();
+}
+
+Detail::ScrollPrototypeStatisticsForTest Detail::GetScrollPrototypeStatisticsForTest() noexcept
+{
+    return ScrollPrototype::t_statistics;
+}
+
 void ControlHost::Invalidate() const noexcept
 {
     InvalidateFor(static_cast<uint8_t>(Detail::Trace::FrameReason::Invalidate));
@@ -2500,6 +2518,7 @@ void ControlHost::InvalidateFor(uint8_t traceFrameReason) const noexcept
     PaintExtentAccess::MarkFull(*this);
     ++Detail::Work().frame.invalidations;
     ++_frameInvalidationEpoch; // W2.4: a frame presented before this is no longer current
+    Detail::ScrollPrototype::NoteInvalidate(*this);
     // Read and cleared before any application code runs here (the embedded callback), so an invalidation it makes in turn
     // is never taken for the declared one (W8.2).
     if (_accessibilityMarks && ! std::exchange(_accessibilityMarks->attestNextInvalidate, false))
@@ -2536,6 +2555,7 @@ void ControlHost::RequestRegionFrame() const noexcept
 #endif
     ++Detail::Work().frame.invalidations;
     ++_frameInvalidationEpoch; // W2.4, as InvalidateFor
+    Detail::ScrollPrototype::NoteInvalidate(*this);
     // As InvalidateFor (W8.2): an invalidation no attestation declares may change what UI Automation reads.
     if (_accessibilityMarks && ! std::exchange(_accessibilityMarks->attestNextInvalidate, false))
     {
@@ -7290,6 +7310,7 @@ void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) 
     PrepareForSwapChainResize();
     ReleaseFramePacerChain();
     _compositionContent = CompositionContent::None;
+    Detail::ScrollPrototype::Forget(*this);
     _swapChain.reset();
     _swapChainWidthPx  = 0u;
     _swapChainHeightPx = 0u;
@@ -7545,6 +7566,7 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
         _frameEndWork |= FrameEndWork::kDiscardDevice;
         return;
     }
+    Detail::ScrollPrototype::Forget(*this);
     // Device loss and detach end any pointer event; no hit result is kept across the recreation.
     EndPointerHitEvent();
     if (HitRevisionSiteLive(HitRevisionSite::DeviceLoss))
@@ -9900,8 +9922,60 @@ try
     PaintExtentAccess::GrowRegionForClipDependentDraws(*this);
     const PaintRegion region = _paintRegion;
     _paintRegion             = PaintRegion{.rects = {}, .count = 0u, .full = false};
-    bool isPartialDirty =
-        regionFrame && ! captureOnly && Detail::PaintRegionsEnabled() && ! forceFullPresentAfterBufferReset && ! region.full && region.count != 0u;
+
+    // W0.10 prototype (off unless a test program sets DXUI_SCROLL_PROTOTYPE): a frame whose only invalidations since the last frame
+    // were a Grid's whole-pixel vertical scroll becomes a region frame of the exposed band, the edge rows and the scrollbar (Band,
+    // presented through Present1 with the scroll rectangle) or of the edge rows and the scrollbar while the band is drawn into a
+    // DirectComposition layer that moves (Layer, CompositionSwapChain only). The region path below paints and presents it as any
+    // region frame (W4.9), and its own fallbacks (ink escape, a clip-dependent cut) still make it whole. Any other frame is as
+    // without the switch, except that a frame that removes the layer is whole.
+    namespace ScrollPrototype = Detail::ScrollPrototype;
+    const auto prototype      = ScrollPrototype::Mode();
+    ScrollPrototype::ScrollFrame scroll{};
+    bool prototypeLayerMode     = false;
+    bool prototypeLayerReleased = false;
+    std::array<RECT, kPaintRegionRects> prototypeRects{};
+    UINT prototypeRectCount = 0u;
+    if (prototype != Detail::ScrollPrototypeForTest::Off) [[unlikely]]
+    {
+        prototypeLayerMode =
+            prototype == Detail::ScrollPrototypeForTest::Layer && _presentationMode == PresentationMode::CompositionSwapChain && _dcompDevice && _dcompVisual;
+        scroll = ScrollPrototype::TakeScrollFrame(*this, static_cast<float>(_dpi), _swapChainWidthPx, _swapChainHeightPx);
+        if (forceFullPresentAfterBufferReset || captureOnly || capture || (prototype == Detail::ScrollPrototypeForTest::Layer && ! prototypeLayerMode))
+            scroll.use = false;
+        if (! scroll.use)
+        {
+            ++ScrollPrototype::t_statistics.wholeFrames;
+            // A whole frame shows the truth in the swap chain: a layer above it would hide that, so it goes and is rebuilt by the next
+            // scroll frame. The swap chain's pixels under the layer are stale, so this frame is whole.
+            if (ScrollPrototype::HostState* state = ScrollPrototype::Find(*this, false); state && state->layer.valid)
+            {
+                ScrollPrototype::ReleaseLayer(*state);
+                prototypeLayerReleased = true;
+            }
+        }
+        else
+        {
+            if (! prototypeLayerMode)
+            {
+                prototypeRects[prototypeRectCount++] = scroll.bandPx;
+                prototypeRects[prototypeRectCount++] = scroll.otherEdgePx;
+                for (uint8_t index = 0u; index < scroll.rowCount; ++index)
+                    prototypeRects[prototypeRectCount++] = scroll.rowsPx[index];
+            }
+            else
+            {
+                prototypeRects[prototypeRectCount++] = scroll.topEdgePx;
+                prototypeRects[prototypeRectCount++] = scroll.bottomEdgePx;
+            }
+            if (ScrollPrototype::Area(scroll.barPx) != 0u)
+                prototypeRects[prototypeRectCount++] = scroll.barPx;
+        }
+    }
+    const bool prototypeFrame = scroll.use;
+
+    bool isPartialDirty = prototypeFrame || (regionFrame && ! captureOnly && Detail::PaintRegionsEnabled() && ! forceFullPresentAfterBufferReset &&
+                                             ! region.full && region.count != 0u && ! prototypeLayerReleased);
     if (captureOnly)
         ++Detail::Work().frame.wholeFramesTargetRead;
     else if (regionFrame && ! isPartialDirty)
@@ -9942,9 +10016,11 @@ try
     {
         const auto bufferWidth  = static_cast<LONG>(_swapChainWidthPx);
         const auto bufferHeight = static_cast<LONG>(_swapChainHeightPx);
-        for (size_t index = 0u; index < region.count; ++index)
+        // W0.10: a prototype scroll frame presents its own rectangles instead of the region's (every invalidation was the scroll's).
+        const size_t rectCount = prototypeFrame ? prototypeRectCount : region.count;
+        for (size_t index = 0u; index < rectCount; ++index)
         {
-            const RECT& rect = region.rects[index];
+            const RECT& rect = prototypeFrame ? prototypeRects[index] : region.rects[index];
             const RECT clamped{(std::clamp)(rect.left, 0L, bufferWidth),
                                (std::clamp)(rect.top, 0L, bufferHeight),
                                (std::clamp)(rect.right, 0L, bufferWidth),
@@ -9960,6 +10036,119 @@ try
         }
     }
     bool paintedWhole = ! isPartialDirty;
+
+    // W0.10 Layer: the scrolled rows on a DirectComposition virtual surface, a child visual above the swap chain clipped to the body.
+    // A scroll frame draws the exposed band into it (the whole body when it is new), moves it, and trims it to the body plus a page
+    // above and below. The swap chain's own pixels under the body are hidden and go stale.
+    const auto renderPrototypeLayer = [&]() -> HRESULT
+    {
+        ScrollPrototype::HostState* state = ScrollPrototype::Find(*this, true);
+        if (! state)
+            return E_OUTOFMEMORY;
+        ScrollPrototype::Layer& layer = state->layer;
+        const RECT body               = scroll.bodyPx;
+        const LONG bodyW              = body.right - body.left;
+        const LONG bodyH              = body.bottom - body.top;
+        int64_t top                   = ScrollPrototype::kLayerOrigin + (scroll.scrollPx - layer.originScrollPx);
+        const bool rebuild = ! layer.valid || EqualRect(&layer.bodyPx, &body) == FALSE || top < bodyH || top + 2 * bodyH > ScrollPrototype::kLayerSurfaceHeight;
+        RECT drawPx        = scroll.layerBandPx;
+        if (rebuild)
+        {
+            ScrollPrototype::ReleaseLayer(*state);
+            wil::com_ptr_nothrow<IDCompositionVisual2> visual;
+            wil::com_ptr_nothrow<IDCompositionVirtualSurface> surface;
+            RETURN_IF_FAILED(_dcompDevice->CreateVisual(visual.put()));
+            RETURN_IF_FAILED(_dcompDevice->CreateVirtualSurface(static_cast<UINT>(bodyW),
+                                                                static_cast<UINT>(ScrollPrototype::kLayerSurfaceHeight),
+                                                                DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                                DXGI_ALPHA_MODE_PREMULTIPLIED,
+                                                                surface.put()));
+            RETURN_IF_FAILED(visual->SetContent(surface.get()));
+            RETURN_IF_FAILED(_dcompVisual->AddVisual(visual.get(), TRUE, nullptr));
+            layer.parent         = _dcompVisual;
+            layer.visual         = std::move(visual);
+            layer.surface        = std::move(surface);
+            layer.bodyPx         = body;
+            layer.originScrollPx = scroll.scrollPx;
+            layer.valid          = true;
+            top                  = ScrollPrototype::kLayerOrigin;
+            layer.drawnTop       = top;
+            layer.drawnBottom    = top;
+            ++ScrollPrototype::t_statistics.layerBuilds;
+            // The rows between the body's edge rows, which the swap chain repaints every scroll frame.
+            drawPx = RECT{body.left, body.top + 1, body.right, body.bottom - 1};
+        }
+        const wil::com_ptr_nothrow<IDCompositionVirtualSurface> surface = layer.surface;
+        const float dpi                                                 = static_cast<float>(_dpi);
+        // Draws window rectangle `drawPx` (inside the body's inner rows) of the current tree into the surface.
+        const auto drawInto = [&](const RECT& drawPx) -> HRESULT
+        {
+            const RECT update{drawPx.left - body.left,
+                              static_cast<LONG>(top + (drawPx.top - body.top)),
+                              drawPx.right - body.left,
+                              static_cast<LONG>(top + (drawPx.bottom - body.top))};
+            POINT offset{};
+            wil::com_ptr_nothrow<IDXGISurface> dxgiSurface;
+            RETURN_IF_FAILED(surface->BeginDraw(&update, IID_PPV_ARGS(dxgiSurface.put()), &offset));
+            auto endSurface       = wil::scope_exit([&]() noexcept { static_cast<void>(surface->EndDraw()); });
+            const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                                            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                                                            dpi,
+                                                            dpi);
+            wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+            RETURN_IF_FAILED(CountedCreateBitmapFromDxgiSurface(_d2dContext, dxgiSurface.get(), &properties, bitmap.put()));
+            _d2dContext->SetTarget(bitmap.get());
+            auto restoreTarget = wil::scope_exit([&]() noexcept { _d2dContext->SetTarget(_targetBitmap.get()); });
+            _d2dContext->BeginDraw();
+            // Window pixel (x, y) is surface pixel (offset.x + x - drawPx.left, offset.y + y - drawPx.top).
+            const float toDip = 96.0f / dpi;
+            const float dx    = static_cast<float>(offset.x - drawPx.left) * toDip;
+            const float dy    = static_cast<float>(offset.y - drawPx.top) * toDip;
+            _d2dContext->SetTransform(D2D1::Matrix3x2F::Translation(dx, dy));
+            const D2D1_RECT_F rectDip = ScrollPrototype::ToDip(drawPx, dpi);
+            _d2dContext->PushAxisAlignedClip(rectDip, D2D1_ANTIALIAS_MODE_ALIASED);
+            // The cull clip is in the target's DIPs: the surface's.
+            PaintExtentAccess::SetClip(*this, D2D1::RectF(rectDip.left + dx, rectDip.top + dy, rectDip.right + dx, rectDip.bottom + dy));
+            _d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            if (_root)
+            {
+                Detail::NotePaintDispatch();
+                {
+                    const PaintExtentAccess::PaintingScope painting(*this, *_root);
+                    _root->Paint(*this);
+                }
+                const PaintExtentAccess::OverlayScope overlay(*this, *_root);
+                _root->PaintOverlay(*this);
+            }
+            if (_tooltipLayer.HasTooltip())
+                _tooltipLayer.Paint(*this);
+            _d2dContext->PopAxisAlignedClip();
+            _d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+            const HRESULT hrLayerDraw = Detail::EndDrawNative(_d2dContext.get());
+            restoreTarget.reset();
+            endSurface.reset();
+            RETURN_IF_FAILED(hrLayerDraw);
+            ScrollPrototype::t_statistics.bandPixels += ScrollPrototype::Area(drawPx);
+            layer.drawnTop    = std::min<int64_t>(layer.drawnTop, update.top);
+            layer.drawnBottom = std::max<int64_t>(layer.drawnBottom, update.bottom);
+            return S_OK;
+        };
+        RETURN_IF_FAILED(drawInto(drawPx));
+        // Rows whose look changed (a hover that moved to another row) are repainted where they are now; a new layer drew them all.
+        for (uint8_t index = 0u; ! rebuild && index < scroll.rowCount; ++index)
+            RETURN_IF_FAILED(drawInto(scroll.rowsPx[index]));
+        // The visual shows surface rows [top + 1, top + bodyH - 1) at the body's inner rows; the rest is clipped.
+        RETURN_IF_FAILED(layer.visual->SetOffsetX(static_cast<float>(body.left)));
+        RETURN_IF_FAILED(layer.visual->SetOffsetY(static_cast<float>(body.top - top)));
+        RETURN_IF_FAILED(layer.visual->SetClip(D2D1::RectF(0.0f, static_cast<float>(top + 1), static_cast<float>(bodyW), static_cast<float>(top + bodyH - 1))));
+        const RECT keep{0, static_cast<LONG>(top - bodyH), bodyW, static_cast<LONG>(top + 2 * bodyH)};
+        RETURN_IF_FAILED(surface->Trim(&keep, 1u));
+        layer.drawnTop    = std::max<int64_t>(layer.drawnTop, keep.top);
+        layer.drawnBottom = std::min<int64_t>(layer.drawnBottom, keep.bottom);
+        ScrollPrototype::t_statistics.layerBytes =
+            layer.drawnBottom > layer.drawnTop ? static_cast<uint64_t>(layer.drawnBottom - layer.drawnTop) * static_cast<uint64_t>(bodyW) * 4u : 0u;
+        return S_OK;
+    };
 
     HRESULT hrDraw       = S_OK;
     HRESULT hrCapture    = S_OK;
@@ -9987,6 +10176,11 @@ try
         // The frame verifier (W4.9, RetainedCaches.Tests.Hooks.h): the back buffer before this frame draws, to show that a region
         // frame touches nothing outside its rectangles.
         const bool verifyRegion = isPartialDirty && Detail::GetPaintRegionVerificationForTest();
+        // W0.10: the verifier's model of the presented image knows no scroll rectangle or layer, so a prototype scroll frame is
+        // checked only inside its rectangles and for touching nothing outside them; the image it presents is unknown to the
+        // verifier until the next whole frame (TestScrollPrototypePresentedImageEqualsWholeRepaint checks the presented image).
+        if (prototypeFrame) [[unlikely]]
+            ErasePresentedRecord(this);
         WindowHostBitmapCapture verifyBefore;
         if (verifyRegion) [[unlikely]]
         {
@@ -10143,10 +10337,53 @@ try
             pixelsPainted += static_cast<uint64_t>(_widthPx) * _heightPx;
         }
         Detail::Work().frame.pixelsPainted += pixelsPainted;
+        // W0.10: what the prototype's scroll frame became (its region path may have made it whole).
+        if (prototypeFrame) [[unlikely]]
+        {
+            if (paintedWhole)
+            {
+                ++ScrollPrototype::t_statistics.wholeFrames;
+                ++ScrollPrototype::t_statistics.fallbacks;
+                ++ScrollPrototype::t_statistics.fallbacksRegionWhole;
+            }
+            else
+            {
+                ++ScrollPrototype::t_statistics.scrollFrames;
+                ScrollPrototype::t_statistics.bandPixels += pixelsPainted;
+            }
+        }
 
         endDrawGuard.release();
         const HRESULT actualEndDrawResult = Detail::EndDrawNative(_d2dContext.get());
         hrDraw                            = actualEndDrawResult;
+        // W0.10 Layer: the exposed band (the whole body when the layer is new) goes into the layer's surface, and the layer moves. A
+        // scroll frame the region path made whole removes the layer instead, as any whole frame does.
+        if (prototypeFrame && prototypeLayerMode && SUCCEEDED(hrDraw)) [[unlikely]]
+        {
+            if (paintedWhole)
+            {
+                if (ScrollPrototype::HostState* const state = ScrollPrototype::Find(*this, false); state && state->layer.valid)
+                {
+                    ScrollPrototype::ReleaseLayer(*state);
+                    prototypeLayerReleased = true;
+                }
+            }
+            else
+            {
+                hrDraw = renderPrototypeLayer(); // the region loop left the paint area unbounded
+                if (FAILED(hrDraw))
+                {
+                    if (ScrollPrototype::HostState* const failed = ScrollPrototype::Find(*this, false))
+                        ScrollPrototype::ReleaseLayer(*failed);
+                    prototypeLayerReleased = true;
+                }
+            }
+            if (! treeStillCurrent())
+            {
+                abortFrame();
+                return;
+            }
+        }
 #if DXUI_ENABLE_DIAGNOSTICS
         if (const HRESULT injectedEndDrawResult = std::exchange(_debugNextInitialRootChildBatchEndDrawResult, S_OK);
             SUCCEEDED(actualEndDrawResult) && FAILED(injectedEndDrawResult))
@@ -10249,7 +10486,18 @@ try
                 params.pDirtyRects     = presentRects.data();
                 params.pScrollRect     = nullptr;
                 params.pScrollOffset   = nullptr;
-                auto& frameWork        = Detail::Work().frame;
+                // W0.10 Band: the scroll rectangle is the destination (the rows between the edge rows that the previous frame's
+                // pixels move to); its source is the destination minus the offset. Layer presents its rectangles alone.
+                RECT scrollDest{};
+                POINT scrollOffset{};
+                if (prototypeFrame && ! prototypeLayerMode) [[unlikely]]
+                {
+                    scrollDest           = scroll.scrollDestPx;
+                    scrollOffset         = POINT{0, -scroll.dyPx};
+                    params.pScrollRect   = &scrollDest;
+                    params.pScrollOffset = &scrollOffset;
+                }
+                auto& frameWork = Detail::Work().frame;
                 ++frameWork.presents;
                 ++frameWork.presentsPartial;
                 frameWork.presentDirtyRects += presentRectCount;
@@ -10277,6 +10525,11 @@ try
                 else
                     hrPresent = _swapChain->Present(1u, 0u);
             }
+            // W0.10 Layer: the layer's move (or its removal by a whole frame) is committed after the swap chain's present.
+            if (((prototypeFrame && prototypeLayerMode && partialPresent) || prototypeLayerReleased) && _dcompDevice) [[unlikely]]
+                static_cast<void>(_dcompDevice->Commit());
+            if (prototypeFrame && FAILED(hrPresent) && ! IsDeviceLossHResult(hrPresent)) [[unlikely]]
+                ++ScrollPrototype::t_statistics.presentFailures;
             if (const HRESULT injected = std::exchange(t_nextPresentResultForTest, S_OK); injected != S_OK) [[unlikely]]
                 hrPresent = injected;
             if (hrPresent != S_OK && SUCCEEDED(hrPresent))

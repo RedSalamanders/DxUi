@@ -1,0 +1,15 @@
+#pragma once
+
+// Plan item W0.10 (performance and motion plan): three ways to scroll FX9, a measurement whose prototypes are never merged
+// (src/Support/ScrollPrototype.Tests.Hooks.h). Both tests do nothing unless their environment variables are set, so an ordinary
+// suite run is unchanged; Tools/Measure-ScrollPrototype.ps1 sets them.
+//
+// DXUI_W010_PIXELS=1: the presented image of the Band and Layer prototypes after every scroll step of FX9 equals a whole repaint
+// of the same state (a second window stepped in lockstep), on WARP and on the default hardware adapter, in each presentation mode
+// the prototype supports, read through the W0.6 presented-image capture.
+void TestScrollPrototypePresentedImageEqualsWholeRepaint();
+
+// DXUI_W010_RUN=<report.json>: one timed run of FX9's grid phase on a window host, one wheel notch (or, with DXUI_W010_STEP=large,
+// more than the viewport) per paced frame, with the prototype DXUI_SCROLL_PROTOTYPE selected (unset: whole repaint, as today).
+// DXUI_W010_PRESENTATION=hwnd|composition, DXUI_W010_ADAPTER=hardware|warp, DXUI_W010_FRAMES=<count> (default 1200).
+void TestScrollPrototypeTimedRun();

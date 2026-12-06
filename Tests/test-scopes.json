@@ -482,6 +482,29 @@
       "reason": "frame-pacing present-result injection seam of the native host's pacer tests"
     },
     {
+      "pattern": "src/Support/ScrollPrototype.Tests.Hooks.h",
+      "scopes": [
+        "WindowHost",
+        "Embedded"
+      ],
+      "reason": "W0.10 scroll prototype switch (never merged)"
+    },
+    {
+      "pattern": "src/Controls/DxUi.ScrollPrototype.h",
+      "scopes": [
+        "WindowHost",
+        "Embedded"
+      ],
+      "reason": "W0.10 scroll prototype state (never merged)"
+    },
+    {
+      "pattern": "Tests/Controls/Controls.Tests.ScrollPrototype.*",
+      "scopes": [
+        "WindowHost"
+      ],
+      "reason": "W0.10 scroll prototype pixel check and timed run"
+    },
+    {
       "pattern": "src/Support/RetainedCaches.Tests.Hooks.h",
       "scopes": [
         "Rendering",

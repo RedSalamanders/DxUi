@@ -3,6 +3,7 @@
 #include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.PointerContacts.h"
 #include "Controls/DxUi.RetainedCaches.h"
+#include "Controls/DxUi.ScrollPrototype.h"
 #include "Controls/DxUi.TextEditHistory.h"
 #include "Support/Diagnostics.h"
 #include "Support/NativeRendering.h"
@@ -975,6 +976,79 @@ void NotePaintRegionTransientForTest(const char* description) noexcept
 }
 } // namespace Detail
 #endif
+namespace
+{
+// W0.10 Band prototype on the embedded host: moves the body's retained rows by the scroll inside the surface and makes the paint
+// region the exposed band and the scrollbar. D3D11 refuses a copy within one subresource (CopySubresourceRegion: source and
+// destination must be different subresources), so the rows go through a scratch texture the size of the body, kept beside the
+// view until its size or device changes. Every region rectangle the frame had must lie near the scroller (the Grid's own
+// invalidation); anything else repaints as the region says.
+template <class Region>
+HRESULT MoveScrolledRowsForPrototype(const ControlHost& host,
+                                     ID3D11Device& device,
+                                     ID3D11DeviceContext& context,
+                                     ID3D11Texture2D& texture,
+                                     const Detail::ScrollPrototype::ScrollFrame& scroll,
+                                     Region& region) noexcept
+{
+    namespace ScrollPrototype = Detail::ScrollPrototype;
+    RECT nearby               = scroll.bodyPx;
+    UnionRect(&nearby, &nearby, &scroll.barPx);
+    InflateRect(&nearby, 64, 64);
+    for (size_t index = 0u; ! region.full && index < region.count; ++index)
+    {
+        RECT inside{};
+        if (IntersectRect(&inside, &region.rects[index], &nearby) == FALSE || EqualRect(&inside, &region.rects[index]) == FALSE)
+            return E_ABORT;
+    }
+    ScrollPrototype::HostState* state = ScrollPrototype::Find(host, true);
+    if (! state)
+        return E_OUTOFMEMORY;
+    // The rows between the body's edge rows move by -dy: from the destination plus dy to the destination (Present1's convention).
+    const RECT dest  = scroll.scrollDestPx;
+    const LONG dy    = scroll.dyPx;
+    const UINT copyW = static_cast<UINT>(dest.right - dest.left);
+    const UINT copyH = static_cast<UINT>(dest.bottom - dest.top);
+    bool sameDevice  = false;
+    if (state->scratch)
+    {
+        wil::com_ptr_nothrow<ID3D11Device> scratchDevice;
+        state->scratch->GetDevice(scratchDevice.put());
+        sameDevice = scratchDevice.get() == &device;
+    }
+    if (! sameDevice || state->scratchW < copyW || state->scratchH < copyH)
+    {
+        state->scratch.reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        texture.GetDesc(&desc);
+        desc.Width     = copyW;
+        desc.Height    = static_cast<UINT>(scroll.bodyPx.bottom - scroll.bodyPx.top);
+        desc.BindFlags = 0u;
+        desc.MiscFlags = 0u;
+        RETURN_IF_FAILED(device.CreateTexture2D(&desc, nullptr, state->scratch.put()));
+        state->scratchW                            = desc.Width;
+        state->scratchH                            = desc.Height;
+        ScrollPrototype::t_statistics.scratchBytes = uint64_t(desc.Width) * desc.Height * 4u;
+    }
+    const D3D11_BOX source{
+        static_cast<UINT>(dest.left), static_cast<UINT>(dest.top + dy), 0u, static_cast<UINT>(dest.right), static_cast<UINT>(dest.bottom + dy), 1u};
+    context.CopySubresourceRegion(state->scratch.get(), 0u, 0u, 0u, 0u, &texture, 0u, &source);
+    const D3D11_BOX back{0u, 0u, 0u, copyW, copyH, 1u};
+    context.CopySubresourceRegion(&texture, 0u, static_cast<UINT>(dest.left), static_cast<UINT>(dest.top), 0u, state->scratch.get(), 0u, &back);
+    region.count                 = 0u;
+    region.full                  = false;
+    region.rects[region.count++] = scroll.bandPx;
+    region.rects[region.count++] = scroll.otherEdgePx;
+    for (uint8_t index = 0u; index < scroll.rowCount && region.count < region.rects.size(); ++index)
+        region.rects[region.count++] = scroll.rowsPx[index];
+    if (ScrollPrototype::Area(scroll.barPx) != 0u && region.count < region.rects.size())
+        region.rects[region.count++] = scroll.barPx;
+    ScrollPrototype::t_statistics.bandPixels +=
+        ScrollPrototype::Area(scroll.bandPx) + ScrollPrototype::Area(scroll.otherEdgePx) + ScrollPrototype::Area(scroll.barPx);
+    return S_OK;
+}
+} // namespace
+
 HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
 {
     const Failure::Scope failureScope;
@@ -1237,15 +1311,37 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         PaintExtentAccess::GrowRegionForClipDependentDraws(_host);
         ControlHost::PaintRegion region = _host._paintRegion;
         _host._paintRegion              = ControlHost::PaintRegion{.rects = {}, .count = 0u, .full = false};
-        const bool partial              = Detail::PaintRegionsEnabled() && surfaceReusable && ! textRenderingChanged && ! region.full;
-        auto regionLost                 = wil::scope_exit([&]() noexcept
+        bool partial                    = Detail::PaintRegionsEnabled() && surfaceReusable && ! textRenderingChanged && ! region.full;
+        // W0.10 Band prototype (off unless a test program sets DXUI_SCROLL_PROTOTYPE): a preparation whose only invalidations were a
+        // Grid's whole-pixel vertical scroll moves the retained rows inside the surface and repaints the exposed band, the edge rows
+        // and the scrollbar as its region (the region path below paints it as any region).
+        if (Detail::ScrollPrototype::Mode() != Detail::ScrollPrototypeForTest::Off) [[unlikely]]
+        {
+            // The surface must hold the previous coherent frame; the region itself may have gone whole (W4.10 makes a region over
+            // half the view whole, and the Grid's extent is), since every invalidation of the frame was the scroller's.
+            const auto scroll      = Detail::ScrollPrototype::TakeScrollFrame(_host, dpi, width, height);
+            const bool canMoveRows = Detail::PaintRegionsEnabled() && surfaceReusable && ! textRenderingChanged;
+            if (canMoveRows && scroll.use && Detail::ScrollPrototype::Mode() == Detail::ScrollPrototypeForTest::Band &&
+                SUCCEEDED(MoveScrolledRowsForPrototype(_host, *g.device.get(), *_host._d3dContext.get(), *s.texture.get(), scroll, region)))
+            {
+                partial = true;
+                ++Detail::ScrollPrototype::t_statistics.scrollFrames;
+            }
+            else
+            {
+                ++Detail::ScrollPrototype::t_statistics.wholeFrames;
+                if (scroll.use)
+                    ++(canMoveRows ? Detail::ScrollPrototype::t_statistics.embeddedOutsideRegion : Detail::ScrollPrototype::t_statistics.embeddedNotRegion);
+            }
+        }
+        auto regionLost = wil::scope_exit([&]() noexcept
         {
             if (attachmentIsCurrent())
                 PaintExtentAccess::MarkFull(_host);
         });
         // One generation of the host's retained text layouts: a string new to them is laid out here, in preparation, never
         // in composition, which only composites the surface. A region alone starts none (W4.10), and ends one for the strings
-        // inside it once it has painted all its rectangles (W9.5).
+        // inside it once it has painted all its rectangles (W9.5). W0.10: a band frame is such a region.
         TextLayoutPaintScope textLayoutPaint(_host, partial, std::span<const RECT>(region.rects.data(), region.count));
         const PaintTreeAccess::Scope paintTree(_host);
         const PaintExtentAccess::ClipScope paintClip(_host);
