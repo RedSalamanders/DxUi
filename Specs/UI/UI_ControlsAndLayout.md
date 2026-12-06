@@ -2892,18 +2892,22 @@ qualification. Other bounded diagram families have their own documented profiles
 
 Rich editor placement fits an admitted diagram to the available text width, preserving its aspect ratio,
 source and intrinsic geometry. Selection, hit testing, accessibility and drawing use the same fitted
-bounds. Changing only the viewport width can reuse the intrinsic diagram preparation.
-True model, typography and preparation capacity failures still keep the exact local source.
+bounds. The fitted object uses the placeholder's position and drawing extent for alignment, independent
+of paragraph whitespace metrics. Changing only the viewport width can reuse the intrinsic diagram
+preparation. True model, typography and preparation capacity failures keep the exact local source.
 
-Compact unlabeled pipelines can use a shorter port corridor when it clears node bounds and preserves
-route separation. A rejected candidate keeps its exterior lane. Prepared plain flowchart connectors
-round orthogonal turns within the adjoining segments and preserve the original marker endpoints.
+Compact unlabeled pipelines align available flat-side attachments for an unobstructed straight
+connection. They retain separate ports at shared nodes. Longer paths can use a shorter port corridor
+when it clears node bounds and preserves route separation. Prepared plain flowchart connectors round
+orthogonal turns within the adjoining segments and preserve their marker endpoints.
 
 On the owner thread, `RecordNativeDiagram` accepts the current acknowledged publication and a native
 diagram element. It records the prepared diagram at intrinsic size for same-device replay or export.
 SVG export writes self-contained vector ink, including glyph outlines. PNG export produces bounded RGBA
 output. Both preserve transparent space outside painted diagram content. Call recording and encoding
 outside paint. The caller owns focus, viewing controls and delivery of the completed bytes.
+Semantic element bounds can be requested before viewport clipping so a consumer can reuse the placed
+origin of a partially visible diagram. Both forms use client DIPs and the same acknowledged publication.
 
 The body starts with `flowchart` or `graph`, horizontal whitespace and one exact
 direction: `TB`/`TD`, `BT`, `LR` or `RL`. Statements end at a physical CR/LF/CRLF
@@ -3485,8 +3489,9 @@ exceptionally narrow cells). Inline-code spans reserve three DIP at both scalar 
 spacing, so wrapping, carets, hit testing and chip backgrounds share the same width. These endpoint insets do not
 apply to fenced/indented code contents or literal source mode.
 
-Task markers use the prepared semantic accent brush in the editor; high contrast and dimmed/selected passes
-retain the appropriate foreground ink. Ordered task numbers keep ordinary ink. `strikeCompletedTasks` on the
+Task markers reserve the same typographic slot in either state. The prepared editor paints a rounded
+outline for open tasks and a filled rounded checkbox with a contrasting check for completed tasks.
+High contrast and selected passes preserve foreground ink. Ordered task numbers keep ordinary ink. `strikeCompletedTasks` on the
 editor appearance and semantic layout options defaults to false. When enabled, the nearest checked list item's
 body runs receive presentation-only strikethrough. Nested ordinary or unchecked items keep their own state.
 Explicit source strikethrough remains independent. This option invalidates semantic geometry without changing
@@ -3494,11 +3499,12 @@ source, selection, revision, command history or accessibility text. Marker metri
 
 Adjacent labeled flowchart/ER/class ranks without groups, notes or parallel links reserve measured label and
 cardinality space along the graph's major axis, plus measured cross-axis clearance between sibling boxes so
-branch labels have separate room. Bands that mix fan-in and fan-out retain separate exterior label lanes to
-avoid coincident midpoints in dense joins. Other simple orthogonal routes use the inter-rank corridor instead of
-an exterior detour. Wider labels expand LR/RL separation; taller labels expand TB/BT separation. More complex
-routes retain bounded exterior lanes and existing exact-source capacity fallback. Preparation reserves one bounded
-rank-gap array and bounded rank-classification flags; painting retains no graph model and creates no layouts or brushes.
+branch labels have separate room. Dense ungrouped flowcharts with flat-sided endpoints keep distinct
+ports and separate departure, arrival, and label space in the inter-rank corridor. A proper solid-line
+crossing with clearance can use a bridge and a gap in the underlying line, in the same prepared geometry
+used for display and export. Wider labels expand LR/RL separation and taller labels expand TB/BT
+separation. Complex routes can use exterior lanes. Geometry and label placement stay bounded.
+Painting reuses the prepared paths and text layouts.
 HTML `mark` shares the bounded retained inline-surface geometry in either Markdown
 presentation. Its theme-resolved neutral fill keeps ordinary text ink; high
 contrast outlines the marked range instead. The selected-text pass uses the
@@ -3720,9 +3726,9 @@ The bounded `gantt` profile accepts `dateFormat YYYY-MM-DD`, an optional plain
 title and sections, and up to 32 tasks of the form `label : YYYY-MM-DD, Nd` or
 `label : YYYY-MM-DD, YYYY-MM-DD`. Dates are checked Gregorian dates; durations
 are positive whole days and intervals are half-open. A task and the complete
-chart may span at most 366 days. Native bars use the shared calendar scale and
-show section, task and source date/duration text; the accessible alternative
-retains the same data in source order. Task identifiers, dependencies, status
+chart may span at most 366 days. Native bars and up to five measured ISO date ticks
+use the same calendar scale. The displayed rows identify the task and its section.
+The accessible alternative includes authored start and end or duration in source order. Task identifiers, dependencies, status
 tags, exclusions and other directives retain the complete fence with a diagnostic.
 
 The bounded `mindmap` profile accepts one root and up to 127 descendants, with
@@ -3825,8 +3831,9 @@ Mermaid subgraph compatibility.
 State diagrams admit nested `state ID { ... }` composites and
 `state "title" as ID { ... }` composites under the same 16-container and
 four-level limits as flowchart groups. Initial and final `[*]` pseudostates are
-scoped to the enclosing composite, so separate regions do not share a terminal.
-Composite boxes, titles and membership are rendered and included in the
+scoped to the enclosing composite. Entry uses a small filled dot. Exit uses a
+slightly larger dot with an outer ring. Both use their measured marker boundary
+for attachments. Composite boxes, titles and membership are rendered and included in the
 accessible graph alternative. Empty/unclosed composites, transitions to a
 composite endpoint, overlapping unrelated boxes and unsupported region syntax
 retain source with a diagnostic. This profile does not claim unrestricted

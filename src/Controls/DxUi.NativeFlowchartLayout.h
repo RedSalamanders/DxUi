@@ -45,18 +45,25 @@ struct FlowchartPlacedEdge
     // Six orthogonal vertices include the exact shape attachment points.
     // A sequence note stores its rectangle's top-left/bottom-right in the first
     // two slots instead; it has no connecting route or arrow.
-    // Crossings are allowed; routing does not promise crossing minimization.
+    // Dense ranks keep separate channels. The prepared drawing can add a
+    // gap at a proper crossing without changing the route or its attachments.
     std::array<FlowchartPoint, 6u> path{};
     std::array<FlowchartPoint, 3u> arrow{};
     std::array<FlowchartPoint, 4u> diamond{};
     FlowchartRect label;
     FlowchartRect fromCardinality, toCardinality;
-    bool hasArrow{}, hasLabel{}, openArrow{}, sequenceNote{};
+    bool hasArrow{}, hasLabel{}, openArrow{}, sequenceNote{}, separateCrossings{};
 };
 struct FlowchartPlacedGroup
 {
     FlowchartRect bounds, label;
 };
+struct GanttDays
+{
+    std::array<std::int64_t, 5u> values{};
+    std::size_t count{};
+};
+GanttDays GetGanttDays(const FlowchartModel& graph) noexcept;
 struct FlowchartLayoutPlan
 {
     FlowchartLayoutPlan() : nodes(0u), edges(0u), groups(0u)
@@ -65,6 +72,7 @@ struct FlowchartLayoutPlan
     FlowchartLayoutIssue issue{};
     FlowchartSize extent;
     FlowchartRect pieCircle, pieTitle, ganttTitle, ganttAxis;
+    std::array<FlowchartRect, 5u> ganttTickLabels{};
     // Source-independent geometry: no source strings, graph ownership, device,
     // SDK layout, host, theme brush or raster resource is retained here.
     // Stable vector positions identify the corresponding model label slots.
@@ -91,7 +99,8 @@ public:
                        std::span<const FlowchartSize> edgeLabels,
                        std::span<const FlowchartSize> fromCardinalities = {},
                        std::span<const FlowchartSize> toCardinalities   = {},
-                       std::span<const FlowchartSize> groupLabels       = {});
+                       std::span<const FlowchartSize> groupLabels       = {},
+                       std::span<const FlowchartSize> ganttTickLabels   = {});
     // An event handles one node, edge, DFS transition or rank. A stable Kahn
     // choice scans at most 256 nodes; a shared-endpoint route may scan up to
     // 512 edges per endpoint. Units are not elapsed-time guarantees.

@@ -2,7 +2,9 @@
 #include "Support/CountedCreation.h"
 #include "Support/Utilities.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -98,8 +100,61 @@ wil::com_ptr<ID2D1PathGeometry> Path(ID2D1Factory* factory, std::span<const Flow
         return {};
     return path;
 }
-// One open figure through the points: the connector of an edge, stroked with joins and one running dash pattern.
-wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory, std::array<FlowchartPoint, 6u> points, bool rounded, HRESULT& result)
+// Dense solid routes use a short bridge and cut the perpendicular route
+// underneath. Both remain transparent and use the same path for export.
+void DrawCrossings(
+    ID2D1GeometrySink& sink, FlowchartPoint start, FlowchartPoint end, const FlowchartPlacedEdge& edge, std::span<const FlowchartPlacedEdge> routes) noexcept
+{
+    constexpr double clearance = 12.0, radius = 4.0;
+    const bool horizontal = start.y == end.y;
+    if (horizontal ? start.x == end.x : start.x != end.x)
+        return;
+    const auto along  = [horizontal](FlowchartPoint point) noexcept { return horizontal ? point.x : point.y; };
+    const auto across = [horizontal](FlowchartPoint point) noexcept { return horizontal ? point.y : point.x; };
+    const auto first = along(start), last = along(end), line = across(start);
+    const auto low = std::min(first, last), high = std::max(first, last);
+    std::array<double, 8u> crossings{};
+    std::size_t count{};
+    for (const auto& other : routes)
+    {
+        if (&other == &edge || ! other.separateCrossings || other.style != FlowchartLineStyle::Solid)
+            continue;
+        for (std::size_t segment = 1u; segment < other.path.size() && count < crossings.size(); ++segment)
+        {
+            const auto a = other.path[segment - 1u], b = other.path[segment];
+            const auto at = along(a);
+            if (at != along(b) || at <= low + clearance || at >= high - clearance || line <= std::min(across(a), across(b)) + clearance ||
+                line >= std::max(across(a), across(b)) - clearance)
+                continue;
+            if (std::ranges::none_of(std::span(crossings).first(count), [at](double used) { return std::abs(used - at) < 12.0; }))
+                crossings[count++] = at;
+        }
+    }
+    const auto direction = first < last ? 1.0 : -1.0;
+    auto positions       = std::span(crossings).first(count);
+    std::ranges::sort(positions, [direction](double a, double b) { return a * direction < b * direction; });
+    for (const auto at : positions)
+    {
+        if (horizontal)
+        {
+            sink.AddLine(Point({at - direction * radius, line}));
+            sink.AddQuadraticBezier(D2D1::QuadraticBezierSegment(Point({at, line - 2.0 * radius}), Point({at + direction * radius, line})));
+        }
+        else
+        {
+            sink.AddLine(Point({line, at - direction * (radius + 2.0)}));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.BeginFigure(Point({line, at + direction * (radius + 2.0)}), D2D1_FIGURE_BEGIN_HOLLOW);
+        }
+    }
+}
+
+wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory,
+                                         std::array<FlowchartPoint, 6u> points,
+                                         const FlowchartPlacedEdge& edge,
+                                         std::span<const FlowchartPlacedEdge> routes,
+                                         bool rounded,
+                                         HRESULT& result)
 {
     wil::com_ptr<ID2D1PathGeometry> path;
     if (FAILED(result = CountedCreatePathGeometry(factory, path.put())))
@@ -112,10 +167,12 @@ wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory, std::array<Flowc
     sink->BeginFigure(Point(points.front()), D2D1_FIGURE_BEGIN_HOLLOW);
     for (std::size_t index = 1u; index < count; ++index)
     {
-        const auto corner = points[index];
+        const auto prior = points[index - 1u], corner = points[index];
+        if (edge.separateCrossings && edge.style == FlowchartLineStyle::Solid)
+            DrawCrossings(*sink.get(), prior, corner, edge, routes);
         if (rounded && index + 1u < count)
         {
-            const auto prior = points[index - 1u], next = points[index + 1u];
+            const auto next       = points[index + 1u];
             const bool orthogonal = (prior.x == corner.x && corner.y == next.y) || (prior.y == corner.y && corner.x == next.x);
             if (orthogonal)
             {
@@ -339,6 +396,7 @@ struct PreparedFlowchart::State
           fromCardinalities(hasCardinality ? graph->edges.size() : 0u),
           toCardinalities(hasCardinality ? graph->edges.size() : 0u),
           groupLabels(graph->family == NativeDiagramFamily::Pie || graph->family == NativeDiagramFamily::Gantt ? 1u : graph->groups.size()),
+          ganttDays(GetGanttDays(*graph)),
           nodeSizes(graph->nodes.size()),
           edgeSizes(graph->edges.size()),
           fromCardinalitySizes(hasCardinality ? graph->edges.size() : 0u),
@@ -369,6 +427,9 @@ struct PreparedFlowchart::State
     // The connectors' own styles (CreateEdgeConnectorStrokeStyle): node borders keep dashedStyle and the default style.
     wil::com_ptr<ID2D1StrokeStyle> connectorSolidStyle, connectorDashedStyle;
     std::vector<FlowchartLabel> nodeLabels, edgeLabels, fromCardinalities, toCardinalities, groupLabels;
+    GanttDays ganttDays;
+    std::array<FlowchartLabel, 5u> ganttTickLabels{};
+    std::array<FlowchartSize, 5u> ganttTickSizes{};
     // Borrowed keys remain owned by the immutable graph for this generation.
     // At most one representative per admitted edge; no text copies or global cache.
     std::map<EdgeLabelKey, std::size_t, EdgeLabelOrder> edgeLabelCache;
@@ -544,6 +605,7 @@ struct PreparedFlowchart::Preparation
         Format,
         Labels,
         GroupLabels,
+        GanttLabels,
         BeginGeometry,
         Geometry,
         NodePaths,
@@ -650,15 +712,16 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                         work.stage  = Preparation::Stage::GroupLabels;
                         break;
                     }
-                    const auto node   = work.cursor < nodes;
-                    const auto group  = node ? 0u : (work.cursor - nodes) / edges;
-                    const auto index  = node ? work.cursor : (work.cursor - nodes) % edges;
-                    const auto* edge  = node ? nullptr : &state.graph->edges[index];
-                    const auto& label = node          ? state.graph->nodes[index].label
-                                        : group == 0u ? edge->label
-                                        : group == 1u ? edge->fromCardinality
-                                                      : edge->toCardinality;
-                    if (node || ! label.empty())
+                    const auto node          = work.cursor < nodes;
+                    const auto group         = node ? 0u : (work.cursor - nodes) / edges;
+                    const auto index         = node ? work.cursor : (work.cursor - nodes) % edges;
+                    const auto* edge         = node ? nullptr : &state.graph->edges[index];
+                    const auto& label        = node          ? state.graph->nodes[index].label
+                                               : group == 0u ? edge->label
+                                               : group == 1u ? edge->fromCardinality
+                                                             : edge->toCardinality;
+                    const bool stateTerminal = node && state.graph->nodes[index].shape >= FlowchartShape::StateInitial;
+                    if (! stateTerminal && (node || ! label.empty()))
                     {
                         auto& preparedLabel = node          ? state.nodeLabels[index]
                                               : group == 0u ? state.edgeLabels[index]
@@ -689,17 +752,11 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                         ++result.layoutsPrepared;
                         if (node && state.graph->family == NativeDiagramFamily::Gantt)
                         {
-                            const auto& task  = state.graph->nodes[index];
-                            const auto source = std::wstring_view(state.graph->source);
+                            const auto& task = state.graph->nodes[index];
                             std::wstring legend(0u, L' ');
                             if (! task.ganttSection.empty())
                                 legend.append(task.ganttSection).append(L" / ");
-                            legend.append(label)
-                                .append(L" (")
-                                .append(source.substr(task.ganttStartSource.first, task.ganttStartSource.last - task.ganttStartSource.first))
-                                .append(L", ")
-                                .append(source.substr(task.ganttEndSource.first, task.ganttEndSource.last - task.ganttEndSource.first))
-                                .append(L")");
+                            legend.append(label);
                             if (const auto status = state.Label(legend, preparedLabel, measuredSize); FAILED(status))
                                 return fail(status);
                         }
@@ -751,7 +808,8 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                 case Preparation::Stage::GroupLabels:
                     if (work.cursor == state.groupLabels.size())
                     {
-                        work.stage = Preparation::Stage::BeginGeometry;
+                        work.cursor = 0u;
+                        work.stage  = state.ganttDays.count ? Preparation::Stage::GanttLabels : Preparation::Stage::BeginGeometry;
                         break;
                     }
                     if ((state.graph->family == NativeDiagramFamily::Pie && state.graph->pieTitle.empty()) ||
@@ -773,6 +831,24 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                         return fail(status);
                     ++work.cursor;
                     break;
+                case Preparation::Stage::GanttLabels:
+                {
+                    if (work.cursor == state.ganttDays.count)
+                    {
+                        work.stage = Preparation::Stage::BeginGeometry;
+                        break;
+                    }
+                    if (result.layoutsPrepared == budget.maximumLayouts)
+                        return result;
+                    ++result.layoutsPrepared;
+                    const auto index = work.cursor++;
+                    const std::chrono::year_month_day day{std::chrono::sys_days{std::chrono::days{state.ganttDays.values[index]}}};
+                    const auto text =
+                        std::format(L"{:04}-{:02}-{:02}", static_cast<int>(day.year()), static_cast<unsigned>(day.month()), static_cast<unsigned>(day.day()));
+                    if (const auto status = state.Label(text, state.ganttTickLabels[index], state.ganttTickSizes[index]); FAILED(status))
+                        return fail(status);
+                    break;
+                }
                 case Preparation::Stage::BeginGeometry:
                     if (state.labelCapacity)
                     {
@@ -782,9 +858,13 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                         work.stage      = Preparation::Stage::Publish;
                         break;
                     }
-                    if (work.layout.Begin(
-                            state.graph, state.nodeSizes, state.edgeSizes, state.fromCardinalitySizes, state.toCardinalitySizes, state.groupSizes) !=
-                        SourceResult::Success)
+                    if (work.layout.Begin(state.graph,
+                                          state.nodeSizes,
+                                          state.edgeSizes,
+                                          state.fromCardinalitySizes,
+                                          state.toCardinalitySizes,
+                                          state.groupSizes,
+                                          std::span(state.ganttTickSizes).first(state.ganttDays.count)) != SourceResult::Success)
                         return fail(E_INVALIDARG);
                     work.stage = Preparation::Stage::Geometry;
                     break;
@@ -912,7 +992,8 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                                              : edge.diamond[2u];
                                 (authored.markerAtStart ? route.front() : route.back()) = markerBase;
                             }
-                            state.edgePaths[work.cursor] = OpenPath(state.drawing.get(), route, state.roundConnectors, _result);
+                            state.edgePaths[work.cursor] =
+                                OpenPath(state.drawing.get(), route, edge, state.geometry->edges, state.roundConnectors || edge.separateCrossings, _result);
                         }
                     }
                     ++work.cursor;
@@ -1014,9 +1095,23 @@ bool PreparedFlowchart::Draw(ID2D1RenderTarget* target,
         target->DrawLine(D2D1::Point2F(static_cast<float>(plan.ganttAxis.x), static_cast<float>(plan.ganttAxis.y)),
                          D2D1::Point2F(static_cast<float>(plan.ganttAxis.x + plan.ganttAxis.width), static_cast<float>(plan.ganttAxis.y)),
                          stroke);
+        const auto axisY   = static_cast<float>(plan.ganttAxis.y);
+        const auto opacity = stroke->GetOpacity();
+        for (std::size_t index = 0u; index < state.ganttDays.count; ++index)
+        {
+            const auto tick = plan.ganttTickLabels[index];
+            const auto x    = static_cast<float>(tick.x + tick.width / 2.0);
+            target->DrawLine(D2D1::Point2F(x, axisY - 4.0f), D2D1::Point2F(x, axisY), stroke);
+            stroke->SetOpacity(opacity * .25f);
+            target->DrawLine(D2D1::Point2F(x, axisY), D2D1::Point2F(x, static_cast<float>(plan.ganttAxis.y + plan.ganttAxis.height)), stroke);
+            stroke->SetOpacity(opacity);
+            label(state.ganttTickLabels[index], tick);
+        }
         for (std::size_t index = 0u; index < plan.nodes.size(); ++index)
         {
-            target->FillRectangle(Rect(plan.nodes[index].bounds), stroke);
+            const auto bar    = Rect(plan.nodes[index].bounds);
+            const auto radius = std::min(3.0f, (bar.right - bar.left) / 2.0f);
+            target->FillRoundedRectangle(D2D1::RoundedRect(bar, radius, radius), stroke);
             label(state.nodeLabels[index], plan.nodes[index].label);
         }
         return true;
@@ -1209,6 +1304,19 @@ bool PreparedFlowchart::Draw(ID2D1RenderTarget* target,
         {
             target->FillGeometry(state.nodePaths[index].get(), nodeFill);
             target->DrawGeometry(state.nodePaths[index].get(), nodeStroke, nodeStrokeWidth, nodeStrokeStyle);
+        }
+        else if (node.shape == FlowchartShape::StateInitial || node.shape == FlowchartShape::StateFinal)
+        {
+            const auto center = D2D1::Point2F((bounds.left + bounds.right) / 2.0f, (bounds.top + bounds.bottom) / 2.0f);
+            const auto radius = (bounds.right - bounds.left) / 2.0f;
+            if (node.shape == FlowchartShape::StateFinal)
+            {
+                target->DrawEllipse(D2D1::Ellipse(center, radius, radius), nodeStroke, 1.5f);
+                target->FillEllipse(D2D1::Ellipse(center, radius - 3.5f, radius - 3.5f), nodeStroke);
+            }
+            else
+                target->FillEllipse(D2D1::Ellipse(center, radius, radius), nodeStroke);
+            continue;
         }
         else if (node.shape == FlowchartShape::Circle || node.shape == FlowchartShape::DoubleCircle || node.shape == FlowchartShape::Ellipse)
         {

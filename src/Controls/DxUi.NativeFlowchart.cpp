@@ -674,7 +674,7 @@ struct NativeFlowchartParser::Preparation
                 candidate.key.push_back(static_cast<wchar_t>(L'A' + groupStack[depthIndex]));
         }
         if (model->family == NativeDiagramFamily::State)
-            candidate.shape = terminal ? FlowchartShape::Circle : FlowchartShape::Rounded;
+            candidate.shape = ! terminal ? FlowchartShape::Rounded : target ? FlowchartShape::StateFinal : FlowchartShape::StateInitial;
         if (terminal)
             candidate.label = target ? L"◉" : L"●";
         Skip(at, end);

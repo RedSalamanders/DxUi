@@ -3972,6 +3972,9 @@ public:
     // This getter neither prepares content nor acquires OS focus.
     [[nodiscard]] std::shared_ptr<const RichText::SemanticDocument> GetAcknowledgedSemanticDocument(const ControlHost& host) const noexcept;
     [[nodiscard]] std::optional<D2D1_RECT_F> GetSemanticElementBounds(const ControlHost& host, size_t element) const noexcept;
+    // Unclipped bounds still use the current host's client DIPs. A viewer can
+    // reuse the exact placement of an object that is partly scrolled away.
+    [[nodiscard]] std::optional<D2D1_RECT_F> GetSemanticElementBounds(const ControlHost& host, size_t element, bool clipToViewport) const noexcept;
     [[nodiscard]] std::optional<size_t> HitTestNativeDiagram(const ControlHost& host, D2D1_POINT_2F point) const noexcept;
     [[nodiscard]] HRESULT RecordNativeDiagram(const ControlHost& host,
                                               const std::shared_ptr<const RichText::SemanticDocument>& expected,
