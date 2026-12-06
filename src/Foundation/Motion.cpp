@@ -1,5 +1,7 @@
 #include "Support/Motion.h"
 
+#include "Support/WorkCounters.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -337,6 +339,7 @@ MotionSample EvaluateSpring(double omega, double zeta, double x0, double v0, dou
 
 double SpringSettleSeconds(double omega, double zeta, double x0, double v0, double epsilon) noexcept
 {
+    ++Work().frame.motionSpringSettleSolves;
     if (! (omega > 0.0) || ! (epsilon > 0.0) || ! std::isfinite(x0) || ! std::isfinite(v0) || ! std::isfinite(zeta))
         return 0.0;
     if (! (zeta > 0.0))
@@ -412,32 +415,64 @@ void MotionValue::Snap(float value) noexcept
     _x0     = _target;
     _v0     = 0.0f;
     _mode   = Mode::Rest;
+    _flags  = 0u;
+}
+
+void MotionValue::LandAt(float target, uint64_t atUs, MotionSample state, bool fromTimed) noexcept
+{
+    Snap(target);
+    _t0Us  = atUs;
+    _v0    = state.velocity;
+    _flags = static_cast<uint8_t>(kLandedAt | (fromTimed ? kFromTimed : uint8_t{0u}));
 }
 
 void MotionValue::SetToken(MotionToken token, uint64_t nowUs) noexcept
 {
     const MotionSpec& current = GetMotionSpec(Token());
     const MotionSpec& next    = GetMotionSpec(token);
-    if (_mode == Mode::Rest || current == next)
+    // A change at this instant landed the value: the token change applies to that change, as if made with the new token.
+    const bool landedNow = _mode == Mode::Rest && (_flags & kLandedAt) != 0u && nowUs == _t0Us;
+    if ((_mode == Mode::Rest && ! landedNow) || current == next)
     {
         _token = static_cast<uint16_t>(token);
         return;
     }
-    const float finalValue   = FinalValue(current);
-    const MotionSample state = StateAt(nowUs, current);
+    const float finalValue   = landedNow ? _target : FinalValue(current);
+    bool fromTimed           = false;
+    const MotionSample state = StateAt(nowUs, current, false, fromTimed);
     _token                   = static_cast<uint16_t>(token);
-    Continue(finalValue, nowUs, state, next, ! current.IsSpring());
+    Continue(finalValue, nowUs, state, next, fromTimed);
 }
 
-MotionSample MotionValue::StateAt(uint64_t& nowUs, const MotionSpec& spec, bool unlanded) const noexcept
+double MotionValue::StartVelocity(const MotionSpec& spec) const noexcept
 {
-    if (_mode != Mode::Rest && nowUs <= _t0Us)
+    switch (_mode)
     {
-        // At or before the start (a delay, or a second change in the same instant): the stored start, unlimited, so the
-        // change acts at the start instant as if the earlier one had not happened.
-        nowUs = _t0Us;
+        case Mode::Hermite: return HermiteStartVelocity(_x0, _v0, _target, spec.durationUs);
+        case Mode::Spring:
+            if ((_flags & kRestarted) != 0u)
+                return 0.0;
+            // Rounded to a float as the stored start velocity always was, so a sample is the same whichever way it is reached.
+            if ((_flags & kFromTimed) != 0u)
+                return static_cast<double>(static_cast<float>(SpringHandOffVelocity(_x0, _v0, _target, Omega(spec))));
+            return static_cast<double>(_v0);
+        case Mode::Rest:
+        case Mode::Timed: break;
+    }
+    return 0.0;
+}
+
+MotionSample MotionValue::StateAt(uint64_t& nowUs, const MotionSpec& spec, bool unlanded, bool& fromTimed) const noexcept
+{
+    // At or before the start (a delay, or a second change at the instant of the first), or at the instant a change landed the
+    // value: the state before that change, its velocity unlimited, so the change acts as if the earlier one had not happened.
+    if (_mode != Mode::Rest ? nowUs <= _t0Us : ((_flags & kLandedAt) != 0u && nowUs == _t0Us))
+    {
+        nowUs     = _t0Us;
+        fromTimed = (_flags & kFromTimed) != 0u;
         return MotionSample{_x0, _v0};
     }
+    fromTimed = _mode == Mode::Timed || _mode == Mode::Hermite;
     if (unlanded && _mode == Mode::Spring)
         return Evaluate(nowUs, spec);
     return SampleAt(nowUs, spec);
@@ -451,19 +486,21 @@ void MotionValue::Continue(float target, uint64_t atUs, MotionSample state, cons
         return;
     }
     // Only a velocity that comes from a timed motion is limited on its way into a spring; a spring's own velocity never is.
-    if (spec.IsSpring() && fromTimed)
-        state.velocity = static_cast<float>(SpringHandOffVelocity(state.value, state.velocity, target, Omega(spec)));
+    // The raw velocity is stored and the limit applied where the spring is sampled (StartVelocity).
+    const double carried =
+        spec.IsSpring() && fromTimed ? SpringHandOffVelocity(state.value, state.velocity, target, Omega(spec)) : static_cast<double>(state.velocity);
     // Already there: at rest, or under a timed spec, whose limit of 3 |target - value| / T leaves no velocity to carry (a
     // segment of no length would only hold the value and ask for frames through its duration).
-    if (state.value == target && (state.velocity == 0.0f || ! spec.IsSpring()))
+    if (state.value == target && (static_cast<float>(carried) == 0.0f || ! spec.IsSpring()))
     {
-        Snap(target);
+        LandAt(target, atUs, state, fromTimed);
         return;
     }
     _target = target;
     _t0Us   = atUs;
     _x0     = state.value;
     _v0     = state.velocity;
+    _flags  = fromTimed ? kFromTimed : uint8_t{0u};
     if (spec.IsSpring())
         _mode = Mode::Spring;
     else
@@ -509,25 +546,46 @@ void MotionValue::RetargetFrom(
         return;
     }
     // Exact comparisons on purpose: a target equal to where the motion ends keeps the motion, a value already there stays
-    // at rest.
-    if (_mode != Mode::Rest && target == FinalValue(current) && current == next)
+    // at rest. A restart at this instant is not kept: the change acts on the state before it (the same-instant rule).
+    const bool restartedNow = (_flags & kRestarted) != 0u && nowUs <= _t0Us;
+    if (_mode != Mode::Rest && target == FinalValue(current) && current == next && ! restartedNow)
         return;
-    const MotionSample state = StateAt(nowUs, current, unlanded);
-    if (_mode == Mode::Rest && state.value == target)
+    const bool landedNow = _mode == Mode::Rest && (_flags & kLandedAt) != 0u && nowUs == _t0Us;
+    if (_mode == Mode::Rest && ! landedNow && _target == target)
     {
         Snap(target);
         return;
     }
-    Continue(target, nowUs, state, next, _mode != Mode::Rest && ! current.IsSpring());
+    bool fromTimed           = false;
+    const MotionSample state = StateAt(nowUs, current, unlanded, fromTimed);
+    Continue(target, nowUs, state, next, fromTimed);
 }
 
 void MotionValue::Restart(float target, uint64_t nowUs, const MotionPolicy& policy, MotionToken token) noexcept
 {
-    // The stored start at or before _t0Us, so a second restart in the same instant starts from where the first did.
-    // Unlanded, as RetargetUnlanded: the color's channels land together, never one alone.
-    const MotionSample state = StateAt(nowUs, GetMotionSpec(Token()), true);
+    // The state before a change at or before _t0Us, so a second change in the same instant acts as if this one had not
+    // happened. Unlanded, as RetargetUnlanded: the color's channels land together, never one alone.
+    bool fromTimed           = false;
+    const MotionSample state = StateAt(nowUs, GetMotionSpec(Token()), true, fromTimed);
     _token                   = static_cast<uint16_t>(token);
-    Start(state.value, target, nowUs, 0u, policy);
+    const MotionSpec& spec   = GetMotionSpec(token);
+    if (! std::isfinite(state.value) || ! std::isfinite(target) || ! policy.ShouldAnimate())
+    {
+        Snap(target);
+        return;
+    }
+    if (state.value == target && spec.IsSpring())
+    {
+        LandAt(target, nowUs, state, fromTimed);
+        return;
+    }
+    // The curve starts with no velocity; the velocity it had is kept for a second change at this instant only.
+    _target = target;
+    _t0Us   = nowUs;
+    _x0     = state.value;
+    _v0     = state.velocity;
+    _flags  = static_cast<uint8_t>(kRestarted | (fromTimed ? kFromTimed : uint8_t{0u}));
+    _mode   = spec.IsSpring() ? Mode::Spring : Mode::Timed;
 }
 
 void MotionValue::Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy) noexcept
@@ -546,6 +604,7 @@ void MotionValue::Start(float from, float target, uint64_t nowUs, uint64_t delay
     _t0Us   = SaturatingAdd(nowUs, delayUs);
     _x0     = from;
     _v0     = 0.0f;
+    _flags  = 0u;
     _mode   = spec.IsSpring() ? Mode::Spring : Mode::Timed;
 }
 
@@ -572,7 +631,7 @@ uint64_t MotionValue::SettleUs(const MotionSpec& spec) const noexcept
             const double seconds = SpringSettleSeconds(Omega(spec),
                                                        static_cast<double>(spec.dampingRatio),
                                                        static_cast<double>(_x0) - static_cast<double>(_target),
-                                                       static_cast<double>(_v0),
+                                                       StartVelocity(spec),
                                                        static_cast<double>(spec.settleEpsilon));
             return std::isinf(seconds) ? kNever : SaturatingAdd(_t0Us, SecondsToMicrosecondsCeil(seconds));
         }
@@ -601,7 +660,7 @@ MotionSample MotionValue::SampleAt(uint64_t nowUs, const MotionSpec& spec) const
     // The start, held through a delay and read exactly at the start instant (a retarget's |dx'| = 0), except where a steps
     // curve jumps at its start.
     if (nowUs < _t0Us || (nowUs == _t0Us && (_mode != Mode::Timed || spec.easing != MotionEasing::Steps)))
-        return MotionSample{_x0, _mode == Mode::Hermite ? static_cast<float>(HermiteStartVelocity(_x0, _v0, _target, spec.durationUs)) : _v0};
+        return MotionSample{_x0, static_cast<float>(StartVelocity(spec))};
     if (nowUs >= SettleUs(spec))
         return MotionSample{FinalValue(spec), 0.0f};
     return Evaluate(nowUs, spec);
@@ -613,7 +672,7 @@ MotionSample MotionValue::SampleUnlanded(uint64_t nowUs) const noexcept
     if (_mode != Mode::Spring)
         return SampleAt(nowUs, spec); // a timed motion's end is arithmetic: no solve
     if (nowUs <= _t0Us)
-        return MotionSample{_x0, _v0};
+        return MotionSample{_x0, static_cast<float>(StartVelocity(spec))};
     return Evaluate(nowUs, spec);
 }
 
@@ -625,12 +684,15 @@ MotionSample MotionValue::Evaluate(uint64_t nowUs, const MotionSpec& spec) const
         case Mode::Rest: break;
         case Mode::Spring:
         {
-            const MotionSample displacement = EvaluateSpring(Omega(spec),
-                                                             static_cast<double>(spec.dampingRatio),
-                                                             static_cast<double>(_x0) - static_cast<double>(_target),
-                                                             static_cast<double>(_v0),
-                                                             static_cast<double>(elapsedUs) / kMicrosecondsPerSecond);
-            return MotionSample{_target + displacement.value, displacement.velocity};
+            const double omega = Omega(spec);
+            if (! (omega > 0.0))
+                break;
+            // The displacement is added to the target in double, then rounded once: between two very large finite values
+            // (3e38 to -3e38) the displacement itself is beyond a float, the value never is.
+            const auto [x, v] =
+                SpringTerms(omega, static_cast<double>(spec.dampingRatio), static_cast<double>(_x0) - static_cast<double>(_target), StartVelocity(spec))
+                    .At(static_cast<double>(elapsedUs) / kMicrosecondsPerSecond);
+            return MotionSample{static_cast<float>(static_cast<double>(_target) + x), static_cast<float>(v)};
         }
         case Mode::Timed:
         {
@@ -987,7 +1049,13 @@ void MotionColor::Land() noexcept
     const MotionRgba channels = ToChannelsUnclamped(_target, _space);
     for (size_t index = 0u; index < _channels.size(); ++index)
         _channels[index].Snap(ChannelOf(channels, index));
-    _settleUs = 0u;
+    _settleUs        = 0u;
+    _startedFromRest = false;
+}
+
+bool MotionColor::StartsAtOrAfter(uint64_t nowUs) const noexcept
+{
+    return std::ranges::all_of(_channels, [nowUs](const MotionValue& channel) noexcept { return channel.IsAtRest() || channel.StartUs() >= nowUs; });
 }
 
 void MotionColor::Snap(const MotionRgba& value) noexcept
@@ -1000,7 +1068,7 @@ void MotionColor::Snap(const MotionRgba& value) noexcept
 
 void MotionColor::Retarget(const MotionRgba& target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
-    const bool moving = ! IsAtRest();
+    bool moving = ! IsAtRest();
     if (! IsFiniteColor(target))
     {
         // The core's rule: a non-finite target lands the motion on its last finite target; at rest nothing changes.
@@ -1016,19 +1084,41 @@ void MotionColor::Retarget(const MotionRgba& target, MotionToken token, uint64_t
             channel.SetToken(token, nowUs); // at rest: only the token changes
         return;
     }
+    // Every moving channel was changed at this very instant: a second retarget in the same instant.
+    const bool sameInstant = moving && StartsAtOrAfter(nowUs);
+    // At or after its landing instant, not yet advanced: it paints its target already, so it lands, then starts from rest.
+    if (moving && ! sameInstant && nowUs >= _settleUs)
+    {
+        Land();
+        moving = false;
+    }
     if (moving && SameColor(target, _target) && token == _channels[0].Token())
         return; // where it is going already, as it is going
-    if (! moving)
+    if (! moving || (sameInstant && _startedFromRest))
     {
-        // At rest on its own target: nothing to do (no spring of rounding size, no change of space).
-        if (SameColor(target, _target))
+        // From rest (or a second retarget at the instant it started from rest: from that rest color, as the last one alone):
+        // the space is chosen for the pair (rest color, target), and the channels start from the rest color in it.
+        const MotionRgba rest = moving ? _from : _target;
+        if (SameColor(target, rest))
+        {
+            // At rest on its own target: nothing to do (no spring of rounding size, no change of space).
+            if (moving)
+            {
+                _target = rest;
+                Land();
+            }
             return;
-        // From rest the space is chosen for the pair (rest color, target), and the channels start from the rest color in it.
-        _space = ChooseMotionColorSpace(_target, target);
+        }
+        _space  = ChooseMotionColorSpace(rest, target);
+        _target = rest;
         Land();
+        _from            = rest;
+        _startedFromRest = true;
     }
-    // In flight the color keeps its space: each channel retargets from its own value and velocity (continuous, and two
-    // retargets at the same instant give what the last one alone gives).
+    else if (! sameInstant)
+        _startedFromRest = false;
+    // In flight the color keeps its space: each channel retargets from its own value and velocity (continuous; a second
+    // retarget at the same instant acts on the state before the first, MotionValue's same-instant rule).
     const MotionRgba goal = ToChannelsUnclamped(target, _space);
     const bool whole      = RunsAsWhole(GetMotionSpec(token));
     for (size_t index = 0u; index < _channels.size(); ++index)
