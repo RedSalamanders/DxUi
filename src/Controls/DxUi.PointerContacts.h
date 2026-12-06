@@ -8,7 +8,6 @@
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <optional>
 
 namespace DxUi::Detail
 {
@@ -32,11 +31,21 @@ void SetPointerSampleReaderForTest(PointerSampleReader reader, void* context) no
 // The contact's details as a control reads them (pressure 0..1024 divided by 1024 is exact in float).
 [[nodiscard]] PointerDetails PointerDetailsFromSample(const PointerSample& sample) noexcept;
 
-// A native long press: a primary touch or pen contact held this long within kPointerHoldSlopDip of its press point
-// becomes a secondary-button click at that point.
-inline constexpr UINT kPointerHoldMs        = 800u;
+// A native long press (UI_InputAndAccessibility.md, "Long press"): a primary touch contact that stayed within
+// kPointerHoldSlopDip of its press point and lifts at least kPointerHoldMs after its press (times from its pointer samples),
+// with no other press meanwhile and its capture kept, ends as a secondary-button click at its press point. Windows documents
+// neither its own press-and-hold time nor its tolerance, so these are DxUi's.
+inline constexpr DWORD kPointerHoldMs       = 800u;
 inline constexpr float kPointerHoldSlopDip  = 8.0f;
 inline constexpr size_t kMaxPointerContacts = 10u;
+
+// The keys a control reads with a contact's event, the same for a primary and a secondary contact in both hosts: the
+// caller's modifier keys without any mouse button, and the contact's button (decided at its press) while it is held.
+inline constexpr UINT kMouseButtonKeys = MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2;
+[[nodiscard]] constexpr UINT ContactKeys(UINT keys, bool buttonHeld, bool secondButton) noexcept
+{
+    return (keys & ~kMouseButtonKeys) | (buttonHeld ? (secondButton ? static_cast<UINT>(MK_RBUTTON) : static_cast<UINT>(MK_LBUTTON)) : 0u);
+}
 } // namespace DxUi::Detail
 
 namespace DxUi
@@ -50,28 +59,42 @@ struct ControlHost::PointerContacts
         enum class Phase : uint8_t
         {
             InRange, // a pen hovering: no press
-            Pressed, // in contact within the hold slop of its press point
+            Pressed, // in contact within the long-press slop of its press point
             Moved,   // in contact, moved beyond the slop: no long press
-            Held,    // its long press became a secondary-button click; the rest of the contact is consumed
         };
         uint32_t id          = 0u;
+        uint32_t generation  = 0u; // a new entry for each tracking start: a reused pointer id is never the old contact
         PointerDevice device = PointerDevice::Touch;
-        ContactRole role     = ContactRole::Primary;
+        ContactRole role     = ContactRole::Primary; // decided at its latest press
         Phase phase          = Phase::InRange;
-        // Secondary only (the primary contact's capture is the host's own): its captured control, compared and revalidated
+        bool secondButton    = false; // decided at its press (a pen's barrel button) and kept to its release
+        // Secondary only (the primary contact's capture is the host's own): its capture slot, compared and revalidated
         // through its lifetime token before any use.
         Control* captured = nullptr;
         std::weak_ptr<int> capturedLifetime;
         D2D1_RECT_F capturedBounds{};
-        D2D1_POINT_2F pressDip{};
         PointerDetails details{};
-        bool secondButton = false; // the primary contact's press went to the right button (pen barrel)
+        // Primary only, for the long press: the press point, its time (POINTER_INFO::dwTime), the host's press count at it,
+        // and the capture its press took.
+        D2D1_POINT_2F pressDip{};
+        LPARAM pressLp        = 0;
+        DWORD pressTimeMs     = 0u;
+        uint64_t pressSerial  = 0u;
+        Control* pressCapture = nullptr;
+        std::weak_ptr<int> pressCaptureLifetime;
+
+        [[nodiscard]] Control* LiveCaptured() const noexcept
+        {
+            return captured && ! capturedLifetime.expired() ? captured : nullptr;
+        }
     };
     std::array<Contact, Detail::kMaxPointerContacts> contacts{};
-    size_t count = 0u;
-    // The primary contact whose long press is pending (native hosts only; its timer is ControlHost::_pointerHoldTimerId,
-    // none on a host without a window, where only a test fires it).
-    std::optional<uint32_t> holdContactId;
+    size_t count            = 0u;
+    uint32_t nextGeneration = 0u;
+    // Every press the host saw (a contact's or the mouse's): a long press needs none after its own.
+    uint64_t pressSerial = 0u;
+    // The contact whose messages gave the host's current hover (0: the mouse's, or none): only its leave ends that hover.
+    uint32_t hoverOwnerId = 0u;
 
     [[nodiscard]] Contact* Find(uint32_t id) noexcept
     {
@@ -80,19 +103,18 @@ struct ControlHost::PointerContacts
                 return &contacts[index];
         return nullptr;
     }
-    [[nodiscard]] Contact* FindRole(ContactRole role) noexcept
+    [[nodiscard]] Contact* Find(ContactCaptureKey key) noexcept
+    {
+        Contact* const contact = key.id != 0u ? Find(key.id) : nullptr;
+        return contact && contact->generation == key.generation ? contact : nullptr;
+    }
+    // The contact holding the primary role in contact (a hovering pen holds no press).
+    [[nodiscard]] Contact* PressedPrimary(uint32_t except = 0u) noexcept
     {
         for (size_t index = 0u; index < count; ++index)
-            if (contacts[index].role == role)
+            if (contacts[index].id != except && contacts[index].role == ContactRole::Primary && contacts[index].phase != Contact::Phase::InRange)
                 return &contacts[index];
         return nullptr;
-    }
-    [[nodiscard]] bool PenInRange() const noexcept
-    {
-        for (size_t index = 0u; index < count; ++index)
-            if (contacts[index].device == PointerDevice::Pen)
-                return true;
-        return false;
     }
     void Remove(uint32_t id) noexcept
     {
@@ -123,20 +145,14 @@ struct PointerContactAccess
         {
             const auto& contact = host._pointerContacts->contacts[index];
             if (contact.id == id)
-                return contact.role == ControlHost::ContactRole::Primary ? host._capturedControl
-                       : contact.capturedLifetime.expired()              ? nullptr
-                                                                         : contact.captured;
+                return contact.role == ControlHost::ContactRole::Primary ? host._capturedControl : contact.LiveCaptured();
         }
         return nullptr;
     }
-    // Whether the native long-press timer is armed, and its firing, without waiting for it.
-    [[nodiscard]] static bool PointerHoldArmed(const ControlHost& host) noexcept
+    // The host's own capture, whatever capture scope is open.
+    [[nodiscard]] static Control* HostCapture(const ControlHost& host) noexcept
     {
-        return host._pointerContacts && host._pointerContacts->holdContactId.has_value();
-    }
-    static void FirePointerHold(ControlHost& host) noexcept
-    {
-        host.OnPointerHoldDue();
+        return host._capturedControl;
     }
     [[nodiscard]] static bool DispatchingContact(const ControlHost& host) noexcept
     {

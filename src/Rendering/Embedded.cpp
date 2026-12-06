@@ -281,13 +281,19 @@ struct EmbeddedHost::State
 class EmbeddedHost::InputScope final
 {
 public:
-    explicit InputScope(EmbeddedHost& owner) noexcept : _owner(owner), _previous(_current)
+    explicit InputScope(EmbeddedHost& owner) noexcept
+        : _owner(owner),
+          _previous(_current),
+          _outerCaptureScope(std::exchange(owner._host._contactCaptureScope, ControlHost::ContactCaptureKey{}))
     {
+        // W5.8: an input call resolves a control's capture calls to the host's own, even one an application makes from inside a
+        // secondary contact's handler; only that handler's own calls act on its contact's slot.
         _current = this;
     }
     ~InputScope() noexcept
     {
-        _current = _previous;
+        _current                          = _previous;
+        _owner._host._contactCaptureScope = _outerCaptureScope;
         if (! Active(_owner) && _owner._state && _owner._state->wakeSchedule == EmbeddedHost::State::WakeSchedule::DeferredForInput)
         {
             _owner._state->wakeSchedule = EmbeddedHost::State::WakeSchedule::None;
@@ -310,6 +316,7 @@ public:
 private:
     EmbeddedHost& _owner;
     InputScope* _previous;
+    ControlHost::ContactCaptureKey _outerCaptureScope;
     inline static thread_local InputScope* _current = nullptr;
 };
 EmbeddedHost::EmbeddedHost() = default;
@@ -1665,11 +1672,13 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         }
         const auto point = D2D1::Point2F(event.xPixels * 96 / _state->dpi, event.yPixels * 96 / _state->dpi);
         // W5.8 (UI_InputAndAccessibility.md, "Touch and pen contacts"): a touch or pen contact is tracked by its pointer id
-        // from its Down. The first contact down takes the host's own capture and hover (the primary path below, as the mouse);
-        // one down while another holds them keeps a capture of its own; a touch under a pen in range is rejected. Cancel and
-        // Leave with an id end that contact only.
+        // from its Down. A contact down while no other contact is pressed as primary and no mouse press holds the capture takes
+        // the host's own capture and hover (the primary path below, as the mouse); one down otherwise keeps a capture slot of
+        // its own; a touch under a pen in range is rejected. Cancel and Leave with an id end that contact only. Pointer id 0
+        // names no contact (the mouse, or a mouse message Windows promoted from a contact): never tracked.
+        using Contact = ControlHost::PointerContacts::Contact;
         std::optional<ControlHost::ContactEvent> contactEvent;
-        if (event.pointer.device != PointerDevice::Mouse)
+        if (event.pointer.device != PointerDevice::Mouse && event.pointer.id != 0u)
         {
             switch (event.action)
             {
@@ -1689,9 +1698,15 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         {
             if (event.action == PointerAction::Move && _host._pointerContacts)
                 if (const auto* contact = _host._pointerContacts->Find(event.pointer.id))
-                    contactInContact = contact->phase != ControlHost::PointerContacts::Contact::Phase::InRange;
-            contactRoute = _host.TrackPointerContact(event.pointer, *contactEvent, contactInContact, point);
+                    contactInContact = contact->phase != Contact::Phase::InRange;
+            // The application's pointer ids need not be Windows': the host cannot ask Windows whether a contact still exists.
+            contactRoute = _host.TrackPointerContact(event.pointer, *contactEvent, contactInContact, point, false);
+            if (! InputIsCoherent(true))
+                return false;
         }
+        ControlHost::PointerContacts* const contacts = _host._pointerContacts.get();
+        Contact* const tracked =
+            contactRoute.tracked && contacts ? contacts->Find(ControlHost::ContactCaptureKey{event.pointer.id, contactRoute.generation}) : nullptr;
         // After the contact's last event is dispatched: a pen that lifts hovers on, anything else is forgotten.
         const auto finishContact = wil::scope_exit([&]() noexcept
         {
@@ -1700,14 +1715,45 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                  *contactEvent == ControlHost::ContactEvent::Leave))
                 _host.FinishPointerContact(event.pointer.id, *contactEvent);
         });
-        if (contactRoute.role == ControlHost::ContactRole::Rejected)
-            return false;
-        if (contactRoute.role == ControlHost::ContactRole::Secondary)
+        // The keys a control reads: for a contact, the application's modifier keys and the contact's own button (decided at its
+        // press, kept to its release), the same for a primary and a secondary contact.
+        const bool secondButton = tracked && tracked->secondButton;
+        UINT modifiers          = event.modifiers;
+        if (contactEvent)
+            modifiers = Detail::ContactKeys(
+                event.modifiers, (event.action == PointerAction::Down || event.action == PointerAction::Move) && contactInContact, secondButton);
+        else if (event.pointer.id == 0u && contacts && event.action == PointerAction::Move)
+            contacts->hoverOwnerId = 0u; // the mouse's own move: the hover is the mouse's again
+        if (contactEvent && *contactEvent == ControlHost::ContactEvent::Leave)
+        {
+            // Only the contact that gave the host's hover turns its leave into the mouse's leave: a finished, secondary or
+            // rejected contact's leave changes nothing for the others.
+            if (! contacts || contacts->hoverOwnerId != event.pointer.id)
+                return false;
+            contacts->hoverOwnerId = 0u;
+        }
+        else if (contactEvent && (! tracked || contactRoute.role == ControlHost::ContactRole::Rejected))
+        {
+            // A rejected contact (a resting hand, no room) reaches no control; one the host does not track (no Down seen, or
+            // ended by a reset) is routed as the mouse was, except that its Cancel ends nothing.
+            if (tracked || *contactEvent == ControlHost::ContactEvent::Cancel)
+                return false;
+        }
+        else if (tracked && tracked->phase == Contact::Phase::InRange)
+        {
+            // A hovering pen gives the host's hover when no primary contact is pressed and no capture is held.
+            if (*contactEvent != ControlHost::ContactEvent::Move || _host._capturedControl || contacts->PressedPrimary(event.pointer.id))
+                return false;
+            contacts->hoverOwnerId = event.pointer.id;
+        }
+        else if (tracked && contactRoute.role == ControlHost::ContactRole::Secondary)
         {
             if (event.action == PointerAction::Move && ! contactInContact)
-                return false; // a second pen hovering: no hover of its own
+                return false;
             return _host.DispatchSecondaryContact(event.pointer.id, *contactEvent, point, event.modifiers);
         }
+        else if (tracked)
+            contacts->hoverOwnerId = event.pointer.id; // the primary contact's events are the host's hover
         {
             UINT inspectionMessage = WM_MOUSEMOVE;
             switch (event.action)
@@ -1729,7 +1775,9 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         }
         if (event.action == PointerAction::Cancel)
         {
-            CancelPointer(_host._capturedControl != nullptr, ! contactRoute.tracked);
+            // The mouse's Cancel, one that names no contact (an application releasing its capture after every Up), and the
+            // primary contact's own Cancel end the host's capture only: a live secondary contact's gesture goes on (W5.8).
+            CancelPointer(_host._capturedControl != nullptr, false);
             return true;
         }
         if (event.action == PointerAction::Leave)
@@ -1741,7 +1789,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         // would advance the same draft twice and could mutate pane geometry before the actual captured event.
         if (! _host._capturedControl)
         {
-            _host.UpdateHover(point, event.modifiers);
+            _host.UpdateHover(point, modifiers);
             if (! InputIsCoherent(true))
                 return false;
         }
@@ -1783,9 +1831,9 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 const bool sameClickSequence = _host.ShouldTreatPointerDownAsDoubleClick(target, point);
                 const bool tripleClick       = sameClickSequence && _host._pendingPointerDoubleClick.doubleClick;
                 const bool doubleClick       = sameClickSequence && ! tripleClick;
-                const bool handled           = tripleClick   ? target->OnMouseTripleClick(_host, point, false, event.modifiers)
-                                               : doubleClick ? target->OnMouseDoubleClick(_host, point, false, event.modifiers)
-                                                             : target->OnMouseDown(_host, point, false, event.modifiers);
+                const bool handled           = tripleClick   ? target->OnMouseTripleClick(_host, point, secondButton, modifiers)
+                                               : doubleClick ? target->OnMouseDoubleClick(_host, point, secondButton, modifiers)
+                                                             : target->OnMouseDown(_host, point, secondButton, modifiers);
                 Control* const live          = (! lifetime.expired() && target->GetHost() == &_host) ? target : nullptr;
                 // Like the native host, capture a handled press after the callback; the callback may remove its control.
                 if (handled && live && ! _host.IsTooltipInspectionActive())
@@ -1810,7 +1858,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 }
                 return handled;
             }
-            case PointerAction::Move: return target->OnMouseMove(_host, point, event.modifiers);
+            case PointerAction::Move: return target->OnMouseMove(_host, point, modifiers);
             case PointerAction::Up:
             {
                 // The gesture ends with its last button: a middle button still held keeps the capture for its release.
@@ -1821,7 +1869,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                     if (! middleHeld)
                         _host.ReleaseMouseCapture();
                 });
-                return target->OnMouseUp(_host, point, false, event.modifiers);
+                return target->OnMouseUp(_host, point, secondButton, modifiers);
             }
             case PointerAction::Wheel:
                 // An embedded host receives no WM_SETTINGCHANGE: each wheel event reads the user's lines per notch again.
