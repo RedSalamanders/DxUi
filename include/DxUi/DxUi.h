@@ -2770,6 +2770,8 @@ public:
     void SetOnDropDownClick(std::function<void()> onDropDownClick);
     bool Invoke(ControlHost& host, bool focusSelf);
     void SetPressedVisual(bool pressed) noexcept;
+    // Superseded by the library's shared motion probe (W5.4); kept for source compatibility. The hover, focus and chevron
+    // progress at the host's animation clock (the target without a host), and whether the chevron still moves.
     [[nodiscard]] float DebugGetHoverAnimationProgress() const noexcept;
     [[nodiscard]] float DebugGetFocusAnimationProgress() const noexcept;
     [[nodiscard]] float DebugGetDisclosureAnimationProgress() const noexcept;
@@ -2819,33 +2821,51 @@ protected:
     void OnFocusChanged(ControlHost& host, bool focused) override;
     void OnHoverChanged(ControlHost& host, bool hovered) override;
     void OnCaptureLost(ControlHost& host) override;
+    // Lands the button's motion when it is disabled (W5.4): a derived class that overrides OnEnabledChanged calls
+    // Button::OnEnabledChanged, not Control::OnEnabledChanged, or a motion in flight keeps ticking on the disabled control.
+    void OnEnabledChanged(bool enabled) noexcept override;
+    // The hover and focus progress (0 to 1) at the host's animation clock.
     [[nodiscard]] float ResolveHoverAnimationProgress(const ControlHost& host) const noexcept;
     [[nodiscard]] float ResolveFocusAnimationProgress(const ControlHost& host) const noexcept;
 
 private:
-    struct InteractionTransitionState final
+    // Motion (W5.4): the family's animated fields, one progress each, defined in src/Controls/DxUi.ControlMotion.h. Allocated
+    // by the first state change that moves on a host and released by the Tick that lands its last field (a control at rest
+    // pays the pointer only); _motionRest always holds each field's target (bit per MotionField), which a control without
+    // the block shows.
+    enum class MotionField : uint8_t
     {
-        float progress      = 0.0f;
-        float target        = 0.0f;
-        uint64_t lastTickMs = 0u;
-        bool anchored       = false;
-        bool active         = false;
+        Hover,
+        Focus,
+        Press,
+        Disclosure,
+        Checked,       // the Toggle knob and track; the RadioButton dot; the Checkbox indicator fill (checked or indeterminate)
+        Indeterminate, // the Checkbox dash
+        Mark,          // the Checkbox check mark (checked and not indeterminate)
+        Count,
     };
-
-    struct DisclosureTransitionState final
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {
-        float progress       = 0.0f;
-        float startProgress  = 0.0f;
-        float target         = 0.0f;
-        uint64_t startTickMs = 0u; // The rotation runs on the host's animation clock from here (W3.4).
-        bool initialized     = false;
-        bool active          = false;
+        void operator()(Motion* motion) const noexcept;
     };
-
-    void UpdateInteractionTransition(ControlHost& host, InteractionTransitionState& transition, float target) noexcept;
-    [[nodiscard]] bool AdvanceInteractionTransition(const ControlHost& host, InteractionTransitionState& transition, uint64_t nowTickMs) noexcept;
-    [[nodiscard]] bool AdvanceDisclosureTransition(ControlHost& host, uint64_t nowTickMs) noexcept;
-    // Unseen motion (W3.4): hover, focus and chevron transitions, for MotionScheduleAccess::State.
+    friend class Toggle;
+    friend class Checkbox;
+    friend class RadioButton;
+    // The field's progress at the host's animation clock (its target without the block).
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    // The field's target: 1 or 0.
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // Moves the field toward `on` (1) or off (0) under its token, routing `affects`: at once with no motion without a host or
+    // on a hidden or disabled control.
+    void MoveMotion(MotionField field, bool on, Affects affects) noexcept;
+    // The field at `on` at once, with no motion and no routing (a state set up, not changed).
+    void SnapMotion(MotionField field, bool on) noexcept;
+    // The Debug…AnimationProgress readers: the field at its last Tick.
+    [[nodiscard]] float DebugMotionProgress(MotionField field) const noexcept;
+    // Moves the press field toward the press state (W5.4: the press wash).
+    void SyncPressMotion() noexcept;
+    // Unseen motion (W3.4): the family's animated fields, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
     [[nodiscard]] bool IsDropDownInvocationPoint(D2D1_POINT_2F point) const noexcept;
@@ -2855,19 +2875,16 @@ private:
     void RetirePreparedIconTextLayout() noexcept;
     [[nodiscard]] bool HasCurrentPreparedIconTextLayout(const ControlHost& host, const D2D1_RECT_F& bounds, FlowDirection flowDirection) const noexcept;
 
-    static constexpr uint64_t _interactionAnimationDurationMs = 140u;
-    static constexpr uint64_t _disclosureAnimationDurationMs  = 240u;
-    static constexpr float _dropDownChevronWidthDip           = kButtonDropDownChevronWidthDip;
-    static constexpr float _splitDropDownWidthDip             = kButtonSplitDropDownSegmentDip;
+    static constexpr float _dropDownChevronWidthDip = kButtonDropDownChevronWidthDip;
+    static constexpr float _splitDropDownWidthDip   = kButtonSplitDropDownSegmentDip;
     std::wstring _text;
     std::shared_ptr<const std::function<void()>> _onClick;
     std::shared_ptr<const std::function<void()>> _onDropDownClick;
-    InteractionTransitionState _hoverTransition{};
-    InteractionTransitionState _focusTransition{};
-    DisclosureTransitionState _disclosureTransition{};
+    std::unique_ptr<Motion, MotionDeleter> _motion;
     std::optional<bool> _disclosureExpanded;
     ChevronDirection _disclosureCollapsedDirection = ChevronDirection::Right;
     bool _pressed                                  = false;
+    uint8_t _motionRest                            = 0u; // W5.4: bit per MotionField, its target
     bool _pressedDropDown                          = false;
     bool _dropDownOpen                             = false;
     bool _primary                                  = false;
@@ -2945,6 +2962,8 @@ protected:
 
 private:
     void ApplyCheckedState(ControlHost& host, bool checked, bool notify);
+    // Moves the checked motion toward the checked state (W5.4); a Checkbox moves its indicator fields instead.
+    void SyncCheckedMotion() noexcept;
 
     std::wstring _uncheckedText;
     std::wstring _checkedText;
@@ -2975,6 +2994,10 @@ protected:
     [[nodiscard]] bool MeasureDependsOnMaximum() const noexcept override;
 
 private:
+    // Moves the indicator's fields toward the checked and indeterminate state (W5.4: each field's target is what it draws).
+    void SyncIndicatorMotion() noexcept;
+    friend class Toggle;
+
     bool _indeterminate = false;
 };
 #pragma warning(pop)
@@ -3094,16 +3117,30 @@ private:
     bool _indeterminate                 = false;
     bool _animationPaused               = false;
     float _trackHeightDip               = 0.0f;
-    mutable float _animationPhase       = 0.0f;
-    // The loop's phase is computed from the clock (W3.4): it runs from _phaseStartMs at offset _phaseOffsetMs, while seeded.
-    // Mutable: the first paint of a running loop seeds it, so its phase never depends on when its first tick came.
-    mutable uint64_t _phaseStartMs  = 0u;
-    mutable uint64_t _phaseOffsetMs = 0u;
-    mutable bool _phaseSeeded       = false;
-    void SeedPhase(uint64_t nowTickMs) const noexcept;
-    [[nodiscard]] float PhaseAt(uint64_t nowTickMs) const noexcept;
-    void FreezePhase(uint64_t nowTickMs) noexcept;
+    // Where the indeterminate sweep last stopped (0 to 1); a running sweep shows it plus its loop's phase (W5.4).
+    float _sweepPhase = 0.0f;
+    // Motion (W5.4): the determinate fill's fraction (spring.control) and the sweep's loop (curve.loop), defined in
+    // src/Controls/DxUi.ControlMotion.h. Allocated by the first change that moves on a host; until then, and at rest, the bar
+    // shows its value's fraction and _sweepPhase.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    Motion& EnsureMotion() noexcept;
+    [[nodiscard]] double GetRestFraction() const noexcept;
+    [[nodiscard]] double GetShownFraction() const noexcept;
+    [[nodiscard]] float GetShownSweepPhase() const noexcept;
+    // Whether the sweep runs: indeterminate, not paused, on a host that animates, enabled, visible and of some size.
+    [[nodiscard]] bool ShouldSweep() const noexcept;
+    // Starts the sweep's loop when it should run and stops it (keeping its phase) when it should not.
+    void SyncSweep() noexcept;
+    // Moves the fill to the value's fraction from `from` (the fraction shown before the change) under spring.control.
+    void MoveFraction(double from) noexcept;
     void OnEnabledChanged(bool enabled) noexcept override;
+    void PropagateHost(ControlHost* host) noexcept override;
+    void OnBoundsChanged() noexcept override;
     // Unseen motion (W3.4): what this bar's motion is now, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
@@ -3133,9 +3170,15 @@ public:
     void SetOnSelected(std::function<void(uint32_t)> onSelected);
     [[nodiscard]] uint32_t HitPageIndex(D2D1_POINT_2F point) const noexcept;
     [[nodiscard]] D2D1_POINT_2F DotCenter(uint32_t index) const noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The selection position as Paint draws it now, in page units (W5.4: it moves between dots).
+    [[nodiscard]] float DebugGetShownSelectionPosition() const noexcept;
+#endif
 
     [[nodiscard]] D2D1_RECT_F GetHitBounds() const noexcept override;
     void Paint(ControlHost& host) const override;
+    // Advances the moving selection (W5.4).
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
     bool OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
@@ -3144,14 +3187,35 @@ public:
 protected:
     // More dots than the bounds hold are drawn centred on them, beyond both ends: the reach covers that row.
     [[nodiscard]] PaintOverhang GetPaintOverhang(const ControlHost& host) const noexcept override;
+    // Lands the moving selection when the indicator is disabled (W5.4).
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
     friend struct ControlModelQueryAccess;
     void SelectIndex(ControlHost& host, uint32_t index);
     // UI Automation reads the page as a slider's value (see docs/controls.md); a change republishes it.
     void PublishAccessibility() const noexcept;
+    // Motion (W5.4): the selection position, in page units (2.0 is page 2; 2.4 is four tenths of the way from page 2 to page
+    // 3), moved under spring.spatial; defined in DxUi.Controls.cpp. Allocated when the selection first moves and released
+    // once the position lands; at rest the position is _selectedIndex.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The position Paint draws: the field at the host's animation clock while it moves, else _selectedIndex.
+    [[nodiscard]] float GetShownSelectionPosition() const noexcept;
+    // Moves the position from `from` toward _selectedIndex; at once with no motion without a host, on a hidden or disabled
+    // indicator and under reduced motion.
+    void MoveSelectionPosition(float from) noexcept;
+    // Lands the position on _selectedIndex at once (a page count change, a disabled indicator) and releases the block.
+    void LandSelectionPosition() noexcept;
+    // Unseen motion (W3.4): the selection position's settle time, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
 
     std::shared_ptr<const std::function<void(uint32_t)>> _onSelected;
+    std::unique_ptr<Motion, MotionDeleter> _motion;
     uint32_t _pageCount     = 0;
     uint32_t _selectedIndex = 0;
     uint32_t _pressedIndex  = UINT32_MAX;
@@ -3275,25 +3339,29 @@ private:
     std::wstring _overlayText;
     std::wstring _currentValueLabel;
     std::wstring _currentValueTrailingLabel;
-    double _limit                               = 0.0;
-    double _displayedLatestValue                = 0.0;
-    double _transitionStartValue                = 0.0;
-    double _targetLatestValue                   = 0.0;
-    double _displayedCurrentValue               = 0.0;
-    double _currentValueTransitionStart         = 0.0;
-    double _targetCurrentValue                  = 0.0;
-    uint64_t _transitionStartTickMs             = 0u;
-    uint64_t _currentValueTransitionStartTickMs = 0u;
-    uint64_t _transitionDurationMs              = 160u;
-    // The value a transition shows at `nowTickMs` on the host's clock (W3.4); `displayed` when none runs.
-    [[nodiscard]] double ResolveTransitionValueAt(
-        double startValue, double targetValue, uint64_t startTickMs, double displayed, bool active, uint64_t nowTickMs) const noexcept;
-    bool _rainbowMode                  = false;
-    bool _perStreamBands               = false;
-    bool _transitionActive             = false;
-    bool _currentValueTransitionActive = false;
-    mutable bool _lastReducedMotion    = false;
-    mutable bool _lastHighContrast     = false;
+    double _limit              = 0.0;
+    double _targetLatestValue  = 0.0;
+    double _targetCurrentValue = 0.0;
+    // Motion (W5.4), defined in DxUi.Controls.cpp: the newest sample's value and the current-value marker, each moving to its
+    // target (the value itself) under spring.control. Allocated by a change that moves on a host and released once both rest;
+    // without it the graph shows its targets.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    // The value painted: the target at rest, the field's sample at the host's clock while it moves.
+    [[nodiscard]] double GetShownValue(bool latest) const noexcept;
+    // The value at the last Tick, as GetDebugState reports it (the start before any Tick).
+    [[nodiscard]] double GetDebugShownValue(bool latest) const noexcept;
+    // Moves the latest (true) or current (false) field from `previousTarget` (what the graph showed at rest) to its target.
+    void MoveValue(bool latest, double previousTarget, bool land) noexcept;
+    void OnEnabledChanged(bool enabled) noexcept override;
+    bool _rainbowMode               = false;
+    bool _perStreamBands            = false;
+    mutable bool _lastReducedMotion = false;
+    mutable bool _lastHighContrast  = false;
     mutable ThroughputGraphBandPaintMetrics _lastBandPaintMetrics{};
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
@@ -3381,26 +3449,46 @@ public:
 #endif
 
 private:
-    struct VisualTransitionState final
+    // Motion (W5.4), defined in DxUi.Controls.cpp; each field's target is what the slider shows, so Paint reads one field per
+    // quantity and never combines two:
+    // - Thumb: the thumb's look as one level, 0 at rest, 1 hovered, 2 pressed (dragged), 3 pressed by a touch contact (the
+    //   touch halo at full size), spring.micro; its size, its colors and the halo follow it piecewise.
+    // - Position: the thumb's place in the range, 0 to 1, spring.control.
+    // Allocated by a change that moves on a host and released once every field is at rest; without it the slider shows its
+    // targets: _motionRest (Thumb's level) and the value itself.
+    enum class MotionField : uint8_t
     {
-        float progress       = 0.0f;
-        float startProgress  = 0.0f;
-        float target         = 0.0f;
-        uint64_t startTickMs = 0u;
-        bool active          = false;
+        Thumb,
+        Position,
+        Count,
     };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The block, allocated with every field at rest on its target (allocation failure is fatal).
+    Motion& EnsureMotion() noexcept;
+    // A field's target at rest: Thumb's level, the value's place.
+    [[nodiscard]] float MotionRest(MotionField field) const noexcept;
+    // A field's value at the host's animation clock (its target at rest or without a host).
+    [[nodiscard]] float MotionValueOf(MotionField field) const noexcept;
+    // A field's value at its last Tick, as the Debug… readers report it (the start before any Tick), as Button's do.
+    [[nodiscard]] float DebugMotionValueOf(MotionField field) const noexcept;
+    // Moves the Thumb field to the level `target` under spring.micro: at once with no motion without a host, on a hidden or
+    // disabled slider or under reduced motion.
+    void MoveMotion(MotionField field, float target) noexcept;
+    // Every field on the slider's state at once (a cancelled or disabled slider); releases the block.
+    void SnapMotion() noexcept;
+    void ReleaseMotionAtRest() noexcept;
 
     [[nodiscard]] double ClampValue(double value) const noexcept;
+    [[nodiscard]] double GetRestNormalizedValue() const noexcept;
     [[nodiscard]] double GetDisplayedNormalizedValue() const noexcept;
     [[nodiscard]] bool IsSameValueTarget(double clamped) const noexcept;
     void SetValueInternal(ControlHost* host, double value, bool notifyChanged, bool animatePosition) noexcept;
     void SnapDisplayedValue() noexcept;
     void PublishRangeState() noexcept;
-    void BeginValueAnimation(ControlHost& host, double fromValue, double toValue) noexcept;
-    [[nodiscard]] bool AdvanceValueAnimation(ControlHost& host, uint64_t nowTickMs) noexcept;
-    void BeginVisualTransition(ControlHost& host, VisualTransitionState& transition, float target) noexcept;
-    [[nodiscard]] bool AdvanceVisualTransition(VisualTransitionState& transition, uint64_t nowTickMs, EasingCurve curve) noexcept;
-    void SnapVisualTransitions() noexcept;
     void SyncInteractionVisuals(ControlHost& host) noexcept;
     [[nodiscard]] D2D1_POINT_2F GetThumbCenter() const noexcept;
     [[nodiscard]] float ResolveInnerThumbDiameter() const noexcept;
@@ -3412,7 +3500,8 @@ private:
     [[nodiscard]] D2D1_RECT_F GetHaloRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetTouchHaloRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetFillRect() const noexcept;
-    void UpdateValueFromPoint(ControlHost& host, D2D1_POINT_2F point) noexcept;
+    // `animate`: the thumb moves to the point under spring.control (a press), else it follows (a drag; W5.4).
+    void UpdateValueFromPoint(ControlHost& host, D2D1_POINT_2F point, bool animate = false) noexcept;
 
     void NotifyChange(SliderChangePhase phase, bool notifyLegacy) noexcept;
     std::shared_ptr<const std::function<void(SliderChange)>> _onChange;
@@ -3420,27 +3509,19 @@ private:
     uint64_t _dragEpoch      = 0u;
     std::shared_ptr<const std::function<void(double)>> _onValueChanged;
     std::vector<double> _tickMarks;
-    double _minimum                     = 0.0;
-    double _maximum                     = 100.0;
-    double _value                       = 0.0;
-    double _displayedValue              = 0.0;
-    double _valueAnimationStart         = 0.0;
-    double _valueAnimationTarget        = 0.0;
-    uint64_t _valueAnimationStartTickMs = 0u;
-    double _step                        = 1.0;
-    double _largeStep                   = 10.0;
-    SliderOrientation _orientation      = SliderOrientation::Horizontal;
-    VisualTransitionState _hoverTransition{};
-    VisualTransitionState _pressTransition{};
-    VisualTransitionState _touchTransition{};
+    double _minimum                = 0.0;
+    double _maximum                = 100.0;
+    double _value                  = 0.0;
+    double _step                   = 1.0;
+    double _largeStep              = 10.0;
+    SliderOrientation _orientation = SliderOrientation::Horizontal;
+    std::unique_ptr<Motion, MotionDeleter> _motion;
     bool _dragging = false;
     // The drag began with a touch contact, so the touch halo shows until it ends.
-    bool _touchDragging                                       = false;
-    bool _valueAnimationActive                                = false;
-    float _dragThumbPointerOffsetDip                          = 0.0f;
-    static constexpr uint64_t _interactionAnimationDurationMs = 100u;
-    static constexpr uint64_t _valueAnimationDurationMs       = 167u;
-    // Unseen motion (W3.4): its transitions' settle time, for MotionScheduleAccess::State.
+    bool _touchDragging              = false;
+    uint8_t _motionRest              = 0u; // W5.4: the Thumb field's target level (0 to 3)
+    float _dragThumbPointerOffsetDip = 0.0f;
+    // Unseen motion (W3.4): its animated fields' settle time, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
 };
@@ -3582,6 +3663,7 @@ public:
         const std::weak_ptr<int> pageLifetime = GetControlLifetimeToken(*child);
         _tabs.push_back(TabItem{.title = std::move(title), .id = _nextTabId++});
         InvalidateTabHeaderLayoutCache();
+        LandSelectionPosition();
         if (! _selectedIndex.has_value())
         {
             _selectedIndex = _tabs.size() - 1u;
@@ -3619,6 +3701,8 @@ public:
     void SetOnTabReordered(std::function<void(size_t, size_t)> onTabReordered);
 
     void Paint(ControlHost& host) const override;
+    // Advances the moving selection indicator (W5.4), then does what Panel::Tick does.
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
     bool OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers) override;
     bool OnMouseLeave(ControlHost& host) override;
@@ -3650,6 +3734,8 @@ public:
     [[nodiscard]] bool DebugHasHeaderDivider() const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetBackButtonRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetForwardButtonRect() const noexcept;
+    // The selected tab chrome's rectangle as Paint draws it now (W5.4: it moves between tabs); empty with no selection.
+    [[nodiscard]] D2D1_RECT_F DebugGetSelectionIndicatorRect() const noexcept;
 #endif
 
 protected:
@@ -3662,6 +3748,8 @@ protected:
     void OnFlowDirectionChanged() noexcept override;
     void OnDensityChanged() noexcept override;
     void OnHostDpiChanged(ControlHost& host) noexcept override;
+    // Lands the moving selection indicator when the tab control is disabled (W5.4).
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
     enum class HeaderPart : uint8_t
@@ -3739,6 +3827,28 @@ private:
     void ReorderTab(size_t fromIndex, size_t toIndex) noexcept;
     void UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
+    // Motion (W5.4): the selection position, in tab units (2.0 is tab 2; 2.4 is four tenths of the way from tab 2 to tab 3),
+    // moved under spring.spatial; defined in DxUi.Controls.cpp. Allocated when the selection first moves and released once
+    // the position lands; at rest the position is _selectedIndex. The page under the tabs switches at once.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The position Paint draws: the field at the host's animation clock while it moves, else _selectedIndex (none without a
+    // selection).
+    [[nodiscard]] std::optional<float> GetShownSelectionPosition() const noexcept;
+    // The selected tab chrome's rectangle at `position`: the interpolation of the visible tabs on either side of it.
+    [[nodiscard]] D2D1_RECT_F GetSelectionIndicatorRect(float position) const noexcept;
+    // Moves the position from `from` toward _selectedIndex; at once with no motion without a host, on a hidden or disabled
+    // tab control, under reduced motion, and from or to no selection.
+    void MoveSelectionPosition(std::optional<float> from) noexcept;
+    // Lands the position on _selectedIndex at once and releases the block: a structural change (tabs added, removed,
+    // reordered, shown, hidden, retitled or resized; the control resized), a disabled tab control.
+    void LandSelectionPosition() noexcept;
+    // Unseen motion (W3.4): the selection position's settle time, for MotionScheduleAccess::State.
+    void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
+    friend struct MotionScheduleAccess;
 
     void CancelPointerGesture(ControlHost* host = nullptr) noexcept;
 
@@ -3777,6 +3887,7 @@ private:
     std::shared_ptr<const std::function<bool(size_t)>> _onTabCloseRequested;
     std::shared_ptr<const std::function<void(size_t)>> _onTabClosed;
     std::shared_ptr<const std::function<void(size_t, size_t)>> _onTabReordered;
+    std::unique_ptr<Motion, MotionDeleter> _motion;
     std::optional<size_t> _selectedIndex;
     std::optional<size_t> _hoveredTabIndex;
     HeaderGesture _headerGesture;
@@ -8810,9 +8921,11 @@ private:
     };
     mutable std::unordered_map<uint32_t, SolidBrushEntry> _brushCache = std::unordered_map<uint32_t, SolidBrushEntry>(0u);
     // Brushes for the colors of a transition in progress (TransitionBrushScope, DxUi.Internal.h): the n-th such request of a
-    // frame takes the n-th brush and sets its color, so none is given two colors within one frame; at most
-    // kTransitionBrushLimit, released with the keyed brushes.
+    // frame takes the n-th brush and sets its color, so none is given two colors within one frame. The pool grows to a frame's
+    // need, at most kTransitionBrushPoolLimit (W5.4: about 140 Button-family controls moving in one frame), returns to
+    // kTransitionBrushLimit after a whole frame that drew none, and is released with the keyed brushes.
     static constexpr size_t kTransitionBrushLimit                              = 64;
+    static constexpr size_t kTransitionBrushPoolLimit                          = 1024;
     mutable std::vector<wil::com_ptr<ID2D1SolidColorBrush>> _transitionBrushes = std::vector<wil::com_ptr<ID2D1SolidColorBrush>>(0u);
     mutable size_t _transitionBrushesUsed                                      = 0u;
     mutable uint32_t _transitionBrushScopes                                    = 0u;

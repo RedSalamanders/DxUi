@@ -13,6 +13,7 @@
 #include <cmath>
 #include <memory>
 #include <span>
+#include <type_traits>
 
 namespace DxUi::Detail
 {
@@ -47,6 +48,166 @@ template <size_t N> [[nodiscard]] bool IsFiniteTarget(const std::array<float, N>
     return std::ranges::all_of(values, [](float value) noexcept { return std::isfinite(value); });
 }
 
+class AnimatedFloat;
+class AnimatedColor;
+template <size_t N> class AnimatedVector;
+
+// ---- The shared motion probe (W5.4; Specs/UI/UI_ControlsAndLayout.md, "Control motion") ------------------------------------
+
+// What a probe record's field is (MotionProbe::Start::kind).
+enum class MotionFieldKind : uint8_t
+{
+    Scalar, // AnimatedFloat
+    Color,  // AnimatedColor
+    Vector, // AnimatedVector<N>
+    Value,  // a raw MotionValue (MoveAnimated's overload)
+};
+template <typename Field> [[nodiscard]] constexpr MotionFieldKind KindOfField() noexcept
+{
+    if constexpr (std::is_same_v<Field, AnimatedFloat>)
+        return MotionFieldKind::Scalar;
+    else if constexpr (std::is_same_v<Field, AnimatedColor>)
+        return MotionFieldKind::Color;
+    else if constexpr (std::is_same_v<Field, MotionValue>)
+        return MotionFieldKind::Value;
+    else
+        return MotionFieldKind::Vector;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// What tests and harness captures observe of every control's motion, in place of the per-control progress probes. A test seam:
+// compiled only under DXUI_ENABLE_DIAGNOSTICS (W5.4 review L5), so a build without it reads no thread-local in any Sample or
+// assignment. Installed for the calling thread (InstallMotionProbe); nothing is recorded or frozen while none is. Allocates
+// nothing.
+// - Starts: every AssignAnimated (any field kind) and MoveAnimated (also a raw MotionValue) that leaves its field moving records
+//   one start (the control, the field, its kind, the token and the instant), so a test counts the MotionValue starts a state
+//   change made per control and reads the field's own samples. A changed target that lands at once instead (reduced motion; a
+//   hidden or disabled control; a control not yet painted on its host; MoveAnimated's landing) records a landing. Beyond
+//   kCapacity records are counted and not kept (CountFor and FirstFor read the kept ones: a test clears the probe before each
+//   change and checks count <= kCapacity).
+// - Freezing: with frozenProgress in [0, 1], every moving field sampled on this thread for paint (AnimatedFloat::Sample and
+//   Value, AnimatedColor::Value, AnimatedVector::SampleAt and Value, SampleMotionForPaint for a raw MotionValue) reads
+//   start + frozenProgress * (target - start) per component (a color per channel in its motion's space), its start the value
+//   it had when it last started or was retargeted: 0 shows the state before the change, 1 the state after it, 0.5 half way. A
+//   field at rest reads its target. Freezing changes no Advance, landing or tick request.
+struct MotionProbe final
+{
+    struct Start final
+    {
+        const Control* control      = nullptr;
+        const void* field           = nullptr;
+        const AnimatedFloat* scalar = nullptr; // the field when it is an animated scalar, else null
+        MotionToken token           = MotionToken::SpringMicro;
+        uint64_t nowUs              = 0u;
+        bool landed                 = false; // a landing: the target taken at once, no motion
+        MotionFieldKind kind        = MotionFieldKind::Scalar;
+    };
+    static constexpr size_t kCapacity = 128u;
+    std::array<Start, kCapacity> starts{};
+    size_t count         = 0u;
+    float frozenProgress = -1.0f; // below 0: not frozen
+
+    // Starts (landed false) or landings (true) recorded for `control`.
+    [[nodiscard]] size_t CountFor(const Control& control, bool landed = false) const noexcept
+    {
+        size_t found = 0u;
+        for (size_t index = 0u; index < (std::min)(count, kCapacity); ++index)
+            found += starts[index].control == &control && starts[index].landed == landed ? 1u : 0u;
+        return found;
+    }
+    // The first start recorded for `control`, if any.
+    [[nodiscard]] const Start* FirstFor(const Control& control) const noexcept
+    {
+        for (size_t index = 0u; index < (std::min)(count, kCapacity); ++index)
+            if (starts[index].control == &control && ! starts[index].landed)
+                return &starts[index];
+        return nullptr;
+    }
+    void Note(const Control& control, const void* field, const AnimatedFloat* scalar, MotionToken token, uint64_t nowUs, bool landed) noexcept
+    {
+        Note(control, field, scalar, token, nowUs, landed, MotionFieldKind::Scalar);
+    }
+    void Note(
+        const Control& control, const void* field, const AnimatedFloat* scalar, MotionToken token, uint64_t nowUs, bool landed, MotionFieldKind kind) noexcept
+    {
+        if (count < kCapacity)
+            starts[count] = Start{&control, field, scalar, token, nowUs, landed, kind};
+        ++count;
+    }
+    void Clear() noexcept
+    {
+        count = 0u;
+    }
+    // The control released the motion block that held its fields (W5.4: a block is freed once every field has landed): its
+    // kept records no longer name a field, so nothing reads freed memory through them.
+    void Forget(const Control& control) noexcept
+    {
+        for (size_t index = 0u; index < (std::min)(count, kCapacity); ++index)
+            if (starts[index].control == &control)
+            {
+                starts[index].field  = nullptr;
+                starts[index].scalar = nullptr;
+            }
+    }
+};
+// The probe installed on this thread, if any.
+inline thread_local MotionProbe* t_motionProbe = nullptr;
+// Installs `probe` for the calling thread (null removes it) and returns the one it replaces.
+inline MotionProbe* InstallMotionProbe(MotionProbe* probe) noexcept
+{
+    MotionProbe* const previous = t_motionProbe;
+    t_motionProbe               = probe;
+    return previous;
+}
+#endif
+
+// The progress the installed probe freezes paint samples at (MotionProbe::frozenProgress); below 0, none (always, without
+// DXUI_ENABLE_DIAGNOSTICS).
+[[nodiscard]] inline float FrozenMotionProgress() noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (const MotionProbe* const probe = t_motionProbe)
+        return probe->frozenProgress;
+#endif
+    return -1.0f;
+}
+// Records a start (landed false) or a landing on the installed probe, if any (nothing without DXUI_ENABLE_DIAGNOSTICS).
+inline void NoteMotion([[maybe_unused]] const Control& control,
+                       [[maybe_unused]] const void* field,
+                       [[maybe_unused]] const AnimatedFloat* scalar,
+                       [[maybe_unused]] MotionToken token,
+                       [[maybe_unused]] uint64_t nowUs,
+                       [[maybe_unused]] bool landed,
+                       [[maybe_unused]] MotionFieldKind kind) noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (MotionProbe* const probe = t_motionProbe)
+        probe->Note(control, field, scalar, token, nowUs, landed, kind);
+#endif
+}
+// Tells the installed probe, if any, that `control` released the block holding its fields (MotionProbe::Forget).
+inline void ForgetMotion([[maybe_unused]] const Control& control) noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (MotionProbe* const probe = t_motionProbe)
+        probe->Forget(control);
+#endif
+}
+
+// A moving MotionValue sampled for paint: SampleAt, or under the probe's frozen progress `start + progress * (target - start)`
+// from where it last started or was retargeted (MotionProbe). The sample a control's Paint takes of a raw MotionValue (W5.4).
+[[nodiscard]] inline MotionSample SampleMotionForPaint(const MotionValue& motion, uint64_t nowUs) noexcept
+{
+    if (motion.IsAtRest())
+        return MotionSample{motion.Target(), 0.0f};
+    if (const float frozen = FrozenMotionProgress(); frozen >= 0.0f)
+    {
+        const float start = motion.SampleUnlanded(motion.StartUs()).value;
+        return MotionSample{start + frozen * (motion.Target() - start), 0.0f};
+    }
+    return motion.SampleAt(nowUs);
+}
+
 // One animated scalar: one MotionValue and the instant it lands (32 bytes). The landing instant is computed once per retarget
 // (a spring's settle solve), as MotionColor keeps its own, so a frame of a moving field (its paint read, its Advance, its wake
 // and its fold into StateAnimatedMotion) solves nothing: below that instant a spring is sampled by its closed form
@@ -70,6 +231,9 @@ public:
     {
         if (_motion.IsAtRest())
             return MotionSample{_motion.Target(), 0.0f};
+        // A harness capture at a chosen progress (MotionProbe): between where the motion started and its target.
+        if (FrozenMotionProgress() >= 0.0f)
+            return SampleMotionForPaint(_motion, nowUs);
         if (! IsSpring())
             return _motion.SampleAt(nowUs);
         if (nowUs >= _settleUs)
@@ -186,6 +350,9 @@ public:
 
     [[nodiscard]] D2D1_COLOR_F Value(const ControlHost& host) const noexcept
     {
+        // A harness capture at a chosen progress (MotionProbe): each channel between where it started and its target.
+        if (const float frozen = FrozenMotionProgress(); frozen >= 0.0f && ! _motion.IsAtRest())
+            return ToBrushColor(_motion.SampleAtProgress(frozen));
         return ToBrushColor(_motion.SampleAt(AnimationClockUs(host.GetAnimationTickMs())));
     }
     [[nodiscard]] D2D1_COLOR_F Target() const noexcept
@@ -253,9 +420,10 @@ public:
 
     [[nodiscard]] Values SampleAt(uint64_t nowUs) const noexcept
     {
+        // Each component as a paint samples it (SampleMotionForPaint: frozen under a harness capture).
         Values values{};
         for (size_t index = 0u; index < N; ++index)
-            values[index] = _motion[index].SampleAt(nowUs).value;
+            values[index] = SampleMotionForPaint(_motion[index], nowUs).value;
         return values;
     }
     [[nodiscard]] Values Value(const ControlHost& host) const noexcept
@@ -357,13 +525,14 @@ template <typename... Fields> [[nodiscard]] bool AnyAnimated(const Fields&... fi
 }
 
 // The brush a Paint draws an animated color with: at rest the host's keyed brush for its target; while it moves one of the
-// frame's transition brushes set to its value (TransitionBrushScope::ScratchBrush), never kept beyond the draw. Drawing an
-// in-between color through the keyed brushes (GetSolidBrush, DrawRoundedRect and the like) adds a brush-cache entry for each
-// new color, about one allocation a frame, even inside a TransitionBrushScope (measured over FX11).
-// Fetch, then draw at once: a frame has 64 transition brushes (ControlHost::kTransitionBrushLimit), each request of the frame
-// taking one no earlier request took; past them every request returns the one shared fallback brush set to its color, so a
-// Paint that fetched two moving colors' brushes before drawing with either would draw both in the second color. Each such
-// request is counted (WorkCounters frame.transitionBrushFallbacks).
+// frame's transition brushes set to its value (TransitionBrushScope::ScratchBrush), never kept beyond the draw. Outside a
+// TransitionBrushScope, drawing an in-between color through the keyed brushes (GetSolidBrush, DrawRoundedRect and the like)
+// adds a brush-cache entry for each new color, about one allocation a frame (measured over FX11); inside a noted-colors scope
+// (W5.4) a color noted in between (MixMotionColor and the like) takes a transition brush and records no key, and any other
+// color is keyed. Each request of a frame takes a transition brush no earlier request took; the pool grows once to the
+// frame's need, at most ControlHost::kTransitionBrushPoolLimit, past which every request returns the one shared fallback
+// brush set to its color (two fetched before drawing would draw in the second color), counted in WorkCounters
+// frame.transitionBrushFallbacks.
 [[nodiscard]] inline ID2D1SolidColorBrush* AnimatedBrush(const ControlHost& host, const AnimatedColor& field)
 {
     if (field.IsAtRest())
@@ -431,8 +600,9 @@ template <typename... Fields> bool RequestWake(ControlHost& host, const Control&
 // - A changed target retargets the field's motion under `token` from its current value and velocity, routes `affects` once
 //   (Paint by default, never Layout: geometry moves through a transform; W5.3 passes what a transform field moves), then asks
 //   the host for the field's next wake (RequestWake; nothing under reduced motion, where it has landed). A motion that
-//   started on a clock ahead of the host's (a control moved to a host whose clock is behind) lands first. Without a host the
-//   field takes the target at once. Returns true. Routing can run the application's code, which may destroy the control:
+//   started on a clock ahead of the host's (a control moved to a host whose clock is behind) lands first. Without a host, and
+//   on a control not yet painted on its host (W5.4, PaintExtentAccess::kPainted: a state set up before the first frame), the
+//   field takes the target at once (the probe records a landing there). Returns true. Routing can run the application's code, which may destroy the control:
 //   the wake is asked only while it lives.
 template <typename Field, typename Target>
 bool AssignAnimated(Control& control, Field& field, const Target& target, MotionToken token, Control::Affects affects = Control::Affects::Paint) noexcept
@@ -467,10 +637,24 @@ bool AssignAnimated(Control& control, Field& field, const Target& target, Motion
         AssignAccess::Route(control, affects);
         return true;
     }
+    const AnimatedFloat* scalar = nullptr;
+    if constexpr (std::is_same_v<Field, AnimatedFloat>)
+        scalar = &field;
+    // A control not yet painted on its host (W5.4): a state set before it is seen, such as values bound before the first
+    // frame, lands at once with no motion. A loop has no end state to show: it starts as it would once painted (an
+    // indeterminate ProgressBar set up before the first frame sweeps).
+    if (! PaintExtentAccess::HasPainted(control) && token != MotionToken::CurveLoop && token != MotionToken::CurveBlink)
+    {
+        field.Snap(target);
+        NoteMotion(control, &field, scalar, token, 0u, true, KindOfField<Field>());
+        AssignAccess::Route(control, affects);
+        return true;
+    }
     const uint64_t nowUs = AnimationClockUs(host->GetAnimationTickMs());
     if (field.StartsAfter(nowUs))
         field.Land();
     field.Retarget(target, token, nowUs, HostMotionPolicy(*host));
+    NoteMotion(control, &field, scalar, token, nowUs, field.IsAtRest(), KindOfField<Field>());
     const std::weak_ptr<int> lifetime = AssignAccess::Lifetime(control);
     AssignAccess::Route(control, affects);
     if (lifetime.expired())

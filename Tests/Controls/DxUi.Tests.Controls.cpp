@@ -2116,6 +2116,9 @@ void TestThroughputGraphHonorsMotionRainbowAndHighContrastContracts()
     graph->SetRainbowMode(true);
     graph->SetPerStreamBands(true);
     host.SetRoot(std::move(root));
+    // W5.4 (review L3): a sample set before the graph's first paint lands at once; a windowless host paints nothing, so the
+    // graph is marked painted and its changes move.
+    MarkPaintedForTest(*graph);
     // A transition starts on the host's clock (W3.4), here pinned to the first tick below.
     host.DebugSetAnimationClockForTest(100u);
     const auto releaseClock = wil::scope_exit([&host]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
@@ -2149,7 +2152,8 @@ void TestThroughputGraphHonorsMotionRainbowAndHighContrastContracts()
             "throughput graph exposes an intermediate eased latest value");
     Require(state.displayedCurrentValue > 0.0 && state.displayedCurrentValue < state.targetCurrentValue,
             "throughput graph exposes an intermediate eased current-bandwidth marker");
-    static_cast<void>(graph->Tick(host, 300u));
+    // W5.4: the values move under spring.control, which settles later than the 160 ms curve it replaced.
+    static_cast<void>(graph->Tick(host, 2'100u));
     state = graph->GetDebugState();
     Require(! state.transitionActive && state.displayedLatestValue == state.targetLatestValue,
             "throughput graph completes its bounded latest-value transition");

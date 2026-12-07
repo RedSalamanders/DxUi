@@ -635,7 +635,7 @@ inline void TestStampsTakeTheApplicationsTime()
                 request = clock.AdvanceAt(at); // a baseline after a pause is advanced at once
             Check(request.kind == Kind::Continuous, "the hover asks for every frame");
             // After a pause the first frame only takes the baseline (progress 0); otherwise it is 16 ms in. Either way two
-            // frames are at most 32 ms of the 140 ms transition: the long sleep before the hover is not counted.
+            // frames are at most 32 ms of the hover's spring.micro (W5.4): the long sleep before the hover is not counted.
             static_cast<void>(clock.AdvanceAt(at + 16u));
             static_cast<void>(clock.AdvanceAt(at + 32u));
             const float progress = clock.button->DebugGetHoverAnimationProgress();

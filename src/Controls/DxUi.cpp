@@ -2959,9 +2959,26 @@ void MotionScheduleAccess::RequestAt(ControlHost& host, const Control& control, 
     host.AddScheduleRequest(control, ControlHost::TickRequestKind::Deadline, dueTickMs, true, loop, settleTickMs);
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
+namespace Detail
+{
+namespace
+{
+thread_local const std::type_info* g_motionStateTypeForTest = nullptr;
+thread_local MotionStateForTestFn g_motionStateForTest      = nullptr;
+} // namespace
+void SetMotionStateForTest(const std::type_info* type, MotionStateForTestFn state) noexcept
+{
+    g_motionStateTypeForTest = state ? type : nullptr;
+    g_motionStateForTest     = type ? state : nullptr;
+}
+} // namespace Detail
+#endif
+
 bool MotionScheduleAccess::State(const ControlHost& host, const Control& control, Facts& facts) noexcept
 {
-    // Exact library classes only, as Request: each tagged class states its own motion; a derived class is never asked.
+    // Exact library classes only, as Request: each tagged class states its own motion; a derived class is never asked. The
+    // one exception is the test class registered with Detail::SetMotionStateForTest (diagnostics builds).
     facts                      = {};
     const std::type_info& type = typeid(control);
     if (type == typeid(ProgressBar))
@@ -2970,12 +2987,20 @@ bool MotionScheduleAccess::State(const ControlHost& host, const Control& control
         static_cast<const Slider&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
     else if (type == typeid(ThroughputGraph))
         static_cast<const ThroughputGraph&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(PageIndicator))
+        static_cast<const PageIndicator&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+    else if (type == typeid(TabControl))
+        static_cast<const TabControl&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
     else if (type == typeid(Button) || type == typeid(Toggle) || type == typeid(Checkbox) || type == typeid(RadioButton))
         static_cast<const Button&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
     else if (type == typeid(Tree))
         static_cast<const Tree&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
     else if (type == typeid(Grid))
         static_cast<const Grid&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
+#if DXUI_ENABLE_DIAGNOSTICS
+    else if (Detail::g_motionStateTypeForTest && type == *Detail::g_motionStateTypeForTest)
+        Detail::g_motionStateForTest(host, control, facts.loop, facts.settleTickMs);
+#endif
     else
         return false;
     // W5.3: its render effects move under the same schedule (their frames are ticked through RenderEffectsAccess::Tick).
@@ -3653,6 +3678,8 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
         host._paintingLimitBounded = false;
         return;
     }
+    // W5.4: the control has been seen on this host, so its state changes move from now on (kPainted).
+    control._paintFlags = static_cast<uint8_t>(control._paintFlags | kPainted);
     // The limit is the control's bounds plus its declared reach; an undeclared or unbounded control escapes nothing.
     const bool wasEscaped      = (control._paintFlags & kInkEscaped) != 0u;
     control._paintFlags        = static_cast<uint8_t>(control._paintFlags & ~kInkEscaped);
@@ -4594,7 +4621,9 @@ void Control::PropagateHost(ControlHost* host) noexcept
     }
     else
         _paintKind = static_cast<uint8_t>(PaintKind::Unresolved);
-    _host = host;
+    // W5.4: not yet painted on the host it joins, so a state set before its first paint there lands at once.
+    _paintFlags = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kPainted);
+    _host       = host;
     // W6.3: a queued invalidation belonged to the previous host (the eager InvalidateMeasure below replaces it), and work
     // marked below this control is reached from its new ancestors.
     LayoutScopeAccess::Forget(*this);

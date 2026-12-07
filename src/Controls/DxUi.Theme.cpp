@@ -739,18 +739,15 @@ RadioButtonVisualStyle ResolveRadioButtonVisualStyle(const ThemePalette& theme,
         style.circleFill   = enabled ? theme.selectionFill : BlendColor(style.circleFill, theme.selectionFill, theme.dark ? 0.28f : 0.18f);
         style.circleBorder = enabled ? BlendColor(theme.selectionFill, theme.selectionText, theme.highContrast ? 0.24f : 0.08f) : style.circleBorder;
         style.dotFill      = theme.selectionText;
-        // Inner dot size: rest 8 DIP, pressed 6 DIP, hover 10 DIP (spec §3.3)
+        // Inner dot size: rest 8 DIP, pressed 6 DIP, hover 10 DIP (spec §3.3), continuous with the hover amount (W5.4: the
+        // hover progress grows the dot as the Toggle's grows its knob, with no jump half way).
         if (pressed)
         {
             style.dotDiameterDip = 6.0f;
         }
-        else if (hoverAmount > 0.5f)
-        {
-            style.dotDiameterDip = 10.0f;
-        }
         else
         {
-            style.dotDiameterDip = 8.0f;
+            style.dotDiameterDip = 8.0f + 2.0f * std::clamp(hoverAmount, 0.0f, 1.0f);
         }
     }
 

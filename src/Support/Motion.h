@@ -441,6 +441,9 @@ public:
     void Retarget(const MotionRgba& target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept;
     // The straight color at nowUs; at rest exactly the target.
     [[nodiscard]] MotionRgba SampleAt(uint64_t nowUs) const noexcept;
+    // The straight color `progress` (0 to 1) of the way, in Space(), from where each moving channel last started or was
+    // retargeted to its target: a harness capture at a chosen progress (W5.4, Detail::MotionProbe). At rest the target.
+    [[nodiscard]] MotionRgba SampleAtProgress(float progress) const noexcept;
     // The premultiplied channels and their velocities (per second) in Space() at nowUs.
     void SampleChannels(uint64_t nowUs, MotionRgba& value, MotionRgba& velocity) const noexcept;
     // Lands the whole color once nowUs reaches SettleUs (or at once under reduced motion); returns whether it still moves.

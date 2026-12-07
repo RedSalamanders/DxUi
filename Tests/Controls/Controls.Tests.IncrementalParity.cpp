@@ -359,8 +359,11 @@ void TestNativeIncrementalParityPageHostCulling()
 // W3.4: motion held while unseen (scrolled out, an unselected tab) against a fresh scene that ticked it every frame on the same
 // clock: the first frame that shows it again is at its clock-correct state. Negative control: without the catch-up before
 // paint, the incremental scene shows it one frame late and the oracle must see a difference.
+// The negative control's subject is the script's test-only TickStampControl, held through the diagnostics seam: since W5.4 no
+// library control paints state only its own Tick advances, so none of them can show a skipped catch-up (checked positively).
 void TestNativeIncrementalParityUnseenMotion()
 {
+    const UnseenMotionScript::TickStampMotionRegistration registration;
     const DxUi::Detail::WorkCounterScope scope;
     const uint64_t cutsBefore = AttachedHostWindow::PacedWaitsCutForTest();
     RunParityScript(UnseenMotionScript::UnseenMotionScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
@@ -370,12 +373,34 @@ void TestNativeIncrementalParityUnseenMotion()
     std::cout << "  native unseen-motion oracle: " << work.frame.tickHeldUnseen << " held, " << work.frame.tickCatchUps << " caught up, "
               << (AttachedHostWindow::PacedWaitsCutForTest() - cutsBefore) << " paced waits stopped on their bound\n";
     Require(work.frame.tickHeldUnseen > 0u && work.frame.tickCatchUps > 0u, "W3.4: the native oracle compares frames that held and caught up motion");
+    // The test-only subject is held and caught up like a library class: one seed with it against one without.
+    const auto counted = [](auto script)
+    {
+        const DxUi::Detail::WorkCounterScope once;
+        const std::string difference = RunParityScriptOnce(script, UnseenMotionScript::kUnseenMotionSeeds[0], MakeNativeScene);
+        if (! difference.empty())
+            std::cout << "  " << script.name << ": " << difference << '\n';
+        Require(difference.empty(), "W3.4: the seed renders identically");
+        return once.Delta().frame;
+    };
+    const auto withStamp    = counted(UnseenMotionScript::UnseenMotionScript<NativeParityScene, true>());
+    const auto withoutStamp = counted(UnseenMotionScript::UnseenMotionScript<NativeParityScene, false>());
+    std::cout << "  native unseen-motion test subject: held " << withStamp.tickHeldUnseen << " vs " << withoutStamp.tickHeldUnseen << ", caught up "
+              << withStamp.tickCatchUps << " vs " << withoutStamp.tickCatchUps << " without it\n";
+    Require(withStamp.tickHeldUnseen > withoutStamp.tickHeldUnseen && withStamp.tickCatchUps > withoutStamp.tickCatchUps,
+            "W5.4: the test-only subject is held while unseen and caught up when shown again");
     DxUi::Detail::SetMotionCatchUpDisabledForTest(true);
     const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetMotionCatchUpDisabledForTest(false); });
     const std::string difference =
         RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<NativeParityScene>(), UnseenMotionScript::kUnseenMotionSeeds[0], MakeNativeScene);
     std::cout << "  native unseen-motion negative control: " << difference << '\n';
-    Require(difference.find("pixels differ") != std::string::npos, "W3.4: motion shown one frame late differs from a scene that ticked it all along");
+    Require(difference.find("pixels differ") != std::string::npos && difference.find("TickStampControl") != std::string::npos,
+            "W3.4: motion shown one frame late differs from a scene that ticked it all along, at the test-only subject");
+    // W5.4: the library controls alone draw held motion from the host clock, so without the catch-up they still agree.
+    const std::string library =
+        RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<NativeParityScene, false>(), UnseenMotionScript::kUnseenMotionSeeds[0], MakeNativeScene);
+    std::cout << "  native unseen-motion library controls without catch-up: " << (library.empty() ? "0 differences" : library) << '\n';
+    Require(library.empty(), "W5.4: held library motion is drawn from the clock: no difference without the catch-up");
 }
 
 // W5.3: render effects (a transform, an opacity, a clip) changing between frames, at once and animated, on the window host,

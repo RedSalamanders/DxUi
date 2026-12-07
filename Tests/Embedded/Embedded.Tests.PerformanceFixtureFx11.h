@@ -61,12 +61,14 @@ inline constexpr size_t kProgressSlide = 1u + kRates.size() * kTransitions;
 inline constexpr size_t kProgressSteps = 1u + static_cast<size_t>(2u * kWindowMs * 60u / 1000u);
 // The first step of progress-slide-60hz after the slide out settled (the slide starts at step 24 and lasts kPageTransition).
 inline constexpr size_t kProgressSettledStep = 41u;
-// W3.4: unseen-60hz. Step 0 adds the scrolled panel and starts the Slider's 167 ms value animation; step kUnseenOutStep (100
-// ms) scrolls the panel's content out of view; step kUnseenBackStep (500 ms) scrolls it back; the rest show it running.
-inline constexpr size_t kUnseen         = kProgressSlide + 1u;
-inline constexpr size_t kUnseenOutStep  = 6u;
-inline constexpr size_t kUnseenBackStep = 30u;
-inline constexpr size_t kUnseenSteps    = 49u;
+// W3.4: unseen-60hz. Step 0 adds the scrolled panel; step kUnseenStartStep (16 ms, after the Slider's first paint: W5.4, L3)
+// starts the Slider's 167 ms value animation; step kUnseenOutStep (100 ms) scrolls the panel's content out of view; step
+// kUnseenBackStep (500 ms) scrolls it back; the rest show it running.
+inline constexpr size_t kUnseen          = kProgressSlide + 1u;
+inline constexpr size_t kUnseenStartStep = 1u;
+inline constexpr size_t kUnseenOutStep   = 6u;
+inline constexpr size_t kUnseenBackStep  = 30u;
+inline constexpr size_t kUnseenSteps     = 49u;
 
 #define DXUI_FX11_RATE_PHASES(rate)                                                                                                                            \
     Phase{"page-slide-" #rate "hz", WindowSteps(rate), PhaseKind::Measured, "PageHost::SetPage to a new page"},                                                \
@@ -94,7 +96,8 @@ inline constexpr std::array kPhases{
     Phase{"unseen-60hz",
           kUnseenSteps,
           PhaseKind::Measured,
-          "60 Hz (W3.4): a ScrollPanel with an indeterminate ProgressBar and a Slider animating its value is added at step 0, scrolled out of view at step 6 "
+          "60 Hz (W3.4): a ScrollPanel with an indeterminate ProgressBar and a Slider animating its value is added at step 0 (its value animation starts at "
+          "step 1, after its first paint), scrolled out of view at step 6 "
           "(100 ms), held out for 400 ms and scrolled back at step 30"},
 };
 #undef DXUI_FX11_RATE_PHASES
@@ -262,7 +265,13 @@ public:
                 slider->SetMaximum(100.0);
                 slider->SetValue(20.0);
                 _unseenScroll->SetContentHeight(1'200.0f);
-                static_cast<void>(slider->RequestValue(context.controls, 80.0));
+                _unseenSlider = slider;
+            }
+            else if (step == kUnseenStartStep)
+            {
+                // W5.4 (L3): a state set before a control's first paint lands at once, so the value animation starts
+                // once the Slider has painted at step 0.
+                static_cast<void>(_unseenSlider->RequestValue(context.controls, 80.0));
             }
             else if (step == kUnseenOutStep)
                 _unseenScroll->SetScrollOffset(900.0f);
@@ -329,6 +338,7 @@ private:
     MotionTreeModel _model;
     DxUi::Panel* _root               = nullptr;
     DxUi::ScrollPanel* _unseenScroll = nullptr;
+    DxUi::Slider* _unseenSlider      = nullptr;
     DxUi::PageHost* _pageHost        = nullptr;
     DxUi::Tree* _tree                = nullptr;
     DxUi::Toggle* _toggle            = nullptr;

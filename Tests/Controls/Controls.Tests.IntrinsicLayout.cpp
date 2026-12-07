@@ -714,6 +714,11 @@ void TestButtonPreparedIconTextLayoutMatchesDrawTextW()
         radio->SetVariant(ButtonVariant::IconOnly);
         radio->SetBounds(D2D1::RectF(272.25f, 28.5f, 372.25f, 128.5f));
         host.SetRoot(std::move(root));
+        // The state changes below (hover, enabled, pressed, contrast) move the Button family's motion fields (W5.4), so each
+        // capture of one parity check samples them at one instant: the host's animation clock holds still.
+        const uint64_t testClockMs = GetTickCount64();
+        host.DebugSetAnimationClockForTest(testClockMs);
+        host.DebugSetAnimationClockOwnsWakesForTest(true);
         ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
         std::cout << "prepared icon layout host font role=" << (host.HasFluentIconFont() ? "Icon" : "Body")
                   << "; glyph fallback is resolved by DirectWrite and has no per-glyph face query in this SDK\n";
@@ -951,6 +956,8 @@ void TestButtonPreparedIconTextLayoutMatchesDrawTextW()
         static_cast<void>(host.HandleMessage(window.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(0, 0), handled));
         const auto idleHyperlink = capture();
         static_cast<void>(host.HandleMessage(window.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(x, y), handled));
+        // The underline fades in with the hover (W5.4): the clock moves past the fade, so the capture shows it landed.
+        host.DebugSetAnimationClockForTest(testClockMs + 2'000u);
         const auto hoveredHyperlink = capture();
         Require(handled && button->IsHovered() && button->DebugGetPreparedHyperlinkWidthDip() > 0.f && button->DebugGetHyperlinkMeasureCount() > 0u,
                 "first hovered hyperlink frame uses a prepared nonempty underline");
@@ -964,7 +971,7 @@ void TestButtonPreparedIconTextLayoutMatchesDrawTextW()
                                                                               hoveredHyperlink.bgraPixels.data() + offset + 4u,
                                                                               idleHyperlink.bgraPixels.data() + offset);
             }
-        Require(underlinePixelChanged, "the first hovered capture contains the underline pixels");
+        Require(underlinePixelChanged, "the hovered capture, its fade landed, contains the underline pixels");
         const auto layouts  = testSingleLineMeasureLayoutCreations;
         const auto measures = button->DebugGetHyperlinkMeasureCount();
         for (unsigned repeat = 0u; repeat < 8u; ++repeat)

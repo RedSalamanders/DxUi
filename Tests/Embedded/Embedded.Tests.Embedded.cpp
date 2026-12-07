@@ -112,6 +112,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.AccessibilityBuildCost.h"
 #include "Embedded.Tests.AccessibilityResidency.h"
 #include "Embedded.Tests.CaretFlipRegions.h"
+#include "Embedded.Tests.ControlMotionCatalog.h"
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
 #include "Embedded.Tests.IncrementalPublication.h"
 #include "Embedded.Tests.MotionValueFx11.h"
@@ -130,6 +131,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.RichSemanticResources.h"
 #include "Embedded.Tests.RichTextInputCopies.h"
 #include "Embedded.Tests.RichTextResources.h"
+#include "Embedded.Tests.SelectionMotion.h"
 #include "Embedded.Tests.SemanticConcurrentReads.h"
 #include "Embedded.Tests.SemanticProjection.h"
 #include "Embedded.Tests.TextFieldPaint.h"
@@ -2441,6 +2443,7 @@ __declspec(noinline) static int RunFunctionalTests()
         MemoryMetricsTests::TestTextHistoryAndCacheStatistics();
         MemoryMetricsTests::TestComplexUiTeardownReturnsTrackedMemory();
         PerformanceFixtures::TestFx5G13Budgets();
+        PerformanceFixtures::TestFx5G13AfterInteraction();
         PerformanceFixtures::TestFx13G13Budgets();
         return 0;
     }
@@ -2581,6 +2584,16 @@ __declspec(noinline) static int RunFunctionalTests()
     {
         MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
         MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
+        return 0;
+    }
+    // Plan W5.4 alone: the control motion catalog (its rows over FX11's rates on a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-control-motion")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "control motion WARP device");
+        ControlMotionCatalog::TestControlMotionCatalog(gpu);
+        ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+        SelectionMotionTests::RunAll(gpu);
         return 0;
     }
     // Plan W5.3 alone: render effects (transform, opacity, clip), their gate and their oracle script.
@@ -2914,6 +2927,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestCatalogIsDeterministic(L".build/test-artifacts/performance-fixtures");
     PerformanceFixtures::TestFx5MatchesWorkCounterReceipt();
     PerformanceFixtures::TestFx5G13Budgets();
+    PerformanceFixtures::TestFx5G13AfterInteraction();
     PerformanceFixtures::TestFx13G13Budgets();
     HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
     HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
@@ -2937,6 +2951,9 @@ __declspec(noinline) static int RunFunctionalTests()
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();
+    ControlMotionCatalog::TestControlMotionCatalog(gpu);
+    ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+    SelectionMotionTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();

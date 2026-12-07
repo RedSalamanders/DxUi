@@ -85,13 +85,13 @@
     X(frame, tooltipTargetMarks)       /* Changes that marked a pending or shown supplemental tooltip's target for re-resolution at the next wake. */          \
     X(frame, tooltipTargetValidations) /* Wakes that resolved the supplemental tooltip's target again: marked, or at the tooltip's own deadline. */            \
     X(frame,                                                                                                                                                   \
-      transitionBrushFallbacks)      /* Transition-brush requests a frame served with the one shared fallback brush: all 64 taken, or none created (W5.2). */  \
-    X(frame, treeVisitsHitTest)      /* Controls a hit test examined: the root and each child a container offered to it. */                                    \
-    X(frame, treeVisitsPaint)        /* Controls a paint walk examined, visible or not. */                                                                     \
-    X(frame, treeVisitsPreparation)  /* Controls a host preparation pass (PreparePendingPageLayout) entered, visible or not (W6.3). */                         \
-    X(frame, treeVisitsStatistics)   /* Controls an EmbeddedHost::GetStatistics retained-resource walk examined. */                                            \
-    X(frame, treeVisitsTick)         /* Controls an animation tick walk examined, visible or not. */                                                           \
-    X(frame, wholeFramesBufferReset) /* Native whole frames forced by a new, resized or recovered swap chain: its buffers hold no frame (W4.9). */             \
+      transitionBrushFallbacks) /* Transition-brush degradations: requests served by the shared fallback (pool limit, none created) or lost notes (W5.4). */   \
+    X(frame, treeVisitsHitTest) /* Controls a hit test examined: the root and each child a container offered to it. */                                         \
+    X(frame, treeVisitsPaint)   /* Controls a paint walk examined, visible or not. */                                                                          \
+    X(frame, treeVisitsPreparation)    /* Controls a host preparation pass (PreparePendingPageLayout) entered, visible or not (W6.3). */                       \
+    X(frame, treeVisitsStatistics)     /* Controls an EmbeddedHost::GetStatistics retained-resource walk examined. */                                          \
+    X(frame, treeVisitsTick)           /* Controls an animation tick walk examined, visible or not. */                                                         \
+    X(frame, wholeFramesBufferReset)   /* Native whole frames forced by a new, resized or recovered swap chain: its buffers hold no frame (W4.9). */           \
     X(frame, wholeFramesClipDependent) /* Native region frames repainted whole because a rectangle cut a drawing that depends on the clip (W4.9). */           \
     X(frame, wholeFramesDpi)           /* Native whole frames forced by a DPI change (W4.9). */                                                                \
     X(frame, wholeFramesInkEscape)     /* Native region frames repainted whole because text newly escaped its control's extent (W4.9). */                      \

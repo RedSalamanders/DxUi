@@ -243,7 +243,10 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   does), so it loops or steps instead of gliding once to its target. A motion that started on a clock
   ahead of the host's (a control moved to a host whose clock is behind) lands first; so does a field at or after its
   landing instant that no tick has landed yet (a colour then chooses its space again). Without a host the field takes the
-  target at once and only routes. Routing can destroy the control, or move it to another host; the wake is asked only
+  target at once and only routes. So does a field of a control that has not painted on its host since it joined it (W5.4):
+  a state the application sets before the control's first paint there (values bound before the first frame) lands at
+  once, so nothing slides on the first frame; the control counts as painted from its first paint outside the frame
+  verifier's reference paint, and joining another host clears it. The Button family's fields follow the same rule. Routing can destroy the control, or move it to another host; the wake is asked only
   while it lives, of the host it has then.
 - Wakes follow the unseen-motion schedule ([Rendering_Win32Host.md](../Rendering/Rendering_Win32Host.md), "Unseen motion"):
   frames are asked through `MotionScheduleAccess::RequestMotion` with whether a field loops and the finite fields' settle
@@ -266,13 +269,44 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   (it leaves its host, or is hidden or disabled for good).
 - `Paint` reads `field.Value(host)`: the sample at the host's animation clock, exactly the target at rest. It draws an
   animated colour with `Detail::AnimatedBrush(host, field)`: the keyed brush of the target at rest, one of the frame's
-  transition brushes while it moves. An in-between colour drawn through the keyed brushes (`GetSolidBrush`,
-  `DrawRoundedRect`) adds a brush-cache entry per new colour, about one allocation a frame. A Paint fetches a brush and
-  draws with it at once: a frame has 64 transition brushes, and past them every request returns one shared fallback brush
-  set to its colour, so two brushes fetched before drawing would draw in the second colour; each such request is counted
-  (work counter `frame.transitionBrushFallbacks`).
+  transition brushes while it moves. Outside a `TransitionBrushScope`, an in-between colour drawn through the keyed brushes
+  (`GetSolidBrush`, `DrawRoundedRect`) adds a brush-cache entry per new colour, about one allocation a frame. A control's
+  motion paints inside a noted-colors scope (W5.4): only a colour noted in between takes one of the frame's transition
+  brushes, drawn exactly and recording no key; `Detail::MixMotionColor` notes its result when the ends differ and the
+  progress is strictly between 0 and 1, a fading focus ring notes its faded colours, and the Button family notes the hover
+  and focus blends in flight that differ from the style at those fields' targets. Any other colour (both ends equal, a
+  progress at 0 or 1, a constant) comes from the keyed cache as outside a scope, also in a scope that never closes (a
+  looping control). Each request of a frame takes a transition brush no earlier request of the frame took, so paint code
+  may fetch several before drawing. The pool grows once to the frame's need, at most `kTransitionBrushPoolLimit` (1024,
+  about 140 Button-family controls moving in one frame), so the frames of a motion after its first allocate nothing; it
+  returns to its first 64 after a whole frame that drew none. Past the limit, and past 32 distinct noted colours in one
+  scope, the frame degrades and counts each request (work counter `frame.transitionBrushFallbacks`): a request past the
+  limit is served by one shared fallback brush set to its colour (two fetched before drawing would draw in the second
+  colour), never by a keyed entry. A plain scope (a Tree row's fade) sends every colour the cache does not hold to the
+  transition brushes.
 - Under reduced motion a changed target lands at once: one routing, no request, no tick; turned on in flight, the next tick
   lands every field.
+- A field's target is the final visual quantity it draws (W5.4): `Paint` reads each field alone and never combines two
+  fields' progress with `max` or a product. A state change that moves two quantities starts two fields. The `Checkbox`
+  moves its indicator fill toward "checked or indeterminate", its check mark toward "checked and not indeterminate" and
+  its dash toward "indeterminate", so a toggle of an indeterminate box leaves the fill at rest and moves the dash and the
+  mark, and clearing "checked and indeterminate" draws no mark on the way.
+- In High Contrast the focus ring and the focus tint do not fade (W5.4, assumption A11): the Button family draws them
+  opaque on the frame focus shows and removes them on the frame it leaves. Its focus field lands at once there, and a fade
+  in flight when High Contrast arrives is drawn at its target from the next frame.
+- A colour pair keeps one space through its motion (W5.2) also where its drawn ends move with another field's progress
+  (the Button family's press and checked mixes, whose ends carry the hover and focus blends and the press mix): its space
+  is chosen from the pair's ends at rest, every other field at its target, which change only when a field starts, never
+  from the ends of the frame.
+- Every Button variant draws its press, hover and focus from their fields (W5.4): the `Selector` chrome mixes its released
+  and pressed styles by the press progress and fades its focus ring with the focus progress, and the `Hyperlink` underline
+  fades with the hover progress. The press field's target is the pressed look, a press or an open drop-down list.
+- The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
+  kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
+  value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the
+  field's kind. A capture frozen at a progress reads each moving field per component (a color per channel in its motion's
+  space) between where it started and its target; a control's Paint reads a raw value through
+  `Detail::SampleMotionForPaint` so it freezes too. Without diagnostics no sample or assignment reads the probe.
 - `Detail::AnimatedVector<N>` animates N floats under one token (each component its own `MotionValue`; it lands when all
   have): the render effects' matrix and clip below. `Detail::AdvanceAnimatedRouting(control, host, nowTickMs, frame,
   fields...)` is `AdvanceAnimated` with the frame's routing named: `Affects::Paint` repaints as above; with `Affects::Hit`

@@ -4463,7 +4463,10 @@ ID2D1SolidColorBrush* ControlHost::GetSolidBrush(const D2D1_COLOR_F& color) cons
 #endif
 
     const uint32_t key = PackColor(color);
-    const auto it      = _brushCache.find(key);
+    // A color noted in between by the paint's noted-colors scope (W5.4) is drawn exactly, through a transition brush.
+    if (_transitionBrushScopes != 0u && TransitionBrushScope::IsNoted(*this, key, color))
+        return GetTransitionBrush(color, true);
+    const auto it = _brushCache.find(key);
     if (it != _brushCache.end())
     {
         it->second.lastUse = _paintFrame;
@@ -4477,16 +4480,12 @@ ID2D1SolidColorBrush* ControlHost::GetSolidBrush(const D2D1_COLOR_F& color) cons
     // A key draws the exact color it was first asked for with, whoever asks for it later.
     const D2D1_COLOR_F keyColor = it != _brushCache.end() ? it->second.color : color;
     // A transition in progress draws a color no keyed brush holds through the frame's next transition brush, so no brush is
-    // created per animated color; the key keeps only its color (TransitionBrushScope).
-    if (_transitionBrushScopes != 0u)
-    {
-        if (ID2D1SolidColorBrush* const transition = GetTransitionBrush(keyColor, false))
-        {
-            if (it == _brushCache.end())
-                _brushCache.emplace(key, SolidBrushEntry{nullptr, keyColor, _paintFrame});
-            return transition;
-        }
-    }
+    // created per animated color (TransitionBrushScope; a noted-colors scope only for the colors noted in between). Nor is a
+    // key recorded for it (W5.4): an in-between color is drawn for one frame, and an entry per frame's color was an
+    // allocation per animated frame and lasting cache growth. Past the pool's limit the shared fallback brush serves it,
+    // counted, never a keyed entry.
+    if (_transitionBrushScopes != 0u && TransitionBrushScope::TakesTransitionBrush(*this, key, color))
+        return GetTransitionBrush(keyColor, true);
 
     wil::com_ptr<ID2D1SolidColorBrush> brush;
     const HRESULT hr = CountedCreateSolidColorBrush(_d2dContext, keyColor, brush.addressof());
@@ -4527,7 +4526,9 @@ ID2D1SolidColorBrush* ControlHost::GetTransitionBrush(const D2D1_COLOR_F& color,
         ++Detail::Work().frame.brushColorReuses;
         return brush;
     }
-    if (_transitionBrushes.size() < kTransitionBrushLimit)
+    // The pool grows to the frame's need (W5.4: every in-between color of every control moving in the frame), once: the next
+    // frames of the motion reuse it.
+    if (_transitionBrushes.size() < kTransitionBrushPoolLimit)
     {
         wil::com_ptr<ID2D1SolidColorBrush> brush;
         if (SUCCEEDED(CountedCreateSolidColorBrush(_d2dContext, color, brush.addressof())) && brush)
@@ -4542,8 +4543,8 @@ ID2D1SolidColorBrush* ControlHost::GetTransitionBrush(const D2D1_COLOR_F& color,
     }
     if (! orFallback)
         return nullptr;
-    // One shared brush for every request past the frame's transition brushes: a caller that fetches two before drawing draws
-    // both in the last color (Detail::AnimatedBrush: fetch, then draw at once).
+    // One shared brush for every request past the pool's limit (or when none can be made): a degradation, counted, in which a
+    // caller that fetched two before drawing draws both in the last color.
     ++Detail::Work().frame.transitionBrushFallbacks;
     if (! _fallbackBrush)
         static_cast<void>(CountedCreateSolidColorBrush(_d2dContext, color, _fallbackBrush.addressof()));
@@ -7672,6 +7673,10 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
 
 void ControlHost::TrimCaches(bool fullFrame) noexcept
 {
+    // A whole frame that drew no transition color returns the pool to its first kTransitionBrushLimit brushes (W5.4): a
+    // motion of many controls keeps its pool for its whole run, and frees what it grew once it has ended.
+    if (fullFrame && _transitionBrushesUsed == 0u && _transitionBrushes.size() > kTransitionBrushLimit)
+        _transitionBrushes.resize(kTransitionBrushLimit);
     _transitionBrushesUsed      = 0u;
     const bool brushesOverBound = _brushCache.size() > kSolidBrushCacheLimit;
     const bool formatsOverBound = _configuredTextFormats.size() > kConfiguredTextFormatCacheLimit;

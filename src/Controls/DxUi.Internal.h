@@ -12,6 +12,7 @@
 #include <new>
 #include <oleauto.h>
 #include <span>
+#include <typeinfo>
 #include <utility>
 
 namespace DxUi
@@ -852,8 +853,9 @@ struct MotionScheduleAccess final
     // paints a jump late.
     static void RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, bool loop, uint64_t settleTickMs) noexcept;
     // What a control's motion is now, as the control itself states it (W3.4): whether it loops, and when the transition
-    // in flight settles (0: none). Only the exact tagged library classes state it (ProgressBar, Slider, ThroughputGraph, the
-    // Button family, Tree, Grid); false for anything else, a derived class included, whose requests stay plain. The frame
+    // in flight settles (0: none). Only the exact tagged library classes state it (ProgressBar, Slider, ThroughputGraph,
+    // PageIndicator, TabControl, the Button family, Tree, Grid); false for anything else, a derived class included, whose requests stay plain, except the one
+    // class a test registers with Detail::SetMotionStateForTest (diagnostics builds). The frame
     // schedule asks it when a Tick asks for more (a wake's put-back, the compatibility whole-tree walk), so a held request
     // stays held and a later transition gets its own settle time.
     struct Facts final
@@ -889,6 +891,13 @@ namespace Detail
 // late. Thread-local; declared here only, set by tests alone.
 void SetMotionCatchUpDisabledForTest(bool disabled) noexcept;
 [[nodiscard]] bool IsMotionCatchUpDisabledForTest() noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Test seam (W5.4, the oracle's negative control): the one class outside the library that states its motion, exactly that
+// type, so a test control whose picture only its own Tick advances is held while unseen and caught up like a library class.
+// Consulted only when no library class matched. Thread-local; a null type clears it; set by tests alone.
+using MotionStateForTestFn = void (*)(const ControlHost& host, const Control& control, bool& loop, uint64_t& settleTickMs) noexcept;
+void SetMotionStateForTest(const std::type_info* type, MotionStateForTestFn state) noexcept;
+#endif
 // W10.2: a library control's PrepareContent returns this success code while a work item of the host's borrowed scheduler holds
 // its preparation. The host records the control as waiting (Control::ContentPreparationState::Waiting): the pass is not
 // prepared and asks for no turn; the item's completion requests the control's next preparation. Never public.
@@ -1056,6 +1065,20 @@ struct PaintExtentAccess final
     // A library control whose Paint draws the hover of a control inside it (TagPicker draws its field's frame from its inner
     // ComboBox's hover): a hover change below it adds its own extent too (AddHoverChange).
     static constexpr uint8_t kPaintsInnerHover = 8u;
+    // The control has painted since it joined its host (W5.4): set by a PaintingScope outside the frame verifier's reference
+    // paint, cleared when its host changes. A state set before it lands at once (AssignAnimated, Button::MoveMotion).
+    static constexpr uint8_t kPainted = 16u;
+    [[nodiscard]] static bool HasPainted(const Control& control) noexcept
+    {
+        return (control._paintFlags & kPainted) != 0u;
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    // Tests only: a control on a host that paints nothing (a windowless WindowHost) counts as painted, so its state changes move.
+    static void MarkPaintedForTest(const Control& control) noexcept
+    {
+        control._paintFlags = static_cast<uint8_t>(control._paintFlags | kPainted);
+    }
+#endif
     // Resolves kind and declaration when a control joins a host (PropagateHost).
     static void Resolve(Control& control) noexcept;
     [[nodiscard]] static bool IsDeclared(const Control& control) noexcept
@@ -1575,8 +1598,10 @@ inline constexpr float kOverlayAcrylicBackdropBlurDip  = 40.0f;
 
 void DrawRoundedRect(ControlHost& host, const D2D1_RECT_F& rect, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& stroke, float radiusDip = 4.0f);
 
-// WinUI double-stroke focus ring: outer stroke (2 DIP) + inner stroke (1 DIP) outside control bounds.
-void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float controlCornerRadiusDip) noexcept;
+// WinUI double-stroke focus ring: outer stroke (2 DIP) + inner stroke (1 DIP) outside control bounds. `opacity` (W5.4: the
+// ring appears and disappears with its control's focus progress) scales both strokes' alpha; 0 draws nothing. A ring between
+// 0 and 1 is drawn inside the control's TransitionBrushScope.
+void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float controlCornerRadiusDip, float opacity = 1.0f) noexcept;
 
 // Popup/menu drop shadow. Uses the D2D shadow effect when available and falls back
 // to a coarse rounded-rect approximation only if effect creation fails.
@@ -1896,26 +1921,45 @@ struct SurfaceBackdropAccess final
 
 inline constexpr auto kTextDrawOptions = static_cast<D2D1_DRAW_TEXT_OPTIONS>(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 
-// W2.8 (Specs/Core/Core_PerformanceAndResources.md, "Format and brush caches"). While an active scope lives, a color the
-// host's keyed brush map does not hold is drawn through the host's transition brushes instead of becoming a keyed entry:
-// each such request of a frame takes a brush no earlier request of that frame took and sets its color, and the next
-// frame reuses the same brushes. Library paint code opens a scope only for a color transition in progress (a Tree row's
-// fade, a Button-family hover or focus blend) and never keeps such a brush beyond the call that drew with it.
+// W2.8 (Specs/Core/Core_PerformanceAndResources.md, "Format and brush caches"). While an active scope lives, a color drawn
+// through the host's keyed brushes that the keyed map does not hold is drawn through the host's transition brushes instead
+// of becoming a keyed entry: each such request of a frame takes a brush no earlier request of that frame took and sets its
+// color, and the next frame reuses the same brushes. The pool grows to the frame's need, at most
+// ControlHost::kTransitionBrushPoolLimit; past it a request is served by the one shared fallback brush and counted
+// (frame.transitionBrushFallbacks), never by a keyed entry (W5.4). Library paint code opens a scope only while a color
+// transition is in progress and never keeps such a brush beyond the call that drew with it.
+// - A plain scope (a Tree row's fade) sends every color the keyed map does not hold to the transition brushes.
+// - A noted-colors scope (W5.4: the controls' motion) sends only the colors noted in between while it is the thread's
+//   innermost scope (Note: MixMotionColor, a fading focus ring, a hover or focus blend in flight); any other color (both
+//   ends equal, a progress at 0 or 1, a constant) is keyed as outside a scope, so a scope that never closes (a looping
+//   control) still keys its constant colors. Past kNotedColorLimit distinct notes the scope sends every uncached color to
+//   the transition brushes, as a plain scope does, and counts each lost note (frame.transitionBrushFallbacks).
 class TransitionBrushScope final
 {
 public:
-    TransitionBrushScope(const ControlHost& host, bool active) noexcept : _host(active ? &host : nullptr)
+    TransitionBrushScope(const ControlHost& host, bool active) noexcept : TransitionBrushScope(host, active, false)
     {
-        if (_host)
-            ++_host->_transitionBrushScopes;
+    }
+    struct NotedColors final
+    {
+    };
+    TransitionBrushScope(const ControlHost& host, bool active, NotedColors) noexcept : TransitionBrushScope(host, active, true)
+    {
     }
     ~TransitionBrushScope()
     {
         if (_host)
+        {
             --_host->_transitionBrushScopes;
+            t_innermost = _outer;
+        }
     }
     TransitionBrushScope(const TransitionBrushScope&)            = delete;
     TransitionBrushScope& operator=(const TransitionBrushScope&) = delete;
+    TransitionBrushScope(TransitionBrushScope&&)                 = delete;
+    TransitionBrushScope& operator=(TransitionBrushScope&&)      = delete;
+
+    static constexpr size_t kNotedColorLimit = 32u;
 
     // A brush set to `color` that no keyed entry owns, for code that sets its own colors before each draw
     // (DrawButtonChrome): a keyed brush must keep its color.
@@ -1923,9 +1967,69 @@ public:
     {
         return host.GetTransitionBrush(color, true);
     }
+    // Notes `color` as in between for the thread's innermost noted-colors scope; nothing without one. Allocates nothing.
+    static void Note(const D2D1_COLOR_F& color) noexcept
+    {
+        TransitionBrushScope* const scope = t_innermost;
+        if (! scope || ! scope->_noted)
+            return;
+        const uint32_t key = PackColor(color);
+        if (IsNoted(*scope->_host, key, color))
+            return;
+        // Each note past the limit is lost and counted, also after the first (the scope then serves every uncached color).
+        if (! scope->_overflowed && scope->_count < kNotedColorLimit)
+        {
+            scope->_keys[scope->_count]     = key;
+            scope->_colors[scope->_count++] = color;
+            return;
+        }
+        scope->_overflowed = true;
+        ++Detail::Work().frame.transitionBrushFallbacks;
+    }
+    // Whether exactly `color` (under `key`) was noted in between in the thread's innermost scope, a noted-colors scope open on
+    // `host`: such a color takes a transition brush even when a keyed brush holds its key, so a motion's need of transition
+    // brushes is the same on every frame of it (no in-between color that rounds to a keyed one on one frame and not on the
+    // next); a constant color that happens to share the key of a noted one is not noted.
+    [[nodiscard]] static bool IsNoted(const ControlHost& host, uint32_t key, const D2D1_COLOR_F& color) noexcept
+    {
+        const TransitionBrushScope* const scope = t_innermost;
+        if (! scope || scope->_host != &host || ! scope->_noted)
+            return false;
+        for (size_t index = 0u; index < scope->_count; ++index)
+            if (scope->_keys[index] == key && scope->_colors[index].r == color.r && scope->_colors[index].g == color.g && scope->_colors[index].b == color.b &&
+                scope->_colors[index].a == color.a)
+                return true;
+        return false;
+    }
+    // Whether a request on `host` for a color that the keyed map does not hold takes a transition brush, while a scope is open
+    // on that host: always in a plain scope (and in a noted-colors scope past its limit), else only a noted color.
+    [[nodiscard]] static bool TakesTransitionBrush(const ControlHost& host, uint32_t key, const D2D1_COLOR_F& color) noexcept
+    {
+        const TransitionBrushScope* const scope = t_innermost;
+        if (! scope || scope->_host != &host || ! scope->_noted || scope->_overflowed)
+            return true;
+        return IsNoted(host, key, color);
+    }
 
 private:
-    const ControlHost* _host = nullptr;
+    TransitionBrushScope(const ControlHost& host, bool active, bool noted) noexcept : _host(active ? &host : nullptr), _noted(noted)
+    {
+        if (_host)
+        {
+            ++_host->_transitionBrushScopes;
+            _outer      = t_innermost;
+            t_innermost = this;
+        }
+    }
+
+    static inline thread_local TransitionBrushScope* t_innermost = nullptr;
+    const ControlHost* _host                                     = nullptr;
+    TransitionBrushScope* _outer                                 = nullptr;
+    std::array<uint32_t, kNotedColorLimit> _keys{};
+    std::array<D2D1_COLOR_F, kNotedColorLimit> _colors{};
+    uint8_t _count   = 0u;
+    bool _noted      = false;
+    bool _overflowed = false;
 };
 
 // Whether a hover or focus progress is between its two states: the colors blended from it are a transition's.

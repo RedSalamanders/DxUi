@@ -12,6 +12,7 @@
 #include "Support.Tests.TestWindowActivationGuard.h"
 #include "Support/Diagnostics.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
+#include "Support/Motion.h"
 #include "Support/WindowMessages.h"
 #include "Support/WorkCounters.h"
 
@@ -62,6 +63,13 @@ inline void EnableMotionForTest(DxUi::WindowHost& host)
     auto theme          = host.GetTheme();
     theme.reducedMotion = false;
     host.SetTheme(theme);
+}
+
+// W5.4: a state set before a control's first paint on its host lands at once. A windowless host paints nothing, so a test
+// that moves a control on one marks the control painted first (a test seam, DXUI_ENABLE_DIAGNOSTICS).
+inline void MarkPaintedForTest(const DxUi::Control& control) noexcept
+{
+    DxUi::PaintExtentAccess::MarkPaintedForTest(control);
 }
 
 inline void Require(bool condition, const char* message)
@@ -546,6 +554,16 @@ inline void RequireFloatNear(float actual, float expected, float epsilon, const 
         std::cerr << "FAILED: " << message << '\n';
         DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
+}
+
+// The progress a control's motion field (W5.4) shows elapsedMs after it starts from rest at 0 toward 1 under `token`: the
+// reference the tests of the old linear and eased timings compare to since the controls moved to the motion core.
+[[nodiscard]] inline float ReferenceMotionProgress(DxUi::Detail::MotionToken token, uint64_t elapsedMs) noexcept
+{
+    constexpr uint64_t kStartUs = 1'000'000u;
+    DxUi::Detail::MotionValue value(0.0f, token);
+    value.Retarget(1.0f, kStartUs, DxUi::MotionPolicy{false});
+    return value.SampleAt(kStartUs + elapsedMs * 1'000u).value;
 }
 
 inline bool& DxUiWriteBaselinesFlag() noexcept

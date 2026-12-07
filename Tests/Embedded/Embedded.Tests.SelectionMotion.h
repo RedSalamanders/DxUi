@@ -1,0 +1,310 @@
+#pragma once
+// W5.4 (performance and motion plan, "Motion in every control"), the rows PageIndicator and TabControl: each moves one
+// animated scalar, the selection position in item units (2.0 is item 2, 2.4 four tenths of the way from item 2 to item 3),
+// under spring.spatial. The control motion catalog proves the row's start, rates, allocations and landing; these tests prove
+// the rest of the rows' rules on a WARP view (no window), through the shared motion probe:
+// - the selected item changes at once, from the setter and from the keyboard (UI Automation and focus do not wait);
+// - a retarget in flight continues from the value and the velocity it shows, on the same field;
+// - a structural change while moving (items added or removed) and a disabled control land the position at once and release
+//   the control's motion block.
+// Included once, from Embedded.Tests.Embedded.cpp, after the control motion catalog.
+#include "Embedded.Tests.ControlMotionCatalog.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/WorkCounters.h"
+
+#include <cmath>
+#include <iostream>
+#include <memory>
+
+namespace SelectionMotionTests
+{
+using ControlMotionCatalog::Scene;
+using DxUi::Detail::MotionToken;
+
+template <typename Make> void Build(Scene& scene, GraphicsFixture& gpu, Make&& make)
+{
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 selection graphics");
+    scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
+    Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock()), "W5.4 selection attach");
+    ControlMotionCatalog::SetReducedMotion(scene, false);
+    auto root     = std::make_unique<DxUi::Panel>();
+    scene.control = make(*root);
+    ControlMotionCatalog::View(scene).Controls().SetRoot(std::move(root));
+    Hr(ControlMotionCatalog::View(scene).Prepare(ControlMotionCatalog::kWidth, ControlMotionCatalog::kHeight), "W5.4 selection prepare");
+    static_cast<void>(ControlMotionCatalog::View(scene).AdvanceAnimation(scene.clockMs));
+    ControlMotionCatalog::Settle(scene, 1'000u);
+}
+
+[[nodiscard]] inline uint64_t NowUs(Scene& scene) noexcept
+{
+    return DxUi::Detail::AnimationClockUs(ControlMotionCatalog::View(scene).Controls().GetAnimationTickMs());
+}
+
+// Two frames at 60 Hz: the position is in flight.
+inline void TwoFrames(Scene& scene)
+{
+    for (size_t frame = 0u; frame < 2u; ++frame)
+    {
+        scene.clockMs += 16u;
+        ControlMotionCatalog::Frame(scene, "W5.4 selection frame");
+    }
+}
+
+// The last start recorded for `control`, if any.
+[[nodiscard]] inline const DxUi::Detail::MotionProbe::Start* LastStart(const DxUi::Detail::MotionProbe& probe, const DxUi::Control& control) noexcept
+{
+    const DxUi::Detail::MotionProbe::Start* last = nullptr;
+    for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+        if (probe.starts[index].control == &control && ! probe.starts[index].landed)
+            last = &probe.starts[index];
+    return last;
+}
+
+inline bool TestPageIndicatorSelectionPosition(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  PageIndicator selection position: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    Build(scene,
+          gpu,
+          [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const indicator = parent.AddChild<DxUi::PageIndicator>();
+        indicator->SetPageCount(5u);
+        indicator->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+        return indicator;
+    });
+    auto& indicator = static_cast<DxUi::PageIndicator&>(*scene.control);
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+
+    // The setter: the selected page at once, one start of the position from page 0 toward page 3.
+    indicator.SetSelectedIndex(3u);
+    require(indicator.GetSelectedIndex() == 3u, "the setter selects the page at once");
+    const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(indicator);
+    require(probe.CountFor(indicator) == 1u && started && started->token == MotionToken::SpringSpatial && started->scalar,
+            "the setter makes one spring.spatial start of an animated scalar");
+    if (started && started->scalar)
+    {
+        require(started->scalar->Sample(started->nowUs).value == 0.0f && started->scalar->Target() == 3.0f,
+                "the position moves from 0.0 (page 0) toward 3.0 (page 3)");
+        TwoFrames(scene);
+        const DxUi::Detail::AnimatedFloat* const field = started->scalar;
+        const uint64_t nowUs                           = NowUs(scene);
+        const DxUi::Detail::MotionSample before        = field ? field->Sample(nowUs) : DxUi::Detail::MotionSample{};
+        require(field && before.value > 0.0f && before.value < 3.0f, "two frames later the position is between pages 0 and 3");
+
+        // The keyboard retargets it in flight: the page changes at once, the same field continues from its value and velocity.
+        require(indicator.OnKeyDown(ControlMotionCatalog::View(scene).Controls(), VK_LEFT, 0u) && indicator.GetSelectedIndex() == 2u,
+                "the keyboard selects page 2 at once");
+        const DxUi::Detail::MotionProbe::Start* const retargeted = LastStart(probe, indicator);
+        require(probe.CountFor(indicator) == 2u && retargeted && retargeted->scalar == field && field && field->Target() == 2.0f,
+                "the keyboard retargets the same field toward 2.0");
+        if (field && started->scalar)
+        {
+            const DxUi::Detail::MotionSample after = field->Sample(nowUs);
+            require(std::fabs(after.value - before.value) <= 1e-5f, "the retarget continues from the value the position shows");
+            require(std::fabs(after.velocity - before.velocity) <= 1e-3f * (std::max)(1.0f, std::fabs(before.velocity)),
+                    "the retarget continues with the velocity the position has");
+        }
+
+        // A structural change while moving lands the position at once on the selected page and releases the block.
+        indicator.SetPageCount(4u);
+        require(started->scalar == nullptr, "a page count change while moving lands the position and releases the motion block");
+    }
+
+    // Disabled while moving: lands at once.
+    TwoFrames(scene);
+    probe.Clear();
+    indicator.SetSelectedIndex(0u);
+    const DxUi::Detail::MotionProbe::Start* const moving = probe.FirstFor(indicator);
+    require(moving && moving->scalar, "a new selection starts the position again");
+    TwoFrames(scene);
+    indicator.SetEnabled(false);
+    require(! moving || moving->scalar == nullptr, "disabling the control while moving lands the position and releases the motion block");
+    probe.Clear();
+    indicator.SetSelectedIndex(2u);
+    require(probe.CountFor(indicator) == 0u && probe.CountFor(indicator, true) == 1u, "a disabled control's selection lands at once");
+    indicator.SetEnabled(true);
+
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
+// ---- TabControl -----------------------------------------------------------------------------------------------------------
+
+// A wider view than the catalog's: three tabs of different widths and a page with a control well below the header.
+constexpr uint32_t kTabsWidth  = 400u;
+constexpr uint32_t kTabsHeight = 120u;
+
+inline void TabsFrames(Scene& scene, size_t count)
+{
+    for (size_t frame = 0u; frame < count; ++frame)
+    {
+        scene.clockMs += 16u;
+        static_cast<void>(ControlMotionCatalog::View(scene).AdvanceAnimation(scene.clockMs));
+        if (FAILED(ControlMotionCatalog::View(scene).Prepare(kTabsWidth, kTabsHeight)))
+            Check(false, "W5.4 tab selection frame");
+    }
+}
+
+// Counts the paints of one control (the paint observer test hook).
+struct PaintCount final
+{
+    const DxUi::Control* target = nullptr;
+    size_t paints               = 0u;
+    static void Observe(const DxUi::Control& control, void* context) noexcept
+    {
+        auto* const count = static_cast<PaintCount*>(context);
+        count->paints += &control == count->target ? 1u : 0u;
+    }
+};
+
+inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  TabControl selection position: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 tab selection graphics");
+    scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
+    Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock()), "W5.4 tab selection attach");
+    ControlMotionCatalog::SetReducedMotion(scene, false);
+    auto root          = std::make_unique<DxUi::Panel>();
+    auto* const tabs   = root->AddChild<DxUi::TabControl>();
+    scene.control      = tabs;
+    auto* const first  = tabs->AddTab<DxUi::Panel>(L"One");
+    auto* const second = tabs->AddTab<DxUi::Panel>(L"A much longer title");
+    auto* const third  = tabs->AddTab<DxUi::Panel>(L"Six");
+    auto* const deep   = third->AddChild<DxUi::Button>(L"Deep in the page");
+    tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kTabsWidth), static_cast<float>(kTabsHeight)));
+    deep->SetBounds(D2D1::RectF(20.0f, 80.0f, 160.0f, 110.0f));
+    ControlMotionCatalog::View(scene).Controls().SetRoot(std::move(root));
+    Hr(ControlMotionCatalog::View(scene).Prepare(kTabsWidth, kTabsHeight), "W5.4 tab selection prepare");
+    static_cast<void>(ControlMotionCatalog::View(scene).AdvanceAnimation(scene.clockMs));
+    TabsFrames(scene, 60u);
+    const D2D1_RECT_F tab0 = tabs->DebugGetTabRect(0u);
+    const D2D1_RECT_F tab1 = tabs->DebugGetTabRect(1u);
+    require(tab0.right - tab0.left != tab1.right - tab1.left, "the scene's first two tabs differ in width");
+
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+
+    // The setter: the tab and its page at once; one start of the position from tab 0 toward tab 2.
+    tabs->SetSelectedIndex(2u);
+    require(tabs->GetSelectedIndex() == std::optional<size_t>{2u} && tabs->GetSelectedPage() == third && third->IsVisible() && ! first->IsVisible(),
+            "the setter selects the tab and switches the page at once");
+    const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*tabs);
+    require(probe.CountFor(*tabs) == 1u && started && started->token == MotionToken::SpringSpatial && started->scalar,
+            "the setter makes one spring.spatial start of an animated scalar");
+    if (started && started->scalar)
+    {
+        require(started->scalar->Sample(started->nowUs).value == 0.0f && started->scalar->Target() == 2.0f,
+                "the position moves from 0.0 (tab 0) toward 2.0 (tab 2)");
+
+        // The indicator's rectangle is the interpolation of the two neighbouring tabs' rectangles (position and width): at a
+        // frozen progress of 0.25 the position is 0.5, half way from tab 0 to tab 1.
+        probe.frozenProgress     = 0.25f;
+        const D2D1_RECT_F middle = tabs->DebugGetSelectionIndicatorRect();
+        probe.frozenProgress     = -1.0f;
+        require(std::fabs(middle.left - (tab0.left + tab1.left) * 0.5f) <= 1e-3f && std::fabs(middle.right - (tab0.right + tab1.right) * 0.5f) <= 1e-3f &&
+                    middle.top == tab0.top && middle.bottom == tab0.bottom,
+                "at position 0.5 the indicator is half way between tab 0 and tab 1, in position and in width");
+
+        // The frames in flight repaint the strip the indicator crosses, not the page: a control well below the header is
+        // painted by the change's own frame, then no more while the indicator moves.
+        TabsFrames(scene, 1u);
+        PaintCount count{deep, 0u};
+        const uint64_t fullBefore = DxUi::Detail::Work().frame.paintRegionFull;
+        DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &count);
+        TabsFrames(scene, 3u);
+        DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+        require(started->scalar && ! started->scalar->IsAtRest(), "the indicator is still moving after four frames");
+        require(count.paints == 0u && DxUi::Detail::Work().frame.paintRegionFull == fullBefore,
+                "the frames in flight repaint the header strip only, not the page under it");
+
+        // The keyboard retargets it in flight: the tab changes at once, the same field continues from its value and velocity.
+        const DxUi::Detail::AnimatedFloat* const field = started->scalar;
+        const uint64_t nowUs                           = NowUs(scene);
+        const DxUi::Detail::MotionSample before        = field ? field->Sample(nowUs) : DxUi::Detail::MotionSample{};
+        require(tabs->OnKeyDown(ControlMotionCatalog::View(scene).Controls(), VK_LEFT, 0u) && tabs->GetSelectedIndex() == std::optional<size_t>{1u} &&
+                    tabs->GetSelectedPage() == second,
+                "the keyboard selects tab 1 and its page at once");
+        const DxUi::Detail::MotionProbe::Start* const retargeted = LastStart(probe, *tabs);
+        require(retargeted && retargeted != started && retargeted->scalar == field && field && field->Target() == 1.0f,
+                "the keyboard retargets the same field toward 1.0");
+        if (field && started->scalar)
+        {
+            const DxUi::Detail::MotionSample after = field->Sample(nowUs);
+            require(std::fabs(after.value - before.value) <= 1e-5f, "the retarget continues from the value the position shows");
+            require(std::fabs(after.velocity - before.velocity) <= 1e-3f * (std::max)(1.0f, std::fabs(before.velocity)),
+                    "the retarget continues with the velocity the position has");
+        }
+
+        // A structural change while moving (a title that changes a tab's width) lands the position and releases the block.
+        tabs->SetTabTitle(0u, L"Renamed");
+        require(started->scalar == nullptr, "a title change while moving lands the position and releases the motion block");
+    }
+
+    // Each of these lands a moving position at once: removing a tab, the control resized, no selection, disabled.
+    const auto landsAtOnce = [&](size_t toward, auto&& change, const char* what)
+    {
+        TabsFrames(scene, 60u);
+        probe.Clear();
+        tabs->SetSelectedIndex(toward);
+        const DxUi::Detail::MotionProbe::Start* const moving = probe.FirstFor(*tabs);
+        if (! moving || ! moving->scalar)
+        {
+            require(false, "a new selection starts the position again");
+            return;
+        }
+        TabsFrames(scene, 2u);
+        change();
+        require(moving->scalar == nullptr, what);
+    };
+    landsAtOnce(0u, [&] { tabs->RemoveTab(2u); }, "removing a tab while moving lands the position and releases the motion block");
+    landsAtOnce(1u, [&] {
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kTabsWidth) - 40.0f, static_cast<float>(kTabsHeight)));
+    }, "resizing the control while moving lands the position and releases the motion block");
+    landsAtOnce(0u, [&] { tabs->SetSelectedIndex(std::nullopt); }, "a selection that becomes none lands the position and releases the motion block");
+    require(! tabs->GetSelectedIndex().has_value(), "the selection is none");
+    probe.Clear();
+    tabs->SetSelectedIndex(0u);
+    require(probe.CountFor(*tabs) == 0u && probe.CountFor(*tabs, true) == 1u, "a selection from none lands at once (nothing to move from)");
+    landsAtOnce(1u, [&] { tabs->SetEnabled(false); }, "disabling the control while moving lands the position and releases the motion block");
+    probe.Clear();
+    tabs->SetSelectedIndex(0u);
+    require(probe.CountFor(*tabs) == 0u && probe.CountFor(*tabs, true) == 1u, "a disabled control's selection lands at once");
+    tabs->SetEnabled(true);
+
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
+inline void RunAll(GraphicsFixture& gpu)
+{
+    std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
+    const bool pageIndicator = TestPageIndicatorSelectionPosition(gpu);
+    const bool tabControl    = TestTabControlSelectionPosition(gpu);
+    Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
+    Check(tabControl,
+          "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "
+          "structural change, no selection and when disabled");
+    std::cout << "PASS the selection motion tests\n";
+}
+} // namespace SelectionMotionTests

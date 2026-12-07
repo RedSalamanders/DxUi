@@ -1242,6 +1242,20 @@ MotionRgba MotionColor::SampleAt(uint64_t nowUs) const noexcept
     return FromMotionChannels(value, _space);
 }
 
+MotionRgba MotionColor::SampleAtProgress(float progress) const noexcept
+{
+    if (IsAtRest())
+        return _target;
+    MotionRgba value{};
+    for (size_t index = 0u; index < _channels.size(); ++index)
+    {
+        const MotionValue& channel = _channels[index];
+        const float start          = channel.IsAtRest() ? channel.Target() : channel.SampleUnlanded(channel.StartUs()).value;
+        Channel(value, index)      = start + progress * (channel.Target() - start);
+    }
+    return FromMotionChannels(value, _space);
+}
+
 void MotionColor::SampleChannels(uint64_t nowUs, MotionRgba& value, MotionRgba& velocity) const noexcept
 {
     const bool landed = IsAtRest() || nowUs >= _settleUs;

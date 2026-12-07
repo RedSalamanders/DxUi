@@ -164,6 +164,7 @@ void TestButtonDisclosureChevronAnimatesAndHonorsReducedMotion()
     button->SetBounds(D2D1::RectF(0.0f, 0.0f, 32.0f, 28.0f));
     button->SetDisclosureExpanded(false);
     host.SetRoot(std::move(root));
+    MarkPaintedForTest(*button); // W5.4: the windowless host paints nothing; the change below is made after a first paint
 
     const DisclosureChevronVisualState collapsedVisual = ResolveDisclosureChevronVisualState(button->DebugGetDisclosureAnimationProgress());
     Require(collapsedVisual.direction == ChevronDirection::Right && collapsedVisual.rotationDegrees == 0.0f,
@@ -181,7 +182,7 @@ void TestButtonDisclosureChevronAnimatesAndHonorsReducedMotion()
     Require(intermediateVisual.direction == ChevronDirection::Right && intermediateVisual.rotationDegrees == 45.0f,
             "disclosure animation rotates the right glyph clockwise toward down");
     static_cast<void>(button->Tick(host, animationStart + 200u));
-    static_cast<void>(button->Tick(host, animationStart + 300u));
+    static_cast<void>(button->Tick(host, animationStart + 600u)); // spring.control settles in about 420 ms (W5.4)
     Require(! button->DebugIsDisclosureAnimationActive() && button->DebugGetDisclosureAnimationProgress() == 1.0f,
             "expanded disclosure button completes with its Fluent chevron pointing down");
     const DisclosureChevronVisualState expandedVisual = ResolveDisclosureChevronVisualState(button->DebugGetDisclosureAnimationProgress());
@@ -230,6 +231,7 @@ void TestButtonDisclosureChevronAnimatesAfterAHiddenChange()
     button->SetBounds(D2D1::RectF(0.0f, 0.0f, 32.0f, 28.0f));
     button->SetDisclosureExpanded(false);
     host.SetRoot(std::move(root));
+    MarkPaintedForTest(*button); // W5.4: the windowless host paints nothing; the change below is made after a first paint
 
     holder->SetVisible(false);
     button->SetDisclosureExpanded(true); // the rotation starts at 10,000 on the host's clock
@@ -238,13 +240,13 @@ void TestButtonDisclosureChevronAnimatesAfterAHiddenChange()
     Require(! host.DebugHasActiveAnimationSubscription(), "a disclosure in a hidden panel keeps no animation ticking");
 
     holder->SetVisible(true);
-    button->Paint(host); // a paint keeps the running rotation's request
-    Require(host.DebugHasActiveAnimationSubscription(), "painting the shown button keeps its rotation's ticks");
+    button->Paint(host); // W5.4: Paint requests nothing; showing the panel (SetVisible) wakes the held rotation
+    Require(host.DebugHasActiveAnimationSubscription(), "the shown button's rotation ticks again");
     static_cast<void>(button->Tick(host, 10'100u));
     const float shownDuring = button->DebugGetDisclosureAnimationProgress();
     Require(button->DebugIsDisclosureAnimationActive() && shownDuring > 0.0f && shownDuring < 1.0f,
             "shown during the rotation, the chevron is part way, where the clock puts it");
-    static_cast<void>(button->Tick(host, 10'300u));
+    static_cast<void>(button->Tick(host, 10'600u)); // spring.control settles in about 420 ms (W5.4)
     Require(! button->DebugIsDisclosureAnimationActive() && button->DebugGetDisclosureAnimationProgress() == 1.0f,
             "the rotation completes with the chevron pointing down");
 
@@ -275,6 +277,7 @@ void TestButtonDisclosureChevronFollowsTheClockAcrossATickGap()
     button->SetBounds(D2D1::RectF(0.0f, 0.0f, 32.0f, 28.0f));
     button->SetDisclosureExpanded(false);
     host.SetRoot(std::move(root));
+    MarkPaintedForTest(*button); // W5.4: the windowless host paints nothing; the change below is made after a first paint
 
     button->SetDisclosureExpanded(true);
     static_cast<void>(button->Tick(host, 20'000u));
@@ -1317,6 +1320,8 @@ void TestProgressBarIndeterminateRequestsAnimationWhenAttached()
     EnableMotionForTest(host);
     auto root = std::make_unique<Panel>();
     auto* bar = root->AddChild<ProgressBar>();
+    // W5.4: an empty bar has nothing to sweep (it starts once it has bounds), so this one has a size.
+    bar->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 6.0f));
     host.SetRoot(std::move(root));
 
     bar->SetIndeterminate(true);
@@ -1380,6 +1385,7 @@ void TestProgressBarPausedIndeterminatePreservesPhaseAndState()
     const auto resumed = bar->DebugGetIndeterminateSegmentRect(host.GetTheme());
     RequireFloatNear(resumed.left, held.left, 0.01f, "resume does not jump by time spent paused");
     RequireFloatNear(resumed.right, held.right, 0.01f, "resume preserves the frozen phase on its first tick");
+    host.DebugSetAnimationClockForTest(950'200u); // W5.4: the sweep is sampled on the host's clock, which a frame moves first
     Require(bar->Tick(host, 950200u), "a later resumed tick advances normally");
     Require(bar->DebugGetIndeterminateSegmentRect(host.GetTheme()).left > resumed.left, "resumed phase moves after its new clock seed");
 }
@@ -1437,23 +1443,33 @@ void TestProgressBarReducedMotionRestsIndeterminateSegment()
     host.SetTheme(theme);
     bar->Paint(host);
     Require(host.DebugHasActiveAnimationSubscription(), "restored motion requests indeterminate animation during paint");
-    Require(bar->Tick(host, 2000u), "restored motion ticks the indeterminate segment again");
+    // W5.4: the sweep starts on the host's clock, so the tick is a frame of that clock.
+    Require(bar->Tick(host, host.GetAnimationTickMs()), "restored motion ticks the indeterminate segment again");
 }
 
 void TestProgressBarRightToLeftMirrorsMovingSegment()
 {
     using namespace DxUi;
+    // W5.4: the sweep runs only on a host, on its clock, so the clock is pinned and the segment read at a known phase.
     WindowHost host;
-    ProgressBar bar;
-    bar.SetBounds(D2D1::RectF(40, 10, 240, 18));
-    bar.SetIndeterminate(true);
-    static_cast<void>(bar.Tick(host, 1000u));
-    static_cast<void>(bar.Tick(host, 1200u));
-    const auto ltr = bar.DebugGetIndeterminateSegmentRect(host.GetTheme());
-    bar.SetFlowDirection(FlowDirection::RightToLeft);
-    const auto rtl = bar.DebugGetIndeterminateSegmentRect(host.GetTheme());
-    RequireFloatNear(rtl.left, 280.0f - ltr.right, 0.01f, "RTL mirrors indeterminate segment about its track center");
-    RequireFloatNear(rtl.right, 280.0f - ltr.left, 0.01f, "RTL preserves segment width while reversing direction");
+    EnableMotionForTest(host);
+    auto root = std::make_unique<Panel>();
+    auto* bar = root->AddChild<ProgressBar>();
+    bar->SetBounds(D2D1::RectF(40, 10, 240, 18));
+    host.SetRoot(std::move(root));
+    host.DebugSetAnimationClockForTest(7'000u);
+    const auto releaseClock = wil::scope_exit([&host]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
+    bar->SetIndeterminate(true);
+    // A quarter of the 2 s loop: the 80 DIP segment's leading edge is at 40 + 280 x 0.25 - 80 + 80 = 110, clipped at 40.
+    host.DebugSetAnimationClockForTest(7'500u);
+    Require(bar->Tick(host, 7'500u), "the indeterminate sweep runs on its host");
+    const auto ltr = bar->DebugGetIndeterminateSegmentRect(host.GetTheme());
+    RequireFloatNear(ltr.left, 40.0f, 0.01f, "a quarter loop clips the segment at the track's start");
+    RequireFloatNear(ltr.right, 110.0f, 0.01f, "a quarter loop shows the segment's leading 70 DIP");
+    bar->SetFlowDirection(FlowDirection::RightToLeft);
+    const auto rtl = bar->DebugGetIndeterminateSegmentRect(host.GetTheme());
+    RequireFloatNear(rtl.left, 170.0f, 0.01f, "RTL mirrors indeterminate segment about its track center");
+    RequireFloatNear(rtl.right, 240.0f, 0.01f, "RTL preserves segment width while reversing direction");
     RequireFloatNear(rtl.top, ltr.top, 0.01f, "RTL preserves progress track height");
 }
 
@@ -1472,31 +1488,37 @@ void TestProgressBarIndeterminateTickSurvivesClockReset()
     const auto releaseClock = wil::scope_exit([&host]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
     bar->SetIndeterminate(true);
     const ThemePalette& theme = host.GetTheme();
+    // W5.4: the sweep is sampled on the host's clock, so each tick moves the pinned clock first, as a host's frame does.
+    const auto tick = [&](uint64_t nowTickMs)
+    {
+        host.DebugSetAnimationClockForTest(nowTickMs);
+        return bar->Tick(host, nowTickMs);
+    };
 
-    Require(bar->Tick(host, 5'000'000u), "the first tick shows the indeterminate loop at its start");
+    Require(tick(5'000'000u), "the first tick shows the indeterminate loop at its start");
     Require(bar->DebugGetIndeterminateSegmentRect(theme).right <= 0.0f, "a seeded loop starts with the segment before the track");
-    Require(bar->Tick(host, 5'000'500u), "a quarter loop advances the indeterminate segment");
+    Require(tick(5'000'500u), "a quarter loop advances the indeterminate segment");
     RequireFloatNear(bar->DebugGetIndeterminateSegmentRect(theme).right, 70.0f, 0.01f, "a quarter loop shows the segment's leading 70 DIP");
 
     // A tick clock that restarts behind the previous tick re-seeds instead of wrapping to a huge elapsed time.
-    Require(bar->Tick(host, 300u), "a backwards tick keeps the indeterminate loop running");
+    Require(tick(300u), "a backwards tick keeps the indeterminate loop running");
     RequireFloatNear(bar->DebugGetIndeterminateSegmentRect(theme).right, 70.0f, 0.01f, "a backwards tick leaves the segment in place");
-    Require(bar->Tick(host, 800u), "the re-seeded loop advances from the new clock");
+    Require(tick(800u), "the re-seeded loop advances from the new clock");
     const D2D1_RECT_F centered = bar->DebugGetIndeterminateSegmentRect(theme);
     RequireFloatNear(centered.left, 60.0f, 0.01f, "half a loop centers the segment's leading edge");
     RequireFloatNear(centered.right, 140.0f, 0.01f, "half a loop centers the segment's trailing edge");
 
     // Whole loops drop out of any gap, however long.
-    Require(bar->Tick(host, 800u + (uint64_t{2000u} * 1'000'000'000'000u) + 500u), "a very long gap keeps the loop running");
+    Require(tick(800u + (uint64_t{2000u} * 1'000'000'000'000u) + 500u), "a very long gap keeps the loop running");
     const D2D1_RECT_F late = bar->DebugGetIndeterminateSegmentRect(theme);
     RequireFloatNear(late.left, 130.0f, 0.01f, "a very long gap advances only by its remainder");
     RequireFloatNear(late.right, 200.0f, 0.01f, "the segment clips at the end of the track");
 
     // An empty bar has nothing to sweep and must not keep the frame loop (and a whole-view preparation) alive.
     bar->SetBounds(D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f));
-    Require(! bar->Tick(host, 900'000u), "an empty indeterminate bar requests no further ticks");
+    Require(! tick(900'000u), "an empty indeterminate bar requests no further ticks");
     bar->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 6.0f));
-    Require(bar->Tick(host, 901'000u), "the bar ticks again once it has bounds");
+    Require(tick(901'000u), "the bar ticks again once it has bounds");
 
     // Like Slider, non-finite values never reach UI Automation.
     bar->SetIndeterminate(false);
@@ -1703,6 +1725,7 @@ void TestSliderAcknowledgementStopsPendingAnimation()
     size_t commits = 0;
     slider->SetOnChange([&](SliderChange change) { commits += change.phase == SliderChangePhase::Commit ? 1u : 0u; });
     host.SetRoot(std::move(root));
+    MarkPaintedForTest(*slider); // W5.4 (review L3): a value set before a first paint lands at once; a windowless host paints nothing
     Require(slider->RequestValue(host, 80), "accessible or keyboard-style request accepts a new target");
     Require(slider->DebugGetDisplayedValue() < 80, "accepted target initially has a pending visual transition");
     slider->SetValue(80);

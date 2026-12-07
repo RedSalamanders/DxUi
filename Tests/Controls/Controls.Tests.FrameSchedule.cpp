@@ -743,6 +743,10 @@ void TestFrameScheduleHiddenControlLandsWhenShown()
     graph->SetBounds(D2D1::RectF(0.0f, 90.0f, 220.0f, 180.0f));
     host.SetRoot(std::move(root));
     ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    // W5.4: no frame has rendered yet; the hover and the slider's and graph's changes below are changes after a first paint.
+    MarkPaintedForTest(*button);
+    MarkPaintedForTest(*slider);
+    MarkPaintedForTest(*graph);
     uint64_t clock = 50'000u;
     host.DebugSetAnimationClockForTest(clock);
     const auto tickAt = [&](uint64_t at)

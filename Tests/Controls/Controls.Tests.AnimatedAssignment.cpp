@@ -1321,7 +1321,10 @@ namespace
 class BrushProbe final : public DxUi::Control
 {
 public:
-    static constexpr size_t kColors          = 70u;
+    // Six past the pool's limit (W5.4: the pool grows to the frame's need, at most ControlHost::kTransitionBrushPoolLimit,
+    // private: 1024).
+    static constexpr size_t kPoolLimit       = 1024u;
+    static constexpr size_t kColors          = kPoolLimit + 6u;
     BrushProbe() noexcept                    = default;
     BrushProbe(const BrushProbe&)            = delete;
     BrushProbe& operator=(const BrushProbe&) = delete;
@@ -1349,8 +1352,9 @@ public:
 };
 } // namespace
 
-// Several animated brushes in one paint: each fetched and drawn at once has its own color; the first 64 are distinct
-// transition brushes, and past them every request is the shared fallback (set to its color at the fetch) and is counted.
+// Several animated brushes in one paint: each fetched and drawn at once has its own color; the first
+// kTransitionBrushPoolLimit are distinct transition brushes (the pool grows to the frame's need, W5.4), and past them every
+// request is the shared fallback (set to its color at the fetch), is counted and keys nothing.
 void TestAnimatedBrushesInOnePaintAndTheirOverflow()
 {
     SwatchView scene(false);
@@ -1364,16 +1368,19 @@ void TestAnimatedBrushesInOnePaintAndTheirOverflow()
         static_cast<void>(DxUi::Detail::AssignAnimated(*probe, probe->colors[index], D2D1::ColorF(t, 1.0f - t, 0.5f, 1.0f), MotionToken::SpringControl));
     }
     scene.Frame(16u);
-    const size_t paints = probe->paints;
-    uint64_t fallbacks  = 0u;
+    const size_t paints     = probe->paints;
+    uint64_t fallbacks      = 0u;
+    const size_t keyedStart = scene.view.Controls().DebugGetBrushCacheSize();
     {
         const DxUi::Detail::WorkCounterScope work;
         RequireSucceeded(scene.view.Prepare(120u, 80u), "paint the moving colors");
         fallbacks = work.Delta().frame.transitionBrushFallbacks;
     }
     Require(probe->paints == paints + 1u, "the probe painted once");
-    std::cout << "  " << BrushProbe::kColors << " moving brushes in one paint: " << fallbacks << " fallbacks\n";
-    constexpr size_t kLimit = 64u;
+    std::cout << "  " << BrushProbe::kColors << " moving brushes in one paint: " << fallbacks << " fallbacks, keyed brushes " << keyedStart << " -> "
+              << scene.view.Controls().DebugGetBrushCacheSize() << '\n';
+    Require(scene.view.Controls().DebugGetBrushCacheSize() == keyedStart, "no request past the limit becomes a keyed brush");
+    constexpr size_t kLimit = BrushProbe::kPoolLimit;
     for (size_t index = 0u; index < BrushProbe::kColors; ++index)
     {
         Require(! probe->colors[index].IsAtRest() && probe->brushes[index] != nullptr, "every color moves and has a brush");
@@ -1383,13 +1390,97 @@ void TestAnimatedBrushesInOnePaintAndTheirOverflow()
                     std::fabs(drawn.a - expected.a) <= 1e-6f,
                 "each brush, drawn at once, has its own color");
         for (size_t other = 0u; other < index && index < kLimit; ++other)
-            Require(probe->brushes[other] != probe->brushes[index], "the first 64 are distinct transition brushes");
+            Require(probe->brushes[other] != probe->brushes[index], "the first kTransitionBrushPoolLimit are distinct transition brushes");
         if (index > kLimit)
             Require(probe->brushes[index] == probe->brushes[kLimit], "past them, the one fallback brush");
     }
     Require(probe->brushes[kLimit] != probe->brushes[kLimit - 1u], "the fallback is none of the transition brushes");
     Require(fallbacks == BrushProbe::kColors - kLimit, "each fallback is counted");
     std::cout << "PASS several animated brushes in one paint, and their overflow\n";
+}
+
+namespace
+{
+// A control whose Paint, in one noted-colors scope, keys one constant color and then notes and fetches more in-between
+// colors than the scope keeps (TransitionBrushScope::kNotedColorLimit).
+class NotedColorsProbe final : public DxUi::Control
+{
+public:
+    static constexpr size_t kNotes                       = DxUi::TransitionBrushScope::kNotedColorLimit + 8u;
+    NotedColorsProbe() noexcept                          = default;
+    NotedColorsProbe(const NotedColorsProbe&)            = delete;
+    NotedColorsProbe& operator=(const NotedColorsProbe&) = delete;
+    NotedColorsProbe(NotedColorsProbe&&)                 = delete;
+    NotedColorsProbe& operator=(NotedColorsProbe&&)      = delete;
+    ~NotedColorsProbe() override                         = default;
+
+    static D2D1_COLOR_F NotedColor(size_t index) noexcept
+    {
+        const float t = static_cast<float>(index + 1u) / static_cast<float>(kNotes + 2u);
+        return D2D1::ColorF(t, 0.25f, 1.0f - t, 1.0f);
+    }
+    static constexpr D2D1_COLOR_F kConstant{0.125f, 0.5f, 0.75f, 1.0f};
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        const DxUi::TransitionBrushScope scope(host, true, DxUi::TransitionBrushScope::NotedColors{});
+        constant = host.GetSolidBrush(kConstant);
+        for (size_t index = 0u; index < kNotes; ++index)
+        {
+            const D2D1_COLOR_F color = NotedColor(index);
+            DxUi::TransitionBrushScope::Note(color);
+            ID2D1SolidColorBrush* const brush = host.GetSolidBrush(color);
+            brushes[index]                    = brush;
+            drawn[index]                      = brush != nullptr ? brush->GetColor() : D2D1_COLOR_F{};
+        }
+        ++paints;
+    }
+
+    mutable ID2D1SolidColorBrush* constant = nullptr;
+    mutable std::array<ID2D1SolidColorBrush*, kNotes> brushes{};
+    mutable std::array<D2D1_COLOR_F, kNotes> drawn{};
+    mutable size_t paints = 0u;
+};
+} // namespace
+
+// More noted colors in one noted-colors scope than it keeps (W5.4): the first kNotedColorLimit take transition brushes, each
+// note past them is counted as a lost note (frame.transitionBrushFallbacks), and from the first lost note the scope sends
+// every uncached color to the transition brushes, as a plain scope does: no in-between color becomes a keyed brush, and the
+// constant keyed before the notes stays keyed.
+void TestNotedColorsPastTheScopeLimit()
+{
+    SwatchView scene(false);
+    NotedColorsProbe* probe = scene.root->AddChild<NotedColorsProbe>();
+    probe->SetBounds(D2D1::RectF(44.0f, 0.0f, 100.0f, 40.0f));
+    RequireSucceeded(scene.view.Prepare(120u, 80u), "prepare the noted-colors probe");
+    scene.Frame(16u);
+    const size_t keyedStart = scene.view.Controls().DebugGetBrushCacheSize();
+    uint64_t lost           = 0u;
+    for (int frame = 0; frame < 2; ++frame)
+    {
+        scene.view.MarkDirty();
+        const DxUi::Detail::WorkCounterScope work;
+        RequireSucceeded(scene.view.Prepare(120u, 80u), "paint the noted colors");
+        lost = work.Delta().frame.transitionBrushFallbacks;
+    }
+    constexpr size_t kLimit = DxUi::TransitionBrushScope::kNotedColorLimit;
+    std::cout << "  " << NotedColorsProbe::kNotes << " noted colors in one scope (limit " << kLimit << "): " << lost << " lost notes counted, keyed brushes "
+              << keyedStart << " -> " << scene.view.Controls().DebugGetBrushCacheSize() << '\n';
+    Require(probe->paints >= 3u, "the probe painted on each frame");
+    Require(scene.view.Controls().DebugGetBrushCacheSize() == keyedStart, "no noted color becomes a keyed brush, past the limit either");
+    Require(probe->constant != nullptr, "the constant has its keyed brush");
+    for (size_t index = 0u; index < NotedColorsProbe::kNotes; ++index)
+    {
+        const D2D1_COLOR_F expected = NotedColorsProbe::NotedColor(index);
+        const D2D1_COLOR_F& drawn   = probe->drawn[index];
+        Require(probe->brushes[index] != nullptr && probe->brushes[index] != probe->constant, "every noted color has a transition brush");
+        Require(drawn.r == expected.r && drawn.g == expected.g && drawn.b == expected.b && drawn.a == expected.a,
+                "each brush, drawn at once, has its own color");
+        for (size_t other = 0u; other < index; ++other)
+            Require(probe->brushes[other] != probe->brushes[index], "each noted color has its own transition brush");
+    }
+    Require(lost == NotedColorsProbe::kNotes - kLimit, "each lost note is counted");
+    std::cout << "PASS noted colors past the scope's limit\n";
 }
 
 namespace

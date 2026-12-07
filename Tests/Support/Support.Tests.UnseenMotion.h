@@ -9,10 +9,16 @@
 // oracle prepares it), so it ticks every frame on the same clock: the two frames agree only if motion shown again is at its
 // clock-correct state in the first frame that shows it, a loop in phase and a transition finished or mid-way, never restarted.
 // A ProgressBar outside the ScrollPanel animates throughout, so an embedded view's timeline advances in both scenes alike.
+//
+// The negative control's subject is a test class, TickStampControl, held and caught up through the diagnostics seam
+// Detail::SetMotionStateForTest. Since W5.4 no library class paints state that only its own Tick advances: every held library
+// control draws its motion from the host clock, so a skipped catch-up leaves their pixels right (which the scripts without the
+// stamp check positively). Do not replace the subject with a library control: none of them can fail the negative control.
 #include <DxUi/DxUi.h>
 
 #include <array>
 #include <memory>
+#include <typeinfo>
 
 namespace UnseenMotionScript
 {
@@ -29,13 +35,95 @@ enum UnseenSlot : size_t
     kScrolledDisclosure,
     kTabs,
     kTabBar,
+    kScrolledTickStamp,
     kUnseenSlotCount,
 };
 static_assert(kUnseenSlotCount <= kParitySlots);
 
 inline constexpr float kOutOfViewOffsetDip = 900.0f;
 
-template <typename Scene> void BuildUnseenMotionScene(Scene& scene)
+// Test-only: its picture is the time from its first paint to its own last Tick, which nothing else advances (relative, as a
+// library loop's phase is, so two scenes whose clocks differ by an offset agree). Held while scrolled out and shown again
+// without a catch-up, it still paints the tick before it went out.
+class TickStampControl final : public DxUi::Control
+{
+public:
+    TickStampControl() noexcept
+    {
+        // It paints only within its bounds and changes its pixels only through its own invalidation: a host can then tell
+        // when it is out of view and hold it, as it does a library control.
+        DeclarePaintOverhang();
+    }
+    TickStampControl(const TickStampControl&)            = delete;
+    TickStampControl(TickStampControl&&)                 = delete;
+    TickStampControl& operator=(const TickStampControl&) = delete;
+    TickStampControl& operator=(TickStampControl&&)      = delete;
+    ~TickStampControl() override                         = default;
+
+    // Its motion, as the seam asks a stated class: a loop that never settles.
+    static void StateMotion(const DxUi::ControlHost&, const DxUi::Control&, bool& loop, uint64_t& settleTickMs) noexcept
+    {
+        loop         = true;
+        settleTickMs = 0u;
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        // Its loop is asked for by its first paint, as a library control's is, once the host has laid it out: a request
+        // made before then would find it unseen and hold it from the start.
+        if (! _requested)
+        {
+            _requested = true;
+            _originMs  = host.GetAnimationTickMs();
+            DxUi::MotionScheduleAccess::RequestMotion(host, *this, true, 0u);
+        }
+        ID2D1DeviceContext* const context = host.GetDeviceContext();
+        if (! context)
+            return;
+        const D2D1_RECT_F bounds = GetBounds();
+        const uint64_t shownMs   = _ticked ? _tickedMs - _originMs : 0u;
+        const float fraction     = static_cast<float>(shownMs % kPeriodMs) / static_cast<float>(kPeriodMs);
+        const D2D1_RECT_F filled = D2D1::RectF(bounds.left, bounds.top, bounds.left + (bounds.right - bounds.left) * fraction, bounds.bottom);
+        if (ID2D1SolidColorBrush* const brush = host.GetSolidBrush(D2D1::ColorF(0.1f, 0.4f, 0.8f, 1.0f)))
+            context->FillRectangle(filled, brush);
+    }
+    bool Tick(DxUi::ControlHost& host, uint64_t nowTickMs) override
+    {
+        if (! _ticked || nowTickMs != _tickedMs)
+        {
+            _ticked   = true;
+            _tickedMs = nowTickMs;
+            Invalidate(host);
+        }
+        return true;
+    }
+
+private:
+    static constexpr uint64_t kPeriodMs = 997u;
+    uint64_t _tickedMs                  = 0u;
+    bool _ticked                        = false;
+    mutable uint64_t _originMs          = 0u;
+    mutable bool _requested             = false;
+};
+
+// Registers TickStampControl's motion with the seam for its lifetime (thread-local, as the seam is).
+class TickStampMotionRegistration final
+{
+public:
+    TickStampMotionRegistration() noexcept
+    {
+        DxUi::Detail::SetMotionStateForTest(&typeid(TickStampControl), &TickStampControl::StateMotion);
+    }
+    ~TickStampMotionRegistration()
+    {
+        DxUi::Detail::SetMotionStateForTest(nullptr, nullptr);
+    }
+    TickStampMotionRegistration(const TickStampMotionRegistration&)            = delete;
+    TickStampMotionRegistration(TickStampMotionRegistration&&)                 = delete;
+    TickStampMotionRegistration& operator=(const TickStampMotionRegistration&) = delete;
+    TickStampMotionRegistration& operator=(TickStampMotionRegistration&&)      = delete;
+};
+
+template <typename Scene, bool kWithTickStamp = true> void BuildUnseenMotionScene(Scene& scene)
 {
     // A native scene's window is hidden by default, and a hidden host ticks nothing: this script needs it shown (without
     // activation, off screen).
@@ -69,6 +157,12 @@ template <typename Scene> void BuildUnseenMotionScene(Scene& scene)
     auto* disclosure = scroll->AddChild<DxUi::Button>(L"Details");
     disclosure->SetBounds(D2D1::RectF(20, 232, 200, 264));
     disclosure->SetDisclosureExpanded(false);
+    TickStampControl* stamp = nullptr;
+    if constexpr (kWithTickStamp)
+    {
+        stamp = scroll->AddChild<TickStampControl>();
+        stamp->SetBounds(D2D1::RectF(20, 272, 290, 286));
+    }
     scroll->SetContentHeight(1'400.0f);
     slots[kScroll]             = scroll;
     slots[kScrolledBar]        = bar;
@@ -83,8 +177,9 @@ template <typename Scene> void BuildUnseenMotionScene(Scene& scene)
     tabBar->SetBounds(D2D1::RectF(360, 120, 620, 136));
     tabBar->SetIndeterminate(true);
     static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Other"));
-    slots[kTabs]   = tabs;
-    slots[kTabBar] = tabBar;
+    slots[kTabs]              = tabs;
+    slots[kTabBar]            = tabBar;
+    slots[kScrolledTickStamp] = stamp;
     scene.SetRoot(std::move(root));
 }
 
@@ -200,8 +295,12 @@ template <typename Scene> void StepUnseenMotion(Scene& scene, Rng& rng, size_t s
 }
 
 inline constexpr std::array<uint64_t, 2u> kUnseenMotionSeeds{0x5EED0340A1u, 0x5EED0340B2u};
-template <typename Scene> [[nodiscard]] ParityScript<Scene> UnseenMotionScript()
+template <typename Scene, bool kWithTickStamp = true> [[nodiscard]] ParityScript<Scene> UnseenMotionScript()
 {
-    return {"unseen-motion", kUnseenMotionSeeds, 40u, &BuildUnseenMotionScene<Scene>, &StepUnseenMotion<Scene>};
+    return {kWithTickStamp ? "unseen-motion" : "unseen-motion-library",
+            kUnseenMotionSeeds,
+            40u,
+            &BuildUnseenMotionScene<Scene, kWithTickStamp>,
+            &StepUnseenMotion<Scene>};
 }
 } // namespace UnseenMotionScript
