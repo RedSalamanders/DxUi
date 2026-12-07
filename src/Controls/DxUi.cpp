@@ -113,91 +113,12 @@ bool TransientSurfaceBackdrop::HasCapture() const noexcept
     return capture.widthPx != 0u && capture.heightPx != 0u && expectedBytes == capture.bgraPixels.size();
 }
 
-namespace
+// Kept for source compatibility (developer's decision of 7 December 2026): DxUi reads no screen pixels any more. The backdrop
+// it returns holds no capture, so a surface painted with it blurs the host's own surface, exactly like a surface painted with a
+// backdrop that never had a capture; nothing from outside the view (the desktop behind the window) shows through it.
+bool CaptureTransientSurfaceBackdrop(const RECT&, TransientSurfaceBackdrop& outBackdrop, std::wstring_view) noexcept
 {
-// The screen capture behind CaptureTransientSurfaceBackdrop only. Since W5.12 no DxUi control or popup calls it (the ComboBox
-// list blurs the view's own surface, a menu popup takes DWM's transient backdrop); an application that calls the public
-// function still receives the picture it asked for, until a developer decides whether that function may stop capturing.
-[[nodiscard]] bool CaptureBackdropScreenRegion(const RECT& screenRect, WindowHostBitmapCapture& outCapture, std::wstring_view componentName) noexcept
-{
-    outCapture = {};
-
-    const LONG widthPx  = screenRect.right - screenRect.left;
-    const LONG heightPx = screenRect.bottom - screenRect.top;
-    if (widthPx <= 0 || heightPx <= 0)
-    {
-        return false;
-    }
-
-    const uint64_t pixelCount = static_cast<uint64_t>(widthPx) * static_cast<uint64_t>(heightPx);
-    if (pixelCount > static_cast<uint64_t>((std::numeric_limits<size_t>::max)() / 4u))
-    {
-        Debug::Warning(L"DxUi::{}: popup backdrop capture is too large (widthPx={} heightPx={})", componentName, widthPx, heightPx);
-        return false;
-    }
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth       = widthPx;
-    bmi.bmiHeader.biHeight      = -heightPx;
-    bmi.bmiHeader.biPlanes      = 1;
-    bmi.bmiHeader.biBitCount    = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    wil::unique_hdc_window screenDc{GetDC(nullptr)};
-    if (! screenDc)
-    {
-        Debug::Warning(L"DxUi::{}: unable to acquire screen DC for popup backdrop capture", componentName);
-        return false;
-    }
-
-    wil::unique_hdc memoryDc{CreateCompatibleDC(screenDc.get())};
-    if (! memoryDc)
-    {
-        Debug::Warning(L"DxUi::{}: unable to create memory DC for popup backdrop capture", componentName);
-        return false;
-    }
-
-    wil::unique_hbitmap bitmap{CreateDIBSection(screenDc.get(), &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)};
-    if (! bitmap || ! bits)
-    {
-        Debug::Warning(L"DxUi::{}: unable to create DIB section for popup backdrop capture", componentName);
-        return false;
-    }
-
-    [[maybe_unused]] const auto oldBitmap = wil::SelectObject(memoryDc.get(), bitmap.get());
-    if (CountedBitBlt(memoryDc.get(), 0, 0, widthPx, heightPx, screenDc.get(), screenRect.left, screenRect.top, SRCCOPY | CAPTUREBLT) == FALSE)
-    {
-        Debug::Warning(L"DxUi::{}: BitBlt failed for popup backdrop capture (lastError={})", componentName, GetLastError());
-        return false;
-    }
-
-    outCapture.widthPx  = static_cast<UINT>(widthPx);
-    outCapture.heightPx = static_cast<UINT>(heightPx);
-    outCapture.bgraPixels.resize(static_cast<size_t>(pixelCount) * 4u);
-
-    const auto* const sourceBytes = static_cast<const uint8_t*>(bits);
-    std::copy_n(sourceBytes, outCapture.bgraPixels.size(), outCapture.bgraPixels.data());
-    for (size_t offset = 3u; offset < outCapture.bgraPixels.size(); offset += 4u)
-    {
-        outCapture.bgraPixels[offset] = 0xFFu;
-    }
-
-    return true;
-}
-} // namespace
-
-bool CaptureTransientSurfaceBackdrop(const RECT& surfaceScreenRect, TransientSurfaceBackdrop& outBackdrop, std::wstring_view componentName) noexcept
-{
-    WindowHostBitmapCapture capture;
-    if (! CaptureBackdropScreenRegion(surfaceScreenRect, capture, componentName))
-    {
-        outBackdrop.Reset();
-        return false;
-    }
-
-    outBackdrop.SetCapture(std::move(capture));
+    outBackdrop.Reset();
     return true;
 }
 

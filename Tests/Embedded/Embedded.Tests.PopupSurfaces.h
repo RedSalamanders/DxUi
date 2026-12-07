@@ -1592,6 +1592,46 @@ __declspec(noinline) inline void TestSurfaceBackdropUnavailableIsSolid(GraphicsF
     std::cout << "PASS surface backdrop unavailable: the overlay is the Solid surface (over the bound, failed copy; list and transient surface)\n";
 }
 
+// Developer's decision of 7 December 2026: CaptureTransientSurfaceBackdrop is kept for source compatibility and captures
+// nothing. Calling it makes no GDI capture, and a transient surface painted with its result equals one painted with a
+// backdrop that never had a capture (it blurs the view's own surface).
+__declspec(noinline) inline void TestCaptureTransientSurfaceBackdropCapturesNothing(GraphicsFixture& gpu)
+{
+    DxUi::TransientSurfaceBackdrop captured;
+    const WorkCounterScope scope;
+    const bool returned = DxUi::CaptureTransientSurfaceBackdrop(RECT{0, 0, 240, 120}, captured, L"W5.12 test");
+    const WorkCounters work = scope.Delta();
+    std::cout << std::format("  CaptureTransientSurfaceBackdrop: returned {}, {} GDI capture(s), has a capture {}\n",
+                             returned,
+                             work.popups.backdropCaptures,
+                             captured.HasCapture());
+    Check(work.popups.backdropCaptures == 0u && ! captured.HasCapture(), "W5.12: CaptureTransientSurfaceBackdrop makes no GDI capture");
+    const auto paint = [&](DxUi::TransientSurfaceBackdrop* source)
+    {
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "capture-nothing graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "capture-nothing view");
+        view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+        auto root = std::make_unique<DxUi::Panel>();
+        root->AddChild<DxUi::Label>(L"Content under the transient surface")->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f));
+        TransientProbe* const probe = root->AddChild<TransientProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        probe->fillBackground = false;
+        if (source)
+            probe->backdrop = std::move(*source);
+        view.Controls().SetRoot(std::move(root));
+        Hr(view.Prepare(320u, 200u, 96.0f), "capture-nothing frame");
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "capture-nothing read");
+        view.Detach();
+        return std::move(surface.bgraPixels);
+    };
+    const PixelDifference difference = Difference(paint(nullptr), paint(&captured), 320u);
+    Check(difference.pixels == 0u, "W5.12: a surface painted with CaptureTransientSurfaceBackdrop's result equals one without a capture");
+    std::cout << "PASS CaptureTransientSurfaceBackdrop captures nothing; its result paints as a backdrop without a capture\n";
+}
+
 // What a menu popup window is given (W5.12), read back from DWM on a hidden, never shown window: no focus, nothing on screen.
 __declspec(noinline) inline void TestPopupWindowSystemBackdrop()
 {
@@ -1729,6 +1769,7 @@ inline void Run(GraphicsFixture& gpu)
     TestTransientSurfaceBlursViewSurface(gpu);
     TestSurfaceBackdropContentPaintedAfterACopy(gpu);
     TestSurfaceBackdropUnavailableIsSolid(gpu);
+    TestCaptureTransientSurfaceBackdropCapturesNothing(gpu);
     TestPopupWindowSystemBackdrop();
 }
 } // namespace PopupSurfaceTests

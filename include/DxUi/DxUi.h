@@ -9093,8 +9093,11 @@ struct TransientSurfaceOptions final
 // popups. The caller owns placement, transforms, opacity, and content; this
 // helper owns the shared app-rendered backdrop, fill, border, and shadow policy.
 // A backdrop without a capture (W5.12) blurs the host's own surface behind the surface while it paints, so content that changes
-// behind it shows at once. CaptureTransientSurfaceBackdrop still copies the screen for a caller that asks; such a popup HWND
-// keeps its DWM system backdrop disabled. A surface in a window of its own may instead take DWM's transient backdrop
+// behind it shows at once. CaptureTransientSurfaceBackdrop is kept for source compatibility only and does nothing: it takes no
+// screen capture, resets `outBackdrop` to a backdrop without a capture and returns true, so a surface painted with its result
+// blurs the host's own surface like one painted without a capture; a surface no longer shows anything from outside the view
+// (for example the desktop behind the window). An application that fills TransientSurfaceBackdrop's capture fields itself
+// keeps that picture. A surface in a window of its own may instead take DWM's transient backdrop
 // (ControlHost::SetSystemBackdrop(BackdropType::Acrylic)) and paint without a backdrop.
 [[nodiscard]] bool CaptureTransientSurfaceBackdrop(const RECT& surfaceScreenRect,
                                                    TransientSurfaceBackdrop& outBackdrop,

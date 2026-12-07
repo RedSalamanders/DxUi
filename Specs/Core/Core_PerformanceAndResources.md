@@ -349,8 +349,8 @@ snapshot, delta and receipt.
   creation is not counted. D3D11 devices are counted where `Detail::CreateD3D11DeviceWithWarpFallback` receives one from
   its creator. `DrawText` lays out its whole string on every call, so each call counts one implicit text layout created
   and destroyed. GDI backdrop captures count `popups.backdropCaptures` and their pixels, and each blur drawn over such a
-  capture counts `popups.backdropBlurPasses` (since W5.12 only `CaptureTransientSurfaceBackdrop`, called by an application,
-  captures); each copy and downsampling of the view's own surface for [overlay backdrops](#overlay-backdrops) counts
+  capture counts `popups.backdropBlurPasses` (since W5.12 DxUi captures nothing, so `popups.backdropCaptures` stays 0; a
+  blur pass is counted only over a capture an application supplied); each copy and downsampling of the view's own surface for [overlay backdrops](#overlay-backdrops) counts
   `popups.backdropPyramidBuilds` and its copied pixels `popups.backdropPyramidPixels`, and each pane blurred from it
   `popups.backdropSurfaceBlurs`; each filter of an editable `ComboBox`'s popup items counts
   `popups.comboBoxPopupRebuilds`, each popup text width a `ComboBox` measures counts `popups.comboBoxItemWidthMeasurements`
@@ -1991,9 +1991,11 @@ layer, geometry, gradient stop collection, brush or bitmap and runs no blur pass
 
 ### Overlay backdrops
 
-Plan item `W5.12`. DxUi reads no screen pixels for its own surfaces; the GDI capture (`BitBlt` with `CAPTUREBLT`) is gone
-from every control and popup and remains only behind the public `CaptureTransientSurfaceBackdrop`, for an application that
-asks for it.
+Plan item `W5.12`. DxUi reads no screen pixels; the GDI capture (`BitBlt` with `CAPTUREBLT`) is gone. The public
+`CaptureTransientSurfaceBackdrop` is kept for source compatibility only and does nothing: it makes no capture and returns a
+backdrop without one, so a surface painted with its result blurs the view like a surface painted without a capture, and a
+surface no longer shows anything from outside the view (for example the desktop behind the window). An application that
+fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
 
 - Popup windows: a `MenuPopup` window takes DWM's transient backdrop (`DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW`)
   whatever the overlay material, with `DWMWCP_ROUNDSMALL` corners and its frame extended into the client area, and its window
