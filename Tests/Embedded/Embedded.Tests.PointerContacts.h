@@ -458,11 +458,32 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedConsumedMousePressEn
     Check(scene.upperLog.down == 2u && scene.upperLog.up == 2u, "W5.8 review 4 L1: after a reset the mouse's next click is delivered");
 }
 
+// Review 4, L2: a mouse press the application dispatches inside a contact's press handler, after that contact lifted, is the
+// mouse's own: handled, it takes the capture.
+__declspec(noinline) inline void TestPointerContactsEmbeddedMousePressInsideAContactsHandlerTakesCapture(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    bool capturedInHandler        = false;
+    scene.upperLog.onDown         = [&](DxUi::ControlHost&)
+    {
+        scene.upperLog.onDown = nullptr;
+        static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)));
+        static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 150.0f, MK_LBUTTON}));
+        capturedInHandler = host.GetCapturedControl() == scene.lower;
+    };
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a finger presses the upper control");
+    Check(scene.lowerLog.down == 1u, "the mouse's press inside its handler reaches the lower control");
+    Check(capturedInHandler, "W5.8 review 4 L2: the mouse's handled press takes the capture though the contact that was being dispatched lifted");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 150.0f}));
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedRefusedPenHoversAgainAfterItsLift(gpu);
     TestPointerContactsEmbeddedConsumedMousePressEndsAtACancelOrAReset(gpu);
+    TestPointerContactsEmbeddedMousePressInsideAContactsHandlerTakesCapture(gpu);
     TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
     TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);

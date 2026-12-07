@@ -1835,10 +1835,12 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
             return true;
         }
         // The primary contact's event names its contact while its control is called: a press whose contact lifted in a nested
-        // loop the handler ran takes no capture (W5.8).
-        ControlHost::PointerContacts* const dispatchTable = tracked ? _host._pointerContacts.get() : nullptr;
+        // loop the handler ran takes no capture (W5.8). The mouse's event names no contact, so a mouse press the application
+        // dispatches inside a contact's handler is the mouse's own and takes its capture.
+        ControlHost::PointerContacts* const dispatchTable = _host._pointerContacts.get();
         const ControlHost::ContactCaptureKey outerDispatched =
-            dispatchTable ? std::exchange(dispatchTable->dispatched, ControlHost::ContactCaptureKey{event.pointer.id, contactRoute.generation})
+            dispatchTable ? std::exchange(dispatchTable->dispatched,
+                                          tracked ? ControlHost::ContactCaptureKey{event.pointer.id, contactRoute.generation} : ControlHost::ContactCaptureKey{})
                           : ControlHost::ContactCaptureKey{};
         const auto restoreDispatched = wil::scope_exit([&]() noexcept
         {
