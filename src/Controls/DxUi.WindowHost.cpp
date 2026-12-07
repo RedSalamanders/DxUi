@@ -11477,8 +11477,8 @@ namespace
 
 bool PointerContactAccess::ConsumeNativeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept
 {
-    auto* const table = host._pointerContacts.get();
-    const auto* const primary   = table && ! table->mouseConsumed ? table->PressedPrimary() : nullptr;
+    auto* const table         = host._pointerContacts.get();
+    const auto* const primary = table && ! table->mouseConsumed ? table->PressedPrimary() : nullptr;
     if (primary && ! PointerStillLive(primary->id, true))
     {
         const NativeHostCall hostCall(host);

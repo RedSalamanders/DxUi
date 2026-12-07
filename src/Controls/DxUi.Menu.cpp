@@ -1375,7 +1375,7 @@ struct MenuController
     // menu, and the latest one the loop routed a press for. Any other contact's lift only ends its own gesture.
     uint32_t openingContactId = 0u;
     uint32_t loopContactId    = 0u;
-    bool cursorChosen = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
+    bool cursorChosen         = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
     std::optional<POINT> cursorForwardPoint;
     std::optional<POINT> lastPointerScreenPoint;
     std::optional<POINT> lastRootSwitchPointerScreenPoint;

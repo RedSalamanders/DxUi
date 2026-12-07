@@ -1839,9 +1839,10 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         // dispatches inside a contact's handler is the mouse's own and takes its capture.
         ControlHost::PointerContacts* const dispatchTable = _host._pointerContacts.get();
         const ControlHost::ContactCaptureKey outerDispatched =
-            dispatchTable ? std::exchange(dispatchTable->dispatched,
-                                          tracked ? ControlHost::ContactCaptureKey{event.pointer.id, contactRoute.generation} : ControlHost::ContactCaptureKey{})
-                          : ControlHost::ContactCaptureKey{};
+            dispatchTable
+                ? std::exchange(dispatchTable->dispatched,
+                                tracked ? ControlHost::ContactCaptureKey{event.pointer.id, contactRoute.generation} : ControlHost::ContactCaptureKey{})
+                : ControlHost::ContactCaptureKey{};
         const auto restoreDispatched = wil::scope_exit([&]() noexcept
         {
             if (dispatchTable && _host._pointerContacts.get() == dispatchTable)

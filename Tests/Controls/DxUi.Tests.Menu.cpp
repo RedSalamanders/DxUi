@@ -2620,8 +2620,8 @@ struct ForeignPointerWindow final
         windowClass.hInstance     = GetModuleHandleW(nullptr);
         windowClass.lpszClassName = L"DxUiTests.ForeignPointerWindow";
         static_cast<void>(RegisterClassExW(&windowClass));
-        hwnd = CreateWindowExW(
-            WS_EX_NOACTIVATE, windowClass.lpszClassName, L"", WS_POPUP, 600, 120, 200, 120, nullptr, nullptr, windowClass.hInstance, nullptr);
+        hwnd =
+            CreateWindowExW(WS_EX_NOACTIVATE, windowClass.lpszClassName, L"", WS_POPUP, 600, 120, 200, 120, nullptr, nullptr, windowClass.hInstance, nullptr);
         if (hwnd)
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     }
