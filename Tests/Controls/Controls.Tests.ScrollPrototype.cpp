@@ -972,7 +972,8 @@ void TestScrollPrototypeMissedFrameWindow()
     const MissedFrameWindow window = SelectMissedFrameWindow(clean, baseline);
     std::cout << "    [W0.10] missed-frame window: presents " << window.first.presentCount << " to " << window.last.presentCount << ", " << window.refreshes
               << " refreshes, " << window.presents << " presents, missed " << window.missed << '\n';
-    Require(window.valid && window.first.presentCount > baseline + kMissedFrameSettlePresents, "the first sample is a present of the grid phase after the queue settled");
+    Require(window.valid && window.first.presentCount > baseline + kMissedFrameSettlePresents,
+            "the first sample is a present of the grid phase after the queue settled");
     Require(window.last.presentCount == baseline + frames, "the last sample is the grid phase's last present");
     Require(window.presents == static_cast<int64_t>(window.last.presentCount) - static_cast<int64_t>(window.first.presentCount),
             "the frame count is the presents between the two samples");
