@@ -376,6 +376,58 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
     std::cout << "PASS Tree chevrons out of view need no ticks\n";
 }
 
+// W5.7 review (b): the same W3.4 property with a real whole notch, whose spring asks for frames of its own: a turning chevron
+// that the spring scrolls away adds no frames to the spring's.
+inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
+{
+    ScrolledView view;
+    ChevronModel model;
+    view.scroll->SetVisible(false); // the Tree takes its place
+    auto* tree = view.scene.root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+    tree->SetModel(&model);
+    tree->SetDelegate(&model);
+    model.tree = tree;
+    view.Frame();
+    uint64_t at = 9'000u;
+    static_cast<void>(view.Advance(at));
+    const auto settle = [&]
+    {
+        int frames = 0;
+        for (; frames < 200 && view.View().GetAnimationRequest().kind != Kind::None; ++frames)
+        {
+            static_cast<void>(view.Advance(at += 16u));
+            view.Frame();
+        }
+        return frames;
+    };
+
+    // The spring alone: three whole notches down and back, nothing else moving.
+    Wheel(view, -360.0f);
+    view.Frame();
+    const int springFrames = settle();
+    Check(springFrames > 1 && tree->GetFirstVisibleItemIndex() > 0u, "W5.7: the whole notches scroll the rows over several frames");
+    Wheel(view, 1'200.0f);
+    view.Frame();
+    const int backFrames = settle();
+    Check(backFrames > 1 && tree->GetFirstVisibleItemIndex() == 0u, "and whole notches back scroll the rows back over several frames");
+
+    // Row 0's chevron turns (240 ms) while it shows; the same notches then scroll it away. Once the spring lands, the frames
+    // stop: the chevron, still turning when the spring is shorter than it, keeps none of its own.
+    Check(tree->RequestExpandedState(0u, true), "row 0's chevron turns");
+    static_cast<void>(view.Advance(at += 16u));
+    view.Frame();
+    Wheel(view, -360.0f);
+    view.Frame();
+    const int withChevron = settle();
+    const bool meaningful = springFrames * 16 < 240;
+    std::cout << "  whole notch: spring alone " << springFrames << " frames (back " << backFrames << "), with the turning chevron scrolled away "
+              << withChevron << " frames; the chevron outlasts the spring: " << (meaningful ? "yes" : "no") << "\n";
+    Check(view.View().GetAnimationRequest().kind == Kind::None && withChevron <= springFrames + 1,
+          "W3.4 with a whole notch: a chevron the spring scrolled away keeps no frames beyond the spring's");
+    std::cout << "PASS Tree chevrons out of view need no ticks with a whole notch\n";
+}
+
 inline void TestCatchUpCostWithAThousandHeldRequests()
 {
     ScrolledView view;
@@ -928,6 +980,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestTransitionUnseenHalfway();
     TestDisclosureLongDeltaLandsWhereTheClockSays();
     TestTreeRowsOutOfViewNeedNoTicks();
+    TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch();
     TestCatchUpCostWithAThousandHeldRequests();
     TestUnseenCaretCost();
     TestStoppedWhileUnseenFreezesAtTheClockPhase();
