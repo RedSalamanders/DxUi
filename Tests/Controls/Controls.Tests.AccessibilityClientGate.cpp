@@ -1882,8 +1882,9 @@ namespace
 class InterestedWindow final
 {
 public:
-    explicit InterestedWindow(std::unique_ptr<DxUi::Panel> root)
+    explicit InterestedWindow(std::unique_ptr<DxUi::Panel> root, AttachedHostWindow::MessageObserver messageObserver = nullptr)
     {
+        _window.SetMessageObserver(messageObserver, nullptr);
         _window.Host().SetRoot(std::move(root));
         Require(DxUi::DebugSetAccessibilityMutationInterestForTest(_window.Hwnd(), true), "the window publishes at each mutation");
         _window.Host().RefreshAccessibilitySnapshot();
@@ -2413,7 +2414,9 @@ void TestAccessibilityIncrementalPageIndicatorBecomesPaged()
 void TestAccessibilityIncrementalNativeGeometryCoalescing()
 {
     const SystemListeners nobody(false);
-    const auto pumpUntil = [](AttachedHostWindow& window, auto done)
+    // Keep the publication schedule under the fixture's control. The query case calls the provider directly.
+    const auto ignoreDesktopObjectRequests = [](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; };
+    const auto pumpUntil                   = [](AttachedHostWindow& window, auto done)
     {
         const ULONGLONG started = GetTickCount64();
         while (! done() && GetTickCount64() - started < 2'000u)
@@ -2445,7 +2448,7 @@ void TestAccessibilityIncrementalNativeGeometryCoalescing()
         bool waiting = false, queried = true, queryPublished = true, published = false, quiet = false;
         {
             auto [root, field] = build();
-            InterestedWindow interested(std::move(root));
+            InterestedWindow interested(std::move(root), ignoreDesktopObjectRequests);
             AttachedHostWindow& window = interested.Window();
             ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
             window.PumpMessages();
@@ -2499,7 +2502,7 @@ void TestAccessibilityIncrementalNativeGeometryCoalescing()
     bool hiddenQuiet = false;
     {
         auto [root, field] = build();
-        InterestedWindow interested(std::move(root));
+        InterestedWindow interested(std::move(root), ignoreDesktopObjectRequests);
         AttachedHostWindow& window = interested.Window(); // Never shown.
         const DxUi::Detail::WorkCounterScope work;
         const uint64_t before = Publications();
@@ -2526,7 +2529,7 @@ void TestAccessibilityIncrementalNativeGeometryCoalescing()
         auto* second = root->AddChild<DxUi::TextField>(L"second");
         second->SetAccessibleName(L"Second");
         second->SetBounds(D2D1::RectF(8.0f, 60.0f, 240.0f, 88.0f));
-        InterestedWindow interested(std::move(root));
+        InterestedWindow interested(std::move(root), ignoreDesktopObjectRequests);
         AttachedHostWindow& window = interested.Window();
         ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
         window.PumpMessages();
@@ -2561,7 +2564,7 @@ void TestAccessibilityIncrementalNativeGeometryCoalescing()
             labels[index] = scroll->AddChild<DxUi::Label>(std::format(L"Row {}", index));
             labels[index]->SetBounds(D2D1::RectF(8.0f, 20.0f * static_cast<float>(index), 200.0f, 19.0f + 20.0f * static_cast<float>(index)));
         }
-        InterestedWindow interested(std::move(root));
+        InterestedWindow interested(std::move(root), ignoreDesktopObjectRequests);
         AttachedHostWindow& window = interested.Window();
         ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
         window.PumpMessages();

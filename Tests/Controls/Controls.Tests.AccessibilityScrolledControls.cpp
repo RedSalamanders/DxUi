@@ -543,6 +543,8 @@ void TestAccessibilityScrolledControlsRaiseBoundsAndOffscreenEventsWithCoalescin
         const auto clearRec = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
 
         AttachedHostWindow window;
+        // The listener override leaves provider requests active. Keep this window free of desktop client requests.
+        window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
         auto root    = std::make_unique<DxUi::Panel>();
         auto* scroll = root->AddChild<DxUi::ScrollPanel>();
         scroll->SetBounds(D2D1::RectF(8.0f, 8.0f, 220.0f, 88.0f));
