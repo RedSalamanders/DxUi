@@ -14,6 +14,9 @@
 // - TestRenderEffectsParity: the "render-effects" oracle script (Support.Tests.RenderEffects.h) on the embedded view, regions on.
 // - TestUnseenEffectsLand, TestReducedMotionLandsAtOnce, TestNoOpAssignmentMakesNoInvalidation, TestRoundedClipGeometryIsKept,
 //   TestEffectsCostNothingWithout: the rest of the item's clauses and its storage.
+// - The review's corrections: the focused oracle scripts (TestParity...: a scaled scrolled ScrollPanel, a slide-in from off the
+//   view, nested motion in both tick orders, overlay content under a clip, the clock moving between tick and paint) and one
+//   test per finding below them. DXUI_RENDER_EFFECTS_TEST=<name> runs one alone.
 #include "Controls/DxUi.Internal.h"
 #include "Support.Tests.RenderEffects.h"
 #include "Support/WorkCounters.h"
@@ -21,9 +24,13 @@
 #include <d2d1_1.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <iostream>
+#include <optional>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 namespace RenderEffectsTests
@@ -520,16 +527,407 @@ inline void TestEffectsCostNothingWithout(GraphicsFixture& gpu)
     std::cout << "PASS W5.3 effects cost nothing without them\n";
 }
 
+// ---- The review's corrections (W5.3 fixups) -----------------------------------------------------------------------------------
+
+// The focused oracle scripts (Support.Tests.RenderEffects.h), each on the embedded view, regions on.
+template <typename MakeScript> void RunFocusedParity(GraphicsFixture& gpu, MakeScript makeScript)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    IncrementalParity::RunParityScript(makeScript(), make, "embedded", "DxUi.EmbeddedTests.exe --test-render-effects (DXUI_RENDER_EFFECTS_TEST=<test>)");
+}
+using EmbeddedScene = EmbeddedParity::EmbeddedParityScene;
+inline void TestParityScaledScroll(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::ScaledScrollScript<EmbeddedScene>(); });
+}
+inline void TestParitySlideIn(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::SlideInScript<EmbeddedScene>(); });
+}
+inline void TestParityNestedChildFirst(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::NestedChildFirstScript<EmbeddedScene>(); });
+}
+inline void TestParityNestedParentFirst(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::NestedParentFirstScript<EmbeddedScene>(); });
+}
+inline void TestParityOverlayUnderClip(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::OverlayUnderClipScript<EmbeddedScene>(); });
+}
+inline void TestParityClockMoves(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::ClockMovesScript<EmbeddedScene>(); });
+}
+
+// Review H2: a ScrollPanel scaled 1.5 and scrolled by 40 shows its content exactly as the same panel unscrolled with that
+// content 40 higher: the offset applies in the panel's own coordinates, under its scale.
+[[nodiscard]] std::vector<uint8_t> PaintScaledScroll(GraphicsFixture& gpu, float offset)
+{
+    EffectsView view(gpu);
+    auto* scroll = view.root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(60.0f, 40.0f, 260.0f, 160.0f));
+    scroll->SetInternalScrollbarEnabled(false);
+    scroll->AddChild<DxUi::Button>(L"Content")->SetBounds(D2D1::RectF(80.0f, 90.0f - 40.0f + offset, 240.0f, 120.0f - 40.0f + offset));
+    scroll->SetContentHeight(600.0f);
+    scroll->SetRenderTransform(D2D1::Matrix3x2F::Scale(1.5f, 1.5f));
+    scroll->SetScrollOffset(offset);
+    return view.Pixels();
+}
+inline void TestScaledScrollPanelScrollsInItsOwnSpace(GraphicsFixture& gpu)
+{
+    const std::vector<uint8_t> scrolled   = PaintScaledScroll(gpu, 40.0f);
+    const std::vector<uint8_t> unscrolled = PaintScaledScroll(gpu, 0.0f);
+    const PixelDifference difference      = Compare(scrolled, unscrolled);
+    std::cout << "W5.3 H2 scaled ScrollPanel scrolled by 40: " << difference.pixels << " pixels differ from the same content unscrolled 40 higher ("
+              << PaintedPixels(unscrolled) << " painted)\n";
+    Check(PaintedPixels(unscrolled) > 2'000u, "W5.3 H2: the content is painted");
+    Check(difference.pixels == 0u, "W5.3 H2: a scaled ScrollPanel's offset applies in its own coordinates");
+    std::cout << "PASS W5.3 a scaled ScrollPanel scrolls in its own coordinates\n";
+}
+
+// Review M3: a stated control (Button) sliding in from off the view, and one whose clip opens from empty, tick every frame of
+// their motion (nothing is held); one at rest off the view whose opacity moves is still held (0 frames for what nobody sees).
+inline void TestStatedMotionShowsFromOffView(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    auto* slide  = view.root->AddChild<DxUi::Button>(L"Slide");
+    auto* reveal = view.root->AddChild<DxUi::Button>(L"Reveal");
+    slide->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 60.0f));
+    reveal->SetBounds(D2D1::RectF(20.0f, 100.0f, 140.0f, 140.0f));
+    slide->SetRenderTransform(D2D1::Matrix3x2F::Translation(-600.0f, 0.0f));
+    reveal->SetClip(D2D1::RectF(0.0f, 0.0f, 0.0f, 40.0f));
+    view.Frame();
+    const auto run = [&](size_t frames)
+    {
+        const WorkCounterScope scope;
+        for (size_t frame = 0u; frame < frames; ++frame)
+        {
+            view.clockMs += 16u;
+            if (AnimationRequested(view.view.GetAnimationRequest()))
+                static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            view.Frame();
+        }
+        return scope.Delta();
+    };
+    // The requests are judged when they are made (the assignments): the held count includes them.
+    const WorkCounterScope starting;
+    slide->SetRenderTransform(D2D1::Matrix3x2F::Identity(), PropertyMotion::SpringSpatial);
+    reveal->SetClip(D2D1::RectF(0.0f, 0.0f, 120.0f, 40.0f), PropertyMotion::SpringControl);
+    const WorkCounters moving  = run(6u);
+    const WorkCounters started = starting.Delta();
+    std::cout << "W5.3 M3 slide-in and clip reveal: " << moving.frame.tickCalls << " ticks in 6 frames, " << started.frame.tickHeldUnseen << " held\n";
+    Check(started.frame.tickHeldUnseen == 0u && moving.frame.tickCalls >= 12u, "W5.3 M3: moving geometry that ends in view is not held");
+    static_cast<void>(run(80u));
+    Check(! AnimationRequested(view.view.GetAnimationRequest()), "W5.3 M3: landed, nothing is requested");
+    // At rest off the view, an opacity motion is held: what nobody sees costs no frame.
+    slide->SetRenderTransform(D2D1::Matrix3x2F::Translation(-600.0f, 0.0f));
+    view.Frame();
+    // The request is found unseen when it is made (the assignment), so the count includes it.
+    const WorkCounterScope request;
+    slide->SetOpacity(0.4f, PropertyMotion::CurveFade);
+    const WorkCounters held     = run(40u);
+    const WorkCounters assigned = request.Delta();
+    std::cout << "W5.3 M3 at rest off the view, fading: " << held.frame.tickCalls << " ticks in 40 frames, " << assigned.frame.tickHeldUnseen << " held\n";
+    Check(assigned.frame.tickHeldUnseen > 0u && held.frame.tickCalls <= 2u, "W5.3 M3: a control at rest off the view is still held");
+    std::cout << "PASS W5.3 stated motion from off the view animates; at rest off the view it is held\n";
+}
+
+// Review question (a): the application's clock read during a preparation (outside an advance) moves. A probe control samples a
+// moving effect twice in one paint, with a clock that moves on every read: both samples are the same instant.
+class SamplingProbe final : public DxUi::Control
+{
+public:
+    SamplingProbe()                                = default;
+    SamplingProbe(const SamplingProbe&)            = delete;
+    SamplingProbe& operator=(const SamplingProbe&) = delete;
+    SamplingProbe(SamplingProbe&&)                 = delete;
+    SamplingProbe& operator=(SamplingProbe&&)      = delete;
+    ~SamplingProbe() override                      = default;
+    const DxUi::Control* target                    = nullptr;
+    mutable std::vector<float> samples;
+    void Repaint() const noexcept
+    {
+        RequestInvalidate();
+    }
+    void Paint(DxUi::ControlHost&) const override
+    {
+        if (! target)
+            return;
+        samples.push_back(DxUi::RenderEffectsAccess::Current(*target).matrix._31);
+        samples.push_back(DxUi::RenderEffectsAccess::Current(*target).matrix._31);
+    }
+};
+struct ReadMovingClock
+{
+    uint64_t nowMs   = 0u;
+    uint64_t perRead = 0u;
+    static uint64_t Now(void* context) noexcept
+    {
+        auto* const clock = static_cast<ReadMovingClock*>(context);
+        clock->nowMs += clock->perRead;
+        return clock->nowMs;
+    }
+};
+inline void TestOnePaintSamplesOneInstant(GraphicsFixture& gpu)
+{
+    ReadMovingClock clock{.nowMs = 1'000'000u, .perRead = 0u};
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.3 (a) graphics");
+    DxUi::EmbeddedHost view;
+    Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{.context = &clock, .requestPreparation = nullptr, .nowTickMs = &ReadMovingClock::Now}),
+       "W5.3 (a) attach");
+    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion      = false;
+    view.Controls().SetTheme(theme);
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* moving = root->AddChild<DxUi::Button>(L"Moving");
+    auto* probe  = root->AddChild<SamplingProbe>();
+    moving->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 60.0f));
+    probe->SetBounds(D2D1::RectF(200.0f, 20.0f, 300.0f, 60.0f));
+    probe->target = moving;
+    view.Controls().SetRoot(std::move(root));
+    Hr(view.Prepare(kWidth, kHeight), "W5.3 (a) first frame");
+    static_cast<void>(view.AdvanceAnimation(clock.nowMs));
+    moving->SetRenderTransform(D2D1::Matrix3x2F::Translation(160.0f, 0.0f), PropertyMotion::SpringSpatial);
+    // A motion's first tick stamps its start: two ticks, so the effect is under way.
+    for (int frame = 0; frame < 2; ++frame)
+    {
+        clock.nowMs += 16u;
+        static_cast<void>(view.AdvanceAnimation(clock.nowMs));
+        Hr(view.Prepare(kWidth, kHeight), "W5.3 (a) moving frame");
+    }
+    const float ticked = DxUi::RenderEffectsAccess::SampleAt(*moving, DxUi::Detail::AnimationClockUs(view.Controls().GetAnimationTickMs())).matrix._31;
+    // From here every read of the application's clock moves it 7 ms: a preparation that read it would sample later and later.
+    clock.perRead = 7u;
+    probe->samples.clear();
+    probe->Repaint();
+    Hr(view.Prepare(kWidth, kHeight), "W5.3 (a) frame painted with a moving clock");
+    clock.perRead = 0u;
+    Check(probe->samples.size() >= 2u, "W5.3 (a): the probe painted");
+    std::cout << "W5.3 (a) one paint, clock moving 7 ms per read: samples " << probe->samples[0] << " and " << probe->samples[1] << ", tick sampled " << ticked
+              << "\n";
+    Check(ticked > 0.0f && ticked < 160.0f, "W5.3 (a): the effect is under way at the tick");
+    Check(probe->samples[0] == probe->samples[1], "W5.3 (a): two reads of a moving effect within one paint are the same instant");
+    Check(probe->samples[0] == ticked, "W5.3 (a): the paint draws the effect at the instant its tick built the region for");
+    view.Detach();
+    std::cout << "PASS W5.3 one paint samples the effects at one instant, the tick's\n";
+}
+
+// Review question (b): a control at opacity 0.5 with a rounded clip (layers pushed) whose Paint switches the device context's
+// target (PaintTransientSurface's retained blur: SetTarget inside the paint). The preparation's EndDraw succeeds.
+class TargetSwitchingProbe final : public DxUi::Control
+{
+public:
+    TargetSwitchingProbe()                                       = default;
+    TargetSwitchingProbe(const TargetSwitchingProbe&)            = delete;
+    TargetSwitchingProbe& operator=(const TargetSwitchingProbe&) = delete;
+    TargetSwitchingProbe(TargetSwitchingProbe&&)                 = delete;
+    TargetSwitchingProbe& operator=(TargetSwitchingProbe&&)      = delete;
+    ~TargetSwitchingProbe() override                             = default;
+    mutable DxUi::TransientSurfaceBackdrop backdrop;
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        DxUi::TransientSurfaceOptions options;
+        options.backdrop = &backdrop;
+        DxUi::PaintTransientSurface(host, GetBounds(), options);
+    }
+};
+inline void TestTargetSwitchInsideAnEffectLayer(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    DxUi::ThemePalette theme = view.Host().GetTheme();
+    theme.overlayMaterial    = DxUi::OverlayMaterial::Acrylic;
+    view.Host().SetTheme(theme);
+    auto* probe = view.root->AddChild<TargetSwitchingProbe>();
+    probe->SetBounds(D2D1::RectF(40.0f, 30.0f, 280.0f, 170.0f));
+    DxUi::WindowHostBitmapCapture capture;
+    capture.widthPx  = 240u;
+    capture.heightPx = 140u;
+    capture.bgraPixels.resize(static_cast<size_t>(capture.widthPx) * capture.heightPx * 4u);
+    for (size_t index = 0u; index < capture.bgraPixels.size(); ++index)
+        capture.bgraPixels[index] = static_cast<uint8_t>(index % 4u == 3u ? 255u : (index * 37u) % 251u);
+    probe->backdrop.SetCapture(std::move(capture));
+    probe->SetOpacity(0.5f);
+    probe->SetClip(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 240.0f, 140.0f), 12.0f, 12.0f));
+    const WorkCounterScope scope;
+    const HRESULT prepared  = view.view.Prepare(kWidth, kHeight);
+    const WorkCounters work = scope.Delta();
+    std::cout << "W5.3 (b) target switch inside an effect layer: Prepare 0x" << std::hex << static_cast<uint32_t>(prepared) << std::dec << ", "
+              << work.popups.backdropBlurPasses << " blur pass(es), " << work.frame.renderEffectLayers << " effect layer(s)\n";
+    Check(work.popups.backdropBlurPasses > 0u && work.frame.renderEffectLayers > 0u, "W5.3 (b): the blur pass ran inside the effect layer");
+    Check(prepared == S_OK, "W5.3 (b): SetTarget inside a pushed effect layer leaves EndDraw successful");
+    Check(PaintedPixels(view.Pixels()) > 2'000u, "W5.3 (b): the faded surface is drawn");
+    std::cout << "PASS W5.3 SetTarget inside an effect layer is valid Direct2D state\n";
+}
+
+// Review LOW: a Label whose text escapes its box, faded to 0 and back, cycle after cycle: its paint at opacity 0 is skipped
+// without clearing its escape, so the fade-in does not escape anew and repaint the whole view each cycle.
+inline void TestFadeCyclesKeepTheirInkEscape(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    auto* label = view.root->AddChild<DxUi::Label>(L"A caption far wider than its narrow box, escaping it");
+    label->SetMultiline(true);
+    label->SetBounds(D2D1::RectF(40.0f, 40.0f, 100.0f, 64.0f));
+    auto* other = view.root->AddChild<DxUi::Button>(L"Other");
+    other->SetBounds(D2D1::RectF(160.0f, 120.0f, 280.0f, 160.0f));
+    view.Frame();
+    view.Frame();
+    const WorkCounterScope scope;
+    for (size_t cycle = 0u; cycle < 3u; ++cycle)
+    {
+        label->SetOpacity(0.0f);
+        view.Frame();
+        other->SetText(cycle % 2u == 0u ? L"Other 2" : L"Other");
+        view.Frame();
+        label->SetOpacity(1.0f);
+        view.Frame();
+    }
+    const WorkCounters work = scope.Delta();
+    std::cout << "W5.3 fade cycles of an escaping label: " << work.frame.inkEscapes << " new escapes, " << work.frame.paintRegionFull << " whole frames\n";
+    Check(work.frame.inkEscapes == 0u, "W5.3: a skipped paint keeps the control's ink escape; a fade-in does not escape anew");
+    std::cout << "PASS W5.3 fade cycles keep the ink escape\n";
+}
+
+// Review LOW: an inverted clip (left past right) under a scale: the subtree paints and is hit nowhere, and UI Automation
+// publishes no bounds for it either.
+inline void TestInvertedClipPublishesNothing(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    auto* target = view.root->AddChild<DxUi::Button>(L"Target");
+    target->SetBounds(D2D1::RectF(100.0f, 100.0f, 200.0f, 140.0f));
+    view.Frame();
+    AccessibilityBuildCost::Client client(view.view, 0x5306u, kWidth, kHeight);
+    static_cast<void>(client.Publish());
+    target->SetRenderTransform(D2D1::Matrix3x2F::Scale(2.0f, 2.0f));
+    target->SetClip(D2D1::RectF(80.0f, 0.0f, 20.0f, 40.0f));
+    view.Frame();
+    static_cast<void>(client.Publish());
+    std::wstring name;
+    const std::optional<UiaRect> found = UiaBoundsAt(client.Provider(), D2D1::Point2F(150.0f, 120.0f), name);
+    std::wcout << L"W5.3 inverted clip under a scale: UIA at the centre finds '" << (found ? name : std::wstring(L"nothing")) << L"'\n";
+    Check(view.Host().DebugHitTestControl(D2D1::Point2F(150.0f, 120.0f)) != target, "W5.3: an inverted clip hits nothing");
+    Check(! found || name != L"Target", "W5.3: an inverted clip under a non-translation transform publishes no UIA bounds");
+    std::cout << "PASS W5.3 an inverted clip publishes nothing\n";
+}
+
+// Review LOW: a rounded clip animating to zero width narrows in flight (the content shows, less of it each frame), instead of
+// vanishing at the first frame.
+inline void TestRoundedClipCollapsesSmoothly(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    auto* card = view.root->AddChild<DxUi::CardPanel>();
+    card->SetBounds(D2D1::RectF(20.0f, 20.0f, 220.0f, 160.0f));
+    card->SetClip(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 200.0f, 140.0f), 16.0f, 16.0f));
+    const size_t open = PaintedPixels(view.Pixels());
+    card->SetClip(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 0.0f, 140.0f), 16.0f, 16.0f), PropertyMotion::SpringControl);
+    // A motion's first tick stamps its start: a few frames until the clip is well under way.
+    for (size_t frame = 0u; frame < 12u && DxUi::RenderEffectsAccess::Current(*card).clipRect.rect.right - 20.0f > 150.0f; ++frame)
+        view.Advance(16u);
+    const size_t inFlight = PaintedPixels(view.Pixels());
+    const auto sample     = DxUi::RenderEffectsAccess::Current(*card);
+    std::cout << "W5.3 rounded clip collapsing to zero width: " << open << " pixels open, " << inFlight << " in flight (clip width "
+              << sample.clipRect.rect.right - sample.clipRect.rect.left << ")\n";
+    Check(sample.clipRect.rect.right - sample.clipRect.rect.left > 20.0f, "W5.3: the clip is in flight");
+    Check(inFlight > 1'000u && inFlight < open, "W5.3: a rounded clip collapsing to zero width narrows in flight, not at once");
+    for (size_t frame = 0u; frame < 80u; ++frame)
+        view.Advance(16u);
+    Check(PaintedPixels(view.Pixels()) == 0u, "W5.3: landed at zero width, nothing shows");
+    std::cout << "PASS W5.3 a rounded clip collapses smoothly\n";
+}
+
+// Review LOW: the root at opacity 0 paints nothing below it.
+inline void TestRootAtOpacityZeroPaintsNothing(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    view.root->AddChild<DxUi::Button>(L"Below a transparent root")->SetBounds(D2D1::RectF(20.0f, 20.0f, 200.0f, 60.0f));
+    view.Frame();
+    view.root->SetOpacity(0.0f);
+    const WorkCounterScope scope;
+    const std::vector<uint8_t> pixels = view.Pixels();
+    const WorkCounters work           = scope.Delta();
+    std::cout << "W5.3 root at opacity 0: " << work.frame.paintExecutions << " paints below it, " << work.frame.renderEffectSkips << " skipped\n";
+    Check(work.frame.renderEffectSkips > 0u && work.frame.paintExecutions == 0u && PaintedPixels(pixels) == 0u,
+          "W5.3: the root at opacity 0 is not painted, nor anything below it");
+    std::cout << "PASS W5.3 the root at opacity 0 paints nothing\n";
+}
+
+// Review LOW: SetClip with a braced rectangle compiles, to the rectangle overload.
+template <typename C> constexpr bool kBracedClipCompiles      = requires(C& control) { control.SetClip({1.0f, 2.0f, 3.0f, 4.0f}); };
+template <typename C, typename V> constexpr bool kClipAccepts = requires(C& control, const V& value) { control.SetClip(value); };
+static_assert(kBracedClipCompiles<DxUi::Control>, "W5.3: SetClip({l, t, r, b}) is not ambiguous");
+static_assert(kClipAccepts<DxUi::Control, D2D1_RECT_F> && kClipAccepts<DxUi::Control, D2D1_ROUNDED_RECT>, "W5.3: a clip is a rectangle or a rounded one");
+static_assert(! kClipAccepts<DxUi::Control, D2D1_MATRIX_3X2_F> && ! kClipAccepts<DxUi::Control, float>, "W5.3: and nothing else");
+inline void TestBracedClipPicksTheRectangle(GraphicsFixture& gpu)
+{
+    std::cout << "W5.3 SetClip({l, t, r, b}) compiles: " << (kBracedClipCompiles<DxUi::Control> ? "yes" : "no (ambiguous)") << "\n";
+    Check(kBracedClipCompiles<DxUi::Control>, "W5.3: a braced rectangle passed to SetClip compiles");
+    EffectsView view(gpu);
+    auto* button = view.root->AddChild<DxUi::Button>(L"Braced");
+    button->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 60.0f));
+    DxUi::Control& control = *button;
+    control.SetClip({1.0f, 2.0f, 30.0f, 40.0f});
+    std::optional<D2D1_ROUNDED_RECT> clip = button->GetClip();
+    Check(clip && clip->rect.left == 1.0f && clip->rect.top == 2.0f && clip->rect.right == 30.0f && clip->rect.bottom == 40.0f && clip->radiusX == 0.0f &&
+              clip->radiusY == 0.0f,
+          "W5.3: the braced call is the rectangle overload: a rectangle with no radii");
+    control.SetClip(D2D1::RoundedRect(D2D1::RectF(2.0f, 3.0f, 50.0f, 30.0f), 4.0f, 5.0f));
+    clip = button->GetClip();
+    Check(clip && clip->rect.left == 2.0f && clip->rect.right == 50.0f && clip->radiusX == 4.0f && clip->radiusY == 5.0f,
+          "W5.3: a rounded rectangle is still the rounded overload, and GetClip returns it");
+    std::cout << "PASS W5.3 a braced rectangle picks SetClip's rectangle overload\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
-    TestEffectsCostNothingWithout(gpu);
-    TestOpacityEqualsAnOffscreenGroup(gpu);
-    TestHitTestingAndUiaBoundsUnderRotationAndScale(gpu);
-    TestNoOpAssignmentMakesNoInvalidation(gpu);
-    TestReducedMotionLandsAtOnce(gpu);
-    TestRoundedClipGeometryIsKept(gpu);
-    TestUnseenEffectsLand(gpu);
-    TestFx5TenAnimatedOpacities(gpu);
-    TestRenderEffectsParity(gpu);
+    struct Entry
+    {
+        const char* name;
+        void (*test)(GraphicsFixture&);
+    };
+    static constexpr Entry kTests[] = {
+        {"TestEffectsCostNothingWithout", &TestEffectsCostNothingWithout},
+        {"TestOpacityEqualsAnOffscreenGroup", &TestOpacityEqualsAnOffscreenGroup},
+        {"TestHitTestingAndUiaBoundsUnderRotationAndScale", &TestHitTestingAndUiaBoundsUnderRotationAndScale},
+        {"TestNoOpAssignmentMakesNoInvalidation", &TestNoOpAssignmentMakesNoInvalidation},
+        {"TestReducedMotionLandsAtOnce", &TestReducedMotionLandsAtOnce},
+        {"TestRoundedClipGeometryIsKept", &TestRoundedClipGeometryIsKept},
+        {"TestUnseenEffectsLand", &TestUnseenEffectsLand},
+        {"TestFx5TenAnimatedOpacities", &TestFx5TenAnimatedOpacities},
+        {"TestRenderEffectsParity", &TestRenderEffectsParity},
+        {"TestParityScaledScroll", &TestParityScaledScroll},
+        {"TestParitySlideIn", &TestParitySlideIn},
+        {"TestParityNestedChildFirst", &TestParityNestedChildFirst},
+        {"TestParityNestedParentFirst", &TestParityNestedParentFirst},
+        {"TestParityOverlayUnderClip", &TestParityOverlayUnderClip},
+        {"TestParityClockMoves", &TestParityClockMoves},
+        {"TestScaledScrollPanelScrollsInItsOwnSpace", &TestScaledScrollPanelScrollsInItsOwnSpace},
+        {"TestStatedMotionShowsFromOffView", &TestStatedMotionShowsFromOffView},
+        {"TestOnePaintSamplesOneInstant", &TestOnePaintSamplesOneInstant},
+        {"TestTargetSwitchInsideAnEffectLayer", &TestTargetSwitchInsideAnEffectLayer},
+        {"TestFadeCyclesKeepTheirInkEscape", &TestFadeCyclesKeepTheirInkEscape},
+        {"TestInvertedClipPublishesNothing", &TestInvertedClipPublishesNothing},
+        {"TestRoundedClipCollapsesSmoothly", &TestRoundedClipCollapsesSmoothly},
+        {"TestRootAtOpacityZeroPaintsNothing", &TestRootAtOpacityZeroPaintsNothing},
+        {"TestBracedClipPicksTheRectangle", &TestBracedClipPicksTheRectangle},
+    };
+    // DXUI_RENDER_EFFECTS_TEST=<name> runs that test alone (with --test-render-effects), to replay one.
+    char* only        = nullptr;
+    size_t onlyLength = 0u;
+    std::string selected;
+    if (_dupenv_s(&only, &onlyLength, "DXUI_RENDER_EFFECTS_TEST") == 0 && only)
+    {
+        selected = only;
+        std::free(only);
+    }
+    size_t ran = 0u;
+    for (const Entry& entry : kTests)
+        if (selected.empty() || selected == entry.name)
+        {
+            entry.test(gpu);
+            ++ran;
+        }
+    Check(ran != 0u, "W5.3: DXUI_RENDER_EFFECTS_TEST names a render-effects test");
 }
 } // namespace RenderEffectsTests

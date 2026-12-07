@@ -54,12 +54,20 @@ struct EmbeddedParityScene final
     bool dragging  = false;
     uint64_t clock = kClockStartMs;
     UINT dpi       = 96u;
+    // The application's clock between advances: 0, a stopped clock (the timeline moves only with an advance), until a script
+    // moves it without a tick (MoveClockWithoutTick, W5.3); from then on it reads the scene's clock.
+    uint64_t applicationClockMs = 0u;
+    [[nodiscard]] static uint64_t ApplicationClock(void* context) noexcept
+    {
+        return static_cast<const EmbeddedParityScene*>(context)->applicationClockMs;
+    }
 
     explicit EmbeddedParityScene(ID3D11Device* device)
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(device, graphics), "parity graphics pool");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "parity view attachment");
+        Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{.context = this, .requestPreparation = nullptr, .nowTickMs = &ApplicationClock}),
+           "parity view attachment");
     }
     ~EmbeddedParityScene()
     {
@@ -119,8 +127,17 @@ struct EmbeddedParityScene final
     void Advance(uint64_t milliseconds)
     {
         clock += milliseconds;
+        if (applicationClockMs != 0u)
+            applicationClockMs = clock;
         if (AnimationRequested(view.GetAnimationRequest()))
             static_cast<void>(view.AdvanceAnimation(clock));
+    }
+    // W5.3: the application's clock moves on and the next preparation paints with no advance before it (an application that
+    // prepares a frame for another reason: input, a resize, its own schedule).
+    void MoveClockWithoutTick(uint64_t milliseconds) noexcept
+    {
+        clock += milliseconds;
+        applicationClockMs = clock;
     }
     [[nodiscard]] ParityFrame Capture(bool fresh)
     {

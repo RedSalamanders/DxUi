@@ -14,6 +14,7 @@
 #include "Support.Tests.UnseenMotion.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/Trace.h"
 // Scenarios are never copied. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
@@ -138,6 +139,15 @@ struct NativeParityScene final
         Host().DebugSetAnimationClockForTest(clock);
         static_cast<void>(Host().DebugAnimationTickForTest(clock));
     }
+    // W5.3: the clock moves on and the next frame paints outside a wake (an exposure, input that repaints): the capture after
+    // this step does not pump, so no wake ticks at the new time before it paints.
+    bool paintOutsideWake = false;
+    void MoveClockWithoutTick(uint64_t milliseconds) noexcept
+    {
+        clock += milliseconds;
+        Host().DebugSetAnimationClockForTest(clock);
+        paintOutsideWake = true;
+    }
     [[nodiscard]] ParityFrame Capture(bool fresh)
     {
         if (fresh)
@@ -149,7 +159,7 @@ struct NativeParityScene final
         }
         // The pump delivers the host's own wake, which ticks motion that became seen: a negative control without the catch-up
         // before paint (W3.4) reads the frame without it, or the wake would stand in for the catch-up.
-        if (! Detail::IsMotionCatchUpDisabledForTest())
+        if (! Detail::IsMotionCatchUpDisabledForTest() && ! std::exchange(paintOutsideWake, false))
             window.PumpMessages(50u);
         WindowHostBitmapCapture capture;
         bool read = false;
@@ -373,6 +383,112 @@ void TestNativeIncrementalParityRenderEffects()
     std::cout << "  native render-effects oracle: " << work.frame.renderEffectLayers << " layers, " << work.frame.renderEffectSkips << " skipped subtrees\n";
     Require(work.frame.renderEffectLayers > 0u && work.frame.renderEffectSkips > 0u,
             "W5.3: the native oracle compares frames with layers and skipped subtrees");
+}
+// The W5.3 review's cases, each a focused script (Support.Tests.RenderEffects.h), on the window host.
+void TestNativeIncrementalParityRenderEffectsScaledScroll()
+{
+    RunParityScript(RenderEffectsScript::ScaledScrollScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsSlideIn()
+{
+    RunParityScript(RenderEffectsScript::SlideInScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsNestedChildFirst()
+{
+    RunParityScript(RenderEffectsScript::NestedChildFirstScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsNestedParentFirst()
+{
+    RunParityScript(RenderEffectsScript::NestedParentFirstScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsOverlayUnderClip()
+{
+    RunParityScript(RenderEffectsScript::OverlayUnderClipScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsClockMoves()
+{
+    RunParityScript(RenderEffectsScript::ClockMovesScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
+// W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
+void TestNativeRootAtOpacityZeroPaintsNothing()
+{
+    NativeParityScene scene;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<Button>(L"Below a transparent root")->SetBounds(D2D1::RectF(40, 40, 240, 80));
+    root->AddChild<Label>(L"And a label")->SetBounds(D2D1::RectF(40, 100, 240, 124));
+    Panel* const rootPanel = root.get();
+    scene.SetRoot(std::move(root));
+    static_cast<void>(scene.Capture(false));
+    rootPanel->SetOpacity(0.0f);
+    const Detail::WorkCounterScope scope;
+    static_cast<void>(scene.Capture(true)); // a whole frame
+    const Detail::WorkCounters work = scope.Delta();
+    std::cout << "  native root at opacity 0: " << work.frame.paintExecutions << " paints below it, " << work.frame.renderEffectSkips << " skipped\n";
+    Require(work.frame.renderEffectSkips > 0u && work.frame.paintExecutions == 0u, "W5.3: the root at opacity 0 is not painted, nor anything below it");
+}
+
+// Review question (b): a control at opacity 0.5 (a pushed layer, and a rounded clip's geometry layer) whose Paint switches the
+// device context's target (PaintTransientSurface's retained blur, made with SetTarget inside the paint): the frame's EndDraw
+// succeeds and the pass ran.
+class TargetSwitchingProbe final : public Control
+{
+public:
+    TargetSwitchingProbe()                                       = default;
+    TargetSwitchingProbe(const TargetSwitchingProbe&)            = delete;
+    TargetSwitchingProbe& operator=(const TargetSwitchingProbe&) = delete;
+    TargetSwitchingProbe(TargetSwitchingProbe&&)                 = delete;
+    TargetSwitchingProbe& operator=(TargetSwitchingProbe&&)      = delete;
+    ~TargetSwitchingProbe() override                             = default;
+    mutable TransientSurfaceBackdrop backdrop;
+    void Paint(ControlHost& host) const override
+    {
+        TransientSurfaceOptions options;
+        options.backdrop = &backdrop;
+        PaintTransientSurface(host, GetBounds(), options);
+    }
+};
+[[nodiscard]] WindowHostBitmapCapture MakeBackdropCapture(UINT width, UINT height)
+{
+    WindowHostBitmapCapture capture;
+    capture.widthPx  = width;
+    capture.heightPx = height;
+    capture.bgraPixels.resize(static_cast<size_t>(width) * height * 4u);
+    for (size_t index = 0u; index < capture.bgraPixels.size(); ++index)
+        capture.bgraPixels[index] = static_cast<uint8_t>(index % 4u == 3u ? 255u : (index * 37u) % 251u);
+    return capture;
+}
+void TestNativeTargetSwitchInsideAnEffectLayer()
+{
+    NativeParityScene scene;
+    ThemePalette theme    = ParityTheme(false);
+    theme.overlayMaterial = OverlayMaterial::Acrylic;
+    scene.Host().SetTheme(theme);
+    auto root   = std::make_unique<Panel>();
+    auto* probe = root->AddChild<TargetSwitchingProbe>();
+    probe->SetBounds(D2D1::RectF(60, 60, 300, 200));
+    probe->backdrop.SetCapture(MakeBackdropCapture(240u, 140u));
+    probe->SetOpacity(0.5f);
+    probe->SetClip(D2D1::RoundedRect(D2D1::RectF(0, 0, 240, 140), 12.0f, 12.0f));
+    scene.SetRoot(std::move(root));
+    std::vector<HRESULT> results;
+    Detail::Trace::InstallSinkForTest(
+        [](void* context, const Detail::Trace::Record& record) noexcept
+    {
+        if (record.event == Detail::Trace::Event::PrepareEnd)
+            static_cast<std::vector<HRESULT>*>(context)->push_back(record.result);
+    },
+        &results);
+    const auto removeSink = wil::scope_exit([]() noexcept { Detail::Trace::InstallSinkForTest(nullptr, nullptr); });
+    const Detail::WorkCounterScope scope;
+    static_cast<void>(scene.Capture(true));
+    const Detail::WorkCounters work = scope.Delta();
+    const bool allSucceeded         = ! results.empty() && std::ranges::all_of(results, [](HRESULT hr) { return SUCCEEDED(hr); });
+    std::cout << "  native target switch inside an effect layer: " << results.size() << " frame(s), first EndDraw 0x" << std::hex
+              << (results.empty() ? 0u : static_cast<uint32_t>(results.front())) << std::dec << ", " << work.popups.backdropBlurPasses << " blur pass(es), "
+              << work.frame.renderEffectLayers << " effect layer(s)\n";
+    Require(work.popups.backdropBlurPasses > 0u && work.frame.renderEffectLayers > 0u, "W5.3 (b): the blur pass ran inside the effect layer");
+    Require(allSucceeded, "W5.3 (b): SetTarget inside a pushed effect layer leaves EndDraw successful");
 }
 // The scene's pointer input is complete when Pointer returns. A synthesized WM_MOUSEMOVE makes the host call TrackMouseEvent
 // (TME_LEAVE); the real cursor is never over the off-screen parity window, so Windows posts WM_MOUSELEAVE to the thread's
@@ -656,5 +772,13 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopesDetectsAWrongCutoff);
     DXUI_RUN_TEST(TestNativeIncrementalParityUnseenMotion);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffects);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsScaledScroll);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsSlideIn);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedChildFirst);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedParentFirst);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsOverlayUnderClip);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsClockMoves);
+    DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
+    DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativeParityPointerInputCompletesInItsStep);
 }
