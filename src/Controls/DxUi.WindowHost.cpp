@@ -11847,7 +11847,11 @@ bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1
 
 void ControlHost::ResetPointerContacts(bool notify, const Control* alreadyTold) noexcept
 {
-    if (! _pointerContacts || _pointerContacts->count == 0u)
+    if (! _pointerContacts)
+        return;
+    // A reset also frees a mouse press that was consumed: its release may never come.
+    _pointerContacts->mouseConsumed = false;
+    if (_pointerContacts->count == 0u)
         return;
     // Forget every contact first: a callback below cannot reach a contact being ended, and its capture calls act on nothing.
     struct Lost

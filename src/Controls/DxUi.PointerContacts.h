@@ -223,11 +223,15 @@ struct PointerContactAccess
     // query per consumed mouse message, only while a primary contact is pressed). Defined in DxUi.WindowHost.cpp.
     [[nodiscard]] static bool ConsumeNativeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept;
     // Whether an embedded host's mouse Cancel (no contact named) is consumed: while a contact is pressed as primary the host's
-    // capture is that contact's gesture, which the mouse never ends.
+    // capture is that contact's gesture, which the mouse never ends. Either way the Cancel ends a mouse press that was
+    // consumed (its release may never come), so the mouse is free again.
     [[nodiscard]] static bool ConsumeMouseCancel(ControlHost& host) noexcept
     {
         auto* const table = host._pointerContacts.get();
-        return table && table->PressedPrimary() != nullptr;
+        if (! table)
+            return false;
+        table->mouseConsumed = false;
+        return table->PressedPrimary() != nullptr;
     }
     // A press refused because another pointer holds its control: a contact (`contactId`) is routed as rejected until it ends,
     // the mouse (0) is consumed until its buttons are up. Only that pointer's own pending double click is forgotten.

@@ -434,10 +434,35 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedRefusedPenHoversAgai
     Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, ContactScene::Touch(2u)), "the slot's finger lifts");
 }
 
+// Review 4, L1: the rest of a refused mouse press stays consumed only until the press ends: an application's Cancel instead
+// of its Up, and a reset of the host's pointer state, end it too, so the mouse hovers and clicks again.
+__declspec(noinline) inline void TestPointerContactsEmbeddedConsumedMousePressEndsAtACancelOrAReset(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    HoldLowerWithASecondary(scene, 1u, 2u);
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 60.0f, 160.0f, MK_LBUTTON}));
+    Check(scene.lowerLog.down == 1u, "the mouse's press on the held control is refused");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, ContactScene::Touch(2u)), "the slot's finger lifts");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Cancel, 60.0f, 160.0f}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Move, 40.0f, 40.0f}));
+    Check(scene.upperLog.hoverEnter == 1u, "W5.8 review 4 L1: after the application's Cancel the mouse hovers again");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 40.0f, MK_LBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 40.0f}));
+    Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "W5.8 review 4 L1: and its next click is delivered");
+
+    HoldLowerWithASecondary(scene, 3u, 4u);
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 60.0f, 160.0f, MK_LBUTTON}));
+    Hr(scene.view.Prepare(330, 360), "a new view size resets the host's pointer state");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 40.0f, MK_LBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 40.0f}));
+    Check(scene.upperLog.down == 2u && scene.upperLog.up == 2u, "W5.8 review 4 L1: after a reset the mouse's next click is delivered");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedRefusedPenHoversAgainAfterItsLift(gpu);
+    TestPointerContactsEmbeddedConsumedMousePressEndsAtACancelOrAReset(gpu);
     TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
     TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);

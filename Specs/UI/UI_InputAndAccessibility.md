@@ -1326,6 +1326,8 @@ id, with the same roles; it cannot ask Windows whether a contact still exists, s
 handled (`DispatchPointer` returns false). A `Cancel` that names no contact (the mouse's, or an application releasing
 its capture) is the mouse's: while a contact is pressed as primary it is consumed like the mouse's other input and the
 contact's gesture goes on; otherwise it ends the mouse's gesture. A live secondary contact's gesture goes on either way.
+Such a `Cancel`, and every reset of the host's contacts (detach, hiding, a surface or interaction change), also ends a
+mouse press that was consumed, whose release may never come: the mouse hovers and presses again.
 The application ends a contact's gesture with that contact's own `Cancel`.
 Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
 `pointerContactMessages` the pointer messages it handled as contacts.
