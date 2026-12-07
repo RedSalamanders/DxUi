@@ -1049,6 +1049,10 @@ struct PaintExtentAccess final
     // W5.3: a PopupLayer, or a panel whose subtree holds one (read after LocalExtent): its subtree extent is mapped as overlay
     // content, which no clip or opacity of the effects above it cuts.
     [[nodiscard]] static bool HoldsOverlay(const Control& control) noexcept;
+    // W5.3: a point outside the panel's bounds may still hit a descendant its render effects (its own or a descendant's) draw
+    // there: true when the subtree holds effects and the point lies in its subtree extent (or that extent is unbounded).
+    // False at once while no control of the process has effects.
+    [[nodiscard]] static bool ChildrenMayHitOutside(const Panel& panel, D2D1_POINT_2F point) noexcept;
     // W5.3: the control's subtree extent under its render effects sampled at `nowUs` (the instant of the frame on screen),
     // mapped to the view and added to the region (or the region marked full). Requests no frame.
     static void AddEffectExtentAt(ControlHost& host, const Control& control, uint64_t nowUs) noexcept;

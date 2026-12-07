@@ -173,4 +173,30 @@ template <typename Port> Outcome ProbeReceivesItsOwnCoordinates(Port& port)
     port.Root().ClearChildren();
     return {passed, detail};
 }
+
+// M2: a Button scaled 1.3 in a row panel as wide as it is clicked on its edge past the panel's bounds; a Button translated out
+// of a ScrollPanel's viewport is not hit where it is drawn (the viewport clips it), and neither is its ScrollPanel there.
+template <typename Port> Outcome HitOutsideTheParent(Port& port)
+{
+    DxUi::Panel* row = port.Root().template AddChild<DxUi::Panel>();
+    row->SetBounds(D2D1::RectF(20.0f, 20.0f, 160.0f, 60.0f));
+    auto* grown = row->AddChild<DxUi::Button>(L"Grown");
+    grown->SetBounds(D2D1::RectF(20.0f, 20.0f, 160.0f, 60.0f)); // centre (90, 40): shown from -1 to 181 wide
+    size_t grownClicks = 0u;
+    grown->SetOnClick([&grownClicks] { ++grownClicks; });
+    grown->SetRenderTransform(D2D1::Matrix3x2F::Scale(1.3f, 1.3f));
+    DxUi::ScrollPanel* scroll = port.Root().template AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(20.0f, 100.0f, 200.0f, 160.0f));
+    auto* hidden = scroll->AddChild<DxUi::Button>(L"Hidden");
+    hidden->SetBounds(D2D1::RectF(30.0f, 110.0f, 130.0f, 140.0f));
+    size_t hiddenClicks = 0u;
+    hidden->SetOnClick([&hiddenClicks] { ++hiddenClicks; });
+    hidden->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 70.0f)); // drawn at 180 - 210, below the viewport
+    port.Settle();
+    Click(port, 174.0f, 40.0f);
+    Click(port, 80.0f, 195.0f);
+    port.Root().ClearChildren();
+    return {grownClicks == 1u && hiddenClicks == 0u,
+            "overflowing edge clicks " + std::to_string(grownClicks) + ", outside the viewport clicks " + std::to_string(hiddenClicks)};
+}
 } // namespace RenderEffectsInputTest
