@@ -2653,6 +2653,9 @@ __declspec(noinline) static int RunFunctionalTests()
     CleanPrepareTimerDiagnostic::RunOracle();
     FrameTiming::SelfTest();
     FrameAttribution::SelfTest();
+    // Plan W5.12 receipt: GPU time of the overlay backdrop on the hardware adapter or on WARP.
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--measure-surface-backdrop")
+        return PopupSurfaceTests::MeasureSurfaceBackdrop(std::wstring_view(__wargv[2]) == L"Hardware");
     GraphicsFixture gpu;
     Hr(gpu.Create(), "supplied WARP device");
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-combobox-popup-layout")

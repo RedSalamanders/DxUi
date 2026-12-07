@@ -510,7 +510,8 @@ public:
 {
     DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(dark);
     theme.reducedMotion      = true;
-    // A blurred popup backdrop is a screen capture: input from outside DxUi that the two scenes cannot share.
+    // Solid by default, as before W5.12 (when a blurred backdrop was a screen capture the two scenes could not share); a blurred
+    // list now blurs the view's own surface, and the "combo-popup-acrylic" script runs it (DXUI_W512_ACRYLIC_PARITY=1).
     theme.overlayMaterial = DxUi::OverlayMaterial::Solid;
     return theme;
 }
@@ -1357,15 +1358,15 @@ template <typename Scene> [[nodiscard]] ParityScript<Scene> RichTablesScript() n
 // The registry's rows read populated before the drop on the controls and rich scenes together, except those the scenes
 // cannot populate (listed with the reason). A row that reads 0 on a scene that exercises it is not counting what it drops.
 inline constexpr std::array<std::string_view, 10u> kRowsNotPopulatedByScenes{
-    "ComboBox._popupBackdropBitmap",    // Solid overlay material: no backdrop is captured.
-    "ComboBox._popupSurfaceCache",      // No popup is open before the drop (Embedded.Tests.PopupSurfaces.h counts and drops it).
-    "MenuPopup.surfaceCache",           // No native menu popup in the scenes (Embedded.Tests.PopupSurfaces.h covers the surface).
-    "SharedDeviceStack.retained",       // No native popup closes under an EmbeddedHost in the scenes (Controls.Tests.SharedDeviceStack.cpp).
-    "ComboBox._popupItemWidthCache",    // Measured only for an open popup; the combo-popup and interaction scripts open it.
-    "ComboBox._popupLayoutCache",       // A bounds change drops the placement and a closed popup is not placed again (same scripts).
-    "ColorPicker._saturationBrush",     // No ColorPicker in the scenes (its own suite covers its brushes).
-    "TooltipLayer._layoutCache",        // No tooltip is shown before the drop.
-    "ControlHost._richTitleHoverCache", // No pointer hovers a rich editor before the drop (W7.9 tests cover it).
+    "ControlHost._surfaceBackdropCache", // Solid overlay material and no open popup before the drop (W5.12 tests fill and drop it).
+    "ComboBox._popupSurfaceCache",       // No popup is open before the drop (Embedded.Tests.PopupSurfaces.h counts and drops it).
+    "MenuPopup.surfaceCache",            // No native menu popup in the scenes (Embedded.Tests.PopupSurfaces.h covers the surface).
+    "SharedDeviceStack.retained",        // No native popup closes under an EmbeddedHost in the scenes (Controls.Tests.SharedDeviceStack.cpp).
+    "ComboBox._popupItemWidthCache",     // Measured only for an open popup; the combo-popup and interaction scripts open it.
+    "ComboBox._popupLayoutCache",        // A bounds change drops the placement and a closed popup is not placed again (same scripts).
+    "ColorPicker._saturationBrush",      // No ColorPicker in the scenes (its own suite covers its brushes).
+    "TooltipLayer._layoutCache",         // No tooltip is shown before the drop.
+    "ControlHost._richTitleHoverCache",  // No pointer hovers a rich editor before the drop (W7.9 tests cover it).
     "RichText.mathFontData", // Thread state: the drop of any scene empties it and a carried formula reads no font again (W7.7 tests fill and drop it).
 };
 } // namespace IncrementalParity

@@ -349,7 +349,10 @@ snapshot, delta and receipt.
   creation is not counted. D3D11 devices are counted where `Detail::CreateD3D11DeviceWithWarpFallback` receives one from
   its creator. `DrawText` lays out its whole string on every call, so each call counts one implicit text layout created
   and destroyed. GDI backdrop captures count `popups.backdropCaptures` and their pixels, and each blur drawn over such a
-  capture counts `popups.backdropBlurPasses`; each filter of an editable `ComboBox`'s popup items counts
+  capture counts `popups.backdropBlurPasses` (since W5.12 only `CaptureTransientSurfaceBackdrop`, called by an application,
+  captures); each copy and downsampling of the view's own surface for [overlay backdrops](#overlay-backdrops) counts
+  `popups.backdropPyramidBuilds` and its copied pixels `popups.backdropPyramidPixels`, and each pane blurred from it
+  `popups.backdropSurfaceBlurs`; each filter of an editable `ComboBox`'s popup items counts
   `popups.comboBoxPopupRebuilds`, each popup text width a `ComboBox` measures counts `popups.comboBoxItemWidthMeasurements`
   (one per item when its retained widths are stale, the no-matches text once) and each popup placement it computes because
   an input changed counts `popups.comboBoxPopupLayouts`. Each `MenuPopup` content paint counts `popups.menuPopupPaints` and adds the rows it drew
@@ -1945,24 +1948,25 @@ The material surface of a popup (the `ComboBox` list, a native menu popup) is on
 the base fill, a glaze and a bottom-shade gradient, the rim and two borders. Each popup retains what it draws with
 (`PopupSurfaceCache`, plan item `W2.4`). The code before W2.4 stays callable as the oracle (`SetPopupSurfacesUncachedForTest`).
 
-- Blurred backdrop: the capture is blurred once into a bitmap of the capture's size, before the surface draws, and every
-  paint, the first included, draws that bitmap in the rounded layer (Direct2D's pooled one, `PushLayer(..., nullptr)`). The
-  bitmap is made again only when its inputs change: a new capture (a popup opened, and a menu popup moved or resized, which
-  captures again in `RefreshMenuPopupBackdrop`), the blur radius (material or theme), the DPI, and a device or
+- Blurred backdrop over a picture (a capture an application supplies to `TransientSurfaceBackdrop`, or the menu's debug
+  capture; since W5.12 no DxUi control captures the screen, see [Overlay backdrops](#overlay-backdrops)): the capture is
+  blurred once into a bitmap of the capture's size, before the surface draws, and every paint, the first included, draws
+  that bitmap in the rounded layer (Direct2D's pooled one, `PushLayer(..., nullptr)`). The bitmap is made again only when
+  its inputs change: a new capture, the blur radius (material or theme), the DPI, and a device or
   device-context change (device loss, an embedded `ReplaceDevice`). Reason: Direct2D's blur result depends on the paint
   clip, so a blur drawn for each paint is not exact under region painting (W4.10): a frame that repaints a region over a
   blurred popup differed from the whole frame by one level in a column of pixels. A kept result draws the same pixels in
   every frame, whole or region. The kept form differs from the per-paint blur of a whole frame by at most one level on some
   pixels of a blurred popup (developer's decision of 25 November 2026).
-- The backdrop does not follow content: a popup's blurred backdrop is the content captured when the popup opened (and when a
-  menu popup is moved or resized), kept as that bitmap; content that changes behind an open popup is neither captured nor
-  blurred again, and the popup keeps showing the captured picture until it closes. Plan item `W5.12` replaces the capture.
+- Since W5.12 the backdrop follows content: the `ComboBox` list blurs the view's own surface in every paint
+  ([Overlay backdrops](#overlay-backdrops)), and a menu popup window takes DWM's transient backdrop. The capture-time rule
+  above applies only to a picture supplied through `TransientSurfaceBackdrop`.
 - Shadow passes: each pass keeps its mask command list and shadow effect while its shape and the transform it was recorded
   under stay the same; a blur or opacity change only sets the effect's property, and each pass drawn is preceded by a flush,
   as the per-paint pass's target switch to record its mask flushed the batch. Both passes are rendered once into a bitmap
   starting at the target's device pixel (0,0) under the same transform and drawn back unscaled, then flushed, when the
-  popup is blurred, or is a menu popup window on its composition swap chain (cleared to transparent, the shadow the first
-  thing it draws). Over transparent pixels that gives the per-paint pixels exactly; over content it differs by at most one
+  popup is blurred. (Before W5.12 a menu popup window drew its shadow too, on its composition swap chain; it now draws none:
+  its window is the surface's tight bounds and DWM draws its border, rounded corners and shadow.) Over transparent pixels that gives the per-paint pixels exactly; over content it differs by at most one
   level, which a blurred popup's accepted change covers. A `Solid` popup over content (the `ComboBox` list in a view) runs
   its two passes every paint from the retained objects: no retained form gives its per-paint pixels exactly (a bitmap,
   `D2D1_PROPERTY_CACHED` or a 16- or 32-bit float intermediate holds the effect's output quantized before the blend), and the
@@ -1984,6 +1988,48 @@ rows `ComboBox._popupSurfaceCache` and `MenuPopup.surfaceCache` count it and its
 rules, released by `ReleaseRetainedBlur`, `SetCapture` and `Reset`. A steady popup frame creates no effect, command list,
 layer, geometry, gradient stop collection, brush or bitmap and runs no blur pass (`popups.backdropBlurPasses`);
 `frame.shadowPasses` counts the two passes a `Solid` popup over content still runs.
+
+### Overlay backdrops
+
+Plan item `W5.12`. DxUi reads no screen pixels for its own surfaces; the GDI capture (`BitBlt` with `CAPTUREBLT`) is gone
+from every control and popup and remains only behind the public `CaptureTransientSurfaceBackdrop`, for an application that
+asks for it.
+
+- Popup windows: a `MenuPopup` window takes DWM's transient backdrop (`DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW`)
+  whatever the overlay material, with `DWMWCP_ROUNDSMALL` corners and its frame extended into the client area, and its window
+  is the surface's tight bounds: no transparent shadow margin and no window region, so DWM draws the border, the rounded
+  corners and the shadow and no rectangle of backdrop shows around the surface. The surface draws no shadow of its own
+  (`PopupMaterialStyle::drawShadow` is false); its translucent fill lies over DWM's backdrop. `ContextMenuPopupDebugState`
+  reports `usesSystemBackdrop`.
+- In-window and embedded overlays (the `ComboBox` list, a `PaintTransientSurface` whose backdrop holds no capture) blur the
+  view's own surface as it stands in the paint pass that draws the overlay, never a picture kept from the open, so content
+  that changes behind an overlay shows through it in the frame that shows the change. Once per pass the pixels under the
+  panes are copied from the target and halved into a pyramid of at most three levels (a factor of at most 8, chosen so the
+  blur's deviation at the smallest level stays at least two pixels); each pane then blurs the smallest level over its own
+  read extent (its box and the blur's reach, on the factor's grid), cropped to it with a hard border, and draws the result
+  scaled up inside its rounded clip at the material's backdrop opacity. Disjoint panes share the pyramid: the first pane of
+  a pass copies the union of its extent and the extents the previous pass requested (the whole pass area when there is no
+  previous pass), within the bound, and a pane builds again only when its read extent meets what an earlier pane of the
+  pass drew (it must read that pane's pixels) or lies outside what was copied. Everything
+  is drawn on a Direct2D context of the cache's own into scratch bitmaps, so the frame's paint clip, layers and transform
+  touch none of it.
+- Region frames: a pane's read extent is recorded as a clip-dependent drawing (W4.9), so a region rectangle that meets it
+  grows to cover it, and a pane blurs only in a pass whose area encloses its extent; a region frame under a blurred surface
+  therefore draws what the whole frame draws. A pane that reads the target before present is the case W4.9 names: a pass
+  that cannot enclose the extent repaints the whole frame.
+- High Contrast draws the solid themed fill: no pyramid, no blur, the `Solid` pixels.
+- A control's render transform (W5.3) moves and scales the pane's box; the blur's deviation scales with it. Overlay content
+  is never faded or clipped by its control's opacity or clip.
+- Retained scratch: `ControlHost::_surfaceBackdropCache` (registry row `ControlHost._surfaceBackdropCache`) holds the copy,
+  the levels, the blurred scratch, the crop and blur effects and the context. Scratch bitmaps have power-of-two sides (so a
+  linear sample at exactly half scale weighs its four pixels exactly, wherever they lie), and the region a level halves is
+  padded with transparent pixels to a multiple of the factor. The copy's bitmap is bounded at 16 MiB
+  (`SurfaceBackdropCache::kMaxCopyBytes`, counted at its power-of-two size): beyond it a pane copies only its own extent, and a pane whose extent alone exceeds
+  it draws no blur. The levels add at most a third of the copy and the blurred scratch at most the copy, so the row's
+  resident bytes stay at or below 7/3 of 16 MiB. The scratch only grows while panes are drawn; it is released at the start of
+  the pass after a whole pass that drew no pane, at device loss and surface release, and by the registry.
+- Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame
+  makes no bitmap, effect or context.
 
 ### Retained native device stack
 

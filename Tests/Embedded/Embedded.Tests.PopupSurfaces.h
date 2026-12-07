@@ -12,8 +12,11 @@
 // - TestPopupSurfaceReleases: every input a retained object was made from, changed, draws what a fresh surface draws; a new
 //   capture remakes the blurred bitmap (the rule a menu popup's move or resize follows: RefreshMenuPopupBackdrop captures again).
 // - TestComboBoxPopupSurface: a real ComboBox popup, every material and DPI; its registry row counts and drops the surface.
-// - TestPopupBackdropDoesNotFollowContent: content changed behind an open ComboBox popup captures nothing, blurs nothing and
-//   remakes nothing: the backdrop is the content captured when the popup opened, until W5.12.
+// - TestOpenComboBoxDpiChangeCapturesNothing: an open blurred ComboBox list survives a DPI change and reads no screen (W5.12).
+// - TestPopupBackdropFollowsContent (W5.12): content changed behind an open ComboBox list shows through its blur in the same
+//   frame: the frame equals the frame of a view that opened the list over the changed content; nothing is captured.
+// - The W5.12 tests at the end (TestSurfaceBackdrop...): the blur of the view's own surface under region frames, across two
+//   disjoint panes (one pyramid), under High Contrast, under a W5.3 transform, its retained scratch and its bound.
 // - TestTransientSurfaceBackdropRetained: PaintTransientSurface keeps its clip and blurred capture.
 // - TestFx2PopupSurfaceGate: FX2's steady popup frames under Solid and Acrylic.
 // - TestPopupBlurRegionFramesEqualWholeFrames: Mica and Acrylic at 100 % and 150 %, a region frame over a blurred popup equals
@@ -28,10 +31,15 @@
 #include "Support.Tests.FrameVerifier.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <dwmapi.h>
 #include <format>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace PopupSurfaceTests
 {
@@ -94,7 +102,11 @@ public:
     DxUi::PopupShadowTarget shadowTarget = DxUi::PopupShadowTarget::OverContent;
     uint32_t captureSeed                 = 1u;
     bool clipWithLayer                   = false;
+    // W5.12: blur the view's own surface instead of a capture, and optionally draw a second surface (a second pane).
+    bool liveBackdrop = false;
+    std::optional<D2D1_RECT_F> secondRect;
     mutable DxUi::PopupSurfaceCache cache;
+    mutable DxUi::PopupSurfaceCache secondCache;
 
     void Paint(DxUi::ControlHost& host) const override
     {
@@ -111,7 +123,7 @@ public:
                     dc->FillRectangle(D2D1::RectF(16.0f * s, 0.0f, 16.0f * s + 16.0f, static_cast<float>(kHeightDip)), brush);
             }
         }
-        ID2D1Bitmap1* const source = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f ? EnsureCapture(host, *dc) : nullptr;
+        ID2D1Bitmap1* const source = ! liveBackdrop && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f ? EnsureCapture(host, *dc) : nullptr;
         if (clipWithLayer)
         {
             dc->PushAxisAlignedClip(D2D1::RectF(88.0f, 56.0f, 200.0f, 160.0f), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -126,7 +138,10 @@ public:
                 dc->PopAxisAlignedClip();
             }
         });
-        DxUi::PaintPopupMaterialSurface(host, cache, source, rect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget);
+        DxUi::PaintPopupMaterialSurface(host, cache, source, rect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget, liveBackdrop);
+        if (secondRect)
+            DxUi::PaintPopupMaterialSurface(
+                host, secondCache, source, *secondRect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget, liveBackdrop);
     }
 
 private:
@@ -585,7 +600,7 @@ __declspec(noinline) inline void TestComboBoxPopupSurface(GraphicsFixture& gpu)
             const std::vector<uint8_t> first  = combo.Frame(false);
             WorkCounters work{};
             const std::vector<uint8_t> steady = combo.Frame(false, &work);
-            // The embedded ComboBox captures the screen at open; a blurred list draws its shadow from its bitmap.
+            // A blurred list blurs the view's own surface while it paints (W5.12) and draws its shadow from its bitmap.
             RequireSteady(work, material == DxUi::OverlayMaterial::Solid ? 2u : 0u, context);
             if (material == DxUi::OverlayMaterial::Solid)
             {
@@ -611,7 +626,9 @@ __declspec(noinline) inline void TestComboBoxPopupSurface(GraphicsFixture& gpu)
                  "releases it\n";
 }
 
-__declspec(noinline) inline void TestOpenComboBoxRecreatesItsCaptureBitmapAtNewDpi(GraphicsFixture& gpu)
+// Before W5.12 the open list held a screen capture that a DPI change remade. The list now blurs the view's own surface: the
+// DPI change keeps the popup and the context and reads no screen.
+__declspec(noinline) inline void TestOpenComboBoxDpiChangeCapturesNothing(GraphicsFixture& gpu)
 {
     ComboView combo(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 96u);
     static_cast<void>(combo.Frame(true));
@@ -620,37 +637,51 @@ __declspec(noinline) inline void TestOpenComboBoxRecreatesItsCaptureBitmapAtNewD
     auto& host           = combo.view.Controls();
     const auto* const dc = host.GetDeviceContext();
     host.Invalidate();
-    // With paint-time popup retention disabled and the pixel dimensions unchanged, the capture is the only bitmap to remake.
     const UncachedScope uncached(true);
-    const WorkCounterScope work;
+    const WorkCounterScope scope;
     Hr(combo.view.Prepare(combo.WidthPx(), 360u, 144.0f), "change the DPI of an open ComboBox popup");
+    const WorkCounters work = scope.Delta();
     Check(combo.combo->IsPopupOpen() && host.GetDeviceContext() == dc, "the popup and the context survive the DPI change");
-    Check(work.Delta().resources.bitmap.created == 1u, "the same-device DPI change recreates the source capture bitmap once");
+    Check(work.popups.backdropCaptures == 0u && work.popups.backdropSurfaceBlurs != 0u,
+          "W5.12: the DPI change reads no screen; the list blurs the view's surface again");
+    std::cout << "PASS open ComboBox DPI change: no capture, " << work.popups.backdropSurfaceBlurs << " surface blur(s)\n";
 }
 
-// The backdrop is the content captured when the popup opened: content that changes behind an open popup is not captured
-// again, the blur is not made again and nothing is remade, until W5.12 replaces the capture.
-__declspec(noinline) inline void TestPopupBackdropDoesNotFollowContent(GraphicsFixture& gpu)
+// W5.12, developer clause: content that changes behind an open in-window list shows through its blur in the frame that shows
+// the change, with no picture kept from the open. The frame equals the frame of a second view whose list opened over the
+// changed content.
+__declspec(noinline) inline void TestPopupBackdropFollowsContent(GraphicsFixture& gpu)
 {
+    constexpr std::wstring_view kChanged = L"Different content behind the open popup, drawn after it opened";
     for (const DxUi::OverlayMaterial material : {DxUi::OverlayMaterial::Mica, DxUi::OverlayMaterial::Acrylic})
-    {
-        ComboView combo(gpu.device.get(), material, 96u);
-        static_cast<void>(combo.Frame(false));
-        static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
-        static_cast<void>(combo.Frame(false));
-        uint64_t bytesBefore       = 0u;
-        const size_t entriesBefore = ComboRowEntries(combo.view.Controls(), &bytesBefore);
-        combo.label->SetText(L"Different content behind the open popup, drawn after it opened");
-        WorkCounters work{};
-        static_cast<void>(combo.Frame(false, &work));
-        uint64_t bytesAfter       = 0u;
-        const size_t entriesAfter = ComboRowEntries(combo.view.Controls(), &bytesAfter);
-        Check(work.popups.backdropCaptures == 0u && work.popups.backdropBlurPasses == 0u && work.resources.bitmap.created == 0u &&
-                  work.resources.effect.created == 0u && entriesAfter == entriesBefore && bytesAfter == bytesBefore,
-              "content changed behind an open popup is not captured or blurred again: the backdrop stays the content at open");
-    }
-    std::cout << "PASS popup backdrop: content changed behind an open popup leaves its backdrop as captured at open (no capture, blur or "
-                 "bitmap made)\n";
+        for (const UINT dpi : {96u, 144u})
+        {
+            const std::string context = std::format("{} at {} DPI", MaterialName(material), dpi);
+            ComboView combo(gpu.device.get(), material, dpi);
+            static_cast<void>(combo.Frame(false));
+            static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+            const std::vector<uint8_t> atOpen = combo.Frame(false);
+            combo.label->SetText(std::wstring(kChanged));
+            WorkCounters work{};
+            const std::vector<uint8_t> changed = combo.Frame(false, &work);
+
+            ComboView fresh(gpu.device.get(), material, dpi);
+            fresh.label->SetText(std::wstring(kChanged));
+            static_cast<void>(fresh.Frame(false));
+            static_cast<void>(fresh.combo->OnKeyDown(fresh.view.Controls(), VK_F4, 0u));
+            const std::vector<uint8_t> reference = fresh.Frame(false);
+
+            Check(Difference(atOpen, changed, combo.WidthPx()).pixels != 0u, "the change behind the list changes the frame");
+            const PixelDifference difference = Difference(reference, changed, combo.WidthPx());
+            if (difference.pixels != 0u)
+                std::cerr << std::format("  content behind an open list, {}: {}\n", context, Describe(difference));
+            Check(difference.pixels == 0u, "W5.12: the frame after the change equals a list opened over the changed content");
+            Check(work.popups.backdropCaptures == 0u && work.popups.backdropBlurPasses == 0u && work.popups.backdropPyramidBuilds == 1u &&
+                      work.popups.backdropSurfaceBlurs == 1u && work.resources.bitmap.created == 0u,
+                  "W5.12: the frame reads no screen, builds one pyramid, blurs the list once and makes no bitmap");
+        }
+    std::cout << "PASS popup backdrop follows content: the change shows through the list in the same frame (Mica and Acrylic, 96 and 144 "
+                 "DPI; no capture, one pyramid, no bitmap made)\n";
 }
 
 #pragma warning(push)
@@ -661,7 +692,7 @@ public:
     void Paint(DxUi::ControlHost& host) const override
     {
         auto* const context = host.GetDeviceContext();
-        if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(0.2f, 0.5f, 0.3f, 1.0f)))
+        if (auto* const brush = fillBackground ? host.GetSolidBrush(D2D1::ColorF(0.2f, 0.5f, 0.3f, 1.0f)) : nullptr)
             context->FillRectangle(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f), brush);
         if (clipSurface)
             context->PushAxisAlignedClip(D2D1::RectF(80.0f, 55.0f, 225.0f, 125.0f), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -677,8 +708,9 @@ public:
         DxUi::PaintTransientSurface(host, D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f), DxUi::TransientSurfaceOptions{.backdrop = &backdrop});
     }
     mutable DxUi::TransientSurfaceBackdrop backdrop;
-    bool clipSurface   = false;
-    bool verifySurface = false;
+    bool clipSurface    = false;
+    bool verifySurface  = false;
+    bool fillBackground = true; // false: the content under the surface is the controls painted before it (W5.12)
 };
 #pragma warning(pop)
 
@@ -794,6 +826,7 @@ inline void CheckFx2SteadyFrames(GraphicsFixture& gpu, DxUi::OverlayMaterial mat
     Hr(instance.Create(gpu.device.get(), variant), "FX2 popup surface gate build");
     instance.View().Controls().SetTheme(MakeTheme(material, true));
     uint64_t steadyFrames = 0u, shadowPasses = 0u, maximumShadowPasses = 0u, blurPasses = 0u, effects = 0u;
+    uint64_t captures = 0u, pyramids = 0u, maximumPyramids = 0u; // every step of every phase (W5.12)
     for (size_t phase = 0u; phase < definition.phases.size(); ++phase)
         for (size_t step = 0u; step < definition.phases[phase].steps; ++step)
         {
@@ -801,6 +834,9 @@ inline void CheckFx2SteadyFrames(GraphicsFixture& gpu, DxUi::OverlayMaterial mat
             instance.Step(phase, step);
             Hr(instance.Frame(gpu), "FX2 popup surface gate frame");
             const WorkCounters work = scope.Delta();
+            captures += work.popups.backdropCaptures;
+            pyramids += work.popups.backdropPyramidBuilds;
+            maximumPyramids = (std::max)(maximumPyramids, work.popups.backdropPyramidBuilds);
             if (phase != Fx2::kHover && phase != Fx2::kFitHover)
                 continue;
             const auto& r = work.resources;
@@ -815,6 +851,10 @@ inline void CheckFx2SteadyFrames(GraphicsFixture& gpu, DxUi::OverlayMaterial mat
     Check(steadyFrames == Fx2::kHoverMoves + Fx2::kFitHoverMoves, "every FX2 hover step is a steady popup frame");
     Check(effects == 0u && blurPasses == 0u, "an FX2 steady popup frame makes no effect and runs no blur");
     Check(maximumShadowPasses <= 2u, "an FX2 steady popup frame runs at most the list's two shadow passes");
+    Check(captures == 0u, "W5.12 gate: FX2 reads no screen (0 GDI captures)");
+    Check(maximumPyramids <= 1u, "W5.12 gate: an FX2 frame builds at most one pyramid");
+    std::cout << std::format(
+        "  FX2 {}: {} GDI captures, {} pyramid builds (max {} per frame) over every step\n", MaterialName(material), captures, pyramids, maximumPyramids);
     std::cout << std::format("  FX2 {}: {} steady popup frames: 0 command-list/layer/geometry/stop creations, {} effects made, {} blur passes, {} shadow "
                              "passes (max {} per frame)\n",
                              MaterialName(material),
@@ -871,9 +911,10 @@ public:
                                                         DxUi::OverlayMaterial material,
                                                         UINT dpi,
                                                         bool perPaint,
-                                                        D2D1_RECT_F markerDip = D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f),
-                                                        D2D1_SIZE_U viewDip   = D2D1::SizeU(kWidthDip, kHeightDip),
-                                                        WorkCounters* work    = nullptr)
+                                                        D2D1_RECT_F markerDip                                 = D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f),
+                                                        D2D1_SIZE_U viewDip                                   = D2D1::SizeU(kWidthDip, kHeightDip),
+                                                        WorkCounters* work                                    = nullptr,
+                                                        void (*configure)(PopupSurfaceProbe&, DxUi::Control&) = nullptr)
 {
     DxUi::EmbeddedHost view;
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
@@ -888,6 +929,8 @@ public:
     probe->inner.shadowTarget = DxUi::PopupShadowTarget::OverContent;
     auto* marker              = root->AddChild<RegionMarker>();
     marker->SetBounds(markerDip);
+    if (configure)
+        configure(probe->inner, *probe);
     view.Controls().SetRoot(std::move(root));
     const UINT widthPx  = static_cast<UINT>(MulDiv(static_cast<int>(viewDip.width), static_cast<int>(dpi), 96));
     const UINT heightPx = static_cast<UINT>(MulDiv(static_cast<int>(viewDip.height), static_cast<int>(dpi), 96));
@@ -997,6 +1040,351 @@ __declspec(noinline) inline void TestPerPaintBlurRegionEvidence(GraphicsFixture&
     std::cout << "PASS per-paint blur region evidence recorded\n";
 }
 
+// --- W5.12: overlay backdrops over the view's own surface ---
+
+inline void LiveBackdrop(PopupSurfaceProbe& probe, DxUi::Control&)
+{
+    probe.liveBackdrop = true;
+}
+
+// Developer clause: a frame that repaints only a region under (or beside) a blurred surface equals the whole frame. The
+// paint-region verifier stays on: its reference paint of every region frame must agree too.
+__declspec(noinline) inline void TestSurfaceBackdropRegionFramesEqualWholeFrames(GraphicsFixture& gpu)
+{
+    const FrameVerifier::Totals before = FrameVerifier::Read();
+    size_t regions = 0u, grown = 0u;
+    for (const DxUi::OverlayMaterial material : {DxUi::OverlayMaterial::Mica, DxUi::OverlayMaterial::Acrylic})
+        for (const UINT dpi : {96u, 144u})
+            for (const D2D1_RECT_F marker : {D2D1::RectF(230.0f, 20.0f, 270.0f, 60.0f),    // over the surface's corner
+                                             D2D1::RectF(100.0f, 100.0f, 140.0f, 140.0f),  // inside the surface
+                                             D2D1::RectF(520.0f, 390.0f, 560.0f, 430.0f)}) // far from it
+            {
+                WorkCounters work{};
+                const PixelDifference difference = RegionAgainstWhole(gpu, material, dpi, false, marker, D2D1::SizeU(640u, 520u), &work, &LiveBackdrop);
+                const std::string context =
+                    std::format("{} at {} DPI, region ({},{})-({},{})", MaterialName(material), dpi, marker.left, marker.top, marker.right, marker.bottom);
+                std::cout << std::format("  surface backdrop region frame, {}: {} region rect(s), full {}, {} pyramid build(s), {} blur(s), {}\n",
+                                         context,
+                                         work.frame.paintRegionRects,
+                                         work.frame.paintRegionFull,
+                                         work.popups.backdropPyramidBuilds,
+                                         work.popups.backdropSurfaceBlurs,
+                                         Describe(difference));
+                Check(work.popups.backdropCaptures == 0u, "W5.12: a region frame reads no screen");
+                Check(work.popups.backdropPyramidBuilds <= 1u, "W5.12: a region frame builds at most one pyramid");
+                Check(difference.pixels == 0u, "W5.12: a region frame under a blurred surface equals the whole frame");
+                if (work.frame.paintRegionRects != 0u && work.frame.paintRegionFull == 0u)
+                    ++regions;
+                if (work.popups.backdropSurfaceBlurs != 0u)
+                    ++grown;
+            }
+    const FrameVerifier::Totals after = FrameVerifier::Read();
+    Check(after.mismatches == before.mismatches, "W5.12: the paint-region verifier finds no mismatch over a blurred surface");
+    Check(regions != 0u && grown != 0u, "W5.12: the cases include region frames and frames that blur the surface");
+    std::cout << std::format("PASS surface backdrop region frames equal whole frames (12 cases: {} partial region frames, {} with a blur); "
+                             "verifier {} frames, {} mismatches\n",
+                             regions,
+                             grown,
+                             after.verified - before.verified,
+                             after.mismatches - before.mismatches);
+}
+
+// The plan's gate: at most one pyramid build per frame across disjoint panes. Two panes, the second outside what the first
+// drew and its shadow: one build, two blurs. A pane over an earlier pane must read what that pane drew: recorded, not gated.
+__declspec(noinline) inline void TestSurfaceBackdropDisjointPanesBuildOnePyramid(GraphicsFixture& gpu)
+{
+    for (const bool overlapping : {false, true})
+        for (const UINT dpi : {96u, 144u})
+        {
+            DxUi::EmbeddedHost view;
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "two panes graphics");
+            Hr(view.Attach(std::move(graphics), StoppedTestClock()), "two panes view");
+            const DxUi::ThemePalette theme = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
+            view.Controls().SetTheme(theme);
+            auto root   = std::make_unique<DxUi::Panel>();
+            auto* probe = root->AddChild<PopupSurfaceProbe>();
+            probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 900.0f, 700.0f));
+            probe->material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
+            probe->liveBackdrop = true;
+            // Acrylic's 40 DIP deviation reads about 136 DIP around a pane: the disjoint pane's read extent stays clear of the first.
+            probe->secondRect = overlapping ? D2D1::RectF(200.0f, 150.0f, 440.0f, 350.0f) : D2D1::RectF(480.0f, 400.0f, 700.0f, 600.0f);
+            view.Controls().SetRoot(std::move(root));
+            const UINT widthPx  = static_cast<UINT>(MulDiv(900, static_cast<int>(dpi), 96));
+            const UINT heightPx = static_cast<UINT>(MulDiv(700, static_cast<int>(dpi), 96));
+            WorkCounterScope firstScope;
+            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes first frame");
+            const uint64_t firstBuilds = firstScope.Delta().popups.backdropPyramidBuilds;
+            if (! overlapping)
+                Check(firstBuilds == 1u, "W5.12 gate: the first frame of two disjoint panes builds one pyramid too");
+            view.Controls().Invalidate();
+            const WorkCounterScope scope;
+            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes frame");
+            const WorkCounters work = scope.Delta();
+            std::cout << std::format("  two {} panes at {} DPI: {} pyramid build(s) of {} pixels, {} blur(s), {} bitmaps made\n",
+                                     overlapping ? "overlapping" : "disjoint",
+                                     dpi,
+                                     work.popups.backdropPyramidBuilds,
+                                     work.popups.backdropPyramidPixels,
+                                     work.popups.backdropSurfaceBlurs,
+                                     work.resources.bitmap.created);
+            Check(work.popups.backdropSurfaceBlurs == 2u && work.popups.backdropCaptures == 0u, "W5.12: both panes blur the surface; nothing is captured");
+            if (! overlapping)
+                Check(work.popups.backdropPyramidBuilds == 1u, "W5.12 gate: disjoint panes share one pyramid build per frame");
+            else
+                Check(work.popups.backdropPyramidBuilds == 2u, "W5.12: a pane over an earlier pane builds again to read what it drew");
+            Check(work.resources.bitmap.created == 0u && work.resources.effect.created == 0u && work.resources.deviceContext.created == 0u,
+                  "W5.12: a steady frame reuses the retained scratch, effects and context");
+            view.Detach();
+        }
+    std::cout << "PASS surface backdrop: disjoint panes build one pyramid per frame; overlapping panes build again (recorded)\n";
+}
+
+// High Contrast: the solid themed fill, no blur, no pyramid.
+__declspec(noinline) inline void TestSurfaceBackdropHighContrast(GraphicsFixture& gpu)
+{
+    std::array<std::vector<uint8_t>, 2u> frames;
+    for (size_t index = 0u; index < frames.size(); ++index)
+    {
+        const DxUi::OverlayMaterial material = index == 0u ? DxUi::OverlayMaterial::Acrylic : DxUi::OverlayMaterial::Solid;
+        ComboView combo(gpu.device.get(), material, 96u);
+        DxUi::ThemePalette theme = combo.view.Controls().GetTheme();
+        theme.highContrast       = true;
+        combo.view.Controls().SetTheme(theme);
+        static_cast<void>(combo.Frame(false));
+        static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+        WorkCounters work{};
+        frames[index] = combo.Frame(false, &work);
+        Check(work.popups.backdropPyramidBuilds == 0u && work.popups.backdropSurfaceBlurs == 0u && work.popups.backdropCaptures == 0u &&
+                  work.popups.backdropBlurPasses == 0u,
+              "W5.12: under High Contrast the list draws no blur");
+    }
+    Check(Difference(frames[0], frames[1], 400u).pixels == 0u, "W5.12: under High Contrast an Acrylic list draws the Solid list's pixels");
+    std::cout << "PASS surface backdrop under High Contrast: no pyramid, no blur, the Solid pixels\n";
+}
+
+// W5.3: the list follows its ComboBox's render transform (scaled and moved); its blur reads the surface where the list is.
+__declspec(noinline) inline void TestSurfaceBackdropUnderTransform(GraphicsFixture& gpu)
+{
+    constexpr std::wstring_view kChanged = L"Changed content behind a transformed list";
+    const D2D1_MATRIX_3X2_F transform    = D2D1::Matrix3x2F::Scale(1.25f, 1.25f) * D2D1::Matrix3x2F::Translation(-6.0f, 10.0f);
+    const auto open                      = [&](ComboView& combo, bool changed)
+    {
+        combo.combo->SetRenderTransform(transform);
+        if (changed)
+            combo.label->SetText(std::wstring(kChanged));
+        static_cast<void>(combo.Frame(false));
+        static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+        return combo.Frame(false);
+    };
+    ComboView combo(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 144u);
+    static_cast<void>(open(combo, false));
+    combo.label->SetText(std::wstring(kChanged));
+    WorkCounters work{};
+    const std::vector<uint8_t> changed = combo.Frame(false, &work);
+    ComboView fresh(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 144u);
+    const std::vector<uint8_t> reference = open(fresh, true);
+    const PixelDifference difference     = Difference(reference, changed, combo.WidthPx());
+    if (difference.pixels != 0u)
+        std::cerr << "  transformed list: " << Describe(difference) << "\n";
+    Check(work.popups.backdropPyramidBuilds == 1u && work.popups.backdropSurfaceBlurs == 1u, "W5.12: a transformed list blurs the surface once");
+    Check(difference.pixels == 0u, "W5.12: a transformed list shows the changed content behind it in the same frame");
+    std::cout << "PASS surface backdrop under a W5.3 transform: the change behind the list shows in the same frame\n";
+}
+
+[[nodiscard]] inline size_t SurfaceBackdropRow(DxUi::ControlHost& host, uint64_t* bytes = nullptr)
+{
+    std::vector<DxUi::RetainedCacheCount> counts;
+    DxUi::RetainedCacheAccess::Count(host, counts);
+    for (const DxUi::RetainedCacheCount& count : counts)
+        if (count.name == "ControlHost._surfaceBackdropCache")
+        {
+            if (bytes)
+                *bytes = count.residentBytes;
+            return count.entries;
+        }
+    Check(false, "the registry has the surface backdrop row");
+    return 0u;
+}
+
+// The retained scratch: counted while a list is open, within its bound, dropped by the registry, released two frames after
+// the list closes (the first whole frame without a pane notes it; the next releases).
+__declspec(noinline) inline void TestSurfaceBackdropScratchBound(GraphicsFixture& gpu)
+{
+    constexpr uint64_t kBound = DxUi::SurfaceBackdropCache::kMaxCopyBytes * 7u / 3u;
+    for (const UINT dpi : kDpis)
+    {
+        ComboView combo(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, dpi);
+        static_cast<void>(combo.Frame(false));
+        Check(SurfaceBackdropRow(combo.view.Controls()) == 0u, "no scratch before a blurred surface paints");
+        static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+        const std::vector<uint8_t> open = combo.Frame(false);
+        uint64_t bytes                  = 0u;
+        const size_t entries            = SurfaceBackdropRow(combo.view.Controls(), &bytes);
+        std::cout << std::format("  surface backdrop scratch at {} DPI: {} entries, {} bytes (bound {})\n", dpi, entries, bytes, kBound);
+        Check(entries != 0u && bytes != 0u && bytes <= kBound, "W5.12: the open list's scratch is counted and within its bound");
+        combo.view.Controls().DebugDropRetainedStateForTest();
+        Check(SurfaceBackdropRow(combo.view.Controls()) == 0u, "the registry drops the scratch");
+        RequireSame(open, combo.Frame(false), std::format("surface backdrop at {} DPI, after the registry drop", dpi));
+        static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_ESCAPE, 0u));
+        static_cast<void>(combo.Frame(false));
+        static_cast<void>(combo.Frame(false));
+        Check(SurfaceBackdropRow(combo.view.Controls()) == 0u, "W5.12: the scratch is released after the list closes");
+    }
+    std::cout << "PASS surface backdrop scratch: counted, bounded, dropped by the registry, released after the list closes\n";
+}
+
+// A PaintTransientSurface backdrop without a capture blurs the view's surface, and follows the content under it.
+__declspec(noinline) inline void TestTransientSurfaceBlursViewSurface(GraphicsFixture& gpu)
+{
+    DxUi::EmbeddedHost view;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "transient live graphics");
+    Hr(view.Attach(std::move(graphics), StoppedTestClock()), "transient live view");
+    view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+    auto root                   = std::make_unique<DxUi::Panel>();
+    auto* label                 = root->AddChild<DxUi::Label>(L"Content under the transient surface");
+    TransientProbe* const probe = root->AddChild<TransientProbe>();
+    label->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f)); // under the surface (40,30)-(280,150)
+    probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    probe->fillBackground = false;
+    view.Controls().SetRoot(std::move(root));
+    WorkCounters work{};
+    const auto frame = [&]()
+    {
+        view.Controls().Invalidate();
+        const WorkCounterScope scope;
+        Hr(view.Prepare(320u, 200u, 96.0f), "transient live frame");
+        work = scope.Delta();
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "transient live read");
+        return std::move(surface.bgraPixels);
+    };
+    static_cast<void>(frame());
+    const std::vector<uint8_t> first = frame();
+    Check(work.popups.backdropSurfaceBlurs == 1u && work.popups.backdropCaptures == 0u && ! probe->backdrop.HasCapture(),
+          "W5.12: a transient surface without a capture blurs the view's surface");
+    label->SetText(L"Different content under the transient surface");
+    const std::vector<uint8_t> second = frame();
+    Check(Difference(first, second, 320u).pixels != 0u && work.popups.backdropPyramidBuilds == 1u,
+          "W5.12: the transient surface's blur follows the content under it");
+    view.Detach();
+    std::cout << "PASS transient surface without a capture blurs the view's surface and follows its content\n";
+}
+
+// What a menu popup window is given (W5.12), read back from DWM on a hidden, never shown window: no focus, nothing on screen.
+__declspec(noinline) inline void TestPopupWindowSystemBackdrop()
+{
+    wil::unique_hwnd window(
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 120, 80, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+    Check(window != nullptr, "a hidden popup window for the system backdrop test");
+    const bool applied                   = DxUi::ApplyPopupWindowSystemBackdrop(window.get());
+    DWM_SYSTEMBACKDROP_TYPE backdropType = DWMSBT_AUTO;
+    DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_DEFAULT;
+    const HRESULT typeRead               = DwmGetWindowAttribute(window.get(), DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, sizeof(backdropType));
+    const HRESULT cornersRead            = DwmGetWindowAttribute(window.get(), DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    std::cout << std::format("  popup window system backdrop: applied {}, type read 0x{:08X} = {}, corners read 0x{:08X} = {}\n",
+                             applied,
+                             static_cast<uint32_t>(typeRead),
+                             static_cast<int>(backdropType),
+                             static_cast<uint32_t>(cornersRead),
+                             static_cast<int>(corners));
+    Check(applied && SUCCEEDED(typeRead) && backdropType == DWMSBT_TRANSIENTWINDOW,
+          "W5.12: a menu popup window takes DWM's transient backdrop (DWMSBT_TRANSIENTWINDOW)");
+    Check(SUCCEEDED(cornersRead) && corners == DWMWCP_ROUNDSMALL, "W5.12: DWM rounds the popup window's corners (DWMWCP_ROUNDSMALL)");
+    std::cout << "PASS popup window system backdrop (hidden window, read back from DWM)\n";
+}
+
+// W5.12 receipt, not a gate: the GPU time of a frame with an open ComboBox list under Acrylic (the pyramid, the pane's blur
+// and its draw) against the same frame under Solid, by D3D11 timestamps around Prepare (the method of Embedded.Tests.
+// FrameTiming.h). Run alone: DxUi.EmbeddedTests.exe --measure-surface-backdrop Hardware|Warp. Whole frames, 400 by 360 DIP.
+inline int MeasureSurfaceBackdrop(bool hardware)
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(! hardware), "surface backdrop measurement device");
+    {
+        wil::com_ptr_nothrow<IDXGIDevice> dxgi;
+        wil::com_ptr_nothrow<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC description{};
+        if (SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(dxgi.put()))) && SUCCEEDED(dxgi->GetAdapter(adapter.put())) &&
+            SUCCEEDED(adapter->GetDesc(&description)))
+            std::wcout << L"adapter: " << description.Description << L"\n";
+    }
+    constexpr size_t kWarmup = 20u, kFrames = 200u;
+    const auto percentile = [](std::vector<double> values, double p)
+    {
+        std::sort(values.begin(), values.end());
+        return values[static_cast<size_t>(p * static_cast<double>(values.size() - 1u))];
+    };
+    for (const UINT dpi : kDpis)
+    {
+        std::array<double, 2u> medians{};
+        for (size_t index = 0u; index < 2u; ++index)
+        {
+            const DxUi::OverlayMaterial material = index == 0u ? DxUi::OverlayMaterial::Solid : DxUi::OverlayMaterial::Acrylic;
+            ComboView combo(gpu.device.get(), material, dpi);
+            static_cast<void>(combo.Frame(false));
+            static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+            const UINT heightPx = static_cast<UINT>(MulDiv(360, static_cast<int>(dpi), 96));
+            wil::com_ptr_nothrow<ID3D11Query> disjoint, begin, end;
+            D3D11_QUERY_DESC query{D3D11_QUERY_TIMESTAMP_DISJOINT, 0u};
+            Hr(gpu.device->CreateQuery(&query, disjoint.put()), "disjoint query");
+            query.Query = D3D11_QUERY_TIMESTAMP;
+            Hr(gpu.device->CreateQuery(&query, begin.put()), "begin timestamp");
+            Hr(gpu.device->CreateQuery(&query, end.put()), "end timestamp");
+            std::vector<double> gpuUs, cpuUs;
+            uint64_t pixels = 0u, builds = 0u;
+            for (size_t frame = 0u; frame < kWarmup + kFrames; ++frame)
+            {
+                combo.view.Controls().Invalidate();
+                const WorkCounterScope scope;
+                gpu.context->Begin(disjoint.get());
+                gpu.context->End(begin.get());
+                const auto start = std::chrono::steady_clock::now();
+                Hr(combo.view.Prepare(combo.WidthPx(), heightPx, static_cast<float>(dpi)), "surface backdrop measured frame");
+                const double cpu = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+                gpu.context->End(end.get());
+                gpu.context->End(disjoint.get());
+                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT data{};
+                while (gpu.context->GetData(disjoint.get(), &data, sizeof(data), 0u) == S_FALSE)
+                    static_cast<void>(SwitchToThread());
+                UINT64 t0 = 0u, t1 = 0u;
+                while (gpu.context->GetData(begin.get(), &t0, sizeof(t0), 0u) == S_FALSE)
+                    static_cast<void>(SwitchToThread());
+                while (gpu.context->GetData(end.get(), &t1, sizeof(t1), 0u) == S_FALSE)
+                    static_cast<void>(SwitchToThread());
+                const WorkCounters work = scope.Delta();
+                if (frame < kWarmup || data.Disjoint || data.Frequency == 0u)
+                    continue;
+                gpuUs.push_back(static_cast<double>(t1 - t0) * 1.0e6 / static_cast<double>(data.Frequency));
+                cpuUs.push_back(cpu);
+                pixels += work.popups.backdropPyramidPixels;
+                builds += work.popups.backdropPyramidBuilds;
+            }
+            Check(! gpuUs.empty(), "surface backdrop measurement has GPU samples");
+            medians[index]         = percentile(gpuUs, 0.5);
+            const double gpuP90    = percentile(gpuUs, 0.9);
+            const double cpuMedian = percentile(cpuUs, 0.5);
+            const std::string line =
+                std::format("{} DPI {}: {} frames, GPU median {:.1f} us p90 {:.1f} us, CPU (Prepare) median {:.1f} us; {:.2f} pyramid builds "
+                            "and {} copied pixels per frame\n",
+                            dpi,
+                            MaterialName(material),
+                            gpuUs.size(),
+                            medians[index],
+                            gpuP90,
+                            cpuMedian,
+                            static_cast<double>(builds) / static_cast<double>(gpuUs.size()),
+                            pixels / gpuUs.size());
+            std::cout << line;
+        }
+        const std::string difference =
+            std::format("{} DPI: Acrylic minus Solid GPU median {:.1f} us (pyramid, blur and draw of one list)\n", dpi, medians[1] - medians[0]);
+        std::cout << difference;
+    }
+    return 0;
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     std::cout << std::unitbuf; // a fail-fast loses buffered output
@@ -1006,12 +1394,19 @@ inline void Run(GraphicsFixture& gpu)
     TestPopupShadowRebakesWhenOnlyTheTargetGrows(gpu);
     TestPopupSurfacesInsideClipAndLayer(gpu);
     TestComboBoxPopupSurface(gpu);
-    TestOpenComboBoxRecreatesItsCaptureBitmapAtNewDpi(gpu);
-    TestPopupBackdropDoesNotFollowContent(gpu);
+    TestOpenComboBoxDpiChangeCapturesNothing(gpu);
+    TestPopupBackdropFollowsContent(gpu);
     TestTransientSurfaceBackdropRetained(gpu);
     TestFx2PopupSurfaceGate(gpu);
     TestPopupBlurRegionFramesEqualWholeFrames(gpu);
     TestSolidShadowRegionFramesEqualWholeFrames(gpu);
     TestPerPaintBlurRegionEvidence(gpu);
+    TestSurfaceBackdropRegionFramesEqualWholeFrames(gpu);
+    TestSurfaceBackdropDisjointPanesBuildOnePyramid(gpu);
+    TestSurfaceBackdropHighContrast(gpu);
+    TestSurfaceBackdropUnderTransform(gpu);
+    TestSurfaceBackdropScratchBound(gpu);
+    TestTransientSurfaceBlursViewSurface(gpu);
+    TestPopupWindowSystemBackdrop();
 }
 } // namespace PopupSurfaceTests

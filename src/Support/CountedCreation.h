@@ -109,7 +109,8 @@ template <typename Receiver, typename... Args> void CountedDrawText(Receiver&& r
     receiver->DrawTextW(args...);
 }
 
-// A synchronous GDI capture of the screen behind a popup.
+// A synchronous GDI capture of the screen. The library makes none since W5.12 (A12); the counter and the matcher stay, so a
+// capture that came back would be counted and seen.
 [[nodiscard]] inline BOOL CountedBitBlt(HDC destination, int x, int y, int width, int height, HDC source, int sourceX, int sourceY, DWORD operation) noexcept
 {
     auto& popups = Detail::Work().popups;

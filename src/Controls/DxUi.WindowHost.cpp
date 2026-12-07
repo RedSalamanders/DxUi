@@ -2469,6 +2469,31 @@ bool ControlHost::SetSystemBackdrop(BackdropType type) noexcept
     return SUCCEEDED(hr);
 }
 
+bool ApplyPopupWindowSystemBackdrop(HWND hwnd) noexcept
+{
+    if (! hwnd)
+        return false;
+    // W5.12 (A1, A12): the DWM transient backdrop (Desktop Acrylic) behind the whole popup window, unconditionally on the
+    // supported baseline; DWM draws the small rounded corners, the border and the shadow around the tight window. The frame is
+    // extended over the whole client area (a "sheet of glass"), so nothing of the window's own covers the backdrop where the
+    // popup's composition content is transparent.
+    const DWM_SYSTEMBACKDROP_TYPE backdrop     = DWMSBT_TRANSIENTWINDOW;
+    const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUNDSMALL;
+    const MARGINS sheet{-1, -1, -1, -1};
+    const HRESULT backdropResult = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+    const HRESULT cornersResult  = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    const HRESULT frameResult    = DwmExtendFrameIntoClientArea(hwnd, &sheet);
+    if (FAILED(backdropResult) || FAILED(cornersResult) || FAILED(frameResult))
+    {
+        Debug::Warning(L"DxUi::ApplyPopupWindowSystemBackdrop: hwnd=0x{:X} backdrop=0x{:08X} corners=0x{:08X} frame=0x{:08X}",
+                       reinterpret_cast<uintptr_t>(hwnd),
+                       static_cast<uint32_t>(backdropResult),
+                       static_cast<uint32_t>(cornersResult),
+                       static_cast<uint32_t>(frameResult));
+    }
+    return SUCCEEDED(backdropResult);
+}
+
 #if DXUI_ENABLE_DIAGNOSTICS
 D2D1_RECT_F ControlHost::DebugGetTooltipBoundsDip() const noexcept
 {
@@ -7571,6 +7596,7 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
     ReleaseBrushes();
     _brushFailureLogKeys.clear();
     _fallbackBrush.reset();
+    SurfaceBackdropAccess::Release(*this); // W5.12: the backdrop pyramid was made on this device
     _targetBitmap.reset();
     ReleaseFramePacerChain();
     _compositionContent = CompositionContent::None;

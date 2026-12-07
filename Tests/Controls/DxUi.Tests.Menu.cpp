@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -32,6 +33,8 @@
 #pragma warning(disable : 4746)
 #include <wrl/implements.h>
 #pragma warning(pop)
+
+#pragma comment(lib, "dwmapi.lib")
 
 // The resource probe is included after the owned menu fixture helpers below.
 
@@ -7931,51 +7934,21 @@ void TestMenuPopupCompositionHostUsesTransparentShadowMargins()
             return;
         }
 
+        // W5.12 (the test's name is kept for Specs/SourceImport/test-port.json): the window is the surface's tight bounds; DWM draws the border, the rounded
+        // corners and the shadow, so the window has no transparent shadow margin and no window region (which would cut DWM's own shadow).
         const double scale         = static_cast<double>(popupState.dpi) / 96.0;
         const UINT visibleWidthPx  = static_cast<UINT>((std::max)(1ll, std::llround(static_cast<double>(popupState.visibleWidthDip) * scale)));
         const UINT visibleHeightPx = static_cast<UINT>((std::max)(1ll, std::llround(static_cast<double>(popupState.visibleHeightDip) * scale)));
-        if (capture.widthPx <= visibleWidthPx || capture.heightPx <= visibleHeightPx)
+        if (capture.widthPx > visibleWidthPx + 1u || capture.heightPx > visibleHeightPx + 1u)
         {
-            driverFailure = "composition popup capture includes transparent window margins outside the visible menu surface";
+            driverFailure = "W5.12: the composition popup window is the menu surface's tight bounds, with no transparent shadow margin";
             return;
         }
 
-        const uint8_t topLeftAlpha       = GetCapturePixelAlpha(capture, 0u, 0u);
-        const uint8_t topRightAlpha      = GetCapturePixelAlpha(capture, capture.widthPx - 1u, 0u);
-        const uint8_t centerAlpha        = GetCapturePixelAlpha(capture, capture.widthPx / 2u, capture.heightPx / 2u);
-        const UINT visibleLeftPx         = static_cast<UINT>((std::max)(1ll, std::llround(10.0 * scale)));
-        const UINT visibleTopPx          = static_cast<UINT>((std::max)(1ll, std::llround(8.0 * scale)));
-        const UINT visibleCornerProbeX   = (std::min)(capture.widthPx - 1u, visibleLeftPx + 2u);
-        const UINT visibleCornerProbeY   = (std::min)(capture.heightPx - 1u, visibleTopPx + 2u);
-        const uint8_t visibleCornerAlpha = GetCapturePixelAlpha(capture, visibleCornerProbeX, visibleCornerProbeY);
-        if (topLeftAlpha > 8u || topRightAlpha > 8u)
-        {
-            driverFailure = "composition popup keeps outer window corners transparent";
-            return;
-        }
+        const uint8_t centerAlpha = GetCapturePixelAlpha(capture, capture.widthPx / 2u, capture.heightPx / 2u);
         if (centerAlpha < 32u)
         {
-            driverFailure = "composition popup keeps the menu surface itself visibly opaque inside the transparent window";
-            return;
-        }
-        if (visibleCornerAlpha < 64u)
-        {
-            driverFailure = "composition popup keeps a RoundSmall-style near-corner body pixel inside the visible menu surface instead of clipping too deeply";
-            return;
-        }
-
-        RECT popupRect{};
-        if (GetWindowRect(popupHwnd, &popupRect) == FALSE)
-        {
-            driverFailure = "composition popup exposes a valid window rectangle for region validation";
-            return;
-        }
-
-        const int popupWidthPx  = popupRect.right - popupRect.left;
-        const int popupHeightPx = popupRect.bottom - popupRect.top;
-        if (popupWidthPx <= 0 || popupHeightPx <= 0)
-        {
-            driverFailure = "composition popup keeps a positive-sized window rectangle";
+            driverFailure = "composition popup keeps the menu surface itself visibly opaque";
             return;
         }
 
@@ -7986,38 +7959,9 @@ void TestMenuPopupCompositionHostUsesTransparentShadowMargins()
             return;
         }
 
-        if (GetWindowRgn(popupHwnd, windowRegion.get()) == ERROR)
+        if (GetWindowRgn(popupHwnd, windowRegion.get()) != ERROR)
         {
-            driverFailure = "composition popup exposes a non-rectangular host window region";
-            return;
-        }
-
-        if (PtInRegion(windowRegion.get(), 0, 0) != FALSE || PtInRegion(windowRegion.get(), popupWidthPx - 1, 0) != FALSE)
-        {
-            driverFailure = "composition popup window region clips the top window corners";
-            return;
-        }
-
-        if (PtInRegion(windowRegion.get(), 1, popupHeightPx / 2) == FALSE || PtInRegion(windowRegion.get(), popupWidthPx - 2, popupHeightPx / 2) == FALSE ||
-            PtInRegion(windowRegion.get(), popupWidthPx / 2, 1) == FALSE)
-        {
-            driverFailure = "composition popup window region keeps the outer host margins available for the popup shadow";
-            return;
-        }
-
-        const int topShadowShoulderX = (std::max)(1, static_cast<int>(std::llround(3.0 * scale)));
-        const int topShadowShoulderY = (std::max)(1, static_cast<int>(std::llround(8.0 * scale)));
-        if (PtInRegion(windowRegion.get(), topShadowShoulderX, topShadowShoulderY) == FALSE ||
-            PtInRegion(windowRegion.get(), popupWidthPx - 1 - topShadowShoulderX, topShadowShoulderY) == FALSE)
-        {
-            driverFailure =
-                "composition popup window region preserves the thinner top shadow shoulder instead of over-rounding it to match the thicker bottom margin";
-            return;
-        }
-
-        if (PtInRegion(windowRegion.get(), popupWidthPx / 2, popupHeightPx / 2) == FALSE)
-        {
-            driverFailure = "composition popup window region still contains the menu body";
+            driverFailure = "W5.12: the composition popup sets no window region (DWM rounds its corners and draws its shadow)";
         }
     });
 
@@ -8262,9 +8206,13 @@ void TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials()
             return;
         }
 
-        if (popupState.usesSystemBackdrop)
+        // W5.12 inverted this test (its name is kept for Specs/SourceImport/test-port.json): a menu popup window takes DWM's
+        // transient backdrop whatever the material, and draws no blur of its own.
+        DWM_SYSTEMBACKDROP_TYPE backdropType = DWMSBT_AUTO;
+        if (! popupState.usesSystemBackdrop || popupState.usesAppBackdropBlur ||
+            FAILED(DwmGetWindowAttribute(popupHwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, sizeof(backdropType))) || backdropType != DWMSBT_TRANSIENTWINDOW)
         {
-            driverFailure = "app-rendered popup materials keep the popup HWND free of DWM system backdrops";
+            driverFailure = "W5.12: a menu popup window takes DWM's transient backdrop (DWMSBT_TRANSIENTWINDOW) and blurs nothing itself";
         }
     });
 
@@ -8670,10 +8618,12 @@ void TestMenuShadowMarginMouseUpLightDismissesAfterInitialRelease()
             return;
         }
 
-        PostMessageW(popupHwnd, WM_LBUTTONUP, 0, MAKELPARAM(1, 1));
+        // Since W5.12 the popup window is the surface's tight bounds (DWM draws the shadow outside it): the point that was in
+        // the transparent shadow margin is now just outside the window, as a captured mouse-up reports it.
+        PostMessageW(popupHwnd, WM_LBUTTONUP, 0, MAKELPARAM(static_cast<WORD>(-2), static_cast<WORD>(-2)));
         if (! WaitForWindowDestroyed(popupHwnd))
         {
-            driverFailure = "menu popup treats transparent shadow margins as outside the visible menu surface for light-dismiss";
+            driverFailure = "menu popup treats a mouse-up outside the visible menu surface as light-dismiss";
         }
     });
 

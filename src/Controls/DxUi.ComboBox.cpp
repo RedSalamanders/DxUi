@@ -156,59 +156,6 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
     return D2D1::ColorF(color.r, color.g, color.b, (std::clamp)(alpha, 0.0f, 1.0f));
 }
 
-[[nodiscard]] ID2D1Bitmap1* EnsureComboBoxBackdropBitmap(ControlHost& host,
-                                                         const WindowHostBitmapCapture& capture,
-                                                         wil::com_ptr<ID2D1Bitmap1>& cachedBitmap,
-                                                         wil::com_ptr<ID2D1Device>& cachedDevice) noexcept
-{
-    if (capture.widthPx == 0u || capture.heightPx == 0u || capture.bgraPixels.empty())
-    {
-        return nullptr;
-    }
-
-    ID2D1DeviceContext* const d2dContext = host.GetDeviceContext();
-    if (! d2dContext)
-    {
-        return nullptr;
-    }
-
-    wil::com_ptr<ID2D1Device> device;
-    d2dContext->GetDevice(device.put());
-    if (! device)
-    {
-        return nullptr;
-    }
-
-    float dpiX = 0.0f;
-    float dpiY = 0.0f;
-    d2dContext->GetDpi(&dpiX, &dpiY);
-    if (cachedBitmap && cachedDevice.get() == device.get())
-    {
-        float bitmapDpiX = 0.0f;
-        float bitmapDpiY = 0.0f;
-        cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
-        if (bitmapDpiX == dpiX && bitmapDpiY == dpiY)
-            return cachedBitmap.get();
-    }
-
-    const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
-
-    wil::com_ptr<ID2D1Bitmap1> bitmap;
-    const UINT32 pitch = static_cast<UINT32>(capture.widthPx * 4u);
-    const HRESULT hr =
-        CountedCreateBitmap(d2dContext, D2D1::SizeU(capture.widthPx, capture.heightPx), capture.bgraPixels.data(), pitch, &bitmapProperties, bitmap.put());
-    if (FAILED(hr) || ! bitmap)
-    {
-        Debug::Warning(L"DxUi::ComboBox: failed to create popup backdrop bitmap: 0x{:08X}", hr);
-        return nullptr;
-    }
-
-    cachedDevice = std::move(device);
-    cachedBitmap = std::move(bitmap);
-    return cachedBitmap.get();
-}
-
 [[nodiscard]] ComboBoxPopupMaterialStyle ResolveComboBoxPopupMaterialStyle(const ThemePalette& theme, const ComboBoxVisualStyle& style) noexcept
 {
     const D2D1_COLOR_F highlightBase = ChooseContrastingTextColor(style.popupFill);
@@ -228,7 +175,8 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
         .backdropBlurDip    = 0.0f,
     };
 
-    switch (theme.overlayMaterial)
+    // W5.12: High Contrast draws the solid themed fill, whatever material the theme names.
+    switch (theme.highContrast ? OverlayMaterial::Solid : theme.overlayMaterial)
     {
         case OverlayMaterial::Mica:
             material.baseFill    = WithAlpha(BlendColor(style.popupFill, theme.surfaceBackground, theme.dark ? 0.22f : 0.12f), theme.dark ? 0.70f : 0.76f);
@@ -783,9 +731,6 @@ void ComboBox::PaintOverlay(ControlHost& host) const
         ResolveComboBoxVisualStyle(theme, GetVariant(), IsEnabled(), IsHovered(), true, HasFocus(), host.IsKeyboardFocusVisible());
     const D2D1_RECT_F popup                   = SnapRectToPixel(host, GetPopupBounds());
     const ComboBoxPopupMaterialStyle material = ResolveComboBoxPopupMaterialStyle(theme, style);
-    ID2D1Bitmap1* const backdrop              = _popupUsesBackdropBlur && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f
-                                                    ? EnsureComboBoxBackdropBitmap(host, _popupBackdropCapture, _popupBackdropBitmap, _popupBackdropDevice)
-                                                    : nullptr;
     if (! _popupSurfaceCache && ! Detail::g_paintVerificationActive) // a verifier's reference paint keeps nothing
     {
         try
@@ -797,10 +742,11 @@ void ComboBox::PaintOverlay(ControlHost& host) const
             Failure::FailAllocation(sizeof(PopupSurfaceCache));
         }
     }
-    // Solid draws its retained shadow passes over the view. Blurred materials use a retained blur and shadow bitmap for clip parity.
+    // Solid draws its retained shadow passes over the view. Blurred materials blur the view's own surface behind the list in this
+    // paint pass (W5.12) and use a retained shadow bitmap for clip parity.
     PopupSurfaceCache unused;
     PaintPopupMaterialSurface(
-        host, _popupSurfaceCache ? *_popupSurfaceCache : unused, backdrop, popup, kComboBoxPopupCornerRadiusDip, material, PopupShadowTarget::OverContent);
+        host, _popupSurfaceCache ? *_popupSurfaceCache : unused, nullptr, popup, kComboBoxPopupCornerRadiusDip, material, PopupShadowTarget::OverContent, true);
     const std::optional<size_t> highlightedPopupIndex = GetHighlightedPopupIndex();
     const bool drawScrollbar                          = HasPopupScrollbar();
     const D2D1_RECT_F popupScrollbar                  = drawScrollbar ? GetPopupScrollbarRect() : D2D1::RectF();
@@ -2446,10 +2392,6 @@ void ComboBox::ResetPopupLayout() noexcept
     _popupLayoutCache.valid      = false; // the placement above is gone: the next UpdatePopupLayout computes it
     _dragPopupScrollbar          = false;
     _popupScrollbarDragOffsetDip = 0.0f;
-    _popupUsesBackdropBlur       = false;
-    _popupBackdropCapture        = {};
-    _popupBackdropBitmap.reset();
-    _popupBackdropDevice.reset();
     // A closed popup keeps nothing of its surface (W2.4).
     _popupSurfaceCache.reset();
 }
@@ -2470,7 +2412,6 @@ void ComboBox::OpenPopup(ControlHost& host) noexcept
     _activePopupIndex = (_selectedIndex && FindPopupListIndexForItem(_selectedIndex.value())) ? _selectedIndex : GetPopupItemIndexAt(0u);
     _hoveredPopupIndex.reset();
     EnsurePopupSelectionVisible(&host);
-    CapturePopupBackdrop(host);
 }
 
 bool ComboBox::RequestPopup(ControlHost& host)
@@ -2516,43 +2457,6 @@ void ComboBox::MaybeAutoOpenPopup(ControlHost& host) noexcept
     {
         OpenPopup(host);
     }
-}
-
-void ComboBox::CapturePopupBackdrop(ControlHost& host) noexcept
-{
-    _popupUsesBackdropBlur = false;
-    _popupBackdropCapture  = {};
-    _popupBackdropBitmap.reset();
-    _popupBackdropDevice.reset();
-
-    const ThemePalette& theme = host.GetTheme();
-    const ComboBoxVisualStyle style =
-        ResolveComboBoxVisualStyle(theme, GetVariant(), IsEnabled(), IsHovered(), true, HasFocus(), host.IsKeyboardFocusVisible());
-    const ComboBoxPopupMaterialStyle material = ResolveComboBoxPopupMaterialStyle(theme, style);
-    if (material.backdropOpacity <= 0.0f || material.backdropBlurDip <= 0.0f)
-    {
-        return;
-    }
-
-    UpdatePopupLayout(&host);
-    // Where the popup is shown: under the scroll offsets and render effects above it (W5.3).
-    const D2D1_RECT_F popup = RenderEffectsAccess::MapRectOut(*this, SnapRectToPixel(host, GetPopupBounds()));
-    if (popup.right <= popup.left || popup.bottom <= popup.top)
-    {
-        return;
-    }
-
-    const POINT topLeft          = host.DipPointToScreenPoint(D2D1::Point2F(popup.left, popup.top));
-    const POINT bottomRight      = host.DipPointToScreenPoint(D2D1::Point2F(popup.right, popup.bottom));
-    const RECT popupRectPx       = {topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
-    const auto backdropStartedAt = std::chrono::steady_clock::now();
-    _popupUsesBackdropBlur       = CaptureBackdropScreenRegion(popupRectPx, _popupBackdropCapture, L"ComboBox");
-    Debug::Perf::Emit(L"dxui.combo.backdrop_capture_us",
-                      theme.density == Density::Compact ? L"compact" : L"standard",
-                      Debug::Perf::ElapsedUs(backdropStartedAt),
-                      static_cast<uint64_t>(popupRectPx.right - popupRectPx.left),
-                      static_cast<uint64_t>(popupRectPx.bottom - popupRectPx.top),
-                      _popupUsesBackdropBlur ? S_OK : E_FAIL);
 }
 
 void ComboBox::UpdatePopupLayout(const ControlHost* host) const noexcept

@@ -1279,7 +1279,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     within the bound against the closed form at 240 Hz sampling; retarget keeps `|Δx'| = 0`; reduced motion creates 0
     animation objects; embedded: descriptions published and the fallback ticks only while unconsumed.
   - **Needs**: `W5.1`, `W5.6`, `W5.9`, `W3.5`. **Size**: M.
-- [ ] **W5.12 Materials.**
+- [x] **W5.12 Materials.**
   - **Reinforced by the developer** (25 November 2026): this item is required in step 3, not optional. `W2.4` keeps the
     blur of a popup's backdrop as a bitmap, made once from the screen captured when the popup opens, so an open popup
     does not show content that changes behind it. It did not before `W2.4` either (the capture was always taken once

@@ -50,16 +50,17 @@ namespace
 // Menu layout constants (WinUI spec §3.2)
 // ---------------------------------------------------------------------------
 
-constexpr float kMenuCornerRadiusDip          = kPopupRoundSmallCornerRadiusDip;
-constexpr float kMenuBorderDip                = 1.0f;
-constexpr float kMenuPaddingTopDip            = 4.0f;
-constexpr float kMenuPaddingBottomDip         = 4.0f;
-constexpr float kMenuMinWidthDip              = 128.0f;
-constexpr float kMenuMaxWidthDip              = 456.0f;
-constexpr float kMenuShadowLeftDip            = 10.0f;
-constexpr float kMenuShadowTopDip             = 8.0f;
-constexpr float kMenuShadowRightDip           = 10.0f;
-constexpr float kMenuShadowBottomDip          = 14.0f;
+constexpr float kMenuCornerRadiusDip  = kPopupRoundSmallCornerRadiusDip;
+constexpr float kMenuBorderDip        = 1.0f;
+constexpr float kMenuPaddingTopDip    = 4.0f;
+constexpr float kMenuPaddingBottomDip = 4.0f;
+constexpr float kMenuMinWidthDip      = 128.0f;
+constexpr float kMenuMaxWidthDip      = 456.0f;
+// W5.12: the popup window is the surface's tight bounds; DWM draws the shadow outside it (ApplyPopupWindowSystemBackdrop).
+constexpr float kMenuShadowLeftDip            = 0.0f;
+constexpr float kMenuShadowTopDip             = 0.0f;
+constexpr float kMenuShadowRightDip           = 0.0f;
+constexpr float kMenuShadowBottomDip          = 0.0f;
 constexpr float kIconAreaWidthDip             = 28.0f;
 constexpr float kTextLeftPaddingDip           = 36.0f;
 constexpr float kTextToAccelGapDip            = 16.0f;
@@ -600,9 +601,12 @@ struct MenuBackdropSnapshot
         .shadowInnerOpacity = theme.dark ? 0.12f : 0.07f,
         .backdropOpacity    = 0.0f,
         .backdropBlurDip    = 0.0f,
+        // W5.12: the popup window is its surface's tight bounds and DWM draws its shadow.
+        .drawShadow = false,
     };
 
-    switch (theme.overlayMaterial)
+    // W5.12: High Contrast draws the solid themed fill, whatever material the theme names.
+    switch (theme.highContrast ? OverlayMaterial::Solid : theme.overlayMaterial)
     {
         case OverlayMaterial::Mica:
             material.baseFill = WithAlpha(BlendColor(theme.overlayBackground, theme.surfaceBackground, theme.dark ? 0.18f : 0.10f), theme.dark ? 0.58f : 0.62f);
@@ -3703,105 +3707,6 @@ void SynchronizeMenuAccessibility(MenuPopup& popup) noexcept
     return RECT{surfaceRectPx.left - shadowLeftPx, surfaceRectPx.top - shadowTopPx, surfaceRectPx.right + shadowRightPx, surfaceRectPx.bottom + shadowBottomPx};
 }
 
-[[nodiscard]] wil::unique_hrgn CreateMenuPopupWindowRegion(const MenuPopupShadowMargins& shadowMargins, UINT dpi, int widthPx, int heightPx) noexcept
-{
-    if (widthPx <= 0 || heightPx <= 0)
-    {
-        return nullptr;
-    }
-
-    const int menuCornerRadiusPx = DipExtentToPixels(kMenuCornerRadiusDip, dpi);
-    const int shadowLeftPx       = DipExtentToPixels(shadowMargins.leftDip, dpi);
-    const int shadowTopPx        = DipExtentToPixels(shadowMargins.topDip, dpi);
-    const int shadowRightPx      = DipExtentToPixels(shadowMargins.rightDip, dpi);
-    const int shadowBottomPx     = DipExtentToPixels(shadowMargins.bottomDip, dpi);
-
-    const int topLeftRadiusXPx     = (std::clamp)(menuCornerRadiusPx + shadowLeftPx, 1, widthPx);
-    const int topLeftRadiusYPx     = (std::clamp)(menuCornerRadiusPx + shadowTopPx, 1, heightPx);
-    const int topRightRadiusXPx    = (std::clamp)(menuCornerRadiusPx + shadowRightPx, 1, widthPx);
-    const int topRightRadiusYPx    = (std::clamp)(menuCornerRadiusPx + shadowTopPx, 1, heightPx);
-    const int bottomLeftRadiusXPx  = (std::clamp)(menuCornerRadiusPx + shadowLeftPx, 1, widthPx);
-    const int bottomLeftRadiusYPx  = (std::clamp)(menuCornerRadiusPx + shadowBottomPx, 1, heightPx);
-    const int bottomRightRadiusXPx = (std::clamp)(menuCornerRadiusPx + shadowRightPx, 1, widthPx);
-    const int bottomRightRadiusYPx = (std::clamp)(menuCornerRadiusPx + shadowBottomPx, 1, heightPx);
-
-    wil::unique_hrgn region(CreateRectRgn(0, 0, widthPx, heightPx));
-    if (! region)
-    {
-        return nullptr;
-    }
-
-    const auto subtractCornerCutout =
-        [&](int boxLeft, int boxTop, int boxRight, int boxBottom, int ellipseLeft, int ellipseTop, int ellipseRight, int ellipseBottom) noexcept
-    {
-        if (boxRight <= boxLeft || boxBottom <= boxTop)
-        {
-            return true;
-        }
-
-        wil::unique_hrgn cornerBox(CreateRectRgn(boxLeft, boxTop, boxRight, boxBottom));
-        wil::unique_hrgn ellipse(CreateEllipticRgn(ellipseLeft, ellipseTop, ellipseRight, ellipseBottom));
-        wil::unique_hrgn quarter(CreateRectRgn(0, 0, 0, 0));
-        wil::unique_hrgn cutout(CreateRectRgn(0, 0, 0, 0));
-        if (! cornerBox || ! ellipse || ! quarter || ! cutout)
-        {
-            return false;
-        }
-
-        if (CombineRgn(quarter.get(), cornerBox.get(), ellipse.get(), RGN_AND) == ERROR)
-        {
-            return false;
-        }
-
-        if (CombineRgn(cutout.get(), cornerBox.get(), quarter.get(), RGN_DIFF) == ERROR)
-        {
-            return false;
-        }
-
-        return CombineRgn(region.get(), region.get(), cutout.get(), RGN_DIFF) != ERROR;
-    };
-
-    if (! subtractCornerCutout(0, 0, topLeftRadiusXPx, topLeftRadiusYPx, 0, 0, topLeftRadiusXPx * 2, topLeftRadiusYPx * 2) ||
-        ! subtractCornerCutout(
-            widthPx - topRightRadiusXPx, 0, widthPx, topRightRadiusYPx, widthPx - (topRightRadiusXPx * 2), 0, widthPx, topRightRadiusYPx * 2) ||
-        ! subtractCornerCutout(
-            0, heightPx - bottomLeftRadiusYPx, bottomLeftRadiusXPx, heightPx, 0, heightPx - (bottomLeftRadiusYPx * 2), bottomLeftRadiusXPx * 2, heightPx) ||
-        ! subtractCornerCutout(widthPx - bottomRightRadiusXPx,
-                               heightPx - bottomRightRadiusYPx,
-                               widthPx,
-                               heightPx,
-                               widthPx - (bottomRightRadiusXPx * 2),
-                               heightPx - (bottomRightRadiusYPx * 2),
-                               widthPx,
-                               heightPx))
-    {
-        return nullptr;
-    }
-
-    return region;
-}
-
-void ApplyMenuPopupWindowRegion(HWND hwnd, const MenuPopupShadowMargins& shadowMargins, UINT dpi, int widthPx, int heightPx) noexcept
-{
-    if (! hwnd || widthPx <= 0 || heightPx <= 0)
-    {
-        return;
-    }
-
-    wil::unique_hrgn region = CreateMenuPopupWindowRegion(shadowMargins, dpi, widthPx, heightPx);
-    if (! region)
-    {
-        return;
-    }
-
-    if (SetWindowRgn(hwnd, region.get(), FALSE) == 0)
-    {
-        Debug::Warning(L"DxUi::ContextMenu: SetWindowRgn failed for popup host");
-        return;
-    }
-    static_cast<void>(region.release());
-}
-
 [[nodiscard]] UINT ResolveMenuPopupMessageDpi(HWND hwnd, UINT msg, WPARAM wp) noexcept
 {
     UINT dpi = msg == WM_DPICHANGED ? static_cast<UINT>(HIWORD(wp)) : 0u;
@@ -3833,28 +3738,6 @@ void ApplyMenuPopupWindowRegion(HWND hwnd, const MenuPopupShadowMargins& shadowM
     }
 
     return ConstrainPopupSurfaceRectToWorkArea(topLeft, widthPx, heightPx, mi.rcWork);
-}
-
-void RefreshMenuPopupBackdrop(MenuPopup& popup, const RECT& surfaceRectPx) noexcept
-{
-    popup.backdropSnapshot    = {};
-    popup.usesAppBackdropBlur = false;
-
-    const MenuItemVisualStyle itemStyle     = ResolveMenuVisualStyle(popup.host.GetTheme());
-    const MenuSurfaceMaterialStyle material = ResolveMenuSurfaceMaterialStyle(popup.host.GetTheme(), itemStyle);
-    if (material.backdropOpacity <= 0.0f || material.backdropBlurDip <= 0.0f)
-    {
-        return;
-    }
-
-    const auto backdropStartedAt = std::chrono::steady_clock::now();
-    popup.usesAppBackdropBlur    = CaptureBackdropScreenRegion(surfaceRectPx, popup.backdropSnapshot.capture, L"Menu");
-    Debug::Perf::Emit(L"dxui.menu.backdrop_capture_us",
-                      popup.isSubmenu ? L"submenu_dpi" : L"root_dpi",
-                      Debug::Perf::ElapsedUs(backdropStartedAt),
-                      static_cast<uint64_t>(surfaceRectPx.right - surfaceRectPx.left),
-                      static_cast<uint64_t>(surfaceRectPx.bottom - surfaceRectPx.top),
-                      popup.usesAppBackdropBlur ? S_OK : E_FAIL);
 }
 
 void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWindowRect) noexcept
@@ -3920,12 +3803,10 @@ void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWi
         popup.EnsureItemVisible(*popup.keyboardIndex);
 
     SetWindowPos(popup.hwnd, HWND_TOP, windowRect.left, windowRect.top, windowWidthPx, windowHeightPx, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    ApplyMenuPopupWindowRegion(popup.hwnd, popup.shadowMargins, dpi, windowWidthPx, windowHeightPx);
     if (Control* const root = popup.host.GetRoot())
     {
         root->SetBounds(D2D1::RectF(0.0f, 0.0f, popup.windowWidthDip, popup.windowHeightDip));
     }
-    RefreshMenuPopupBackdrop(popup, surfaceRectPx);
     SynchronizeMenuAccessibility(popup);
     popup.host.Invalidate();
 
@@ -4048,10 +3929,9 @@ bool CreateMenuPopupWindow(MenuController& controller,
     });
     popup->host.SetTheme(controller.theme);
     popup->RebuildItemOffsets();
-    // Popup menus stay fully app-rendered even on the transparent composition host.
-    // Applying a DWM system backdrop here pulls in OS palette colors that do not match
-    // custom consumer themes, so the popup HWND intentionally stays backdrop-free.
-    popup->usesSystemBackdrop = false;
+    // W5.12 (A12): the popup window takes the DWM transient backdrop and DWM's corners, border and shadow around its tight
+    // bounds; nothing of the screen is captured. Its own surface draws the theme's fill over the backdrop.
+    popup->usesSystemBackdrop = ApplyPopupWindowSystemBackdrop(hwnd);
 
     // Compute menu size
     D2D1_SIZE_F sizeDip                  = ComputeMenuSize(items, itemCount, popup->host, &popup->acceleratorColumnWidthDip, &popup->hasSubmenuItems);
@@ -4095,20 +3975,6 @@ bool CreateMenuPopupWindow(MenuController& controller,
     popup->contentHeightDip      = sizeDip.height;
     popup->ClampScrollOffset();
 
-    const MenuItemVisualStyle popupItemStyle     = ResolveMenuVisualStyle(controller.theme);
-    const MenuSurfaceMaterialStyle popupMaterial = ResolveMenuSurfaceMaterialStyle(controller.theme, popupItemStyle);
-    if (popupMaterial.backdropOpacity > 0.0f && popupMaterial.backdropBlurDip > 0.0f)
-    {
-        const auto backdropStartedAt = std::chrono::steady_clock::now();
-        popup->usesAppBackdropBlur   = CaptureBackdropScreenRegion(surfaceRectPx, popup->backdropSnapshot.capture, L"Menu");
-        Debug::Perf::Emit(L"dxui.menu.backdrop_capture_us",
-                          isSubmenu ? L"submenu" : L"root",
-                          Debug::Perf::ElapsedUs(backdropStartedAt),
-                          static_cast<uint64_t>(surfaceRectPx.right - surfaceRectPx.left),
-                          static_cast<uint64_t>(surfaceRectPx.bottom - surfaceRectPx.top),
-                          popup->usesAppBackdropBlur ? S_OK : E_FAIL);
-    }
-
     // Create the content control
     auto content   = std::make_unique<MenuContentControl>();
     content->popup = popup.get();
@@ -4132,7 +3998,6 @@ bool CreateMenuPopupWindow(MenuController& controller,
         // deferred async finalization or the unpublished controller's destructor tears it down.
         return false;
     }
-    ApplyMenuPopupWindowRegion(hwnd, registeredPopup->shadowMargins, registeredPopup->dpi, widthPx, heightPx);
     if (! registeredPopup->keyboardIndex.has_value())
     {
         POINT cursorScreen{};
@@ -7010,7 +6875,11 @@ PopupSurfaceCache* FindMenuPopupSurfaceCache(const Control& control) noexcept
 
 PopupMaterialStyle ResolveMenuPopupMaterialForTest(const ThemePalette& theme) noexcept
 {
-    return ResolveMenuSurfaceMaterialStyle(theme, ResolveMenuVisualStyle(theme));
+    // The menu's material with its shadow: what the shared surface draws for it over content. A menu popup window draws no
+    // shadow of its own since W5.12 (DWM draws it), so the surface tests of W2.4 and W4.9 keep their shadow passes here.
+    PopupMaterialStyle material = ResolveMenuSurfaceMaterialStyle(theme, ResolveMenuVisualStyle(theme));
+    material.drawShadow         = true;
+    return material;
 }
 
 } // namespace DxUi

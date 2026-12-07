@@ -533,8 +533,9 @@ void EmbeddedHost::ReleaseSurface() noexcept
     s.ResetSurfaceReadiness();
     s.wakeSchedule = State::WakeSchedule::None;
     s.dirty        = true;
-    // A view without a surface paints nothing, so it keeps no retained text layout either.
+    // A view without a surface paints nothing, so it keeps no retained text layout either, nor a backdrop pyramid (W5.12).
     TextLayoutCacheAccess::Release(_host);
+    SurfaceBackdropAccess::Release(_host);
     // This is deliberately the final operation: visual cancellation can invoke
     // arbitrary control callbacks, including detaching this EmbeddedHost.
     _host.CancelPreparedVisualContent();
@@ -2671,10 +2672,7 @@ struct RetainedResourceAccess final
             AddLayout(stats, field->_cachedMultilineLayout.get(), field->_cachedLayoutTextLength);
         }
         else if (const auto* combo = dynamic_cast<const ComboBox*>(&control))
-        {
             AddLayout(stats, combo->_singleLineLayoutCache.layout.get(), combo->_singleLineLayoutCache.text.size());
-            AddBitmap(stats, combo->_popupBackdropBitmap.get());
-        }
         else if (const auto* grid = dynamic_cast<const Grid*>(&control))
             AddGrid(stats, *grid);
         else if (const auto* editor = dynamic_cast<const RichTextEditor*>(&control))

@@ -1486,7 +1486,6 @@ void SetNativeWindowImeSuppressed(ControlHost* host, bool suppressed) noexcept;
 [[nodiscard]] bool IsRenderStageActiveForDebug() noexcept;
 [[nodiscard]] bool IsRenderStageActive() noexcept;
 void EmitRenderMutationBlockedForDebug() noexcept;
-[[nodiscard]] bool CaptureBackdropScreenRegion(const RECT& screenRect, WindowHostBitmapCapture& outCapture, std::wstring_view componentName) noexcept;
 
 inline constexpr float kMenuItemHeightDip                  = MenuBar::kDefaultHeightDip;
 inline constexpr float kMenuCompactItemHeightDip           = 24.0f;
@@ -1592,6 +1591,11 @@ void DrawDropShadow(ControlHost& host,
 // shadow or blur drawn for each paint) declares its output bounds (PaintExtentAccess::NoteClipDependentDraw).
 void NoteClipDependentEffectDraw(ControlHost& host, ID2D1DeviceContext& dc, ID2D1Effect& effect, D2D1_POINT_2F offset) noexcept;
 
+// W5.12: a native popup window (a menu popup) takes the DWM transient backdrop behind its whole window, small rounded corners
+// and the frame extended over its client area, so DWM draws its material, border and shadow. False when the backdrop was
+// refused (the popup then shows its own fill only).
+[[nodiscard]] bool ApplyPopupWindowSystemBackdrop(HWND hwnd) noexcept;
+
 // W2.4: the thread's shared native device stack (DxUi.WindowHost.cpp; Rendering_Win32Host.md, "Shared device stack") is kept
 // past its last native host or popup while an EmbeddedHost is attached on the thread. EmbeddedHost::Attach and Detach report
 // themselves; nothing is created here.
@@ -1685,6 +1689,8 @@ struct PopupMaterialStyle
     float backdropOpacity       = 0.0f;
     float backdropBlurDip       = 0.0f;
     float backdropDetailOpacity = 0.0f;
+    // W5.12: false on a popup window with the DWM transient backdrop, whose shadow DWM draws around the tight window.
+    bool drawShadow = true;
 };
 
 // Selects the shadow strategy. Solid popups over content draw both retained effect passes to preserve their blend.
@@ -1752,18 +1758,22 @@ struct PopupSurfaceCache
     [[nodiscard]] uint64_t ResidentBytes() const noexcept;
 };
 
-// Paints the popup surface into `rect` with the host's device context. `backdrop` is the bitmap made from the capture at
-// open (or null: no blur). The pixels are those of creating every object for this paint, as before W2.4.
+// Paints the popup surface into `rect` with the host's device context. `backdrop` is a bitmap of the pixels behind the popup
+// (a test's installed picture; or null: no blur). The pixels are those of creating every object for this paint, as before W2.4.
+// `blurViewSurface` (W5.12, an in-window or embedded overlay, `backdrop` null): the backdrop is the view's own surface behind
+// the popup in this paint pass (SurfaceBackdropAccess).
 void PaintPopupMaterialSurface(ControlHost& host,
                                PopupSurfaceCache& cache,
                                ID2D1Bitmap1* backdrop,
                                const D2D1_RECT_F& rect,
                                float cornerRadiusDip,
                                const PopupMaterialStyle& material,
-                               PopupShadowTarget shadowTarget) noexcept;
+                               PopupShadowTarget shadowTarget,
+                               bool blurViewSurface = false) noexcept;
 // The surface cache of the menu popup whose content control this is, or null (DxUi.Menu.cpp; the retained-cache registry).
 [[nodiscard]] PopupSurfaceCache* FindMenuPopupSurfaceCache(const Control& control) noexcept;
-// Tests: the material a menu popup resolves for `theme` (its surface is drawn with kPopupRoundSmallCornerRadiusDip corners).
+// Tests: the material a menu popup resolves for `theme` (its surface is drawn with kPopupRoundSmallCornerRadiusDip corners),
+// with its shadow drawn (drawShadow true), as the shared surface draws it over content; the popup window itself draws none.
 [[nodiscard]] PopupMaterialStyle ResolveMenuPopupMaterialForTest(const ThemePalette& theme) noexcept;
 // The resources this thread has created so far (every counted kind a popup surface makes): a frame that made any draws the
 // per-paint way (DxUi.cpp, PaintPopupMaterialSurface).
@@ -1784,6 +1794,80 @@ void PaintPopupBackdropLayer(ControlHost& host,
                              float detailOpacity,
                              bool retain,
                              bool createLayer) noexcept;
+
+// W5.12 (Specs/Core/Core_PerformanceAndResources.md, "Overlay backdrops"): an in-window or embedded overlay blurs the view's own
+// surface, as it is in the paint pass that draws the overlay, never a picture kept from its open. Once per pass the surface under
+// the panes is copied and downsampled (the pyramid, shared by panes that do not overlap what an earlier pane drew); each pane then
+// blurs the smallest level over its own read extent, cropped to it, into a scratch bitmap and draws that scaled up inside its
+// rounded clip. Everything is made on a context of the cache's own, so the paint clip, layers and transform of the frame touch
+// none of it, and a pane draws only in a pass whose area encloses its read extent, so a region frame draws what a whole frame
+// draws (the extent is recorded as a clip-dependent drawing: a region rectangle that meets it grows to it, W4.9).
+struct SurfaceBackdropCache
+{
+    // Bound of the copy of the view (ControlHost::_surfaceBackdropCache): beyond it a pane copies only its own read extent, and
+    // a pane whose extent alone exceeds it draws no blur. The levels add at most a third of the copy, the blurred scratch a
+    // sixty-fourth (factor 8) to the whole copy (factor 1) of one extent.
+    static constexpr uint64_t kMaxCopyBytes = 16u * 1024u * 1024u;
+    static constexpr uint32_t kMaxLevels    = 3u; // a factor of at most 8
+    static constexpr size_t kPanes          = 4u; // read extents remembered per pass (more merge into the last)
+
+    wil::com_ptr<ID2D1Device> device;                 // every object below was made on it
+    const ID2D1DeviceContext* frameContext = nullptr; // the frame's context the copy was read for (identity only)
+    wil::com_ptr<ID2D1DeviceContext> context;         // the cache's own context, drawing only into the scratch bitmaps
+    wil::com_ptr<ID2D1Bitmap1> copy;                  // the view's pixels of `builtPx`, at the target's format
+    std::array<wil::com_ptr<ID2D1Bitmap1>, kMaxLevels> levels;
+    wil::com_ptr<ID2D1Bitmap1> blurred; // one pane's blur at the smallest level, reused pane after pane
+    wil::com_ptr<ID2D1Effect> crop;
+    wil::com_ptr<ID2D1Effect> blur;
+    DXGI_FORMAT copyFormat    = DXGI_FORMAT_UNKNOWN;
+    D2D1_ALPHA_MODE copyAlpha = D2D1_ALPHA_MODE_UNKNOWN;
+    RECT builtPx{};                       // the view's pixels the pyramid holds (valid while `built`)
+    uint32_t builtFactor = 0u;            // its smallest level's factor
+    bool built           = false;         // built in this pass
+    bool passWhole       = false;         // this pass paints the whole view
+    std::array<RECT, kPanes> requested{}; // read extents requested in this pass
+    uint8_t requestedCount = 0u;
+    std::array<RECT, kPanes> previous{}; // and in the previous pass: the next pass copies their union at its first pane
+    uint8_t previousCount = 0u;
+    std::array<RECT, kPanes> drawn{}; // where panes drew since the pyramid was built (a later pane over them builds again)
+    uint8_t drawnCount = 0u;
+
+    [[nodiscard]] size_t Entries() const noexcept;
+    [[nodiscard]] uint64_t ResidentBytes() const noexcept;
+};
+
+// One pane's place in the pyramid, worked out by SurfaceBackdropAccess::Prepare.
+struct SurfaceBackdropPane
+{
+    RECT panePx{};   // the pane's box in device pixels of the view
+    RECT extentPx{}; // what its blur reads: the box and the blur's reach, on the factor's grid, clamped to the view
+    uint32_t factor = 1u;
+    bool ready      = false; // the pane's blur is in the cache's blurred scratch
+};
+
+struct SurfaceBackdropAccess final
+{
+    // Works out `pane` for `rect` (world space under the current transform) blurred with `blurDip`, records its read extent as a
+    // clip-dependent drawing and, when the pass may read it, builds or reuses the pyramid and blurs the pane. Called before the
+    // pane draws anything (its shadow included).
+    static void Prepare(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_RECT_F& rect, float blurDip, SurfaceBackdropPane& pane) noexcept;
+    // Draws a prepared pane's blur inside the rounded `rect` at `opacity`; nothing when it is not ready. `drawReachDip`: how far
+    // the pane's own drawing (its shadow) reaches beyond `rect`; a later pane whose extent meets it builds the pyramid again.
+    static void Draw(ControlHost& host,
+                     ID2D1DeviceContext& dc,
+                     PopupBackdropState& clip,
+                     const SurfaceBackdropPane& pane,
+                     const D2D1_RECT_F& rect,
+                     float cornerRadiusDip,
+                     float opacity,
+                     float drawReachDip) noexcept;
+    // A paint pass starts (PaintExtentAccess::SetClip): the pyramid of the last pass is stale. A whole pass after one that drew
+    // no pane releases the cache.
+    static void BeginPass(ControlHost& host) noexcept;
+    static void Release(ControlHost& host) noexcept;
+    [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
+    [[nodiscard]] static uint64_t ResidentBytes(const ControlHost& host) noexcept;
+};
 
 inline constexpr auto kTextDrawOptions = static_cast<D2D1_DRAW_TEXT_OPTIONS>(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 

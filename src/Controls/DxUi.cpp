@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -111,6 +112,81 @@ bool TransientSurfaceBackdrop::HasCapture() const noexcept
     const uint64_t expectedBytes = static_cast<uint64_t>(capture.widthPx) * static_cast<uint64_t>(capture.heightPx) * 4u;
     return capture.widthPx != 0u && capture.heightPx != 0u && expectedBytes == capture.bgraPixels.size();
 }
+
+namespace
+{
+// The screen capture behind CaptureTransientSurfaceBackdrop only. Since W5.12 no DxUi control or popup calls it (the ComboBox
+// list blurs the view's own surface, a menu popup takes DWM's transient backdrop); an application that calls the public
+// function still receives the picture it asked for, until a developer decides whether that function may stop capturing.
+[[nodiscard]] bool CaptureBackdropScreenRegion(const RECT& screenRect, WindowHostBitmapCapture& outCapture, std::wstring_view componentName) noexcept
+{
+    outCapture = {};
+
+    const LONG widthPx  = screenRect.right - screenRect.left;
+    const LONG heightPx = screenRect.bottom - screenRect.top;
+    if (widthPx <= 0 || heightPx <= 0)
+    {
+        return false;
+    }
+
+    const uint64_t pixelCount = static_cast<uint64_t>(widthPx) * static_cast<uint64_t>(heightPx);
+    if (pixelCount > static_cast<uint64_t>((std::numeric_limits<size_t>::max)() / 4u))
+    {
+        Debug::Warning(L"DxUi::{}: popup backdrop capture is too large (widthPx={} heightPx={})", componentName, widthPx, heightPx);
+        return false;
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth       = widthPx;
+    bmi.bmiHeader.biHeight      = -heightPx;
+    bmi.bmiHeader.biPlanes      = 1;
+    bmi.bmiHeader.biBitCount    = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    wil::unique_hdc_window screenDc{GetDC(nullptr)};
+    if (! screenDc)
+    {
+        Debug::Warning(L"DxUi::{}: unable to acquire screen DC for popup backdrop capture", componentName);
+        return false;
+    }
+
+    wil::unique_hdc memoryDc{CreateCompatibleDC(screenDc.get())};
+    if (! memoryDc)
+    {
+        Debug::Warning(L"DxUi::{}: unable to create memory DC for popup backdrop capture", componentName);
+        return false;
+    }
+
+    wil::unique_hbitmap bitmap{CreateDIBSection(screenDc.get(), &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)};
+    if (! bitmap || ! bits)
+    {
+        Debug::Warning(L"DxUi::{}: unable to create DIB section for popup backdrop capture", componentName);
+        return false;
+    }
+
+    [[maybe_unused]] const auto oldBitmap = wil::SelectObject(memoryDc.get(), bitmap.get());
+    if (CountedBitBlt(memoryDc.get(), 0, 0, widthPx, heightPx, screenDc.get(), screenRect.left, screenRect.top, SRCCOPY | CAPTUREBLT) == FALSE)
+    {
+        Debug::Warning(L"DxUi::{}: BitBlt failed for popup backdrop capture (lastError={})", componentName, GetLastError());
+        return false;
+    }
+
+    outCapture.widthPx  = static_cast<UINT>(widthPx);
+    outCapture.heightPx = static_cast<UINT>(heightPx);
+    outCapture.bgraPixels.resize(static_cast<size_t>(pixelCount) * 4u);
+
+    const auto* const sourceBytes = static_cast<const uint8_t*>(bits);
+    std::copy_n(sourceBytes, outCapture.bgraPixels.size(), outCapture.bgraPixels.data());
+    for (size_t offset = 3u; offset < outCapture.bgraPixels.size(); offset += 4u)
+    {
+        outCapture.bgraPixels[offset] = 0xFFu;
+    }
+
+    return true;
+}
+} // namespace
 
 bool CaptureTransientSurfaceBackdrop(const RECT& surfaceScreenRect, TransientSurfaceBackdrop& outBackdrop, std::wstring_view componentName) noexcept
 {
@@ -437,6 +513,476 @@ void PaintPopupBackdropLayer(ControlHost& host,
     }
     dc.PopLayer();
 }
+
+// ---- Overlay backdrops over the view's own surface (W5.12) ------------------------------------------------------------
+
+void Detail::SurfaceBackdropCacheDeleter::operator()(SurfaceBackdropCache* cache) const noexcept
+{
+    delete cache;
+}
+
+size_t SurfaceBackdropCache::Entries() const noexcept
+{
+    const auto present = [](const auto& object) noexcept { return object ? size_t{1u} : size_t{0u}; };
+    size_t entries     = present(context) + present(copy) + present(blurred) + present(crop) + present(blur);
+    for (const auto& level : levels)
+        entries += present(level);
+    return entries;
+}
+
+uint64_t SurfaceBackdropCache::ResidentBytes() const noexcept
+{
+    uint64_t bytes = PixelBytes(copy.get()) + PixelBytes(blurred.get());
+    for (const auto& level : levels)
+        bytes += PixelBytes(level.get());
+    return bytes;
+}
+
+namespace
+{
+// Defined with the paint region below.
+[[nodiscard]] bool IsEmptyExtent(const D2D1_RECT_F& rect) noexcept;
+[[nodiscard]] bool IsFiniteExtent(const D2D1_RECT_F& rect) noexcept;
+[[nodiscard]] D2D1_RECT_F TransformBox(const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;
+
+constexpr GUID kSurfaceBackdropCropEffectId = {0xE23F7110, 0x0E9A, 0x4324, {0xAF, 0x47, 0x6A, 0x2C, 0x0C, 0x46, 0xF3, 0x5B}};
+
+[[nodiscard]] bool BackdropMeets(const RECT& a, const RECT& b) noexcept
+{
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+[[nodiscard]] bool BackdropEncloses(const RECT& outer, const RECT& inner) noexcept
+{
+    return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom;
+}
+
+[[nodiscard]] RECT BackdropUnion(const RECT& a, const RECT& b) noexcept
+{
+    return RECT{(std::min)(a.left, b.left), (std::min)(a.top, b.top), (std::max)(a.right, b.right), (std::max)(a.bottom, b.bottom)};
+}
+
+// Scratch bitmaps have power-of-two sides: the GPU samples a bitmap through coordinates divided by its size, and only a
+// power-of-two size keeps every half-pixel position exact, so a linear sample at exactly half scale weighs its four pixels
+// exactly 1/4 wherever the block lies in the bitmap and whatever the bitmap's size. Without it, two pyramids holding the same
+// pixels at different places (a region frame's and a whole frame's) differed by a level.
+[[nodiscard]] UINT32 BackdropSide(LONG length) noexcept
+{
+    return std::bit_ceil(UINT32((std::max)(length, 1L)));
+}
+
+// The bytes of the scratch that holds `rect` (power-of-two sides).
+[[nodiscard]] uint64_t BackdropBytes(const RECT& rect) noexcept
+{
+    return uint64_t(BackdropSide(rect.right - rect.left)) * uint64_t(BackdropSide(rect.bottom - rect.top)) * 4u;
+}
+
+[[nodiscard]] LONG CeilDiv(LONG value, LONG divisor) noexcept
+{
+    return (value + divisor - 1) / divisor;
+}
+
+// Remembers `rect` in a fixed list; past its capacity it joins the last entry.
+void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects, uint8_t& count, const RECT& rect) noexcept
+{
+    for (size_t index = 0u; index < count; ++index)
+        if (BackdropEncloses(rects[index], rect))
+            return;
+    if (count < rects.size())
+        rects[count++] = rect;
+    else
+        rects[count - 1u] = BackdropUnion(rects[count - 1u], rect);
+}
+
+// A scratch bitmap of the cache's (96 DPI, so a DIP is a pixel) at least `width` by `height`, with power-of-two sides (see
+// BackdropSide), kept while it is large enough.
+[[nodiscard]] ID2D1Bitmap1* EnsureBackdropScratch(ID2D1DeviceContext& context,
+                                                  wil::com_ptr<ID2D1Bitmap1>& bitmap,
+                                                  UINT32 width,
+                                                  UINT32 height,
+                                                  D2D1_BITMAP_OPTIONS options,
+                                                  DXGI_FORMAT format,
+                                                  D2D1_ALPHA_MODE alpha) noexcept
+{
+    width  = BackdropSide(LONG(width));
+    height = BackdropSide(LONG(height));
+    if (bitmap)
+    {
+        const D2D1_SIZE_U size              = bitmap->GetPixelSize();
+        const D2D1_PIXEL_FORMAT pixelFormat = bitmap->GetPixelFormat();
+        if (size.width >= width && size.height >= height && pixelFormat.format == format && pixelFormat.alphaMode == alpha)
+            return bitmap.get();
+        // Grows to the larger of what it held and what is asked, so alternating sizes do not make it again and again.
+        width  = (std::max)(width, size.width);
+        height = (std::max)(height, size.height);
+        bitmap.reset();
+    }
+    const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(options, D2D1::PixelFormat(format, alpha), 96.0f, 96.0f);
+    if (FAILED(CountedCreateBitmap(&context, D2D1::SizeU((std::max)(width, 1u), (std::max)(height, 1u)), nullptr, 0u, &properties, bitmap.put())))
+        bitmap.reset();
+    return bitmap.get();
+}
+
+// The cache for the frame's context `dc`, made or made again on its device.
+[[nodiscard]] SurfaceBackdropCache* EnsureSurfaceBackdropCache(std::unique_ptr<SurfaceBackdropCache, Detail::SurfaceBackdropCacheDeleter>& owner,
+                                                               ID2D1DeviceContext& dc) noexcept
+{
+    wil::com_ptr<ID2D1Device> device;
+    dc.GetDevice(device.put());
+    if (! device)
+        return nullptr;
+    if (owner && owner->device.get() == device.get() && owner->frameContext == &dc && owner->context)
+        return owner.get();
+    if (! owner)
+    {
+        try
+        {
+            owner.reset(new SurfaceBackdropCache());
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation(sizeof(SurfaceBackdropCache));
+        }
+    }
+    else
+    {
+        // Another device or context: everything made on the old one goes; what the passes requested stays.
+        SurfaceBackdropCache& stale = *owner;
+        stale.context.reset();
+        stale.copy.reset();
+        for (auto& level : stale.levels)
+            level.reset();
+        stale.blurred.reset();
+        stale.crop.reset();
+        stale.blur.reset();
+        stale.built = false;
+    }
+    SurfaceBackdropCache& cache = *owner;
+    cache.device                = std::move(device);
+    cache.frameContext          = &dc;
+    if (FAILED(CountedCreateDeviceContext(cache.device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, cache.context.put())) || ! cache.context)
+    {
+        cache.context.reset();
+        return nullptr;
+    }
+    return &cache;
+}
+
+// Copies `regionPx` of the frame's target and downsamples it `levelCount` times by half into the cache's levels.
+[[nodiscard]] bool BuildBackdropPyramid(SurfaceBackdropCache& cache, ID2D1DeviceContext& dc, const RECT& regionPx, uint32_t factor) noexcept
+{
+    cache.built = false;
+    wil::com_ptr<ID2D1Image> targetImage;
+    dc.GetTarget(targetImage.put());
+    wil::com_ptr<ID2D1Bitmap1> target = targetImage.try_query<ID2D1Bitmap1>();
+    if (! target)
+        return false;
+    const D2D1_PIXEL_FORMAT targetFormat = target->GetPixelFormat();
+    const UINT32 copiedWidth             = UINT32(regionPx.right - regionPx.left);
+    const UINT32 copiedHeight            = UINT32(regionPx.bottom - regionPx.top);
+    // Every level is exactly half the one above it, in whole pixels: the region a level halves is padded to the factor with
+    // transparent pixels (a region clamped to the view's edge otherwise drew a level at a fractional size, which Direct2D
+    // draws through its antialiased path and which differed by a level from a pyramid of the same pixels at whole sizes).
+    const UINT32 width          = UINT32(CeilDiv(LONG(copiedWidth), LONG(factor)) * LONG(factor));
+    const UINT32 height         = UINT32(CeilDiv(LONG(copiedHeight), LONG(factor)) * LONG(factor));
+    ID2D1DeviceContext& context = *cache.context;
+    ID2D1Bitmap1* const copy =
+        EnsureBackdropScratch(context, cache.copy, width, height, D2D1_BITMAP_OPTIONS_TARGET, targetFormat.format, targetFormat.alphaMode);
+    if (! copy)
+        return false;
+    if (width != copiedWidth || height != copiedHeight)
+    {
+        context.SetTarget(copy);
+        context.BeginDraw();
+        context.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        const HRESULT cleared = context.EndDraw();
+        context.SetTarget(nullptr);
+        if (FAILED(cleared))
+            return false;
+    }
+    // What the frame drew so far reaches the target before it is read.
+    static_cast<void>(dc.Flush());
+    const D2D1_POINT_2U origin = D2D1::Point2U(0u, 0u);
+    const D2D1_RECT_U source   = D2D1::RectU(UINT32(regionPx.left), UINT32(regionPx.top), UINT32(regionPx.right), UINT32(regionPx.bottom));
+    if (FAILED(copy->CopyFromBitmap(&origin, target.get(), &source)))
+        return false;
+    auto& popups = Detail::Work().popups;
+    ++popups.backdropPyramidBuilds;
+    popups.backdropPyramidPixels += uint64_t(copiedWidth) * copiedHeight;
+    cache.copyFormat = targetFormat.format;
+    cache.copyAlpha  = targetFormat.alphaMode;
+
+    // Each level halves the one above it: at exactly half scale, linear filtering averages each 2x2 block, and the region starts
+    // on the factor's grid, so a level pixel depends on its block alone, whatever else the region holds.
+    std::array<LONG, SurfaceBackdropCache::kMaxLevels + 1u> widths{{LONG(width)}}, heights{{LONG(height)}};
+    uint32_t levelCount = 0u;
+    for (uint32_t step = 2u; step <= factor; step *= 2u, ++levelCount)
+    {
+        widths[levelCount + 1u]  = CeilDiv(widths[levelCount], 2);
+        heights[levelCount + 1u] = CeilDiv(heights[levelCount], 2);
+        if (! EnsureBackdropScratch(context,
+                                    cache.levels[levelCount],
+                                    UINT32(widths[levelCount + 1u]),
+                                    UINT32(heights[levelCount + 1u]),
+                                    D2D1_BITMAP_OPTIONS_TARGET,
+                                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                                    D2D1_ALPHA_MODE_PREMULTIPLIED))
+            return false;
+    }
+    if (levelCount > 0u)
+    {
+        context.SetTarget(cache.levels[0].get());
+        context.BeginDraw();
+        context.SetTransform(D2D1::Matrix3x2F::Identity());
+        ID2D1Bitmap1* above = copy;
+        for (uint32_t level = 0u; level < levelCount; ++level)
+        {
+            ID2D1Bitmap1* const bitmap = cache.levels[level].get();
+            context.SetTarget(bitmap);
+            context.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            context.DrawBitmap(above,
+                               D2D1::RectF(0.0f, 0.0f, float(widths[level]) * 0.5f, float(heights[level]) * 0.5f),
+                               1.0f,
+                               D2D1_INTERPOLATION_MODE_LINEAR,
+                               D2D1::RectF(0.0f, 0.0f, float(widths[level]), float(heights[level])));
+            above = bitmap;
+        }
+        const HRESULT hr = context.EndDraw();
+        context.SetTarget(nullptr);
+        if (FAILED(hr))
+            return false;
+    }
+    cache.builtPx     = regionPx;
+    cache.builtFactor = factor;
+    cache.built       = true;
+    cache.drawnCount  = 0u;
+    return true;
+}
+
+// Blurs the pyramid's smallest level over `pane`'s read extent, cropped to it, into the cache's blurred scratch.
+[[nodiscard]] bool BlurBackdropPane(SurfaceBackdropCache& cache, const SurfaceBackdropPane& pane, float sigmaLevel) noexcept
+{
+    ID2D1DeviceContext& context = *cache.context;
+    const LONG factor           = LONG(pane.factor);
+    ID2D1Bitmap1* const level   = factor > 1 ? cache.levels[size_t(std::countr_zero(uint32_t(factor))) - 1u].get() : cache.copy.get();
+    if (! level)
+        return false;
+    const LONG left = (pane.extentPx.left - cache.builtPx.left) / factor, top = (pane.extentPx.top - cache.builtPx.top) / factor;
+    const LONG right            = CeilDiv(pane.extentPx.right - cache.builtPx.left, factor);
+    const LONG bottom           = CeilDiv(pane.extentPx.bottom - cache.builtPx.top, factor);
+    ID2D1Bitmap1* const blurred = EnsureBackdropScratch(context,
+                                                        cache.blurred,
+                                                        UINT32(right - left),
+                                                        UINT32(bottom - top),
+                                                        D2D1_BITMAP_OPTIONS_TARGET,
+                                                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                        D2D1_ALPHA_MODE_PREMULTIPLIED);
+    if (! blurred)
+        return false;
+    if (! cache.crop && FAILED(CountedCreateEffect(&context, kSurfaceBackdropCropEffectId, cache.crop.put())))
+        cache.crop.reset();
+    if (! cache.blur && FAILED(CountedCreateEffect(&context, kTransientSurfaceGaussianBlurEffectId, cache.blur.put())))
+        cache.blur.reset();
+    if (! cache.crop || ! cache.blur)
+        return false;
+    // Only the extent's own pixels: what else the level holds never reaches the result.
+    cache.crop->SetInput(0u, level);
+    cache.crop->SetValue(D2D1_CROP_PROP_RECT, D2D1::Vector4F(float(left), float(top), float(right), float(bottom)));
+    cache.crop->SetValue(D2D1_CROP_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+    cache.blur->SetInputEffect(0u, cache.crop.get());
+    cache.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigmaLevel);
+    cache.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_QUALITY);
+    cache.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+    context.SetTarget(blurred);
+    context.BeginDraw();
+    context.SetTransform(D2D1::Matrix3x2F::Identity());
+    context.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    const D2D1_POINT_2F offset = D2D1::Point2F(-float(left), -float(top));
+    const D2D1_RECT_F output   = D2D1::RectF(float(left), float(top), float(right), float(bottom));
+    context.DrawImage(cache.blur.get(), &offset, &output, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    const HRESULT hr = context.EndDraw();
+    context.SetTarget(nullptr);
+    // Let go of the level, so a later build may write it while this pane's blur stays.
+    cache.crop->SetInput(0u, nullptr);
+    if (FAILED(hr))
+        return false;
+    ++Detail::Work().popups.backdropSurfaceBlurs;
+    return true;
+}
+} // namespace
+
+void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_RECT_F& rect, float blurDip, SurfaceBackdropPane& pane) noexcept
+{
+    pane = SurfaceBackdropPane{};
+    // High Contrast draws the solid themed fill: nothing behind a surface shows through it.
+    if (host.GetTheme().highContrast || ! (blurDip > 0.0f) || host._widthPx == 0u || host._heightPx == 0u)
+        return;
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    const float scale     = PaintExtentAccess::PixelScale(host);
+    const D2D1_RECT_F box = TransformBox(transform, rect);
+    if (! IsFiniteExtent(box) || IsEmptyExtent(box))
+        return;
+    // The blur follows the pane's transform (W5.3): its radius scales with the transform's area scale.
+    const float areaScale = std::sqrt(std::abs(transform._11 * transform._22 - transform._12 * transform._21));
+    const float sigmaPx   = blurDip * scale * (areaScale > 0.0f ? areaScale : 1.0f);
+    uint32_t factor       = 1u;
+    while (factor < (1u << SurfaceBackdropCache::kMaxLevels) && sigmaPx / float(factor * 2u) >= 2.0f)
+        factor *= 2u;
+    const float sigmaLevel = sigmaPx / float(factor);
+    // Direct2D's Gaussian reaches three deviations; two more level pixels cover the halving and the scaling back up.
+    const LONG reachPx = (LONG(std::ceil(3.0f * sigmaLevel)) + 2) * LONG(factor);
+    const LONG f       = LONG(factor);
+    const LONG width = LONG(host._widthPx), height = LONG(host._heightPx);
+    const auto floorTo = [f](LONG value) noexcept { return value >= 0 ? (value / f) * f : -(((-value) + f - 1) / f) * f; };
+    const auto ceilTo  = [f](LONG value) noexcept { return value >= 0 ? ((value + f - 1) / f) * f : -((-value) / f) * f; };
+    pane.panePx =
+        RECT{LONG(std::floor(box.left * scale)), LONG(std::floor(box.top * scale)), LONG(std::ceil(box.right * scale)), LONG(std::ceil(box.bottom * scale))};
+    pane.extentPx = RECT{(std::max)(floorTo(pane.panePx.left - reachPx), 0L),
+                         (std::max)(floorTo(pane.panePx.top - reachPx), 0L),
+                         (std::min)(ceilTo(pane.panePx.right + reachPx), width),
+                         (std::min)(ceilTo(pane.panePx.bottom + reachPx), height)};
+    pane.factor   = factor;
+    if (pane.extentPx.right <= pane.extentPx.left || pane.extentPx.bottom <= pane.extentPx.top)
+        return;
+    // The read extent is a clip-dependent drawing: a region rectangle that meets it grows to it, one that cuts it makes the frame
+    // repaint whole (W4.9).
+    const float toDip = 1.0f / scale;
+    PaintExtentAccess::NoteClipDependentDraw(
+        host,
+        D2D1::Matrix3x2F::Identity(),
+        D2D1::RectF(
+            float(pane.extentPx.left) * toDip, float(pane.extentPx.top) * toDip, float(pane.extentPx.right) * toDip, float(pane.extentPx.bottom) * toDip));
+    if (BackdropBytes(pane.extentPx) > SurfaceBackdropCache::kMaxCopyBytes)
+        return;
+    SurfaceBackdropCache* const cache = EnsureSurfaceBackdropCache(host._surfaceBackdropCache, dc);
+    if (! cache)
+        return;
+    RememberBackdropRect(cache->requested, cache->requestedCount, pane.extentPx);
+    // A region rectangle reads only what it repainted: a pane whose extent it does not enclose draws no blur in it (it is either
+    // outside the rectangle, or the cut above makes the frame repaint whole).
+    if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, pane.extentPx))
+        return;
+    bool overDrawn = false;
+    for (size_t index = 0u; index < cache->drawnCount; ++index)
+        overDrawn = overDrawn || BackdropMeets(cache->drawn[index], pane.extentPx);
+    if (! cache->built || overDrawn || cache->builtFactor != factor || ! BackdropEncloses(cache->builtPx, pane.extentPx))
+    {
+        // The first pane of a pass copies, with its own extent, those the previous pass requested that this pass may read too,
+        // so disjoint panes share one pyramid.
+        RECT region = pane.extentPx;
+        // Without history (the first pass that draws panes), the first pane copies the whole pass area when the bound allows,
+        // so the panes after it in this pass need no build of their own either.
+        if (! overDrawn && ! cache->built && cache->previousCount == 0u)
+        {
+            const RECT area = host._paintAreaBounded ? host._paintAreaPx : RECT{0, 0, width, height};
+            const RECT whole{(std::max)(floorTo(area.left), 0L),
+                             (std::max)(floorTo(area.top), 0L),
+                             (std::min)(ceilTo(area.right), width),
+                             (std::min)(ceilTo(area.bottom), height)};
+            if (BackdropEncloses(whole, pane.extentPx) && BackdropBytes(whole) <= SurfaceBackdropCache::kMaxCopyBytes)
+                region = whole;
+        }
+        if (! overDrawn)
+        {
+            for (size_t index = 0u; index < cache->previousCount; ++index)
+            {
+                const RECT& other = cache->previous[index];
+                if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, other))
+                    continue;
+                const RECT joined = BackdropUnion(region, other);
+                if (BackdropBytes(joined) <= SurfaceBackdropCache::kMaxCopyBytes)
+                    region = joined;
+            }
+        }
+        if (! BuildBackdropPyramid(*cache, dc, region, factor))
+            return;
+    }
+    pane.ready = BlurBackdropPane(*cache, pane, sigmaLevel);
+}
+
+void SurfaceBackdropAccess::Draw(ControlHost& host,
+                                 ID2D1DeviceContext& dc,
+                                 PopupBackdropState& clip,
+                                 const SurfaceBackdropPane& pane,
+                                 const D2D1_RECT_F& rect,
+                                 float cornerRadiusDip,
+                                 float opacity,
+                                 float drawReachDip) noexcept
+{
+    SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
+    if (! pane.ready || ! cache || ! cache->blurred || ! (opacity > 0.0f))
+        return;
+    if (! EnsurePopupClipGeometry(dc, clip, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip)))
+        return;
+    const D2D1_LAYER_PARAMETERS1 layerParameters = D2D1::LayerParameters1(rect,
+                                                                          clip.clipGeometry.get(),
+                                                                          D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                                          D2D1::Matrix3x2F::Identity(),
+                                                                          std::clamp(opacity, 0.0f, 1.0f),
+                                                                          nullptr,
+                                                                          D2D1_LAYER_OPTIONS1_NONE);
+    dc.PushLayer(layerParameters, nullptr);
+    D2D1_MATRIX_3X2_F transform{};
+    dc.GetTransform(&transform);
+    dc.SetTransform(D2D1::Matrix3x2F::Identity());
+    // The blur lies on the view's pixel grid: drawn back at the extent's place, scaled up by the factor.
+    const float toDip         = 1.0f / PaintExtentAccess::PixelScale(host);
+    const float factor        = float(pane.factor);
+    const float levelWidth    = std::ceil(float(pane.extentPx.right - pane.extentPx.left) / factor);
+    const float levelHeight   = std::ceil(float(pane.extentPx.bottom - pane.extentPx.top) / factor);
+    const D2D1_RECT_F destDip = D2D1::RectF(float(pane.extentPx.left) * toDip,
+                                            float(pane.extentPx.top) * toDip,
+                                            (float(pane.extentPx.left) + levelWidth * factor) * toDip,
+                                            (float(pane.extentPx.top) + levelHeight * factor) * toDip);
+    dc.DrawBitmap(cache->blurred.get(), destDip, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0.0f, 0.0f, levelWidth, levelHeight));
+    dc.SetTransform(transform);
+    dc.PopLayer();
+    // The scratch is drawn before the next pane's blur writes it again.
+    static_cast<void>(dc.Flush());
+    // Where this pane drew (its surface, shadow included): a later pane whose extent meets it reads a pyramid built after it.
+    const LONG reachPx = LONG(std::ceil((std::max)(drawReachDip, 0.0f) / toDip));
+    RememberBackdropRect(cache->drawn,
+                         cache->drawnCount,
+                         RECT{pane.panePx.left - reachPx, pane.panePx.top - reachPx, pane.panePx.right + reachPx, pane.panePx.bottom + reachPx});
+}
+
+void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
+{
+    SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
+    if (! cache)
+        return;
+    cache->built      = false;
+    cache->drawnCount = 0u;
+    // The frame verifier's reference paints (test programs only) keep the passes' history as the frame left it.
+    if (Detail::g_paintVerificationActive)
+        return;
+    if (cache->passWhole && cache->requestedCount == 0u)
+    {
+        // A whole pass drew no blurred pane: nothing shows a backdrop any more.
+        host._surfaceBackdropCache.reset();
+        return;
+    }
+    cache->previous       = cache->requested;
+    cache->previousCount  = cache->requestedCount;
+    cache->requestedCount = 0u;
+    cache->passWhole      = ! host._paintAreaBounded;
+}
+
+void SurfaceBackdropAccess::Release(ControlHost& host) noexcept
+{
+    host._surfaceBackdropCache.reset();
+}
+
+size_t SurfaceBackdropAccess::Entries(const ControlHost& host) noexcept
+{
+    return host._surfaceBackdropCache ? host._surfaceBackdropCache->Entries() : 0u;
+}
+
+uint64_t SurfaceBackdropAccess::ResidentBytes(const ControlHost& host) noexcept
+{
+    return host._surfaceBackdropCache ? host._surfaceBackdropCache->ResidentBytes() : 0u;
+}
 namespace
 {
 constexpr GUID kPopupShadowEffectId = {0xC67EA361, 0x1863, 0x4e69, {0x89, 0xDB, 0x69, 0x5D, 0x3E, 0x9A, 0x5B, 0x6B}};
@@ -716,7 +1262,8 @@ void PaintPopupMaterialSurface(ControlHost& host,
                                const D2D1_RECT_F& rect,
                                float cornerRadiusDip,
                                const PopupMaterialStyle& material,
-                               PopupShadowTarget shadowTarget) noexcept
+                               PopupShadowTarget shadowTarget,
+                               bool blurViewSurface) noexcept
 {
     ID2D1DeviceContext* const dc = host.GetDeviceContext();
     if (! dc)
@@ -727,7 +1274,17 @@ void PaintPopupMaterialSurface(ControlHost& host,
     const D2D1_RECT_F innerRect          = InflateRect(rect, -1.0f, -1.0f);
     const D2D1_ROUNDED_RECT innerRounded = D2D1::RoundedRect(innerRect, (std::max)(0.0f, cornerRadiusDip - 1.0f), (std::max)(0.0f, cornerRadiusDip - 1.0f));
     const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
-    const bool hasBackdrop               = backdrop && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
+    const bool materialBlurs             = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
+    // W5.12: the view's own surface behind the popup, read before the popup draws anything (its shadow included).
+    const bool liveBackdrop = ! backdrop && blurViewSurface && materialBlurs && ! host.GetTheme().highContrast;
+    SurfaceBackdropPane livePane{};
+    if (liveBackdrop)
+        SurfaceBackdropAccess::Prepare(host, *dc, rect, material.backdropBlurDip, livePane);
+    // How far the shadow reaches beyond the surface: a later pane over it reads the surface again.
+    const float shadowReachDip  = material.shadowSpreadDip * 3.0f + material.shadowYOffsetDip;
+    const auto drawLiveBackdrop = [&](PopupBackdropState& clip) noexcept
+    { SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, rect, cornerRadiusDip, material.backdropOpacity, shadowReachDip); };
+    const bool hasBackdrop = (backdrop && materialBlurs) || liveBackdrop;
     // Both paints reuse the pre-blended shadow under a blurred backdrop. Solid popups over content keep the live passes.
     const PopupShadowTarget preparedShadowTarget = hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget;
     const D2D1_COLOR_F glazeColors[3]            = {
@@ -743,14 +1300,20 @@ void PaintPopupMaterialSurface(ControlHost& host,
     // The code before W2.4: every object made for this paint.
     const auto paintPerPaint = [&]() noexcept
     {
-        DrawDropShadow(host,
-                       shadowTargetRect,
-                       shadowRadiusDip,
-                       material.shadowYOffsetDip,
-                       material.shadowSpreadDip,
-                       material.shadowOuterOpacity,
-                       material.shadowInnerOpacity);
-        if (hasBackdrop)
+        if (material.drawShadow)
+            DrawDropShadow(host,
+                           shadowTargetRect,
+                           shadowRadiusDip,
+                           material.shadowYOffsetDip,
+                           material.shadowSpreadDip,
+                           material.shadowOuterOpacity,
+                           material.shadowInnerOpacity);
+        if (liveBackdrop)
+        {
+            PopupBackdropState fresh{};
+            drawLiveBackdrop(fresh);
+        }
+        else if (hasBackdrop)
         {
             PopupBackdropState fresh{};
             PaintPopupBackdropLayer(host,
@@ -777,12 +1340,12 @@ void PaintPopupMaterialSurface(ControlHost& host,
     // The oracle, and a reference paint before anything was kept, draw the per-paint way and touch nothing retained.
     // The paint-region verifier's reference paint (W4.10) draws from what the frame kept, read-only (its reference means regions
     // and culling off, not retention off): only when everything is there, so it makes, replaces or ages nothing.
-    const bool uncached = Detail::ArePopupSurfacesUncachedForTest();
-    bool referenceFromRetained =
-        ! uncached && Detail::g_paintVerificationActive && cache.context == dc && cache.device && cache.passes[0].effect && cache.passes[1].effect &&
-        cache.glaze.brush && cache.shade.brush &&
-        (! hasBackdrop || (cache.backdrop.blurredBitmap && cache.backdrop.blurSource.get() == backdrop && cache.backdrop.clipGeometry &&
-                           cache.backdrop.blurDip == material.backdropBlurDip && SameRoundedRect(cache.backdrop.clipShape, rounded)));
+    const bool uncached        = Detail::ArePopupSurfacesUncachedForTest();
+    bool referenceFromRetained = ! uncached && Detail::g_paintVerificationActive && cache.context == dc && cache.device &&
+                                 (! material.drawShadow || (cache.passes[0].effect && cache.passes[1].effect)) && cache.glaze.brush && cache.shade.brush &&
+                                 (! hasBackdrop || (liveBackdrop && cache.backdrop.clipGeometry && SameRoundedRect(cache.backdrop.clipShape, rounded)) ||
+                                  (cache.backdrop.blurredBitmap && cache.backdrop.blurSource.get() == backdrop && cache.backdrop.clipGeometry &&
+                                   cache.backdrop.blurDip == material.backdropBlurDip && SameRoundedRect(cache.backdrop.clipShape, rounded)));
     if (referenceFromRetained)
     {
         float dpiX = 0.0f;
@@ -794,8 +1357,13 @@ void PaintPopupMaterialSurface(ControlHost& host,
     }
     if (referenceFromRetained)
     {
-        DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
-        if (hasBackdrop)
+        if (material.drawShadow)
+            DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
+        if (liveBackdrop)
+        {
+            drawLiveBackdrop(cache.backdrop);
+        }
+        else if (hasBackdrop)
         {
             PaintPopupBackdropLayer(host,
                                     *dc,
@@ -843,20 +1411,21 @@ void PaintPopupMaterialSurface(ControlHost& host,
         // around it (a level on a few pixels). A frame that made nothing draws only from what is retained, and draws exactly
         // the per-paint pixels.
         const uint64_t createdBefore = PopupResourceCreations();
-        const bool shadowReady       = PreparePopupShadow(host,
-                                                          *dc,
-                                                          cache,
-                                                          shadowTargetRect,
-                                                          shadowRadiusDip,
-                                                          material.shadowYOffsetDip,
-                                                          material.shadowSpreadDip,
-                                                          material.shadowOuterOpacity,
-                                                          material.shadowInnerOpacity,
-                                                          preparedShadowTarget);
+        const bool shadowReady       = ! material.drawShadow || PreparePopupShadow(host,
+                                                                                   *dc,
+                                                                                   cache,
+                                                                                   shadowTargetRect,
+                                                                                   shadowRadiusDip,
+                                                                                   material.shadowYOffsetDip,
+                                                                                   material.shadowSpreadDip,
+                                                                                   material.shadowOuterOpacity,
+                                                                                   material.shadowInnerOpacity,
+                                                                                   preparedShadowTarget);
         if (hasBackdrop)
         {
             static_cast<void>(EnsurePopupClipGeometry(*dc, cache.backdrop, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip)));
-            EnsurePopupBlurredBackdrop(*dc, cache.backdrop, backdrop, material.backdropBlurDip);
+            if (! liveBackdrop)
+                EnsurePopupBlurredBackdrop(*dc, cache.backdrop, backdrop, material.backdropBlurDip);
         }
         glaze = EnsurePopupGradient(*dc, cache.glaze, rect, glazeColors);
         shade = EnsurePopupGradient(*dc, cache.shade, rect, shadeColors);
@@ -870,8 +1439,13 @@ void PaintPopupMaterialSurface(ControlHost& host,
         }
         else
         {
-            DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
-            if (hasBackdrop)
+            if (material.drawShadow)
+                DrawPreparedPopupShadow(host, *dc, cache, material.shadowYOffsetDip, preparedShadowTarget);
+            if (liveBackdrop)
+            {
+                drawLiveBackdrop(cache.backdrop);
+            }
+            else if (hasBackdrop)
             {
                 PaintPopupBackdropLayer(host,
                                         *dc,
@@ -914,6 +1488,14 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
 
     const ThemePalette& theme = host.GetTheme();
     const float radius        = theme.highContrast ? 0.0f : std::max(0.0f, options.cornerRadiusDip);
+    // W5.12: a backdrop with no picture of its own blurs the view's surface behind the surface in this paint pass, read before
+    // the shadow draws. High Contrast keeps the solid fill.
+    const float backdropOpacity = ResolveOverlayBackdropOpacity(theme);
+    const float backdropBlurDip = ResolveOverlayBackdropBlurDip(theme);
+    const bool liveBackdrop = options.backdrop && ! options.backdrop->HasCapture() && ! theme.highContrast && backdropOpacity > 0.0f && backdropBlurDip > 0.0f;
+    SurfaceBackdropPane livePane{};
+    if (liveBackdrop)
+        SurfaceBackdropAccess::Prepare(host, *dc, surfaceRect, backdropBlurDip, livePane);
     if (options.drawShadow && ! theme.highContrast)
     {
         for (int ring = 3; ring >= 1; --ring)
@@ -929,7 +1511,21 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
         }
     }
 
-    PaintTransientSurfaceBackdrop(host, surfaceRect, radius, options.backdrop);
+    if (liveBackdrop)
+    {
+        // Only the layer's clip is kept on the application's backdrop object; the pixels are the pass's own.
+        TransientSurfaceBackdrop& backdrop = *options.backdrop;
+        PopupBackdropState clip{};
+        clip.clipGeometry = std::move(backdrop.cachedClipGeometry);
+        clip.clipShape    = backdrop.cachedClipShape;
+        SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, surfaceRect, radius, backdropOpacity, options.drawShadow ? 8.0f : 0.0f);
+        backdrop.cachedClipGeometry = std::move(clip.clipGeometry);
+        backdrop.cachedClipShape    = clip.clipShape;
+    }
+    else
+    {
+        PaintTransientSurfaceBackdrop(host, surfaceRect, radius, options.backdrop);
+    }
 
     D2D1_COLOR_F fillColor = theme.overlayBackground;
     if (theme.highContrast)
@@ -976,75 +1572,6 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
             dc->FillRoundedRectangle(D2D1::RoundedRect(surfaceRect, radius, radius), pressed);
         }
     }
-}
-
-bool CaptureBackdropScreenRegion(const RECT& screenRect, WindowHostBitmapCapture& outCapture, std::wstring_view componentName) noexcept
-{
-    outCapture = {};
-
-    const LONG widthPx  = screenRect.right - screenRect.left;
-    const LONG heightPx = screenRect.bottom - screenRect.top;
-    if (widthPx <= 0 || heightPx <= 0)
-    {
-        return false;
-    }
-
-    const uint64_t pixelCount = static_cast<uint64_t>(widthPx) * static_cast<uint64_t>(heightPx);
-    if (pixelCount > static_cast<uint64_t>((std::numeric_limits<size_t>::max)() / 4u))
-    {
-        Debug::Warning(L"DxUi::{}: popup backdrop capture is too large (widthPx={} heightPx={})", componentName, widthPx, heightPx);
-        return false;
-    }
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth       = widthPx;
-    bmi.bmiHeader.biHeight      = -heightPx;
-    bmi.bmiHeader.biPlanes      = 1;
-    bmi.bmiHeader.biBitCount    = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    wil::unique_hdc_window screenDc{GetDC(nullptr)};
-    if (! screenDc)
-    {
-        Debug::Warning(L"DxUi::{}: unable to acquire screen DC for popup backdrop capture", componentName);
-        return false;
-    }
-
-    wil::unique_hdc memoryDc{CreateCompatibleDC(screenDc.get())};
-    if (! memoryDc)
-    {
-        Debug::Warning(L"DxUi::{}: unable to create memory DC for popup backdrop capture", componentName);
-        return false;
-    }
-
-    wil::unique_hbitmap bitmap{CreateDIBSection(screenDc.get(), &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)};
-    if (! bitmap || ! bits)
-    {
-        Debug::Warning(L"DxUi::{}: unable to create DIB section for popup backdrop capture", componentName);
-        return false;
-    }
-
-    [[maybe_unused]] const auto oldBitmap = wil::SelectObject(memoryDc.get(), bitmap.get());
-    if (CountedBitBlt(memoryDc.get(), 0, 0, widthPx, heightPx, screenDc.get(), screenRect.left, screenRect.top, SRCCOPY | CAPTUREBLT) == FALSE)
-    {
-        Debug::Warning(L"DxUi::{}: BitBlt failed for popup backdrop capture (lastError={})", componentName, GetLastError());
-        return false;
-    }
-
-    outCapture.widthPx  = static_cast<UINT>(widthPx);
-    outCapture.heightPx = static_cast<UINT>(heightPx);
-    outCapture.bgraPixels.resize(static_cast<size_t>(pixelCount) * 4u);
-
-    const auto* const sourceBytes = static_cast<const uint8_t*>(bits);
-    std::copy_n(sourceBytes, outCapture.bgraPixels.size(), outCapture.bgraPixels.data());
-    for (size_t offset = 3u; offset < outCapture.bgraPixels.size(); offset += 4u)
-    {
-        outCapture.bgraPixels[offset] = 0xFFu;
-    }
-
-    return true;
 }
 
 void ControlHost::BeginIntrinsicArrange(const Control& owner) noexcept
@@ -2980,6 +3507,8 @@ void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) n
     host._paintTextBoundPx = RECT{LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX};
     host._paintClipDip     = clipDip;
     host._paintClipBounded = Detail::PaintRegionsEnabled() && ! Detail::g_paintVerificationActive;
+    // W5.12: each paint pass reads the surface as it paints it.
+    SurfaceBackdropAccess::BeginPass(host);
 }
 
 PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept

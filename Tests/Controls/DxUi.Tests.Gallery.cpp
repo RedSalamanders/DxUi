@@ -426,14 +426,24 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
     };
 }
 
-[[nodiscard]] WindowHostBitmapCapture CaptureComboBoxOpenBitmapForGallery(const ThemePalette& theme, ComboBoxVariant variant, bool editable, UINT dpi)
+[[nodiscard]] WindowHostBitmapCapture CaptureComboBoxOpenBitmapForGallery(
+    const ThemePalette& theme, ComboBoxVariant variant, bool editable, UINT dpi, bool contentBehind = false)
 {
     AttachedHostWindow window;
     ApplyGalleryDpi(window, dpi);
     ResizeClientArea(window, DipsToPixelsCeil(window.Host(), 190.0f), DipsToPixelsCeil(window.Host(), 174.0f));
     window.Host().SetTheme(theme);
 
-    auto root   = std::make_unique<Panel>();
+    auto root = std::make_unique<Panel>();
+    if (contentBehind)
+    {
+        // W5.12: text under the list, which a blurred material shows through it.
+        for (int line = 0; line < 6; ++line)
+        {
+            auto* behind = root->AddChild<Label>(line % 2 == 0 ? L"Text behind the open list" : L"shows through its material");
+            behind->SetBounds(D2D1::RectF(4.0f, 40.0f + 21.0f * static_cast<float>(line), 186.0f, 60.0f + 21.0f * static_cast<float>(line)));
+        }
+    }
     auto* combo = root->AddChild<ComboBox>();
     combo->SetItems({
         ComboBox::Item{L"system", L"System"},
@@ -515,6 +525,7 @@ struct GalleryMenuCaptures
     WindowHostBitmapCapture comboWindowOpen;
     WindowHostBitmapCapture comboModernOpen;
     WindowHostBitmapCapture comboEditOpen;
+    WindowHostBitmapCapture comboAcrylicOpen; // W5.12: the list's material over text (Solid under High Contrast)
     WindowHostBitmapCapture textFieldFocused;
     WindowHostBitmapCapture textFieldFocusedReadOnly;
 };
@@ -540,6 +551,9 @@ struct GalleryMenuCaptures
     captures.comboWindowOpen          = CaptureComboBoxOpenBitmapForGallery(theme, ComboBoxVariant::Window, false, dpi);
     captures.comboModernOpen          = CaptureComboBoxOpenBitmapForGallery(theme, ComboBoxVariant::Modern, false, dpi);
     captures.comboEditOpen            = CaptureComboBoxOpenBitmapForGallery(theme, ComboBoxVariant::Window, true, dpi);
+    ThemePalette acrylic              = theme;
+    acrylic.overlayMaterial           = OverlayMaterial::Acrylic;
+    captures.comboAcrylicOpen         = CaptureComboBoxOpenBitmapForGallery(acrylic, ComboBoxVariant::Window, false, dpi, true);
     captures.textFieldFocused         = CaptureFocusedTextFieldBitmapForGallery(theme, false, dpi);
     captures.textFieldFocusedReadOnly = CaptureFocusedTextFieldBitmapForGallery(theme, true, dpi);
     return captures;
@@ -1398,6 +1412,7 @@ void AddComboItems(ComboBox& combo)
     AddComboOpenTile(scene, flow, L"ComboBox / Window open", std::move(menuCaptures.comboWindowOpen));
     AddComboOpenTile(scene, flow, L"ComboBox / Modern open, 48-DIP rows", std::move(menuCaptures.comboModernOpen));
     AddComboOpenTile(scene, flow, L"ComboBox / Edit open", std::move(menuCaptures.comboEditOpen));
+    AddComboOpenTile(scene, flow, L"ComboBox / Acrylic open over text", std::move(menuCaptures.comboAcrylicOpen));
     {
         const Tile tile = flow.Next(*scene.root, L"StatusStrip / Sections", 2u);
         auto* status    = scene.root->AddChild<StatusStrip>();

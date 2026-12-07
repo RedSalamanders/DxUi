@@ -4754,6 +4754,16 @@ struct PopupSurfaceCacheDeleter
 };
 } // namespace Detail
 
+// The view's shared backdrop pyramid (W5.12; src/Controls/DxUi.Internal.h): private to the library.
+struct SurfaceBackdropCache;
+namespace Detail
+{
+struct SurfaceBackdropCacheDeleter
+{
+    void operator()(SurfaceBackdropCache* cache) const noexcept;
+};
+} // namespace Detail
+
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -4905,7 +4915,6 @@ private:
     void ClosePopup() noexcept;
     bool RequestPopup(ControlHost& host);
     void MaybeAutoOpenPopup(ControlHost& host) noexcept;
-    void CapturePopupBackdrop(ControlHost& host) noexcept;
     void RebuildPopupItems(const ControlHost* host = nullptr) noexcept;
     void CommitSelection(ControlHost& host, size_t itemIndex, bool closePopup);
     void SyncEditableSelectionFromText() noexcept;
@@ -5000,16 +5009,12 @@ private:
         [[nodiscard]] bool operator==(const PopupLayoutCache&) const noexcept = default;
     };
     mutable PopupLayoutCache _popupLayoutCache;
-    mutable WindowHostBitmapCapture _popupBackdropCapture{};
-    mutable wil::com_ptr<ID2D1Bitmap1> _popupBackdropBitmap;
-    mutable wil::com_ptr<ID2D1Device> _popupBackdropDevice;
-    // The open popup's retained surface (W2.4): shadow passes, backdrop blur effect, clip geometry and gradients. Made at the
-    // first paint of an open popup, released when it closes.
+    // The open popup's retained surface (W2.4): shadow passes, the backdrop's clip geometry and gradients (its blur is the view's
+    // own surface, W5.12). Made at the first paint of an open popup, released when it closes.
     mutable std::unique_ptr<PopupSurfaceCache, Detail::PopupSurfaceCacheDeleter> _popupSurfaceCache;
-    bool _dragPopupScrollbar    = false;
-    bool _dragSelecting         = false;
-    bool _popupUsesBackdropBlur = false;
-    bool _chromeVisible         = true;
+    bool _dragPopupScrollbar = false;
+    bool _dragSelecting      = false;
+    bool _chromeVisible      = true;
     SingleLineSelectionClickSequence _selectionClickSequence;
     float _popupScrollbarDragOffsetDip             = 0.0f;
     ComboBoxVariant _variant                       = ComboBoxVariant::Modern;
@@ -8063,6 +8068,10 @@ private:
     RECT _paintAreaPx{};
     bool _paintAreaBounded      = false;
     bool _paintClipDependentCut = false;
+    // W5.12: the view's own surface copied and downsampled once per paint pass for the blurred backdrops of in-window and
+    // embedded overlays (SurfaceBackdropAccess, DxUi.Internal.h). Made at the first blurred pane, released after a whole pass
+    // that drew none, and with the device.
+    std::unique_ptr<SurfaceBackdropCache, Detail::SurfaceBackdropCacheDeleter> _surfaceBackdropCache;
     // The paint clip in DIPs of the target (before the world transform), bounded only while a frame paints; Panel::Paint culls
     // children whose painted extent misses it. The control whose own Paint runs and its bounds plus reach, for text that
     // escapes it (ink escape, DxUi.Internal.h).
@@ -8082,7 +8091,8 @@ private:
     // rounds 150.5 down), 0 on a window host, whose DPI is an integer.
     float _paintDpi = 0.0f;
     friend struct PaintExtentAccess;
-    friend struct RenderEffectsAccess; // W5.3: a clip narrows the paint clip
+    friend struct RenderEffectsAccess;   // W5.3: a clip narrows the paint clip
+    friend struct SurfaceBackdropAccess; // W5.12: the shared backdrop pyramid
     // Requests a frame for the region alone (the region was added to first); InvalidateFor marks it full.
     void RequestRegionFrame() const noexcept;
     // Trace provider correlation (src/Support/Trace.h): read and written only while a trace session or test sink listens.
@@ -9082,7 +9092,10 @@ struct TransientSurfaceOptions final
 // Canonical material for small owned transient surfaces such as passive status
 // popups. The caller owns placement, transforms, opacity, and content; this
 // helper owns the shared app-rendered backdrop, fill, border, and shadow policy.
-// The popup HWND must keep its DWM system backdrop disabled.
+// A backdrop without a capture (W5.12) blurs the host's own surface behind the surface while it paints, so content that changes
+// behind it shows at once. CaptureTransientSurfaceBackdrop still copies the screen for a caller that asks; such a popup HWND
+// keeps its DWM system backdrop disabled. A surface in a window of its own may instead take DWM's transient backdrop
+// (ControlHost::SetSystemBackdrop(BackdropType::Acrylic)) and paint without a backdrop.
 [[nodiscard]] bool CaptureTransientSurfaceBackdrop(const RECT& surfaceScreenRect,
                                                    TransientSurfaceBackdrop& outBackdrop,
                                                    std::wstring_view componentName) noexcept;

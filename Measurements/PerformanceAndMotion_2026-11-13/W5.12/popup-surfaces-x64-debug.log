@@ -1,0 +1,113 @@
+  pixel change, over content Mica dark at 96 DPI: 3022 pixels, up to 1 level(s), in x [35,285) y [30,240)
+  pixel change, over content Mica dark at 144 DPI: 8796 pixels, up to 1 level(s), in x [52,427) y [44,360)
+  pixel change, over content Mica dark at 192 DPI: 15268 pixels, up to 1 level(s), in x [69,571) y [60,481)
+  pixel change, over content Mica light at 96 DPI: 6097 pixels, up to 1 level(s), in x [36,285) y [31,240)
+  pixel change, over content Mica light at 144 DPI: 13919 pixels, up to 1 level(s), in x [54,427) y [46,360)
+  pixel change, over content Mica light at 192 DPI: 28453 pixels, up to 1 level(s), in x [71,569) y [60,479)
+  pixel change, over content MicaAlt dark at 96 DPI: 7265 pixels, up to 1 level(s), in x [34,285) y [29,240)
+  pixel change, over content MicaAlt dark at 144 DPI: 13954 pixels, up to 1 level(s), in x [52,427) y [44,360)
+  pixel change, over content MicaAlt dark at 192 DPI: 20619 pixels, up to 1 level(s), in x [69,571) y [59,481)
+  pixel change, over content MicaAlt light at 96 DPI: 4002 pixels, up to 1 level(s), in x [36,285) y [31,240)
+  pixel change, over content MicaAlt light at 144 DPI: 10891 pixels, up to 1 level(s), in x [54,427) y [46,360)
+  pixel change, over content MicaAlt light at 192 DPI: 19547 pixels, up to 1 level(s), in x [70,570) y [60,480)
+  pixel change, over content Acrylic dark at 96 DPI: 3368 pixels, up to 1 level(s), in x [32,287) y [27,242)
+  pixel change, over content Acrylic dark at 144 DPI: 7142 pixels, up to 1 level(s), in x [50,431) y [42,364)
+  pixel change, over content Acrylic dark at 192 DPI: 16624 pixels, up to 1 level(s), in x [64,575) y [54,486)
+  pixel change, over content Acrylic light at 96 DPI: 3869 pixels, up to 1 level(s), in x [34,287) y [29,242)
+  pixel change, over content Acrylic light at 144 DPI: 10914 pixels, up to 1 level(s), in x [50,431) y [42,364)
+  pixel change, over content Acrylic light at 192 DPI: 18026 pixels, up to 1 level(s), in x [66,574) y [55,484)
+  pixel change, over a cleared surface Mica dark at 96 DPI: 0 pixels
+  pixel change, over a cleared surface Mica dark at 144 DPI: 0 pixels
+  pixel change, over a cleared surface Mica dark at 192 DPI: 0 pixels
+  pixel change, over a cleared surface Mica light at 96 DPI: 0 pixels
+  pixel change, over a cleared surface Mica light at 144 DPI: 0 pixels
+  pixel change, over a cleared surface Mica light at 192 DPI: 0 pixels
+  pixel change, over a cleared surface MicaAlt dark at 96 DPI: 178 pixels, up to 1 level(s), in x [40,158) y [44,155)
+  pixel change, over a cleared surface MicaAlt dark at 144 DPI: 0 pixels
+  pixel change, over a cleared surface MicaAlt dark at 192 DPI: 0 pixels
+  pixel change, over a cleared surface MicaAlt light at 96 DPI: 152 pixels, up to 1 level(s), in x [41,158) y [49,155)
+  pixel change, over a cleared surface MicaAlt light at 144 DPI: 0 pixels
+  pixel change, over a cleared surface MicaAlt light at 192 DPI: 0 pixels
+  pixel change, over a cleared surface Acrylic dark at 96 DPI: 0 pixels
+  pixel change, over a cleared surface Acrylic dark at 144 DPI: 0 pixels
+  pixel change, over a cleared surface Acrylic dark at 192 DPI: 0 pixels
+  pixel change, over a cleared surface Acrylic light at 96 DPI: 0 pixels
+  pixel change, over a cleared surface Acrylic light at 144 DPI: 0 pixels
+  pixel change, over a cleared surface Acrylic light at 192 DPI: 0 pixels
+PASS popup surface: 144 comparisons (4 materials, dark and light, 96/144/192 DPI, over content and over a cleared surface): Solid exact, blurred within one level
+PASS popup surface releases: size, move, new capture, theme, material, DPI, device replacement and release draw what a fresh surface draws
+  pixel change, ComboBox Mica at 96 DPI: 165 pixels, up to 1 level(s), in x [17,299) y [125,138)
+  pixel change, ComboBox Mica at 144 DPI: 331 pixels, up to 1 level(s), in x [26,505) y [60,208)
+  pixel change, ComboBox Mica at 192 DPI: 445 pixels, up to 1 level(s), in x [33,587) y [253,277)
+  pixel change, ComboBox MicaAlt at 96 DPI: 366 pixels, up to 1 level(s), in x [16,299) y [124,138)
+  pixel change, ComboBox MicaAlt at 144 DPI: 720 pixels, up to 1 level(s), in x [25,505) y [59,208)
+  pixel change, ComboBox MicaAlt at 192 DPI: 1502 pixels, up to 1 level(s), in x [34,597) y [252,277)
+  pixel change, ComboBox Acrylic at 96 DPI: 609 pixels, up to 1 level(s), in x [16,333) y [46,138)
+  pixel change, ComboBox Acrylic at 144 DPI: 1458 pixels, up to 1 level(s), in x [25,505) y [51,208)
+  pixel change, ComboBox Acrylic at 192 DPI: 2623 pixels, up to 1 level(s), in x [35,673) y [86,277)
+PASS ComboBox popup surface: 36 comparisons (4 materials, 96/144/192 DPI): Solid exact, blurred within one level; the registry counts and drops it; closing releases it
+PASS open ComboBox DPI change: no capture, 1 surface blur(s)
+PASS popup backdrop follows content: the change shows through the list in the same frame (Mica and Acrylic, 96 and 144 DPI; no capture, one pyramid, no bitmap made)
+  pixel change, transient Mica at 96 DPI, capture 5: 0 pixels
+  pixel change, transient Mica at 96 DPI, capture 11: 0 pixels
+  pixel change, transient Mica at 144 DPI, capture 5: 0 pixels
+  pixel change, transient Mica at 144 DPI, capture 11: 0 pixels
+  pixel change, transient Mica at 192 DPI, capture 5: 0 pixels
+  pixel change, transient Mica at 192 DPI, capture 11: 0 pixels
+  pixel change, transient Acrylic at 96 DPI, capture 5: 0 pixels
+  pixel change, transient Acrylic at 96 DPI, capture 11: 0 pixels
+  pixel change, transient Acrylic at 144 DPI, capture 5: 0 pixels
+  pixel change, transient Acrylic at 144 DPI, capture 11: 0 pixels
+  pixel change, transient Acrylic at 192 DPI, capture 5: 0 pixels
+  pixel change, transient Acrylic at 192 DPI, capture 11: 0 pixels
+PASS transient surface backdrop: 24 comparisons, blurred within one level of the pixels before W2.4
+  FX2 Solid: 0 GDI captures, 0 pyramid builds (max 0 per frame) over every step
+  FX2 Solid: 80 steady popup frames: 0 command-list/layer/geometry/stop creations, 0 effects made, 0 blur passes, 160 shadow passes (max 2 per frame)
+  FX2 Acrylic: 0 GDI captures, 82 pyramid builds (max 1 per frame) over every step
+  FX2 Acrylic: 80 steady popup frames: 0 command-list/layer/geometry/stop creations, 0 effects made, 0 blur passes, 0 shadow passes (max 0 per frame)
+PASS FX2 popup surface gate
+PASS blurred popup region frames equal whole frames (Mica and Acrylic, 96 and 144 DPI); verifier 4 frames, 0 mismatches
+PASS Solid shadow region frames equal whole frames (96 and 144 DPI, two corners and a disjoint region); verifier 6 frames, 0 mismatches
+  evidence: the per-paint blur, Mica dark at 96 DPI, a region frame against the whole frame: 0 pixels
+  evidence: the per-paint blur, Acrylic dark at 144 DPI, a region frame against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (per paint), dark at 96 DPI, region (230,20)-(270,60) DIP against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (retained), dark at 96 DPI, region (230,20)-(270,60) DIP against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (per paint), dark at 144 DPI, region (230,20)-(270,60) DIP against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (retained), dark at 144 DPI, region (230,20)-(270,60) DIP against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (per paint), dark at 96 DPI, region (260,210)-(300,250) DIP against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (retained), dark at 96 DPI, region (260,210)-(300,250) DIP against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (per paint), dark at 144 DPI, region (260,210)-(300,250) DIP against the whole frame: 0 pixels
+  evidence: the Solid shadow passes over content (retained), dark at 144 DPI, region (260,210)-(300,250) DIP against the whole frame: 0 pixels
+PASS per-paint blur region evidence recorded
+  surface backdrop region frame, Mica at 96 DPI, region (230,20)-(270,60): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Mica at 96 DPI, region (100,100)-(140,140): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Mica at 96 DPI, region (520,390)-(560,430): 1 region rect(s), full 0, 0 pyramid build(s), 0 blur(s), 0 pixels
+  surface backdrop region frame, Mica at 144 DPI, region (230,20)-(270,60): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Mica at 144 DPI, region (100,100)-(140,140): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Mica at 144 DPI, region (520,390)-(560,430): 1 region rect(s), full 0, 0 pyramid build(s), 0 blur(s), 0 pixels
+  surface backdrop region frame, Acrylic at 96 DPI, region (230,20)-(270,60): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Acrylic at 96 DPI, region (100,100)-(140,140): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Acrylic at 96 DPI, region (520,390)-(560,430): 1 region rect(s), full 0, 0 pyramid build(s), 0 blur(s), 0 pixels
+  surface backdrop region frame, Acrylic at 144 DPI, region (230,20)-(270,60): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Acrylic at 144 DPI, region (100,100)-(140,140): 1 region rect(s), full 0, 1 pyramid build(s), 1 blur(s), 0 pixels
+  surface backdrop region frame, Acrylic at 144 DPI, region (520,390)-(560,430): 1 region rect(s), full 0, 0 pyramid build(s), 0 blur(s), 0 pixels
+PASS surface backdrop region frames equal whole frames (12 cases: 12 partial region frames, 8 with a blur); verifier 12 frames, 0 mismatches
+  two disjoint panes at 96 DPI: 1 pyramid build(s) of 588000 pixels, 2 blur(s), 0 bitmaps made
+  two disjoint panes at 144 DPI: 1 pyramid build(s) of 1318800 pixels, 2 blur(s), 0 bitmaps made
+  two overlapping panes at 96 DPI: 2 pyramid build(s) of 526848 pixels, 2 blur(s), 0 bitmaps made
+  two overlapping panes at 144 DPI: 2 pyramid build(s) of 1169664 pixels, 2 blur(s), 0 bitmaps made
+PASS surface backdrop: disjoint panes build one pyramid per frame; overlapping panes build again (recorded)
+PASS surface backdrop under High Contrast: no pyramid, no blur, the Solid pixels
+PASS surface backdrop under a W5.3 transform: the change behind the list shows in the same frame
+  surface backdrop scratch at 96 DPI: 8 entries, 1409024 bytes (bound 39146837)
+  surface backdrop scratch at 144 DPI: 8 entries, 5636096 bytes (bound 39146837)
+  surface backdrop scratch at 192 DPI: 8 entries, 5636096 bytes (bound 39146837)
+PASS surface backdrop scratch: counted, bounded, dropped by the registry, released after the list closes
+PASS transient surface without a capture blurs the view's surface and follows its content
+  popup window system backdrop: applied true, type read 0x00000000 = 3, corners read 0x00000000 = 3
+PASS popup window system backdrop (hidden window, read back from DWM)
+[W4.10-VERIFY] Embedded: verified 62, mismatches 0
+[W9.5-PLACE] Embedded: draws with no ink on screen: place kept 1, placed by its control 0, placed nowhere 0
+[W8.2-VERIFY] Embedded: verified 0, mismatches 0
+[W7.1-VERIFY] Embedded: shared-block pairings checked 0, failed 0
+[W4.9-VERIFY] Embedded: 62 region frames verified (0 on window hosts, the outside check active in 0, 0%), mismatches 0, differences gone after one repaint 0, skipped as time-dependent 0 frames and 0 pixels; reference paints dropped 0 schedule requests, 0 invalidations and 0 whole-frame requirements
