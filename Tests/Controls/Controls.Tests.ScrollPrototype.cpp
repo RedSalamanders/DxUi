@@ -572,7 +572,8 @@ constexpr UINT kMissedFrameSettlePresents = 8u;
 // Both samples lie inside the measured grid phase. The first is the first sample whose displayed present is a present of the grid phase
 // past its first kMissedFrameSettlePresents (baselinePresentCount: the present-call count before the phase's first frame); before the
 // repair it was the first sample of all, whose displayed present was still the preamble's, so the count took in the idle blanks before
-// the phase (3 in every judged run of 7 December 2026). The last is the last sample, read after the phase's last present retired.
+// the phase (3 in every judged run of 7 December 2026). The last is the last sample, read after four compositor flushes past the
+// phase's last frame: its displayed present is the phase's final present, or one of its last few while the compositor is behind.
 [[nodiscard]] MissedFrameWindow SelectMissedFrameWindow(const std::vector<PresentSample>& samples, UINT baselinePresentCount) noexcept
 {
     MissedFrameWindow window{};
