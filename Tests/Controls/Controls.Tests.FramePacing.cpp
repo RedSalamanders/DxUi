@@ -190,6 +190,26 @@ struct PacedWindow final
     PaceProbe* probe = nullptr;
 };
 
+// Whether the chain's queue is within its bound of one frame. With one unit in circulation none is there right after a
+// present, until that frame retires; with a spare one, a unit is there after every present made on an empty queue. The frame
+// may retire between the present and the question (a 120 Hz display leaves about 8 ms, and a loaded machine can take longer
+// than that between two statements), which also answers with a unit, so one such answer proves nothing. The probe repeats,
+// each attempt on an empty queue, and the bound holds when any attempt finds no unit. It returns with a frame in flight and
+// no credit held when the bound holds.
+[[nodiscard]] bool ProbeQueueWithinBound(PacedWindow& paced)
+{
+    auto& host = paced.Host();
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        PumpFor(100u); // every frame queued so far retires
+        Require(AwaitFrameCreditForTest(host), "a credit for the probe's present");
+        host.DebugRenderDirtyRectForTest(RECT{0, 0, 40, 40});
+        if (! host.DebugWaitForFrameCreditForTest(0u))
+            return true;
+    }
+    return false;
+}
+
 struct RecordCapture final
 {
     std::vector<Trace::Record> records;
@@ -682,9 +702,7 @@ void TestFramePacingSynchronousRendersBuildNoLatency()
     PumpFor(200u);
     paced.Settle();
     // Probe the queue: take the credit, spend it on a present, and ask for a unit at once.
-    Require(AwaitFrameCreditForTest(host), "a credit after the frames retired");
-    host.DebugRenderDirtyRectForTest(RECT{0, 0, 40, 40});
-    Require(! host.DebugWaitForFrameCreditForTest(0u), "no spare unit: a frame is in flight and nothing queued beyond it (latency bound 1)");
+    Require(ProbeQueueWithinBound(paced), "no spare unit: a frame is in flight and nothing queued beyond it (latency bound 1)");
     Require(AwaitFrameCreditForTest(host), "the in-flight frame returns its unit when it retires");
     host.DebugRenderDirtyRectForTest(RECT{0, 0, 40, 40}); // spends that credit, leaving the pacer as a paint would
     paced.Settle();
