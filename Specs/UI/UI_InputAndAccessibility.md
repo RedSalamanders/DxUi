@@ -1349,7 +1349,8 @@ reports the `double` offset.
   defer the press of a contact on a row to its release (a tap replays it there, a double tap as a double-click), so a pan
   selects nothing. Once the contact has moved more than 8 DIP (the long press's tolerance) along an axis the scroller can
   scroll, the scroller takes the gesture: the child that was pressed is told it lost its capture (`OnCaptureLost`, no
-  click), the scroller captures the pointer, and the content follows the contact exactly from that point (no jump). A pan
+  click), the scroller captures the pointer (unless an enclosing scroller that forwards the gesture already holds it), and
+  the content follows the contact exactly from that point (no jump). `Grid` drops its hovered row and its tooltip then. A pan
   keeps to the axis it started on. Once a pan has started there is no long press: the moved contact is never a hold, and
   the scroller declares its started pan a held gesture besides. A pan still within its slop is not one. A
   still contact on scrollable content with no held-gesture child still gets the long press. A second contact during a pan
@@ -1381,8 +1382,8 @@ reports the `double` offset.
   in the drag's direction (it rests at that bound) does not keep the drag: the nearest enclosing scroller that can move
   that way takes it. When none can, the nested scroller keeps it and rubber-bands.
 - **Fling.** At the contact's release the velocity is the least-squares slope of the pan's samples within the last 100 ms
-  (at most 8, the release instant included), on the pointer's own sample times (`PointerDetails::timeUs`). A release slower
-  than 50 DIP/s does not fling; a faster one is limited to 8000 DIP/s and decays exponentially:
+  (at most 8, the release instant included), on the pointer's own sample times (`PointerDetails::timeUs`). A contact held
+  still for 45 ms or more before it lifts does not fling. A release slower than 50 DIP/s does not fling; a faster one is limited to 8000 DIP/s and decays exponentially:
   `x(t) = x0 + v0 * tau * (1 - e^(-t / tau))`, `tau = 0.325 s`, until the speed falls to 10 DIP/s
   (`t_end = tau * ln(|v0| / 10)`). A fling that reaches an edge ends there; when the scroller shows a rubber band it bounces:
   a `SpringSpatial` motion from the edge, launched with the speed the fling had there, back to the edge.

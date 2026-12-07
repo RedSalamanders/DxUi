@@ -6384,6 +6384,7 @@ public:
     // The vertical offset in full precision (W5.7), for content beyond 2^24 DIP; clamped as DebugSetScrollOffsets clamps.
     // The getter reads the drawn offset (past the range while the rubber band shows it).
     [[nodiscard]] double DebugGetVerticalScrollOffsetDip() const noexcept;
+    [[nodiscard]] std::optional<size_t> DebugGetHoveredRow() const noexcept;
     void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
     struct GridDebugTextLayoutStatistics
     {

@@ -5244,6 +5244,11 @@ double Grid::DebugGetVerticalScrollOffsetDip() const noexcept
     return _verticalScrollDip; // the drawn offset, past the range while the rubber band shows it
 }
 
+std::optional<size_t> Grid::DebugGetHoveredRow() const noexcept
+{
+    return _hoveredRow;
+}
+
 void Grid::DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept
 {
     // A pixel offset, kept as given (no row normalization), so tests can place a far row exactly.
@@ -6761,6 +6766,16 @@ bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
         pan.lastX              = point.x;
         pan.lastY              = point.y;
         _scrollFeel->vertical.BeginPan(host.GetAnimationTickMs() * 1'000u);
+        // The pan takes the gesture: the rows move under the contact, so no row stays hovered and no tooltip stays shown
+        // (W5.7 review L2).
+        const bool hadHover = _hoveredRow.has_value() || _hoveredColumn.has_value();
+        _hoveredRow.reset();
+        _hoveredColumn.reset();
+        const bool tooltipChanged = host.ClearTooltip();
+        if (lifetime.expired())
+            return true;
+        if (hadHover || tooltipChanged)
+            Invalidate(host);
         return true;
     }
     const double delta     = static_cast<double>(point.y) - static_cast<double>(_scrollFeel->pan.lastY);

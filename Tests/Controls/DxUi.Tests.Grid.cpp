@@ -2869,6 +2869,71 @@ void TestGridSidewaysSwipeIsNoTap()
     Require(GridOffsetDip(grid) == 0.0, "and scrolls nothing");
 }
 
+// W5.7 review L2: once a pan takes the gesture the rows move under the contact, so the grid drops its hovered row and its
+// tooltip there.
+namespace
+{
+class TooltipRowsGridModel final : public DxUi::IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 80u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t /*columnIndex*/) const override
+    {
+        DxUi::GridColumnDesc column;
+        column.id       = L"name";
+        column.title    = L"Name";
+        column.widthDip = 180.0f;
+        return column;
+    }
+    void GetCellData(size_t rowIndex, size_t /*columnIndex*/, DxUi::GridCellData& outCell) const override
+    {
+        outCell.kind        = DxUi::GridCellKind::Text;
+        outCell.text        = std::format(L"Row {:02}", rowIndex);
+        outCell.tooltipText = std::format(L"Tooltip of row {:02}", rowIndex);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId < 80u ? std::optional<size_t>(static_cast<size_t>(rowId)) : std::nullopt;
+    }
+};
+} // namespace
+
+void TestGridPanTakeoverDropsHoverAndTooltip()
+{
+    DxUi::WindowHost host;
+    TooltipRowsGridModel model;
+    auto root        = std::make_unique<DxUi::Panel>();
+    DxUi::Grid& grid = *root->AddChild<DxUi::Grid>();
+    grid.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    grid.SetRowHeightDip(24.0f);
+    grid.SetHeaderHeightDip(32.0f);
+    grid.SetModel(&model);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    const auto restore = wil::scope_exit([&] { host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse); });
+
+    SetTestContact(host, DxUi::PointerDevice::Mouse, 0u, 1'000'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 92.0f), 0u));
+    Require(grid.DebugGetHoveredRow() == std::optional<size_t>(2u) && host.HasTooltip(), "the mouse hovers row 2 and shows its tooltip");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'010'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 92.0f), false, 0u));
+    host.CaptureMouse(&grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'020'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 72.0f), 0u));
+    Require(! grid.DebugGetHoveredRow().has_value() && ! host.HasTooltip(),
+            "W5.7 review L2: the pan takeover drops the hovered row and the tooltip");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'030'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 72.0f), false, 0u));
+    host.ReleaseMouseCapture();
+}
+
 // W5.7 review M7: what the application reads of a grid (its visible-work metrics) stays inside the range while a pan shows
 // an overscroll; only the picture is displaced (row 0 is drawn below the header).
 void TestGridReportsNoOverscroll()
@@ -6109,6 +6174,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridKeepsTheRowAtAFarBoundary);
     DXUI_RUN_TEST(TestGridSidewaysSwipeIsNoTap);
     DXUI_RUN_TEST(TestGridReportsNoOverscroll);
+    DXUI_RUN_TEST(TestGridPanTakeoverDropsHoverAndTooltip);
     DXUI_RUN_TEST(TestGridVisibleWorkMetricsKeepTheirOrder);
     DXUI_RUN_TEST(TestGridCtrlShiftClickAddsTheAnchorRangeToTheSelection);
     DXUI_RUN_TEST(TestGroupedGridLongRunScrollKeepsVisibleRowRects);
