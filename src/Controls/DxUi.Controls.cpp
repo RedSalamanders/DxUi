@@ -7660,16 +7660,8 @@ double Slider::ClampValue(double value) const noexcept
 
 Slider::Motion& Slider::EnsureMotion() noexcept
 {
-    if (! _motion)
+    if (Detail::EnsureMotionBlock(_motion))
     {
-        try
-        {
-            _motion.reset(new Motion());
-        }
-        catch (const std::bad_alloc&)
-        {
-            Failure::FailAllocation();
-        }
         _motion->fields[static_cast<size_t>(MotionField::Thumb)] = Detail::AnimatedFloat(MotionRest(MotionField::Thumb), Detail::MotionToken::SpringMicro);
         _motion->fields[static_cast<size_t>(MotionField::Position)] =
             Detail::AnimatedFloat(MotionRest(MotionField::Position), Detail::MotionToken::SpringControl);
