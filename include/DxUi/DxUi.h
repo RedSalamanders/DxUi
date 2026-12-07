@@ -1970,10 +1970,13 @@ public:
     // - Transform: applied about the centre of the control's bounds (a scale or rotation keeps the centre in place), in its
     //   parent's coordinates. Hit testing maps the point through its inverse; a non-invertible transform paints and hits
     //   nothing. UI Automation reports the bounding box of the transformed rectangles.
-    // - Opacity, clamped to [0, 1]: 1 draws directly, 0 paints nothing; in between the control and its subtree are composited
-    //   as one group. Opacity does not change hit testing.
+    // - Opacity, clamped to [0, 1]: 1 draws directly, 0 paints nothing of the control and its subtree; in between they are
+    //   composited as one group. Opacity does not change hit testing.
     // - Clip: a rectangle or a rounded rectangle in the control's own coordinates (the top-left of its bounds is 0, 0),
-    //   transformed with it. Nothing is painted or hit outside it. A control without a clip takes its first clip at once.
+    //   transformed with it. Nothing of the subtree's paint is painted or hit outside it; an empty or inverted clip shows
+    //   nothing. A control without a clip takes its first clip at once.
+    // Overlay content inside the subtree (a PopupLayer's children) follows the transform alone: no opacity or clip of the
+    // control fades or cuts it.
     void SetRenderTransform(const D2D1_MATRIX_3X2_F& transform, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
     [[nodiscard]] D2D1_MATRIX_3X2_F GetRenderTransform() const noexcept;
     void SetOpacity(float opacity, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
