@@ -135,7 +135,11 @@ contact only, a `Cancel` naming no contact leaves a second contact's gesture alo
 is rejected (see [touch and pen contacts](../Specs/UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)). Pointer id 0
 names no contact: it is never tracked and acts as the mouse. The host tracks at most 10 contacts at once; an event of a
 contact it does not track (one beyond the 10, one whose `Down` it never received, one a `Cancel` ended) reaches no
-control and `DispatchPointer` returns false for it. The embedded host has no long press.
+control and `DispatchPointer` returns false for it, except the `Leave` of the contact whose events gave the hover, which
+ends that hover and returns true. A pen `Move` with a nonzero `pressure` or a held button in `modifiers` is in contact:
+a pen whose `Down` never arrived does not start hovering. While a contact is pressed as primary, mouse events (id 0)
+other than the wheel are consumed and return true, and so is the rest of a mouse press consumed that way, until its `Up`
+or `MiddleUp` with no button left in `modifiers`. The embedded host has no long press.
 A native window host does this itself: it handles `WM_POINTER*` for touch and pen in its client area, so Windows promotes
 none of them to mouse messages, and turns a touch held still for 800 ms into a right click when it lifts. Pass MiddleDown/MiddleUp too: the release reaches the control
 (`OnMouseMiddleUp`), and a captured primary drag that the control let a middle press join keeps its capture until the
