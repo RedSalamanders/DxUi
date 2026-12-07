@@ -1597,6 +1597,21 @@ void AddComboItems(ComboBox& combo)
         auto* preview   = scene.root->AddChild<GalleryBitmapPreview>(std::move(menuCaptures.textFieldFocusedReadOnly));
         preview->SetBounds(CenterIn(tile.content, kGalleryFieldWidthDip, 34.0f));
     }
+    {
+        // Render effects (W5.3): a card with a label and a button, turned about its centre, faded to 0.6 as one group and
+        // clipped to a rounded rectangle. Last on the sheet, so no earlier tile moves.
+        const Tile tile = flow.Next(*scene.root, L"Panel / Transformed and faded", 1u, 128.0f);
+        auto* card      = scene.root->AddChild<CardPanel>();
+        card->SetBounds(CenterIn(tile.content, 200.0f, 64.0f));
+        const D2D1_RECT_F bounds = card->GetBounds();
+        auto* label              = card->AddChild<Label>(L"Turned card");
+        label->SetBounds(D2D1::RectF(bounds.left + 10.0f, bounds.top + 6.0f, bounds.right - 10.0f, bounds.top + 28.0f));
+        auto* button = card->AddChild<Button>(L"Faded");
+        button->SetBounds(D2D1::RectF(bounds.left + 10.0f, bounds.top + 32.0f, bounds.left + 110.0f, bounds.bottom - 6.0f));
+        card->SetClip(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 200.0f, 64.0f), 10.0f, 10.0f));
+        card->SetRenderTransform(D2D1::Matrix3x2F::Rotation(-6.0f));
+        card->SetOpacity(0.6f);
+    }
     if (flow.rowHeight > 0.0f)
     {
         flow.NewRow();

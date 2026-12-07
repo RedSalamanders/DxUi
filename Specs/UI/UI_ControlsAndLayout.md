@@ -270,6 +270,64 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   (work counter `frame.transitionBrushFallbacks`).
 - Under reduced motion a changed target lands at once: one routing, no request, no tick; turned on in flight, the next tick
   lands every field.
+- `Detail::AnimatedVector<N>` animates N floats under one token (each component its own `MotionValue`; it lands when all
+  have): the render effects' matrix and clip below. `Detail::AdvanceAnimatedRouting(control, host, nowTickMs, frame,
+  fields...)` is `AdvanceAnimated` with the frame's routing named: `Affects::Paint` repaints as above; with `Affects::Hit`
+  the frame also moves the pointer hit revision (`InvalidateHitTest`, which marks the control's accessibility geometry) and
+  repaints as the attested geometry move that is.
+
+### Render effects
+
+A control's render effects (performance and motion plan W5.3, `DXUI_HAS_RENDER_EFFECTS`) change how its subtree is drawn and
+hit, never its layout: `SetRenderTransform(matrix)`, `SetOpacity(opacity)` and `SetClip(rect)` or `SetClip(roundedRect)`
+with `ClearClip()`, read by `GetRenderTransform`, `GetOpacity` and `GetClip`. Each setter takes a `PropertyMotion`:
+`Immediate` (the default) takes the value at once; `SpringMicro`, `SpringControl`, `SpringSpatial`, `CurveFade` and
+`CurvePage` animate it under that motion token as an animated assignment does (above), and land at once under reduced
+motion. A getter returns the target, not the value in flight. The storage is `Control::RenderEffects` in the control's side
+state, allocated on the first effect that differs from the default (an identity transform or an opacity of 1 assigned to
+a control without effects allocates and routes nothing); `sizeof(Control)` does not change (the side state replaced the
+form-presentation pointer, which now lives beside it).
+
+- The transform applies to the subtree about the centre of the control's bounds: drawing a point p of the subtree puts it
+  at (p - c) M + c, c the centre, M the matrix, before the transforms of the control's ancestors. Layout is not affected:
+  bounds, measurement and arrangement are the untransformed ones, and so are the coordinates a control's own `Paint`, `HitTest`
+  and pointer handlers see.
+- The clip is in the control's own coordinates with the origin at its bounds' top-left corner, applied before the transform
+  (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
+  transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is
+  made for the clip's target once and kept until the target or the device's factory changes, never per frame; while a
+  clip moves, the mask's transform maps the target onto the rectangle in flight (its radii scale with it). The first
+  `SetClip` is taken at once (there is nothing to move from); `ClearClip` removes it at once.
+- Opacity 1 draws the subtree directly. Opacity 0 draws nothing of it (an empty clip is pushed and its `Paint` is not
+  called) and changes no hit testing: a transparent control is hit as an opaque one, as in WPF. Between them the subtree is
+  drawn as a group: `PushLayer` with the opacity and no layer object (`PushLayer(parameters, nullptr)`), so Direct2D
+  manages the intermediate and nothing is created per frame; the group composited at the opacity equals the subtree drawn
+  at opacity 1 offscreen and composited once (no library control declares a single-primitive paint, so the opacity is
+  never folded into its brushes). There is no tile path.
+- Hit testing maps the point into the control's coordinates through the inverse transform, then tests the clip; a point
+  outside the clip misses the control and its subtree. A transform whose determinant is 0 (to 1e-9) draws nothing and hits
+  nothing. The overlay pass (`PaintOverlay`, `HitTestOverlay`) follows the transform alone: overlay content is drawn under
+  no clip and at full opacity, as it is under no viewport clip.
+- The painted extent of a control with effects is the box of its extent cut by the clip and transformed, empty at opacity
+  0 or under a non-invertible transform; a panel's subtree extent, the region a change adds and the culling of its
+  children follow it. A changed effect adds the subtree's extent under the effects shown on screen, then its extent under
+  the new ones; each frame of a moving effect adds the extent it was drawn with and the one it is drawn with now.
+- UI Automation reports transformed bounds: a control with effects is a scope of the published rectangles whose
+  transform composes its matrix with its ancestors' and whose clip is the box of its transformed clip, so each rectangle
+  of its subtree resolves to the box of its transformed corners (`ElementProviderFromPoint` tests that box). Opacity does
+  not hide an element; a non-invertible transform shows none of the subtree.
+- Effects advance at the host's tick sites (`RenderEffectsAccess::Tick`, both hosts' due-request walk and the panels' own
+  walks): the control's `Tick` first, then one `AdvanceAnimatedRouting` of its three fields, routing `Paint | Hit` while
+  the transform or clip moves and `Paint` for an opacity alone. A control without effects pays one null test. Their wakes
+  follow the unseen-motion schedule: a stated class folds the effects into its stated motion, so effects of a control
+  scrolled out of view are held and land at their settle time with one tick, and are where the clock puts them when shown
+  again; an opacity never makes a control unseen (a subtree fading in from 0 is not held), and neither does a
+  non-invertible transform that is moving.
+- Not mapped (known gaps): pointer events are delivered in the target's untransformed coordinates (`PointerEvent` positions
+  of a control under a transform are not mapped into its space, so a turned Slider or text field reads positions as if it
+  were not turned); the caret and IME rectangles a text control reports to the text services, its tooltip anchor, a
+  `ComboBox` popup's placement and a context menu's anchor use untransformed bounds. A render transform on a text-input
+  control or a control that opens a popup is therefore presentation only for now.
 
 ## Painted extent
 

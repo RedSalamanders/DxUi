@@ -1672,11 +1672,13 @@ void Panel::Paint(ControlHost& host) const
                 ++Detail::Work().frame.paintCulled;
                 return;
             }
+            const PaintExtentAccess::PaintingScope painting(host, child);
+            if (painting.SkipsPaint())
+                return; // W5.3: opacity 0 or a non-invertible transform
             ++Detail::Work().frame.paintExecutions;
             void* observerContext = nullptr;
             if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
                 observer(child, observerContext);
-            const PaintExtentAccess::PaintingScope painting(host, child);
             child.Paint(host);
         }
     };
@@ -1729,7 +1731,7 @@ bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
         ++Detail::Work().frame.treeVisitsTick;
         if (child.IsVisible())
         {
-            keepTicking = child.Tick(host, nowTickMs) || keepTicking;
+            keepTicking = RenderEffectsAccess::Tick(child, host, nowTickMs) || keepTicking;
         }
     });
     return ! ownerLifetime.expired() && keepTicking;
@@ -1748,7 +1750,7 @@ Control* Panel::HitTest(D2D1_POINT_2F point)
                                                [point](Control& child)
     {
         ++Detail::Work().frame.treeVisitsHitTest;
-        return child.HitTest(point);
+        return RenderEffectsAccess::HitTest(child, point);
     }))
         return hit;
     return ownerLifetime.expired() ? nullptr : this;
@@ -1766,7 +1768,7 @@ Control* Panel::HitTestOverlay(D2D1_POINT_2F point)
         return nullptr;
     }
 
-    return FindPanelChildHit(*this, GetLifetimeToken(), [point](Control& child) { return child.HitTestOverlay(point); });
+    return FindPanelChildHit(*this, GetLifetimeToken(), [point](Control& child) { return RenderEffectsAccess::HitTestOverlay(child, point); });
 }
 
 const Control* Panel::HitTestOverlay(D2D1_POINT_2F point) const
@@ -1964,7 +1966,8 @@ void PageHost::PaintPage(ControlHost& host, const Control* page, float opacity, 
         dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
         Detail::NotePaintDispatch();
         const PaintExtentAccess::PaintingScope painting(host, *page);
-        page->Paint(host);
+        if (! painting.SkipsPaint())
+            page->Paint(host);
         return;
     }
 
@@ -1976,7 +1979,8 @@ void PageHost::PaintPage(ControlHost& host, const Control* page, float opacity, 
     auto restoreLayer = wil::scope_exit([dc] { dc->PopLayer(); });
     Detail::NotePaintDispatch();
     const PaintExtentAccess::PaintingScope painting(host, *page);
-    page->Paint(host);
+    if (! painting.SkipsPaint())
+        page->Paint(host);
 }
 
 PageHostDebugState PageHost::ResolveDebugState(const ThemePalette& theme, uint64_t /*nowTickMs*/) const noexcept
@@ -2023,7 +2027,8 @@ void PageHost::Paint(ControlHost& host) const
         Detail::NotePaintDispatch();
         // W4.10: a page paints under its own painting scope, as a panel's child does: below an undeclared page nothing is culled.
         const PaintExtentAccess::PaintingScope painting(host, *current);
-        current->Paint(host);
+        if (! painting.SkipsPaint())
+            current->Paint(host);
         return;
     }
     // A transition that began or lapsed while the page host was hidden received no ticks (a panel ticks only visible
@@ -2162,7 +2167,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     if (walkPages && current && ! currentLifetime.expired() && current->IsVisible())
     {
         ++Detail::Work().frame.treeVisitsTick;
-        keepTicking = current->Tick(host, nowTickMs) || keepTicking;
+        keepTicking = RenderEffectsAccess::Tick(*current, host, nowTickMs) || keepTicking;
         if (ownerLifetime.expired())
         {
             return false;
@@ -2172,7 +2177,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         outgoing->IsVisible())
     {
         ++Detail::Work().frame.treeVisitsTick;
-        keepTicking = outgoing->Tick(host, nowTickMs) || keepTicking;
+        keepTicking = RenderEffectsAccess::Tick(*outgoing, host, nowTickMs) || keepTicking;
         if (ownerLifetime.expired())
         {
             return false;
@@ -2287,7 +2292,7 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
     {
         const std::weak_ptr<int> pageLifetime = GetControlLifetimeToken(*page);
         ++Detail::Work().frame.treeVisitsHitTest;
-        Control* const hit = page->HitTest(point);
+        Control* const hit = RenderEffectsAccess::HitTest(*page, point);
         if (ownerLifetime.expired())
             return nullptr;
         if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
@@ -2321,7 +2326,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
     {
         const std::weak_ptr<int> pageLifetime = GetControlLifetimeToken(*page);
         ++Detail::Work().frame.treeVisitsHitTest;
-        const Control* const hit = page->HitTest(point);
+        const Control* const hit = RenderEffectsAccess::HitTest(const_cast<Control&>(*page), point);
         if (ownerLifetime.expired())
             return nullptr;
         if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
@@ -2347,7 +2352,7 @@ Control* PageHost::HitTestOverlay(D2D1_POINT_2F point)
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Control* const page                    = _currentPage.get();
     const std::weak_ptr<int> pageLifetime  = GetControlLifetimeToken(*page);
-    Control* const hit                     = page->HitTestOverlay(point);
+    Control* const hit                     = RenderEffectsAccess::HitTestOverlay(*page, point);
     if (ownerLifetime.expired() || pageLifetime.expired() || _currentPage.get() != page || ! hit || ! IsControlInTree(page, hit) ||
         ! IsControlEffectivelyInteractive(page, hit))
     {
@@ -2366,7 +2371,7 @@ const Control* PageHost::HitTestOverlay(D2D1_POINT_2F point) const
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     const Control* const page              = _currentPage.get();
     const std::weak_ptr<int> pageLifetime  = GetControlLifetimeToken(*page);
-    const Control* const hit               = page->HitTestOverlay(point);
+    const Control* const hit               = RenderEffectsAccess::HitTestOverlay(const_cast<Control&>(*page), point);
     if (ownerLifetime.expired() || pageLifetime.expired() || _currentPage.get() != page || ! hit || ! IsControlInTree(page, hit) ||
         ! IsControlEffectivelyInteractive(page, hit))
     {
@@ -12157,13 +12162,15 @@ D2D1_POINT_2F ScrollPanel::ToContentSpace(D2D1_POINT_2F viewportPoint) const noe
 
 Control* ScrollPanel::FindChildAtContent(D2D1_POINT_2F contentPoint)
 {
-    return FindPanelChildHit(*this, GetLifetimeToken(), [contentPoint](Control& child) { return child.IsVisible() ? child.HitTest(contentPoint) : nullptr; });
+    return FindPanelChildHit(
+        *this, GetLifetimeToken(), [contentPoint](Control& child) { return child.IsVisible() ? RenderEffectsAccess::HitTest(child, contentPoint) : nullptr; });
 }
 
 Control* ScrollPanel::FindOverlayChildAtContent(D2D1_POINT_2F contentPoint)
 {
-    return FindPanelChildHit(
-        *this, GetLifetimeToken(), [contentPoint](Control& child) { return child.IsVisible() ? child.HitTestOverlay(contentPoint) : nullptr; });
+    return FindPanelChildHit(*this, GetLifetimeToken(), [contentPoint](Control& child) {
+        return child.IsVisible() ? RenderEffectsAccess::HitTestOverlay(child, contentPoint) : nullptr;
+    });
 }
 
 const Control* ScrollPanel::FindOverlayChildAtContent(D2D1_POINT_2F contentPoint) const

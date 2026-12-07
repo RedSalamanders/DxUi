@@ -3409,6 +3409,12 @@ void PaintExtentAccess::NoteTimeDependentPaint(const ControlHost& host) noexcept
         animating = animating || (request.control == control && ! request.lifetime.expired());
     if (! animating)
         return;
+    // W5.3: the extent below reads the clock again (a render effect samples it); that read is this same note.
+    static thread_local bool noting = false;
+    if (noting)
+        return;
+    noting                = true;
+    const auto stopNoting = wil::scope_exit([]() noexcept { noting = false; });
     RECT px{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
     if (D2D1_RECT_F extent{}; ViewExtent(host, *control, false, extent))
     {
@@ -10875,7 +10881,7 @@ try
     Control* const root            = _root.get();
     const auto rootLifetime        = root->GetLifetimeToken();
     const auto interactionRevision = _interactionRevision;
-    Control* const overlayTarget   = root->HitTestOverlay(pointDip);
+    Control* const overlayTarget   = RenderEffectsAccess::HitTestOverlay(*root, pointDip); // W5.3: through the root's effects
     if (rootLifetime.expired() || _root.get() != root || _interactionRevision != interactionRevision)
     {
         return nullptr;
@@ -10886,7 +10892,7 @@ try
     }
 
     ++Detail::Work().frame.treeVisitsHitTest;
-    Control* const target = root->HitTest(pointDip);
+    Control* const target = RenderEffectsAccess::HitTest(*root, pointDip);
     return ! rootLifetime.expired() && _root.get() == root && _interactionRevision == interactionRevision && target &&
                    IsControlEffectivelyInteractive(root, target)
                ? target
@@ -12170,7 +12176,7 @@ bool ControlHost::TickTreeForSchedule(Control& control, uint64_t nowTickMs, cons
     bool again                        = false;
     // One Tick per control per wake: the walk's Tick stands for a due request of the same control.
     BlankDueControl(control);
-    static_cast<void>(TryControlCallback([&] { again = control.Tick(*this, nowTickMs); }));
+    static_cast<void>(TryControlCallback([&] { again = RenderEffectsAccess::Tick(control, *this, nowTickMs); }));
     if (frame.abandoned || _nativePresentationRevision != presentationRevision)
         return false;
     if (lifetime.expired() || control.GetHost() != this)
@@ -12368,7 +12374,8 @@ ControlHost::DueTicksOutcome ControlHost::TickDueSnapshot(uint64_t nowTickMs, co
         ++Detail::Work().frame.tickCalls;
         const bool motion = _tickDue[index].motion;
         bool again        = false;
-        static_cast<void>(TryControlCallback([&] { again = control->Tick(*this, nowTickMs); }));
+        // W5.3: a control's render effects advance with its Tick.
+        static_cast<void>(TryControlCallback([&] { again = RenderEffectsAccess::Tick(*control, *this, nowTickMs); }));
         if (frame.abandoned)
             return DueTicksOutcome::Abandoned;
         // Whatever the request was, true asks for the next frame, unless the control was cancelled, forgotten or moved

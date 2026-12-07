@@ -1,6 +1,7 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.Internal.h"
+#include "DxUi.RenderEffects.h"
 
 #include <algorithm>
 #include <array>
@@ -1613,10 +1614,10 @@ HRESULT Control::SetAccessibleFormProperties(Control* label, bool required, bool
         return S_FALSE;
     try
     {
-        std::unique_ptr<AccessibleFormProperties> properties;
+        std::optional<AccessibleFormProperties> properties;
         if (label || required || ! dataValid || ! itemStatus.empty())
         {
-            properties        = std::make_unique<AccessibleFormProperties>();
+            properties.emplace();
             properties->label = label;
             if (label)
                 properties->labelLifetime = GetControlLifetimeToken(*label);
@@ -1624,7 +1625,10 @@ HRESULT Control::SetAccessibleFormProperties(Control* label, bool required, bool
             properties->dataValid  = dataValid;
             properties->itemStatus = std::move(itemStatus);
         }
-        _accessibleFormProperties.swap(properties);
+        if (! _sideState && properties)
+            _sideState = std::make_unique<SideState>();
+        if (_sideState)
+            _sideState->form.swap(properties);
         // Presentation metadata UI Automation reads (labelled-by, required, valid, item status); nothing paints it. Routed as
         // Control::Assign routes a semantic change, so an embedded view still prepares and republishes.
         RouteAffects(Affects::SemanticState);
@@ -1638,22 +1642,23 @@ HRESULT Control::SetAccessibleFormProperties(Control* label, bool required, bool
 
 Control* Control::GetAccessibleLabelledBy() const noexcept
 {
-    return _accessibleFormProperties && ! _accessibleFormProperties->labelLifetime.expired() ? _accessibleFormProperties->label : nullptr;
+    const AccessibleFormProperties* const form = _sideState && _sideState->form ? &*_sideState->form : nullptr;
+    return form && ! form->labelLifetime.expired() ? form->label : nullptr;
 }
 
 bool Control::IsAccessibleRequiredForForm() const noexcept
 {
-    return _accessibleFormProperties && _accessibleFormProperties->required;
+    return _sideState && _sideState->form && _sideState->form->required;
 }
 
 bool Control::IsAccessibleDataValidForForm() const noexcept
 {
-    return ! _accessibleFormProperties || _accessibleFormProperties->dataValid;
+    return ! _sideState || ! _sideState->form || _sideState->form->dataValid;
 }
 
 std::wstring_view Control::GetAccessibleItemStatus() const noexcept
 {
-    return _accessibleFormProperties ? std::wstring_view(_accessibleFormProperties->itemStatus) : std::wstring_view{};
+    return _sideState && _sideState->form ? std::wstring_view(_sideState->form->itemStatus) : std::wstring_view{};
 }
 
 void Control::SetAccessibleAutomationId(std::wstring automationId)
@@ -2140,6 +2145,15 @@ bool PaintExtentAccess::OwnExtent(const ControlHost& host, const Control& contro
 
 bool PaintExtentAccess::Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept
 {
+    if (! LocalExtent(host, control, extent))
+        return false;
+    // W5.3: what the parent sees of it is its local extent under its render effects.
+    RenderEffectsAccess::Apply(control, false, extent);
+    return true;
+}
+
+bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept
+{
     const PaintKind kind = Kind(control);
     if (kind == PaintKind::PageHost)
         return false; // its pages are not panel children: never culled, its invalidation repaints the view
@@ -2191,7 +2205,7 @@ bool PaintExtentAccess::Extent(const ControlHost& host, const Control& control, 
     return ! unbounded;
 }
 
-bool PaintExtentAccess::MapToView(const ControlHost& host, const Control* ancestor, bool overlay, D2D1_RECT_F& rect) noexcept
+bool PaintExtentAccess::MapToView(const ControlHost& host, const Control* ancestor, bool overlay, D2D1_RECT_F& rect, bool geometryOnly) noexcept
 {
     for (; ancestor; ancestor = ancestor->_parent)
     {
@@ -2229,6 +2243,11 @@ bool PaintExtentAccess::MapToView(const ControlHost& host, const Control* ancest
             case PaintKind::Panel:
             case PaintKind::ComboBox: break;
         }
+        // W5.3: the ancestor's render effects, after what it applies inside its own Paint (a viewport, a scroll offset).
+        if (geometryOnly)
+            RenderEffectsAccess::ApplyGeometry(*ancestor, overlay, rect);
+        else
+            RenderEffectsAccess::Apply(*ancestor, overlay, rect);
     }
     // A control in another tree than the host's root (a detached branch) is never drawn by it.
     const D2D1_RECT_F view = host.GetClientBoundsDip();
@@ -2244,6 +2263,8 @@ bool PaintExtentAccess::ViewExtent(const ControlHost& host, const Control& contr
     D2D1_RECT_F rect{};
     if (! (subtree ? Extent(host, control, rect) : OwnExtent(host, control, rect)))
         return false;
+    if (! subtree)
+        RenderEffectsAccess::Apply(control, false, rect); // W5.3: Extent applied them already
     // Overlay content (a PopupLayer's children) is not clipped by the viewports it is drawn through. A panel that holds some
     // has its overlay content in its extent already (Extent), and the viewports above it must not clip that part either: its
     // subtree extent is mapped as overlay (conservative: its other content is not clipped by them either).
@@ -2313,6 +2334,8 @@ bool MotionScheduleAccess::State(const ControlHost& host, const Control& control
         static_cast<const Grid&>(control).StateMotion(host, facts.loop, facts.settleTickMs);
     else
         return false;
+    // W5.3: its render effects move under the same schedule (their frames are ticked through RenderEffectsAccess::Tick).
+    RenderEffectsAccess::StateMotion(control, facts.loop, facts.settleTickMs);
     return true;
 }
 
@@ -2326,10 +2349,12 @@ bool MotionScheduleAccess::IsSeen(const ControlHost& host, const Control& contro
     D2D1_RECT_F rect{};
     if (! PaintExtentAccess::OwnExtent(host, control, rect))
         return true;
+    // W5.3: under the transforms and clips of its render effects and its ancestors' (an opacity holds nothing).
+    RenderEffectsAccess::ApplyGeometry(control, false, rect);
     const D2D1_RECT_F view = host.GetClientBoundsDip();
     if (! (view.right > view.left) || ! (view.bottom > view.top))
         return true;
-    if (! PaintExtentAccess::MapToView(host, control._parent, false, rect))
+    if (! PaintExtentAccess::MapToView(host, control._parent, false, rect, true))
         return true;
     return rect.right > rect.left && rect.bottom > rect.top;
 }
@@ -2436,6 +2461,7 @@ void PaintExtentAccess::InvalidateInk(ControlHost& host, const Control& control,
         (std::max)(inkDip.left, own.left), (std::max)(inkDip.top, own.top), (std::min)(inkDip.right, own.right), (std::min)(inkDip.bottom, own.bottom));
     if (IsEmptyExtent(rect))
         return;
+    RenderEffectsAccess::Apply(control, false, rect); // W5.3
     if (! MapToView(host, control._parent, false, rect))
     {
         Invalidate(host, control);
@@ -2942,6 +2968,9 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
       outerBounded(paintingHost._paintingLimitBounded),
       outerEscaped(paintingHost._paintingInkEscaped)
 {
+    // W5.3: the control's render effects first, so everything below reads the world transform it paints under.
+    if (RenderEffectsAccess::Has(control))
+        RenderEffectsAccess::Push(host, control, false, effects);
     host._paintingControl    = &control;
     host._paintingInkEscaped = false;
     // Nothing below an undeclared control is culled: its Paint may draw its children into another target, through an effect
@@ -3004,10 +3033,13 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
     host._paintTextBoundPx     = outerTextBound;
     host._paintingLimitBounded = outerBounded;
     host._paintingInkEscaped   = outerEscaped;
+    RenderEffectsAccess::Pop(host, effects);
 }
 
 PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Control& control) noexcept : host(overlayHost)
 {
+    if (RenderEffectsAccess::Has(control))
+        RenderEffectsAccess::Push(host, control, true, effects);
     if (! IsDeclared(control) && host._paintClipBounded)
     {
         clipSuspended          = true;
@@ -3019,6 +3051,245 @@ PaintExtentAccess::OverlayScope::~OverlayScope()
 {
     if (clipSuspended)
         host._paintClipBounded = true;
+    RenderEffectsAccess::Pop(host, effects);
+}
+
+// ---- Render effects (W5.3) --------------------------------------------------------------------------------------------
+
+RenderEffectsAccess::Sample RenderEffectsAccess::SampleAt(const Control& control, uint64_t nowUs) noexcept
+{
+    Sample sample{};
+    if (! Has(control))
+        return sample;
+    const Control::RenderEffects& effects = *control._sideState->effects;
+    const D2D1_RECT_F bounds              = control._bounds;
+    const auto m                          = effects.transform.SampleAt(nowUs);
+    sample.transformed                    = ! (m[0] == 1.0f && m[1] == 0.0f && m[2] == 0.0f && m[3] == 1.0f && m[4] == 0.0f && m[5] == 0.0f);
+    if (sample.transformed)
+    {
+        // About the centre c of the bounds: p' = (p - c) M + c.
+        const float cx    = (bounds.left + bounds.right) * 0.5f;
+        const float cy    = (bounds.top + bounds.bottom) * 0.5f;
+        sample.matrix     = D2D1::Matrix3x2F(m[0], m[1], m[2], m[3], m[4] + cx - (cx * m[0] + cy * m[2]), m[5] + cy - (cx * m[1] + cy * m[3]));
+        const float det   = m[0] * m[3] - m[1] * m[2];
+        sample.invertible = std::isfinite(det) && std::abs(det) > 1.0e-9f;
+    }
+    sample.opacity = std::clamp(effects.opacity.Motion().SampleAt(nowUs).value, 0.0f, 1.0f);
+    if (effects.hasClip)
+    {
+        const auto c    = effects.clip.SampleAt(nowUs);
+        sample.clip     = true;
+        sample.clipRect = D2D1::RoundedRect(
+            D2D1::RectF(bounds.left + c[0], bounds.top + c[1], bounds.left + c[2], bounds.top + c[3]), (std::max)(0.0f, c[4]), (std::max)(0.0f, c[5]));
+    }
+    return sample;
+}
+
+RenderEffectsAccess::Sample RenderEffectsAccess::Current(const Control& control) noexcept
+{
+    const ControlHost* const host = control._host;
+    return SampleAt(control, host ? Detail::AnimationClockUs(host->GetAnimationTickMs()) : 0u);
+}
+
+void RenderEffectsAccess::ApplyGeometry(const Control& control, bool overlay, D2D1_RECT_F& rect) noexcept
+{
+    if (! Has(control))
+        return;
+    Sample sample  = Current(control);
+    sample.opacity = 1.0f;
+    if (! sample.invertible && ! control._sideState->effects->transform.IsAtRest())
+    {
+        sample.invertible  = true;
+        sample.transformed = false;
+    }
+    Apply(sample, overlay, rect);
+}
+
+void RenderEffectsAccess::Apply(const Sample& sample, bool overlay, D2D1_RECT_F& rect) noexcept
+{
+    if (! sample.invertible || (! overlay && sample.opacity <= 0.0f))
+    {
+        rect = D2D1::RectF();
+        return;
+    }
+    if (sample.clip && ! overlay)
+    {
+        const D2D1_RECT_F clip = sample.clipRect.rect;
+        rect                   = D2D1::RectF(
+            (std::max)(rect.left, clip.left), (std::max)(rect.top, clip.top), (std::min)(rect.right, clip.right), (std::min)(rect.bottom, clip.bottom));
+        if (IsEmptyExtent(rect))
+        {
+            rect = D2D1::RectF();
+            return;
+        }
+    }
+    if (sample.transformed)
+        rect = TransformBox(sample.matrix, rect);
+}
+
+namespace
+{
+// The clip's geometry at its target (in the control's own coordinates, origin at its bounds' top-left), made when the target
+// or the factory changed: never per frame.
+[[nodiscard]] ID2D1Geometry* EnsureEffectClipGeometry(ID2D1DeviceContext& dc,
+                                                      wil::com_ptr_nothrow<ID2D1RoundedRectangleGeometry>& geometry,
+                                                      D2D1_ROUNDED_RECT& held,
+                                                      const ID2D1Factory*& heldFactory,
+                                                      const D2D1_ROUNDED_RECT& target) noexcept
+{
+    wil::com_ptr_nothrow<ID2D1Factory> factory;
+    dc.GetFactory(factory.put());
+    if (! factory)
+        return nullptr;
+    if (geometry && heldFactory == factory.get() && held.rect.left == target.rect.left && held.rect.top == target.rect.top &&
+        held.rect.right == target.rect.right && held.rect.bottom == target.rect.bottom && held.radiusX == target.radiusX && held.radiusY == target.radiusY)
+        return geometry.get();
+    geometry.reset();
+    heldFactory = nullptr;
+    if (FAILED(CountedCreateRoundedRectangleGeometry(factory, target, geometry.put())) || ! geometry)
+    {
+        geometry.reset();
+        return nullptr;
+    }
+    held        = target;
+    heldFactory = factory.get();
+    return geometry.get();
+}
+} // namespace
+
+void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool overlay, Pushed& pushed) noexcept
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc || ! Has(control))
+        return;
+    const Sample sample = Current(control);
+    if (! sample.invertible || (! overlay && sample.opacity <= 0.0f))
+    {
+        // Nothing of the subtree shows. A caller that paints anyway draws into an empty clip.
+        pushed.skip     = true;
+        pushed.axisClip = true;
+        dc->PushAxisAlignedClip(D2D1::RectF(), D2D1_ANTIALIAS_MODE_ALIASED);
+        ++Detail::Work().frame.renderEffectSkips;
+        return;
+    }
+    if (sample.transformed)
+    {
+        dc->GetTransform(&pushed.outerTransform);
+        const D2D1_MATRIX_3X2_F& e = sample.matrix;
+        const D2D1_MATRIX_3X2_F& o = pushed.outerTransform;
+        // The control's matrix first, then the world it is drawn in (row vectors: world = E * outer).
+        dc->SetTransform(D2D1::Matrix3x2F(e._11 * o._11 + e._12 * o._21,
+                                          e._11 * o._12 + e._12 * o._22,
+                                          e._21 * o._11 + e._22 * o._21,
+                                          e._21 * o._12 + e._22 * o._22,
+                                          e._31 * o._11 + e._32 * o._21 + o._31,
+                                          e._31 * o._12 + e._32 * o._22 + o._32));
+        pushed.transform = true;
+    }
+    if (overlay)
+        return;
+    D2D1_MATRIX_3X2_F world{};
+    dc->GetTransform(&world);
+    const bool rounded      = sample.clip && (sample.clipRect.radiusX > 0.0f || sample.clipRect.radiusY > 0.0f);
+    const bool needGeometry = sample.clip && (rounded || world._12 != 0.0f || world._21 != 0.0f);
+    ID2D1Geometry* geometry = nullptr;
+    D2D1_MATRIX_3X2_F mask  = D2D1::Matrix3x2F::Identity();
+    if (sample.clip)
+    {
+        // The cull and the text bound below follow the clip (conservatively, its box under a rotation).
+        pushed.outerClip        = host._paintClipDip;
+        pushed.outerClipBounded = host._paintClipBounded;
+        pushed.clipNarrowed     = true;
+        PaintExtentAccess::IntersectClip(host, world, sample.clipRect.rect);
+        Control::RenderEffects& effects = *control._sideState->effects;
+        if (needGeometry)
+        {
+            // The geometry is the clip's target; a moving clip maps it to where the clip is now (scale and offset of the
+            // rectangle; the radii scale with it until the clip lands).
+            const auto target = effects.clip.Target();
+            const D2D1_ROUNDED_RECT t =
+                D2D1::RoundedRect(D2D1::RectF(target[0], target[1], target[2], target[3]), (std::max)(0.0f, target[4]), (std::max)(0.0f, target[5]));
+            geometry              = EnsureEffectClipGeometry(*dc, effects.clipGeometry, effects.clipGeometryRect, effects.clipGeometryFactory, t);
+            const D2D1_RECT_F now = sample.clipRect.rect;
+            const float tw = t.rect.right - t.rect.left, th = t.rect.bottom - t.rect.top;
+            const float sx = tw != 0.0f ? (now.right - now.left) / tw : 1.0f;
+            const float sy = th != 0.0f ? (now.bottom - now.top) / th : 1.0f;
+            mask           = D2D1::Matrix3x2F(sx, 0.0f, 0.0f, sy, now.left - t.rect.left * sx, now.top - t.rect.top * sy);
+        }
+        if (! geometry)
+        {
+            // A rectangle in an axis-aligned world (or, should the geometry fail, the clip's rectangle).
+            dc->PushAxisAlignedClip(sample.clipRect.rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            pushed.axisClip = true;
+        }
+    }
+    if (sample.opacity < 1.0f || geometry)
+    {
+        // A group: the subtree is composited once at its opacity (overlapping fills, borders and text do not show through one
+        // another), masked by the clip's geometry. No layer object: the device context keeps its own (no CreateLayer).
+        const D2D1_LAYER_PARAMETERS1 parameters = D2D1::LayerParameters1(sample.clip ? sample.clipRect.rect : D2D1::InfiniteRect(),
+                                                                         geometry,
+                                                                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                                         mask,
+                                                                         sample.opacity,
+                                                                         nullptr,
+                                                                         D2D1_LAYER_OPTIONS1_NONE);
+        dc->PushLayer(parameters, nullptr);
+        pushed.layer = true;
+        ++Detail::Work().frame.renderEffectLayers;
+    }
+}
+
+void RenderEffectsAccess::Pop(ControlHost& host, const Pushed& pushed) noexcept
+{
+    if (! (pushed.transform || pushed.axisClip || pushed.layer || pushed.clipNarrowed))
+        return;
+    if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
+    {
+        if (pushed.layer)
+            dc->PopLayer();
+        if (pushed.axisClip)
+            dc->PopAxisAlignedClip();
+        if (pushed.transform)
+            dc->SetTransform(pushed.outerTransform);
+    }
+    if (pushed.clipNarrowed)
+    {
+        host._paintClipDip     = pushed.outerClip;
+        host._paintClipBounded = pushed.outerClipBounded;
+    }
+}
+
+void RenderEffectsAccess::StateMotion(const Control& control, bool& loop, uint64_t& settleTickMs) noexcept
+{
+    if (! Has(control))
+        return;
+    const Control::RenderEffects& effects = *control._sideState->effects;
+    Detail::StateAnimatedMotion(loop, settleTickMs, effects.transform, effects.opacity, effects.clip);
+}
+
+void PaintExtentAccess::AddEffectExtentAt(ControlHost& host, const Control& control, uint64_t nowUs) noexcept
+{
+    if (host._paintRegion.full || ! Detail::PaintRegionsEnabled() || control._host != &host)
+        return;
+    D2D1_RECT_F rect{};
+    if (! LocalExtent(host, control, rect))
+    {
+        MarkFull(host);
+        return;
+    }
+    RenderEffectsAccess::Apply(RenderEffectsAccess::SampleAt(control, nowUs), false, rect);
+    // As ViewExtent maps a subtree: a panel holding overlay content is mapped as overlay.
+    const PaintKind kind = Kind(control);
+    const bool overlay   = kind == PaintKind::PopupLayer ||
+                           ((kind == PaintKind::Panel || kind == PaintKind::ScrollPanel) && static_cast<const Panel&>(control)._paintExtent.overlay);
+    if (! MapToView(host, control._parent, overlay, rect))
+    {
+        MarkFull(host);
+        return;
+    }
+    if (! IsEmptyExtent(rect))
+        AddDip(host, rect);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS

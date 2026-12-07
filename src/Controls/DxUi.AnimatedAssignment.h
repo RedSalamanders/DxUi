@@ -9,6 +9,7 @@
 #include "Support/Motion.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <span>
@@ -40,6 +41,10 @@ namespace DxUi::Detail
 [[nodiscard]] inline bool IsFiniteTarget(const D2D1_COLOR_F& color) noexcept
 {
     return IsFiniteColor(ToMotionRgba(color));
+}
+template <size_t N> [[nodiscard]] bool IsFiniteTarget(const std::array<float, N>& values) noexcept
+{
+    return std::ranges::all_of(values, [](float value) noexcept { return std::isfinite(value); });
 }
 
 // One animated scalar: one MotionValue and the instant it lands (32 bytes). The landing instant is computed once per retarget
@@ -232,6 +237,96 @@ private:
 };
 static_assert(sizeof(AnimatedColor) == sizeof(MotionColor), "an animated color costs one MotionColor");
 
+// N scalars moved as one field (W5.3: a transform's six components, a clip's rectangle and radii): one MotionValue each, all
+// retargeted together under one token. The field is at rest when every component is; its target is their targets; it lands
+// when its last component lands. Each component keeps its own spring, so a component that moves farther lands later.
+template <size_t N> class AnimatedVector final
+{
+public:
+    using Values              = std::array<float, N>;
+    AnimatedVector() noexcept = default;
+    AnimatedVector(const Values& values, MotionToken token) noexcept
+    {
+        for (size_t index = 0u; index < N; ++index)
+            _motion[index] = MotionValue(values[index], token);
+    }
+
+    [[nodiscard]] Values SampleAt(uint64_t nowUs) const noexcept
+    {
+        Values values{};
+        for (size_t index = 0u; index < N; ++index)
+            values[index] = _motion[index].SampleAt(nowUs).value;
+        return values;
+    }
+    [[nodiscard]] Values Value(const ControlHost& host) const noexcept
+    {
+        return SampleAt(AnimationClockUs(host.GetAnimationTickMs()));
+    }
+    [[nodiscard]] Values Target() const noexcept
+    {
+        Values values{};
+        for (size_t index = 0u; index < N; ++index)
+            values[index] = _motion[index].Target();
+        return values;
+    }
+    [[nodiscard]] bool IsAtRest() const noexcept
+    {
+        return std::ranges::all_of(_motion, [](const MotionValue& motion) noexcept { return motion.IsAtRest(); });
+    }
+    void Snap(const Values& values) noexcept
+    {
+        for (size_t index = 0u; index < N; ++index)
+            _motion[index].Snap(values[index]);
+    }
+    void Land() noexcept
+    {
+        for (MotionValue& motion : _motion)
+            motion.Snap(motion.Target());
+    }
+    void Retarget(const Values& target, MotionToken token, uint64_t nowUs, const MotionPolicy& policy) noexcept
+    {
+        for (size_t index = 0u; index < N; ++index)
+            _motion[index].Retarget(target[index], nowUs, policy, token);
+    }
+    bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
+    {
+        bool moving = false;
+        for (MotionValue& motion : _motion)
+            moving = motion.Advance(nowUs, policy) || moving;
+        return moving;
+    }
+    [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept
+    {
+        MotionWake earliest{};
+        for (const MotionValue& motion : _motion)
+        {
+            const MotionWake wake = motion.NextWake(nowUs);
+            if (earliest.kind == MotionWake::Kind::Frame || wake.kind == MotionWake::Kind::None)
+                continue;
+            if (wake.kind == MotionWake::Kind::Frame || earliest.kind == MotionWake::Kind::None || wake.dueUs < earliest.dueUs)
+                earliest = wake;
+        }
+        return earliest;
+    }
+    // The latest landing instant of a moving component (UINT64_MAX when one loops); 0 at rest.
+    [[nodiscard]] uint64_t SettleUs() const noexcept
+    {
+        uint64_t settle = 0u;
+        for (const MotionValue& motion : _motion)
+            if (! motion.IsAtRest())
+                settle = (std::max)(settle, motion.SettleUs());
+        return settle;
+    }
+    [[nodiscard]] bool StartsAfter(uint64_t nowUs) const noexcept
+    {
+        return std::ranges::any_of(_motion, [nowUs](const MotionValue& motion) noexcept { return ! motion.IsAtRest() && motion.StartUs() > nowUs; });
+    }
+
+private:
+    std::array<MotionValue, N> _motion{};
+};
+static_assert(sizeof(AnimatedVector<6>) == 6u * sizeof(MotionValue), "an animated vector costs one MotionValue per component");
+
 // ---- The frame schedule (W3.4, "Unseen motion") ------------------------------------------------------------------------
 
 // Folds the fields' motion into what a stated class's StateMotion reports (MotionScheduleAccess::State): `loop` becomes true
@@ -411,6 +506,22 @@ template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost
     if (lifetime.expired())
         return false;
     return AnimatedAssignmentDetail::RequestWake(host, control, nowUs, fields...);
+}
+
+// AdvanceAnimated whose moving frames route `frame` (W5.3): Affects::Paint is AdvanceAnimated itself; with Affects::Hit (a
+// render transform or clip) a frame in which a field moves first moves the hit revision and marks UI Automation's geometry
+// of the control (AssignAccess::InvalidateFrameGeometry), so AdvanceAnimated's repaint is the attested part of that move.
+template <typename... Fields>
+bool AdvanceAnimatedRouting(Control& control, ControlHost& host, uint64_t nowTickMs, Control::Affects frame, Fields&... fields) noexcept
+{
+    if (HasAffects(frame, Control::Affects::Hit) && (! fields.IsAtRest() || ...))
+    {
+        const std::weak_ptr<int> lifetime = AssignAccess::Lifetime(control);
+        AssignAccess::InvalidateFrameGeometry(control);
+        if (lifetime.expired())
+            return false;
+    }
+    return AdvanceAnimated(control, host, nowTickMs, fields...);
 }
 
 // ---- The animated color pairs of the W5.4 table ----------------------------------------------------------------------

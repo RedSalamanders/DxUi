@@ -331,6 +331,10 @@ snapshot, delta and receipt.
   `pointerContactMessages` counts `WM_POINTER*` messages a window host handled as touch or pen contacts;
   `promotedMouseMessages` mouse messages it handled that Windows promoted from a contact (0 for its own window's
   contacts, which are never promoted).
+- **Render effects** ([controls](../UI/UI_ControlsAndLayout.md#render-effects)). `renderEffectLayers` counts the layers a
+  control's effects pushed (an opacity below 1, a rounded clip or one the world transform turns), each with no layer
+  object, so `resources.layer` stays 0; `renderEffectSkips` the subtrees not painted at opacity 0 or under a
+  non-invertible transform.
 - **Wakes by source.** `animationTimer` (the animation dispatcher's periodic `WM_TIMER`), `deadlineTimer` (its one-shot
   wake for the earliest deadline), `menuHoverTimer`, `paintMessage`
   (`WM_PAINT`), `pacedFrame` (a paced-frame message from the pacer's thread-pool wait, stale ones included), `pacerTimer`

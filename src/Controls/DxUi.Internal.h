@@ -908,6 +908,80 @@ inline void ControlModelQueryAccess::RequestIntrinsicLayoutOfTree(Control& contr
     }
 }
 
+// Render effects (W5.3; UI_ControlsAndLayout.md, "Render effects"): a control's transform, opacity and clip, kept in its side
+// state (Control::RenderEffects, DxUi.RenderEffects.h) only once it set one. Every query here starts with Has, a null test,
+// so a control without effects pays that alone. The effects are read at the host's animation clock: the paint, the paint
+// region, the cull, hit testing and UI Automation all see the same values in one frame.
+struct RenderEffectsAccess final
+{
+    [[nodiscard]] static bool Has(const Control& control) noexcept
+    {
+        return control._sideState && control._sideState->effects;
+    }
+    // The effects at one instant, in the coordinates the control's parent draws it in: `matrix` (about the centre of its
+    // bounds), its opacity and its clip (in the same coordinates, the control's bounds origin added).
+    struct Sample final
+    {
+        D2D1_MATRIX_3X2_F matrix = D2D1::Matrix3x2F::Identity();
+        bool transformed         = false; // matrix is not the identity
+        bool invertible          = true;  // a non-invertible transform paints and hits nothing
+        float opacity            = 1.0f;
+        bool clip                = false;
+        D2D1_ROUNDED_RECT clipRect{};
+    };
+    // At the clock of the control's host (its targets when it has none, where every effect is at rest).
+    [[nodiscard]] static Sample Current(const Control& control) noexcept;
+    [[nodiscard]] static Sample SampleAt(const Control& control, uint64_t nowUs) noexcept;
+    // `rect` from the control's own coordinates (its bounds' space, as its Paint draws) to its parent's, under `sample`: cut
+    // by the clip, then the box of the transformed rectangle; empty at opacity 0 or under a non-invertible transform. The
+    // overlay pass (`overlay`) follows the transform alone. No-op without effects.
+    static void Apply(const Sample& sample, bool overlay, D2D1_RECT_F& rect) noexcept;
+    static void Apply(const Control& control, bool overlay, D2D1_RECT_F& rect) noexcept
+    {
+        if (Has(control))
+            Apply(Current(control), overlay, rect);
+    }
+    // As Apply, by the transform and the clip alone: what the unseen-motion schedule tests (MotionScheduleAccess::IsSeen). An
+    // opacity never holds motion: a fade routes no hit change, so a subtree fading in from 0 would stay held while it shows.
+    // Nor does a non-invertible transform that is moving (a scale from 0), whose own frames would be held with it.
+    static void ApplyGeometry(const Control& control, bool overlay, D2D1_RECT_F& rect) noexcept;
+    // Hit testing through the effects: the point is mapped by the inverse transform, then tested against the clip (the overlay
+    // pass: the transform alone); a miss is nullptr. Without effects, the control's own HitTest unchanged.
+    [[nodiscard]] static Control* HitTest(Control& control, D2D1_POINT_2F point);
+    [[nodiscard]] static Control* HitTestOverlay(Control& control, D2D1_POINT_2F point);
+    // What one paint of the control pushed on the device context (PaintExtentAccess::PaintingScope, OverlayScope).
+    struct Pushed final
+    {
+        D2D1_MATRIX_3X2_F outerTransform{};
+        D2D1_RECT_F outerClip{};
+        bool outerClipBounded = false;
+        bool transform        = false; // the world transform was set
+        bool axisClip         = false; // PushAxisAlignedClip
+        bool layer            = false; // PushLayer (opacity, a rounded or rotated clip)
+        bool clipNarrowed     = false; // the cull clip was narrowed to the clip
+        bool skip             = false; // opacity 0 or a non-invertible transform: nothing of the subtree is painted
+    };
+    // Pushes the control's effects before its Paint (`overlay`: its PaintOverlay, the transform alone): the world transform,
+    // then a rectangular clip (PushAxisAlignedClip) or, for a rounded clip or one the world transform rotates, the clip's
+    // geometry as the mask of the layer, and the opacity as that layer's (PushLayer with no layer object: no CreateLayer). A
+    // skipped paint pushes an empty clip, so a caller that paints anyway draws nothing.
+    static void Push(ControlHost& host, const Control& control, bool overlay, Pushed& pushed) noexcept;
+    static void Pop(ControlHost& host, const Pushed& pushed) noexcept;
+    // The host's frame schedule ticks a control through this: its Tick, then its effects' frame (AdvanceAnimatedRouting).
+    // Without effects, exactly control.Tick.
+    static bool Tick(Control& control, ControlHost& host, uint64_t nowTickMs);
+    // Folds the effects' motion into what the control states to the unseen-motion schedule (MotionScheduleAccess::State).
+    static void StateMotion(const Control& control, bool& loop, uint64_t& settleTickMs) noexcept;
+    // DxUi.RenderEffects.cpp: the storage, allocated in the side state on first use; the step every change starts with (the
+    // subtree's extent under the effects of the frame on screen joins the region, the parent's cached extent is stale); and
+    // one assignment.
+    [[nodiscard]] static Control::RenderEffects& Ensure(Control& control) noexcept;
+    static void NoteShownExtent(Control& control, Control::RenderEffects& effects) noexcept;
+    template <typename Field, typename Target>
+    static void Assign(
+        Control& control, Control::RenderEffects& effects, Field& field, const Target& target, PropertyMotion motion, Control::Affects affects) noexcept;
+};
+
 struct PaintExtentAccess final
 {
     static constexpr uint8_t kDeclared   = 1u; // Control::_paintFlags: the extent is trusted
@@ -930,15 +1004,21 @@ struct PaintExtentAccess final
     }
     // The control's own extent (bounds plus reach) in its coordinates; false when unbounded or undeclared.
     [[nodiscard]] static bool OwnExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
-    // The extent of the control and what it paints below it, in its coordinates (a panel's cached subtree extent); false when
-    // unbounded.
+    // The extent of the control and what it paints below it, in the coordinates its parent draws it in: its local extent under
+    // its render effects (W5.3); false when unbounded.
     [[nodiscard]] static bool Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
+    // The same before the control's own render effects, in its own coordinates (a panel's cached subtree extent).
+    [[nodiscard]] static bool LocalExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
+    // W5.3: the control's subtree extent under its render effects sampled at `nowUs` (the instant of the frame on screen),
+    // mapped to the view and added to the region (or the region marked full). Requests no frame.
+    static void AddEffectExtentAt(ControlHost& host, const Control& control, uint64_t nowUs) noexcept;
     // The extent mapped through its ancestors to DIPs of the view and clipped to it; false when the whole view must repaint.
     // An empty result (scrolled out, off the view) adds nothing.
     [[nodiscard]] static bool ViewExtent(const ControlHost& host, const Control& control, bool subtree, D2D1_RECT_F& extent) noexcept;
     // Maps `rect` from the coordinates `ancestor`'s children are drawn in to DIPs of the view, through `ancestor` and every
     // control above it (scroll offsets, viewports unless `overlay`), clipped to the view; false when the whole view must repaint.
-    [[nodiscard]] static bool MapToView(const ControlHost& host, const Control* ancestor, bool overlay, D2D1_RECT_F& rect) noexcept;
+    // `geometryOnly`: the ancestors' render effects by their transform and clip alone (RenderEffectsAccess::ApplyGeometry).
+    [[nodiscard]] static bool MapToView(const ControlHost& host, const Control* ancestor, bool overlay, D2D1_RECT_F& rect, bool geometryOnly = false) noexcept;
     // The control's painted extent may have changed (bounds, visibility, reach, ink escape): its ancestors' cached extents are
     // stale. Walks up to the first one already stale.
     static void ExtentChanged(const Control& control) noexcept;
@@ -1035,6 +1115,13 @@ struct PaintExtentAccess final
         bool outerEscaped     = false;
         bool clipSuspended    = false; // the control is undeclared: the clip below is unbounded
         bool outerClipBounded = false;
+        // W5.3: the control's render effects, pushed before everything above reads the world transform and popped last.
+        RenderEffectsAccess::Pushed effects{};
+        // Opacity 0 or a non-invertible transform: the caller does not call Paint (a caller that does draws into an empty clip).
+        [[nodiscard]] bool SkipsPaint() const noexcept
+        {
+            return effects.skip;
+        }
     };
 #if DXUI_ENABLE_DIAGNOSTICS
     // W4.9, the window verifier's outside check: the control painting now (`host._paintingControl`) read the animation clock in
@@ -1084,6 +1171,7 @@ struct PaintExtentAccess final
         OverlayScope& operator=(const OverlayScope&) = delete;
         ControlHost& host;
         bool clipSuspended = false;
+        RenderEffectsAccess::Pushed effects{}; // W5.3: the control's transform, for its overlay content too
     };
 };
 namespace Detail
@@ -1888,6 +1976,13 @@ struct AssignAccess
     static void InvalidateFrame(Control& control) noexcept
     {
         control.RequestInvalidate();
+    }
+    // An animated frame of a field that moves geometry (W5.3: a render transform or clip), before its repaint: the hit
+    // revision and UI Automation's geometry mark (Control::InvalidateHitTest), so the repaint that follows is the attested
+    // part of that geometry move.
+    static void InvalidateFrameGeometry(Control& control) noexcept
+    {
+        control.InvalidateHitTest();
     }
 };
 // Item icon text (Grid cells, Tree rows): private-use glyphs need the icon font; letters, digits and symbols keep the
