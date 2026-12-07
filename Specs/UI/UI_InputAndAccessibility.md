@@ -1020,7 +1020,12 @@ What a build reads per control is bounded by that control (performance plan `W8.
   content is overlay content: the overlay pass draws it with the offsets of the `ScrollPanel`s around it but through none of
   their viewports, so its scope translates by those offsets, clips by none and shows while the layer is drawn. An open
   `ComboBox`'s popup is not such a scope: it is part of the combo box's own rectangle, which the viewport around the box
-  clips with it, so the part of an open popup past that viewport is published clipped (open). A client's bounding rectangle,
+  clips with it, so the part of an open popup past that viewport is published clipped (open). A control with render
+  effects (W5.3, [UI_ControlsAndLayout.md](UI_ControlsAndLayout.md#render-effects)) is a scope too: its transform (its
+  matrix composed with the scope around it) and the box of its transformed clip cut by that scope's clip; a rectangle in a
+  scope with more than a translation resolves to the box of its transformed corners. A non-invertible transform shows
+  nothing; an opacity hides nothing. A frame of a moving transform or clip marks the control's geometry, so the next
+  publication rebuilds the rectangles. A client's bounding rectangle,
   hit test and offscreen state resolve the rectangle through its scope when they are read; a scope scrolled or clipped out of
   view resolves to none, exactly as the build left such a rectangle out before. A scroll marks its panel's scroll (see the
   table above): the next publication recomputes the scopes from the panels' current offsets and viewports and shares every

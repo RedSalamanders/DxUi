@@ -115,6 +115,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.IncrementalPublication.h"
 #include "Embedded.Tests.MotionValueFx11.h"
 #include "Embedded.Tests.PaintRegions.h"
+#include "Embedded.Tests.RenderEffects.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
 #include "Embedded.Tests.RichGeometryResources.h"
@@ -2579,6 +2580,14 @@ __declspec(noinline) static int RunFunctionalTests()
         MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
         return 0;
     }
+    // Plan W5.3 alone: render effects (transform, opacity, clip), their gate and their oracle script.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-render-effects")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "render effects WARP device");
+        RenderEffectsTests::RunAll(gpu);
+        return 0;
+    }
     // W3.4: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-unseen-motion-cost")
     {
@@ -2912,6 +2921,7 @@ __declspec(noinline) static int RunFunctionalTests()
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();
+    RenderEffectsTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);

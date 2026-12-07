@@ -815,9 +815,11 @@ struct AccessibilityPointHitSnapshot
     uint32_t gate           = 0u; // a ScrollPanel's own rectangle: its content's scope, which must be on screen too (0: none)
 };
 
+// `transformDip` takes a scope's rectangles to window coordinates: a translation (the scroll offsets around it) until a render
+// transform (W5.3) joins it, whose rectangles then resolve to the boxes of their transformed corners.
 struct AccessibilityPointHitBuildContext
 {
-    D2D1_POINT_2F translationDip = D2D1::Point2F();
+    D2D1_MATRIX_3X2_F transformDip = D2D1::Matrix3x2F::Identity();
     std::optional<D2D1_RECT_F> clipRectDip;
 };
 
@@ -832,6 +834,7 @@ struct AccessibilityScrollScope
     uint32_t parent = 0u;
     bool shown      = true;
     bool overlay    = false;
+    bool effects    = false; // a control's render effects (W5.3): its transform and clip, about its own subtree
     AccessibilityPointHitBuildContext context{};
 };
 
@@ -1866,6 +1869,10 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
                                                                     const ScrollPanel& panel,
                                                                     const ControlPath& path) noexcept;
 [[nodiscard]] AccessibilityScrollScope MakeAccessibilityOverlayScope(const AccessibilityScrollScope& outer, uint32_t parent, const ControlPath& path) noexcept;
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityEffectsScope(const AccessibilityScrollScope& outer,
+                                                                     uint32_t parent,
+                                                                     const Control& control,
+                                                                     const ControlPath& path) noexcept;
 [[nodiscard]] size_t CountAccessibilitySnapshotNavigation(
     const Control* current, const ControlPath& basePath, uint32_t depth, AccessibilityLabelIndexBuild& labels, uint64_t& sequence);
 [[nodiscard]] bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
@@ -2822,7 +2829,7 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
 [[nodiscard]] bool FindAccessibilityScrollScope(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
 {
     for (size_t index = 1u; index < snapshot.scrollScopes.size(); ++index)
-        if (AreControlPathsEqual(snapshot.scrollScopes[index].path, path))
+        if (! snapshot.scrollScopes[index].effects && AreControlPathsEqual(snapshot.scrollScopes[index].path, path))
             return true;
     return false;
 }
@@ -2849,6 +2856,14 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
             if (! layer || PaintExtentAccess::Kind(*layer) != PaintKind::PopupLayer)
                 return false;
             scopes.push_back(MakeAccessibilityOverlayScope(scopes[was.parent], was.parent, was.path));
+            continue;
+        }
+        if (was.effects)
+        {
+            const Control* const control = ResolveControlAtPath(root, was.path);
+            if (! control || ! RenderEffectsAccess::Has(*control))
+                return false;
+            scopes.push_back(MakeAccessibilityEffectsScope(scopes[was.parent], was.parent, *control, was.path));
             continue;
         }
         const auto* panel = AccessibilityAs<ScrollPanel>(ResolveControlAtPath(root, was.path));
@@ -3183,6 +3198,12 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
            sameFloat(first.bottom, second.bottom);
 }
 
+[[nodiscard]] bool SameAccessibilityTransform(const D2D1_MATRIX_3X2_F& first, const D2D1_MATRIX_3X2_F& second) noexcept
+{
+    return first._11 == second._11 && first._12 == second._12 && first._21 == second._21 && first._22 == second._22 && first._31 == second._31 &&
+           first._32 == second._32;
+}
+
 [[nodiscard]] bool SameAccessibilityRects(std::span<const D2D1_RECT_F> first, std::span<const D2D1_RECT_F> second) noexcept
 {
     return std::ranges::equal(first, second, SameAccessibilityRect);
@@ -3371,11 +3392,14 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
         return L"pointHitRecords (bounding rectangles)";
     const auto sameContext = [](const AccessibilityPointHitBuildContext& x, const AccessibilityPointHitBuildContext& y) noexcept
     {
-        return x.translationDip.x == y.translationDip.x && x.translationDip.y == y.translationDip.y && x.clipRectDip.has_value() == y.clipRectDip.has_value() &&
+        return SameAccessibilityTransform(x.transformDip, y.transformDip) && x.clipRectDip.has_value() == y.clipRectDip.has_value() &&
                (! x.clipRectDip || SameAccessibilityRect(*x.clipRectDip, *y.clipRectDip));
     };
-    if (! std::ranges::equal(successor.scrollScopes, whole.scrollScopes, [&](const AccessibilityScrollScope& x, const AccessibilityScrollScope& y) {
-        return AreControlPathsEqual(x.path, y.path) && x.parent == y.parent && x.shown == y.shown && x.overlay == y.overlay &&
+    if (! std::ranges::equal(successor.scrollScopes,
+                             whole.scrollScopes,
+                             [&](const AccessibilityScrollScope& x, const AccessibilityScrollScope& y)
+    {
+        return AreControlPathsEqual(x.path, y.path) && x.parent == y.parent && x.shown == y.shown && x.overlay == y.overlay && x.effects == y.effects &&
                sameContext(x.context, y.context);
     }))
         return L"scrollScopes";
@@ -3817,9 +3841,24 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-[[nodiscard]] D2D1_RECT_F TranslateAccessibilityRect(const D2D1_RECT_F& rect, D2D1_POINT_2F translationDip) noexcept
+// `rect` under `transform`: translated exactly while it is a translation (every scope without render effects), else the box
+// of its four transformed corners (W5.3).
+[[nodiscard]] D2D1_RECT_F TransformAccessibilityRect(const D2D1_RECT_F& rect, const D2D1_MATRIX_3X2_F& transform) noexcept
 {
-    return D2D1::RectF(rect.left + translationDip.x, rect.top + translationDip.y, rect.right + translationDip.x, rect.bottom + translationDip.y);
+    if (transform._11 == 1.0f && transform._12 == 0.0f && transform._21 == 0.0f && transform._22 == 1.0f)
+        return D2D1::RectF(rect.left + transform._31, rect.top + transform._32, rect.right + transform._31, rect.bottom + transform._32);
+    const auto map = [&](float x, float y) noexcept
+    { return D2D1::Point2F(x * transform._11 + y * transform._21 + transform._31, x * transform._12 + y * transform._22 + transform._32); };
+    const D2D1_POINT_2F corners[] = {map(rect.left, rect.top), map(rect.right, rect.top), map(rect.left, rect.bottom), map(rect.right, rect.bottom)};
+    D2D1_RECT_F box               = D2D1::RectF(corners[0].x, corners[0].y, corners[0].x, corners[0].y);
+    for (const D2D1_POINT_2F& corner : corners)
+    {
+        box.left   = (std::min)(box.left, corner.x);
+        box.top    = (std::min)(box.top, corner.y);
+        box.right  = (std::max)(box.right, corner.x);
+        box.bottom = (std::max)(box.bottom, corner.y);
+    }
+    return box;
 }
 
 [[nodiscard]] std::optional<D2D1_RECT_F> IntersectAccessibilityRects(const D2D1_RECT_F& left, const D2D1_RECT_F& right) noexcept
@@ -3835,7 +3874,7 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
 
 [[nodiscard]] std::optional<D2D1_RECT_F> ApplyAccessibilityPointHitContext(const D2D1_RECT_F& rect, const AccessibilityPointHitBuildContext& context) noexcept
 {
-    const D2D1_RECT_F translated = TranslateAccessibilityRect(rect, context.translationDip);
+    const D2D1_RECT_F translated = TransformAccessibilityRect(rect, context.transformDip);
     if (! IsNonEmptyAccessibilityRect(translated))
     {
         return std::nullopt;
@@ -3893,8 +3932,11 @@ std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapsh
                                                                     const ControlPath& path) noexcept
 {
     AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = false};
-    scope.context.translationDip = outer.context.translationDip;
-    scope.context.translationDip.y -= panel.GetScrollOffset();
+    // The content offset by the scroll, then taken through the outer transform: a translation stays exactly the old sum.
+    const float offset         = panel.GetScrollOffset();
+    scope.context.transformDip = outer.context.transformDip;
+    scope.context.transformDip._31 -= offset * outer.context.transformDip._21;
+    scope.context.transformDip._32 -= offset * outer.context.transformDip._22;
     if (! outer.shown)
         return scope;
     const std::optional<D2D1_RECT_F> viewport = ApplyAccessibilityPointHitContext(panel.GetViewportRect(), outer.context);
@@ -3910,7 +3952,43 @@ std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapsh
 [[nodiscard]] AccessibilityScrollScope MakeAccessibilityOverlayScope(const AccessibilityScrollScope& outer, uint32_t parent, const ControlPath& path) noexcept
 {
     AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = true, .overlay = true};
-    scope.context.translationDip = outer.context.translationDip;
+    scope.context.transformDip = outer.context.transformDip;
+    return scope;
+}
+
+// The context of a control's subtree under its render effects inside `outer` (W5.3), as its paint draws it: its transform
+// (about the centre of its bounds) composed before the outer one, and its clip, as the box of the transformed clip, cutting
+// the outer clip. Opacity does not hide it: a transparent control is hit as an opaque one (UI_ControlsAndLayout.md, "Render
+// effects"). A non-invertible transform shows nothing.
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityEffectsScope(const AccessibilityScrollScope& outer,
+                                                                     uint32_t parent,
+                                                                     const Control& control,
+                                                                     const ControlPath& path) noexcept
+{
+    AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = false, .effects = true};
+    const RenderEffectsAccess::Sample sample = RenderEffectsAccess::Current(control);
+    const D2D1_MATRIX_3X2_F& e               = sample.matrix;
+    const D2D1_MATRIX_3X2_F& o               = outer.context.transformDip;
+    scope.context.transformDip               = D2D1::Matrix3x2F(e._11 * o._11 + e._12 * o._21,
+                                                                e._11 * o._12 + e._12 * o._22,
+                                                                e._21 * o._11 + e._22 * o._21,
+                                                                e._21 * o._12 + e._22 * o._22,
+                                                                e._31 * o._11 + e._32 * o._21 + o._31,
+                                                                e._31 * o._12 + e._32 * o._22 + o._32);
+    scope.context.clipRectDip                = outer.context.clipRectDip;
+    if (! outer.shown || ! sample.invertible)
+        return scope;
+    if (sample.clip)
+    {
+        // The clip is in the control's own coordinates, under its transform as its paint pushes it.
+        const D2D1_RECT_F clip = TransformAccessibilityRect(sample.clipRect.rect, scope.context.transformDip);
+        const std::optional<D2D1_RECT_F> cut =
+            outer.context.clipRectDip ? IntersectAccessibilityRects(clip, outer.context.clipRectDip.value()) : std::optional<D2D1_RECT_F>(clip);
+        if (! cut || ! IsNonEmptyAccessibilityRect(clip))
+            return scope;
+        scope.context.clipRectDip = cut;
+    }
+    scope.shown = true;
     return scope;
 }
 [[nodiscard]] bool AppendTreeAccessibilityPointHits(
@@ -4060,6 +4138,15 @@ bool AppendAccessibilitySnapshotPointHits(ControlHost& host,
     // A ScrollPanel's content is a scroll scope of its own (W8.3): its rectangles stay in content coordinates, and the scope
     // holds the scroll offset and the viewport clip, so a scroll moves the scope alone. A scope scrolled or clipped out of
     // view still holds its rectangles, which then resolve to none, as the build left them out before.
+    // A control with render effects (W5.3) puts its own rectangles and its subtree in a scope of its own, under its transform
+    // and clip; a ScrollPanel's content scope then lies inside it.
+    if (RenderEffectsAccess::Has(*current))
+    {
+        std::vector<AccessibilityScrollScope>& scopes = snapshot.scrollScopes.Building();
+        const AccessibilityScrollScope effects        = MakeAccessibilityEffectsScope(scopes[scope], scope, *current, basePath);
+        scope                                         = static_cast<uint32_t>(scopes.size());
+        scopes.push_back(effects);
+    }
     uint32_t childScope = scope;
     if (const auto* scrollPanel = AccessibilityAs<ScrollPanel>(current))
     {
@@ -17475,9 +17562,9 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
     };
     const auto sameScrollScope = [](const AccessibilityScrollScope& a, const AccessibilityScrollScope& b) noexcept
     {
-        if (a.parent != b.parent || a.shown != b.shown || a.overlay != b.overlay || ! AreControlPathsEqual(a.path, b.path))
+        if (a.parent != b.parent || a.shown != b.shown || a.overlay != b.overlay || a.effects != b.effects || ! AreControlPathsEqual(a.path, b.path))
             return false;
-        if (a.context.translationDip.x != b.context.translationDip.x || a.context.translationDip.y != b.context.translationDip.y)
+        if (! SameAccessibilityTransform(a.context.transformDip, b.context.transformDip))
             return false;
         if (a.context.clipRectDip.has_value() != b.context.clipRectDip.has_value())
             return false;

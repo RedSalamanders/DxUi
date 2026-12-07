@@ -1857,6 +1857,21 @@ struct PaintOverhang final
 // Header capability: Control::GetPaintOverhang and Control::DeclarePaintOverhang (paint regions, W4.10).
 #define DXUI_HAS_PAINT_OVERHANG 1
 
+// How a render-effect assignment (Control::SetRenderTransform, SetOpacity, SetClip) reaches its value: at once, or moved there
+// by one of the design system's motion tokens (Specs/DesignSystem/tokens.json, "motion"; UI_ControlsAndLayout.md, "Render
+// effects"). Under reduced motion every token lands at once.
+enum class PropertyMotion : uint8_t
+{
+    Immediate,
+    SpringMicro,   // spring.micro: hover, press, focus tints
+    SpringControl, // spring.control: a control's own state (a knob, a mark)
+    SpringSpatial, // spring.spatial: things that travel (panels, popups, reordering)
+    CurveFade,     // curve.fade: appear and disappear
+    CurvePage,     // curve.page: page changes
+};
+// Header capability: per-control render transform, opacity and clip (W5.3).
+#define DXUI_HAS_RENDER_EFFECTS 1
+
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -1940,6 +1955,26 @@ public:
     [[nodiscard]] bool IsFocusable() const noexcept;
     [[nodiscard]] bool HasFocus() const noexcept;
     [[nodiscard]] bool IsHovered() const noexcept;
+
+    // Render effects (UI_ControlsAndLayout.md, "Render effects"): paint-time effects on this control and everything it paints
+    // below it. Layout never sees them. Each setter takes its value at once (PropertyMotion::Immediate) or moves to it under a
+    // motion token; an equal value is no change, and a value with a non-finite component is ignored. A getter returns the
+    // value last assigned (the target while it moves). A control that never sets one pays nothing beyond a null pointer test.
+    // - Transform: applied about the centre of the control's bounds (a scale or rotation keeps the centre in place), in its
+    //   parent's coordinates. Hit testing maps the point through its inverse; a non-invertible transform paints and hits
+    //   nothing. UI Automation reports the bounding box of the transformed rectangles.
+    // - Opacity, clamped to [0, 1]: 1 draws directly, 0 paints nothing; in between the control and its subtree are composited
+    //   as one group. Opacity does not change hit testing.
+    // - Clip: a rectangle or a rounded rectangle in the control's own coordinates (the top-left of its bounds is 0, 0),
+    //   transformed with it. Nothing is painted or hit outside it. A control without a clip takes its first clip at once.
+    void SetRenderTransform(const D2D1_MATRIX_3X2_F& transform, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
+    [[nodiscard]] D2D1_MATRIX_3X2_F GetRenderTransform() const noexcept;
+    void SetOpacity(float opacity, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
+    [[nodiscard]] float GetOpacity() const noexcept;
+    void SetClip(const D2D1_RECT_F& clip, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
+    void SetClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
+    void ClearClip() noexcept;
+    [[nodiscard]] std::optional<D2D1_ROUNDED_RECT> GetClip() const noexcept;
 
     virtual void Paint(ControlHost& host) const = 0;
     virtual void PaintOverlay(ControlHost& host) const;
@@ -2177,8 +2212,20 @@ private:
         bool dataValid          = true;
         std::wstring itemStatus = std::wstring(0u, L' ');
     };
-    // Manual layouts pay only for this empty pointer; form presentation storage is allocated on demand.
-    std::unique_ptr<AccessibleFormProperties> _accessibleFormProperties;
+    // Render effects (W5.3), library-internal: defined in src/Controls/DxUi.RenderEffects.h.
+    struct RenderEffects;
+    struct RenderEffectsDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(RenderEffects* effects) const noexcept;
+    };
+    // State few controls use, allocated on demand: form presentation (SetAccessibleFormProperties) and render effects. A
+    // control that uses neither pays only this empty pointer.
+    struct SideState
+    {
+        std::optional<AccessibleFormProperties> form;
+        std::unique_ptr<RenderEffects, RenderEffectsDeleter> effects;
+    };
+    std::unique_ptr<SideState> _sideState;
     std::wstring _accessibleAutomationId = std::wstring(0u, L' ');
     AccessibilityRole _accessibilityRole = AccessibilityRole::Default;
     // Painted extent (W4.10), resolved when the control joins a host: the library class it derives from (PaintKind in
@@ -2229,6 +2276,7 @@ private:
     friend struct PaintExtentAccess;
     friend struct LayoutScopeAccess;
     friend struct MotionScheduleAccess;
+    friend struct RenderEffectsAccess;
     [[nodiscard]] bool IsHitTestReported() const noexcept;
     // A plain Label (no mnemonic, no typography override, exactly class Label) has no visual preparation; anything else
     // derived from Label keeps it. Called when a mnemonic or override changes and when the control attaches.
@@ -7897,6 +7945,7 @@ private:
     // rounds 150.5 down), 0 on a window host, whose DPI is an integer.
     float _paintDpi = 0.0f;
     friend struct PaintExtentAccess;
+    friend struct RenderEffectsAccess; // W5.3: a clip narrows the paint clip
     // Requests a frame for the region alone (the region was added to first); InvalidateFor marks it full.
     void RequestRegionFrame() const noexcept;
     // Trace provider correlation (src/Support/Trace.h): read and written only while a trace session or test sink listens.

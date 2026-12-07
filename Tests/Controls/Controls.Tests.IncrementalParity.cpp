@@ -9,6 +9,7 @@
 #include "Support.Tests.IncrementalParity.h"
 #include "Support.Tests.LayoutScopes.h"
 #include "Support.Tests.PaintRegions.h"
+#include "Support.Tests.RenderEffects.h"
 #include "Support.Tests.TextFieldPaint.h"
 #include "Support.Tests.UnseenMotion.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
@@ -360,6 +361,19 @@ void TestNativeIncrementalParityUnseenMotion()
     std::cout << "  native unseen-motion negative control: " << difference << '\n';
     Require(difference.find("pixels differ") != std::string::npos, "W3.4: motion shown one frame late differs from a scene that ticked it all along");
 }
+
+// W5.3: render effects (a transform, an opacity, a clip) changing between frames, at once and animated, on the window host,
+// whose frames cull against the window: the incremental scene against a fresh one painted whole with culling off.
+// The window verifier's reference paints read the clock under the effects (W4.9's time-dependent note samples them again).
+void TestNativeIncrementalParityRenderEffects()
+{
+    const DxUi::Detail::WorkCounterScope scope;
+    RunParityScript(RenderEffectsScript::Script<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    const DxUi::Detail::WorkCounters work = scope.Delta();
+    std::cout << "  native render-effects oracle: " << work.frame.renderEffectLayers << " layers, " << work.frame.renderEffectSkips << " skipped subtrees\n";
+    Require(work.frame.renderEffectLayers > 0u && work.frame.renderEffectSkips > 0u,
+            "W5.3: the native oracle compares frames with layers and skipped subtrees");
+}
 // The scene's pointer input is complete when Pointer returns. A synthesized WM_MOUSEMOVE makes the host call TrackMouseEvent
 // (TME_LEAVE); the real cursor is never over the off-screen parity window, so Windows posts WM_MOUSELEAVE to the thread's
 // queue. Left there, it was dispatched by whichever capture pumped first, and under load a capture's pump can stop at its
@@ -641,5 +655,6 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopes);
     DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopesDetectsAWrongCutoff);
     DXUI_RUN_TEST(TestNativeIncrementalParityUnseenMotion);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffects);
     DXUI_RUN_TEST(TestNativeParityPointerInputCompletesInItsStep);
 }

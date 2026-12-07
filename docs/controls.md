@@ -211,6 +211,28 @@ a value updated by your application, does not show through it until the popup is
 the capture so that the backdrop follows the content. The `Solid` material (the default) shows no backdrop and is not
 affected. The [contract](../Specs/Core/Core_PerformanceAndResources.md#popup-surfaces) lists what makes the picture again.
 
+## Transform, opacity and clip
+
+Any control can be turned, scaled, faded or clipped without changing its layout (`DXUI_HAS_RENDER_EFFECTS`):
+
+```cpp
+card->SetRenderTransform(D2D1::Matrix3x2F::Rotation(-8.0f), DxUi::PropertyMotion::SpringControl);
+card->SetOpacity(0.5f, DxUi::PropertyMotion::CurveFade);
+card->SetClip(D2D1::RoundedRect(D2D1::RectF(0, 0, 240, 160), 12.0f, 12.0f));
+```
+
+The transform turns the control and everything inside it about the centre of its bounds. The clip is in the control's
+own coordinates (0, 0 is its top-left corner) and turns with it. With `PropertyMotion::Immediate` (the default) a value
+is taken at once; the other motions animate it, and land at once when the user asks for reduced motion. `GetOpacity`,
+`GetRenderTransform` and `GetClip` return the value you set, even while it is still animating.
+
+A faded control is drawn as one group, so overlapping parts (a fill under a border and text) do not show through each
+other. At opacity 0 nothing is drawn, but the control can still be clicked; hide it with `SetVisible(false)` when it must
+not be. Clicks, hover and UI Automation follow the transform and the clip, and screen readers get the box around the
+turned control. Known limitation: the position a control receives in its pointer events, the caret and IME position of a
+text field, tooltips, `ComboBox` popups and context menus are not turned with it, so use transforms on text input and
+popup controls for presentation only. The [contract](../Specs/UI/UI_ControlsAndLayout.md#render-effects) has the details.
+
 ## Editable values
 
 ```cpp

@@ -161,6 +161,8 @@ inline const std::array kRows{
     Row{"Control::SetAccessibleHelpText", N, {}, NewLabel, [](Control& c, bool b) { c.SetAccessibleHelpText(b ? L"b" : L"a"); }},
     Row{"Control::SetAccessibleAutomationId", N, {}, NewLabel, [](Control& c, bool b) { c.SetAccessibleAutomationId(b ? L"b" : L"a"); }},
     Row{"Control::SetAccessibilityRole", S, {}, NewLabel, [](Control& c, bool b) { c.SetAccessibilityRole(b ? DxUi::AccessibilityRole::Status : DxUi::AccessibilityRole::Default); }},
+    Row{"Control::SetRenderTransform", P | H, {}, NewLabel, [](Control& c, bool b) { c.SetRenderTransform(D2D1::Matrix3x2F::Rotation(b ? 20.0f : 10.0f)); }},
+    Row{"Control::SetOpacity", P, {}, NewLabel, [](Control& c, bool b) { c.SetOpacity(b ? 0.25f : 0.5f); }},
     // CardPanel, Label, Separator.
     Row{"CardPanel::SetCornerRadius", P, {}, [](Scene& s) -> Control* { return Add<DxUi::CardPanel>(s); }, [](Control& c, bool b) { As<DxUi::CardPanel>(c).SetCornerRadius(b ? 6.0f : 4.0f); }},
     Row{"Label::SetText", L | P | N, {}, NewLabel, [](Control& c, bool b) { As<DxUi::Label>(c).SetText(b ? L"Second" : L"First"); }},

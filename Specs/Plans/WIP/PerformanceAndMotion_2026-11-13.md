@@ -1105,7 +1105,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     pair above the threshold; transparent→opaque shows no dark fringe (exact premultiplied values); no-op assignment: 0
     invalidations; 0 allocations on `FX11`.
   - **Needs**: `W5.1`, `W2.10`. **Size**: M.
-- [ ] **W5.3 Per-control transform, opacity and clip.**
+- [x] **W5.3 Per-control transform, opacity and clip.**
   - **Why**: no control has a transform, opacity or clip property (`DxUi.h`: none), so motion of geometry needs layout or
     bespoke paint code. A control paints overlapping primitives (`DrawRoundedRect` fills then strokes the same rect,
     `DxUi.Controls.cpp:652-655`), so group opacity cannot be folded into its brushes: fills would show through borders

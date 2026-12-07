@@ -66,6 +66,8 @@
     X(frame, presentStatuses)               /* Native presents that returned a success status other than S_OK (W3.6: the credit is kept). */                   \
     X(frame, presentsWithoutCredit)         /* Native presents made while the paced host held no frame-latency credit; must stay 0 (W3.6). */                  \
     X(frame, promotedMouseMessages)         /* Mouse messages a native host handled that Windows promoted from a touch or pen contact (W5.8: 0 on its own). */ \
+    X(frame, renderEffectLayers)            /* Layers a control's render effects pushed (W5.3): an opacity below 1, a rounded or rotated clip. */              \
+    X(frame, renderEffectSkips)             /* Paints a control's render effects skipped (W5.3): opacity 0 or a non-invertible transform. */                   \
     X(frame, renders)                       /* Native WindowHost render passes (BeginDraw to EndDraw). */                                                      \
     X(frame, shadowPasses)                  /* Shadow effect passes drawn (DrawShadowEffectPass): popups, cards and other elevated surfaces. */                \
     X(frame, showPaintsValidated)           /* WM_PAINTs at a show validated without a render: the frame presented for the show was current (W2.4). */         \
