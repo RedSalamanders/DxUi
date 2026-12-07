@@ -454,6 +454,38 @@ void TestScrollFeelPanelDetachedInABounceRestsInItsRange()
     Require(! asking, "and the host asks for no frame once it rests");
 }
 
+// W5.7 review (a): a ScrollPanel's notch springs over frames the HOST schedules: in flight the content stands between where
+// it was and where the notch leads; at rest it is there and the host asks for nothing.
+void TestScrollFeelPanelWheelSpringRunsOnTheHostsFrames()
+{
+    PanScene scene(false);
+    ApplyWheelScrollLinesForTest(scene.host, 3u);
+    uint64_t tickMs = 1'000u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit([&]
+    {
+        ApplyWheelScrollLinesForTest(scene.host, std::nullopt);
+        scene.host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    Require(scene.scroll->OnMouseWheel(scene.host, D2D1::Point2F(100.0f, 150.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+    const float start = scene.scroll->GetScrollOffset();
+    std::vector<float> path;
+    bool asking = true;
+    for (int frame = 0; frame < 200 && asking; ++frame)
+    {
+        tickMs += 16u;
+        scene.host.DebugSetAnimationClockForTest(tickMs);
+        asking = scene.host.DebugAnimationTickForTest(tickMs);
+        path.push_back(scene.scroll->GetScrollOffset());
+    }
+    const float rested = scene.scroll->GetScrollOffset();
+    const bool inFlight =
+        std::ranges::any_of(path, [&](float offset) { return offset > start && offset < rested; }) && path.size() > 2u && start < rested;
+    Require(inFlight, std::format("the host's frames show the content between its start {:.3f} and its rest {:.3f} ({} frames)", start, rested, path.size()).c_str());
+    Require(! asking && rested > 0.0f && DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) == rested,
+            "at rest the content stands where the notch led and the host asks for nothing");
+}
+
 // W5.7 review (c): a native tap through the host's real WM_POINTER* path selects the Grid row under it, at its release.
 // The messages are handed to the host's HandleMessage (never sent or posted: Windows refuses that for pointer messages).
 void TestScrollFeelNativeTapSelectsAGridRow()

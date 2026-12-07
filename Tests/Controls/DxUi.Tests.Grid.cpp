@@ -2928,6 +2928,46 @@ void TestGridPanTakeoverDropsHoverAndTooltip()
     host.ReleaseMouseCapture();
 }
 
+// W5.7 review (a): a notch springs over frames the HOST schedules. In flight the body shows a row cut at each edge (eleven
+// rows in a body of ten); at rest the grid stands on the notch's row boundary with ten rows, and the host asks for nothing.
+void TestGridWheelSpringRunsOnTheHostsFrames()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    EnableMotionForTest(host);
+    ApplyWheelScrollLinesForTest(host, 3u);
+    uint64_t tickMs = 1'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit([&]
+    {
+        ApplyWheelScrollLinesForTest(host, std::nullopt);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    Require(grid.GetVisibleWorkMetrics().visibleRowCount == 10u, "at rest at the top the body shows ten whole rows");
+    Require(grid.OnMouseWheel(host, D2D1::Point2F(20.0f, 80.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+    Require(GridOffsetDip(grid) < 72.0, "the notch does not land at once");
+    bool sawInFlight = false;
+    bool asking      = true;
+    int frames       = 0;
+    for (; frames < 200 && asking; ++frames)
+    {
+        tickMs += 16u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        asking              = host.DebugAnimationTickForTest(tickMs);
+        const double offset = GridOffsetDip(grid);
+        if (asking && offset > 0.0 && offset < 72.0 && std::fmod(offset, 24.0) != 0.0)
+        {
+            const uint64_t rows = grid.GetVisibleWorkMetrics().visibleRowCount;
+            Require(rows == 11u, std::format("in flight at {:.3f} DIP the body shows eleven rows (observed {})", offset, rows).c_str());
+            sawInFlight = true;
+        }
+    }
+    Require(sawInFlight && frames > 2, std::format("the host's frames show the spring in flight ({} frames)", frames).c_str());
+    Require(! asking && GridOffsetDip(grid) == 72.0, std::format("the spring lands on three rows (observed {:.3f})", GridOffsetDip(grid)).c_str());
+    Require(grid.GetVisibleWorkMetrics().visibleRowCount == 10u, "at rest the body shows ten whole rows again");
+}
+
 // W5.7 review L9: a fling frame on a grouped grid of 10,000 groups walks no group. The scroll extent (aligned to a visible
 // item's boundary) depends only on the groups, the rows, the row and header heights and the viewport, so it is computed once
 // and kept until one of those changes; a frame then costs the same with ten groups or ten thousand.
@@ -6250,6 +6290,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridDetachedMidPanTakesTheNextPress);
     DXUI_RUN_TEST(TestGridKeepsTheRowAtAFarBoundary);
     DXUI_RUN_TEST(TestGridSidewaysSwipeIsNoTap);
+    DXUI_RUN_TEST(TestGridWheelSpringRunsOnTheHostsFrames);
     DXUI_RUN_TEST(TestGroupedGridFlingFrameWalksNoGroup);
     DXUI_RUN_TEST(TestGridReportsNoOverscroll);
     DXUI_RUN_TEST(TestGridPanTakeoverDropsHoverAndTooltip);

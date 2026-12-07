@@ -1264,6 +1264,55 @@ void TestTreeReorderDropFollowsTheWheelSpring()
     static_cast<void>(tree->OnMouseUp(host, still, false, 0u));
 }
 
+// W5.7 review (a): a notch springs over frames the HOST schedules: in flight the first row is cut by the top edge (the offset
+// is between two rows); at rest three rows have scrolled, the offset stands on a row boundary and the host asks for nothing.
+void TestTreeWheelSpringRunsOnTheHostsFrames()
+{
+    using namespace DxUi;
+    WindowHost host;
+    auto root  = std::make_unique<Panel>();
+    auto* tree = root->AddChild<Tree>();
+    MutableTreeModel model;
+    std::vector<TreeItemData> items;
+    for (uint64_t id = 1u; id <= 60u; ++id)
+        items.push_back(TreeItemData{.id = id, .text = L"Item " + std::to_wstring(id)});
+    model.SetVisibleItems(std::move(items));
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 236.0f));
+    tree->SetModel(&model);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 236.0f));
+    EnableMotionForTest(host);
+    ApplyWheelScrollLinesForTest(host, 3u);
+    uint64_t tickMs = 1'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit([&]
+    {
+        ApplyWheelScrollLinesForTest(host, std::nullopt);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    const std::optional<D2D1_RECT_F> first  = tree->GetVisibleItemHitRect(0u);
+    const std::optional<D2D1_RECT_F> second = tree->GetVisibleItemHitRect(1u);
+    Require(first.has_value() && second.has_value(), "rows 0 and 1 are on screen");
+    const double rowDip = static_cast<double>(second->top - first->top);
+    Require(tree->OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+    Require(tree->DebugGetVerticalScrollOffsetDip() < 3.0 * rowDip, "the notch does not land at once");
+    bool sawInFlight = false;
+    bool asking      = true;
+    int frames       = 0;
+    for (; frames < 200 && asking; ++frames)
+    {
+        tickMs += 16u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        asking              = host.DebugAnimationTickForTest(tickMs);
+        const double offset = tree->DebugGetVerticalScrollOffsetDip();
+        sawInFlight         = sawInFlight || (asking && offset > 0.0 && offset < 3.0 * rowDip && std::fmod(offset, rowDip) != 0.0);
+    }
+    Require(sawInFlight && frames > 2, std::format("the host's frames show the spring between two rows ({} frames)", frames).c_str());
+    Require(! asking && tree->GetFirstVisibleItemIndex() == 3u && tree->DebugGetVerticalScrollOffsetDip() == 3.0 * rowDip,
+            std::format("the spring lands on three rows (first {}, offset {:.3f})", tree->GetFirstVisibleItemIndex(), tree->DebugGetVerticalScrollOffsetDip())
+                .c_str());
+}
+
 // A notch scrolls the lines the user chose in the mouse settings, read again when a window host receives WM_SETTINGCHANGE;
 // "one screen at a time" (WHEEL_PAGESCROLL) scrolls the page Page Down moves.
 void TestTreeWheelScrollsTheUsersLinesPerNotch()
@@ -4248,6 +4297,7 @@ void RunTreeTests()
     DXUI_RUN_TEST(TestTreeTapThatStopsAFlingSelectsNothing);
     DXUI_RUN_TEST(TestTreeReorderDropFollowsTheWheelSpring);
     DXUI_RUN_TEST(TestTreeWheelScrollsTheUsersLinesPerNotch);
+    DXUI_RUN_TEST(TestTreeWheelSpringRunsOnTheHostsFrames);
     DXUI_RUN_TEST(TestTreeScrollbarFeedbackFollowsHoverAndDragState);
     DXUI_RUN_TEST(TestTreeDoubleClicksWithoutARowMeaningActAsPresses);
     DXUI_RUN_TEST(TestTreeRowsStraddlingTheViewportEdgesPaintOnlyInsideIt);

@@ -27,4 +27,5 @@ void TestScrollFeelPanelReportsNoOverscroll();
 void TestScrollFeelAnchorsFollowTheDrawnOffset();
 void TestScrollFeelPanelDetachedInABounceRestsInItsRange();
 void TestScrollFeelNativeTapSelectsAGridRow();
+void TestScrollFeelPanelWheelSpringRunsOnTheHostsFrames();
 void TestScrollFeelPanChainsToTheOuterPanelAtTheBound();
