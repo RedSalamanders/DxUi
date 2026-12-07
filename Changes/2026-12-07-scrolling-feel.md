@@ -9,7 +9,8 @@
   `Tree` press a touch row at its release, so a pan selects nothing; a sideways swipe is no tap, a touch drag never
   reorders `Tree` rows, and a press that catches moving content activates nothing. A mouse or scroll bar press stops
   the motion, a key ends a pan inside the range, and what the application reads (`ScrollPanel::GetScrollOffset`, its
-  callback, `GridVisibleWorkMetrics`) stays inside the range while the rubber band shows. `Grid` and `Tree` keep
+  callback, `GridVisibleWorkMetrics`) stays inside the range while the rubber band shows, while anchors (context menus, tooltips, caret and IME
+  rectangles) follow the content as drawn; a grouped `Grid` keeps its scroll extent, so a fling frame walks no group. `Grid` and `Tree` keep
   their offsets in `double` (content beyond 2^24 DIP keeps exact row tops; `GridVisibleWorkMetrics::verticalScrollOffsetDip`)
   and paint 16 DIP edge fades over scrolled content (`ThemePalette::scrollEdgeFadeDip`, none in High Contrast). `ComboBox`
   lists scroll the user's wheel lines of items per notch, a touchpad moving an item per line's share of a notch; menu

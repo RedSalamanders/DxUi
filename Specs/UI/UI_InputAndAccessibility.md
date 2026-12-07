@@ -1395,7 +1395,8 @@ reports the `double` offset.
   with `SpringSpatial`. An overscroll is a displacement of the picture only: what the application reads is always inside
   the range (`ScrollPanel::GetScrollOffset` and its scroll-changed callback, which is not called while only the overscroll
   changes; `Grid::GetVisibleWorkMetrics`). Painting, hit testing, popup placement and accessibility bounds follow the
-  drawn content.
+  drawn content, and so does every anchor mapped out of a ScrollPanel (context menus, tooltips, caret, IME and
+  text-service rectangles: `RenderEffectsAccess::ToHost` reads the drawn offset).
 - **Reduced motion.** A notch moves at once, a release stops where it is (no fling), a pan never overscrolls, and any motion
   in flight lands at its next frame.
 - **Frames.** Only a wheel spring, a fling or a bounce asks for frames; at rest a scroller asks for none. `Grid` and `Tree`
