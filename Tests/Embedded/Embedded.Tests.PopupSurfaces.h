@@ -1146,6 +1146,20 @@ __declspec(noinline) inline void TestPerPaintBlurRegionEvidence(GraphicsFixture&
 
 // --- W5.12: overlay backdrops over the view's own surface ---
 
+// The pixels of `a` and `b` that differ inside the rectangle `area` (device pixels).
+[[nodiscard]] inline size_t DifferenceInside(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, UINT widthPx, const RECT& area)
+{
+    size_t differing = 0u;
+    for (LONG y = area.top; y < area.bottom; ++y)
+        for (LONG x = area.left; x < area.right; ++x)
+        {
+            const size_t offset = (static_cast<size_t>(y) * widthPx + static_cast<size_t>(x)) * 4u;
+            if (offset + 3u < a.size() && offset + 3u < b.size() && std::memcmp(&a[offset], &b[offset], 4u) != 0)
+                ++differing;
+        }
+    return differing;
+}
+
 inline void LiveBackdrop(PopupSurfaceProbe& probe, DxUi::Control&)
 {
     probe.liveBackdrop = true;
@@ -1182,13 +1196,86 @@ __declspec(noinline) inline void TestSurfaceBackdropRegionFramesEqualWholeFrames
                 if (work.popups.backdropSurfaceBlurs != 0u)
                     ++grown;
             }
+    // Review F: content that changes BEHIND a pane, in a region frame, with a second pane in the history. A color marker painted
+    // before the panes toggles under the first pane; its region grows to that pane's read extent (and stays a region), so the
+    // region frame copies that extent only, where the whole frame copies the union with the second pane's: the frame must be
+    // partial and blurred, show the change, and equal the whole frame of the same state.
+    size_t partialAndBlurred = 0u;
+    for (const DxUi::OverlayMaterial material : {DxUi::OverlayMaterial::Mica, DxUi::OverlayMaterial::Acrylic})
+        for (const UINT dpi : {96u, 144u})
+        {
+            constexpr D2D1_SIZE_U kViewDip = {1200u, 800u};
+            DxUi::EmbeddedHost view;
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "behind-pane region graphics");
+            Hr(view.Attach(std::move(graphics), StoppedTestClock()), "behind-pane region view");
+            const DxUi::ThemePalette theme = MakeTheme(material, true);
+            view.Controls().SetTheme(theme);
+            auto root    = std::make_unique<DxUi::Panel>();
+            auto* marker = root->AddChild<ColorMarker>(); // painted before the panes: it lies behind the first one
+            marker->SetBounds(D2D1::RectF(380.0f, 100.0f, 460.0f, 170.0f));
+            auto* probe = root->AddChild<DeclaredPopupSurfaceProbe>();
+            probe->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewDip.width), static_cast<float>(kViewDip.height)));
+            probe->inner.material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
+            probe->inner.shadowTarget = DxUi::PopupShadowTarget::OverContent; // stripes at x < 320 DIP, clear of the marker
+            probe->inner.liveBackdrop = true;
+            probe->inner.rect         = D2D1::RectF(340.0f, 60.0f, 560.0f, 260.0f);
+            probe->inner.secondRect   = D2D1::RectF(900.0f, 560.0f, 1120.0f, 760.0f);
+            view.Controls().SetRoot(std::move(root));
+            const UINT widthPx  = static_cast<UINT>(MulDiv(static_cast<int>(kViewDip.width), static_cast<int>(dpi), 96));
+            const UINT heightPx = static_cast<UINT>(MulDiv(static_cast<int>(kViewDip.height), static_cast<int>(dpi), 96));
+            const auto frame    = [&](WorkCounters* counters)
+            {
+                const WorkCounterScope scope;
+                Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "behind-pane region frame");
+                if (counters)
+                    *counters = scope.Delta();
+                DxUi::WindowHostBitmapCapture surface;
+                Hr(view.DebugReadSurfaceForTest(surface), "behind-pane region read");
+                return std::move(surface.bgraPixels);
+            };
+            view.Controls().Invalidate();
+            static_cast<void>(frame(nullptr));
+            view.Controls().Invalidate();
+            const std::vector<uint8_t> untoggled = frame(nullptr); // a whole frame: the history holds both panes' extents
+            marker->Toggle(view.Controls());
+            WorkCounters work{};
+            const std::vector<uint8_t> region = frame(&work);
+            view.Controls().Invalidate();
+            const std::vector<uint8_t> whole = frame(nullptr);
+            const PixelDifference difference = Difference(whole, region, widthPx);
+            const RECT firstPanePx           = RECT{MulDiv(340, static_cast<int>(dpi), 96),
+                                                    MulDiv(60, static_cast<int>(dpi), 96),
+                                                    MulDiv(560, static_cast<int>(dpi), 96),
+                                                    MulDiv(260, static_cast<int>(dpi), 96)};
+            const size_t shown               = DifferenceInside(untoggled, region, widthPx, firstPanePx);
+            const bool partial               = work.frame.paintRegionRects != 0u && work.frame.paintRegionFull == 0u;
+            std::cout << std::format("  surface backdrop, change behind a pane in a region frame, {} at {} DPI: partial {}, {} blur(s), {} build(s) of {} "
+                                     "pixels, {} pixel(s) changed under the pane; against the whole frame: {}\n",
+                                     MaterialName(material),
+                                     dpi,
+                                     partial,
+                                     work.popups.backdropSurfaceBlurs,
+                                     work.popups.backdropPyramidBuilds,
+                                     work.popups.backdropPyramidPixels,
+                                     shown,
+                                     Describe(difference));
+            Check(partial && work.popups.backdropSurfaceBlurs != 0u, "W5.12: a change behind a pane repaints a region that blurs the pane");
+            Check(shown != 0u, "W5.12: the region frame shows the change behind the pane through its blur");
+            Check(difference.pixels == 0u, "W5.12: a region frame with a change behind a blurred pane equals the whole frame");
+            if (partial && work.popups.backdropSurfaceBlurs != 0u)
+                ++partialAndBlurred;
+            view.Detach();
+        }
     const FrameVerifier::Totals after = FrameVerifier::Read();
     Check(after.mismatches == before.mismatches, "W5.12: the paint-region verifier finds no mismatch over a blurred surface");
-    Check(regions != 0u && grown != 0u, "W5.12: the cases include region frames and frames that blur the surface");
-    std::cout << std::format("PASS surface backdrop region frames equal whole frames (12 cases: {} partial region frames, {} with a blur); "
-                             "verifier {} frames, {} mismatches\n",
+    Check(regions != 0u && grown != 0u && partialAndBlurred != 0u,
+          "W5.12: the cases include region frames, frames that blur the surface, and frames that are both");
+    std::cout << std::format("PASS surface backdrop region frames equal whole frames (12 cases: {} partial region frames, {} with a blur; 4 changes "
+                             "behind a pane with a second pane in the history: {} partial and blurred); verifier {} frames, {} mismatches\n",
                              regions,
                              grown,
+                             partialAndBlurred,
                              after.verified - before.verified,
                              after.mismatches - before.mismatches);
 }
@@ -1276,33 +1363,46 @@ __declspec(noinline) inline void TestSurfaceBackdropHighContrast(GraphicsFixture
     std::cout << "PASS surface backdrop under High Contrast: no pyramid, no blur, the Solid pixels\n";
 }
 
-// W5.3: the list follows its ComboBox's render transform (scaled and moved); its blur reads the surface where the list is.
+// W5.3: the list follows its ComboBox's render transform (scaled and moved, then rotated); its blur reads the surface where the
+// list is. Under a rotation the read extent is the rotated surface's bounding box, the blur is isotropic, and the rotated
+// surface's geometry clips it: a changed frame equals a fresh view opened over the changed content (review F).
 __declspec(noinline) inline void TestSurfaceBackdropUnderTransform(GraphicsFixture& gpu)
 {
     constexpr std::wstring_view kChanged = L"Changed content behind a transformed list";
-    const D2D1_MATRIX_3X2_F transform    = D2D1::Matrix3x2F::Scale(1.25f, 1.25f) * D2D1::Matrix3x2F::Translation(-6.0f, 10.0f);
-    const auto open                      = [&](ComboView& combo, bool changed)
+    struct Case
     {
-        combo.combo->SetRenderTransform(transform);
-        if (changed)
-            combo.label->SetText(std::wstring(kChanged));
-        static_cast<void>(combo.Frame(false));
-        static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
-        return combo.Frame(false);
+        const char* name;
+        D2D1_MATRIX_3X2_F transform;
     };
-    ComboView combo(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 144u);
-    static_cast<void>(open(combo, false));
-    combo.label->SetText(std::wstring(kChanged));
-    WorkCounters work{};
-    const std::vector<uint8_t> changed = combo.Frame(false, &work);
-    ComboView fresh(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 144u);
-    const std::vector<uint8_t> reference = open(fresh, true);
-    const PixelDifference difference     = Difference(reference, changed, combo.WidthPx());
-    if (difference.pixels != 0u)
-        std::cerr << "  transformed list: " << Describe(difference) << "\n";
-    Check(work.popups.backdropPyramidBuilds == 1u && work.popups.backdropSurfaceBlurs == 1u, "W5.12: a transformed list blurs the surface once");
-    Check(difference.pixels == 0u, "W5.12: a transformed list shows the changed content behind it in the same frame");
-    std::cout << "PASS surface backdrop under a W5.3 transform: the change behind the list shows in the same frame\n";
+    for (const Case& config : {Case{"scaled and moved", D2D1::Matrix3x2F::Scale(1.25f, 1.25f) * D2D1::Matrix3x2F::Translation(-6.0f, 10.0f)},
+                               Case{"rotated 8 degrees", D2D1::Matrix3x2F::Rotation(8.0f, D2D1::Point2F(120.0f, 40.0f))}})
+    {
+        const auto open = [&](ComboView& combo, bool changed)
+        {
+            combo.combo->SetRenderTransform(config.transform);
+            if (changed)
+                combo.label->SetText(std::wstring(kChanged));
+            static_cast<void>(combo.Frame(false));
+            static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+            return combo.Frame(false);
+        };
+        ComboView combo(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 144u);
+        const std::vector<uint8_t> opened = open(combo, false);
+        combo.label->SetText(std::wstring(kChanged));
+        WorkCounters work{};
+        const std::vector<uint8_t> changed = combo.Frame(false, &work);
+        ComboView fresh(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, 144u);
+        const std::vector<uint8_t> reference = open(fresh, true);
+        const PixelDifference difference     = Difference(reference, changed, combo.WidthPx());
+        std::cout << std::format("  {} list: {} blur(s), {} pixel(s) changed by the text; against a fresh view: {}\n",
+                                 config.name,
+                                 work.popups.backdropSurfaceBlurs,
+                                 Difference(opened, changed, combo.WidthPx()).pixels,
+                                 Describe(difference));
+        Check(work.popups.backdropPyramidBuilds == 1u && work.popups.backdropSurfaceBlurs == 1u, "W5.12: a transformed list blurs the surface once");
+        Check(difference.pixels == 0u, "W5.12: a transformed list shows the changed content behind it in the same frame");
+    }
+    std::cout << "PASS surface backdrop under a W5.3 transform (scaled and moved; rotated): the change behind the list shows in the same frame\n";
 }
 
 [[nodiscard]] inline size_t SurfaceBackdropRow(DxUi::ControlHost& host, uint64_t* bytes = nullptr)
@@ -1408,56 +1508,79 @@ __declspec(noinline) inline void TestSurfaceBackdropScratchBound(GraphicsFixture
                  "registry, released after the list closes\n";
 }
 
-// A PaintTransientSurface backdrop without a capture blurs the view's surface, and follows the content under it.
+// A PaintTransientSurface backdrop without a capture blurs the view's surface, and follows the content under it. The label
+// lies entirely under the surface (review F: a label reaching past it changed pixels outside the surface, which a broken blur
+// changes too): its new text changes pixels only inside the surface, and the frame equals a fresh view showing that text.
 __declspec(noinline) inline void TestTransientSurfaceBlursViewSurface(GraphicsFixture& gpu)
 {
-    DxUi::EmbeddedHost view;
-    std::shared_ptr<DxUi::GraphicsDevice> graphics;
-    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "transient live graphics");
-    Hr(view.Attach(std::move(graphics), StoppedTestClock()), "transient live view");
-    view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
-    auto root                   = std::make_unique<DxUi::Panel>();
-    auto* label                 = root->AddChild<DxUi::Label>(L"Content under the transient surface");
-    TransientProbe* const probe = root->AddChild<TransientProbe>();
-    label->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f)); // under the surface (40,30)-(280,150)
-    probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
-    probe->fillBackground = false;
-    view.Controls().SetRoot(std::move(root));
-    WorkCounters work{};
-    const auto frame = [&]()
+    constexpr D2D1_RECT_F kSurfaceDip  = {40.0f, 30.0f, 280.0f, 150.0f}; // TransientProbe's surface
+    constexpr std::wstring_view kFirst = L"Content under it", kSecond = L"Other text, changed";
+    struct View
     {
-        view.Controls().Invalidate();
-        const WorkCounterScope scope;
-        Hr(view.Prepare(320u, 200u, 96.0f), "transient live frame");
-        work = scope.Delta();
-        DxUi::WindowHostBitmapCapture surface;
-        Hr(view.DebugReadSurfaceForTest(surface), "transient live read");
-        return std::move(surface.bgraPixels);
-    };
-    static_cast<void>(frame());
-    const std::vector<uint8_t> first = frame();
-    Check(work.popups.backdropSurfaceBlurs == 1u && work.popups.backdropCaptures == 0u && ! probe->backdrop.HasCapture(),
-          "W5.12: a transient surface without a capture blurs the view's surface");
-    label->SetText(L"Different content under the transient surface");
-    const std::vector<uint8_t> second = frame();
-    Check(Difference(first, second, 320u).pixels != 0u && work.popups.backdropPyramidBuilds == 1u,
-          "W5.12: the transient surface's blur follows the content under it");
-    view.Detach();
-    std::cout << "PASS transient surface without a capture blurs the view's surface and follows its content\n";
-}
-
-// The pixels of `a` and `b` that differ inside the rectangle `area` (device pixels).
-[[nodiscard]] inline size_t DifferenceInside(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, UINT widthPx, const RECT& area)
-{
-    size_t differing = 0u;
-    for (LONG y = area.top; y < area.bottom; ++y)
-        for (LONG x = area.left; x < area.right; ++x)
+        View()                       = default;
+        ~View()                      = default;
+        View(const View&)            = delete;
+        View& operator=(const View&) = delete;
+        View(View&&)                 = delete;
+        View& operator=(View&&)      = delete;
+        DxUi::EmbeddedHost host;
+        DxUi::Label* label    = nullptr;
+        TransientProbe* probe = nullptr;
+        WorkCounters work{};
+        void Open(GraphicsFixture& fixture, std::wstring_view text)
         {
-            const size_t offset = (static_cast<size_t>(y) * widthPx + static_cast<size_t>(x)) * 4u;
-            if (offset + 3u < a.size() && offset + 3u < b.size() && std::memcmp(&a[offset], &b[offset], 4u) != 0)
-                ++differing;
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(fixture.device.get(), graphics), "transient live graphics");
+            Hr(host.Attach(std::move(graphics), StoppedTestClock()), "transient live view");
+            host.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+            auto root = std::make_unique<DxUi::Panel>();
+            label     = root->AddChild<DxUi::Label>(std::wstring(text));
+            probe     = root->AddChild<TransientProbe>();
+            label->SetBounds(D2D1::RectF(60.0f, 75.0f, 260.0f, 115.0f)); // entirely inside the surface (40,30)-(280,150)
+            probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+            probe->fillBackground = false;
+            host.Controls().SetRoot(std::move(root));
         }
-    return differing;
+        [[nodiscard]] std::vector<uint8_t> Frame()
+        {
+            host.Controls().Invalidate();
+            const WorkCounterScope scope;
+            Hr(host.Prepare(320u, 200u, 96.0f), "transient live frame");
+            work = scope.Delta();
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(host.DebugReadSurfaceForTest(surface), "transient live read");
+            return std::move(surface.bgraPixels);
+        }
+    };
+    View view;
+    view.Open(gpu, kFirst);
+    static_cast<void>(view.Frame());
+    const std::vector<uint8_t> first = view.Frame();
+    Check(view.work.popups.backdropSurfaceBlurs == 1u && view.work.popups.backdropCaptures == 0u && ! view.probe->backdrop.HasCapture(),
+          "W5.12: a transient surface without a capture blurs the view's surface");
+    view.label->SetText(std::wstring(kSecond));
+    const std::vector<uint8_t> second = view.Frame();
+    const size_t changed              = Difference(first, second, 320u).pixels;
+    const size_t inside               = DifferenceInside(first, second, 320u, RECT{40, 30, 280, 150});
+    View fresh;
+    fresh.Open(gpu, kSecond);
+    static_cast<void>(fresh.Frame());
+    const PixelDifference againstFresh = Difference(fresh.Frame(), second, 320u);
+    std::cout << std::format("  transient surface over changed text: {} pixel(s) changed, {} inside the surface ({},{})-({},{}); against a fresh "
+                             "view: {}\n",
+                             changed,
+                             inside,
+                             kSurfaceDip.left,
+                             kSurfaceDip.top,
+                             kSurfaceDip.right,
+                             kSurfaceDip.bottom,
+                             Describe(againstFresh));
+    Check(changed != 0u && inside == changed && view.work.popups.backdropPyramidBuilds == 1u,
+          "W5.12: text changed under the surface changes pixels inside the surface only");
+    Check(againstFresh.pixels == 0u, "W5.12: the transient surface's blur follows the content under it in the same frame");
+    view.host.Detach();
+    fresh.host.Detach();
+    std::cout << "PASS transient surface without a capture blurs the view's surface and follows its content\n";
 }
 
 // Review H1: a pane reuses a copy only when nothing was painted inside its read extent since the copy was taken. A transient

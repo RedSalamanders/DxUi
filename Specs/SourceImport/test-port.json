@@ -1963,8 +1963,9 @@
       "file": "Tests/Controls/DxUiTests.Menu.cpp",
       "currentFile": "Tests/Controls/DxUi.Tests.Menu.cpp",
       "test": "TestMenuPopupCompositionHostUsesTransparentShadowMargins",
+      "currentTest": "TestMenuPopupCompositionHostWindowIsTheTightSurfaceBounds",
       "status": "ported",
-      "reason": "Runtime control contract retained."
+      "reason": "Runtime control contract retained; W5.12 made the popup window the surface's tight bounds (DWM draws the shadow), so the case now asserts that."
     },
     {
       "file": "Tests/Controls/DxUiTests.Menu.cpp",
@@ -1984,8 +1985,9 @@
       "file": "Tests/Controls/DxUiTests.Menu.cpp",
       "currentFile": "Tests/Controls/DxUi.Tests.Menu.cpp",
       "test": "TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials",
+      "currentTest": "TestMenuPopupTakesSystemBackdropForEveryMaterial",
       "status": "ported",
-      "reason": "Runtime control contract retained."
+      "reason": "Runtime control contract retained; W5.12 gave every menu popup window DWM's transient backdrop, so the case now asserts that."
     },
     {
       "file": "Tests/Controls/DxUiTests.Menu.cpp",

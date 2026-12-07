@@ -8094,7 +8094,7 @@ void TestMenuCheckedRowsDoNotPaintLeadingCheckedBox()
     Require(uncheckedLeadingPixel == checkedLeadingPixel, "checked menu rows do not paint a rounded leading box behind the check indicator");
 }
 
-void TestMenuPopupCompositionHostUsesTransparentShadowMargins()
+void TestMenuPopupCompositionHostWindowIsTheTightSurfaceBounds()
 {
     using namespace DxUi;
 
@@ -8142,8 +8142,8 @@ void TestMenuPopupCompositionHostUsesTransparentShadowMargins()
             return;
         }
 
-        // W5.12 (the test's name is kept for Specs/SourceImport/test-port.json): the window is the surface's tight bounds; DWM draws the border, the rounded
-        // corners and the shadow, so the window has no transparent shadow margin and no window region (which would cut DWM's own shadow).
+        // W5.12 (renamed from TestMenuPopupCompositionHostUsesTransparentShadowMargins): the window is the surface's tight bounds; DWM draws the border, the
+        // rounded corners and the shadow, so the window has no transparent shadow margin and no window region (which would cut DWM's own shadow).
         const double scale         = static_cast<double>(popupState.dpi) / 96.0;
         const UINT visibleWidthPx  = static_cast<UINT>((std::max)(1ll, std::llround(static_cast<double>(popupState.visibleWidthDip) * scale)));
         const UINT visibleHeightPx = static_cast<UINT>((std::max)(1ll, std::llround(static_cast<double>(popupState.visibleHeightDip) * scale)));
@@ -8366,7 +8366,7 @@ void TestMenuPopupAcrylicDarkPointerParkingClearsHover()
     Require(! result.has_value(), "closing the dark acrylic pointer-parking menu with Escape returns no invoked command");
 }
 
-void TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials()
+void TestMenuPopupTakesSystemBackdropForEveryMaterial()
 {
     using namespace DxUi;
 
@@ -8414,7 +8414,7 @@ void TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials()
             return;
         }
 
-        // W5.12 inverted this test (its name is kept for Specs/SourceImport/test-port.json): a menu popup window takes DWM's
+        // W5.12 inverted this test (renamed from TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials): a menu popup window takes DWM's
         // transient backdrop whatever the material, and draws no blur of its own.
         DWM_SYSTEMBACKDROP_TYPE backdropType = DWMSBT_AUTO;
         if (! popupState.usesSystemBackdrop || popupState.usesAppBackdropBlur ||
@@ -13340,12 +13340,12 @@ void RunMenuTests()
     runTest("TestMenuRainbowCheckedItemUsesAccentIndicator", TestMenuRainbowCheckedItemUsesAccentIndicator);
     runTest("TestMenuCheckedRowsDoNotPaintSecondFullRowSelection", TestMenuCheckedRowsDoNotPaintSecondFullRowSelection);
     runTest("TestMenuCheckedRowsDoNotPaintLeadingCheckedBox", TestMenuCheckedRowsDoNotPaintLeadingCheckedBox);
-    runTest("TestMenuPopupCompositionHostUsesTransparentShadowMargins", TestMenuPopupCompositionHostUsesTransparentShadowMargins);
+    runTest("TestMenuPopupCompositionHostWindowIsTheTightSurfaceBounds", TestMenuPopupCompositionHostWindowIsTheTightSurfaceBounds);
     runTest("TestMenuPopupWindowClassDoesNotUseNativeDropShadow", TestMenuPopupWindowClassDoesNotUseNativeDropShadow);
     runTest("TestMenuPopupSubmenuFlipsLeftNearRightEdge", TestMenuPopupSubmenuFlipsLeftNearRightEdge);
     runTest("TestMenuPopupAcrylicLightVisualBaseline", TestMenuPopupAcrylicLightVisualBaseline);
     runTest("TestMenuPopupAcrylicDarkPointerParkingClearsHover", TestMenuPopupAcrylicDarkPointerParkingClearsHover);
-    runTest("TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials", TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials);
+    runTest("TestMenuPopupTakesSystemBackdropForEveryMaterial", TestMenuPopupTakesSystemBackdropForEveryMaterial);
     runTest("TestMenuAcrylicBackdropScenarioEmitsMetrics", TestMenuAcrylicBackdropScenarioEmitsMetrics);
     runTest("TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss", TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss);
     runTest("TestContextMenuOwnerTouchPressDismissesAndIsEaten", TestContextMenuOwnerTouchPressDismissesAndIsEaten);
