@@ -447,6 +447,37 @@ void TestScrollFeelPanelDetachedInABounceRestsInItsRange()
     Require(! asking, "and the host asks for no frame once it rests");
 }
 
+// W5.7 review (c): a native tap through the host's real WM_POINTER* path selects the Grid row under it, at its release.
+// The messages are handed to the host's HandleMessage (never sent or posted: Windows refuses that for pointer messages).
+void TestScrollFeelNativeTapSelectsAGridRow()
+{
+    DxUi::WindowHost host;
+    MultiRowGridModel model{40u};
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    grid->SetRowHeightDip(24.0f);
+    grid->SetHeaderHeightDip(32.0f);
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    const auto send = [&host](UINT message, UINT32 id)
+    {
+        bool handled = false;
+        static_cast<void>(host.HandleMessage(nullptr, message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0, handled));
+    };
+    FakePointers fake;
+    fake.SetTimeMs(3'000u);
+    fake.Touch(6u, POINT{40, 150}, kTouchDown);
+    send(WM_POINTERDOWN, 6u);
+    Require(! grid->GetPrimarySelectedRow().has_value(), "a native touch press waits for its release before it selects");
+    fake.SetTimeMs(3'060u);
+    fake.Touch(6u, POINT{41, 152}, kTouchUp);
+    send(WM_POINTERUP, 6u);
+    Require(grid->GetPrimarySelectedRow().value_or(99u) == 4u, "the native tap selects the row under its press: (150 - 32) / 24 is row 4");
+    Require(host.GetCapturedControl() == nullptr, "and its lift leaves no capture");
+}
+
 // W5.7 review point 11: a pan chains at the bound, as the wheel does. A drag on an inner panel that cannot move in its
 // direction goes to the outer panel that can; a drag the inner panel can follow stays the inner panel's.
 void TestScrollFeelPanChainsToTheOuterPanelAtTheBound()
