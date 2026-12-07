@@ -1030,6 +1030,59 @@ void TestScrollFeelPressStopsARichTextEditorSpring()
                 .c_str());
 }
 
+namespace
+{
+// An application's ScrollPanel whose Tick override chains to Panel::Tick, as was correct before W5.7 gave ScrollPanel a Tick.
+class PanelTickingScrollPanel final : public DxUi::ScrollPanel
+{
+public:
+    bool Tick(DxUi::ControlHost& host, uint64_t nowTickMs) override
+    {
+        ++ticks;
+        return Panel::Tick(host, nowTickMs);
+    }
+    size_t ticks = 0u;
+};
+} // namespace
+
+// W5.7 re-review M-b: the wheel spring of a ScrollPanel subclass whose Tick override calls Panel::Tick (not ScrollPanel::Tick)
+// still runs on the host's frames and lands.
+void TestScrollFeelSubclassChainingToPanelTickStillScrolls()
+{
+    DxUi::WindowHost host;
+    auto theme          = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion = false;
+    host.SetTheme(theme);
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* panel = root->AddChild<PanelTickingScrollPanel>();
+    panel->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+    panel->SetContentHeight(1'000.0f);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 240.0f));
+    ApplyWheelScrollLinesForTest(host, 3u);
+    uint64_t tickMs = 1'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit([&]
+    {
+        ApplyWheelScrollLinesForTest(host, std::nullopt);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    Require(panel->OnMouseWheel(host, D2D1::Point2F(100.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+    bool asking = true;
+    for (int frame = 0; frame < 200 && asking; ++frame)
+    {
+        tickMs += 16u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        asking = host.DebugAnimationTickForTest(tickMs);
+    }
+    Require(panel->ticks > 0u && ! asking && panel->GetScrollOffset() == 40.0f,
+            std::format("W5.7 re-review M-b: a subclass chaining to Panel::Tick scrolls under the wheel and lands ({} ticks, offset {:.3f}, asking {})",
+                        panel->ticks,
+                        panel->GetScrollOffset(),
+                        asking)
+                .c_str());
+}
+
 // W5.7 re-review L-a: every key delivered to a Grid ends its pan, a key the Grid does not handle (Escape, a letter)
 // included: the content lands inside its range at once and the contact moves nothing afterwards.
 void TestScrollFeelEveryKeyEndsAGridPan()

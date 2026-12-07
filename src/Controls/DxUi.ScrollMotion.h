@@ -290,6 +290,9 @@ struct ScrollFeelAccess final
     // that leaves its host reaches each of its controls through Control::PropagateHost); EndGesturesIn walks `subtree`.
     static void EndGesture(Control& control, ControlHost& host) noexcept;
     static void EndGesturesIn(Control& subtree, ControlHost& host) noexcept;
+    // Advances a ScrollPanel's wheel spring, fling or bounce at nowTickMs and writes its offset; whether it still moves. Called
+    // from Panel::Tick (W5.7 re-review M-b), so a subclass whose Tick override chains to Panel::Tick keeps its scroll motion.
+    [[nodiscard]] static bool AdvanceScrollPanel(ScrollPanel& panel, ControlHost& host, uint64_t nowTickMs) noexcept;
 };
 // Whether a scroller with `room` can move its content by a drag that changes the offset by `offsetDelta` (any movement when
 // the delta is 0).

@@ -1702,10 +1702,18 @@ void Panel::PaintOverlay(ControlHost& host) const
 
 bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
 {
+    // W5.7: a ScrollPanel's scroll motion advances here, whichever Tick override of a subclass chains to this one.
+    bool keepTicking = false;
+    if (ControlModelQueryAccess::AccessibilityKind(*this) == Detail::AccessibilityControlKind::ScrollPanel)
+    {
+        const auto lifetime = GetLifetimeToken();
+        keepTicking         = Detail::ScrollFeelAccess::AdvanceScrollPanel(static_cast<ScrollPanel&>(*this), host, nowTickMs);
+        if (lifetime.expired())
+            return false;
+    }
     // The host's frame schedule ticks each requesting child itself; only a direct call walks the children.
     if (host._tickWakeFrame)
-        return false;
-    bool keepTicking         = false;
+        return keepTicking;
     const auto ownerLifetime = GetLifetimeToken();
     ForEachPanelChildCallback(*this,
                               ownerLifetime,
@@ -13113,23 +13121,8 @@ bool ScrollPanel::FinishScrollPan(ControlHost& host, bool lifted) noexcept
 
 bool ScrollPanel::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    bool moving                       = false;
-    const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
-    {
-        const D2D1_RECT_F bounds = GetBounds();
-        Detail::SyncScrollAxis(_scrollFeel->vertical,
-                               _scrollFeel->verticalDrawn,
-                               static_cast<double>(_scrollOffsetDip),
-                               static_cast<double>(GetScrollableExtent()),
-                               (std::max)(0.0f, bounds.bottom - bounds.top));
-        moving = _scrollFeel->vertical.Advance(nowTickMs * 1'000u, ScrollMotionPolicy(host));
-        ApplyScrollMotion(host, nowTickMs * 1'000u);
-        if (lifetime.expired())
-            return false;
-        moving = _scrollFeel && _scrollFeel->vertical.IsMoving();
-    }
-    return Panel::Tick(host, nowTickMs) || moving;
+    // W5.7 re-review M-b: Panel::Tick advances the scroll motion, so a subclass whose override chains to Panel::Tick keeps it.
+    return Panel::Tick(host, nowTickMs);
 }
 
 bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)

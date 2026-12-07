@@ -1433,7 +1433,10 @@ while such a press waits replays no tap at its release (the contact may still pa
   in flight lands at its next frame.
 - **Frames.** Only a wheel spring, a fling or a bounce asks for frames; at rest a scroller asks for none. `Grid` and `Tree`
   ask through their tagged motion (held while unseen, W3.4); `ScrollPanel` and `RichTextEditor` through
-  `RequestAnimation`. A control removed, hidden or moved to another host mid-motion is not ticked there again; its motion
+  `RequestAnimation`. A `ScrollPanel`'s motion advances in `Panel::Tick`: a subclass that overrides `Tick` must call its
+  base class's `Tick` (`ScrollPanel::Tick` or `Panel::Tick`); one that calls neither stops the panel's scroll motion (a
+  notch, a fling or a bounce never moves the content and never lands). The same holds, as before W5.7, for `Grid` and
+  `Tree`, whose `Tick` runs their motion. A control removed, hidden or moved to another host mid-motion is not ticked there again; its motion
   lands when it is next ticked or touched. A motion ticked on a clock behind its start (another host's) lands at once: a
   wheel spring on its target, a bounce on its edge, a fling where it was last drawn (inside the range).
 - **Edge fades.** `Grid` and `Tree` (with its own background) paint a fade of `ThemePalette::scrollEdgeFadeDip` (16 DIP;

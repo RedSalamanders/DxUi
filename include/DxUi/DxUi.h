@@ -5653,7 +5653,9 @@ public:
     bool OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta, UINT modifiers) override;
     bool OnMouseLeave(ControlHost& host) override;
     void OnCaptureLost(ControlHost& host) override;
-    // W5.7: advances the wheel spring, the fling and the rubber band's bounce.
+    // W5.7: advances the wheel spring, the fling and the rubber band's bounce (through Panel::Tick). A subclass that overrides
+    // Tick must call its base class's Tick (ScrollPanel::Tick or Panel::Tick); one that calls neither stops the panel's
+    // scroll motion: a wheel notch, a fling or a bounce then never moves the content and never lands.
     bool Tick(ControlHost& host, uint64_t nowTickMs) override;
 
 protected:

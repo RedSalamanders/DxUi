@@ -15,6 +15,8 @@
   their offsets in `double` (content beyond 2^24 DIP keeps exact row tops; `GridVisibleWorkMetrics::verticalScrollOffsetDip`)
   and paint 16 DIP edge fades over scrolled content (`ThemePalette::scrollEdgeFadeDip`, none in High Contrast). `ComboBox`
   lists scroll the user's wheel lines of items per notch, a touchpad moving an item per line's share of a notch; menu
-  popups keep one item per notch. Reduced motion keeps every scroll immediate. `PointerDetails::timeUs` (additive)
+  popups keep one item per notch. Reduced motion keeps every scroll immediate. `ScrollPanel` overrides `Tick` and
+  advances its motion in `Panel::Tick`: a subclass that overrides `Tick` must call its base class's `Tick` (either), or
+  its wheel, fling and bounce never move the content. `PointerDetails::timeUs` (additive)
   carries each pointer sample's time; a window host fills it from the pointer's performance count and stamps any event
   without one, and the embedded host stamps it from the application's clock.

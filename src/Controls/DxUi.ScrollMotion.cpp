@@ -662,6 +662,22 @@ void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
     }
 }
 
+bool ScrollFeelAccess::AdvanceScrollPanel(ScrollPanel& panel, ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! panel._scrollFeel || ! panel._scrollFeel->vertical.IsMoving())
+        return false;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(panel);
+    const D2D1_RECT_F bounds          = panel.GetBounds();
+    SyncScrollAxis(panel._scrollFeel->vertical,
+                   panel._scrollFeel->verticalDrawn,
+                   static_cast<double>(panel._scrollOffsetDip),
+                   static_cast<double>(panel.GetScrollableExtent()),
+                   static_cast<double>((std::max)(0.0f, bounds.bottom - bounds.top)));
+    static_cast<void>(panel._scrollFeel->vertical.Advance(nowTickMs * 1'000u, MotionPolicy{host.GetTheme().reducedMotion}));
+    panel.ApplyScrollMotion(host, nowTickMs * 1'000u);
+    return ! lifetime.expired() && panel._scrollFeel && panel._scrollFeel->vertical.IsMoving();
+}
+
 void ScrollFeelAccess::EndGesturesIn(Control& subtree, ControlHost& host) noexcept
 {
     const std::weak_ptr<int> lifetime = GetControlLifetimeToken(subtree);
