@@ -1797,7 +1797,8 @@ void PaintPopupBackdropLayer(ControlHost& host,
 
 // W5.12 (Specs/Core/Core_PerformanceAndResources.md, "Overlay backdrops"): an in-window or embedded overlay blurs the view's own
 // surface, as it is in the paint pass that draws the overlay, never a picture kept from its open. Once per pass the surface under
-// the panes is copied and downsampled (the pyramid, shared by panes that do not overlap what an earlier pane drew); each pane then
+// the panes is copied and downsampled (the pyramid, shared by later panes only while nothing was painted inside their read
+// extents since the copy); each pane then
 // blurs the smallest level over its own read extent, cropped to it, into a scratch bitmap and draws that scaled up inside its
 // rounded clip. Everything is made on a context of the cache's own, so the paint clip, layers and transform of the frame touch
 // none of it, and a pane draws only in a pass whose area encloses its read extent, so a region frame draws what a whole frame
@@ -1830,8 +1831,10 @@ struct SurfaceBackdropCache
     uint8_t requestedCount = 0u;
     std::array<RECT, kPanes> previous{}; // and in the previous pass: the next pass copies their union at its first pane
     uint8_t previousCount = 0u;
-    std::array<RECT, kPanes> drawn{}; // where panes drew since the pyramid was built (a later pane over them builds again)
-    uint8_t drawnCount = 0u;
+    // One bounding box of everything painted since the pyramid was built (the panes' own drawing, shadow included, and the
+    // extents of the controls painted after it): a later pane whose read extent meets it builds again.
+    RECT paintedPx{};
+    bool painted = false;
 
     [[nodiscard]] size_t Entries() const noexcept;
     [[nodiscard]] uint64_t ResidentBytes() const noexcept;
@@ -1862,6 +1865,10 @@ struct SurfaceBackdropAccess final
                      float cornerRadiusDip,
                      float opacity,
                      float drawReachDip) noexcept;
+    // A control finished painting (PaintingScope, its own extent) or drawing its overlay content (OverlayScope, `control` null:
+    // the whole view, overlay content has no declared extent) while a pyramid of this pass exists: a later pane whose read
+    // extent meets what was painted builds again. Nothing when no pyramid exists (a pass without panes pays one test).
+    static void NotePainted(ControlHost& host, const Control* control) noexcept;
     // A paint pass starts (PaintExtentAccess::SetClip): the pyramid of the last pass is stale. A whole pass after one that drew
     // no pane releases the cache.
     static void BeginPass(ControlHost& host) noexcept;

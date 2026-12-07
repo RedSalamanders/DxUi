@@ -890,6 +890,28 @@ public:
         Invalidate(host);
     }
 };
+// A declared control that fills its bounds with one of two colors; Toggle switches it and invalidates only itself.
+class ColorMarker final : public DxUi::Control
+{
+public:
+    ColorMarker() noexcept
+    {
+        DeclarePaintOverhang();
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (auto* const brush = host.GetSolidBrush(_on ? D2D1::ColorF(0.95f, 0.75f, 0.1f, 1.0f) : D2D1::ColorF(0.1f, 0.35f, 0.9f, 1.0f)))
+            host.GetDeviceContext()->FillRectangle(GetBounds(), brush);
+    }
+    void Toggle(DxUi::ControlHost& host)
+    {
+        _on = ! _on;
+        Invalidate(host);
+    }
+
+private:
+    bool _on = false;
+};
 class DeclaredPopupSurfaceProbe final : public DxUi::Control
 {
 public:
@@ -1272,6 +1294,165 @@ __declspec(noinline) inline void TestTransientSurfaceBlursViewSurface(GraphicsFi
     std::cout << "PASS transient surface without a capture blurs the view's surface and follows its content\n";
 }
 
+// The pixels of `a` and `b` that differ inside the rectangle `area` (device pixels).
+[[nodiscard]] inline size_t DifferenceInside(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, UINT widthPx, const RECT& area)
+{
+    size_t differing = 0u;
+    for (LONG y = area.top; y < area.bottom; ++y)
+        for (LONG x = area.left; x < area.right; ++x)
+        {
+            const size_t offset = (static_cast<size_t>(y) * widthPx + static_cast<size_t>(x)) * 4u;
+            if (offset + 3u < a.size() && offset + 3u < b.size() && std::memcmp(&a[offset], &b[offset], 4u) != 0)
+                ++differing;
+        }
+    return differing;
+}
+
+// Review H1: a pane reuses a copy only when nothing was painted inside its read extent since the copy was taken. A transient
+// surface paints first in the tree (its pane copies the surface), a label is painted after it, and the open ComboBox list over
+// that label (the overlay pass) must show the label blurred: its pixels equal those of the same view without the transient
+// surface, and a region frame (the label's text changed) equals the whole frame of the same state.
+__declspec(noinline) inline void TestSurfaceBackdropContentPaintedAfterACopy(GraphicsFixture& gpu)
+{
+    constexpr UINT kViewWidthDip = 900u, kViewHeightDip = 700u;
+    for (const UINT dpi : {96u, 144u})
+    {
+        struct View
+        {
+            View()                       = default;
+            ~View()                      = default;
+            View(const View&)            = delete;
+            View& operator=(const View&) = delete;
+            View(View&&)                 = delete;
+            View& operator=(View&&)      = delete;
+            DxUi::EmbeddedHost view;
+            DxUi::Label* label    = nullptr;
+            DxUi::ComboBox* combo = nullptr;
+        };
+        const auto make = [&](View& v, bool withSurface)
+        {
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "painted-after graphics");
+            Hr(v.view.Attach(std::move(graphics), StoppedTestClock()), "painted-after view");
+            v.view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+            auto root = std::make_unique<DxUi::Panel>();
+            if (withSurface)
+            {
+                TransientProbe* const probe = root->AddChild<TransientProbe>(); // its surface lies at (40,30)-(280,150)
+                probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+                probe->fillBackground = false;
+            }
+            v.label = root->AddChild<DxUi::Label>(L"Painted after the transient surface, under the list");
+            v.label->SetBounds(D2D1::RectF(520.0f, 340.0f, 860.0f, 480.0f));
+            v.combo = root->AddChild<DxUi::ComboBox>();
+            std::vector<DxUi::ComboBox::Item> items;
+            for (int index = 0; index < 6; ++index)
+                items.push_back({std::format(L"Item {}", index), std::format(L"Item {}", index)});
+            v.combo->SetItems(std::move(items));
+            v.combo->SetBounds(D2D1::RectF(520.0f, 300.0f, 840.0f, 332.0f));
+            v.view.Controls().SetRoot(std::move(root));
+        };
+        const UINT widthPx  = static_cast<UINT>(MulDiv(static_cast<int>(kViewWidthDip), static_cast<int>(dpi), 96));
+        const UINT heightPx = static_cast<UINT>(MulDiv(static_cast<int>(kViewHeightDip), static_cast<int>(dpi), 96));
+        const auto frame    = [&](View& v, bool whole, WorkCounters* work = nullptr)
+        {
+            if (whole)
+                v.view.Controls().Invalidate();
+            const WorkCounterScope scope;
+            Hr(v.view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "painted-after frame");
+            if (work)
+                *work = scope.Delta();
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(v.view.DebugReadSurfaceForTest(surface), "painted-after read");
+            return std::move(surface.bgraPixels);
+        };
+        View with, without;
+        make(with, true);
+        make(without, false);
+        for (View* v : {&with, &without})
+        {
+            static_cast<void>(frame(*v, true));
+            static_cast<void>(v->combo->OnKeyDown(v->view.Controls(), VK_F4, 0u));
+            Check(v->combo->IsPopupOpen(), "F4 opens the list");
+        }
+        // Right of and below the transient surface, its shadow and its blur's drawing: the label and the list.
+        const RECT listArea{MulDiv(450, static_cast<int>(dpi), 96), MulDiv(290, static_cast<int>(dpi), 96), static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
+        // A second whole frame: the passes now hold history (the list's extent from the frame before), so the transient
+        // surface's copy encloses the list's read extent, the case where a copy could be reused.
+        static_cast<void>(frame(with, true));
+        static_cast<void>(frame(without, true));
+        WorkCounters work{};
+        const std::vector<uint8_t> withWhole    = frame(with, true, &work);
+        const std::vector<uint8_t> withoutWhole = frame(without, true);
+        const size_t underList                  = DifferenceInside(withWhole, withoutWhole, widthPx, listArea);
+        std::cout << std::format("  content painted after a copy, {} DPI: {} pixel(s) of the list's area differ from the view without the transient "
+                                 "surface; {} pyramid build(s), {} blur(s)\n",
+                                 dpi,
+                                 underList,
+                                 work.popups.backdropPyramidBuilds,
+                                 work.popups.backdropSurfaceBlurs);
+        Check(work.popups.backdropSurfaceBlurs == 2u, "both panes blur the surface");
+        Check(underList == 0u, "H1: the list shows the label painted after the transient surface's copy");
+        with.view.Detach();
+        without.view.Detach();
+
+        // A region frame (an open list makes every frame whole, so declared probes stand in for it): pane A, then a marker
+        // painted after A's copy, then pane B over the marker. The marker's change repaints a region that grows to B's read
+        // extent and not A's: B builds its own copy there. The region frame must equal the whole frame of the same state.
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "painted-after region graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "painted-after region view");
+        const DxUi::ThemePalette theme = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
+        view.Controls().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        auto* a   = root->AddChild<DeclaredPopupSurfaceProbe>();
+        a->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 260.0f));
+        a->inner.material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
+        a->inner.liveBackdrop = true;
+        auto* marker          = root->AddChild<ColorMarker>();
+        marker->SetBounds(D2D1::RectF(640.0f, 480.0f, 760.0f, 560.0f));
+        auto* b = root->AddChild<DeclaredPopupSurfaceProbe>();
+        b->SetBounds(D2D1::RectF(560.0f, 400.0f, 900.0f, 700.0f));
+        b->inner.material     = a->inner.material;
+        b->inner.liveBackdrop = true;
+        b->inner.shadowTarget = DxUi::PopupShadowTarget::OverClearedSurface; // no stripes of its own: the marker is under it
+        b->inner.rect         = D2D1::RectF(600.0f, 450.0f, 840.0f, 620.0f); // its read extent stays clear of A's
+        view.Controls().SetRoot(std::move(root));
+        const auto probeFrame = [&](bool whole, WorkCounters* counters = nullptr)
+        {
+            if (whole)
+                view.Controls().Invalidate();
+            const WorkCounterScope scope;
+            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "painted-after region frame");
+            if (counters)
+                *counters = scope.Delta();
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(view.DebugReadSurfaceForTest(surface), "painted-after region read");
+            return std::move(surface.bgraPixels);
+        };
+        static_cast<void>(probeFrame(true));
+        static_cast<void>(probeFrame(true));
+        marker->Toggle(view.Controls());
+        WorkCounters regionWork{};
+        const std::vector<uint8_t> region = probeFrame(false, &regionWork);
+        WorkCounters wholeWork{};
+        const std::vector<uint8_t> whole = probeFrame(true, &wholeWork);
+        const PixelDifference difference = Difference(whole, region, widthPx);
+        std::cout << std::format("  region frame ({} rect(s), full {}, {} build(s)) against whole frame ({} build(s)): {}\n",
+                                 regionWork.frame.paintRegionRects,
+                                 regionWork.frame.paintRegionFull,
+                                 regionWork.popups.backdropPyramidBuilds,
+                                 wholeWork.popups.backdropPyramidBuilds,
+                                 Describe(difference));
+        Check(regionWork.frame.paintRegionRects != 0u && regionWork.frame.paintRegionFull == 0u && regionWork.popups.backdropSurfaceBlurs != 0u,
+              "the marker's change paints a region frame with a blurred pane");
+        Check(difference.pixels == 0u, "H1: the region frame equals the whole frame of the same state");
+        view.Detach();
+    }
+    std::cout << "PASS surface backdrop: content painted after a copy reaches a later pane; region frame equals whole frame\n";
+}
+
 // What a menu popup window is given (W5.12), read back from DWM on a hidden, never shown window: no focus, nothing on screen.
 __declspec(noinline) inline void TestPopupWindowSystemBackdrop()
 {
@@ -1407,6 +1588,7 @@ inline void Run(GraphicsFixture& gpu)
     TestSurfaceBackdropUnderTransform(gpu);
     TestSurfaceBackdropScratchBound(gpu);
     TestTransientSurfaceBlursViewSurface(gpu);
+    TestSurfaceBackdropContentPaintedAfterACopy(gpu);
     TestPopupWindowSystemBackdrop();
 }
 } // namespace PopupSurfaceTests

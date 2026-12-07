@@ -582,6 +582,13 @@ constexpr GUID kSurfaceBackdropCropEffectId = {0xE23F7110, 0x0E9A, 0x4324, {0xAF
     return (value + divisor - 1) / divisor;
 }
 
+// Joins `rect` to the bounding box of what was painted since the pyramid was built.
+void NoteBackdropPainted(SurfaceBackdropCache& cache, const RECT& rect) noexcept
+{
+    cache.paintedPx = cache.painted ? BackdropUnion(cache.paintedPx, rect) : rect;
+    cache.painted   = true;
+}
+
 // Remembers `rect` in a fixed list; past its capacity it joins the last entry.
 void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects, uint8_t& count, const RECT& rect) noexcept
 {
@@ -756,7 +763,7 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
     cache.builtPx     = regionPx;
     cache.builtFactor = factor;
     cache.built       = true;
-    cache.drawnCount  = 0u;
+    cache.painted     = false;
     return true;
 }
 
@@ -873,9 +880,8 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
     // outside the rectangle, or the cut above makes the frame repaint whole).
     if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, pane.extentPx))
         return;
-    bool overDrawn = false;
-    for (size_t index = 0u; index < cache->drawnCount; ++index)
-        overDrawn = overDrawn || BackdropMeets(cache->drawn[index], pane.extentPx);
+    // A copy is reused only when nothing was painted inside the read extent since it was taken.
+    const bool overDrawn = cache->built && cache->painted && BackdropMeets(cache->paintedPx, pane.extentPx);
     if (! cache->built || overDrawn || cache->builtFactor != factor || ! BackdropEncloses(cache->builtPx, pane.extentPx))
     {
         // The first pane of a pass copies, with its own extent, those the previous pass requested that this pass may read too,
@@ -952,9 +958,35 @@ void SurfaceBackdropAccess::Draw(ControlHost& host,
     static_cast<void>(dc.Flush());
     // Where this pane drew (its surface, shadow included): a later pane whose extent meets it reads a pyramid built after it.
     const LONG reachPx = LONG(std::ceil((std::max)(drawReachDip, 0.0f) / toDip));
-    RememberBackdropRect(cache->drawn,
-                         cache->drawnCount,
-                         RECT{pane.panePx.left - reachPx, pane.panePx.top - reachPx, pane.panePx.right + reachPx, pane.panePx.bottom + reachPx});
+    NoteBackdropPainted(*cache, RECT{pane.panePx.left - reachPx, pane.panePx.top - reachPx, pane.panePx.right + reachPx, pane.panePx.bottom + reachPx});
+}
+
+void SurfaceBackdropAccess::NotePainted(ControlHost& host, const Control* control) noexcept
+{
+    SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
+    if (! cache || ! cache->built) [[likely]]
+        return;
+    RECT painted{0, 0, LONG(host._widthPx), LONG(host._heightPx)};
+    D2D1_RECT_F extent{};
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (control && dc && PaintExtentAccess::OwnExtent(host, *control, extent))
+    {
+        D2D1_MATRIX_3X2_F transform{};
+        dc->GetTransform(&transform);
+        const D2D1_RECT_F box = TransformBox(transform, extent);
+        const float scale     = PaintExtentAccess::PixelScale(host);
+        if (IsFiniteExtent(box))
+        {
+            if (IsEmptyExtent(box))
+                return;
+            // One pixel more on each side: antialiased edges reach the pixel beside the box.
+            painted = RECT{LONG(std::floor(box.left * scale)) - 1,
+                           LONG(std::floor(box.top * scale)) - 1,
+                           LONG(std::ceil(box.right * scale)) + 1,
+                           LONG(std::ceil(box.bottom * scale)) + 1};
+        }
+    }
+    NoteBackdropPainted(*cache, painted);
 }
 
 void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
@@ -962,8 +994,8 @@ void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
     SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
     if (! cache)
         return;
-    cache->built      = false;
-    cache->drawnCount = 0u;
+    cache->built   = false;
+    cache->painted = false;
     // The frame verifier's reference paints (test programs only) keep the passes' history as the frame left it.
     if (Detail::g_paintVerificationActive)
         return;
@@ -3579,6 +3611,9 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
 PaintExtentAccess::PaintingScope::~PaintingScope()
 {
     const Control* const control = host._paintingControl;
+    // W5.12: what this control painted after a pyramid of the pass was copied is not in that copy.
+    if (host._surfaceBackdropCache && ! effects.skip) [[unlikely]]
+        SurfaceBackdropAccess::NotePainted(host, lifetime.expired() ? nullptr : control);
     if (control && host._paintingLimitBounded && ! lifetime.expired())
     {
         const bool escaped    = host._paintingInkEscaped;
@@ -3618,6 +3653,9 @@ PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Co
 
 PaintExtentAccess::OverlayScope::~OverlayScope()
 {
+    // W5.12: overlay content has no declared extent: after it, a later pane reads a copy taken after it.
+    if (host._surfaceBackdropCache) [[unlikely]]
+        SurfaceBackdropAccess::NotePainted(host, nullptr);
     if (clipSuspended)
         host._paintClipBounded = true;
     RenderEffectsAccess::Pop(host, effects);

@@ -2009,8 +2009,12 @@ asks for it.
   read extent (its box and the blur's reach, on the factor's grid), cropped to it with a hard border, and draws the result
   scaled up inside its rounded clip at the material's backdrop opacity. Disjoint panes share the pyramid: the first pane of
   a pass copies the union of its extent and the extents the previous pass requested (the whole pass area when there is no
-  previous pass), within the bound, and a pane builds again only when its read extent meets what an earlier pane of the
-  pass drew (it must read that pane's pixels) or lies outside what was copied. Everything
+  previous pass), within the bound. A pane reuses a copy only if nothing was painted inside its read extent since the
+  copy was taken: while a copy exists in a pass, one bounding box of everything painted after it is kept (the extents of
+  the controls whose paint ends after it, the whole view for overlay content and for a control without a bounded declared
+  extent, and the earlier panes' own drawing, shadow included); a pane whose read extent meets that box, or lies outside
+  what was copied, builds again. A pass that requests no backdrop keeps no box. So "at most one pyramid build per frame
+  across disjoint panes" holds for panes with nothing painted between them inside their read extents. Everything
   is drawn on a Direct2D context of the cache's own into scratch bitmaps, so the frame's paint clip, layers and transform
   touch none of it.
 - Region frames: a pane's read extent is recorded as a clip-dependent drawing (W4.9), so a region rectangle that meets it
