@@ -862,6 +862,7 @@ void TestTreeMouseWheelScrollAffectsLaterHitTesting()
     tree.SetDelegate(&delegate);
 
     Require(tree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -120.0f, 0), "tree wheel scroll is handled");
+    SettleScrollMotionForTest(host, tree);
     Require(tree.OnMouseDown(host, D2D1::Point2F(40.0f, 16.0f), false, 0), "tree click after wheel scroll is handled");
     Require(tree.GetSelectedItemId().has_value(), "tree click after wheel scroll keeps a selected item");
     Require(tree.GetSelectedItemId().value() == 4u, "tree wheel scroll updates hit-testing for later pointer selection");
@@ -940,6 +941,7 @@ void TestTreeLargeWheelDeltaUsesFullMagnitude()
 
     Require(singleStepTree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA), 0),
             "tree wheel magnitude test handles a single wheel delta");
+    SettleScrollMotionForTest(host, singleStepTree);
     const size_t singleStepFirstVisibleIndex = singleStepTree.DebugGetFirstVisibleIndex();
     Require(singleStepFirstVisibleIndex > 0u, "single tree wheel delta advances the visible tree rows");
 
@@ -951,6 +953,7 @@ void TestTreeLargeWheelDeltaUsesFullMagnitude()
 
     Require(doubleStepTree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA * 2), 0),
             "tree wheel magnitude test handles a double wheel delta");
+    SettleScrollMotionForTest(host, doubleStepTree);
     Require(doubleStepTree.DebugGetFirstVisibleIndex() == singleStepFirstVisibleIndex * 2u,
             "double tree wheel delta advances by twice the single-step row movement");
 }
@@ -981,7 +984,9 @@ void TestTreeAccumulatesPartialWheelDelta()
 
     Require(singleStepTree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA), 0),
             "tree partial wheel-delta test handles the full-delta baseline");
+    SettleScrollMotionForTest(host, singleStepTree);
     const size_t singleStepFirstVisibleIndex = singleStepTree.DebugGetFirstVisibleIndex();
+    const double notchDip                    = singleStepTree.DebugGetVerticalScrollOffsetDip();
 
     Tree partialStepTree;
     partialStepTree.SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 116.0f));
@@ -991,12 +996,117 @@ void TestTreeAccumulatesPartialWheelDelta()
 
     Require(partialStepTree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA / 2), 0),
             "tree partial wheel-delta test handles the first half wheel delta");
-    Require(partialStepTree.DebugGetFirstVisibleIndex() == 0u, "half tree wheel delta alone does not advance the visible rows");
+    // W5.7: a fraction of a notch (a precision touchpad) scrolls pixel-exact and at once, by its share of a notch's distance.
+    Require(std::abs(partialStepTree.DebugGetVerticalScrollOffsetDip() - notchDip * 0.5) <= 1e-6,
+            "half a tree wheel delta scrolls half a notch's distance at once");
 
     Require(partialStepTree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA / 2), 0),
             "tree partial wheel-delta test handles the second half wheel delta");
+    SettleScrollMotionForTest(host, partialStepTree);
     Require(partialStepTree.DebugGetFirstVisibleIndex() == singleStepFirstVisibleIndex,
             "two half tree wheel deltas accumulate to the same row movement as one full step");
+}
+
+// A flat tree of a million items whose rows are computed, never stored.
+class MillionItemTreeModel final : public DxUi::ITreeModel
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 1'000'000u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& outItem) const override
+    {
+        outItem.id   = visibleIndex + 1u;
+        outItem.text = L"Item";
+    }
+    [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept override
+    {
+        if (itemId == 0u || itemId > 1'000'000u)
+            return std::nullopt;
+        return static_cast<size_t>(itemId - 1u);
+    }
+};
+
+// W5.7: the tree's offset is a double, so a million rows (past float's 2^24 DIP) still place every row exactly.
+void TestTreeKeepsExactRowsBeyondFloatPrecision()
+{
+    using namespace DxUi;
+    Tree tree;
+    tree.SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 116.0f));
+    MillionItemTreeModel model;
+    tree.SetModel(&model);
+    const std::optional<D2D1_RECT_F> top0 = tree.GetVisibleItemHitRect(0u);
+    const std::optional<D2D1_RECT_F> top1 = tree.GetVisibleItemHitRect(1u);
+    Require(top0.has_value() && top1.has_value(), "the first two rows are on screen");
+    const double rowHeight = static_cast<double>(top1->top) - static_cast<double>(top0->top);
+    Require(rowHeight > 0.0 && rowHeight * 1'000'000.0 > 16'777'216.0, "a million rows run past 2^24 DIP");
+
+    const double farOffset = (800'000.0 * rowHeight) + 7.0;
+    Require(static_cast<double>(static_cast<float>(farOffset)) != farOffset, "the offset is one no float holds");
+    tree.DebugSetVerticalScrollOffset(farOffset);
+    Require(tree.DebugGetVerticalScrollOffsetDip() == farOffset, "a pixel offset past 2^24 DIP is kept exactly");
+    // Row 800000 starts 7 DIP above the top (a hit rectangle may be clipped there); the next row shows where it is placed.
+    const std::optional<D2D1_RECT_F> row = tree.GetVisibleItemHitRect(800'001u);
+    Require(row.has_value() && static_cast<double>(row->top) == static_cast<double>(top1->top) - 7.0,
+            "row 800001 is drawn 7 DIP above where row 1 is drawn at the top, not rounded to a float offset");
+    Require(tree.FindVisibleItemAtPoint(D2D1::Point2F(40.0f, top0->top - 7.0f + static_cast<float>(rowHeight) + 1.0f)).value_or(0u) == 800'001u,
+            "and the point just below it hits row 800001");
+}
+
+// W5.7: a touch contact pans the tree past 8 DIP and the content follows it exactly; the pan selects nothing and a tap
+// selects the item it pressed.
+void TestTreeTouchPanFollowsTheContactAndATapSelects()
+{
+    using namespace DxUi;
+    WindowHost host;
+    auto root  = std::make_unique<Panel>();
+    auto* tree = root->AddChild<Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 116.0f));
+    MillionItemTreeModel model;
+    tree->SetModel(&model);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 116.0f));
+    host.DebugSetAnimationClockForTest(1'000u);
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(PointerDevice::Mouse);
+    });
+    const auto contact = [&](uint32_t id, uint64_t timeUs)
+    {
+        PointerDetails details;
+        details.device = PointerDevice::Touch;
+        details.id     = id;
+        details.timeUs = timeUs;
+        host.DebugSetPointerDetails(details);
+    };
+
+    contact(4u, 1'000'000u);
+    static_cast<void>(tree->OnMouseDown(host, D2D1::Point2F(40.0f, 90.0f), false, 0u));
+    contact(4u, 1'010'000u);
+    static_cast<void>(tree->OnMouseMove(host, D2D1::Point2F(40.0f, 84.0f), 0u));
+    Require(tree->DebugGetVerticalScrollOffsetDip() == 0.0, "within the slop the tree does not move");
+    Require(! HeldPressAccess::PressIsHeldGesture(tree), "a still finger within the slop is no held gesture: it may still long-press");
+    contact(4u, 1'020'000u);
+    static_cast<void>(tree->OnMouseMove(host, D2D1::Point2F(40.0f, 80.0f), 0u));
+    contact(4u, 1'030'000u);
+    static_cast<void>(tree->OnMouseMove(host, D2D1::Point2F(40.0f, 50.0f), 0u));
+    Require(tree->DebugGetVerticalScrollOffsetDip() == 30.0, "past the slop the content follows the contact exactly");
+    Require(HeldPressAccess::PressIsHeldGesture(tree), "a started pan is a held gesture: its lift never long-presses");
+    contact(4u, 1'040'000u);
+    static_cast<void>(tree->OnMouseUp(host, D2D1::Point2F(40.0f, 50.0f), false, 0u));
+    SettleScrollMotionForTest(host, *tree);
+    Require(! tree->GetSelectedItemId().has_value(), "a pan selects nothing");
+    Require(tree->DebugGetVerticalScrollOffsetDip() == 30.0, "under reduced motion the content rests where the contact left it");
+
+    const std::optional<size_t> under = tree->FindVisibleItemAtPoint(D2D1::Point2F(40.0f, 60.0f));
+    Require(under.has_value(), "a row is under the tap");
+    contact(5u, 2'000'000u);
+    static_cast<void>(tree->OnMouseDown(host, D2D1::Point2F(40.0f, 60.0f), false, 0u));
+    contact(5u, 2'050'000u);
+    static_cast<void>(tree->OnMouseUp(host, D2D1::Point2F(40.0f, 61.0f), false, 0u));
+    Require(tree->GetSelectedItemId().value_or(0u) == *under + 1u, "a tap selects the item under its press");
 }
 
 // A notch scrolls the lines the user chose in the mouse settings, read again when a window host receives WM_SETTINGCHANGE;
@@ -1015,7 +1125,12 @@ void TestTreeWheelScrollsTheUsersLinesPerNotch()
         tree.SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 236.0f));
         tree.SetModel(&model);
     };
-    const auto notch = [](WindowHost& host, Tree& tree) { return tree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA), 0u); };
+    const auto notch = [](WindowHost& host, Tree& tree)
+    {
+        const bool handled = tree.OnMouseWheel(host, D2D1::Point2F(40.0f, 16.0f), -static_cast<float>(WHEEL_DELTA), 0u);
+        SettleScrollMotionForTest(host, tree);
+        return handled;
+    };
 
     WindowHost host;
     ApplyWheelScrollLinesForTest(host, 5u);
@@ -1594,6 +1709,7 @@ void TestTreeKeyboardContextMenuBringsOffscreenSelectionIntoViewBeforeAnchoring(
 
     Require(tree->OnMouseWheel(host, D2D1::Point2F(40.0f, 60.0f), -static_cast<float>(WHEEL_DELTA), 0),
             "tree keyboard context-menu setup scrolls the selected item offscreen");
+    SettleScrollMotionForTest(host, *tree);
     Require(tree->DebugGetVerticalScrollDip() > 0.5f, "tree keyboard context-menu setup has a nonzero scroll offset");
 
     bool handled = false;
@@ -3084,6 +3200,7 @@ void TestTreeMultiSelectionSurvivesModelChangesExpandCollapseAndScrolling()
     tall.Click(1u);
     tall.Click(3u, MK_CONTROL);
     Require(tall.tree->OnMouseWheel(tall.host, D2D1::Point2F(40.0f, 40.0f), -static_cast<float>(WHEEL_DELTA) * 2.0f, 0u), "the wheel scrolls");
+    SettleScrollMotionForTest(tall.host, *tall.tree);
     Require(tall.tree->GetFirstVisibleItemIndex() > 0u, "the tree scrolled");
     RequireTreeIds(tall.Selected(), {2u, 4u}, "scrolling keeps the selection");
     const size_t first = tall.tree->GetFirstVisibleItemIndex();
@@ -3100,6 +3217,7 @@ void TestTreeGrowingViewportClampsScrollAndSelectionSettersInvalidate()
     TreeSelectionFixture fixture(FlatTreeItems(12u), true, false, 120.f);
     auto& tree = *fixture.tree;
     Require(tree.OnMouseWheel(fixture.host, D2D1::Point2F(40.f, 40.f), -1200.f, 0u), "small tree viewport actually scrolls");
+    SettleScrollMotionForTest(fixture.host, tree);
     Require(tree.DebugGetVerticalScrollDip() > 0.f && tree.GetFirstVisibleItemIndex() > 0u, "the tree starts beyond its first authored row");
     tree.SetBounds(D2D1::RectF(0.f, 0.f, 240.f, 600.f));
     Require(tree.DebugGetVerticalScrollDip() == 0.f && tree.GetFirstVisibleItemIndex() == 0u,
@@ -3865,6 +3983,7 @@ void TestTreeRefreshTypeaheadAndWheelBoundaries()
             "prefix extension does not oscillate or notify a second selection");
     const auto point = D2D1::Point2F(100.0f, 50.0f);
     Require(tree->OnMouseWheel(host, point, -120.0f, 0u), "wheel moves the tree away from its selection");
+    SettleScrollMotionForTest(host, *tree);
     const float scroll = tree->DebugGetVerticalScrollDip();
     Require(scroll > 0.0f, "tree is scrolled away from the focused row");
     tree->NotifyDataChanged();
@@ -3967,6 +4086,8 @@ void RunTreeTests()
     DXUI_RUN_TEST(TestTreeScrollbarThumbGutterDragThroughWindowHost);
     DXUI_RUN_TEST(TestTreeLargeWheelDeltaUsesFullMagnitude);
     DXUI_RUN_TEST(TestTreeAccumulatesPartialWheelDelta);
+    DXUI_RUN_TEST(TestTreeKeepsExactRowsBeyondFloatPrecision);
+    DXUI_RUN_TEST(TestTreeTouchPanFollowsTheContactAndATapSelects);
     DXUI_RUN_TEST(TestTreeWheelScrollsTheUsersLinesPerNotch);
     DXUI_RUN_TEST(TestTreeScrollbarFeedbackFollowsHoverAndDragState);
     DXUI_RUN_TEST(TestTreeDoubleClicksWithoutARowMeaningActAsPresses);

@@ -140,6 +140,11 @@ ends that hover and returns true. A pen `Move` with a nonzero `pressure` or a he
 a pen whose `Down` never arrived does not start hovering. While a contact is pressed as primary, mouse events (id 0)
 other than the wheel are consumed and return true, and so is the rest of a mouse press consumed that way, until its `Up`
 or `MiddleUp` with no button left in `modifiers`. The embedded host has no long press.
+A touch or pen drag pans `ScrollPanel`, `Grid` and `Tree` and flings at the release (see
+[scrolling feel](../Specs/UI/UI_InputAndAccessibility.md#scrolling-feel)); the fling's velocity is fitted on the samples'
+times. Set `pointer.timeUs` to each sample's time in microseconds on one steady clock (for `WM_POINTER*`,
+`POINTER_INFO::PerformanceCount` converted with `QueryPerformanceFrequency`); left at 0, the host stamps the event
+when you dispatch it, which is close enough when you dispatch each sample as it arrives.
 A native window host does this itself: it handles `WM_POINTER*` for touch and pen in its client area, so Windows promotes
 none of them to mouse messages, and turns a touch held still for 800 ms into a right click when it lifts. Pass MiddleDown/MiddleUp too: the release reaches the control
 (`OnMouseMiddleUp`), and a captured primary drag that the control let a middle press join keeps its capture until the

@@ -1075,7 +1075,8 @@ void TestRichTextEditorScrollAndHostClock()
     auto* raw   = editor.get();
     window.Host().SetRoot(std::move(editor));
     RenderEditor(window);
-    Require(raw->OnMouseWheel(window.Host(), {}, -WHEEL_DELTA, 0), "wheel handled");
+    // Not a whole notch, so the editor scrolls at once (W5.7) and leaves no frames scheduled for the caret checks below.
+    Require(raw->OnMouseWheel(window.Host(), {}, -WHEEL_DELTA + 1, 0), "wheel handled");
     RenderEditor(window);
     Require(raw->DebugGetState().scrollOffsetDip > 0, "wheel scrolls bounded viewport");
     Require(! raw->OnMouseWheel(window.Host(), {}, std::numeric_limits<float>::infinity(), 0), "nonfinite wheel rejected");

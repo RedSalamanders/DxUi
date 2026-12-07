@@ -1203,6 +1203,8 @@ ThemePalette MakeThemePalette(const ThemeColors& viewerTheme) noexcept
     {
         palette.focusStrokeOuter = palette.text;
         palette.focusStrokeInner = palette.windowBackground;
+        // No translucent edge fades: content meets the viewport's edge solid (W5.7).
+        palette.scrollEdgeFadeDip = 0.0f;
     }
 
     // Rainbow mode: derive accent variants from the (potentially animated) accent

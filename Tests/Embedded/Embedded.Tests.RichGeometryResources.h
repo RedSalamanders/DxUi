@@ -932,6 +932,8 @@ static void TestEmbeddedCodeLineNumberPixels(GraphicsFixture& gpu, bool fatalChi
               "Ctrl+Shift+C requests the current code block from the keyboard");
     }
     Check(editor->OnMouseWheel(view.Controls(), {}, -WHEEL_DELTA, 0u), "scroll code copy action offscreen");
+    // The notch springs over later frames (W5.7): land it as they would.
+    static_cast<void>(editor->Tick(view.Controls(), view.Controls().GetAnimationTickMs() + 60'000u));
     Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare scrolled code accessibility");
     Check(view.UpdateAccessibility({{0, 0, 480, 240}, true}) == S_OK, "publish scrolled code accessibility");
     wil::com_ptr_nothrow<IRawElementProviderSimple> offscreen;

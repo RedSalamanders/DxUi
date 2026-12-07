@@ -15,6 +15,7 @@
 #include "DxUi.RichSourceGuides.h"
 #include "DxUi.RichSourceInk.h"
 #include "DxUi.RichSourceWindow.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.SemanticExtensions.h"
 #include "DxUi.TextElements.h"
 #include "Support/Diagnostics.h"
@@ -34,6 +35,10 @@ namespace DxUi
 {
 namespace
 {
+// A wheel line in a rich text view (W5.7): a notch scrolls the user's wheel lines of it, 48 DIP at the default three lines,
+// as the fixed notch scrolled before.
+constexpr float kRichTextWheelLineDip = 16.0f;
+
 #if DXUI_ENABLE_DIAGNOSTICS
 // Distinct observable literals preserve the selected staging origin under
 // Release ICF/LTCG. This test marker does not synchronize application state.
@@ -792,6 +797,8 @@ struct RichTextEditor::State
     size_t lastAdvanceImageWork{};
     float layoutWidth = 0;
     float scrollDip   = 0;
+    // The wheel's spring along the vertical offset (W5.7, "Scrolling feel"); verticalDrawn is the offset it last wrote.
+    Detail::ScrollFeel scrollFeel;
     // The ink the last Paint drew for the caret, or would draw while it is hidden (control coordinates); unknown until a Paint
     // computes it and after one that does not (W4.7).
     D2D1_RECT_F caretInkDip{};
@@ -6402,7 +6409,30 @@ void RichTextEditor::Paint(ControlHost& host) const
 }
 bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    auto& state = *_state;
+    auto& state    = *_state;
+    bool scrolling = false;
+    if (state.scrollFeel.vertical.IsMoving())
+    {
+        // W5.7: the wheel's spring. An offset something else set (a key, the scroll bar, the application) stops it there.
+        const auto info = GetScrollInfo();
+        if (! info)
+            state.scrollFeel.vertical.Snap(state.scrollFeel.verticalDrawn);
+        else
+        {
+            Detail::SyncScrollAxis(state.scrollFeel.vertical,
+                                   state.scrollFeel.verticalDrawn,
+                                   static_cast<double>(info->offsetDip),
+                                   static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
+                                   static_cast<double>(info->viewportHeightDip));
+            const uint64_t nowUs = nowTickMs * 1'000u;
+            state.scrollFeel.vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+            const auto lifetime = GetLifetimeToken();
+            ApplyWheelScrollMotion(host, nowUs);
+            if (lifetime.expired() || GetHost() != &host)
+                return false; // the scroll callback retired this control
+            scrolling = _state->scrollFeel.vertical.IsMoving();
+        }
+    }
     if (auto* autoScroll = std::get_if<State::MiddleAutoScrollGesture>(&state.pointerGesture); autoScroll && IsEnabled() && IsVisible())
     {
         const auto info      = GetScrollInfo();
@@ -6442,7 +6472,33 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
         RequestInvalidate();
     else if (caretChanged)
         InvalidateCaretFlip(host, *this, state.caretInkKnown ? &state.caretInkDip : nullptr);
-    return copyAnimating;
+    return scrolling || copyAnimating;
+}
+
+void RichTextEditor::ApplyWheelScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
+{
+    // The offset stays a float (UI_ControlsAndLayout.md, "RichTextEditor"); SetScrollOffsetDip notifies the application, which
+    // may retire this editor: nothing of it is read after.
+    auto& feel          = _state->scrollFeel;
+    const double value  = feel.vertical.Value(nowUs);
+    const bool moving   = feel.vertical.IsMoving();
+    const auto lifetime = GetLifetimeToken();
+    if (moving && GetHost() == &host)
+        host.RequestAnimation(*this);
+    try
+    {
+        static_cast<void>(SetScrollOffsetDip(static_cast<float>(value)));
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+    if (! lifetime.expired())
+        _state->scrollFeel.verticalDrawn = static_cast<double>(_state->scrollDip);
 }
 size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
 {
@@ -9114,9 +9170,26 @@ bool RichTextEditor::OnMouseWheel(ControlHost& host, D2D1_POINT_2F, float delta,
         const auto info = GetScrollInfo();
         if (! info)
             return false;
-        const float next = std::clamp(info->offsetDip - delta / WHEEL_DELTA * 48.0f, 0.0f, std::max(0.0f, info->contentHeightDip - info->viewportHeightDip));
-        // Let a containing scroll panel handle wheel input at this view's edge.
-        return next != info->offsetDip && SetScrollOffsetDip(next);
+        // W5.7: a notch scrolls the user's wheel lines of kRichTextWheelLineDip and animates with the scrolling feel's spring;
+        // a fraction of a notch moves at once, pixel-exact. At this view's edge a containing scroll panel takes the wheel.
+        const size_t pageLines = (std::max<size_t>)(1u, static_cast<size_t>(std::floor((std::max)(0.0f, info->viewportHeightDip) / kRichTextWheelLineDip)));
+        const size_t lines     = ResolveWheelScrollLineCount(pageLines);
+        if (lines == 0u)
+            return false;
+        auto& feel = _state->scrollFeel;
+        Detail::SyncScrollAxis(feel.vertical,
+                               feel.verticalDrawn,
+                               static_cast<double>(info->offsetDip),
+                               static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
+                               static_cast<double>(info->viewportHeightDip));
+        const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+        if (! feel.vertical.Wheel(Detail::WheelScrollDip(delta, lines, static_cast<double>(kRichTextWheelLineDip)),
+                                  Detail::IsFractionalWheelDelta(delta),
+                                  nowUs,
+                                  MotionPolicy{host.GetTheme().reducedMotion}))
+            return false;
+        ApplyWheelScrollMotion(host, nowUs);
+        return true;
     }
     catch (const std::exception&)
     {

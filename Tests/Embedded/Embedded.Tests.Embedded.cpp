@@ -106,6 +106,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.PointerContacts.h"
 #include "Embedded.Tests.PointerHit.h"
 #include "Embedded.Tests.PopupSurfaces.h"
+#include "Embedded.Tests.ScrollFeel.h"
 #include "Embedded.Tests.TablesFx8.h"
 // After the performance fixtures: the W2.1 gate drives FX5.
 #include "Embedded.Tests.AccessibilityBuildCost.h"
@@ -3265,6 +3266,7 @@ __declspec(noinline) static int RunFunctionalTests()
     TestPointerGesturesOnPaintDirtyView(gpu);
     TestEmbeddedTouchDragShowsTheSliderTouchHalo(gpu);
     EmbeddedPointerContacts::Run(gpu);
+    EmbeddedScrollFeel::Run(gpu);
     TestEmbeddedFailedSurfaceRecreationIsReportedAndRecovers(gpu);
     TestEmbeddedCaptureEndsWithTheLastButtonUp(gpu);
     TestEmbeddedScrollPanelForwardsTheMiddleRelease(gpu);

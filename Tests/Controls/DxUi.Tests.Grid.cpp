@@ -1962,6 +1962,7 @@ void TestGridInspectsTheFocusedCellOnlyOnRequest()
         // Scroll the focused row out of view: inspection reveals it before it opens.
         for (int notch = 0; notch < 10; ++notch)
             static_cast<void>(grid->OnMouseWheel(host, D2D1::Point2F(40.0f, 80.0f), -static_cast<float>(WHEEL_DELTA), 0u));
+        SettleScrollMotionForTest(host, *grid);
         Require(! grid->GetVisibleCellRect(0u, 2u).has_value(), "the focused cell is scrolled out of view");
         Require(grid->InspectFocusedCell(), "InspectFocusedCell opens the inspection surface");
         Require(grid->GetVisibleCellRect(0u, 2u).has_value(), "inspection reveals the focused cell");
@@ -2381,9 +2382,12 @@ struct WheelGridFixture
         return grid->FindRowAtPoint(DxUi::MakePointDip(20.0f, 32.0f + 12.0f)).value_or(std::numeric_limits<size_t>::max());
     }
 
+    // A notch animates (W5.7): the wheel lands its motion, as the frames that follow it would, before the test reads the rows.
     bool Wheel(float delta)
     {
-        return grid->OnMouseWheel(host, D2D1::Point2F(20.0f, 80.0f), delta, 0u);
+        const bool handled = grid->OnMouseWheel(host, D2D1::Point2F(20.0f, 80.0f), delta, 0u);
+        SettleScrollMotionForTest(host, *grid);
+        return handled;
     }
 };
 
@@ -2446,6 +2450,173 @@ void TestGridWheelScrollsTheUsersLinesPerNotch()
     Require(! fixture.Wheel(-static_cast<float>(WHEEL_DELTA)) && fixture.TopRow() == 7u, "with the setting at 0 the wheel scrolls nothing");
 
     ApplyWheelScrollLinesForTest(fixture.host, std::nullopt);
+}
+
+// W5.7: the offset a grid draws, in full precision.
+[[nodiscard]] double GridOffsetDip(const DxUi::Grid& grid)
+{
+    return grid.GetVisibleWorkMetrics().verticalScrollOffsetDip;
+}
+
+// The pointer of the events a test dispatches straight to a control: a contact of `device` with `id`, sampled at timeUs.
+void SetTestContact(DxUi::WindowHost& host, DxUi::PointerDevice device, uint32_t id, uint64_t timeUs)
+{
+    DxUi::PointerDetails details;
+    details.device = device;
+    details.id     = id;
+    details.timeUs = timeUs;
+    host.DebugSetPointerDetails(details);
+}
+
+// W5.7 (FX3): the grid scrolls by pixel. A fraction of a notch moves its exact share of the notch's distance, sixty of them
+// sum to their total within 1e-3 DIP, and a key still brings the focused row fully into view, aligned to the body's edge.
+void TestGridWheelScrollsByPixelAndKeysBringTheRowIntoView()
+{
+    WheelGridFixture fixture;
+    ApplyWheelScrollLinesForTest(fixture.host, 3u);
+    const auto restoreLines = wil::scope_exit([&] { ApplyWheelScrollLinesForTest(fixture.host, std::nullopt); });
+    Require(fixture.grid->RequestSelectRow(11u, 0u), "row 11 is selected and focused at the top of the grid");
+
+    Require(fixture.Wheel(-10.0f), "a tenth-and-a-bit of a notch is handled");
+    Require(std::abs(GridOffsetDip(*fixture.grid) - 6.0) <= 1e-9, "a 10-unit delta scrolls 10/120 of three 24 DIP rows: 6 DIP, not a whole row");
+    const std::optional<D2D1_RECT_F> second = fixture.grid->GetVisibleRowRect(1u);
+    Require(second.has_value() && second->top == 32.0f + 24.0f - 6.0f, "row 1 is drawn 6 DIP above its unscrolled place");
+
+    for (int delta = 1; delta < 60; ++delta)
+        static_cast<void>(fixture.Wheel(-10.0f));
+    const double sum = GridOffsetDip(*fixture.grid);
+    Require(std::abs(sum - 360.0) <= 1e-3, std::format("sixty 10-unit deltas sum to 360 DIP within 1e-3 (observed {:.6f})", sum).c_str());
+
+    fixture.grid->DebugSetVerticalScrollOffset(10.0 * 24.0 + 12.0);
+    Require(fixture.grid->OnKeyDown(fixture.host, VK_UP, 0u), "Up moves the focus from row 11 to row 10");
+    const std::optional<D2D1_RECT_F> focused = fixture.grid->GetVisibleRowRect(10u);
+    Require(focused.has_value() && focused->top == 32.0f && focused->bottom == 56.0f,
+            "the focused row half hidden above the body is brought fully into view, aligned to the body's top");
+    Require(GridOffsetDip(*fixture.grid) == 240.0, "and the grid stands on the row's boundary");
+}
+
+// W5.7: the offset is a double, so a grid of a million 24 DIP rows (24M DIP, past float's 2^24) places every row exactly.
+void TestGridKeepsExactRowsBeyondFloatPrecision()
+{
+    DxUi::WindowHost host;
+    MultiRowGridModel model{1'000'000u};
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    grid->SetRowHeightDip(24.0f);
+    grid->SetHeaderHeightDip(32.0f);
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+
+    constexpr double kFar = (800'000.0 * 24.0) + 7.0; // 19'200'007: odd, so no float holds it
+    grid->DebugSetVerticalScrollOffset(kFar);
+    Require(GridOffsetDip(*grid) == kFar, "a pixel offset past 2^24 DIP is kept exactly");
+    // Row 800000 starts 7 DIP above the body (its rectangle is clipped there); the next rows show where it is placed.
+    const std::optional<D2D1_RECT_F> row  = grid->GetVisibleRowRect(800'001u);
+    const std::optional<D2D1_RECT_F> next = grid->GetVisibleRowRect(800'002u);
+    Require(row.has_value() && row->top == 32.0f + 17.0f, "row 800001 is drawn 17 DIP below the body's top, not rounded to a float offset");
+    Require(next.has_value() && next->top == 32.0f + 41.0f, "and the next row 24 DIP below it");
+
+    ApplyWheelScrollLinesForTest(host, 3u);
+    const auto restoreLines = wil::scope_exit([&] { ApplyWheelScrollLinesForTest(host, std::nullopt); });
+    Require(grid->OnMouseWheel(host, D2D1::Point2F(20.0f, 80.0f), -1.0f, 0u), "a 1-unit delta far down the grid is handled");
+    SettleScrollMotionForTest(host, *grid);
+    Require(std::abs(GridOffsetDip(*grid) - (kFar + 0.6)) <= 1e-6, "and moves the grid 0.6 DIP, which float offsets that far down cannot");
+}
+
+// W5.7: a touch contact pans the grid. Within 8 DIP nothing moves; past it the content follows the contact exactly; the pan
+// selects nothing; a tap (a press released within the slop) selects the row it pressed. The mouse never pans.
+void TestGridTouchPanFollowsTheContactAndATapSelects()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    host.DebugSetAnimationClockForTest(1'000u);
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
+
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'008'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 145.0f), 0u));
+    Require(GridOffsetDip(grid) == 0.0 && ! grid.GetPrimarySelectedRow().has_value(), "a contact within the 8 DIP slop neither scrolls nor selects");
+    Require(! DxUi::HeldPressAccess::PressIsHeldGesture(&grid), "a still finger within the slop is no held gesture: it may still long-press");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'016'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 140.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'024'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 100.0f), 0u));
+    Require(GridOffsetDip(grid) == 40.0, "past the slop the content follows the contact exactly: 40 DIP up, 40 DIP scrolled");
+    Require(DxUi::HeldPressAccess::PressIsHeldGesture(&grid), "a started pan is a held gesture: its lift never long-presses");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 8u, 1'028'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(200.0f, 200.0f), false, 0u));
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(200.0f, 120.0f), 0u));
+    Require(GridOffsetDip(grid) == 40.0, "a second finger is ignored");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'032'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    Require(! grid.GetPrimarySelectedRow().has_value(), "a pan selects nothing");
+    Require(! DxUi::HeldPressAccess::PressIsHeldGesture(&grid), "and after its lift no gesture is held");
+    SettleScrollMotionForTest(host, grid); // under reduced motion (the test theme) a fling stops at the lift
+    Require(GridOffsetDip(grid) == 40.0, "with reduced motion the content stays where the contact left it");
+
+    SetTestContact(host, DxUi::PointerDevice::Touch, 9u, 2'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    Require(! grid.GetPrimarySelectedRow().has_value(), "a touch press waits for its release before it selects");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 9u, 2'050'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 152.0f), false, 0u));
+    Require(grid.GetPrimarySelectedRow().value_or(0u) == 6u, "a tap selects the row under its press: (150 - 32 + 40) / 24 is row 6");
+
+    host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 200.0f), false, 0u));
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 120.0f), 0u));
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 120.0f), false, 0u));
+    Require(GridOffsetDip(grid) == 40.0, "the mouse never pans");
+}
+
+// W5.7: with motion on, a release at speed flings: the content keeps going, slows and stops on its own; a further tick
+// at rest moves nothing and asks for no frame (FX9: 0 frames at rest after the settle).
+void TestGridTouchFlingDecaysAndRestsWithoutFrames()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    EnableMotionForTest(host);
+    uint64_t tickMs = 1'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
+
+    // 1000 DIP/s upward: 8 DIP every 8 ms, sampled on the contact's own clock.
+    float y = 250.0f;
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 5'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, y), false, 0u));
+    for (uint64_t sample = 1u; sample <= 12u; ++sample)
+    {
+        y -= 8.0f;
+        tickMs += 8u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 5'000'000u + (sample * 8'000u));
+        static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, y), 0u));
+    }
+    const double atLift = GridOffsetDip(grid);
+    Require(atLift == 80.0, "the pan scrolled what the contact travelled past the slop (the takeover at 16 DIP, then ten moves of 8 DIP)");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 5'000'000u + (12u * 8'000u));
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, y), false, 0u));
+
+    Require(grid.Tick(host, tickMs + 100u), "a fling asks for the next frame");
+    const double early = GridOffsetDip(grid);
+    Require(early > atLift + 50.0, "100 ms after a 1000 DIP/s release the content has moved on");
+    static_cast<void>(grid.Tick(host, tickMs + 10'000u));
+    const double rested = GridOffsetDip(grid);
+    // x(inf) = x0 + v0 * tau = 80 + 1000 * 0.325; the stop at 10 DIP/s leaves at most 10 * 0.325 short.
+    Require(rested > atLift + 300.0 && rested <= atLift + 325.0 + 1e-6, std::format("the fling travels v0 * tau (observed {:.3f})", rested - atLift).c_str());
+    Require(! grid.Tick(host, tickMs + 10'016u) && GridOffsetDip(grid) == rested, "at rest a tick moves nothing and asks for no frame");
 }
 
 // Ctrl+Shift+click follows the Windows list convention: it adds the visible rows from the anchor to the clicked row to
@@ -2634,6 +2805,7 @@ void TestGroupedGridLongRunScrollKeepsVisibleRowRects()
                 reachedScrollEdge = ! grid->OnMouseWheel(host, D2D1::Point2F(0.0f, 0.0f), -static_cast<float>(WHEEL_DELTA), 0u);
             }
         }
+        SettleScrollMotionForTest(host, *grid);
 
         const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
         Require(metrics.visibleRowCount > 0u, "wide grouped grid keeps bounded visible rows after wheel chunks");
@@ -5515,6 +5687,7 @@ void TestGridGrowingViewportRevealsTheFirstBodyRow()
     auto& grid = *fixture.grid;
     grid.SetBounds(D2D1::RectF(0.f, 0.f, 320.f, 120.f));
     Require(grid.OnMouseWheel(fixture.host, D2D1::Point2F(40.f, 60.f), -1200.f, 0u), "small grid viewport actually scrolls");
+    SettleScrollMotionForTest(fixture.host, grid);
     Require(! grid.GetVisibleRowRect(0u), "the first row is outside the scrolled small viewport");
     grid.SetBounds(D2D1::RectF(0.f, 0.f, 320.f, 600.f));
     const auto header = grid.GetVisibleColumnHeaderRect(0u);
@@ -5634,6 +5807,10 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridMouseWheelReportsUnhandledAtScrollEdges);
     DXUI_RUN_TEST(TestGridWheelKeepsAnUnsnappedTargetForPartialNotches);
     DXUI_RUN_TEST(TestGridWheelScrollsTheUsersLinesPerNotch);
+    DXUI_RUN_TEST(TestGridWheelScrollsByPixelAndKeysBringTheRowIntoView);
+    DXUI_RUN_TEST(TestGridKeepsExactRowsBeyondFloatPrecision);
+    DXUI_RUN_TEST(TestGridTouchPanFollowsTheContactAndATapSelects);
+    DXUI_RUN_TEST(TestGridTouchFlingDecaysAndRestsWithoutFrames);
     DXUI_RUN_TEST(TestGridCtrlShiftClickAddsTheAnchorRangeToTheSelection);
     DXUI_RUN_TEST(TestGroupedGridLongRunScrollKeepsVisibleRowRects);
     DXUI_RUN_TEST(TestScrollPanelForwardsCapturedChildGridScrollbarDrag);

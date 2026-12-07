@@ -417,6 +417,11 @@ void TestGridMultilineCellCutByTheViewportPaintsAShiftedCropOfItsWholeSelf()
     const D2D1_RECT_F cut   = D2D1::RectF(20.0f, 20.0f, 340.0f, 180.0f);
     const D2D1_RECT_F whole = D2D1::RectF(20.0f, 20.0f, 340.0f, 270.0f);
     MultilineBed bed(cells, {400.0f, 400.0f}, 64.0f, 2u, cut);
+    // The comparison reaches the body's edges, where a scrolled grid draws its W5.7 edge fades: this test compares the cells'
+    // own pixels, so it draws none.
+    auto noFades              = bed.window.Host().GetTheme();
+    noFades.scrollEdgeFadeDip = 0.0f;
+    bed.window.Host().SetTheme(noFades);
     const auto unscrolled = bed.Paint("unscrolled grid");
     Require(bed.grid->DebugGetTextLayoutStatistics().displayCapacity > 0u, "the cells are trimmed (their omitted tails were laid out)");
     // What the unscrolled viewport shows of the first column, from its first row to the cut second one: where a scrolled paint

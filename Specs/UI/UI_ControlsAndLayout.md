@@ -148,6 +148,9 @@ owning a forwarded gesture but does not end that gesture.
 A wheel that a ScrollPanel's children decline scrolls the panel; when its offset cannot move (it already sits at the
 bound the wheel points to, or has no extent), the panel invalidates nothing and reports the wheel unhandled, so an
 enclosing ScrollPanel, or the application, scrolls instead.
+How ScrollPanel, Grid and Tree move under the wheel, a touchpad, a finger and a pen (the notch spring, pixel-exact
+fractions, the pan and its fling, the rubber band and the edge fades) is [Scrolling feel](UI_InputAndAccessibility.md#scrolling-feel).
+A Grid scrolls by pixel; its keys still bring the focused row fully into view.
 Pointer and keyboard context anchors map back through every ancestor ScrollPanel (and every render transform, see "Render effects") before screen conversion,
 including ancestors separated by PageHost. Tree/Grid delegate anchors use that same mapping.
 

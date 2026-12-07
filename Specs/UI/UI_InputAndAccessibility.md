@@ -1303,7 +1303,8 @@ never saw.
   refused, and the lift is the press's ordinary release, when the pressed control (the one holding the capture, or the
   child a `ScrollPanel` forwards the press to) declares its press a held gesture: a `Slider` set or dragged at the press
   (track or thumb), a `Splitter` drag, a `ColorPicker` drag, a scrollbar thumb drag (`ScrollPanel`, `Grid`, `Tree`,
-  `RichTextEditor`, a `ComboBox` list), a `Grid` column resize or reorder drag, and a `TextField`'s password reveal
+  `RichTextEditor`, a `ComboBox` list), a `Grid` column resize or reorder drag, a started touch or pen pan of a
+  `ScrollPanel`, `Grid` or `Tree` ([scrolling feel](#scrolling-feel)), and a `TextField`'s password reveal
   button held by a pointer (a key holding it refuses nothing). Text content (`TextField`, `RichTextEditor`), buttons and other presses keep the long press; an application's
   own control cannot declare a held gesture, so it keeps it too. Nothing happens while the contact is held, so holding a
   thumb still and then dragging is an ordinary drag.
@@ -1320,6 +1321,71 @@ handled (`DispatchPointer` returns false). A `Cancel` that names no contact (the
 its capture) ends the mouse's and the primary contact's gesture only; a live secondary contact's gesture goes on.
 Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
 `pointerContactMessages` the pointer messages it handled as contacts.
+
+### Scrolling feel
+
+How a scroller moves under the wheel, a touchpad, a finger and a pen (plan item W5.7). One private helper
+(`src/Controls/DxUi.ScrollMotion.h`) holds it for `ScrollPanel`, `Grid`, `Tree` and the wheel of `RichTextEditor`; the
+scroller keeps its own content arithmetic and reads the helper's offset at each frame. Offsets are DIP in `double` inside
+the helper, `Grid` and `Tree` (content beyond 2^24 DIP keeps every pixel; only the on-screen difference between a row's
+offset and the scroll is narrowed to `float`); the public `float` accessors stay, and `GridVisibleWorkMetrics::verticalScrollOffsetDip`
+reports the `double` offset.
+
+- **Wheel notch.** A whole multiple of `WHEEL_DELTA` is a notch: it moves the scroller's target by the user's wheel lines
+  (`SPI_GETWHEELSCROLLLINES`, W1.2; one screen at a time scrolls the rows the viewport shows) times the line (a `Grid` or
+  `Tree` row, 1/3 of a `ScrollPanel`'s scroll step, 16 DIP in a `RichTextEditor`), and a `SpringSpatial` motion
+  (response 0.45 s, damping 0.78) carries the offset there. Notches in flight accumulate on the target; the spring keeps its
+  value and velocity continuous when retargeted, and a notch during a fling or a bounce continues from that motion's value
+  and velocity. The wheel never overscrolls: the target is clamped to `[0, maximum]`, and at an edge the wheel is not
+  handled, so an enclosing scroller may take it.
+- **Fraction of a notch.** Any other delta (a precision touchpad, a high-resolution wheel) moves the offset at once by
+  exactly `-delta / WHEEL_DELTA * lines * line`, so a run of fractions sums to the distance of their total to within float
+  rounding; during a notch's spring it shifts the whole motion (drawn value and target) by that distance.
+- **Grid by pixel.** `Grid` scrolls by pixel under the wheel and a pan; an offset they placed is kept as it is through a
+  resize, a refresh or a fling. Keys, the scroll bar's track and the application still land on a row boundary, and a key
+  that moves the focus brings the focused row fully into view. A key or a thumb drag moves at once and stops any motion.
+- **Touch and pen pan.** A primary touch contact, or a pen without its barrel button and not inverted, pressed in a
+  scroller that can scroll is a pending pan. `ScrollPanel` dispatches the press to its child as before; `Grid` and `Tree`
+  defer the press of a contact on a row to its release (a tap replays it there, a double tap as a double-click), so a pan
+  selects nothing. Once the contact has moved more than 8 DIP (the long press's tolerance) along an axis the scroller can
+  scroll, the scroller takes the gesture: the child that was pressed is told it lost its capture (`OnCaptureLost`, no
+  click), the scroller captures the pointer, and the content follows the contact exactly from that point (no jump). A pan
+  keeps to the axis it started on. Once a pan has started there is no long press: the moved contact is never a hold, and
+  the scroller declares its started pan a held gesture besides. A pan still within its slop is not one. A
+  still contact on scrollable content with no held-gesture child still gets the long press. A second contact during a pan
+  is ignored (no pinch). The mouse never pans; a wheel during a pan moves the offset at once.
+- **Children that keep their drag.** The scroller asks one private query (`Detail::ControlKeepsDragAlong`) before it takes
+  a gesture; a child that answers yes keeps the drag: a `Slider` along its own orientation, a `Splitter` along its axis
+  (a horizontal splitter drags vertically), a `Grid`, `Tree`, `ScrollPanel` or `RichTextEditor` that can scroll along that
+  axis itself, and for a pen any `TextField`, `RichTextEditor` or `ComboBox` (a pen drag selects text). A scroll bar thumb
+  drag in progress (`ScrollPanel`) is never taken.
+- **Fling.** At the contact's release the velocity is the least-squares slope of the pan's samples within the last 100 ms
+  (at most 8, the release instant included), on the pointer's own sample times (`PointerDetails::timeUs`). A release slower
+  than 50 DIP/s does not fling; a faster one is limited to 8000 DIP/s and decays exponentially:
+  `x(t) = x0 + v0 * tau * (1 - e^(-t / tau))`, `tau = 0.325 s`, until the speed falls to 10 DIP/s
+  (`t_end = tau * ln(|v0| / 10)`). A fling that reaches an edge ends there; when the scroller shows a rubber band it bounces:
+  a `SpringSpatial` motion from the edge, launched with the speed the fling had there, back to the edge.
+- **Rubber band.** Only along an axis that can scroll, and only under a pan or a fling's bounce, the overscroll `o` past an
+  edge is drawn as `b(o) = o * c * D / (|o| * c + D)` with `c = 0.55` and `D` the viewport's dimension. It is invertible
+  (`o = b * D / (c * (D - |b|))`), so the pan keeps its raw position: a reversal moves the content at once with no dead
+  travel, and a pan that starts during a bounce continues from it. At the release an overscroll springs back to the edge
+  with `SpringSpatial`.
+- **Reduced motion.** A notch moves at once, a release stops where it is (no fling), a pan never overscrolls, and any motion
+  in flight lands at its next frame.
+- **Frames.** Only a wheel spring, a fling or a bounce asks for frames; at rest a scroller asks for none. `Grid` and `Tree`
+  ask through their tagged motion (held while unseen, W3.4); `ScrollPanel` and `RichTextEditor` through
+  `RequestAnimation`. A control removed, hidden or moved to another host mid-motion is not ticked there again; its motion
+  lands when it is next ticked or touched.
+- **Edge fades.** `Grid` and `Tree` (with its own background) paint a fade of `ThemePalette::scrollEdgeFadeDip` (16 DIP; 0,
+  none, in High Contrast) at the viewport's top and bottom over content scrolled past them, in their background colour, in 8
+  solid bands from 0.85 opacity at the edge. A fade grows with the distance scrolled past its edge, full past its depth.
+- **Popups.** `ComboBox` lists and menu popups keep their position models (a whole item; a menu's offset); they share only
+  the wheel's notch accumulation (fractions add up to a notch) and scroll the user's wheel lines of items per notch.
+  `TextField`'s multiline wheel already accumulates notches with the user's lines.
+
+`PointerDetails::timeUs` is the event's sample time in microseconds on the pointer clock (`QueryPerformanceCounter`): a
+window host reads it from `POINTER_INFO::PerformanceCount`, else `dwTime`, and stamps a mouse message or an event without one
+at dispatch; an embedded application may pass its own (`0` lets the host stamp it). Only the release velocity reads it.
 
 ### Pointer hit result
 

@@ -73,6 +73,13 @@ inline void Require(bool condition, const char* message)
     }
 }
 
+// A wheel notch animates to where it leads (W5.7, "Scrolling feel"): a test that reads where the wheel took a scroller lands
+// that motion first, as the frames that follow would, by ticking the control well past any settle instant.
+template <class ScrollingControl> inline void SettleScrollMotionForTest(DxUi::ControlHost& host, ScrollingControl& control)
+{
+    static_cast<void>(control.Tick(host, host.GetAnimationTickMs() + 60'000u));
+}
+
 // Gives the process a lines-per-notch setting through the test seam, never the real system setting, and applies it as a
 // real change arrives: a window host receives WM_SETTINGCHANGE. Nullopt returns to the user's setting.
 inline void ApplyWheelScrollLinesForTest(DxUi::WindowHost& host, std::optional<UINT> lines)

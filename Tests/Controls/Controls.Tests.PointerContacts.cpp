@@ -254,6 +254,7 @@ void TestPointerContactsFx9NativeTouchDragLeavesNoMessageToWindows()
     auto* const grid = dynamic_cast<DxUi::Grid*>(static_cast<DxUi::Panel*>(host.GetRoot())->GetLogicalChild(0u));
     Require(grid != nullptr, "FX9's first control is its Grid");
     Require(! grid->GetPrimarySelectedRow().has_value(), "FX9 starts with no Grid row selected");
+    const double offsetBefore = grid->GetVisibleWorkMetrics().verticalScrollOffsetDip;
 
     size_t leftToApplication = 0u;
     window.SetApplicationMessageHandler([&leftToApplication](UINT message, WPARAM, LPARAM, LRESULT&)
@@ -321,7 +322,9 @@ void TestPointerContactsFx9NativeTouchDragLeavesNoMessageToWindows()
     Require(delta.frame.pointerContactMessages == pointerEntries, ("the host counts each pointer message the window received: " + counts).c_str());
     Require(leftToApplication == 0u, "none is left to the window's application handler or DefWindowProc");
     Require(delta.frame.promotedMouseMessages == 0u, "secondary: no promoted mouse message reached the host");
-    Require(grid->GetPrimarySelectedRow().has_value(), "and the Grid received the contact's press");
+    // W5.7: a contact that travels past 8 DIP pans the Grid and selects no row; the pan is the Grid receiving the contact.
+    Require(std::abs(grid->GetVisibleWorkMetrics().verticalScrollOffsetDip - (offsetBefore - 50.0)) <= 1.0 && ! grid->GetPrimarySelectedRow().has_value(),
+            "and the Grid received the contact: its 60 DIP drag panned the Grid 50 DIP (past the 10 DIP takeover, within a pixel) and selected nothing");
     Require(DxUi::PointerContactAccess::TrackedContacts(host) == 0u, "the contact is forgotten once it leaves");
     window.SetApplicationMessageHandler(nullptr);
 }

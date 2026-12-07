@@ -5,6 +5,7 @@
 #include "Controls.Tests.FrameSchedule.h"
 #include "Controls.Tests.HostControlRegressions.h"
 #include "Controls.Tests.MotionValue.h"
+#include "Controls.Tests.ScrollMotion.h"
 #include "Controls.Tests.UnseenMotion.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support.Tests.PerformanceCapture.h"
@@ -1891,6 +1892,23 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestMotionRestartRetargetUnlandedAndSampleUnlanded);
     DXUI_RUN_TEST(TestMotionSequencePlayOnMovingValue);
     DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
+    DXUI_RUN_TEST(TestScrollWheelNotchesAccumulateAndRetargetWithContinuousVelocity);
+    DXUI_RUN_TEST(TestScrollFractionalWheelDeltasMoveByTheirSum);
+    DXUI_RUN_TEST(TestScrollReleaseVelocityIsTheLeastSquaresSlope);
+    DXUI_RUN_TEST(TestScrollFlingDecaysAndStops);
+    DXUI_RUN_TEST(TestScrollFlingStopsAtAnEdgeOrBounces);
+    DXUI_RUN_TEST(TestScrollRubberBandIsInvertibleAndReversalMovesAtOnce);
+    DXUI_RUN_TEST(TestScrollMotionUnderReducedMotion);
+    DXUI_RUN_TEST(TestScrollWheelDuringFlingContinuesFromItsMotion);
+    DXUI_RUN_TEST(TestScrollMotionAsksNothingAtRest);
+    DXUI_RUN_TEST(TestScrollWheelNotchesAccumulator);
+    DXUI_RUN_TEST(TestScrollFeelPanelPanCancelsTheChildPress);
+    DXUI_RUN_TEST(TestScrollFeelVerticalSliderKeepsItsDrag);
+    DXUI_RUN_TEST(TestScrollFeelPenPansAndNeitherABarrelPenNorTheMouseDoes);
+    DXUI_RUN_TEST(TestScrollFeelHostStampsTheContactTime);
+    DXUI_RUN_TEST(TestScrollFeelFlingSurvivesTheScrollerLeaving);
+    DXUI_RUN_TEST(TestScrollFeelEdgeFadeIsAThemeToken);
+    DXUI_RUN_TEST(TestScrollFeelMenuNotchesCarryTheirRemainder);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);

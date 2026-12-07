@@ -1,0 +1,22 @@
+#pragma once
+// Scrolling feel (performance and motion plan W5.7): the private scroll motion (src/Controls/DxUi.ScrollMotion.h) and the
+// motion core's scrolling primitives on an injected clock. Run in the Animation suite.
+
+void TestScrollWheelNotchesAccumulateAndRetargetWithContinuousVelocity();
+void TestScrollFractionalWheelDeltasMoveByTheirSum();
+void TestScrollReleaseVelocityIsTheLeastSquaresSlope();
+void TestScrollFlingDecaysAndStops();
+void TestScrollFlingStopsAtAnEdgeOrBounces();
+void TestScrollRubberBandIsInvertibleAndReversalMovesAtOnce();
+void TestScrollMotionUnderReducedMotion();
+void TestScrollWheelDuringFlingContinuesFromItsMotion();
+void TestScrollMotionAsksNothingAtRest();
+void TestScrollWheelNotchesAccumulator();
+// Control level (Controls.Tests.ScrollFeel.cpp).
+void TestScrollFeelPanelPanCancelsTheChildPress();
+void TestScrollFeelVerticalSliderKeepsItsDrag();
+void TestScrollFeelPenPansAndNeitherABarrelPenNorTheMouseDoes();
+void TestScrollFeelHostStampsTheContactTime();
+void TestScrollFeelFlingSurvivesTheScrollerLeaving();
+void TestScrollFeelEdgeFadeIsAThemeToken();
+void TestScrollFeelMenuNotchesCarryTheirRemainder();

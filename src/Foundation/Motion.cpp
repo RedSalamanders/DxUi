@@ -406,6 +406,83 @@ double SpringSettleSeconds(double omega, double zeta, double x0, double v0, doub
     return start > epsilon ? LastCrossing(spring, 0.0, upper, epsilon) : 0.0;
 }
 
+// ---- Scrolling primitives (W5.7) -----------------------------------------------------------------------------------
+
+DecaySample EvaluateDecay(double x0, double v0, double tauSeconds, double tSeconds) noexcept
+{
+    if (! (tauSeconds > 0.0) || ! (tSeconds > 0.0))
+        return DecaySample{x0, tauSeconds > 0.0 ? v0 : 0.0};
+    const double fade = std::exp(-tSeconds / tauSeconds);
+    // -expm1 keeps 1 - e^(-t/tau) exact for a short time, where a subtraction would lose its digits.
+    return DecaySample{x0 + (v0 * tauSeconds * -std::expm1(-tSeconds / tauSeconds)), v0 * fade};
+}
+
+double DecayStopSeconds(double v0, double tauSeconds, double stopVelocity) noexcept
+{
+    const double speed = std::fabs(v0);
+    if (! std::isfinite(speed) || ! std::isfinite(tauSeconds) || ! (tauSeconds > 0.0) || ! (stopVelocity > 0.0) || speed <= stopVelocity)
+        return 0.0;
+    return tauSeconds * std::log(speed / stopVelocity);
+}
+
+double DecayReachSeconds(double x0, double v0, double tauSeconds, double position) noexcept
+{
+    const double distance = position - x0;
+    if (distance == 0.0)
+        return 0.0;
+    const double reach = v0 * tauSeconds; // the decay's whole travel
+    if (! std::isfinite(distance) || ! std::isfinite(reach) || ! (tauSeconds > 0.0) || reach == 0.0)
+        return std::numeric_limits<double>::infinity();
+    const double fraction = distance / reach; // in (0, 1) when it is reached
+    if (! (fraction > 0.0) || fraction >= 1.0)
+        return std::numeric_limits<double>::infinity();
+    return -tauSeconds * std::log1p(-fraction);
+}
+
+double RubberBand(double overscroll, double dimension, double coefficient) noexcept
+{
+    if (! (dimension > 0.0) || ! (coefficient > 0.0) || ! std::isfinite(overscroll))
+        return 0.0;
+    return overscroll * coefficient * dimension / ((std::fabs(overscroll) * coefficient) + dimension);
+}
+
+double RubberBandInverse(double displayed, double dimension, double coefficient) noexcept
+{
+    if (! (dimension > 0.0) || ! (coefficient > 0.0) || ! std::isfinite(displayed))
+        return 0.0;
+    // |b| < D: a displayed overscroll at or past the asymptote is taken just inside it.
+    const double magnitude  = (std::min)(std::fabs(displayed), dimension * (1.0 - 1e-9));
+    const double overscroll = magnitude * dimension / (coefficient * (dimension - magnitude));
+    return displayed < 0.0 ? -overscroll : overscroll;
+}
+
+double LeastSquaresVelocity(const uint64_t* timesUs, const double* values, size_t count) noexcept
+{
+    if (! timesUs || ! values || count < 2u)
+        return 0.0;
+    double meanT = 0.0;
+    double meanX = 0.0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        meanT += static_cast<double>(timesUs[i] - timesUs[0]) * 1e-6;
+        meanX += values[i] - values[0];
+    }
+    meanT /= static_cast<double>(count);
+    meanX /= static_cast<double>(count);
+    double covariance = 0.0;
+    double variance   = 0.0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const double t = (static_cast<double>(timesUs[i] - timesUs[0]) * 1e-6) - meanT;
+        covariance += t * ((values[i] - values[0]) - meanX);
+        variance += t * t;
+    }
+    if (! (variance > 0.0))
+        return 0.0;
+    const double slope = covariance / variance;
+    return std::isfinite(slope) ? slope : 0.0;
+}
+
 // ---- MotionValue ----------------------------------------------------------------------------------------------------
 
 void MotionValue::Snap(float value) noexcept
@@ -592,6 +669,20 @@ void MotionValue::Restart(float target, uint64_t nowUs, const MotionPolicy& poli
     _v0     = state.velocity;
     _flags  = static_cast<uint8_t>(kRestarted | (fromTimed ? kFromTimed : uint8_t{0u}));
     _mode   = spec.IsSpring() ? Mode::Spring : Mode::Timed;
+}
+
+void MotionValue::Launch(float from, float velocity, float target, uint64_t nowUs, const MotionPolicy& policy, MotionToken token) noexcept
+{
+    _token = static_cast<uint16_t>(token);
+    if (! policy.ShouldAnimate() || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target))
+    {
+        Snap(target);
+        return;
+    }
+    // A fresh motion: no earlier change at this instant is kept (the caller hands over a state of its own).
+    _mode  = Mode::Rest;
+    _flags = 0u;
+    Continue(target, nowUs, MotionSample{from, velocity}, GetMotionSpec(token), false);
 }
 
 void MotionValue::Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy) noexcept

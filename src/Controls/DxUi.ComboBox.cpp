@@ -3,6 +3,7 @@
 #endif
 
 #include "DxUi.Internal.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.TextEditHistory.h"
 
 #include <algorithm>
@@ -1179,11 +1180,19 @@ bool ComboBox::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelD
         return false;
     }
 
-    const int deltaItems = wheelDelta > 0.0f ? -1 : (wheelDelta < 0.0f ? 1 : 0);
-    if (deltaItems != 0)
+    // W5.7: the wheel's notches accumulate as in every scroller (a precision touchpad's fractions add up to a notch), and a
+    // notch scrolls the user's wheel lines in items (one screen at a time: the items the list shows). The list's position
+    // stays a whole item (left to W10.1).
+    const int notches = Detail::TakeWheelNotches(_popupWheelRemainder, wheelDelta);
+    if (notches != 0)
     {
-        ScrollPopupBy(deltaItems, &host);
-        Invalidate(host);
+        const size_t lines  = ResolveWheelScrollLineCount((std::max<size_t>)(1u, GetPopupVisibleItemCount()));
+        const int64_t items = -static_cast<int64_t>(notches) * static_cast<int64_t>((std::min<size_t>)(lines, 1'000'000u));
+        if (items != 0)
+        {
+            ScrollPopupBy(static_cast<int>((std::clamp<int64_t>)(items, -1'000'000, 1'000'000)), &host);
+            Invalidate(host);
+        }
     }
     return true;
 }
@@ -2457,7 +2466,8 @@ void ComboBox::OpenPopup(ControlHost& host) noexcept
     }
 
     RebuildPopupItems(&host);
-    _open = true;
+    _open                = true;
+    _popupWheelRemainder = 0.0f;
     // W4.10: the open popup makes the painted reach unbounded (GetPaintOverhang): the panels above extend again.
     PaintExtentAccess::ExtentChanged(*this);
     NoteHitTestChange(*this, HitRevisionSite::ComboBoxOpen); // the open popup covers what lies below it

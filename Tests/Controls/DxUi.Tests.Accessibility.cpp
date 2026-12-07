@@ -7441,6 +7441,7 @@ void TestAccessibilityPointHitsFollowAWheelScroll()
 
     const POINT wheelPoint = window.Host().DipPointToScreenPoint(D2D1::Point2F(100.0f, 60.0f));
     static_cast<void>(SendMessageW(window.Hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-2 * WHEEL_DELTA)), MAKELPARAM(wheelPoint.x, wheelPoint.y)));
+    SettleScrollMotionForTest(window.Host(), *scroll); // a notch animates (W5.7): land it as the following frames would
     const float offset = scroll->GetScrollOffset();
     Require(offset >= 60.0f, "the wheel scrolls the panel far enough to bring the lower button up");
     Require(nameAt(24.0f, 130.0f - offset) == L"Lower", "after the scroll the point finds the button that moved under it");
@@ -10183,6 +10184,7 @@ void TestTreeBadgeStatusUpdatesReachSubscribedClientWithoutStructureChange()
     Require(test.tree->GetSelectedItemId() == 2u && test.tree->GetFocusedItemId() == 2u, "the test starts with a stable selected and focused row");
     Require(test.tree->OnMouseWheel(test.window.Host(), D2D1::Point2F(40.0f, 40.0f), -static_cast<float>(WHEEL_DELTA), 0u),
             "the test scrolls the Tree before changing a badge");
+    SettleScrollMotionForTest(test.window.Host(), *test.tree); // a notch animates (W5.7): land it as the following frames would
     const size_t firstVisibleBefore = test.tree->GetFirstVisibleItemIndex();
     Require(firstVisibleBefore > 0u, "the test starts with a nonzero Tree viewport offset");
 

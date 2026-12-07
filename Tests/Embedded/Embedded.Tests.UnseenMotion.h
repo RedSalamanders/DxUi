@@ -332,7 +332,9 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
     static_cast<void>(view.Advance(6'000u));
     static_cast<void>(view.Advance(6'016u));
     view.Frame();
-    Wheel(view, -360.0f);
+    // Not a whole number of notches, so the Tree scrolls at once (W5.7) and its scroll asks for no frames of its own: the frames
+    // counted below are the chevron's alone.
+    Wheel(view, -359.0f);
     view.Frame();
     Check(tree->GetFirstVisibleItemIndex() > 0u, "the rows scrolled");
     {
@@ -347,7 +349,7 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
         Check(out.Delta().frame.tickCalls <= 1u, "at most the tick that finds it gone");
     }
     // Scrolled back while it still turns: the paint that shows it asks for its ticks again.
-    Wheel(view, 1'200.0f);
+    Wheel(view, 1'199.0f); // at once, as above
     view.Frame();
     Check(tree->GetFirstVisibleItemIndex() == 0u, "the rows scrolled back");
     Check(view.View().GetAnimationRequest().kind != Kind::None, "W3.4: the paint that shows the turning chevron asks for frames again");

@@ -6,6 +6,7 @@
 
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
+#include "DxUi.ScrollMotion.h"
 #include "Support/Diagnostics.h"
 
 #include <algorithm>
@@ -116,6 +117,21 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     }
 
     return text;
+}
+
+[[nodiscard]] double ClampScroll(double value, double extent) noexcept
+{
+    if (! std::isfinite(value) || ! std::isfinite(extent) || extent <= 0.0)
+    {
+        return 0.0;
+    }
+
+    return std::clamp(value, 0.0, extent);
+}
+
+[[nodiscard]] double SanitizeNonNegative(double value) noexcept
+{
+    return (std::isfinite(value) && value > 0.0) ? value : 0.0;
 }
 
 [[nodiscard]] float ClampScroll(float value, float extent) noexcept
@@ -845,7 +861,7 @@ struct GroupLayoutView
 
 // std::lower_bound and std::upper_bound as the standard library performs them, over the visible ordinals [0, count) by each
 // one's top: the probes and the answer are those of the same search over the listed visible rows, whatever the floats do.
-template <typename TopOf> [[nodiscard]] size_t LowerBoundOrdinal(size_t count, float value, const TopOf& topOf) noexcept
+template <typename TopOf> [[nodiscard]] size_t LowerBoundOrdinal(size_t count, double value, const TopOf& topOf) noexcept
 {
     size_t first = 0u;
     while (count > 0u)
@@ -865,7 +881,7 @@ template <typename TopOf> [[nodiscard]] size_t LowerBoundOrdinal(size_t count, f
     return first;
 }
 
-template <typename TopOf> [[nodiscard]] size_t UpperBoundOrdinal(size_t count, float value, const TopOf& topOf) noexcept
+template <typename TopOf> [[nodiscard]] size_t UpperBoundOrdinal(size_t count, double value, const TopOf& topOf) noexcept
 {
     size_t first = 0u;
     while (count > 0u)
@@ -2417,9 +2433,10 @@ GridVisibleWorkMetrics Grid::GetVisibleWorkMetrics() const
             }
         }
     }
-    metrics.verticalScrollDip    = _verticalScrollDip;
-    metrics.horizontalScrollDip  = _horizontalScrollDip;
-    metrics.hasVerticalScrollbar = GetVerticalScrollableExtent() > 0.0f;
+    metrics.verticalScrollDip       = static_cast<float>(_verticalScrollDip);
+    metrics.verticalScrollOffsetDip = _verticalScrollDip;
+    metrics.horizontalScrollDip     = _horizontalScrollDip;
+    metrics.hasVerticalScrollbar    = GetVerticalScrollableExtent() > 0.0;
     if (! guard.IsCurrent())
     {
         return {};
@@ -2478,7 +2495,7 @@ GridCellLayoutMetrics Grid::GetCellLayoutMetrics(const ControlHost& host, size_t
     {
         return metrics;
     }
-    const float rowTopDip                    = bodyRect.top + GetRowTopDip(groups, rowIndex) - _verticalScrollDip;
+    const float rowTopDip                    = bodyRect.top + static_cast<float>(GetRowTopDip(groups, rowIndex) - _verticalScrollDip);
     const D2D1_RECT_F cellRect               = D2D1::RectF(cellLeft, rowTopDip, cellLeft + _columnWidths[columnIndex], rowTopDip + _rowHeightDip);
     const GridColumnDesc* const cachedColumn = ResolveColumnDesc(columnIndex);
     if (! guard.IsCurrent() || ! cachedColumn)
@@ -2665,15 +2682,15 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
         {
             return;
         }
-        const float viewportHeight = std::max(0.0f, contentRect.bottom - contentRect.top);
-        const float rowTop         = GetRowTopDip(groups, rowIndex);
-        const float rowBottom      = rowTop + _rowHeightDip;
-        const float scrollBefore   = _verticalScrollDip;
+        const double viewportHeight = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+        const double rowTop         = GetRowTopDip(groups, rowIndex);
+        const double rowBottom      = rowTop + static_cast<double>(_rowHeightDip);
+        const double scrollBefore   = _verticalScrollDip;
         if (rowTop < _verticalScrollDip)
         {
             _verticalScrollDip = rowTop;
         }
-        else if (viewportHeight > 0.0f && rowBottom > (_verticalScrollDip + viewportHeight))
+        else if (viewportHeight > 0.0 && rowBottom > (_verticalScrollDip + viewportHeight))
         {
             _verticalScrollDip = rowBottom - viewportHeight;
         }
@@ -3090,7 +3107,7 @@ std::optional<D2D1_RECT_F> Grid::GetVisibleCellRect(size_t rowIndex, size_t colu
     {
         return std::nullopt;
     }
-    const float rowTopDip = bodyRect.top + GetRowTopDip(groups, rowIndex) - _verticalScrollDip;
+    const float rowTopDip = bodyRect.top + static_cast<float>(GetRowTopDip(groups, rowIndex) - _verticalScrollDip);
     const D2D1_RECT_F clippedRect =
         ClipRectToRect(D2D1::RectF(cellLeft, rowTopDip, cellLeft + _columnWidths[columnIndex], rowTopDip + _rowHeightDip), bodyRect);
     if (! IsNonEmptyRect(clippedRect))
@@ -5075,6 +5092,16 @@ void Grid::Paint(ControlHost& host) const
                 }
             }
         }
+        if (theme.scrollEdgeFadeDip > 0.0f)
+        {
+            // W5.7: the edges fade over rows scrolled past them (the theme's depth; none in High Contrast).
+            const double fadeExtent = GetVerticalScrollableExtent();
+            if (! guard.IsCurrent())
+            {
+                return;
+            }
+            Detail::PaintScrollEdgeFades(host, bodyRect, theme.surfaceBackground, theme.scrollEdgeFadeDip, _verticalScrollDip, fadeExtent);
+        }
         dc->PopAxisAlignedClip();
         popBodyClip.release();
 
@@ -5207,6 +5234,13 @@ void Grid::DebugSetScrollOffsets(float verticalScrollDip, float horizontalScroll
     _horizontalScrollDip = horizontalScrollDip;
     ClampScrollOffsets();
 }
+
+void Grid::DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept
+{
+    // A pixel offset, kept as given (no row normalization), so tests can place a far row exactly.
+    _verticalScrollDip = verticalScrollDip;
+    ClampScrollOffsets(false);
+}
 #endif
 
 void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
@@ -5216,6 +5250,8 @@ void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     settleTickMs = 0u;
     if (host.GetTheme().reducedMotion)
         return;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+        settleTickMs = (std::max)(settleTickMs, (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u);
     if (_verticalScrollbarAnimation.active)
         settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
     if (_horizontalScrollbarAnimation.active)
@@ -5227,6 +5263,20 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     const Failure::Scope outerFailureScope;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const GridModelQueryGuard guard(*this, lifetime, _model);
+    bool scrollMoving = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // W5.7: the wheel spring, the fling and the bounce. An offset something else set lands the motion first.
+        SyncScrollMotion();
+        if (! guard.IsCurrent() || ! _scrollFeel)
+            return false;
+        const uint64_t nowUs = nowTickMs * 1'000u;
+        _scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+        ApplyScrollMotion(host, nowUs);
+        if (! guard.IsCurrent())
+            return false;
+        scrollMoving = _scrollFeel && _scrollFeel->vertical.IsMoving();
+    }
     if (host.GetTheme().reducedMotion)
     {
         return false;
@@ -5246,7 +5296,8 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         return false;
     }
-    const bool ticking = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    const bool ticking   = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    const bool needsTick = ticking || scrollMoving;
     // Spinners, busy headers and the sort glyph loop; the scrollbars are transitions (StateMotion, W3.4).
     _motionLooping = headerBusy || animatedVisibleCells || sortGlyphAnimating;
     // Spinners, busy headers, the sort glyph and scrollbar transitions paint from the tick time. A sort glyph that
@@ -5260,7 +5311,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         // A settled glyph paints like the resting sort column, so ticks other animations drive stop repainting it.
         _sortGlyphTransition.active = false;
     }
-    return ticking;
+    return needsTick;
 }
 
 bool Grid::HasAnimatedVisibleCells() const
@@ -5571,6 +5622,10 @@ GridCellLayoutMetrics Grid::ComputeCellLayoutMetrics(const ControlHost& host,
 bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
 {
     const Failure::Scope outerFailureScope;
+    if (ContinueScrollPan(host, point))
+    {
+        return true;
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
@@ -5624,17 +5679,17 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         {
             return true;
         }
-        const float available   = std::max(0.0f, (track.bottom - track.top) - (thumb.bottom - thumb.top));
-        const float scrollStart = _verticalScrollDip;
+        const float available    = std::max(0.0f, (track.bottom - track.top) - (thumb.bottom - thumb.top));
+        const double scrollStart = _verticalScrollDip;
         if (available > 0.0f)
         {
             const float thumbTop = std::clamp(point.y - _dragThumbOffsetDip, track.top, track.bottom - (thumb.bottom - thumb.top));
-            const float extent   = GetVerticalScrollableExtent();
+            const double extent  = GetVerticalScrollableExtent();
             if (! guard.IsCurrent())
             {
                 return true;
             }
-            _verticalScrollDip = ((thumbTop - track.top) / available) * extent;
+            _verticalScrollDip = (static_cast<double>(thumbTop - track.top) / static_cast<double>(available)) * extent;
             ClampScrollOffsets(false);
         }
         UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = true});
@@ -5837,6 +5892,10 @@ bool Grid::OnMouseLeave(ControlHost& host)
 bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    if (ArmScrollPan(host, point, rightButton, modifiers))
+    {
+        return true; // a touch or pen press on the body: a tap at its release, or a pan
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     GridModelQueryGuard guard(*this, lifetime, model);
@@ -6061,13 +6120,13 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                 {
                     const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
                     const float viewportDip       = std::max(1.0f, contentRect.bottom - contentRect.top);
-                    const float extent            = SanitizeNonNegative(GetVerticalScrollableExtent());
+                    const float extent            = static_cast<float>(SanitizeNonNegative(GetVerticalScrollableExtent()));
                     if (! guard.IsCurrent())
                     {
                         return true;
                     }
-                    const float pageStep    = ComputeScrollbarPageStepDip(hit.rectDip, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent);
-                    const float scrollStart = _verticalScrollDip;
+                    const float pageStep     = ComputeScrollbarPageStepDip(hit.rectDip, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent);
+                    const double scrollStart = _verticalScrollDip;
                     _verticalScrollDip += (point.y < thumb.top) ? -pageStep : pageStep;
                     ClampScrollOffsets();
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = false});
@@ -6121,6 +6180,8 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 
 void Grid::OnCaptureLost(ControlHost& host)
 {
+    // A cancelled contact: no tap, and a pan springs back from any overscroll without a fling.
+    static_cast<void>(FinishScrollPan(host, false));
     const bool hadDrag = _pointerGesture.IsActive();
     CancelPointerGesture();
     UpdateScrollbarHotState(HitInfo{});
@@ -6138,6 +6199,12 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
     if (rightButton)
     {
         return OnMouseDown(host, point, rightButton, modifiers);
+    }
+    if (ArmScrollPan(host, point, rightButton, modifiers))
+    {
+        if (_scrollFeel)
+            _scrollFeel->pan.doubleClick = true; // a double tap replays as one
+        return true;
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
@@ -6337,9 +6404,34 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
     return true;
 }
 
-bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
+bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    if (! rightButton && _scrollFeel && _scrollFeel->pan.state != Detail::ScrollPan::State::None)
+    {
+        const D2D1_POINT_2F pressPoint{_scrollFeel->pan.originX, _scrollFeel->pan.originY};
+        const UINT pressModifiers            = _scrollFeel->pan.pressModifiers;
+        const bool pressWasDoubleClick       = _scrollFeel->pan.doubleClick;
+        const std::weak_ptr<int> tapLifetime = GetLifetimeToken();
+        const int finished                   = FinishScrollPan(host, true);
+        if (finished == 1)
+        {
+            return true; // the pan ended: a fling, a bounce or rest; nothing was pressed
+        }
+        if (finished == 2)
+        {
+            // A tap: its press, deferred until now, is replayed at its own point and keys, then released as any press.
+            _replayingTapPress = true;
+            static_cast<void>(pressWasDoubleClick ? OnMouseDoubleClick(host, pressPoint, false, pressModifiers)
+                                                  : OnMouseDown(host, pressPoint, false, pressModifiers));
+            if (tapLifetime.expired())
+            {
+                return true;
+            }
+            _replayingTapPress = false;
+        }
+    }
+    static_cast<void>(modifiers);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
@@ -6369,7 +6461,8 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     SyncScrollbarAnimation(host);
     if (hadThumbDrag)
     {
-        const float verticalStart = _verticalScrollDip, horizontalStart = _horizontalScrollDip;
+        const double verticalStart  = _verticalScrollDip;
+        const float horizontalStart = _horizontalScrollDip;
         ClampScrollOffsets();
         if (! guard.IsCurrent())
         {
@@ -6465,8 +6558,8 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
     const Failure::Scope outerFailureScope;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const GridModelQueryGuard guard(*this, lifetime, _model);
-    const float extent = GetVerticalScrollableExtent();
-    if (! guard.IsCurrent() || extent <= 0.0f)
+    const double extent = GetVerticalScrollableExtent();
+    if (! guard.IsCurrent() || extent <= 0.0)
     {
         return false;
     }
@@ -6477,29 +6570,40 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
         return false;
     }
     const float rowHeightDip = std::max(1.0f, _rowHeightDip);
-    const size_t pageRows    = std::max<size_t>(1u, static_cast<size_t>(std::floor(std::max(0.0f, viewport.bottom - viewport.top) / rowHeightDip)));
-    const float lines        = static_cast<float>(ResolveWheelScrollLineCount(pageRows));
-
-    // An offset the wheel did not draw (keys, the scrollbar, a reveal, a model or size change) restarts the wheel from it.
-    if (! _wheelTargetScrollDip || _verticalScrollDip != _wheelDrawnScrollDip)
+    const float viewportDip  = std::max(0.0f, viewport.bottom - viewport.top);
+    const size_t pageRows    = std::max<size_t>(1u, static_cast<size_t>(std::floor(viewportDip / rowHeightDip)));
+    const size_t lines       = ResolveWheelScrollLineCount(pageRows);
+    if (lines == 0u)
     {
-        _wheelTargetScrollDip = _verticalScrollDip;
-    }
-    const float target = std::clamp(*_wheelTargetScrollDip - (wheelDelta / WHEEL_DELTA) * (rowHeightDip * lines), 0.0f, extent);
-    if (std::fabs(target - *_wheelTargetScrollDip) <= kVisibleBoundaryEpsilonDip)
-    {
-        // At either end, or a setting of no lines: an enclosing scroller may take the wheel.
         return false;
     }
-    _wheelTargetScrollDip = target;
 
-    // The row boundary nearest to the target is drawn: the normalization floors, so start half a row further.
-    // W5.7 replaces this row snapping with pixel scrolling.
-    const float beforeScrollDip = _verticalScrollDip;
-    _verticalScrollDip          = target + (rowHeightDip * 0.5f);
-    ClampScrollOffsets();
-    _wheelDrawnScrollDip = _verticalScrollDip;
-    if (std::fabs(_verticalScrollDip - beforeScrollDip) > kVisibleBoundaryEpsilonDip)
+    // W5.7: the grid scrolls by pixel. A notch retargets the spring toward the accumulated target (the system's lines of rows);
+    // a fraction of a notch (a precision touchpad) moves at once by exactly its distance. At either end nothing moves, and an
+    // enclosing scroller may take the wheel.
+    Detail::ScrollFeel& feel = Detail::EnsureScrollFeel(_scrollFeel);
+    Detail::SyncScrollAxis(feel.vertical, feel.verticalDrawn, _verticalScrollDip, extent, static_cast<double>(viewportDip));
+    const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+    if (! feel.vertical.Wheel(Detail::WheelScrollDip(wheelDelta, lines, static_cast<double>(rowHeightDip)),
+                              Detail::IsFractionalWheelDelta(wheelDelta),
+                              nowUs,
+                              MotionPolicy{host.GetTheme().reducedMotion}))
+    {
+        return false;
+    }
+    ApplyScrollMotion(host, nowUs);
+    return true;
+}
+
+void Grid::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
+{
+    if (! _scrollFeel)
+        return;
+    Detail::ScrollFeel& feel = *_scrollFeel;
+    const double before      = _verticalScrollDip;
+    _verticalScrollDip       = feel.vertical.Value(nowUs);
+    feel.verticalDrawn       = _verticalScrollDip;
+    if (_verticalScrollDip != before)
     {
         // The rows on screen are the Grid's UI Automation rows and cells: its own record and rectangles follow the scroll, marked
         // as this Grid's scroll (W8.3), so the repaint is a declared one and the next publication, at once, re-reads this one
@@ -6508,9 +6612,144 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
         const AttestedInvalidation declared(&host);
         Invalidate(host);
     }
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
+    {
+        // Pixels only, no application code: tagged motion, held while the grid cannot be seen (W3.4).
+        const uint64_t settleTickMs = (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u;
+        MotionScheduleAccess::Request(host, *this, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+    }
+}
+
+void Grid::SyncScrollMotion() noexcept
+{
+    const Failure::Scope outerFailureScope;
+    if (! _scrollFeel)
+        return;
+    try
+    {
+        const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+        const double extent = GetVerticalScrollableExtent();
+        if (! guard.IsCurrent())
+            return;
+        const D2D1_RECT_F viewport = GetContentRect();
+        if (! guard.IsCurrent() || ! _scrollFeel)
+            return;
+        Detail::SyncScrollAxis(
+            _scrollFeel->vertical, _scrollFeel->verticalDrawn, _verticalScrollDip, extent, static_cast<double>(std::max(0.0f, viewport.bottom - viewport.top)));
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+}
+
+bool Grid::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept
+{
+    const Failure::Scope outerFailureScope;
+    if (_replayingTapPress)
+        return false;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (_scrollFeel && _scrollFeel->pan.state != Detail::ScrollPan::State::None)
+        return true; // one contact pans at a time: another press meanwhile is ignored (no pinch, W5.7)
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (details.device != PointerDevice::Mouse && _scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // A contact catches a fling or a spring where it is.
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+        _scrollFeel->vertical.Stop(nowUs);
+        ApplyScrollMotion(host, nowUs);
+    }
+    if (! Detail::PressMayPan(details, rightButton, true))
+        return false;
+    try
+    {
+        const GridModelQueryGuard guard(*this, lifetime, _model);
+        const double extent = GetVerticalScrollableExtent();
+        if (! guard.IsCurrent() || extent <= 0.0)
+            return false;
+        const HitInfo hit = HitTestPoint(MakePointDip(point));
+        if (! guard.IsCurrent() || (hit.zone != HitZone::Cell && hit.zone != HitZone::GroupHeader))
+            return false;
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+    // The press waits for its release (a tap replays it) or becomes a pan past the slop, so a pan selects nothing.
+    Detail::ScrollPan& pan = Detail::EnsureScrollFeel(_scrollFeel).pan;
+    pan.Reset();
+    pan.state          = Detail::ScrollPan::State::Pending;
+    pan.pointerId      = details.id;
+    pan.originX        = point.x;
+    pan.originY        = point.y;
+    pan.lastX          = point.x;
+    pan.lastY          = point.y;
+    pan.pressModifiers = modifiers;
     return true;
 }
 
+bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
+{
+    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+        return false;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_scrollFeel->pan.state == Detail::ScrollPan::State::Pending)
+    {
+        if (Detail::CrossedPanSlop(_scrollFeel->pan, point.x, point.y, false, true) != Detail::ScrollPanAxis::Vertical)
+            return true; // the deferred press has no move
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        Detail::ScrollPan& pan = _scrollFeel->pan;
+        pan.state              = Detail::ScrollPan::State::Panning;
+        pan.axis               = Detail::ScrollPanAxis::Vertical;
+        pan.lastX              = point.x;
+        pan.lastY              = point.y;
+        _scrollFeel->vertical.BeginPan(host.GetAnimationTickMs() * 1'000u);
+        return true;
+    }
+    const double delta     = static_cast<double>(point.y) - static_cast<double>(_scrollFeel->pan.lastY);
+    _scrollFeel->pan.lastX = point.x;
+    _scrollFeel->pan.lastY = point.y;
+    SyncScrollMotion();
+    if (lifetime.expired() || ! _scrollFeel)
+        return true;
+    _scrollFeel->vertical.PanBy(-delta, details.timeUs, ! host.GetTheme().reducedMotion);
+    ApplyScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
+    return true;
+}
+
+int Grid::FinishScrollPan(ControlHost& host, bool lifted) noexcept
+{
+    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+        return 0;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (lifted && (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId))
+        return 0;
+    const bool panning = _scrollFeel->pan.state == Detail::ScrollPan::State::Panning;
+    _scrollFeel->pan.Reset();
+    if (! panning)
+        return lifted ? 2 : 1;
+    const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
+    const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
+    _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(), nowUs, policy, lifted, policy.ShouldAnimate());
+    ApplyScrollMotion(host, nowUs);
+    return 1;
+}
 bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
@@ -6530,6 +6769,12 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             case VK_SPACE: break;
             default: return false;
         }
+    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.state != Detail::ScrollPan::State::None))
+    {
+        // W5.7: keys move at once; a wheel spring or a fling in flight stops where it is drawn.
+        _scrollFeel->vertical.Snap(_verticalScrollDip);
+        _scrollFeel->pan.Reset();
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     GridModelQueryGuard guard(*this, lifetime, model);
@@ -6603,9 +6848,9 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             {
                 return true;
             }
-            const float viewportHeight = contentRect.bottom - contentRect.top;
-            const float rowTop         = GetRowTopDip(updatedGroups, selectedRow.value());
-            const float rowBottom      = rowTop + _rowHeightDip;
+            const double viewportHeight = static_cast<double>(contentRect.bottom - contentRect.top);
+            const double rowTop         = GetRowTopDip(updatedGroups, selectedRow.value());
+            const double rowBottom      = rowTop + static_cast<double>(_rowHeightDip);
             if (rowTop < _verticalScrollDip)
             {
                 _verticalScrollDip = rowTop;
@@ -6777,20 +7022,20 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         const auto viewport = GetContentRect(groups);
         if (! guard.IsCurrent())
             return true;
-        const float page       = std::max(_rowHeightDip, viewport.bottom - viewport.top);
-        const float currentTop = GetRowTopDip(groups, currentRow);
+        const double page       = static_cast<double>(std::max(_rowHeightDip, viewport.bottom - viewport.top));
+        const double currentTop = GetRowTopDip(groups, currentRow);
         if (virtualKey == VK_PRIOR)
         {
-            const float target = currentTop - page;
-            nextVisibleIndex   = LowerBoundOrdinal(visibleCount, target, topOfOrdinal);
+            const double target = currentTop - page;
+            nextVisibleIndex    = LowerBoundOrdinal(visibleCount, target, topOfOrdinal);
             if (nextVisibleIndex >= currentVisibleIndex && currentVisibleIndex)
                 nextVisibleIndex = currentVisibleIndex - 1u;
         }
         else
         {
-            const float target = currentTop + page;
-            const size_t found = UpperBoundOrdinal(visibleCount, target, topOfOrdinal);
-            nextVisibleIndex   = found == 0u ? 0u : found - 1u;
+            const double target = currentTop + page;
+            const size_t found  = UpperBoundOrdinal(visibleCount, target, topOfOrdinal);
+            nextVisibleIndex    = found == 0u ? 0u : found - 1u;
             if (nextVisibleIndex <= currentVisibleIndex && currentVisibleIndex + 1u < visibleCount)
                 nextVisibleIndex = currentVisibleIndex + 1u;
         }
@@ -6822,7 +7067,7 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         const auto legacyCurrent              = std::ranges::find(visibleRows, currentRow);
         size_t legacyIndex                    = legacyCurrent == visibleRows.end() ? 0u : static_cast<size_t>(legacyCurrent - visibleRows.begin());
         const size_t legacyStart              = legacyIndex;
-        const float page                      = std::max(_rowHeightDip, GetContentRect(groups).bottom - GetContentRect(groups).top);
+        const double page                     = static_cast<double>(std::max(_rowHeightDip, GetContentRect(groups).bottom - GetContentRect(groups).top));
         switch (virtualKey)
         {
             case VK_UP: legacyIndex = legacyStart == 0u ? 0u : legacyStart - 1u; break;
@@ -6831,8 +7076,8 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             case VK_END: legacyIndex = visibleRows.size() - 1u; break;
             case VK_PRIOR:
             {
-                const float target = GetRowTopDip(groups, currentRow) - page;
-                legacyIndex        = static_cast<size_t>(std::lower_bound(visibleRows.begin(), visibleRows.end(), target, [&](size_t row, float y) {
+                const double target = GetRowTopDip(groups, currentRow) - page;
+                legacyIndex         = static_cast<size_t>(std::lower_bound(visibleRows.begin(), visibleRows.end(), target, [&](size_t row, double y) {
                     return GetRowTopDip(groups, row) < y;
                 }) - visibleRows.begin());
                 if (legacyIndex >= legacyStart && legacyStart)
@@ -6841,9 +7086,9 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             }
             default:
             {
-                const float target = GetRowTopDip(groups, currentRow) + page;
+                const double target = GetRowTopDip(groups, currentRow) + page;
                 const auto found =
-                    std::upper_bound(visibleRows.begin(), visibleRows.end(), target, [&](float y, size_t row) { return y < GetRowTopDip(groups, row); });
+                    std::upper_bound(visibleRows.begin(), visibleRows.end(), target, [&](double y, size_t row) { return y < GetRowTopDip(groups, row); });
                 legacyIndex = found == visibleRows.begin() ? 0u : static_cast<size_t>(found - visibleRows.begin() - 1);
                 if (legacyIndex <= legacyStart && legacyStart + 1u < visibleRows.size())
                     legacyIndex = legacyStart + 1u;
@@ -6927,7 +7172,7 @@ bool Grid::OnContextMenu(ControlHost& host, bool keyboardInvocation, D2D1_POINT_
         {
             return false;
         }
-        const float rowTop    = contentRect.top + GetRowTopDip(groups, rowIndex) - _verticalScrollDip;
+        const float rowTop    = contentRect.top + static_cast<float>(GetRowTopDip(groups, rowIndex) - _verticalScrollDip);
         const float rowBottom = rowTop + _rowHeightDip;
         const float minX      = contentRect.left + 4.0f;
         const float maxX      = std::max(minX, contentRect.right - 4.0f);
@@ -7229,9 +7474,13 @@ void Grid::OnBoundsChanged() noexcept
     ClampScrollOffsets();
 }
 
-void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
+void Grid::ClampScrollOffsets(bool normalizeVertical) noexcept
 {
     const Failure::Scope outerFailureScope;
+    // W5.7: an offset the wheel or a contact placed is a pixel offset and stays one (a resize, a refresh or a fling in flight
+    // does not snap it to a row); keys, the track and the application still land on a row boundary.
+    if (_scrollFeel && _scrollFeel->verticalDrawn == _verticalScrollDip)
+        normalizeVertical = false;
     try
     {
         Failure::Scope failureScope;
@@ -7246,7 +7495,7 @@ void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
         if (! model || groupCount == 0u)
         {
             constexpr std::span<const GridGroupDesc> noGroups;
-            const float verticalExtent = GetVerticalScrollableExtent(noGroups);
+            const double verticalExtent = GetVerticalScrollableExtent(noGroups);
             if (! guard.IsCurrent())
             {
                 return;
@@ -7270,7 +7519,7 @@ void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
         {
             return;
         }
-        const float verticalExtent = GetVerticalScrollableExtent(groups);
+        const double verticalExtent = GetVerticalScrollableExtent(groups);
         if (! guard.IsCurrent())
         {
             return;
@@ -8001,7 +8250,7 @@ size_t Grid::CountCollapsedRowsBeforeRow(std::span<const GridGroupDesc> groups, 
     return count;
 }
 
-float Grid::GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept
+double Grid::GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept
 {
     // Rows have one height, so a row's top is the rows and group headers above it: a binary search of the cached layout's
     // offsets, or a walk over any other list of groups (the uncached computation, kept for that and for verification).
@@ -8023,10 +8272,11 @@ float Grid::GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex)
         headers       = CountGroupHeadersBeforeRow(groups, rowIndex);
     }
     const size_t visibleRowIndex = rowIndex - collapsedRows;
-    return (static_cast<float>(visibleRowIndex) * _rowHeightDip) + (static_cast<float>(headers) * _groupHeaderHeightDip);
+    return (static_cast<double>(visibleRowIndex) * static_cast<double>(_rowHeightDip)) +
+           (static_cast<double>(headers) * static_cast<double>(_groupHeaderHeightDip));
 }
 
-float Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept
+double Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
@@ -8057,10 +8307,11 @@ float Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const no
         }
     }
 
-    return (static_cast<float>(rowCount - collapsedRowCount) * _rowHeightDip) + (static_cast<float>(groups.size()) * _groupHeaderHeightDip);
+    return (static_cast<double>(rowCount - collapsedRowCount) * static_cast<double>(_rowHeightDip)) +
+           (static_cast<double>(groups.size()) * static_cast<double>(_groupHeaderHeightDip));
 }
 
-float Grid::NormalizeVerticalScrollOffset(float offsetDip) const noexcept
+double Grid::NormalizeVerticalScrollOffset(double offsetDip) const noexcept
 {
     const Failure::Scope outerFailureScope;
     try
@@ -8071,12 +8322,12 @@ float Grid::NormalizeVerticalScrollOffset(float offsetDip) const noexcept
         const GridModelQueryGuard guard(*this, lifetime, model);
         if (! model)
         {
-            return 0.0f;
+            return 0.0;
         }
         const std::span<const GridGroupDesc> groups = ResolveOrderedGroups();
         if (! guard.IsCurrent())
         {
-            return 0.0f;
+            return 0.0;
         }
         return NormalizeVerticalScrollOffset(offsetDip, groups);
     }
@@ -8090,46 +8341,46 @@ float Grid::NormalizeVerticalScrollOffset(float offsetDip) const noexcept
     }
 }
 
-float Grid::GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const noexcept
+double Grid::GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     if (! _model)
     {
-        return 0.0f;
+        return 0.0;
     }
 
-    const float bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
+    const double bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
     const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
-    const float viewportHeightDip = std::max(0.0f, contentRect.bottom - contentRect.top);
-    return std::max(0.0f, bodyContentHeightDip - viewportHeightDip);
+    const double viewportHeightDip = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+    return std::max(0.0, bodyContentHeightDip - viewportHeightDip);
 }
 
-float Grid::AlignVerticalScrollExtentToVisibleItemBoundary(float rawExtentDip, std::span<const GridGroupDesc> groups) const noexcept
+double Grid::AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip, std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    if (! _model || rawExtentDip <= 0.0f)
+    if (! _model || rawExtentDip <= 0.0)
     {
-        return 0.0f;
+        return 0.0;
     }
 
     const size_t rowCount = _model->GetRowCount();
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
-    float sectionTopDip     = 0.0f;
+    double sectionTopDip    = 0.0;
     size_t nextUngroupedRow = 0u;
-    std::optional<float> nextBoundaryDip;
+    std::optional<double> nextBoundaryDip;
 
     const auto consumeRows = [&](const size_t rowCountInSection) noexcept
     {
@@ -8138,25 +8389,25 @@ float Grid::AlignVerticalScrollExtentToVisibleItemBoundary(float rawExtentDip, s
             return;
         }
 
-        const float safeRowHeightDip = std::max(1.0f, _rowHeightDip);
+        const double safeRowHeightDip = std::max(1.0, static_cast<double>(_rowHeightDip));
         if (! nextBoundaryDip.has_value())
         {
-            const float sectionBottomDip = sectionTopDip + (static_cast<float>(rowCountInSection) * safeRowHeightDip);
+            const double sectionBottomDip = sectionTopDip + (static_cast<double>(rowCountInSection) * safeRowHeightDip);
             if (rawExtentDip <= sectionTopDip)
             {
                 nextBoundaryDip = sectionTopDip;
             }
             else if (rawExtentDip < sectionBottomDip)
             {
-                const size_t nextRowOffset = static_cast<size_t>(std::ceil(std::max(0.0f, rawExtentDip - sectionTopDip) / safeRowHeightDip));
+                const size_t nextRowOffset = static_cast<size_t>(std::ceil(std::max(0.0, rawExtentDip - sectionTopDip) / safeRowHeightDip));
                 if (nextRowOffset < rowCountInSection)
                 {
-                    nextBoundaryDip = sectionTopDip + (static_cast<float>(nextRowOffset) * safeRowHeightDip);
+                    nextBoundaryDip = sectionTopDip + (static_cast<double>(nextRowOffset) * safeRowHeightDip);
                 }
             }
         }
 
-        sectionTopDip += static_cast<float>(rowCountInSection) * safeRowHeightDip;
+        sectionTopDip += static_cast<double>(rowCountInSection) * safeRowHeightDip;
     };
 
     for (const GridGroupDesc& group : groups)
@@ -8170,7 +8421,7 @@ float Grid::AlignVerticalScrollExtentToVisibleItemBoundary(float rawExtentDip, s
         {
             nextBoundaryDip = sectionTopDip;
         }
-        sectionTopDip += std::max(0.0f, _groupHeaderHeightDip);
+        sectionTopDip += std::max(0.0, static_cast<double>(_groupHeaderHeightDip));
 
         if (! group.collapsed)
         {
@@ -8188,20 +8439,20 @@ float Grid::AlignVerticalScrollExtentToVisibleItemBoundary(float rawExtentDip, s
     return nextBoundaryDip.value_or(rawExtentDip);
 }
 
-float Grid::NormalizeVerticalScrollOffset(float offsetDip, std::span<const GridGroupDesc> groups) const noexcept
+double Grid::NormalizeVerticalScrollOffset(double offsetDip, std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
     if (! _model)
     {
-        return 0.0f;
+        return 0.0;
     }
 
-    const float rawVerticalExtentDip = GetRawVerticalScrollableExtent(groups);
-    const float verticalExtentDip    = AlignVerticalScrollExtentToVisibleItemBoundary(rawVerticalExtentDip, groups);
-    const float clampedOffsetDip     = ClampScroll(offsetDip, verticalExtentDip);
-    if (clampedOffsetDip <= 0.0f)
+    const double rawVerticalExtentDip = GetRawVerticalScrollableExtent(groups);
+    const double verticalExtentDip    = AlignVerticalScrollExtentToVisibleItemBoundary(rawVerticalExtentDip, groups);
+    const double clampedOffsetDip     = ClampScroll(offsetDip, verticalExtentDip);
+    if (clampedOffsetDip <= 0.0)
     {
-        return 0.0f;
+        return 0.0;
     }
     if (clampedOffsetDip >= verticalExtentDip)
     {
@@ -8213,8 +8464,8 @@ float Grid::NormalizeVerticalScrollOffset(float offsetDip, std::span<const GridG
     }
 
     const size_t rowCount   = _model->GetRowCount();
-    float bestBoundaryDip   = 0.0f;
-    float sectionTopDip     = 0.0f;
+    double bestBoundaryDip  = 0.0;
+    double sectionTopDip    = 0.0;
     size_t nextUngroupedRow = 0u;
 
     const auto consumeRows = [&](const size_t rowCountInSection) noexcept
@@ -8224,14 +8475,14 @@ float Grid::NormalizeVerticalScrollOffset(float offsetDip, std::span<const GridG
             return;
         }
 
-        const float safeRowHeightDip = std::max(1.0f, _rowHeightDip);
+        const double safeRowHeightDip = std::max(1.0, static_cast<double>(_rowHeightDip));
         if (clampedOffsetDip >= sectionTopDip)
         {
-            const float sectionOffsetDip  = clampedOffsetDip - sectionTopDip;
+            const double sectionOffsetDip = clampedOffsetDip - sectionTopDip;
             const size_t rowsBeforeOffset = std::min(rowCountInSection, static_cast<size_t>(std::floor(sectionOffsetDip / safeRowHeightDip)));
-            bestBoundaryDip               = std::max(bestBoundaryDip, sectionTopDip + (static_cast<float>(rowsBeforeOffset) * safeRowHeightDip));
+            bestBoundaryDip               = std::max(bestBoundaryDip, sectionTopDip + (static_cast<double>(rowsBeforeOffset) * safeRowHeightDip));
         }
-        sectionTopDip += static_cast<float>(rowCountInSection) * safeRowHeightDip;
+        sectionTopDip += static_cast<double>(rowCountInSection) * safeRowHeightDip;
     };
 
     for (const GridGroupDesc& group : groups)
@@ -8245,7 +8496,7 @@ float Grid::NormalizeVerticalScrollOffset(float offsetDip, std::span<const GridG
         {
             bestBoundaryDip = std::max(bestBoundaryDip, sectionTopDip);
         }
-        sectionTopDip += std::max(0.0f, _groupHeaderHeightDip);
+        sectionTopDip += std::max(0.0, static_cast<double>(_groupHeaderHeightDip));
 
         if (! group.collapsed)
         {
@@ -8320,31 +8571,33 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
         return;
     }
 
-    const float viewportTopDip    = _verticalScrollDip;
-    const float viewportBottomDip = viewportTopDip + viewportHeightDip;
+    // W5.7: content positions in double; only a row's on-screen top (a small number) is narrowed to a float.
+    const double viewportTopDip    = _verticalScrollDip;
+    const double viewportBottomDip = viewportTopDip + static_cast<double>(viewportHeightDip);
+    const double rowHeightDip      = static_cast<double>(_rowHeightDip);
     // Returns false once the visitor stops.
-    const auto visitRows = [this, &bodyRect, viewportTopDip, viewportBottomDip, groups, &visit](size_t startRowIndex, size_t sectionRowCount)
+    const auto visitRows = [this, &bodyRect, viewportTopDip, viewportBottomDip, rowHeightDip, groups, &visit](size_t startRowIndex, size_t sectionRowCount)
     {
         if (sectionRowCount == 0u)
         {
             return true;
         }
 
-        const float sectionTopDip    = GetRowTopDip(groups, startRowIndex);
-        const float sectionBottomDip = sectionTopDip + (static_cast<float>(sectionRowCount) * _rowHeightDip);
+        const double sectionTopDip    = GetRowTopDip(groups, startRowIndex);
+        const double sectionBottomDip = sectionTopDip + (static_cast<double>(sectionRowCount) * rowHeightDip);
         if (sectionBottomDip <= viewportTopDip || sectionTopDip >= viewportBottomDip)
         {
             return true;
         }
 
-        const float visibleTopDip    = std::max(sectionTopDip, viewportTopDip);
-        const float visibleBottomDip = std::min(sectionBottomDip, viewportBottomDip);
-        const size_t beginRowOffset  = ResolveVisibleRowStartOffset(visibleTopDip - sectionTopDip, _rowHeightDip, sectionRowCount);
-        const size_t endRowOffset    = ResolveVisibleRowEndOffset(visibleBottomDip - sectionTopDip, _rowHeightDip, sectionRowCount);
+        const double visibleTopDip    = std::max(sectionTopDip, viewportTopDip);
+        const double visibleBottomDip = std::min(sectionBottomDip, viewportBottomDip);
+        const size_t beginRowOffset   = ResolveVisibleRowStartOffset(static_cast<float>(visibleTopDip - sectionTopDip), _rowHeightDip, sectionRowCount);
+        const size_t endRowOffset     = ResolveVisibleRowEndOffset(static_cast<float>(visibleBottomDip - sectionTopDip), _rowHeightDip, sectionRowCount);
         for (size_t rowOffset = beginRowOffset; rowOffset < endRowOffset; ++rowOffset)
         {
             const size_t rowIndex = startRowIndex + rowOffset;
-            const float rowTopDip = bodyRect.top + sectionTopDip + (static_cast<float>(rowOffset) * _rowHeightDip) - _verticalScrollDip;
+            const float rowTopDip = bodyRect.top + static_cast<float>(sectionTopDip + (static_cast<double>(rowOffset) * rowHeightDip) - _verticalScrollDip);
             if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::Row,
                                         .rowIndex   = rowIndex,
                                         .groupIndex = 0u,
@@ -8365,11 +8618,11 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
             return;
         }
 
-        const float headerTopDip    = GetRowTopDip(groups, group.startRowIndex) - _groupHeaderHeightDip;
-        const float headerBottomDip = headerTopDip + _groupHeaderHeightDip;
+        const double headerTopDip    = GetRowTopDip(groups, group.startRowIndex) - static_cast<double>(_groupHeaderHeightDip);
+        const double headerBottomDip = headerTopDip + static_cast<double>(_groupHeaderHeightDip);
         if (headerBottomDip > viewportTopDip && headerTopDip < viewportBottomDip)
         {
-            const float top = bodyRect.top + headerTopDip - _verticalScrollDip;
+            const float top = bodyRect.top + static_cast<float>(headerTopDip - _verticalScrollDip);
             if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::GroupHeader,
                                         .rowIndex   = group.startRowIndex,
                                         .groupIndex = groupIndex,
@@ -8392,7 +8645,7 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
     }
 }
 
-float Grid::GetVerticalScrollableExtent() const
+double Grid::GetVerticalScrollableExtent() const
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
@@ -8404,17 +8657,17 @@ float Grid::GetVerticalScrollableExtent() const
     return GetVerticalScrollableExtent(groups);
 }
 
-float Grid::GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const
+double Grid::GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    const float rawExtent = GetRawVerticalScrollableExtent(groups);
+    const double rawExtent = GetRawVerticalScrollableExtent(groups);
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
-    const float alignedExtent = AlignVerticalScrollExtentToVisibleItemBoundary(rawExtent, groups);
-    return guard.IsCurrent() ? alignedExtent : 0.0f;
+    const double alignedExtent = AlignVerticalScrollExtentToVisibleItemBoundary(rawExtent, groups);
+    return guard.IsCurrent() ? alignedExtent : 0.0;
 }
 
 float Grid::GetHorizontalScrollableExtent() const noexcept
@@ -8501,7 +8754,7 @@ D2D1_RECT_F Grid::GetContentRect(std::span<const GridGroupDesc> groups) const no
             totalWidth += SanitizeNonNegative(width);
         }
 
-        const float bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
+        const double bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
         if (! guard.IsCurrent())
         {
             return D2D1_RECT_F{};
@@ -8512,7 +8765,7 @@ D2D1_RECT_F Grid::GetContentRect(std::span<const GridGroupDesc> groups) const no
         {
             const float viewportWidthDip  = std::max(0.0f, (bounds.right - bounds.left) - (needVScroll ? kScrollbarThicknessDip : 0.0f));
             const float viewportHeightDip = std::max(0.0f, (bounds.bottom - bounds.top - headerHeightDip) - (needHScroll ? kScrollbarThicknessDip : 0.0f));
-            const bool nextNeedVScroll    = bodyContentHeightDip > viewportHeightDip;
+            const bool nextNeedVScroll    = bodyContentHeightDip > static_cast<double>(viewportHeightDip);
             const bool nextNeedHScroll    = totalWidth > viewportWidthDip;
             if (nextNeedVScroll == needVScroll && nextNeedHScroll == needHScroll)
             {
@@ -8665,7 +8918,7 @@ D2D1_RECT_F Grid::GetVerticalThumbRect() const noexcept
         {
             return D2D1_RECT_F{};
         }
-        const float extent = SanitizeNonNegative(GetVerticalScrollableExtent());
+        const float extent = static_cast<float>(SanitizeNonNegative(GetVerticalScrollableExtent()));
         if (! guard.IsCurrent() || extent <= 0.0f)
         {
             return D2D1::RectF();
@@ -8677,7 +8930,12 @@ D2D1_RECT_F Grid::GetVerticalThumbRect() const noexcept
             return D2D1_RECT_F{};
         }
         const float viewportDip = std::max(1.0f, contentRect.bottom - contentRect.top);
-        return ComputeScrollbarThumbRect(track, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent, _verticalScrollDip, extent);
+        return ComputeScrollbarThumbRect(track,
+                                         ScrollbarOrientation::Vertical,
+                                         viewportDip,
+                                         viewportDip + extent,
+                                         static_cast<float>(std::clamp(_verticalScrollDip, 0.0, static_cast<double>(extent))),
+                                         extent);
     }
     catch (const std::bad_alloc&)
     {
@@ -8738,7 +8996,7 @@ D2D1_RECT_F Grid::GetVerticalThumbHitRect() const noexcept
         {
             return D2D1_RECT_F{};
         }
-        const float extent = SanitizeNonNegative(GetVerticalScrollableExtent());
+        const float extent = static_cast<float>(SanitizeNonNegative(GetVerticalScrollableExtent()));
         if (! guard.IsCurrent() || extent <= 0.0f)
         {
             return D2D1::RectF();
@@ -8750,7 +9008,12 @@ D2D1_RECT_F Grid::GetVerticalThumbHitRect() const noexcept
             return D2D1_RECT_F{};
         }
         const float viewportDip = std::max(1.0f, contentRect.bottom - contentRect.top);
-        return ComputeScrollbarThumbHitRect(track, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent, _verticalScrollDip, extent);
+        return ComputeScrollbarThumbHitRect(track,
+                                            ScrollbarOrientation::Vertical,
+                                            viewportDip,
+                                            viewportDip + extent,
+                                            static_cast<float>(std::clamp(_verticalScrollDip, 0.0, static_cast<double>(extent))),
+                                            extent);
     }
     catch (const std::bad_alloc&)
     {

@@ -12,6 +12,9 @@ Implemented capabilities are listed in [capabilities.json](../../capabilities.js
 targets are acceptance contracts, not claims of current support.
 
 Consumers provide colors and style tokens. Shared controls support light, dark, high contrast and reduced motion.
+`ThemePalette::scrollEdgeFadeDip` (16 DIP, the `scroll-edge-fade` size token) is the depth of the fades a `Grid` or `Tree` paints
+at a viewport edge content is scrolled past; `MakeThemePalette` sets it to 0 (no fade) in high contrast, and 0 turns
+the fades off in any theme ([Scrolling feel](UI_InputAndAccessibility.md#scrolling-feel)).
 Outside high contrast, `MakeThemePalette` uses an alert pair the consumer supplies as given. In high contrast it uses
 the user's `text` on `windowBackground` for every severity, even when application alert colors were supplied. Severity
 remains available through labels and icons. Slider touch feedback uses the system Highlight (`selectionFill`), and

@@ -7764,6 +7764,7 @@ void TestScrollPanelWheelAtTheBoundIsUnhandledAndChains()
     Require(host.DebugGetInvalidateCount() == invalidations && inner->GetScrollOffset() == innerBottom, "with 0 invalidations");
 
     Require(outer->OnMouseWheel(host, point, wheelDown, 0u), "the outer panel takes the wheel its child declined");
+    SettleScrollMotionForTest(host, *outer); // a notch animates (W5.7): land it as the following frames would
     Require(outer->GetScrollOffset() > 0.0f && inner->GetScrollOffset() == innerBottom, "and the outer ScrollPanel scrolls");
 }
 

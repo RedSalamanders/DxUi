@@ -38,6 +38,7 @@
 #include "DxUi.FramePacer.h"
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.PointerContacts.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.Typography.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support/AnimationDispatcher.h"
@@ -4531,6 +4532,11 @@ TextClipboardPreference ControlHost::GetClipboardPreference() const noexcept
 void ControlHost::DebugSetPointerDevice(PointerDevice device) noexcept
 {
     SetPointerDevice(device);
+}
+
+void ControlHost::DebugSetPointerDetails(const PointerDetails& details) noexcept
+{
+    SetPointerDetails(details);
 }
 
 uint64_t ControlHost::DebugGetInvalidateCount() const noexcept
@@ -11322,12 +11328,15 @@ void ControlHost::SetInputModality(InputModality modality) noexcept
 
 void ControlHost::SetPointerDevice(PointerDevice device) noexcept
 {
-    _pointerDetails = PointerDetails{.device = device};
+    _pointerDetails = PointerDetails{.device = device, .timeUs = Detail::PointerClockNowUs()};
 }
 
 void ControlHost::SetPointerDetails(const PointerDetails& details) noexcept
 {
     _pointerDetails = details;
+    // W5.7: an event without a sample time is stamped at dispatch, so a fling always has times to fit.
+    if (_pointerDetails.timeUs == 0u)
+        _pointerDetails.timeUs = Detail::PointerClockNowUs();
 }
 
 // W5.8 pointer input (UI_InputAndAccessibility.md, "Touch and pen contacts").
@@ -11374,6 +11383,9 @@ PointerDetails PointerDetailsFromSample(const PointerSample& sample) noexcept
     PointerDetails details;
     details.device = sample.type == PT_PEN ? PointerDevice::Pen : PointerDevice::Touch;
     details.id     = sample.info.pointerId;
+    // W5.7: the sample's own time, from its performance count (the clock PointerClockNowUs reads), else its tick count.
+    details.timeUs =
+        sample.info.PerformanceCount != 0u ? Detail::PerformanceCountToUs(sample.info.PerformanceCount) : static_cast<uint64_t>(sample.info.dwTime) * 1'000u;
     if (sample.type == PT_PEN)
     {
         // Pressure is 0..1024: dividing by a power of two keeps every value exact.

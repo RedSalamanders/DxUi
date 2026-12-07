@@ -146,6 +146,7 @@ struct Scene final
         {
             const POINT point = window->Host().DipPointToScreenPoint(kWheelPoint);
             static_cast<void>(SendMessageW(window->Hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-3 * WHEEL_DELTA)), MAKELPARAM(point.x, point.y)));
+            SettleScrollMotionForTest(window->Host(), *scroll); // a notch animates (W5.7): land it as the following frames would
         }
         else
         {
@@ -154,6 +155,7 @@ struct Scene final
                                           .yPixels    = kWheelPoint.y,
                                           .wheelDelta = -3.0f * static_cast<float>(WHEEL_DELTA)}),
                     "the embedded view takes the wheel");
+            SettleScrollMotionForTest(view.Controls(), *scroll); // a notch animates (W5.7): land it as the following frames would
             RequireSucceeded(PrepareEmbeddedContentForTests(view, kWidth, kHeight), "prepare the embedded scrolled form after the wheel");
             RequireSucceeded(bridge->Update(), "publish the embedded scrolled form after the wheel");
         }

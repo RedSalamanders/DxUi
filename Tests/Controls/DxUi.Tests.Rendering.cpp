@@ -193,6 +193,9 @@ void TestGridMultilineClampPreservesCompleteModelText()
     window.PumpMessages();
     auto theme          = window.Host().GetTheme();
     theme.reducedMotion = true;
+    // The clipped cell below runs past the body's bottom edge, where the W5.7 edge fade would tint it; this test compares
+    // the cell's own layout, so it draws no fade.
+    theme.scrollEdgeFadeDip = 0.0f;
     window.Host().SetTheme(theme);
     GridCellData cell{};
     cell.text =
@@ -2123,6 +2126,7 @@ void TestAttachedLargeGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount == 5u, "attached large grid keeps visible row count bounded after scrolling");
@@ -2202,6 +2206,7 @@ void TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large icon/badge grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount == 5u, "attached large icon/badge grid keeps visible row count bounded after scrolling");
@@ -2247,6 +2252,7 @@ void TestAttachedGridBottomScrollKeepsFirstVisibleRowFlushWithHeader()
         reachedScrollEdge = ! grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0);
     }
     Require(reachedScrollEdge, "attached grid bottom-alignment test reaches the bottom scroll edge");
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const std::optional<D2D1_RECT_F> headerRect = grid->GetVisibleColumnHeaderRect(0u);
     Require(headerRect.has_value(), "attached grid bottom-alignment test exposes the visible header rect");
@@ -2297,6 +2303,7 @@ void TestAttachedLargeGridLongRunScrollingStaysBoundedWithoutResizeChurn()
             Require(grid->OnMouseWheel(window.Host(), wheelPoint, -static_cast<float>(WHEEL_DELTA), 0),
                     "attached large grid handles sustained repeated wheel scrolling");
         }
+        SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
         const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
         Require(metrics.visibleRowCount == 5u, "attached large grid long-run scrolling keeps visible row count bounded");
@@ -2353,6 +2360,7 @@ void TestAttachedLargeGroupedGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large grouped grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount > 0u && metrics.visibleRowCount <= 7u, "attached large grouped grid keeps visible row count bounded after scrolling");
@@ -2397,6 +2405,7 @@ void TestAttachedLargeCheckboxGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large checkbox grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount == 5u, "attached large checkbox grid keeps visible row count bounded after scrolling");
@@ -2459,6 +2468,7 @@ void TestAttachedLargeGroupedGridLongRunScrollingStaysBoundedWithoutResizeChurn(
             Require(grid->OnMouseWheel(window.Host(), wheelPoint, -static_cast<float>(WHEEL_DELTA), 0),
                     "attached large grouped grid handles sustained repeated wheel scrolling");
         }
+        SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
         const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
         Require(metrics.visibleRowCount > 0u && metrics.visibleRowCount <= 7u,
@@ -2513,6 +2523,7 @@ void TestAttachedLargeCheckboxGridLongRunScrollingStaysBoundedWithoutResizeChurn
             Require(grid->OnMouseWheel(window.Host(), wheelPoint, -static_cast<float>(WHEEL_DELTA), 0),
                     "attached large checkbox grid handles sustained repeated wheel scrolling");
         }
+        SettleScrollMotionForTest(window.Host(), *grid); // the notches' spring lands on a whole row (W5.7)
 
         const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
         Require(metrics.visibleRowCount == 5u, "attached large checkbox grid long-run scrolling keeps visible row count bounded");
@@ -2559,6 +2570,9 @@ void TestAttachedComboBoxPopupScrollingStaysStable()
     const float openWidthDip     = openBounds.right - openBounds.left;
     Require(openBounds.bottom > combo->GetBounds().bottom, "attached combo popup is open before repeated wheel scrolling");
 
+    // One line per notch, so 24 notches name item 24 (W5.7: the popup scrolls the user's wheel lines, 3 by default).
+    ApplyWheelScrollLinesForTest(window.Host(), 1u);
+    const auto restoreLines                   = wil::scope_exit([&] { ApplyWheelScrollLinesForTest(window.Host(), std::nullopt); });
     const D2D1_POINT_2F firstVisibleItemPoint = D2D1::Point2F(16.0f, 42.0f);
     for (int i = 0; i < 24; ++i)
     {

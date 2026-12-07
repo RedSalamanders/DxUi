@@ -138,6 +138,32 @@ struct MotionSample
 // 0 when already within epsilon or for a non-finite input; infinity for a damping ratio <= 0.
 [[nodiscard]] double SpringSettleSeconds(double omega, double zeta, double x0, double v0, double epsilon) noexcept;
 
+// ---- Scrolling primitives (W5.7; Specs/UI/UI_InputAndAccessibility.md, "Scrolling feel") ------------------------------
+
+struct DecaySample
+{
+    double value    = 0.0;
+    double velocity = 0.0; // value units per second
+};
+// An exponential decay (a fling): x(t) = x0 + v0 tau (1 - e^(-t / tau)), v(t) = v0 e^(-t / tau). tauSeconds > 0.
+[[nodiscard]] DecaySample EvaluateDecay(double x0, double v0, double tauSeconds, double tSeconds) noexcept;
+// The instant |v(t)| falls to stopVelocity > 0: tau ln(|v0| / stopVelocity); 0 when |v0| <= stopVelocity or an input is not
+// finite.
+[[nodiscard]] double DecayStopSeconds(double v0, double tauSeconds, double stopVelocity) noexcept;
+// The first instant the decay from x0 reaches `position`: -tau ln(1 - (position - x0) / (v0 tau)); infinity when it never
+// does (the position lies behind x0 or beyond x0 + v0 tau, the decay's limit), 0 when it starts there.
+[[nodiscard]] double DecayReachSeconds(double x0, double v0, double tauSeconds, double position) noexcept;
+// The rubber band: an overscroll o (how far the pointer pulled the content past its edge) is shown as
+// b(o) = o c D / (|o| c + D), for the viewport's dimension D > 0 along that axis and a coefficient c > 0. b is odd, strictly
+// increasing, b(0) = 0, b'(0) = c and |b| < D, so it is invertible: o(b) = b D / (c (D - |b|)) for |b| < D. A displayed
+// overscroll at or beyond D (not reachable through b) maps to the largest finite overscroll.
+[[nodiscard]] double RubberBand(double overscroll, double dimension, double coefficient) noexcept;
+[[nodiscard]] double RubberBandInverse(double displayed, double dimension, double coefficient) noexcept;
+// The slope of the least-squares line through the points (timesUs[i], values[i]), in value units per second; 0 for fewer
+// than two points, points that share one instant, or spans of different lengths. Times are taken relative to the first, so
+// the absolute clock does not cost precision.
+[[nodiscard]] double LeastSquaresVelocity(const uint64_t* timesUs, const double* values, size_t count) noexcept;
+
 // ---- MotionValue ----------------------------------------------------------------------------------------------------
 
 // What a value needs from the frame schedule next: nothing (at rest), the next frame, or one wake at a time (a delay, the
@@ -194,6 +220,12 @@ public:
     // Starts from rest at `from` delayUs after nowUs, holding `from` until then. Under reduced motion it lands.
     void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy) noexcept;
     void Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept;
+    // Starts `token` at nowUs from `from` moving at `velocity` (per second) toward `target`, whatever the value was doing: a
+    // motion handed over from outside the core (W5.7: a fling that reaches an edge bounces with the speed it had there; a
+    // wheel notch during a fling continues from the fling's position and velocity). The velocity is not limited for a spring
+    // token, as a spring's own never is; a timed token takes it as a timed retarget does. Under reduced motion, or with a
+    // non-finite input, it lands on `target` (on its last finite target when `target` is not finite).
+    void Launch(float from, float velocity, float target, uint64_t nowUs, const MotionPolicy& policy, MotionToken token) noexcept;
 
     // The value and velocity at nowUs. Pure: the same instant gives the same sample whatever was sampled before.
     [[nodiscard]] MotionSample SampleAt(uint64_t nowUs) const noexcept;

@@ -137,7 +137,8 @@ struct ControlCaptureAccess
 // W5.8 (UI_InputAndAccessibility.md, "Touch and pen contacts", long press): whether `control`'s current press is itself a
 // held gesture that a still finger legitimately keeps (a value set at the press, a drag, a reveal held down), so that a touch
 // held still and lifted is that gesture's ordinary release, never a long press. Answers through a ScrollPanel's forwarding to
-// the child it carries. Library controls only: an application's control keeps the long press.
+// the child it carries. A touch or pen pan of a ScrollPanel, Grid or Tree that passed its slop is one (W5.7); a pan still
+// within its slop is not. Library controls only: an application's control keeps the long press.
 struct HeldPressAccess
 {
     [[nodiscard]] static bool PressIsHeldGesture(const Control* control) noexcept;

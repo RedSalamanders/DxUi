@@ -612,6 +612,11 @@ struct PointerDetails
     bool confident = true;
     bool barrel    = false; // the pen's barrel button is pressed (at the press: the contact's secondary button, both hosts)
     bool inverted  = false; // the pen's eraser end
+    // When the sample was taken, in microseconds on any steady clock of the application's choosing (only differences are
+    // read: a fling's release velocity, plan W5.7); 0 when not given, and the host then stamps the event with its own clock
+    // (QueryPerformanceCounter) when it dispatches it. A native host fills it from the pointer sample (POINTER_INFO's
+    // performance count, else its dwTime). An embedded application fills it for every event of a contact or for none.
+    uint64_t timeUs = 0u;
 };
 
 enum class Density : uint8_t
@@ -794,8 +799,10 @@ struct GridVisibleWorkMetrics
     uint64_t visibleBadgeCellCount      = 0;
     float verticalScrollDip             = 0.0f;
     float horizontalScrollDip           = 0.0f;
-    bool hasVerticalScrollbar           = false;
-    bool hasHorizontalScrollbar         = false;
+    // The vertical offset in full precision (W5.7): verticalScrollDip rounds it to a float beyond 2^24 DIP.
+    double verticalScrollOffsetDip = 0.0;
+    bool hasVerticalScrollbar      = false;
+    bool hasHorizontalScrollbar    = false;
 };
 
 struct GridDebugRowVisualState
@@ -1007,6 +1014,9 @@ struct ThemePalette
     D2D1_COLOR_F scrollbarTrack    = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.06f);
     D2D1_COLOR_F scrollbarThumb    = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f);
     D2D1_COLOR_F scrollbarThumbHot = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.32f);
+    // The depth of the fade a scrolling list (Grid, Tree) paints at its top and bottom edges over content scrolled past them,
+    // in the list's background colour (W5.7). 0 paints none: High Contrast shows the content's edge solid.
+    float scrollEdgeFadeDip = 16.0f;
 
     // ── Tooltip ──────────────────────────────────────────────────────
     D2D1_COLOR_F tooltipBackground = D2D1::ColorF(0.10f, 0.10f, 0.10f, 0.96f);
@@ -1469,6 +1479,15 @@ struct CellGlyphRunsDeleter
 {
     void operator()(CellGlyphRuns* runs) const noexcept;
 };
+// A scroller's scrolling feel (src/Controls/DxUi.ScrollMotion.h, plan item W5.7): wheel spring, pan, fling and rubber band,
+// allocated on first use and held through this deleter, so the type stays private to the library. ScrollFeelAccess reads
+// what the pan's arbitration asks of a scroller.
+struct ScrollFeel;
+struct ScrollFeelDeleter
+{
+    void operator()(ScrollFeel* feel) const noexcept;
+};
+struct ScrollFeelAccess;
 // What a string retained by the host's text table draws with (ControlHost::RetainedTextLayout, plan item W6.5): the layout
 // it was laid out in, or the glyph runs captured from that layout, which is then released. One owning pointer whose lowest
 // bit tells which (both are at least 8-byte aligned), so the entry keeps its size.
@@ -4360,6 +4379,8 @@ private:
     [[nodiscard]] std::shared_ptr<const RichText::Detail::AccessibilityEpoch> AccessibilitySemanticEpoch() const noexcept;
     [[nodiscard]] uint64_t AccessibilityBindingRevision() const noexcept;
     void RetireSemanticAccessibility() const noexcept;
+    // Writes the wheel spring's offset at nowUs (W5.7) and asks for the next frame while it moves.
+    void ApplyWheelScrollMotion(ControlHost& host, uint64_t nowUs) noexcept;
     struct State;
     std::unique_ptr<State> _state;
     [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::RichTextEditor};
@@ -4940,6 +4961,7 @@ private:
     size_t _caretIndex = 0u;
     std::optional<size_t> _selectionAnchorIndex;
     size_t _popupScrollIndex                   = 0u;
+    float _popupWheelRemainder                 = 0.0f; // the part of a wheel notch turned so far (W5.7)
     uint64_t _lastTypeaheadTickMs              = 0u;
     mutable float _editableHorizontalScrollDip = 0.0f;
     // As TextField::_caretInkDip (W4.7).
@@ -5581,6 +5603,8 @@ public:
     bool OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta, UINT modifiers) override;
     bool OnMouseLeave(ControlHost& host) override;
     void OnCaptureLost(ControlHost& host) override;
+    // W5.7: advances the wheel spring, the fling and the rubber band's bounce.
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
 
 protected:
     // A viewport resize re-clamps the scroll offset (and reports a moved offset) whoever sets the content height afterwards.
@@ -5639,6 +5663,19 @@ private:
     Control* FindOverlayChildAtContent(D2D1_POINT_2F contentPoint);
     [[nodiscard]] const Control* FindOverlayChildAtContent(D2D1_POINT_2F contentPoint) const;
     void UpdateInnerHover(ControlHost& host, D2D1_POINT_2F viewportPoint);
+
+    // Scrolling feel (W5.7; UI_InputAndAccessibility.md, "Scrolling feel"): the wheel spring, a touch or pen pan with its
+    // fling and rubber band. Each hook runs before the existing handling and returns true when it consumed the event.
+    friend struct Detail::ScrollFeelAccess;
+    std::unique_ptr<Detail::ScrollFeel, Detail::ScrollFeelDeleter> _scrollFeel;
+    void ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton) noexcept;
+    void AfterScrollPanPress(ControlHost& host) noexcept;
+    [[nodiscard]] bool ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept;
+    [[nodiscard]] bool FinishScrollPan(ControlHost& host, bool lifted) noexcept;
+    [[nodiscard]] bool WheelScrollMotion(ControlHost& host, float wheelDelta) noexcept;
+    // Writes the motion's offset at the host's clock (rubber band included), reports it and asks for the next frame while
+    // it moves.
+    void ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept;
 
     std::shared_ptr<const std::function<void(float)>> _onScrollChanged;
     [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::ScrollPanel};
@@ -5855,6 +5892,9 @@ public:
                                               TreeDebugRowVisualState& out) const noexcept;
     [[nodiscard]] TreeScrollbarVisualState DebugGetScrollbarVisualState(const ThemePalette& theme) const noexcept;
     [[nodiscard]] float DebugGetVerticalScrollDip() const noexcept;
+    // The vertical offset in full precision (W5.7), for content beyond 2^24 DIP, and a pixel offset placed as given (clamped).
+    [[nodiscard]] double DebugGetVerticalScrollOffsetDip() const noexcept;
+    void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
     [[nodiscard]] size_t DebugGetTooltipGeometryCount() const noexcept
     {
         return _debugTooltipGeometryCount;
@@ -5967,9 +6007,20 @@ private:
 
     [[nodiscard]] HitInfo HitTestPoint(const ControlHost& host, PointDip pointDip) const noexcept;
     [[nodiscard]] static bool IsSameHitTarget(const HitInfo& before, const HitInfo& after) noexcept;
-    [[nodiscard]] float GetVerticalScrollableExtent() const noexcept;
+    [[nodiscard]] double GetVerticalScrollableExtent() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetContentRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetVerticalScrollbarRect() const noexcept;
+    // Scrolling feel (W5.7): the wheel's spring, the touch and pen pan with its fling and rubber band, as in Grid.
+    friend struct Detail::ScrollFeelAccess;
+    std::unique_ptr<Detail::ScrollFeel, Detail::ScrollFeelDeleter> _scrollFeel;
+    void ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept;
+    void SyncScrollMotion() noexcept;
+    // A touch or pen press on a row waits for its release (a tap) or becomes a pan past the slop.
+    [[nodiscard]] bool ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept;
+    [[nodiscard]] bool ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept;
+    // 0: not the pan's contact; 1: the pan ended; 2: a tap, whose press the caller replays before its release.
+    [[nodiscard]] int FinishScrollPan(ControlHost& host, bool lifted) noexcept;
+    bool _replayingTapPress = false;
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbHitRect() const noexcept;
     // A declared scrollbar repaint, marking the scroll when the offset moved (W8.3).
@@ -6083,12 +6134,11 @@ private:
     RowPointerGestureKind _rowGesture = RowPointerGestureKind::None;
     std::optional<size_t> _hoveredVisibleIndex;
     D2D1_POINT_2F _hoveredRowTooltipOriginDip{};
-    float _rowHeightBaseDip    = 28.0f;
-    float _rowHeightDip        = 28.0f;
-    float _indentDip           = 16.0f;
-    float _verticalScrollDip   = 0.0f;
-    float _wheelDeltaRemainder = 0.0f;
-    float _dragThumbOffsetDip  = 0.0f;
+    float _rowHeightBaseDip   = 28.0f;
+    float _rowHeightDip       = 28.0f;
+    float _indentDip          = 16.0f;
+    double _verticalScrollDip = 0.0; // double: content beyond 2^24 DIP keeps every pixel (W5.7)
+    float _dragThumbOffsetDip = 0.0f;
     std::wstring _typeaheadBuffer;
     uint64_t _lastTypeaheadTickMs                               = 0u;
     static constexpr uint64_t _treeExpanderAnimationDurationMs  = 240u;
@@ -6324,6 +6374,8 @@ public:
     [[nodiscard]] bool DebugHitTestPoint(PointDip pointDip, GridDebugHitInfo& out) const noexcept;
     [[nodiscard]] GridDebugPointerState DebugGetPointerState() const noexcept;
     void DebugSetScrollOffsets(float verticalScrollDip, float horizontalScrollDip) noexcept;
+    // The vertical offset in full precision (W5.7), for content beyond 2^24 DIP; clamped as DebugSetScrollOffsets clamps.
+    void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
     struct GridDebugTextLayoutStatistics
     {
         uint64_t lookups         = 0u; // Retained multiline layout requests from paint and hover.
@@ -6484,16 +6536,16 @@ private:
     void ReconcileSelectionForVisibleRows(std::span<const GridGroupDesc> groups);
     [[nodiscard]] size_t CountGroupHeadersBeforeRow(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept;
     [[nodiscard]] size_t CountCollapsedRowsBeforeRow(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept;
-    [[nodiscard]] float GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept;
-    [[nodiscard]] float GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept;
-    [[nodiscard]] float GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const noexcept;
-    [[nodiscard]] float AlignVerticalScrollExtentToVisibleItemBoundary(float rawExtentDip, std::span<const GridGroupDesc> groups) const noexcept;
-    [[nodiscard]] float NormalizeVerticalScrollOffset(float offsetDip) const noexcept;
-    [[nodiscard]] float NormalizeVerticalScrollOffset(float offsetDip, std::span<const GridGroupDesc> groups) const noexcept;
+    [[nodiscard]] double GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept;
+    [[nodiscard]] double GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept;
+    [[nodiscard]] double GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const noexcept;
+    [[nodiscard]] double AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip, std::span<const GridGroupDesc> groups) const noexcept;
+    [[nodiscard]] double NormalizeVerticalScrollOffset(double offsetDip) const noexcept;
+    [[nodiscard]] double NormalizeVerticalScrollOffset(double offsetDip, std::span<const GridGroupDesc> groups) const noexcept;
     [[nodiscard]] std::vector<VisibleBodyItem> BuildVisibleBodyItems(std::span<const GridGroupDesc> groups) const;
     [[nodiscard]] std::vector<VisibleBodyItem> BuildVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2D1_RECT_F& bodyRect) const;
-    [[nodiscard]] float GetVerticalScrollableExtent() const;
-    [[nodiscard]] float GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const;
+    [[nodiscard]] double GetVerticalScrollableExtent() const;
+    [[nodiscard]] double GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const;
     [[nodiscard]] float GetHorizontalScrollableExtent() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetContentRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetContentRect(std::span<const GridGroupDesc> groups) const noexcept;
@@ -6668,12 +6720,22 @@ private:
     float _rowHeightDip             = 28.0f;
     float _groupHeaderHeightDip     = 28.0f;
     float _headerHeightDip          = 32.0f;
-    float _verticalScrollDip        = 0.0f;
-    float _horizontalScrollDip      = 0.0f;
-    // Where the wheel's deltas lead, unrounded; the grid draws the row boundary nearest to it. It holds while the offset is
-    // the one the wheel last drew (_wheelDrawnScrollDip): any other scroll restarts the wheel from the offset.
-    std::optional<float> _wheelTargetScrollDip;
-    float _wheelDrawnScrollDip = 0.0f;
+    // W5.7: in double, so rows beyond 2^24 DIP keep every pixel; a paint or hit-test coordinate subtracts it in double and
+    // narrows only the small on-screen result.
+    double _verticalScrollDip  = 0.0;
+    float _horizontalScrollDip = 0.0f;
+    // Scrolling feel (W5.7): the wheel spring and the touch or pen pan, fling and rubber band of the vertical offset.
+    friend struct Detail::ScrollFeelAccess;
+    std::unique_ptr<Detail::ScrollFeel, Detail::ScrollFeelDeleter> _scrollFeel;
+    // Writes the motion's offset, marks the scroll and asks for the next frame while it moves.
+    void ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept;
+    void SyncScrollMotion() noexcept;
+    // A touch or pen press on the body waits for its release (a tap) or becomes a pan past the slop.
+    [[nodiscard]] bool ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept;
+    [[nodiscard]] bool ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept;
+    // 0: not the pan's contact; 1: the pan ended; 2: a tap, whose press the caller replays before its release.
+    [[nodiscard]] int FinishScrollPan(ControlHost& host, bool lifted) noexcept;
+    bool _replayingTapPress = false;
     std::optional<float> _effectiveRowHeightDip;
     FontRole _cellTextFontRole = FontRole::Body;
     float _iconSizeDip         = 18.0f;
@@ -7566,6 +7628,9 @@ public:
 #if DXUI_ENABLE_DIAGNOSTICS
     // The device of the pointer events a test dispatches straight to a control, which no message or PointerEvent carries.
     void DebugSetPointerDevice(PointerDevice device) noexcept;
+    // The whole pointer of the events a test dispatches straight to a control (a contact's id, its sample time), as a host
+    // sets it from a message; a timeUs of 0 is stamped at the call (W5.7).
+    void DebugSetPointerDetails(const PointerDetails& details) noexcept;
     [[nodiscard]] uint64_t DebugGetInvalidateCount() const noexcept;
     // UI Automation focus-changed events this host raised itself (the window's own focus event is the system's).
     [[nodiscard]] uint64_t DebugGetFocusAnnouncementCount() const noexcept;

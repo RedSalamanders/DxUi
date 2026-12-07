@@ -593,8 +593,11 @@ static void TestEmbeddedWheelReadsTheCurrentLinesPerNotch(GraphicsFixture& gpu)
     const auto notch  = [&](float x, float y)
     {
         DxUi::PointerEvent wheel{DxUi::PointerAction::Wheel, x, y};
-        wheel.wheelDelta = -static_cast<float>(WHEEL_DELTA);
-        return view.DispatchPointer(wheel);
+        wheel.wheelDelta   = -static_cast<float>(WHEEL_DELTA);
+        const bool handled = view.DispatchPointer(wheel);
+        // A notch animates (W5.7): land it as the following frames would.
+        static_cast<void>(grid->Tick(view.Controls(), view.Controls().GetAnimationTickMs() + 60'000u));
+        return handled;
     };
 
     DxUi::DebugSetWheelScrollLinesForTest(2u);

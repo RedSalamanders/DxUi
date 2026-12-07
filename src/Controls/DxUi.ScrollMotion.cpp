@@ -1,0 +1,567 @@
+#include "DxUi.ScrollMotion.h"
+
+#include <DxUi/Failure.h>
+
+#include "DxUi.Internal.h"
+#include "DxUi.PointerContacts.h"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <new>
+#include <typeinfo>
+
+void DxUi::Detail::ScrollFeelDeleter::operator()(ScrollFeel* feel) const noexcept
+{
+    delete feel;
+}
+
+namespace DxUi::Detail
+{
+namespace
+{
+[[nodiscard]] uint64_t SecondsToUs(double seconds) noexcept
+{
+    if (! (seconds > 0.0))
+        return 0u;
+    const double us = std::ceil(seconds * 1e6);
+    return us >= 1.8e19 ? UINT64_MAX : static_cast<uint64_t>(us);
+}
+
+[[nodiscard]] uint64_t SaturatingAddUs(uint64_t left, uint64_t right) noexcept
+{
+    return UINT64_MAX - left < right ? UINT64_MAX : left + right;
+}
+} // namespace
+
+static_assert(kScrollPanSlopDip == kPointerHoldSlopDip, "a contact is a hold or a pan, never both: one tolerance");
+
+uint64_t PerformanceCountToUs(uint64_t performanceCount) noexcept
+{
+    static const uint64_t frequency = []() noexcept
+    {
+        LARGE_INTEGER value{};
+        return QueryPerformanceFrequency(&value) != FALSE && value.QuadPart > 0 ? static_cast<uint64_t>(value.QuadPart) : uint64_t{1'000'000u};
+    }();
+    // Whole seconds and the remainder apart, so the product never overflows.
+    return ((performanceCount / frequency) * 1'000'000u) + (((performanceCount % frequency) * 1'000'000u) / frequency);
+}
+
+uint64_t PointerClockNowUs() noexcept
+{
+    LARGE_INTEGER counter{};
+    static_cast<void>(QueryPerformanceCounter(&counter));
+    const uint64_t us = PerformanceCountToUs(static_cast<uint64_t>(counter.QuadPart));
+    return us == 0u ? 1u : us; // 0 means "not given"
+}
+
+ScrollFeel& EnsureScrollFeel(ScrollFeelPtr& feel)
+{
+    if (! feel)
+    {
+        feel.reset(new (std::nothrow) ScrollFeel{});
+        if (! feel)
+            Failure::FailAllocation();
+    }
+    return *feel;
+}
+
+void SyncScrollAxis(ScrollAxisMotion& axis, double& drawn, double offset, double maximum, double viewport) noexcept
+{
+    axis.SetRange(maximum, viewport);
+    if (offset != drawn)
+    {
+        // Moved by anything but this motion (keys, a thumb, the application, a clamp): the motion stops there.
+        axis.Snap(offset);
+        drawn = offset;
+    }
+}
+
+bool PressMayPan(const PointerDetails& details, bool rightButton, bool penPans) noexcept
+{
+    if (rightButton)
+        return false;
+    switch (details.device)
+    {
+        case PointerDevice::Touch: return true;
+        case PointerDevice::Pen: return penPans && ! details.barrel && ! details.inverted;
+        case PointerDevice::Mouse: break;
+    }
+    return false;
+}
+
+ScrollPanAxis CrossedPanSlop(const ScrollPan& pan, float x, float y, bool canHorizontal, bool canVertical) noexcept
+{
+    const float dx = canHorizontal ? std::fabs(x - pan.originX) : 0.0f;
+    const float dy = canVertical ? std::fabs(y - pan.originY) : 0.0f;
+    if (dx <= kScrollPanSlopDip && dy <= kScrollPanSlopDip)
+        return ScrollPanAxis::None;
+    return dy >= dx ? ScrollPanAxis::Vertical : ScrollPanAxis::Horizontal;
+}
+
+bool ControlKeepsDragAlong(const Control& control, ScrollPanAxis axis, PointerDevice device) noexcept
+{
+    const std::type_info& type = typeid(control);
+    if (type == typeid(Slider))
+    {
+        const bool vertical = static_cast<const Slider&>(control).GetOrientation() == SliderOrientation::Vertical;
+        return vertical == (axis == ScrollPanAxis::Vertical);
+    }
+    if (type == typeid(Splitter))
+    {
+        // A vertical bar is dragged sideways, a horizontal one up and down.
+        const bool dragsVertically = static_cast<const Splitter&>(control).GetOrientation() == SplitterOrientation::Horizontal;
+        return dragsVertically == (axis == ScrollPanAxis::Vertical);
+    }
+    if (device == PointerDevice::Pen && (type == typeid(TextField) || type == typeid(RichTextEditor) || type == typeid(ComboBox)))
+        return true; // a pen drag selects text, as the mouse does
+    if (axis != ScrollPanAxis::Vertical)
+        return false;
+    if (type == typeid(Grid))
+        return ScrollFeelAccess::CanScrollVertically(static_cast<const Grid&>(control));
+    if (type == typeid(Tree))
+        return ScrollFeelAccess::CanScrollVertically(static_cast<const Tree&>(control));
+    if (type == typeid(ScrollPanel))
+        return ScrollFeelAccess::CanScrollVertically(static_cast<const ScrollPanel&>(control));
+    if (type == typeid(RichTextEditor))
+        return ScrollFeelAccess::CanScrollVertically(static_cast<const RichTextEditor&>(control));
+    return false;
+}
+
+bool IsFractionalWheelDelta(float wheelDelta) noexcept
+{
+    return std::isfinite(wheelDelta) && std::fmod(std::fabs(wheelDelta), static_cast<float>(WHEEL_DELTA)) != 0.0f;
+}
+
+double WheelScrollDip(float wheelDelta, size_t lineCount, double lineDip) noexcept
+{
+    if (! std::isfinite(wheelDelta) || ! std::isfinite(lineDip))
+        return 0.0;
+    return -(static_cast<double>(wheelDelta) / static_cast<double>(WHEEL_DELTA)) * static_cast<double>(lineCount) * lineDip;
+}
+
+int TakeWheelNotches(float& remainder, float wheelDelta) noexcept
+{
+    if (! std::isfinite(wheelDelta) || wheelDelta == 0.0f)
+        return 0;
+    if (! std::isfinite(remainder))
+        remainder = 0.0f;
+    // A turn the other way starts over: the part of a notch turned before it is not owed to the new direction.
+    if ((wheelDelta > 0.0f) != (remainder > 0.0f) && remainder != 0.0f)
+        remainder = 0.0f;
+    remainder += wheelDelta;
+    const float notches = std::trunc(remainder / static_cast<float>(WHEEL_DELTA));
+    remainder -= notches * static_cast<float>(WHEEL_DELTA);
+    return static_cast<int>((std::clamp)(notches, -1'000'000.0f, 1'000'000.0f));
+}
+
+double NotchScrollDip(float& remainder, float wheelDelta, size_t lineCount, double lineDip) noexcept
+{
+    const int notches = TakeWheelNotches(remainder, wheelDelta);
+    if (notches == 0 || lineCount == 0u || ! std::isfinite(lineDip) || lineDip <= 0.0)
+        return 0.0;
+    return -static_cast<double>(notches) * static_cast<double>(lineCount) * lineDip;
+}
+int WheelNotches::Take(float wheelDelta) noexcept
+{
+    return TakeWheelNotches(_remainder, wheelDelta);
+}
+
+double ScrollAxisMotion::Clamp(double value) const noexcept
+{
+    return (std::clamp)(value, 0.0, _maximum);
+}
+
+double ScrollAxisMotion::ToRaw(double value) const noexcept
+{
+    if (value < 0.0)
+        return RubberBandInverse(value, _viewport, kScrollRubberBandCoefficient);
+    if (value > _maximum)
+        return _maximum + RubberBandInverse(value - _maximum, _viewport, kScrollRubberBandCoefficient);
+    return value;
+}
+
+double ScrollAxisMotion::FromRaw(double raw, bool rubberBand) const noexcept
+{
+    if (! rubberBand || _viewport <= 0.0)
+        return Clamp(raw);
+    if (raw < 0.0)
+        return RubberBand(raw, _viewport, kScrollRubberBandCoefficient);
+    if (raw > _maximum)
+        return _maximum + RubberBand(raw - _maximum, _viewport, kScrollRubberBandCoefficient);
+    return raw;
+}
+
+void ScrollAxisMotion::Land(double value) noexcept
+{
+    _phase       = Phase::Rest;
+    _value       = std::isfinite(value) ? value : 0.0;
+    _anchor      = _value;
+    _bounceAtEnd = false;
+    _spring.Snap(0.0f);
+}
+
+void ScrollAxisMotion::SetRange(double maximum, double viewport) noexcept
+{
+    _maximum  = std::isfinite(maximum) ? (std::max)(0.0, maximum) : 0.0;
+    _viewport = std::isfinite(viewport) ? (std::max)(0.0, viewport) : 0.0;
+    switch (_phase)
+    {
+        case Phase::Rest: _value = Clamp(_value); break;
+        case Phase::Pan: break; // the next PanBy shows the raw position in the new range
+        case Phase::Wheel:
+        case Phase::Fling:
+        case Phase::Bounce:
+            // A motion toward a place that no longer exists lands at the nearest one that does.
+            if (const double target = Target(); target != Clamp(target))
+                Land(Clamp(target));
+            break;
+    }
+}
+
+double ScrollAxisMotion::SpringValue(uint64_t nowUs) const noexcept
+{
+    if (nowUs >= _endUs)
+        return _anchor + static_cast<double>(_spring.Target());
+    return _anchor + static_cast<double>(_spring.SampleUnlanded(nowUs).value);
+}
+
+double ScrollAxisMotion::Value(uint64_t nowUs) const noexcept
+{
+    switch (_phase)
+    {
+        case Phase::Rest:
+        case Phase::Pan: return _value;
+        case Phase::Wheel: return Clamp(SpringValue(nowUs));
+        case Phase::Bounce: return SpringValue(nowUs);
+        case Phase::Fling:
+            if (nowUs >= _endUs)
+                return _flingEndValue;
+            if (nowUs <= _startUs)
+                return _anchor;
+            return Clamp(EvaluateDecay(_anchor, _flingVelocity, kScrollFlingTimeConstantSeconds, static_cast<double>(nowUs - _startUs) * 1e-6).value);
+    }
+    return _value;
+}
+
+double ScrollAxisMotion::Velocity(uint64_t nowUs) const noexcept
+{
+    switch (_phase)
+    {
+        case Phase::Rest:
+        case Phase::Pan: return 0.0;
+        case Phase::Wheel:
+        case Phase::Bounce: return nowUs >= _endUs ? 0.0 : static_cast<double>(_spring.SampleUnlanded(nowUs).velocity);
+        case Phase::Fling:
+            if (nowUs >= _endUs)
+                return 0.0;
+            if (nowUs <= _startUs)
+                return _flingVelocity;
+            return EvaluateDecay(_anchor, _flingVelocity, kScrollFlingTimeConstantSeconds, static_cast<double>(nowUs - _startUs) * 1e-6).velocity;
+    }
+    return 0.0;
+}
+
+double ScrollAxisMotion::Target() const noexcept
+{
+    switch (_phase)
+    {
+        case Phase::Rest:
+        case Phase::Pan: return _value;
+        case Phase::Wheel: return Clamp(_anchor + static_cast<double>(_spring.Target()));
+        case Phase::Bounce: return _anchor + static_cast<double>(_spring.Target());
+        case Phase::Fling: return _flingEndValue;
+    }
+    return _value;
+}
+
+void ScrollAxisMotion::Snap(double value) noexcept
+{
+    if (! std::isfinite(value))
+        return;
+    const double clamped = Clamp(value);
+    if (_phase == Phase::Pan)
+    {
+        _value  = clamped;
+        _panRaw = clamped;
+        return;
+    }
+    Land(clamped);
+}
+
+void ScrollAxisMotion::Stop(uint64_t nowUs) noexcept
+{
+    Land(Clamp(Value(nowUs)));
+}
+
+void ScrollAxisMotion::StartSpring(double anchor, double from, double velocity, double target, uint64_t nowUs, const MotionPolicy& policy, Phase phase) noexcept
+{
+    if (! policy.ShouldAnimate() || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target) || (from == target && velocity == 0.0))
+    {
+        Land(target);
+        return;
+    }
+    // The spring moves the displacement from the anchor; a far offset never reaches its float.
+    _anchor = anchor;
+    _spring.Launch(
+        static_cast<float>(from - anchor), static_cast<float>(velocity), static_cast<float>(target - anchor), nowUs, policy, MotionToken::SpringSpatial);
+    if (_spring.IsAtRest())
+    {
+        Land(target);
+        return;
+    }
+    _phase       = phase;
+    _startUs     = nowUs;
+    _endUs       = _spring.SettleUs();
+    _bounceAtEnd = false;
+}
+
+bool ScrollAxisMotion::Wheel(double distanceDip, bool immediate, uint64_t nowUs, const MotionPolicy& policy) noexcept
+{
+    if (! std::isfinite(distanceDip) || distanceDip == 0.0)
+        return false;
+    if (immediate && _phase == Phase::Wheel && nowUs < _endUs)
+    {
+        // A fraction during a notch's spring moves the whole motion at once by exactly its distance: what is drawn and where
+        // it lands shift together (its target clamped to the range), so fractions and notches still sum exactly.
+        const double target = Target();
+        const double next   = Clamp(target + distanceDip);
+        if (next == target)
+            return false;
+        _anchor += next - target;
+        return true;
+    }
+    if (immediate || _phase == Phase::Pan)
+    {
+        // Pixel-exact and at once: a fraction of a notch, or a wheel turned while a contact pans.
+        const double from = Clamp(Value(nowUs));
+        const double next = Clamp(from + distanceDip);
+        if (next == from)
+            return false;
+        if (_phase == Phase::Pan)
+        {
+            _value  = next;
+            _panRaw = next;
+        }
+        else
+            Land(next);
+        return true;
+    }
+    // Notches accumulate on the target a spring already goes to; anything else starts from where the content is.
+    const double base = _phase == Phase::Wheel && nowUs < _endUs ? Target() : Clamp(Value(nowUs));
+    const double next = Clamp(base + distanceDip);
+    if (next == base)
+        return false; // at the edge: the wheel stops there and an enclosing scroller may take it
+    if (! policy.ShouldAnimate())
+    {
+        Land(next);
+        return true;
+    }
+    if (_phase == Phase::Wheel && nowUs < _endUs && nowUs >= _startUs)
+    {
+        // A notch in flight: the spring keeps its value and velocity and goes to the new target.
+        _spring.RetargetUnlanded(static_cast<float>(next - _anchor), nowUs, policy, MotionToken::SpringSpatial);
+        if (_spring.IsAtRest())
+            Land(next);
+        else
+            _endUs = _spring.SettleUs();
+        return true;
+    }
+    // From rest, a fling or a bounce: that motion's value and velocity continue into the spring.
+    const double value = Value(nowUs);
+    StartSpring(next, value, Velocity(nowUs), next, nowUs, policy, Phase::Wheel);
+    return true;
+}
+
+void ScrollAxisMotion::BeginPan(uint64_t nowUs) noexcept
+{
+    const double value = Value(nowUs);
+    Land(value);
+    _phase       = Phase::Pan;
+    _panRaw      = ToRaw(value);
+    _sampleCount = 0u;
+    _sampleNext  = 0u;
+}
+
+void ScrollAxisMotion::PanBy(double offsetDelta, uint64_t sampleUs, bool rubberBand) noexcept
+{
+    if (_phase != Phase::Pan || ! std::isfinite(offsetDelta))
+        return;
+    _panRaw += offsetDelta;
+    if (! rubberBand)
+        _panRaw = Clamp(_panRaw); // no overscroll: a reversal at the edge moves the content at once
+    _value = FromRaw(_panRaw, rubberBand);
+    // A sample earlier than the last one belongs to another clock: the fit starts over.
+    if (_sampleCount != 0u)
+    {
+        const size_t last = (_sampleNext + kScrollVelocitySamples - 1u) % kScrollVelocitySamples;
+        if (sampleUs < _sampleUs[last])
+        {
+            _sampleCount = 0u;
+            _sampleNext  = 0u;
+        }
+        else if (sampleUs == _sampleUs[last])
+        {
+            _sampleRaw[last] = _panRaw; // the same instant: the latest position
+            return;
+        }
+    }
+    _sampleUs[_sampleNext]  = sampleUs;
+    _sampleRaw[_sampleNext] = _panRaw;
+    _sampleNext             = static_cast<uint8_t>((_sampleNext + 1u) % kScrollVelocitySamples);
+    _sampleCount            = static_cast<uint8_t>((std::min)(static_cast<size_t>(_sampleCount) + 1u, kScrollVelocitySamples));
+}
+
+void ScrollAxisMotion::EndPan(uint64_t releaseUs, uint64_t nowUs, const MotionPolicy& policy, bool fling, bool rubberBand) noexcept
+{
+    if (_phase != Phase::Pan)
+        return;
+    // The release instant is a sample at the last position: a contact that stood still before it lifts with no velocity.
+    PanBy(0.0, releaseUs, rubberBand);
+    std::array<uint64_t, kScrollVelocitySamples> times{};
+    std::array<double, kScrollVelocitySamples> raws{};
+    size_t count          = 0u;
+    const uint64_t newest = _sampleCount == 0u ? releaseUs : _sampleUs[(_sampleNext + kScrollVelocitySamples - 1u) % kScrollVelocitySamples];
+    const uint64_t oldest = newest > kScrollVelocityWindowUs ? newest - kScrollVelocityWindowUs : 0u;
+    for (size_t i = 0; i < _sampleCount; ++i)
+    {
+        const size_t index = (_sampleNext + kScrollVelocitySamples - _sampleCount + i) % kScrollVelocitySamples;
+        if (_sampleUs[index] < oldest)
+            continue;
+        times[count] = _sampleUs[index];
+        raws[count]  = _sampleRaw[index];
+        ++count;
+    }
+    _releaseVelocity   = LeastSquaresVelocity(times.data(), raws.data(), count);
+    const double value = _value;
+    if (value < 0.0 || value > _maximum)
+    {
+        // Overscrolled: back to the edge (at once under reduced motion, where no overscroll is shown in the first place).
+        const double edge = Clamp(value);
+        StartSpring(edge, value, 0.0, edge, nowUs, policy, Phase::Bounce);
+        return;
+    }
+    const double velocity = (std::clamp)(_releaseVelocity, -kScrollFlingMaximumVelocity, kScrollFlingMaximumVelocity);
+    if (! fling || ! policy.ShouldAnimate() || std::fabs(velocity) < kScrollFlingMinimumVelocity)
+    {
+        Land(value);
+        return;
+    }
+    const double stopSeconds = DecayStopSeconds(velocity, kScrollFlingTimeConstantSeconds, kScrollFlingStopVelocity);
+    const double end         = EvaluateDecay(value, velocity, kScrollFlingTimeConstantSeconds, stopSeconds).value;
+    const double edge        = velocity > 0.0 ? _maximum : 0.0;
+    _anchor                  = value;
+    _flingVelocity           = velocity;
+    _startUs                 = nowUs;
+    _bounceAtEnd             = false;
+    _edgeVelocity            = 0.0;
+    if (velocity > 0.0 ? end >= edge : end <= edge)
+    {
+        // It reaches the edge before it stops: it ends there, bouncing with the speed it has there when the rubber band shows.
+        const double reach = DecayReachSeconds(value, velocity, kScrollFlingTimeConstantSeconds, edge);
+        const double at    = std::isfinite(reach) ? reach : stopSeconds;
+        _endUs             = SaturatingAddUs(nowUs, SecondsToUs(at));
+        _flingEndValue     = edge;
+        _edgeVelocity      = EvaluateDecay(value, velocity, kScrollFlingTimeConstantSeconds, at).velocity;
+        _bounceAtEnd       = rubberBand && _maximum > 0.0;
+    }
+    else
+    {
+        _endUs         = SaturatingAddUs(nowUs, SecondsToUs(stopSeconds));
+        _flingEndValue = end;
+    }
+    _phase = Phase::Fling;
+    if (_endUs <= nowUs && ! _bounceAtEnd)
+        Land(_flingEndValue);
+}
+
+bool ScrollAxisMotion::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
+{
+    if (! IsMoving())
+        return false;
+    if (nowUs < _startUs || ! policy.ShouldAnimate())
+    {
+        // A clock that went back (the control moved to another host), or reduced motion turned on: it lands now. The wheel
+        // lands on its target, a fling stops where it is, a bounce on its edge.
+        Land(_phase == Phase::Fling ? Clamp(Value(nowUs)) : Clamp(Target()));
+        return false;
+    }
+    if (nowUs < _endUs)
+        return true;
+    if (_phase == Phase::Fling && _bounceAtEnd && _edgeVelocity != 0.0)
+    {
+        // The bounce starts at the instant the fling reached the edge, so it is the same at every frame rate.
+        const double edge = _flingEndValue;
+        StartSpring(edge, edge, _edgeVelocity, edge, _endUs, policy, Phase::Bounce);
+        if (_phase == Phase::Bounce && nowUs < _endUs)
+            return true;
+    }
+    Land(Clamp(Target()));
+    return false;
+}
+bool ScrollFeelAccess::CanScrollVertically(const Grid& grid) noexcept
+{
+    const Failure::Scope failureScope;
+    try
+    {
+        return grid.GetVerticalScrollableExtent() > 0.0;
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+}
+
+bool ScrollFeelAccess::CanScrollVertically(const Tree& tree) noexcept
+{
+    return tree.GetVerticalScrollableExtent() > 0.0;
+}
+
+bool ScrollFeelAccess::CanScrollVertically(const ScrollPanel& panel) noexcept
+{
+    return panel._internalScrollbarEnabled && panel.GetScrollableExtent() > 0.0f;
+}
+
+bool ScrollFeelAccess::CanScrollVertically(const RichTextEditor& editor) noexcept
+{
+    const auto info = editor.GetScrollInfo();
+    return info && info->contentHeightDip > info->viewportHeightDip;
+}
+
+void PaintScrollEdgeFades(ControlHost& host, const D2D1_RECT_F& viewport, const D2D1_COLOR_F& background, float fadeDip, double offset, double maximum) noexcept
+{
+    const float height = viewport.bottom - viewport.top;
+    if (! (fadeDip > 0.0f) || ! (maximum > 0.0) || ! (height > 0.0f) || ! (viewport.right > viewport.left) || ! std::isfinite(offset))
+        return;
+    auto* const dc = host.GetDeviceContext();
+    if (! dc)
+        return;
+    const float depth = (std::min)(fadeDip, height * 0.5f);
+    // How far the content runs past each edge, as a fraction of the fade (the fade's own height scales with it).
+    const float topShare    = static_cast<float>(std::clamp(offset / static_cast<double>(fadeDip), 0.0, 1.0));
+    const float bottomShare = static_cast<float>(std::clamp((maximum - offset) / static_cast<double>(fadeDip), 0.0, 1.0));
+    const auto paintEdge    = [&](float share, bool top) noexcept
+    {
+        const float extent = depth * share;
+        if (! (extent > 0.0f))
+            return;
+        const float band = extent / static_cast<float>(kScrollEdgeFadeBands);
+        for (size_t index = 0u; index < kScrollEdgeFadeBands; ++index)
+        {
+            // Band 0 touches the edge: alpha 0.85 there, falling linearly to the last band's 0.85 / bands.
+            D2D1_COLOR_F color     = background;
+            color.a                = background.a * 0.85f * (1.0f - (static_cast<float>(index) / static_cast<float>(kScrollEdgeFadeBands)));
+            const float inner      = static_cast<float>(index) * band;
+            const float outer      = inner + band;
+            const D2D1_RECT_F rect = top ? D2D1::RectF(viewport.left, viewport.top + inner, viewport.right, viewport.top + outer)
+                                         : D2D1::RectF(viewport.left, viewport.bottom - outer, viewport.right, viewport.bottom - inner);
+            if (auto* const brush = host.GetSolidBrush(color))
+                dc->FillRectangle(rect, brush);
+        }
+    };
+    paintEdge(topShare, true);
+    paintEdge(bottomShare, false);
+}
+} // namespace DxUi::Detail

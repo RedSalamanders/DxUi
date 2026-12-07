@@ -524,8 +524,10 @@ __declspec(noinline) inline void TestNestedScopesWithHeldGeneration()
         outer->SetScrollOffset(450.0f);
         label->SetText(L"Synchronise");
     });
-    step([&] { v.Pointer(DxUi::PointerAction::Wheel, D2D1::Point2F(150.0f, 150.0f), -120.0f); });
-    step([&] { v.Pointer(DxUi::PointerAction::Wheel, D2D1::Point2F(395.0f, 20.0f), -120.0f); });
+    // A delta that is not a whole notch scrolls at once (W5.7: a notch springs over later frames), so each step's own
+    // publication carries its wheel scroll.
+    step([&] { v.Pointer(DxUi::PointerAction::Wheel, D2D1::Point2F(150.0f, 150.0f), -119.0f); });
+    step([&] { v.Pointer(DxUi::PointerAction::Wheel, D2D1::Point2F(395.0f, 20.0f), -119.0f); });
     DxUi::DebugDescribeAccessibilitySnapshotForTest(held, heldAfter);
     Check(heldBefore == heldAfter, "W8.3 P1: a generation a client holds resolves its rectangles against its own scope table");
     std::cout << "W8.3 P1 nested scopes: whole builds " << builds << std::endl;
