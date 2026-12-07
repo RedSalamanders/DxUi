@@ -411,6 +411,42 @@ void TestScrollFeelAnchorsFollowTheDrawnOffset()
                 .c_str());
 }
 
+// W5.7 review L7: a ScrollPanel that leaves its host while it bounces back from an overscroll, and is attached again, rests
+// inside its range: the host's own frames land it, and then ask for nothing.
+void TestScrollFeelPanelDetachedInABounceRestsInItsRange()
+{
+    PanScene scene(false);
+    FakePointers fake;
+    uint64_t tickMs = 50'000u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
+    // A slow pull down past the top (samples 100 ms apart: no fling), lifted: the content springs back from the overscroll.
+    scene.TouchDrag(fake, 14u, POINT{100, 110}, {POINT{100, 120}, POINT{100, 180}}, 10'000u, 100u);
+    scene.TouchLift(fake, 14u);
+    tickMs += 16u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
+    const float bouncing = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll);
+    Require(bouncing < -1.0f, std::format("the content is still drawn past the top while it bounces back (drawn {:.3f})", bouncing).c_str());
+
+    auto& root                           = *static_cast<DxUi::Panel*>(scene.host.GetRoot());
+    std::unique_ptr<DxUi::Control> taken = root.TakeChild(0u);
+    Require(taken.get() == scene.scroll, "the bouncing panel leaves its host");
+    scene.host.SetRoot(std::move(taken)); // and comes back, as the root this time
+    scene.scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+    bool asking = true;
+    for (int frame = 0; frame < 200 && asking; ++frame)
+    {
+        tickMs += 16u;
+        scene.host.DebugSetAnimationClockForTest(tickMs);
+        asking = scene.host.DebugAnimationTickForTest(tickMs);
+    }
+    const float rested = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll);
+    Require(rested == 0.0f && scene.scroll->GetScrollOffset() == 0.0f,
+            std::format("W5.7 review L7: the panel attached again rests inside its range (drawn {:.3f})", rested).c_str());
+    Require(! asking, "and the host asks for no frame once it rests");
+}
+
 // W5.7 review point 11: a pan chains at the bound, as the wheel does. A drag on an inner panel that cannot move in its
 // direction goes to the outer panel that can; a drag the inner panel can follow stays the inner panel's.
 void TestScrollFeelPanChainsToTheOuterPanelAtTheBound()
