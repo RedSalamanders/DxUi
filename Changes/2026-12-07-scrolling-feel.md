@@ -5,9 +5,14 @@
   `Tree` once it moves 8 DIP along a scrollable axis, taking the gesture from the child it pressed (no click), unless that
   child keeps its drag (a Slider along its axis, a Splitter, a scroller that scrolls that way, text a pen selects); the
   release flings with a least-squares velocity and exponential decay, and an overscroll shows an invertible rubber band
-  that springs back. `Grid` and `Tree` press a touch row at its release, so a pan selects nothing. `Grid` and `Tree` keep
+  that springs back; a nested scroller at its bound hands the drag to the enclosing one, as the wheel does. `Grid` and
+  `Tree` press a touch row at its release, so a pan selects nothing; a sideways swipe is no tap, a touch drag never
+  reorders `Tree` rows, and a press that catches moving content activates nothing. A mouse or scroll bar press stops
+  the motion, a key ends a pan inside the range, and what the application reads (`ScrollPanel::GetScrollOffset`, its
+  callback, `GridVisibleWorkMetrics`) stays inside the range while the rubber band shows. `Grid` and `Tree` keep
   their offsets in `double` (content beyond 2^24 DIP keeps exact row tops; `GridVisibleWorkMetrics::verticalScrollOffsetDip`)
   and paint 16 DIP edge fades over scrolled content (`ThemePalette::scrollEdgeFadeDip`, none in High Contrast). `ComboBox`
-  lists and menu popups accumulate wheel fractions into notches and scroll the user's wheel lines of items. Reduced motion
-  keeps every scroll immediate. `PointerDetails::timeUs` (additive) carries each pointer sample's time; a window host fills
-  it from the pointer's performance count and stamps any event without one.
+  lists scroll the user's wheel lines of items per notch, a touchpad moving an item per line's share of a notch; menu
+  popups keep one item per notch. Reduced motion keeps every scroll immediate. `PointerDetails::timeUs` (additive)
+  carries each pointer sample's time; a window host fills it from the pointer's performance count and stamps any event
+  without one, and the embedded host stamps it from the application's clock.

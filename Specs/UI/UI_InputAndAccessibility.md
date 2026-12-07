@@ -1354,11 +1354,32 @@ reports the `double` offset.
   the scroller declares its started pan a held gesture besides. A pan still within its slop is not one. A
   still contact on scrollable content with no held-gesture child still gets the long press. A second contact during a pan
   is ignored (no pinch). The mouse never pans; a wheel during a pan moves the offset at once.
+- **A press on moving content.** A contact pressed while the content moves (a fling or a bounce) catches it where it is
+  drawn, overscroll included (no snap to the edge), and activates nothing: `Grid` and `Tree` replay no tap at its
+  release, and `ScrollPanel` does not dispatch the press to its child. A pan from there continues from that position. A
+  mouse press, and a press on a scroll bar (its thumb included), stops the motion where it is and then acts as usual.
+- **A pan ends inside the range.** A key pressed during a pan or a pending pan ends it: the content lands inside its range
+  at once (no spring, no fling), and the key then acts as usual. A pan whose pointer capture went away without a
+  capture-loss callback (another window or the application took it) is dropped at the scroller's next press, which the
+  scroller then handles as a fresh press: the content rests inside its range. A scroller removed or hidden mid-pan hears
+  `OnCaptureLost` and ends its pan the same way. A pending pan whose press no longer owns the pointer when the press
+  returns (a child's handler let the contact go) takes no capture.
+- **Vertical only.** A touch or pen pan moves the vertical axis only. A contact that leaves the slop sideways (more
+  horizontally than vertically) on a `Grid` or `Tree` row is neither a pan nor a tap: the deferred press is dropped and
+  nothing is selected. A `RichTextEditor` is not panned by touch; inside a `ScrollPanel`, a vertical touch drag on a text
+  control pans the panel.
+- **Tree rows are not reordered by touch.** A touch drag on a `Tree` pans and never reorders rows; reordering stays with
+  the mouse. A pen without its barrel button and not inverted pans the same way and never reorders; a pen with its barrel
+  button pressed, or inverted, takes the mouse's path, where a reorder drag can start. The reorder drop indicator follows
+  the rows a wheel spring moves under a still pointer at every frame.
 - **Children that keep their drag.** The scroller asks one private query (`Detail::ControlKeepsDragAlong`) before it takes
   a gesture; a child that answers yes keeps the drag: a `Slider` along its own orientation, a `Splitter` along its axis
   (a horizontal splitter drags vertically), a `Grid`, `Tree`, `ScrollPanel` or `RichTextEditor` that can scroll along that
-  axis itself, and for a pen any `TextField`, `RichTextEditor` or `ComboBox` (a pen drag selects text). A scroll bar thumb
-  drag in progress (`ScrollPanel`) is never taken.
+  axis itself, and for a pen any `TextField`, `RichTextEditor` or `ComboBox` (a pen drag selects text). Subclasses of
+  these classes answer as their base does. A scroll bar thumb drag in progress (`ScrollPanel`) is never taken.
+- **Chaining at the bound.** A pan chains as the wheel does. When the slop is crossed, a nested scroller that cannot move
+  in the drag's direction (it rests at that bound) does not keep the drag: the nearest enclosing scroller that can move
+  that way takes it. When none can, the nested scroller keeps it and rubber-bands.
 - **Fling.** At the contact's release the velocity is the least-squares slope of the pan's samples within the last 100 ms
   (at most 8, the release instant included), on the pointer's own sample times (`PointerDetails::timeUs`). A release slower
   than 50 DIP/s does not fling; a faster one is limited to 8000 DIP/s and decays exponentially:
@@ -1369,7 +1390,10 @@ reports the `double` offset.
   edge is drawn as `b(o) = o * c * D / (|o| * c + D)` with `c = 0.55` and `D` the viewport's dimension. It is invertible
   (`o = b * D / (c * (D - |b|))`), so the pan keeps its raw position: a reversal moves the content at once with no dead
   travel, and a pan that starts during a bounce continues from it. At the release an overscroll springs back to the edge
-  with `SpringSpatial`.
+  with `SpringSpatial`. An overscroll is a displacement of the picture only: what the application reads is always inside
+  the range (`ScrollPanel::GetScrollOffset` and its scroll-changed callback, which is not called while only the overscroll
+  changes; `Grid::GetVisibleWorkMetrics`). Painting, hit testing, popup placement and accessibility bounds follow the
+  drawn content.
 - **Reduced motion.** A notch moves at once, a release stops where it is (no fling), a pan never overscrolls, and any motion
   in flight lands at its next frame.
 - **Frames.** Only a wheel spring, a fling or a bounce asks for frames; at rest a scroller asks for none. `Grid` and `Tree`
@@ -1379,13 +1403,17 @@ reports the `double` offset.
 - **Edge fades.** `Grid` and `Tree` (with its own background) paint a fade of `ThemePalette::scrollEdgeFadeDip` (16 DIP; 0,
   none, in High Contrast) at the viewport's top and bottom over content scrolled past them, in their background colour, in 8
   solid bands from 0.85 opacity at the edge. A fade grows with the distance scrolled past its edge, full past its depth.
-- **Popups.** `ComboBox` lists and menu popups keep their position models (a whole item; a menu's offset); they share only
-  the wheel's notch accumulation (fractions add up to a notch) and scroll the user's wheel lines of items per notch.
+- **Popups.** `ComboBox` lists and menu popups keep their position models (a whole item; a menu's offset). A `ComboBox`
+  list scrolls the user's wheel lines of items per notch, and a touchpad's fractions move an item as soon as they add up
+  to one item's share of a notch (`WHEEL_DELTA / lines`); a turn the other way starts over. A menu popup scrolls one item
+  per notch and a fraction of a notch its share of an item, at once.
   `TextField`'s multiline wheel already accumulates notches with the user's lines.
 
 `PointerDetails::timeUs` is the event's sample time in microseconds on the pointer clock (`QueryPerformanceCounter`): a
 window host reads it from `POINTER_INFO::PerformanceCount`, else `dwTime`, and stamps a mouse message or an event without one
-at dispatch; an embedded application may pass its own (`0` lets the host stamp it). Only the release velocity reads it.
+at dispatch; an embedded application may pass its own (`0` lets the host stamp it). The embedded host stamps such an
+event from the application's clock (the time of its last `Tick`, in microseconds), never from `QueryPerformanceCounter`,
+so samples with equal stamps give no fling. Only the release velocity reads it.
 
 ### Pointer hit result
 

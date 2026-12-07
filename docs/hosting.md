@@ -144,7 +144,9 @@ A touch or pen drag pans `ScrollPanel`, `Grid` and `Tree` and flings at the rele
 [scrolling feel](../Specs/UI/UI_InputAndAccessibility.md#scrolling-feel)); the fling's velocity is fitted on the samples'
 times. Set `pointer.timeUs` to each sample's time in microseconds on one steady clock (for `WM_POINTER*`,
 `POINTER_INFO::PerformanceCount` converted with `QueryPerformanceFrequency`); left at 0, the host stamps the event
-when you dispatch it, which is close enough when you dispatch each sample as it arrives.
+with your application clock (the time you last passed to `Tick`, in microseconds), never with the system's. Samples
+stamped alike give no fling, so either set `timeUs` or advance your clock between the samples of a drag.
+A touch drag on a `Tree` pans and never reorders rows; a pen reorders only with its barrel button pressed or inverted.
 A native window host does this itself: it handles `WM_POINTER*` for touch and pen in its client area, so Windows promotes
 none of them to mouse messages, and turns a touch held still for 800 ms into a right click when it lifts. Pass MiddleDown/MiddleUp too: the release reaches the control
 (`OnMouseMiddleUp`), and a captured primary drag that the control let a middle press join keeps its capture until the
