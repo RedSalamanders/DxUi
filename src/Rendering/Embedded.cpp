@@ -1843,6 +1843,10 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         auto& captureButtons = _state->captureButtons;
         if (! _host._capturedControl)
             captureButtons = 0u;
+        // W5.3: a position in the target's own coordinates (a singular transform on its way delivers nothing).
+        const auto local = RenderEffectsAccess::PointFor(target, point);
+        if (! local && event.action != PointerAction::Cancel && event.action != PointerAction::Leave)
+            return false;
         switch (event.action)
         {
             case PointerAction::MiddleDown:
@@ -1850,7 +1854,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 // A middle press the gesture's control accepts joins its primary gesture, which then lasts until both
                 // buttons are up. A declined press leaves the gesture to its primary release.
                 const bool inGesture = captureButtons != 0u;
-                const bool handled   = target->OnMouseMiddleDown(_host, point, event.modifiers);
+                const bool handled   = target->OnMouseMiddleDown(_host, *local, event.modifiers);
                 if (inGesture && handled && _state && _host._capturedControl)
                     _state->captureButtons |= kCaptureMiddleButton;
                 return handled;
@@ -1862,7 +1866,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 const uint64_t captureBeforeDispatch = _host._captureRequestRevision;
                 captureButtons                       = static_cast<uint8_t>(captureButtons & ~kCaptureMiddleButton);
                 const bool lastButtonUp              = chorded && captureButtons == 0u;
-                const bool handled                   = target->OnMouseMiddleUp(_host, point, event.modifiers);
+                const bool handled                   = target->OnMouseMiddleUp(_host, *local, event.modifiers);
                 // The last button of a chord ends the gesture, unless a callback has already chosen a newer capture.
                 if (lastButtonUp && _host._captureRequestRevision == captureBeforeDispatch)
                     _host.ReleaseMouseCapture();
@@ -1874,9 +1878,9 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 const bool sameClickSequence = _host.ShouldTreatPointerDownAsDoubleClick(target, point);
                 const bool tripleClick       = sameClickSequence && _host._pendingPointerDoubleClick.doubleClick;
                 const bool doubleClick       = sameClickSequence && ! tripleClick;
-                const bool handled           = tripleClick   ? target->OnMouseTripleClick(_host, point, secondButton, modifiers)
-                                               : doubleClick ? target->OnMouseDoubleClick(_host, point, secondButton, modifiers)
-                                                             : target->OnMouseDown(_host, point, secondButton, modifiers);
+                const bool handled           = tripleClick   ? target->OnMouseTripleClick(_host, *local, secondButton, modifiers)
+                                               : doubleClick ? target->OnMouseDoubleClick(_host, *local, secondButton, modifiers)
+                                                             : target->OnMouseDown(_host, *local, secondButton, modifiers);
                 Control* const live          = (! lifetime.expired() && target->GetHost() == &_host) ? target : nullptr;
                 // Like the native host, capture a handled press after the callback; the callback may remove its control.
                 const std::optional<bool> contactPressed = PointerContactAccess::DispatchedContactPressed(_host);
@@ -1902,7 +1906,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 }
                 return handled;
             }
-            case PointerAction::Move: return target->OnMouseMove(_host, point, modifiers);
+            case PointerAction::Move: return target->OnMouseMove(_host, *local, modifiers);
             case PointerAction::Up:
             {
                 // The gesture ends with its last button: a middle button still held keeps the capture for its release.
@@ -1913,12 +1917,12 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                     if (! middleHeld)
                         _host.ReleaseMouseCapture();
                 });
-                return target->OnMouseUp(_host, point, secondButton, modifiers);
+                return target->OnMouseUp(_host, *local, secondButton, modifiers);
             }
             case PointerAction::Wheel:
                 // An embedded host receives no WM_SETTINGCHANGE: each wheel event reads the user's lines per notch again.
                 RefreshWheelScrollLines();
-                return target->OnMouseWheel(_host, point, event.wheelDelta, event.modifiers);
+                return target->OnMouseWheel(_host, *local, event.wheelDelta, event.modifiers);
             case ::DxUi::PointerAction::Cancel:
             case ::DxUi::PointerAction::Leave:
             default: return false;

@@ -233,6 +233,35 @@ Control* RenderEffectsAccess::HitTestOverlay(Control& control, D2D1_POINT_2F poi
     return control.HitTestOverlay(point);
 }
 
+bool RenderEffectsAccess::AnyAlive() noexcept
+{
+    return Detail::g_renderEffectsAlive.load(std::memory_order_relaxed) != 0u;
+}
+
+// Outermost first: the ancestors' inverse transforms, then the control's own (recursion: no allocation).
+bool RenderEffectsAccess::MapPointDown(const Control& control, const Control* above, D2D1_POINT_2F& point) noexcept
+{
+    if (const Control* const parent = control._parent; parent && parent != above && ! MapPointDown(*parent, above, point))
+        return false;
+    return ! Has(control) || MapPointIntoEffects(control, true, point);
+}
+
+bool RenderEffectsAccess::MapPointInto(const Control& target, D2D1_POINT_2F& point, const Control* above) noexcept
+{
+    if (! AnyAlive() || &target == above)
+        return true;
+    return MapPointDown(target, above, point) && std::isfinite(point.x) && std::isfinite(point.y);
+}
+
+void RenderEffectsAccess::MapRectOut(const Control& control, D2D1_RECT_F& rect) noexcept
+{
+    if (! AnyAlive())
+        return;
+    for (const Control* node = &control; node; node = node->_parent)
+        if (Has(*node))
+            Apply(Current(*node), true, rect);
+}
+
 bool RenderEffectsAccess::Tick(Control& control, ControlHost& host, uint64_t nowTickMs)
 {
     if (! Has(control))

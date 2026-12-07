@@ -5794,7 +5794,8 @@ try
                 handled = true;
                 return 0;
             }
-            handled = target && target->OnMouseMiddleDown(*this, point, static_cast<UINT>(wp));
+            const auto local = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+            handled          = target && local && target->OnMouseMiddleDown(*this, *local, static_cast<UINT>(wp));
             if (handled)
                 return 0;
             break;
@@ -5814,7 +5815,8 @@ try
                 handled = true; // W5.8: a release over a control another pointer holds is not its own
                 return 0;
             }
-            const bool controlHandled = target && target->OnMouseMiddleUp(*this, point, static_cast<UINT>(wp));
+            const auto local          = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+            const bool controlHandled = target && local && target->OnMouseMiddleUp(*this, *local, static_cast<UINT>(wp));
             handled                   = controlHandled || _capturedControl != nullptr;
             if (handled)
                 return 0;
@@ -5875,9 +5877,11 @@ try
             const bool doubleClick                  = ! tripleClick && (IsPointerDoubleClickMessage(msg) || sameClickSequence);
             const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
             const uint64_t focusBeforeDispatch      = _focusRequestRevision;
-            const bool controlHandled               = target && (tripleClick   ? target->OnMouseTripleClick(*this, point, rightButton, static_cast<UINT>(wp))
-                                                                 : doubleClick ? target->OnMouseDoubleClick(*this, point, rightButton, static_cast<UINT>(wp))
-                                                                               : target->OnMouseDown(*this, point, rightButton, static_cast<UINT>(wp)));
+            const auto local                        = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+            const bool controlHandled               = target && local &&
+                                                      (tripleClick   ? target->OnMouseTripleClick(*this, *local, rightButton, static_cast<UINT>(wp))
+                                                       : doubleClick ? target->OnMouseDoubleClick(*this, *local, rightButton, static_cast<UINT>(wp))
+                                                                     : target->OnMouseDown(*this, *local, rightButton, static_cast<UINT>(wp)));
             Control* liveControl                    = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
             if (IsContextMenuDiagnosticsEnabled())
             {
@@ -5995,9 +5999,9 @@ try
             const bool rightButton                  = msg == WM_RBUTTONUP;
             const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
             bool controlHandled                     = false;
-            if (target)
+            if (const auto local = RenderEffectsAccess::PointFor(target, point); target && local) // W5.3: its own coordinates
             {
-                controlHandled = target->OnMouseUp(*this, point, rightButton, static_cast<UINT>(wp));
+                controlHandled = target->OnMouseUp(*this, *local, rightButton, static_cast<UINT>(wp));
             }
             Control* const liveControl = RevalidateDispatchedControl(targetLifetime, _root.get(), target);
             // A control that reports its own record changes (W8.2) leaves nothing for a whole-window republish to find.
@@ -6070,7 +6074,8 @@ try
                     alt = GetKeyState(VK_MENU) < 0;
                 }
                 const UINT modifiers = wheelKeys | (alt ? kModifierAlt : 0u);
-                handled              = target->OnMouseWheel(*this, point, static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)), modifiers);
+                const auto local     = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+                handled              = local && target->OnMouseWheel(*this, *local, static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)), modifiers);
                 // A scroll moves what the window shows: bounds, offscreen state and point hits are published again.
                 if (handled)
                     RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
@@ -11151,7 +11156,8 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
     {
         Control* const moveTarget                   = _hoveredControl;
         const std::weak_ptr<int> moveTargetLifetime = moveTarget->GetLifetimeToken();
-        static_cast<void>(TryControlCallback([&] { moveTarget->OnMouseMove(*this, pointDip, modifiers); }));
+        if (const auto local = RenderEffectsAccess::PointFor(moveTarget, pointDip)) // W5.3: in the target's own coordinates
+            static_cast<void>(TryControlCallback([&] { moveTarget->OnMouseMove(*this, *local, modifiers); }));
         revalidateHover(moveTarget, moveTargetLifetime);
         if (! current())
             return;
@@ -11716,19 +11722,21 @@ bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1
     const bool secondButton                 = contact->secondButton;
     _pointerDetails                         = contact->details;
     SetInputModality(InputModality::Pointer);
-    bool handled = false;
+    bool handled     = false;
+    const auto local = RenderEffectsAccess::PointFor(target, pointDip); // W5.3: in the target's own coordinates
     switch (event)
     {
         case ContactEvent::Down:
-            static_cast<void>(
-                TryControlCallback([&] { handled = target->OnMouseDown(*this, pointDip, secondButton, Detail::ContactKeys(modifiers, true, secondButton)); }));
+            static_cast<void>(TryControlCallback([&]
+            { handled = local && target->OnMouseDown(*this, *local, secondButton, Detail::ContactKeys(modifiers, true, secondButton)); }));
             break;
         case ContactEvent::Move:
-            static_cast<void>(TryControlCallback([&] { handled = target->OnMouseMove(*this, pointDip, Detail::ContactKeys(modifiers, true, secondButton)); }));
+            static_cast<void>(
+                TryControlCallback([&] { handled = local && target->OnMouseMove(*this, *local, Detail::ContactKeys(modifiers, true, secondButton)); }));
             break;
         case ContactEvent::Up:
-            static_cast<void>(
-                TryControlCallback([&] { handled = target->OnMouseUp(*this, pointDip, secondButton, Detail::ContactKeys(modifiers, false, secondButton)); }));
+            static_cast<void>(TryControlCallback([&]
+            { handled = local && target->OnMouseUp(*this, *local, secondButton, Detail::ContactKeys(modifiers, false, secondButton)); }));
             break;
         case ContactEvent::Cancel:
         case ContactEvent::Leave:

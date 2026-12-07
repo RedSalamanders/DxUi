@@ -4,12 +4,33 @@
 // setter that changes a value from its default. RenderEffectsAccess (DxUi.Internal.h) reads it.
 #include "DxUi.AnimatedAssignment.h"
 
+#include <atomic>
+
 #include <wil/com.h>
 
 namespace DxUi
 {
+namespace Detail
+{
+// Live RenderEffects of the process (RenderEffectsAccess::AnyAlive): zero means no pointer position or hit test maps anything.
+inline std::atomic<size_t> g_renderEffectsAlive{0u};
+} // namespace Detail
+
 struct Control::RenderEffects final
 {
+    RenderEffects() noexcept
+    {
+        Detail::g_renderEffectsAlive.fetch_add(1u, std::memory_order_relaxed);
+    }
+    ~RenderEffects()
+    {
+        Detail::g_renderEffectsAlive.fetch_sub(1u, std::memory_order_relaxed);
+    }
+    RenderEffects(const RenderEffects&)            = delete;
+    RenderEffects& operator=(const RenderEffects&) = delete;
+    RenderEffects(RenderEffects&&)                 = delete;
+    RenderEffects& operator=(RenderEffects&&)      = delete;
+
     // The transform's six components (_11, _12, _21, _22, _31, _32), applied about the centre of the control's bounds.
     Detail::AnimatedVector<6> transform{{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}, Detail::MotionToken::SpringControl};
     Detail::AnimatedFloat opacity{1.0f, Detail::MotionToken::SpringControl};
