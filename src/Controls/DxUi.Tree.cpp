@@ -1871,7 +1871,7 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         else
         {
             // ControlHost::SetTooltip invalidates the host when it reports a change.
-            tooltipChanged   = host.SetTooltip(std::move(tooltipText), _hoveredRowTooltipOriginDip);
+            tooltipChanged   = host.SetTooltip(std::move(tooltipText), RenderEffectsAccess::MapPointOut(*this, _hoveredRowTooltipOriginDip));
             tooltipRepainted = tooltipChanged;
         }
     }

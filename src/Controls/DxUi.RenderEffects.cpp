@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <new>
+#include <optional>
 
 // Render effects (W5.3): Control's transform, opacity and clip setters, hit testing through them, and their frames. The paint,
 // the painted extent and the sampling are in DxUi.cpp beside the paint region they feed.
@@ -253,13 +254,81 @@ bool RenderEffectsAccess::MapPointInto(const Control& target, D2D1_POINT_2F& poi
     return MapPointDown(target, above, point) && std::isfinite(point.x) && std::isfinite(point.y);
 }
 
-void RenderEffectsAccess::MapRectOut(const Control& control, D2D1_RECT_F& rect) noexcept
+D2D1_MATRIX_3X2_F RenderEffectsAccess::ToHost(const Control& control) noexcept
 {
-    if (! AnyAlive())
-        return;
+    D2D1::Matrix3x2F toHost = D2D1::Matrix3x2F::Identity();
     for (const Control* node = &control; node; node = node->_parent)
+    {
         if (Has(*node))
-            Apply(Current(*node), true, rect);
+            if (const Sample sample = Current(*node); sample.transformed)
+                toHost = toHost * *D2D1::Matrix3x2F::ReinterpretBaseType(&sample.matrix);
+        // A ScrollPanel draws its content moved up by its offset, inside its own effects.
+        if (const auto* scroll = dynamic_cast<const ScrollPanel*>(node->_parent))
+            toHost = toHost * D2D1::Matrix3x2F::Translation(0.0f, -scroll->GetScrollOffset());
+    }
+    return toHost;
+}
+
+namespace
+{
+[[nodiscard]] D2D1_POINT_2F TransformPoint(const D2D1_MATRIX_3X2_F& m, D2D1_POINT_2F p) noexcept
+{
+    return D2D1::Point2F(p.x * m._11 + p.y * m._21 + m._31, p.x * m._12 + p.y * m._22 + m._32);
+}
+
+// The inverse of the control's ToHost, or none when it is singular.
+[[nodiscard]] std::optional<D2D1_MATRIX_3X2_F> FromHost(const Control& control) noexcept
+{
+    const D2D1_MATRIX_3X2_F m = RenderEffectsAccess::ToHost(control);
+    const float det           = m._11 * m._22 - m._12 * m._21;
+    if (! std::isfinite(det) || std::abs(det) <= 1.0e-9f)
+        return std::nullopt;
+    const float i11 = m._22 / det;
+    const float i12 = -m._12 / det;
+    const float i21 = -m._21 / det;
+    const float i22 = m._11 / det;
+    return D2D1::Matrix3x2F(i11, i12, i21, i22, -(m._31 * i11 + m._32 * i21), -(m._31 * i12 + m._32 * i22));
+}
+} // namespace
+
+D2D1_POINT_2F RenderEffectsAccess::MapPointOut(const Control& control, D2D1_POINT_2F point) noexcept
+{
+    return TransformPoint(ToHost(control), point);
+}
+
+D2D1_RECT_F RenderEffectsAccess::MapRectOut(const Control& control, const D2D1_RECT_F& rect) noexcept
+{
+    return BoxOf(rect, ToHost(control));
+}
+
+D2D1_POINT_2F RenderEffectsAccess::MapPointIn(const Control& control, D2D1_POINT_2F point) noexcept
+{
+    const std::optional<D2D1_MATRIX_3X2_F> fromHost = FromHost(control);
+    return fromHost ? TransformPoint(*fromHost, point) : point;
+}
+
+D2D1_RECT_F RenderEffectsAccess::MapRectIn(const Control& control, const D2D1_RECT_F& rect) noexcept
+{
+    const std::optional<D2D1_MATRIX_3X2_F> fromHost = FromHost(control);
+    return fromHost ? BoxOf(rect, *fromHost) : rect;
+}
+
+D2D1_RECT_F RenderEffectsAccess::BoxOf(const D2D1_RECT_F& rect, const D2D1_MATRIX_3X2_F& transform) noexcept
+{
+    if (transform._11 == 1.0f && transform._12 == 0.0f && transform._21 == 0.0f && transform._22 == 1.0f)
+        return D2D1::RectF(rect.left + transform._31, rect.top + transform._32, rect.right + transform._31, rect.bottom + transform._32);
+    const auto map = [&](float x, float y) noexcept
+    { return D2D1::Point2F(x * transform._11 + y * transform._21 + transform._31, x * transform._12 + y * transform._22 + transform._32); };
+    const D2D1_POINT_2F corners[] = {map(rect.left, rect.top), map(rect.right, rect.top), map(rect.left, rect.bottom), map(rect.right, rect.bottom)};
+    D2D1_RECT_F box               = D2D1::RectF(corners[0].x, corners[0].y, corners[0].x, corners[0].y);
+    for (const D2D1_POINT_2F& corner : corners)
+    {
+        box.left   = (std::min)(box.left, corner.x);
+        box.top    = (std::min)(box.top, corner.y);
+        box.right  = (std::max)(box.right, corner.x);
+        box.bottom = (std::max)(box.bottom, corner.y);
+    }
+    return box;
 }
 
 bool RenderEffectsAccess::Tick(Control& control, ControlHost& host, uint64_t nowTickMs)

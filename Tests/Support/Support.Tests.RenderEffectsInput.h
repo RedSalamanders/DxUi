@@ -199,4 +199,48 @@ template <typename Port> Outcome HitOutsideTheParent(Port& port)
     return {grownClicks == 1u && hiddenClicks == 0u,
             "overflowing edge clicks " + std::to_string(grownClicks) + ", outside the viewport clicks " + std::to_string(hiddenClicks)};
 }
+
+[[nodiscard]] inline std::string Describe(POINT point)
+{
+    return "(" + std::to_string(point.x) + ", " + std::to_string(point.y) + ")";
+}
+
+// Part C (1): a right click on a Button scaled 2 and translated by (180, 0) opens its context menu at the clicked point in host
+// coordinates (the screen point of that DIP), not at the point in the Button's own coordinates the click was delivered as.
+template <typename Port> Outcome ContextMenuOpensWhereClicked(Port& port)
+{
+    auto* button = port.Root().template AddChild<DxUi::Button>(L"Menu");
+    button->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 50.0f)); // centre (60, 35): shown 160 - 320 x 5 - 65
+    POINT anchor{-1, -1};
+    size_t menus = 0u;
+    button->SetOnContextMenu([&anchor, &menus](POINT point, bool)
+    {
+        anchor = point;
+        ++menus;
+    });
+    button->SetRenderTransform(D2D1::Matrix3x2F::Scale(2.0f, 2.0f) * D2D1::Matrix3x2F::Translation(180.0f, 0.0f));
+    port.Settle();
+    port.RightClick(250.0f, 40.0f); // own (65, 37.5)
+    const POINT expected = port.Host().DipPointToScreenPoint(D2D1::Point2F(250.0f, 40.0f));
+    const bool passed    = menus == 1u && anchor.x == expected.x && anchor.y == expected.y;
+    port.Root().ClearChildren();
+    return {passed, "menus " + std::to_string(menus) + ", anchor " + Describe(anchor) + ", expected " + Describe(expected)};
+}
+
+// Part C (2): a keyboard context menu opens at the reading-order start of the control's rectangle as shown: the Button above is
+// shown 160 - 320 x 5 - 65, so 16 DIP in from its left edge at its middle, (176, 35).
+template <typename Port> Outcome KeyboardMenuOpensAtTheShownRectangle(Port& port)
+{
+    auto* button = port.Root().template AddChild<DxUi::Button>(L"Menu");
+    button->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 50.0f));
+    POINT anchor{-1, -1};
+    button->SetOnContextMenu([&anchor](POINT point, bool) { anchor = point; });
+    button->SetRenderTransform(D2D1::Matrix3x2F::Scale(2.0f, 2.0f) * D2D1::Matrix3x2F::Translation(180.0f, 0.0f));
+    port.Settle();
+    const bool opened    = button->OnContextMenu(port.Host(), true, D2D1::Point2F());
+    const POINT expected = port.Host().DipPointToScreenPoint(D2D1::Point2F(176.0f, 35.0f));
+    const bool passed    = opened && anchor.x == expected.x && anchor.y == expected.y;
+    port.Root().ClearChildren();
+    return {passed, "anchor " + Describe(anchor) + ", expected " + Describe(expected)};
+}
 } // namespace RenderEffectsInputTest

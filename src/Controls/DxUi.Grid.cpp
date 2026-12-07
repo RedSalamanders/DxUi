@@ -5797,8 +5797,9 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         }
     }
 
-    const bool hoverChanged   = _hoveredRow != previousHoveredRow || _hoveredColumn != previousHoveredColumn;
-    const bool tooltipChanged = tooltipText.empty() ? host.BeginTooltipHideDelay() : host.SetTooltip(std::move(tooltipText), point);
+    const bool hoverChanged = _hoveredRow != previousHoveredRow || _hoveredColumn != previousHoveredColumn;
+    const bool tooltipChanged =
+        tooltipText.empty() ? host.BeginTooltipHideDelay() : host.SetTooltip(std::move(tooltipText), RenderEffectsAccess::MapPointOut(*this, point));
     if (! guard.IsCurrent())
     {
         return hit.zone != HitZone::None;

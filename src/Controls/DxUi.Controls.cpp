@@ -10796,7 +10796,7 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
     bool tooltipChanged = false;
     if (nextHover.has_value() && nextHover.value() < _tabs.size() && ! _tabs[nextHover.value()].tooltipText.empty())
     {
-        tooltipChanged = host.SetTooltipDelayed(std::wstring(_tabs[nextHover.value()].tooltipText), point);
+        tooltipChanged = host.SetTooltipDelayed(std::wstring(_tabs[nextHover.value()].tooltipText), RenderEffectsAccess::MapPointOut(*this, point));
     }
     else
     {

@@ -1320,7 +1320,7 @@ bool Control::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifie
     const Failure::Scope entryFailureScope;
     if (! _tooltipText.empty() && PointInRect(GetHitBounds(), point))
     {
-        static_cast<void>(host.SetTooltipDelayed(_tooltipText, point));
+        static_cast<void>(host.SetTooltipDelayed(_tooltipText, RenderEffectsAccess::MapPointOut(*this, point))); // W5.3: where shown
     }
     return false;
 }
@@ -3522,25 +3522,25 @@ bool Control::DismissOverlayOnPointerDown(ControlHost& host, D2D1_POINT_2F point
 POINT Control::ResolveContextMenuAnchor(ControlHost& host, bool keyboardInvocation, D2D1_POINT_2F pointDip) const noexcept
 {
     const Failure::Scope outerFailureScope;
-    // Pointer dispatch uses content coordinates. Walk the logical parents, including non-Panel owners such
-    // as PageHost, before the virtual hit-bounds query so no control state is read after that query. The walk also
-    // gathers, in this control's coordinates, the part of the window the scroll viewports show.
-    float ancestorScrollDip = 0.0f;
-    bool clipped            = false;
+    // Pointer dispatch delivers positions in the control's own coordinates (W5.3: under its and its ancestors' render effects
+    // and scroll offsets); a menu opens in the host's, where the point is shown (RenderEffectsAccess::ToHost). Walk the
+    // logical parents, including non-Panel owners such as PageHost, before the virtual hit-bounds query so no control state
+    // is read after that query. The walk also gathers, in the host's coordinates, the part of the window the scroll
+    // viewports show.
+    const D2D1_MATRIX_3X2_F toHost = RenderEffectsAccess::ToHost(*this);
+    bool clipped                   = false;
     D2D1_RECT_F shown{};
     for (const Control* ancestor = _parent; ancestor; ancestor = ancestor->_parent)
     {
         const auto* scroll = dynamic_cast<const ScrollPanel*>(ancestor);
         if (! scroll)
             continue;
-        ancestorScrollDip += scroll->GetScrollOffset();
-        // A viewport is in the content space of the panels above it: in this control's space it moves down by the
-        // offsets of the panels from here to it. An outer viewport that shows nothing of the inner ones prevails.
-        D2D1_RECT_F viewport = scroll->GetViewportRect();
-        viewport.right       = (std::max)(viewport.left, viewport.right);
-        viewport.bottom      = (std::max)(viewport.top, viewport.bottom);
-        viewport.top += ancestorScrollDip;
-        viewport.bottom += ancestorScrollDip;
+        // A viewport is in its panel's own coordinates, shown where the panel is. An outer viewport that shows nothing of
+        // the inner ones prevails.
+        D2D1_RECT_F viewport     = scroll->GetViewportRect();
+        viewport.right           = (std::max)(viewport.left, viewport.right);
+        viewport.bottom          = (std::max)(viewport.top, viewport.bottom);
+        viewport                 = RenderEffectsAccess::MapRectOut(*scroll, viewport);
         const D2D1_RECT_F common = D2D1::RectF((std::max)(shown.left, viewport.left),
                                                (std::max)(shown.top, viewport.top),
                                                (std::min)(shown.right, viewport.right),
@@ -3550,17 +3550,17 @@ POINT Control::ResolveContextMenuAnchor(ControlHost& host, bool keyboardInvocati
     }
     if (keyboardInvocation)
     {
-        // A keyboard menu opens at the reading-order start of the control, inside what the viewports show: a control
-        // scrolled partly or wholly out of view would otherwise open its menu away from the window.
+        // A keyboard menu opens at the reading-order start of the control's rectangle as shown, inside what the viewports
+        // show: a control scrolled partly or wholly out of view would otherwise open its menu away from the window.
         const bool rightToLeft   = IsRightToLeft();
-        const D2D1_RECT_F bounds = GetHitBounds();
+        const D2D1_RECT_F bounds = RenderEffectsAccess::BoxOf(GetHitBounds(), toHost);
         const float startX       = rightToLeft ? (std::max)(bounds.left, bounds.right - 16.0f) : (std::min)(bounds.right, bounds.left + 16.0f);
         pointDip                 = D2D1::Point2F(startX, bounds.top + ((bounds.bottom - bounds.top) * 0.5f));
         if (clipped)
             pointDip = D2D1::Point2F(std::clamp(pointDip.x, shown.left, shown.right), std::clamp(pointDip.y, shown.top, shown.bottom));
+        return host.DipPointToScreenPoint(pointDip);
     }
-    pointDip.y -= ancestorScrollDip;
-    return host.DipPointToScreenPoint(pointDip);
+    return host.DipPointToScreenPoint(D2D1::Matrix3x2F::ReinterpretBaseType(&toHost)->TransformPoint(pointDip));
 }
 
 WindowHostCursorKind Control::ResolveCursorKind(ControlHost& /*host*/, D2D1_POINT_2F /*pointDip*/) const noexcept

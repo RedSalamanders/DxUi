@@ -508,6 +508,18 @@ public:
         else
             static_cast<void>(host.HandleMessage(nullptr, WM_MOUSEMOVE, pressed ? MK_LBUTTON : 0u, at, handled));
     }
+    [[nodiscard]] ControlHost& Host() noexcept
+    {
+        return host;
+    }
+    void RightClick(float x, float y)
+    {
+        Pointer(PointerAction::Move, x, y);
+        const LPARAM at = MAKELPARAM(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        bool handled    = false;
+        static_cast<void>(host.HandleMessage(nullptr, WM_RBUTTONDOWN, MK_RBUTTON, at, handled));
+        static_cast<void>(host.HandleMessage(nullptr, WM_RBUTTONUP, 0u, at, handled));
+    }
     WindowHost host;
 
 private:
@@ -531,6 +543,8 @@ void TestNativePointerPositionsUnderEffects()
     run("Slider under a scaled parent follows the pointer", SliderUnderScaledParentFollows(port));
     run("probe receives its own coordinates", ProbeReceivesItsOwnCoordinates(port));
     run("M2 hit outside the parent", HitOutsideTheParent(port));
+    run("C1 context menu opens where clicked", ContextMenuOpensWhereClicked(port));
+    run("C2 keyboard menu opens at the shown rectangle", KeyboardMenuOpensAtTheShownRectangle(port));
     // One touch contact: a probe translated by (100, 0) pressed by contact 7 at (160, 40) and released outside it.
     auto* probe = port.Root().AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));

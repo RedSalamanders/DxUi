@@ -983,9 +983,21 @@ struct RenderEffectsAccess final
             return std::nullopt;
         return point;
     }
-    // `rect` in the control's own coordinates to the host's as shown: the box of it under the transforms of the control and
-    // each ancestor (clips and opacities ignored). For anchors (caret, composition, tooltip, popup, context menu).
-    static void MapRectOut(const Control& control, D2D1_RECT_F& rect) noexcept;
+    // The anchors' mapping (caret, composition, text extents, tooltip, popup, context menu): from the control's own coordinates
+    // (its bounds' space, where its positions are delivered) to the host's as shown. Outermost last: the control's transform,
+    // then for each ancestor the scroll offset a ScrollPanel applies to its content and the ancestor's transform, as its paint
+    // draws them (clips and opacities ignored). Without effects, the scroll offsets alone. A PageHost transition is not mapped.
+    [[nodiscard]] static D2D1_MATRIX_3X2_F ToHost(const Control& control) noexcept;
+    [[nodiscard]] static D2D1_POINT_2F MapPointOut(const Control& control, D2D1_POINT_2F point) noexcept;
+    // The box of `rect` under ToHost.
+    [[nodiscard]] static D2D1_RECT_F MapRectOut(const Control& control, const D2D1_RECT_F& rect) noexcept;
+    // The inverse: a point or a rectangle (its box) of the host in the control's own coordinates; unchanged when the mapping
+    // is singular (nothing of the control is shown).
+    [[nodiscard]] static D2D1_POINT_2F MapPointIn(const Control& control, D2D1_POINT_2F point) noexcept;
+    [[nodiscard]] static D2D1_RECT_F MapRectIn(const Control& control, const D2D1_RECT_F& rect) noexcept;
+    // The box of `rect` under `transform`: exact while `transform` is a translation (an inverted rectangle stays inverted),
+    // else the box of its four transformed corners. The one rectangle mapping of the anchors and of UI Automation's scopes.
+    [[nodiscard]] static D2D1_RECT_F BoxOf(const D2D1_RECT_F& rect, const D2D1_MATRIX_3X2_F& transform) noexcept;
     // What one paint of the control pushed on the device context (PaintExtentAccess::PaintingScope, OverlayScope).
     struct Pushed final
     {

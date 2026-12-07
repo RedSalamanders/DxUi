@@ -912,6 +912,27 @@ struct EmbeddedInputPort
         event.wheelDelta = action == DxUi::PointerAction::Wheel ? -120.0f : 0.0f;
         static_cast<void>(view.view.DispatchPointer(event));
     }
+    [[nodiscard]] DxUi::ControlHost& Host() noexcept
+    {
+        return view.Host();
+    }
+    // A secondary press and release: the embedded host's secondary button is a pen contact's barrel button.
+    void RightClick(float x, float y)
+    {
+        Pointer(DxUi::PointerAction::Move, x, y);
+        DxUi::PointerEvent pen{};
+        pen.pointer.device   = DxUi::PointerDevice::Pen;
+        pen.pointer.id       = 9u;
+        pen.pointer.pressure = 0.5f;
+        pen.pointer.barrel   = true;
+        pen.xPixels          = x;
+        pen.yPixels          = y;
+        pen.action           = DxUi::PointerAction::Down;
+        static_cast<void>(view.view.DispatchPointer(pen));
+        pen.action           = DxUi::PointerAction::Up;
+        pen.pointer.pressure = 0.0f;
+        static_cast<void>(view.view.DispatchPointer(pen));
+    }
 };
 
 inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
@@ -930,6 +951,37 @@ inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
     run("Slider under a scaled parent follows the pointer", SliderUnderScaledParentFollows(port));
     run("probe receives its own coordinates", ProbeReceivesItsOwnCoordinates(port));
     run("M2 hit outside the parent", HitOutsideTheParent(port));
+    run("C1 context menu opens where clicked", ContextMenuOpensWhereClicked(port));
+    run("C2 keyboard menu opens at the shown rectangle", KeyboardMenuOpensAtTheShownRectangle(port));
+    // C1: a tooltip shows at the pointer in host coordinates: a Button scaled 2 and translated by (180, 0) places it as an
+    // untransformed Button shown at the same place does, under the same resting pointer.
+    const auto tooltipAt = [&](bool transformed)
+    {
+        auto* tip = view.root->AddChild<DxUi::Button>(L"Tip");
+        tip->SetTooltipText(L"Tip text");
+        tip->SetBounds(transformed ? D2D1::RectF(20.0f, 20.0f, 100.0f, 50.0f) : D2D1::RectF(160.0f, 5.0f, 320.0f, 65.0f));
+        if (transformed)
+            tip->SetRenderTransform(D2D1::Matrix3x2F::Scale(2.0f, 2.0f) * D2D1::Matrix3x2F::Translation(180.0f, 0.0f));
+        view.Frame();
+        port.Pointer(DxUi::PointerAction::Move, 250.0f, 40.0f);
+        // The first tick after the request starts the view's clock; the next one passes the show delay.
+        view.Advance(16u);
+        view.Advance(10'000u);
+        const D2D1_RECT_F bounds = view.Host().DebugGetTooltipBoundsDip();
+        port.Pointer(DxUi::PointerAction::Leave, -10.0f, -10.0f);
+        static_cast<void>(view.Host().ClearTooltip());
+        view.root->ClearChildren();
+        view.Frame();
+        return bounds;
+    };
+    const D2D1_RECT_F tipReference   = tooltipAt(false);
+    const D2D1_RECT_F tipTransformed = tooltipAt(true);
+    const bool tooltipPlaced         = tipReference.right > tipReference.left && RenderEffectsInputTest::Near(tipReference.left, tipTransformed.left) &&
+                                       RenderEffectsInputTest::Near(tipReference.top, tipTransformed.top) &&
+                                       RenderEffectsInputTest::Near(tipReference.right, tipTransformed.right);
+    std::cout << "W5.3 C1 embedded tooltip: reference (" << tipReference.left << ", " << tipReference.top << "), transformed (" << tipTransformed.left << ", "
+              << tipTransformed.top << ")\n";
+    all = all && tooltipPlaced;
     // One touch contact: a probe translated by (100, 0) pressed and released by contact 5 at (160, 40) reads (60, 40).
     auto* probe = view.root->AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));
@@ -953,6 +1005,66 @@ inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
     Check(all, "W5.3 H1 embedded: every pointer scene delivers the control's own coordinates");
     Check(touched, "W5.3 H1 embedded: a touch contact's press and captured release are in the probe's own coordinates");
     std::cout << "PASS W5.3 pointer positions under effects (embedded)\n";
+}
+
+// W5.3 part C (2): the anchors the application and the popup code read use the control's rectangle as shown. A TextField
+// translated by (100, 60): its caret, viewport and range bounds move by that, and a hit test at a shown point finds the index
+// found there before. A ComboBox at the bottom of the view, translated up to its top, opens its popup below itself.
+inline void TestAnchorsFollowTheEffects(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    auto* field = view.root->AddChild<DxUi::TextField>();
+    field->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 50.0f));
+    field->SetText(L"abcdef");
+    view.Frame();
+    view.Host().SetFocusControl(field);
+    view.Frame();
+    DxUi::EmbeddedTextInputSnapshot before;
+    Hr(view.view.ReadTextInput(before), "W5.3 C2 read the text input");
+    D2D1_RECT_F rangeBefore{};
+    bool clipped = false;
+    Hr(view.view.GetTextInputRangeBounds(before.revision, 1u, 4u, rangeBefore, clipped), "W5.3 C2 range bounds");
+    const D2D1_POINT_2F inside = D2D1::Point2F((rangeBefore.left + rangeBefore.right) * 0.5f, (rangeBefore.top + rangeBefore.bottom) * 0.5f);
+    size_t indexBefore         = 0u;
+    Hr(view.view.HitTestTextInput(before.revision, inside, indexBefore), "W5.3 C2 hit test");
+    field->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 60.0f), PropertyMotion::Immediate);
+    view.Frame();
+    DxUi::EmbeddedTextInputSnapshot after;
+    Hr(view.view.ReadTextInput(after), "W5.3 C2 read the moved text input");
+    D2D1_RECT_F rangeAfter{};
+    Hr(view.view.GetTextInputRangeBounds(after.revision, 1u, 4u, rangeAfter, clipped), "W5.3 C2 moved range bounds");
+    size_t indexAfter = 0u;
+    Hr(view.view.HitTestTextInput(after.revision, D2D1::Point2F(inside.x + 100.0f, inside.y + 60.0f), indexAfter), "W5.3 C2 moved hit test");
+    const auto moved = [](const std::optional<D2D1_RECT_F>& a, const std::optional<D2D1_RECT_F>& b)
+    {
+        return a && b && RenderEffectsInputTest::Near(a->left + 100.0f, b->left) && RenderEffectsInputTest::Near(a->top + 60.0f, b->top) &&
+               RenderEffectsInputTest::Near(a->right + 100.0f, b->right) && RenderEffectsInputTest::Near(a->bottom + 60.0f, b->bottom);
+    };
+    const bool caret    = moved(before.caretBoundsDip, after.caretBoundsDip);
+    const bool viewport = moved(before.viewportBoundsDip, after.viewportBoundsDip);
+    const bool range    = moved(rangeBefore, rangeAfter);
+    std::cout << "W5.3 C2 text input anchors: caret " << (caret ? "moved" : "NOT moved") << ", viewport " << (viewport ? "moved" : "NOT moved") << ", range "
+              << (range ? "moved" : "NOT moved") << ", hit index " << indexBefore << " -> " << indexAfter << "\n";
+    view.Host().SetFocusControl(nullptr);
+    view.root->ClearChildren();
+    view.Frame();
+
+    auto* combo = view.root->AddChild<DxUi::ComboBox>();
+    combo->SetBounds(D2D1::RectF(20.0f, 160.0f, 140.0f, 190.0f));
+    combo->SetItems({{L"a", L"Alpha"}, {L"b", L"Beta"}, {L"c", L"Gamma"}});
+    combo->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, -150.0f), PropertyMotion::Immediate); // shown 10 - 40
+    view.Frame();
+    EmbeddedInputPort port(view);
+    RenderEffectsInputTest::Click(port, 80.0f, 25.0f);
+    view.Frame();
+    const D2D1_RECT_F popup = combo->DebugGetPopupBounds();
+    const bool below        = combo->IsPopupOpen() && popup.top >= 190.0f;
+    std::cout << "W5.3 C2 ComboBox popup: open " << combo->IsPopupOpen() << ", own top " << popup.top << " (below its bottom 190: " << below << ")\n";
+    view.root->ClearChildren();
+    Check(caret && viewport && range, "W5.3 C2: the caret, viewport and range bounds are where the moved field is shown");
+    Check(indexAfter == indexBefore, "W5.3 C2: a text hit test at a shown point finds the index shown there");
+    Check(below, "W5.3 C2: a ComboBox shown at the top of the view opens its popup below itself");
+    std::cout << "PASS W5.3 anchors follow the effects\n";
 }
 
 inline void RunAll(GraphicsFixture& gpu)
