@@ -1979,7 +1979,14 @@ public:
     void SetOpacity(float opacity, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
     [[nodiscard]] float GetOpacity() const noexcept;
     void SetClip(const D2D1_RECT_F& clip, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
-    void SetClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion = PropertyMotion::Immediate) noexcept;
+    // The rounded rectangle overload is a template only so that a braced SetClip({left, top, right, bottom}) means the rectangle:
+    // a braced list deduces no type, so it is not ambiguous between the two. It takes a D2D1_ROUNDED_RECT and nothing else.
+    template <typename RoundedRect>
+    requires std::is_same_v<RoundedRect, D2D1_ROUNDED_RECT>
+    void SetClip(const RoundedRect& clip, PropertyMotion motion = PropertyMotion::Immediate) noexcept
+    {
+        ApplyClip(clip, motion);
+    }
     void ClearClip() noexcept;
     [[nodiscard]] std::optional<D2D1_ROUNDED_RECT> GetClip() const noexcept;
 
@@ -2192,6 +2199,8 @@ private:
     void ReparentWithPreviousInheritance(Control* parent, ControlHost* host, FlowDirection previousFlowDirection, Density previousDensity) noexcept;
     // RouteAffects with the library's named hit-revision site for Affects::Hit (0: the assignment site).
     void RouteAffectsAt(Affects affects, uint8_t hitRevisionSite) noexcept;
+    // Both SetClip overloads (W5.3).
+    void ApplyClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion) noexcept;
     Control* _parent    = nullptr;
     ControlHost* _host  = nullptr;
     D2D1_RECT_F _bounds = D2D1::RectF();

@@ -154,10 +154,10 @@ float Control::GetOpacity() const noexcept
 
 void Control::SetClip(const D2D1_RECT_F& clip, PropertyMotion motion) noexcept
 {
-    SetClip(D2D1::RoundedRect(clip, 0.0f, 0.0f), motion);
+    ApplyClip(D2D1::RoundedRect(clip, 0.0f, 0.0f), motion);
 }
 
-void Control::SetClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion) noexcept
+void Control::ApplyClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion) noexcept
 {
     const Failure::Scope outerFailureScope;
     const auto target = ClipValues(clip);
