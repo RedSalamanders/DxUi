@@ -1665,7 +1665,7 @@ void Tree::Paint(ControlHost& host) const
             }
         }
     }
-    if (_appearance.drawBackground && theme.scrollEdgeFadeDip > 0.0f)
+    if (_appearance.drawBackground && theme.scrollEdgeFadeDip > 0.0f && ! theme.highContrast) // none in High Contrast (W5.7)
     {
         // W5.7: the edges fade over rows scrolled past them, in the tree's own background (a tree that draws none has none).
         const double fadeExtent = GetVerticalScrollableExtent();

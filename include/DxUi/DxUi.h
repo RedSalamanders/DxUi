@@ -1017,9 +1017,6 @@ struct ThemePalette
     D2D1_COLOR_F scrollbarTrack    = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.06f);
     D2D1_COLOR_F scrollbarThumb    = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f);
     D2D1_COLOR_F scrollbarThumbHot = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.32f);
-    // The depth of the fade a scrolling list (Grid, Tree) paints at its top and bottom edges over content scrolled past them,
-    // in the list's background colour (W5.7). 0 paints none: High Contrast shows the content's edge solid.
-    float scrollEdgeFadeDip = 16.0f;
 
     // ── Tooltip ──────────────────────────────────────────────────────
     D2D1_COLOR_F tooltipBackground = D2D1::ColorF(0.10f, 0.10f, 0.10f, 0.96f);
@@ -1035,6 +1032,12 @@ struct ThemePalette
     D2D1_COLOR_F captionCloseFill        = D2D1::ColorF(0xC42B1C);
     D2D1_COLOR_F captionClosePressedFill = D2D1::ColorF(0xA32418);
     D2D1_COLOR_F captionCloseText        = D2D1::ColorF(D2D1::ColorF::White);
+
+    // ── Scrolling (last: a field added in the middle breaks positional initialisation) ─────
+    // The depth of the fade a scrolling list (Grid, Tree) paints at its top and bottom edges over content scrolled past them,
+    // in the list's background colour (W5.7). 0 paints none. None is painted in High Contrast (highContrast), whatever this
+    // depth: the content's edge stays solid.
+    float scrollEdgeFadeDip = 16.0f;
 };
 
 struct ButtonVisualStyle

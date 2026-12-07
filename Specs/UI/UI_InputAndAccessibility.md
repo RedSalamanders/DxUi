@@ -1436,8 +1436,8 @@ while such a press waits replays no tap at its release (the contact may still pa
   `RequestAnimation`. A control removed, hidden or moved to another host mid-motion is not ticked there again; its motion
   lands when it is next ticked or touched. A motion ticked on a clock behind its start (another host's) lands at once: a
   wheel spring on its target, a bounce on its edge, a fling where it was last drawn (inside the range).
-- **Edge fades.** `Grid` and `Tree` (with its own background) paint a fade of `ThemePalette::scrollEdgeFadeDip` (16 DIP; 0,
-  none, in High Contrast) at the viewport's top and bottom over content scrolled past them, in their background colour, in 8
+- **Edge fades.** `Grid` and `Tree` (with its own background) paint a fade of `ThemePalette::scrollEdgeFadeDip` (16 DIP;
+  none in High Contrast, whatever the palette's value) at the viewport's top and bottom over content scrolled past them, in their background colour, in 8
   solid bands from 0.85 opacity at the edge. A fade grows with the distance scrolled past its edge, full past its depth.
   It is a wash toward the surface background painted over the content, not an alpha mask: content of another colour
   behind a transparent scroller does not show through it.

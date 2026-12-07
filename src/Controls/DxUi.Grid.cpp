@@ -5100,9 +5100,10 @@ void Grid::Paint(ControlHost& host) const
                 }
             }
         }
-        if (theme.scrollEdgeFadeDip > 0.0f)
+        if (theme.scrollEdgeFadeDip > 0.0f && ! theme.highContrast)
         {
-            // W5.7: the edges fade over rows scrolled past them (the theme's depth; none in High Contrast).
+            // W5.7: the edges fade over rows scrolled past them (the theme's depth; none in High Contrast, whatever the
+            // palette's depth).
             const double fadeExtent = GetVerticalScrollableExtent();
             if (! guard.IsCurrent())
             {

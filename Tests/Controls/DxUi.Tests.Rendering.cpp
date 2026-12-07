@@ -185,6 +185,42 @@ WindowHostBitmapCapture CaptureAttachedHostWindowBitmap(AttachedHostWindow& wind
     return capture;
 }
 
+// W5.7 re-review L-i: the edge fades are never painted in High Contrast, whatever the palette's scrollEdgeFadeDip: an
+// application's hand-built High Contrast palette that keeps the default 16 DIP paints exactly what it paints with 0. Outside
+// High Contrast the same fade shows (the comparison is not vacuous).
+void TestScrollEdgeFadeIsNeverPaintedInHighContrast()
+{
+    using namespace DxUi;
+    AttachedHostWindow window(WindowHost::PresentationMode::CompositionSwapChain);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 400, 300, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    window.PumpMessages();
+    MultiRowGridModel model{200u};
+    auto root  = std::make_unique<Panel>();
+    auto* grid = root->AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(20.0f, 20.0f, 340.0f, 230.0f));
+    grid->SetRowHeightDip(24.0f);
+    grid->SetHeaderHeightDip(32.0f);
+    grid->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    grid->DebugSetVerticalScrollOffset(240.0); // content runs past both edges of the body
+    const auto paintWith = [&](bool highContrast, float fadeDip, const char* context)
+    {
+        auto theme              = MakeDefaultThemePalette(true);
+        theme.highContrast      = highContrast; // hand-built: not MakeThemePalette's High Contrast palette
+        theme.reducedMotion     = true;
+        theme.scrollEdgeFadeDip = fadeDip;
+        window.Host().SetTheme(theme);
+        return CaptureAttachedHostWindowBitmap(window, context);
+    };
+    const auto plainFaded = paintWith(false, 16.0f, "a scrolled grid with fades");
+    const auto plainFlat  = paintWith(false, 0.0f, "a scrolled grid without fades");
+    Require(plainFaded.bgraPixels != plainFlat.bgraPixels, "outside High Contrast the fade shows: the comparison is not vacuous");
+    const auto contrastFaded = paintWith(true, 16.0f, "a High Contrast grid whose palette keeps 16 DIP of fade");
+    const auto contrastFlat  = paintWith(true, 0.0f, "a High Contrast grid whose palette has no fade");
+    Require(contrastFaded.bgraPixels == contrastFlat.bgraPixels,
+            "W5.7 re-review L-i: a hand-built High Contrast palette paints no edge fade, whatever its scrollEdgeFadeDip");
+}
+
 void TestGridMultilineClampPreservesCompleteModelText()
 {
     using namespace DxUi;
@@ -3357,6 +3393,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestRetainedTextLayoutsFailedRegionFrameReleasesNothing);
     DXUI_RUN_TEST(TestRetainedTextLayoutsStringAtTwoPlacesLeavesByRegionsOfEach);
     DXUI_RUN_TEST(TestEmbeddedGraphicsRetirementPreservesApplicationBindings);
+    DXUI_RUN_TEST(TestScrollEdgeFadeIsNeverPaintedInHighContrast);
     DXUI_RUN_TEST(TestGridMultilineClampPreservesCompleteModelText);
     DXUI_RUN_TEST(TestGridMultilineShortRowsPaintClippedFirstLine);
     DXUI_RUN_TEST(TestGridMultilineTrailingSeparatorsMatchTrimmedTwin);
