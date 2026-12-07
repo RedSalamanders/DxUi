@@ -235,9 +235,10 @@ therefore never presents without a unit. A unit the host holds is its credit:
   That unit is absorbed: one credit and one queued frame account for the only unit a latency-1 chain has, so a unit found in
   the object while the credit is held is an excess one; it is taken and dropped before the next present
   (`frame.pacerExcessUnits`), and the queue is back within its bound one frame later at most. The host presents the next requested frame at once in every case (`TestFramePacingFailedPresentKeepsTheCredit`,
-  `TestFramePacingSuccessStatusKeepsTheCredit`, through a private seam that makes a present report another result; flip
-  chains on the supported baseline never return `DXGI_STATUS_OCCLUDED`). The host has no other handling of that status: as
-  for any result other than `S_OK`, a frame that had to be full (after a buffer reset) stays owed until a present returns
+  `TestFramePacingSuccessStatusKeepsTheCredit`, through a private seam that makes a present report another result).
+  Flip chains on the supported baseline never return `DXGI_STATUS_OCCLUDED`. The test supplies the queued frame's
+  retirement unit through a test-owned semaphore. The host treats the occluded status like any other non-`S_OK` result:
+  a frame that had to be full (after a buffer reset) stays owed until a present returns
   `S_OK`. A device loss releases the chain and the credit with it. Releasing or recreating the chain drops it.
   `ResizeBuffers` keeps it.
 - Nothing waits on the object while the credit is held, so nothing can wait for a unit that no present will return.

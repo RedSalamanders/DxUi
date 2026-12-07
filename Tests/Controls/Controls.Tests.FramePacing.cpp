@@ -9,6 +9,7 @@
 #include "Embedded.Tests.PerformanceFixtureFx10.h"
 #include "Embedded.Tests.PerformanceFixtureFx11.h"
 #pragma warning(pop)
+#include "Controls/DxUi.FramePacer.h"
 #include "GraphicsFixture.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/FramePacing.Tests.Hooks.h"
@@ -1387,8 +1388,8 @@ void TestFramePacingFailedPresentKeepsTheCredit()
 // seam that makes a present report another result (Support/FramePacing.Tests.Hooks.h):
 // - a test-owned object that never returns a unit (the case a spent credit could not survive): the host keeps the credit and
 //   presents the next requested frame at once;
-// - the real chain, whose frame did queue and returns its unit: the host keeps one credit (never more), presents on, and the
-//   queue is back within its bound after the next present.
+// - a test-owned object that returns a unit for a queued frame: the pacer absorbs the extra unit before the next present,
+//   then waits for that present to retire.
 void TestFramePacingSuccessStatusKeepsTheCredit()
 {
     {
@@ -1417,33 +1418,30 @@ void TestFramePacingSuccessStatusKeepsTheCredit()
                 "the window presents its next frame at once although no unit came back");
     }
     {
-        PacedWindow paced;
-        auto& host = paced.Host();
-        paced.Settle();
-        Require(AwaitFrameCreditForTest(host), "a credit on the real chain");
-        DxUi::Detail::SetNextPresentResultForTest(DXGI_STATUS_OCCLUDED);
-        host.DebugRenderDirtyRectForTest(RECT{0, 0, 40, 40}); // queued for real, reported as occluded
-        Require(host.DebugGetFramePacerStateForTest().credit, "the credit is kept");
-        // The occluded frame retires and returns a unit the host's credit already stands for: one too many. Whenever it comes
-        // back (the next present or a later one, however loaded the machine), a present made while the credit is held absorbs it.
+        wil::unique_handle units(CreateSemaphoreW(nullptr, 1, 1, nullptr));
+        Require(units != nullptr, "create a waitable object with one initial unit");
+        DxUi::Detail::FramePacer pacer;
+        pacer.ReplaceWaitableForTest(units.get());
+        Require(pacer.IsPaced() && pacer.AcquireWithin(0u), "the pacer takes the initial credit");
+
         const WorkCounterScope next;
-        size_t presents = 0u;
-        while (next.Delta().frame.pacerExcessUnits == 0u && presents < 50u)
-        {
-            PumpFor(10u);
-            Require(AwaitFrameCreditForTest(host), "a credit for the next present");
-            host.DebugRenderDirtyRectForTest(RECT{0, 0, 40, 40});
-            ++presents;
-        }
-        const bool beyondBound = host.DebugWaitForFrameCreditForTest(0u);
-        std::cout << "    [W3.6] real chain after an occluded present: " << next.Delta().frame.pacerExcessUnits << " excess unit absorbed after " << presents
-                  << " present(s), a unit beyond the bound while the next frame is in flight " << beyondBound << '\n';
-        Require(next.Delta().frame.pacerExcessUnits == 1u, "the unit the occluded frame returned is absorbed, once");
-        Require(! beyondBound, "the queue is back within its bound: no unit while a frame is in flight");
-        PumpFor(150u);
-        Require(AwaitFrameCreditForTest(host), "the in-flight frame returns its unit");
-        host.DebugRenderDirtyRectForTest(RECT{0, 0, 40, 40});
-        paced.Settle();
+        pacer.BeforePresent();
+        pacer.AfterPresent(DXGI_STATUS_OCCLUDED);
+        Require(pacer.HasCredit() && ! pacer.IsWaitArmed(), "the occluded present keeps the credit");
+
+        Require(ReleaseSemaphore(units.get(), 1, nullptr) != FALSE, "the queued occluded frame retires and returns its unit");
+        pacer.BeforePresent();
+        pacer.AfterPresent(S_OK);
+        const auto excessUnits = next.Delta().frame.pacerExcessUnits;
+        std::cout << "    [W3.6] queued occluded frame: absorbed " << excessUnits << " excess unit(s)\n";
+        Require(excessUnits == 1u, "the unit the occluded frame returned is absorbed, once");
+        Require(! pacer.AcquireWithin(0u), "the queue is back within its bound: no unit while a frame is in flight");
+
+        Require(ReleaseSemaphore(units.get(), 1, nullptr) != FALSE, "the in-flight frame returns its unit");
+        Require(pacer.AcquireWithin(0u), "the pacer takes that unit for the following frame");
+        pacer.BeforePresent();
+        pacer.AfterPresent(S_OK);
+        Require(next.Delta().frame.pacerExcessUnits == 1u, "the following frame consumes a normal credit");
     }
 }
 
