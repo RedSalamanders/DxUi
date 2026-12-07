@@ -2154,6 +2154,18 @@ bool PaintExtentAccess::Extent(const ControlHost& host, const Control& control, 
     return true;
 }
 
+bool PaintExtentAccess::ChildrenMayHitOutside(const Panel& panel, D2D1_POINT_2F point) noexcept
+{
+    const ControlHost* const host = panel._host;
+    if (! RenderEffectsAccess::AnyAlive() || ! host || ! panel._visible || ! panel._enabled)
+        return false;
+    D2D1_RECT_F extent{};
+    const bool bounded = LocalExtent(*host, panel, extent);
+    if (! panel._paintExtent.effects)
+        return false;
+    return ! bounded || (point.x >= extent.left && point.x < extent.right && point.y >= extent.top && point.y < extent.bottom);
+}
+
 bool PaintExtentAccess::HoldsOverlay(const Control& control) noexcept
 {
     // After LocalExtent computed the panel's extent (its cached overlay flag).
@@ -2181,22 +2193,23 @@ bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& cont
     bool overlay     = kind == PaintKind::PopupLayer;
     // A ScrollPanel's content is drawn translated by its offset: its overlay content (below) is mapped by it.
     const float offset = kind == PaintKind::ScrollPanel ? static_cast<const ScrollPanel&>(control).GetScrollOffset() : 0.0f;
+    // W5.3: whether the subtree holds render effects (Panel::HitTest tests its children outside its bounds only then). An
+    // unbounded subtree still finds it out, from its children's own cached extents.
+    bool effects = false;
     for (const std::unique_ptr<Control>& child : panel._children)
     {
-        if (unbounded)
-            break;
         if (! child || ! child->_visible)
             continue;
         D2D1_RECT_F childExtent{};
-        if (! Extent(host, *child, childExtent))
-        {
-            unbounded = true;
-            break;
-        }
+        const bool childBounded   = Extent(host, *child, childExtent);
         const PaintKind childKind = Kind(*child);
-        const bool childOverlay   = (childKind == PaintKind::Panel || childKind == PaintKind::ScrollPanel || childKind == PaintKind::PopupLayer) &&
-                                    static_cast<const Panel&>(*child)._paintExtent.overlay;
-        overlay                   = overlay || childOverlay;
+        const bool childPanel     = childKind == PaintKind::Panel || childKind == PaintKind::ScrollPanel || childKind == PaintKind::PopupLayer;
+        effects                   = effects || RenderEffectsAccess::Has(*child) || (childPanel && static_cast<const Panel&>(*child)._paintExtent.effects);
+        unbounded                 = unbounded || ! childBounded;
+        if (unbounded)
+            continue;
+        const bool childOverlay = childPanel && static_cast<const Panel&>(*child)._paintExtent.overlay;
+        overlay                 = overlay || childOverlay;
         if (IsEmptyExtent(childExtent))
             continue;
         // A ScrollPanel clips its content to its viewport, except overlay content (a PopupLayer's children, drawn by the overlay
@@ -2209,6 +2222,7 @@ bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& cont
     cached.rect      = rect;
     cached.unbounded = unbounded;
     cached.overlay   = overlay;
+    cached.effects   = effects;
     cached.topology  = host._paintTopologyRevision;
     cached.valid     = true;
     extent           = rect;

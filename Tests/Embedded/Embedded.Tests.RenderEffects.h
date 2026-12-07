@@ -929,6 +929,7 @@ inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
     run("scaled Button's outer ring clicks", ScaledButtonRingClicks(port));
     run("Slider under a scaled parent follows the pointer", SliderUnderScaledParentFollows(port));
     run("probe receives its own coordinates", ProbeReceivesItsOwnCoordinates(port));
+    run("M2 hit outside the parent", HitOutsideTheParent(port));
     // One touch contact: a probe translated by (100, 0) pressed and released by contact 5 at (160, 40) reads (60, 40).
     auto* probe = view.root->AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));

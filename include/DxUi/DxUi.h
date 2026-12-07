@@ -2455,6 +2455,7 @@ private:
         bool valid        = false;
         bool unbounded    = false;
         bool overlay      = false; // the subtree holds overlay content (a PopupLayer), drawn through no ScrollPanel viewport
+        bool effects      = false; // a descendant holds render effects (W5.3): its hits may lie outside this panel's bounds
     };
     mutable PaintExtent _paintExtent;
     friend struct PaintExtentAccess;

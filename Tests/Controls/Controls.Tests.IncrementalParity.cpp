@@ -530,6 +530,7 @@ void TestNativePointerPositionsUnderEffects()
     run("scaled Button's outer ring clicks", ScaledButtonRingClicks(port));
     run("Slider under a scaled parent follows the pointer", SliderUnderScaledParentFollows(port));
     run("probe receives its own coordinates", ProbeReceivesItsOwnCoordinates(port));
+    run("M2 hit outside the parent", HitOutsideTheParent(port));
     // One touch contact: a probe translated by (100, 0) pressed by contact 7 at (160, 40) and released outside it.
     auto* probe = port.Root().AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));

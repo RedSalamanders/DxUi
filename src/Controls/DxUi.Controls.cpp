@@ -1739,7 +1739,9 @@ bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
 
 Control* Panel::HitTest(D2D1_POINT_2F point)
 {
-    if (! Control::HitTest(point))
+    // W5.3: a child its render effects draw outside the panel is hit there (a tree without effects keeps the pre-test alone).
+    const bool inside = Control::HitTest(point) != nullptr;
+    if (! inside && ! PaintExtentAccess::ChildrenMayHitOutside(*this, point))
     {
         return nullptr;
     }
@@ -1753,7 +1755,7 @@ Control* Panel::HitTest(D2D1_POINT_2F point)
         return RenderEffectsAccess::HitTest(child, point);
     }))
         return hit;
-    return ownerLifetime.expired() ? nullptr : this;
+    return ownerLifetime.expired() || ! inside ? nullptr : this;
 }
 
 const Control* Panel::HitTest(D2D1_POINT_2F point) const
