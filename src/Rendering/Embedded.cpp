@@ -1734,10 +1734,9 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         }
         else if (contactEvent && (! tracked || contactRoute.role == ControlHost::ContactRole::Rejected))
         {
-            // A rejected contact (a resting hand, no room) reaches no control; one the host does not track (no Down seen, or
-            // ended by a reset) is routed as the mouse was, except that its Cancel ends nothing.
-            if (tracked || *contactEvent == ControlHost::ContactEvent::Cancel)
-                return false;
+            // A rejected contact (a resting hand), one beyond the table's room and one the host does not track (no Down seen, or
+            // ended by a reset while the finger is still down) reach no control, as in a native host: never the mouse path.
+            return false;
         }
         else if (tracked && tracked->phase == Contact::Phase::InRange)
         {
@@ -1796,6 +1795,15 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         auto* target = _host._capturedControl ? _host._capturedControl : _host.HitTestControl(point);
         if (! InputIsCoherent(true) || ! target)
             return false;
+        // One control serves one pointer at a time (W5.8): the mouse's or a new primary contact's press, move or release on a
+        // control a contact's capture slot holds is consumed.
+        if (! _host._capturedControl && _host.HoldsAnyPointerCapture(target) &&
+            (event.action == PointerAction::Down || event.action == PointerAction::Move || event.action == PointerAction::Up))
+        {
+            if (event.action == PointerAction::Down)
+                _host.ClearPendingPointerDoubleClick();
+            return true;
+        }
         // A capture that ended another way (a control's own release, a cancellation) holds no buttons.
         auto& captureButtons = _state->captureButtons;
         if (! _host._capturedControl)

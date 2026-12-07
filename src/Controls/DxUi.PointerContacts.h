@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace DxUi::Detail
 {
@@ -95,6 +96,9 @@ struct ControlHost::PointerContacts
     uint64_t pressSerial = 0u;
     // The contact whose messages gave the host's current hover (0: the mouse's, or none): only its leave ends that hover.
     uint32_t hoverOwnerId = 0u;
+    // The contact whose event the host is dispatching to a control now (none: the mouse, or no pointer event): a press handler
+    // asks whether that contact is still pressed before its control takes the capture (PressStillOwnsPointer).
+    ContactCaptureKey dispatched{};
 
     [[nodiscard]] Contact* Find(uint32_t id) noexcept
     {
@@ -154,9 +158,20 @@ struct PointerContactAccess
     {
         return host._capturedControl;
     }
-    [[nodiscard]] static bool DispatchingContact(const ControlHost& host) noexcept
+    // While the host dispatches a contact's event: whether that contact is still tracked and pressed (it may have lifted in a
+    // nested message loop the handler ran). Empty when no contact's event is being dispatched.
+    [[nodiscard]] static std::optional<bool> DispatchedContactPressed(const ControlHost& host) noexcept
     {
-        return host.IsDispatchingPointerContact();
+        const auto* const table = host._pointerContacts.get();
+        if (! table || table->dispatched.id == 0u)
+            return std::nullopt;
+        for (size_t index = 0u; index < table->count; ++index)
+        {
+            const auto& contact = table->contacts[index];
+            if (contact.id == table->dispatched.id)
+                return contact.generation == table->dispatched.generation && contact.phase != ControlHost::PointerContacts::Contact::Phase::InRange;
+        }
+        return false;
     }
 };
 } // namespace DxUi

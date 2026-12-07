@@ -1,6 +1,7 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.Internal.h"
+#include "DxUi.PointerContacts.h"
 
 #include <algorithm>
 #include <atomic>
@@ -6189,6 +6190,38 @@ void RunMenuModalLoop(MenuController& controller)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             continue;
+        }
+
+        // W5.8: the owner's host handles touch and pen itself, so Windows no longer promotes a press on the owner to the mouse
+        // press this loop routes. A touch or pen press there goes through the router as that mouse press would have (outside
+        // every popup it dismisses the menu) and is eaten, never reaching the controls behind the menu; the rest of that
+        // contact reaches the host untracked and is consumed there.
+        if (msg.message == WM_POINTERDOWN && msg.hwnd == controller.ownerHwnd)
+        {
+            Detail::PointerSample sample;
+            if (Detail::ReadPointerSample(GET_POINTERID_WPARAM(msg.wParam), sample) && (sample.type == PT_TOUCH || sample.type == PT_PEN))
+            {
+                const bool barrel = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
+                const MenuPointerEvent event{
+                    .source               = MenuInputSource::ModalMessage,
+                    .kind                 = barrel ? MenuPointerKind::RightDown : MenuPointerKind::LeftDown,
+                    .hwnd                 = msg.hwnd,
+                    .screenPoint          = sample.info.ptPixelLocation,
+                    .messageTime          = msg.time,
+                    .wParam               = static_cast<WPARAM>(barrel ? MK_RBUTTON : MK_LBUTTON),
+                    .lParam               = MAKELPARAM(static_cast<short>(sample.info.ptPixelLocation.x), static_cast<short>(sample.info.ptPixelLocation.y)),
+                    .mayInvoke            = true,
+                    .mayDismiss           = true,
+                    .maySwitchRoot        = false,
+                    .mayTakeKeyboardFocus = true,
+                };
+                const MenuInputDisposition disposition = RouteMenuPointerEvent(controller, event);
+                if (disposition == MenuInputDisposition::Dismissed || disposition == MenuInputDisposition::Invoked)
+                {
+                    break;
+                }
+                continue;
+            }
         }
 
         // Route non-popup mouse messages through the shared menu input router.
