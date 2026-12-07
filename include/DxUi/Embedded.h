@@ -247,6 +247,8 @@ public:
     HRESULT Composite(ID3D11DeviceContext* context, const D3D11_VIEWPORT& viewport) noexcept;
     // Prepare, or arrange and PrepareInteraction, before a gesture after interaction geometry changes. Captured continuation remains live
     // until geometry/tree/availability changes, which cancels capture and requires preparation.
+    // Touch and pen contacts (pointer.id != 0): end every contact with its Up or Cancel. A contact whose end never comes stays
+    // tracked (pressed as primary, it consumes the mouse); a Down or Cancel for that id, Detach, or a reset recovers the host.
     bool DispatchPointer(const PointerEvent& event) noexcept;
     // Application-converted view-local DIPs. No HWND or focus is acquired.
     [[nodiscard]] bool PreviewFileDrop(D2D1_POINT_2F point) noexcept;

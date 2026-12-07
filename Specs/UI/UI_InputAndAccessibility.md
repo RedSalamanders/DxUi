@@ -1330,7 +1330,12 @@ Such a `Cancel`, and every reset of the host's contacts (detach, hiding, a surfa
 mouse press that was consumed, whose release may never come: the mouse hovers and presses again. A mouse event the
 application dispatches inside a contact's handler names no contact: a press there that a control handles takes the
 host's capture, as in a window host.
-The application ends a contact's gesture with that contact's own `Cancel`.
+The application ends a contact's gesture with that contact's own `Cancel`. It must end every contact it routes with that
+contact's `Up` or `Cancel`: a contact whose end never arrives stays tracked, and pressed as primary it keeps the mouse
+consumed and makes every later press secondary. What recovers the host is a `Down` for the same id (the old contact ends
+as a capture loss and the press starts anew), that id's `Cancel` or `Leave`, `Detach`, and every reset of the host's
+pointer state (hiding the view, a new size, DPI or surface, a tree or interaction change that a preparation must
+acknowledge).
 Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
 `pointerContactMessages` the pointer messages it handled as contacts.
 
