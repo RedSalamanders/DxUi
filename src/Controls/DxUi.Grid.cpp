@@ -8723,9 +8723,39 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
         return true;
     };
 
+    // W5.7 re-review L-h: the walk visits the groups in view plus a constant. Groups are ascending and disjoint, so their
+    // bottoms (the last row, or the header of a collapsed group) never decrease: with the cached layout (each offset a binary
+    // search) the first group that reaches the viewport is found by a binary search, and the walk ends at the first group
+    // whose header starts below the viewport.
+    size_t firstGroupIndex  = 0u;
     size_t nextUngroupedRow = 0u;
-    for (size_t groupIndex = 0u; groupIndex < groups.size(); ++groupIndex)
+    if (IsCachedGroupLayout(groups))
     {
+        size_t low  = 0u;
+        size_t high = groups.size();
+        while (low < high)
+        {
+            const size_t middle        = low + ((high - low) / 2u);
+            const GridGroupDesc& group = groups[middle];
+            const double bottomDip = GetRowTopDip(groups, group.startRowIndex) + (group.collapsed ? 0.0 : static_cast<double>(group.rowCount) * rowHeightDip);
+            if (bottomDip <= viewportTopDip)
+            {
+                low = middle + 1u;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+        firstGroupIndex = low;
+        if (firstGroupIndex > 0u)
+        {
+            nextUngroupedRow = groups[firstGroupIndex - 1u].startRowIndex + groups[firstGroupIndex - 1u].rowCount;
+        }
+    }
+    for (size_t groupIndex = firstGroupIndex; groupIndex < groups.size(); ++groupIndex)
+    {
+        ++Detail::Work().lists.gridGroupsVisited;
         const GridGroupDesc& group = groups[groupIndex];
         if (group.startRowIndex >= nextUngroupedRow && ! visitRows(nextUngroupedRow, group.startRowIndex - nextUngroupedRow))
         {
@@ -8734,6 +8764,10 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
 
         const double headerTopDip    = GetRowTopDip(groups, group.startRowIndex) - static_cast<double>(_groupHeaderHeightDip);
         const double headerBottomDip = headerTopDip + static_cast<double>(_groupHeaderHeightDip);
+        if (headerTopDip >= viewportBottomDip)
+        {
+            return; // this group and everything after it (rows, groups, ungrouped rows) are below the viewport
+        }
         if (headerBottomDip > viewportTopDip && headerTopDip < viewportBottomDip)
         {
             const float top = bodyRect.top + static_cast<float>(headerTopDip - _verticalScrollDip);

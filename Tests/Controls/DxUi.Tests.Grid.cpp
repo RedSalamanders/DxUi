@@ -3025,6 +3025,7 @@ void TestGroupedGridFlingFrameWalksNoGroup()
     constexpr int kFrames = 20;
     uint64_t walks        = 0u;
     uint64_t rebuilds     = 0u;
+    uint64_t mostVisited  = 0u;
     double elapsedUs      = 0.0;
     for (int frame = 0; frame < kFrames; ++frame)
     {
@@ -3036,7 +3037,16 @@ void TestGroupedGridFlingFrameWalksNoGroup()
         elapsedUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
         walks += work.Delta().lists.gridGroupWalks;
         rebuilds += work.Delta().lists.gridGroupLayoutRebuilds + work.Delta().lists.gridCollectOrderedGroups;
+
+        // W5.7 re-review L-h: the frame's walk of the visible body (paint and the visible-work metrics run the same one)
+        // steps through the groups in view plus a constant, not every group above them.
+        const DxUi::Detail::WorkCounterScope bodyWork;
+        static_cast<void>(grid->GetVisibleWorkMetrics());
+        mostVisited = std::max(mostVisited, bodyWork.Delta().lists.gridGroupsVisited);
     }
+    // 272 DIP less a 32 DIP header shows at most eleven 24 DIP items, so at most eleven groups; two more for the edges.
+    Require(mostVisited <= 13u,
+            std::format("W5.7 re-review L-h: a fling frame's body walk visits the groups in view (most {} of 10,000 groups)", mostVisited).c_str());
     std::cout << std::format(
         "W5.7 L9 grouped fling (10,000 groups): {:.2f} group walks, {:.2f} group collections and {:.1f} us per Grid::Tick frame over {} frames\n",
         static_cast<double>(walks) / kFrames,
