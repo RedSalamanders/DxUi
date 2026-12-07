@@ -1711,6 +1711,10 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
             if (PointerContactAccess::ConsumeMouseInput(_host, mouseInput, buttonsHeld))
                 return true;
         }
+        // The mouse's Cancel (an application releasing its capture after the mouse's Up) is consumed the same way: the host's
+        // capture belongs to the primary contact's gesture.
+        if (! contactEvent && event.action == PointerAction::Cancel && PointerContactAccess::ConsumeMouseCancel(_host))
+            return true;
         ControlHost::ContactRoute contactRoute{};
         bool contactInContact = event.action == PointerAction::Down;
         if (contactEvent)

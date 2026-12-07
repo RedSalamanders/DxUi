@@ -210,6 +210,13 @@ struct PointerContactAccess
             table->mouseConsumed = true;
         return true;
     }
+    // Whether an embedded host's mouse Cancel (no contact named) is consumed: while a contact is pressed as primary the host's
+    // capture is that contact's gesture, which the mouse never ends.
+    [[nodiscard]] static bool ConsumeMouseCancel(ControlHost& host) noexcept
+    {
+        auto* const table = host._pointerContacts.get();
+        return table && table->PressedPrimary() != nullptr;
+    }
     // A press refused because another pointer holds its control: a contact (`contactId`) is routed as rejected until it ends,
     // the mouse (0) is consumed until its buttons are up. Only that pointer's own pending double click is forgotten.
     static void ConsumePress(ControlHost& host, uint32_t contactId) noexcept

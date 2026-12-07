@@ -164,8 +164,9 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedTouchUnderAHoveringP
     Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "as a click");
 }
 
-// Review finding 9: a Cancel that names no contact (the application's WM_CANCELMODE or its own capture loss) ends the mouse's
-// and the primary contact's gesture only; a live secondary contact keeps its own.
+// Review finding 9: a Cancel that names no contact (the application's WM_CANCELMODE or its own capture loss) never ends a
+// live secondary contact's gesture. Review 4, M1: while a contact is pressed as primary it is the mouse's Cancel and is
+// consumed, so the primary gesture goes on too; the application ends a contact with that contact's own Cancel.
 __declspec(noinline) inline void TestPointerContactsEmbeddedCancelWithoutAContactKeepsTheSecondary(GraphicsFixture& gpu)
 {
     ContactScene scene(gpu.device.get());
@@ -173,6 +174,9 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedCancelWithoutAContac
     Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "the first contact presses the upper control");
     Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, ContactScene::Touch(2u)), "the second presses the lower control");
     Check(scene.view.DispatchPointer({DxUi::PointerAction::Cancel, 0.0f, 0.0f}), "the application cancels without naming a contact");
+    Check(scene.upperLog.captureLost == 0u && host.GetCapturedControl() == scene.upper,
+          "W5.8 review 4 M1: a Cancel naming no contact leaves the primary contact's gesture");
+    Check(scene.Dispatch(DxUi::PointerAction::Cancel, 40.0f, 40.0f, ContactScene::Touch(1u)), "the application cancels the first contact");
     Check(scene.upperLog.captureLost == 1u && host.GetCapturedControl() == nullptr, "the primary contact's gesture ends");
     Check(scene.lowerLog.captureLost == 0u && DxUi::PointerContactAccess::ContactCapture(host, 2u) == scene.lower,
           "W5.8 finding 9: the live secondary contact keeps its gesture");
@@ -382,8 +386,38 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedPenWithoutADownNever
     Check(scene.upperLog.up == 0u, "nor does its lift");
 }
 
+// A first finger presses an empty part of the scene, a second finger's slot then holds the lower control, and the first lifts.
+inline void HoldLowerWithASecondary(ContactScene& scene, uint32_t first, uint32_t second)
+{
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 260.0f, 10.0f, ContactScene::Touch(first)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, ContactScene::Touch(second)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 260.0f, 10.0f, ContactScene::Touch(first)));
+    Check(DxUi::PointerContactAccess::ContactCapture(scene.view.Controls(), second) == scene.lower, "a second finger's slot holds the lower control");
+}
+
+// Review 4, M1: while a contact is pressed as primary, a mouse Cancel (an application releasing its capture after the mouse's
+// Up) is consumed like the mouse's other input: the contact keeps its capture and its gesture goes on.
+__declspec(noinline) inline void TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    const D2D1_RECT_F thumb       = scene.second->DebugGetThumbRect();
+    const float grabX             = (thumb.left + thumb.right) * 0.5f;
+    const float grabY             = (thumb.top + thumb.bottom) * 0.5f;
+    Check(scene.Dispatch(DxUi::PointerAction::Down, grabX, grabY, ContactScene::Touch(1u)), "a finger grabs the second Slider");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 40.0f, MK_LBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 40.0f}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Cancel, 40.0f, 40.0f}));
+    Check(host.GetCapturedControl() == scene.second, "W5.8 review 4 M1: a mouse Cancel leaves the finger's capture on its Slider");
+    const double held = scene.second->GetValue();
+    Check(scene.Dispatch(DxUi::PointerAction::Move, 20.0f, grabY, ContactScene::Touch(1u)), "the finger drags");
+    Check(scene.second->GetValue() < held, "W5.8 review 4 M1: and still drives its Slider after the mouse Cancel");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 20.0f, grabY, ContactScene::Touch(1u)), "the finger lifts");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
+    TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
     TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);

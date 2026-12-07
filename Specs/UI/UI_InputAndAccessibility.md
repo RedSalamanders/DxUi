@@ -1318,7 +1318,9 @@ An embedded host routes `PointerEvent`s whose `pointer.device` is touch or pen a
 id, with the same roles; it cannot ask Windows whether a contact still exists, so it trusts the application's events.
 `Cancel` or `Leave` with an id ends that contact only, and a touch while the application's pen is in range is not
 handled (`DispatchPointer` returns false). A `Cancel` that names no contact (the mouse's, or an application releasing
-its capture) ends the mouse's and the primary contact's gesture only; a live secondary contact's gesture goes on.
+its capture) is the mouse's: while a contact is pressed as primary it is consumed like the mouse's other input and the
+contact's gesture goes on; otherwise it ends the mouse's gesture. A live secondary contact's gesture goes on either way.
+The application ends a contact's gesture with that contact's own `Cancel`.
 Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
 `pointerContactMessages` the pointer messages it handled as contacts.
 
