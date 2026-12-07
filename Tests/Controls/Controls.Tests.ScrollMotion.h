@@ -15,6 +15,7 @@ void TestScrollWheelNotchesAccumulator();
 void TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn();
 void TestScrollFlingOnAClockThatWentBackLandsWhereDrawn();
 void TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn();
+void TestScrollFeelPressStopsARichTextEditorSpring();
 // Control level (Controls.Tests.ScrollFeel.cpp).
 void TestScrollFeelPanelPanCancelsTheChildPress();
 void TestScrollFeelVerticalSliderKeepsItsDrag();

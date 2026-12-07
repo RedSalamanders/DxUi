@@ -979,6 +979,57 @@ void TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn()
                 .c_str());
 }
 
+// W5.7 re-review question 6: a mouse press in a RichTextEditor stops its wheel spring where the text is drawn, so the caret
+// goes where the user pressed on what was shown and the text stays there.
+void TestScrollFeelPressStopsARichTextEditorSpring()
+{
+    AttachedHostWindow window;
+    auto theme          = window.Host().GetTheme();
+    theme.reducedMotion = false;
+    window.Host().SetTheme(theme);
+    uint64_t tickMs = 1'000u;
+    window.Host().DebugSetAnimationClockForTest(tickMs);
+    const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    auto owned   = std::make_unique<DxUi::RichTextEditor>(std::wstring(500, L'\n'));
+    auto* editor = owned.get();
+    window.Host().SetRoot(std::move(owned));
+    Require(PrepareNativeContentForTests(window.Host()), "the editor is prepared");
+    Require(editor->OnMouseWheel(window.Host(), {}, -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        tickMs += 16u;
+        window.Host().DebugSetAnimationClockForTest(tickMs);
+        static_cast<void>(editor->Tick(window.Host(), tickMs));
+    }
+    Require(PrepareNativeContentForTests(window.Host()), "the editor is prepared in flight");
+    const float shown = editor->DebugGetState().scrollOffsetDip;
+    Require(shown > 0.0f, std::format("the spring has moved the text ({:.3f})", shown).c_str());
+    const D2D1_POINT_2F press = D2D1::Point2F(40.0f, 100.0f);
+    static_cast<void>(editor->OnMouseDown(window.Host(), press, false, 0u));
+    static_cast<void>(editor->OnMouseUp(window.Host(), press, false, 0u));
+    bool asked = false;
+    for (int frame = 0; frame < 5; ++frame)
+    {
+        tickMs += 16u;
+        window.Host().DebugSetAnimationClockForTest(tickMs);
+        asked = editor->Tick(window.Host(), tickMs) || asked;
+    }
+    Require(editor->DebugGetState().scrollOffsetDip == shown && ! asked,
+            std::format("W5.7 re-review: a press stops the editor's wheel spring where the text was shown (offset {:.3f}, shown {:.3f}, asked {})",
+                        editor->DebugGetState().scrollOffsetDip,
+                        shown,
+                        asked)
+                .c_str());
+    Require(PrepareNativeContentForTests(window.Host()), "the editor is prepared after the press");
+    const auto caret = editor->TryGetTextInputCaretRect(window.Host(), editor->GetSelection().caret);
+    Require(caret && caret->top <= press.y && caret->bottom >= press.y,
+            std::format("the caret is where the user pressed on what was shown (caret {:.3f} to {:.3f}, press at {:.3f})",
+                        caret ? caret->top : -1.0f,
+                        caret ? caret->bottom : -1.0f,
+                        press.y)
+                .c_str());
+}
+
 // W5.7 re-review L-a: every key delivered to a Grid ends its pan, a key the Grid does not handle (Escape, a letter)
 // included: the content lands inside its range at once and the contact moves nothing afterwards.
 void TestScrollFeelEveryKeyEndsAGridPan()

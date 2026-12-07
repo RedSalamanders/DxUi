@@ -1384,7 +1384,9 @@ while such a press waits replays no tap at its release (the contact may still pa
   drawn, overscroll included (no snap to the edge), and activates nothing: `Grid` and `Tree` replay no tap at its
   release, and `ScrollPanel` does not dispatch the press to its child. A pan from there continues from that position. A
   mouse press of any button (left, right or middle; each press of a double or triple click), and a press on a scroll bar
-  (its thumb included), stops the motion where it is and then acts as usual.
+  (its thumb included), stops the motion where it is and then acts as usual. In a `RichTextEditor` a press of any button
+  stops the wheel spring where the text is drawn before it hits that text, so the caret goes where the user pressed on
+  what was shown.
 - **A pan ends inside the range.** Any key delivered to a `Grid` or a `Tree` during its pan or pending pan (one the
   control does not handle included) ends it: the content lands inside its range at once (no spring, no fling), and the
   key then acts as usual. A `ScrollPanel` receives no keys: a key does not end its pan. A pan whose pointer capture went away without a

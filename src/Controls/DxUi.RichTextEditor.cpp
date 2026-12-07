@@ -6503,6 +6503,23 @@ void RichTextEditor::ApplyWheelScrollMotion(ControlHost& host, uint64_t nowUs) n
     if (! lifetime.expired() && _state->scrollFeel)
         _state->scrollFeel->verticalDrawn = static_cast<double>(_state->scrollDip);
 }
+void RichTextEditor::StopWheelScrollMotion(ControlHost& host) noexcept
+{
+    // W5.7 re-review (question 6): a press of any button stops the spring where the text is drawn (the last frame shown),
+    // so the press hits the text the user saw, and that text stays there.
+    if (! _state->scrollFeel || ! _state->scrollFeel->vertical.IsMoving())
+        return;
+    auto& feel = *_state->scrollFeel;
+    if (const auto info = GetScrollInfo())
+        Detail::SyncScrollAxis(feel.vertical,
+                               feel.verticalDrawn,
+                               static_cast<double>(info->offsetDip),
+                               static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
+                               static_cast<double>(info->viewportHeightDip));
+    feel.vertical.Snap(feel.verticalDrawn);
+    ApplyWheelScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
+}
+
 size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
 {
     RequireCurrentLayout(host);
@@ -8365,6 +8382,12 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
     const Failure::Scope entryFailureScope;
     try
     {
+        {
+            const auto lifetime = GetLifetimeToken();
+            StopWheelScrollMotion(host);
+            if (lifetime.expired() || GetHost() != &host)
+                return true;
+        }
         if (_state->IsMiddleAutoScrolling())
         {
             const auto lifetime = GetLifetimeToken();
@@ -8527,6 +8550,12 @@ WindowHostCursorKind RichTextEditor::ResolveCursorKind(ControlHost&, D2D1_POINT_
 bool RichTextEditor::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT) noexcept
 {
     const Failure::Scope entryFailureScope;
+    {
+        const auto lifetime = GetLifetimeToken();
+        StopWheelScrollMotion(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+    }
     if (_state->IsMiddleAutoScrolling())
     {
         _state->CancelPointerGesture();
@@ -8560,6 +8589,12 @@ bool RichTextEditor::OnMouseTripleClick(ControlHost& host, D2D1_POINT_2F point, 
     const Failure::Scope entryFailureScope;
     try
     {
+        {
+            const auto lifetime = GetLifetimeToken();
+            StopWheelScrollMotion(host);
+            if (lifetime.expired() || GetHost() != &host)
+                return true;
+        }
         if (! IsEnabled() || rightButton || ! LayoutIsCurrent(host))
             return false;
         const auto& projection = _state->layout;
@@ -8606,6 +8641,12 @@ bool RichTextEditor::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, 
     const Failure::Scope entryFailureScope;
     try
     {
+        {
+            const auto lifetime = GetLifetimeToken();
+            StopWheelScrollMotion(host);
+            if (lifetime.expired() || GetHost() != &host)
+                return true;
+        }
         if (! IsEnabled() || rightButton || ! LayoutIsCurrent(host))
             return false;
         const auto source      = HitSource(host, point);

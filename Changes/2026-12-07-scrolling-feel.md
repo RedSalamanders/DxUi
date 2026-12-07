@@ -7,8 +7,8 @@
   release flings with a least-squares velocity and exponential decay, and an overscroll shows an invertible rubber band
   that springs back; a nested scroller at its bound hands the drag to the enclosing one, as the wheel does. `Grid` and
   `Tree` press a touch row at its release, so a pan selects nothing; a sideways swipe is no tap, a touch drag never
-  reorders `Tree` rows, and a press that catches moving content activates nothing. A mouse or scroll bar press stops
-  the motion, a key ends a pan inside the range, a scroller hidden, disabled or removed mid-pan or mid-bounce lands
+  reorders `Tree` rows, and a press that catches moving content activates nothing. A mouse press of any button (in a
+  `RichTextEditor` too) or a scroll bar press stops the motion, a key ends a pan inside the range, a scroller hidden, disabled or removed mid-pan or mid-bounce lands
   inside its range at once, and what the application reads (`ScrollPanel::GetScrollOffset`, its
   callback, `GridVisibleWorkMetrics`) stays inside the range while the rubber band shows, while anchors (context menus, tooltips, caret and IME
   rectangles) follow the content as drawn; a grouped `Grid` keeps its scroll extent, so a fling frame walks no group. `Grid` and `Tree` keep

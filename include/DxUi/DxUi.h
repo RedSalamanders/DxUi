@@ -4419,6 +4419,8 @@ private:
     void RetireSemanticAccessibility() const noexcept;
     // Writes the wheel spring's offset at nowUs (W5.7) and asks for the next frame while it moves.
     void ApplyWheelScrollMotion(ControlHost& host, uint64_t nowUs) noexcept;
+    // A mouse press stops the wheel spring where the text is drawn, before it hits that text (W5.7 re-review).
+    void StopWheelScrollMotion(ControlHost& host) noexcept;
     struct State;
     std::unique_ptr<State> _state;
     [[msvc::no_unique_address]] Detail::AccessibilityKindTag _accessibilityKindTag{*this, Detail::AccessibilityControlKind::RichTextEditor};
