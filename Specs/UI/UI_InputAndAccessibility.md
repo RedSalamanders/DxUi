@@ -1368,7 +1368,8 @@ reports the `double` offset.
 - **Touch and pen pan.** A primary touch contact, or a pen without its barrel button and not inverted, pressed in a
   scroller that can scroll is a pending pan. `ScrollPanel` dispatches the press to its child as before; `Grid` and `Tree`
   defer the press of a contact on a row to its release (a tap replays it there, a double tap as a double-click), so a pan
-  selects nothing; the deferral covers a `Grid` group header and a `Tree` expander as well. Once the contact has moved more than 8 DIP (the long press's tolerance) along an axis the scroller can
+  selects nothing; the deferral covers a `Grid` group header and a `Tree` expander as well. A model replaced (`SetModel`)
+while such a press waits replays no tap at its release (the contact may still pan). Once the contact has moved more than 8 DIP (the long press's tolerance) along an axis the scroller can
   scroll, the scroller takes the gesture: the child that was pressed is told it lost its capture (`OnCaptureLost`, no
   click), the scroller captures the pointer (unless an enclosing scroller that forwards the gesture already holds it), and
   the content follows the contact exactly from that point (no jump). `Grid` drops its hovered row and its tooltip then. A pan

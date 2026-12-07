@@ -31,3 +31,4 @@ void TestScrollFeelPanelWheelSpringRunsOnTheHostsFrames();
 void TestScrollFeelPanChainsToTheOuterPanelAtTheBound();
 void TestScrollFeelScrollerLeavingMidPanEndsThePan();
 void TestScrollFeelPanelHiddenInABounceRestsInItsRange();
+void TestScrollFeelSetModelDropsThePendingTap();

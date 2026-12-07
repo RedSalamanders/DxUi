@@ -851,4 +851,46 @@ void TestScrollFeelPanelHiddenInABounceRestsInItsRange()
     Require(scene.InRange(), std::format("W5.7 re-review: a panel hidden in a bounce is drawn inside its range when shown (drawn {:.3f})", scene.Drawn()).c_str());
     Require(! asked && ! scene.Frame(), "and the host asks for no frame");
 }
+
+// W5.7 re-review L-g: a touch press on a Grid or a Tree row waits for its release to become a tap; a model replaced
+// meanwhile replays no tap on the new model at the release. The contact may still pan.
+void TestScrollFeelSetModelDropsThePendingTap()
+{
+    for (const ScrollerKind kind : {ScrollerKind::Grid, ScrollerKind::Tree})
+    {
+        for (const bool pan : {false, true})
+        {
+            MultiRowGridModel otherGridModel{200u};
+            FlatTreeModel otherTreeModel;
+            ScrollerScene scene(kind);
+            FakePointers fake;
+            const std::string what = std::format("{} whose model is replaced during a touch press", scene.Name());
+            fake.SetTimeMs(10'000u);
+            fake.Touch(9u, POINT{60, 100}, kTouchDown);
+            scene.Send(WM_POINTERDOWN, 9u);
+            if (kind == ScrollerKind::Grid)
+                static_cast<DxUi::Grid*>(scene.scroller)->SetModel(&otherGridModel);
+            else
+                static_cast<DxUi::Tree*>(scene.scroller)->SetModel(&otherTreeModel);
+            LONG liftY = 101;
+            if (pan)
+            {
+                fake.SetTimeMs(10'100u);
+                fake.Touch(9u, POINT{60, 90}, kTouchMove);
+                scene.Send(WM_POINTERUPDATE, 9u);
+                fake.SetTimeMs(10'200u);
+                fake.Touch(9u, POINT{60, 60}, kTouchMove);
+                scene.Send(WM_POINTERUPDATE, 9u);
+                Require(scene.Drawn() == 30.0, std::format("{}: the contact still pans (drawn {:.3f})", what, scene.Drawn()).c_str());
+                liftY = 60;
+            }
+            fake.SetTimeMs(10'400u);
+            fake.Touch(9u, POINT{60, liftY}, kTouchUp);
+            scene.Send(WM_POINTERUP, 9u);
+            const bool selected = kind == ScrollerKind::Grid ? static_cast<DxUi::Grid*>(scene.scroller)->GetPrimarySelectedRow().has_value()
+                                                             : static_cast<DxUi::Tree*>(scene.scroller)->GetSelectedItemId().has_value();
+            Require(! selected, std::format("W5.7 re-review L-g: {}: its release replays no tap on the new model", what).c_str());
+        }
+    }
+}
 #pragma warning(pop)

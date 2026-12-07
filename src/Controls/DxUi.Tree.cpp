@@ -696,7 +696,12 @@ void Tree::SetModel(ITreeModel* model) noexcept
     // Non-owning pointer assignment. Caller responsible for model lifetime.
     _model = model;
     if (_scrollFeel)
+    {
         _scrollFeel->vertical.Snap(_verticalScrollDip);
+        // W5.7 re-review L-g: a touch press made on the old model replays no tap on this one at its release; it may still pan.
+        if (_scrollFeel->pan.state == Detail::ScrollPan::State::Pending)
+            _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
+    }
     _verticalScrollbarHotPart = ScrollbarHotPart::None;
     _dragVerticalThumb        = false;
     _dragThumbOffsetDip       = 0.0f;

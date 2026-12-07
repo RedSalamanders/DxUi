@@ -1538,6 +1538,9 @@ void Grid::SetModel(IGridModel* model) noexcept
     _activeColumn.reset();
     _showCurrentCell = false;
     CancelPointerGesture();
+    // W5.7 re-review L-g: a touch press made on the old model replays no tap on this one at its release; it may still pan.
+    if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::Pending)
+        _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
     _verticalScrollbarHotPart   = ScrollbarHotPart::None;
     _horizontalScrollbarHotPart = ScrollbarHotPart::None;
     try
