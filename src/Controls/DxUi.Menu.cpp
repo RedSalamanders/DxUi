@@ -6113,8 +6113,16 @@ void RunMenuModalLoop(MenuController& controller)
             if (Detail::ReadPointerSample(pointerId, sample) && (sample.type == PT_TOUCH || sample.type == PT_PEN))
             {
                 const bool inContact = (sample.info.pointerFlags & POINTER_FLAG_INCONTACT) != 0u;
+                // W5.8 review 4: a window no DxUi host serves (an embedding application's, a foreign child) still receives
+                // the end of a contact (its lift, its leave) after the loop has used it, so a gesture that began there before
+                // the menu opened is not left half open. A press there keeps dismissing the menu and is eaten.
+                const bool foreignWindow = ! IsThreadWindowHost(msg.hwnd);
                 if (msg.message == WM_POINTERENTER || msg.message == WM_POINTERLEAVE || (msg.message == WM_POINTERUPDATE && ! inContact))
+                {
+                    if (msg.message == WM_POINTERLEAVE && foreignWindow)
+                        DispatchMessageW(&msg);
                     continue;
+                }
                 bool secondButton = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
                 if (msg.message == WM_POINTERUP)
                     secondButton = TakeMenuLoopContactLift(msg.hwnd, pointerId).value_or(secondButton);
@@ -6138,6 +6146,8 @@ void RunMenuModalLoop(MenuController& controller)
                     .mayTakeKeyboardFocus = true,
                 };
                 const MenuInputDisposition disposition = RouteMenuPointerEvent(controller, event);
+                if (msg.message == WM_POINTERUP && foreignWindow && IsWindow(msg.hwnd) != FALSE)
+                    DispatchMessageW(&msg);
                 if (disposition == MenuInputDisposition::Dismissed || disposition == MenuInputDisposition::Invoked)
                 {
                     break;

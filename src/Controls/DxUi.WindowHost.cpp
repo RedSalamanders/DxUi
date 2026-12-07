@@ -817,15 +817,27 @@ thread_local bool failNextAccessibilityRegistrationForTest = false;
 }
 } // namespace
 
+namespace
+{
+// The native host attached to `hwnd` on this thread, or nullptr.
+[[nodiscard]] ControlHost* FindThreadWindowHost(HWND hwnd) noexcept
+{
+    const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+    for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+        if (attachment.hwnd == hwnd && attachment.ownerThreadId == GetCurrentThreadId())
+            return attachment.host;
+    return nullptr;
+}
+} // namespace
+
+bool IsThreadWindowHost(HWND hwnd) noexcept
+{
+    return hwnd && FindThreadWindowHost(hwnd) != nullptr;
+}
+
 std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept
 {
-    ControlHost* host = nullptr;
-    {
-        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
-        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
-            if (attachment.hwnd == hwnd && attachment.ownerThreadId == GetCurrentThreadId())
-                host = attachment.host;
-    }
+    ControlHost* const host = FindThreadWindowHost(hwnd);
     if (! host)
         return std::nullopt;
     const std::optional<bool> secondButton = PointerContactAccess::PressedContactSecondButton(*host, pointerId);

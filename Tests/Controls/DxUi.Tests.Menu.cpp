@@ -2603,6 +2603,106 @@ void TestContextMenuTouchPressOnAnotherWindowDismisses()
     Require(otherLog.down == 0u, "W5.8 review 3 M5: the touch press is eaten: the other window's control never sees it");
 }
 
+namespace
+{
+// A window no DxUi host serves (an embedding application's), counting the contact ends its procedure receives.
+struct ForeignPointerWindow final
+{
+    ForeignPointerWindow(const ForeignPointerWindow&)            = delete;
+    ForeignPointerWindow(ForeignPointerWindow&&)                 = delete;
+    ForeignPointerWindow& operator=(const ForeignPointerWindow&) = delete;
+    ForeignPointerWindow& operator=(ForeignPointerWindow&&)      = delete;
+    ForeignPointerWindow()
+    {
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize        = sizeof(windowClass);
+        windowClass.lpfnWndProc   = &ForeignPointerWindow::Procedure;
+        windowClass.hInstance     = GetModuleHandleW(nullptr);
+        windowClass.lpszClassName = L"DxUiTests.ForeignPointerWindow";
+        static_cast<void>(RegisterClassExW(&windowClass));
+        hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE, windowClass.lpszClassName, L"", WS_POPUP, 600, 120, 200, 120, nullptr, nullptr, windowClass.hInstance, nullptr);
+        if (hwnd)
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    }
+    ~ForeignPointerWindow()
+    {
+        if (hwnd)
+            DestroyWindow(hwnd);
+    }
+    static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (auto* const self = reinterpret_cast<ForeignPointerWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA)))
+        {
+            if (message == WM_POINTERUP)
+                ++self->ups;
+            else if (message == WM_POINTERLEAVE)
+                ++self->leaves;
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    HWND hwnd = nullptr;
+    std::atomic<size_t> ups{0u};
+    std::atomic<size_t> leaves{0u};
+};
+} // namespace
+
+// W5.8 review 4, M3: while a DxUi menu runs its modal loop, the end of a contact on a window no DxUi host serves (a gesture
+// that began there before the menu opened) still reaches that window's procedure after the loop used it. Needs the
+// interactive desktop.
+void TestContextMenuContactEndReachesAForeignWindow()
+{
+    using namespace DxUi;
+
+    AttachedHostWindow ownerWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for a contact end on a foreign window");
+        return;
+    }
+    ForeignPointerWindow foreign;
+    Require(foreign.hwnd != nullptr, "the foreign window is created");
+    ownerWindow.PumpMessages();
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Foreign One", .enabled = true, .commandId = 4181},
+        {.text = L"Foreign Two", .enabled = true, .commandId = 4182},
+    };
+    const POINT menuAnchor = ClientScreenPointForTest(ownerWindow.Hwnd(), 24, 60, "menu anchor converts to screen coordinates");
+    PointerContactsTest::FakePointers fake;
+    const auto clearReplay = wil::scope_exit([]() noexcept { DebugClearMenuLoopMessagesForTest(); });
+    std::string driverFailure;
+    std::thread driver([&]
+    {
+        const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+        const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+        const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Foreign One");
+        if (! popupHwnd)
+        {
+            driverFailure = "the owned DxUi context menu opens";
+            return;
+        }
+        const POINT point{640, 160};
+        fake.Touch(13u, point, PointerContactsTest::kTouchUp);
+        if (! PostPointerMessageToMenuLoop(foreign.hwnd, WM_POINTERUP, 13u, point) || ! PostPointerMessageToMenuLoop(foreign.hwnd, WM_POINTERLEAVE, 13u, point))
+        {
+            driverFailure = "the contact's end is queued for the menu loop";
+            return;
+        }
+        for (int attempt = 0; attempt < 200 && (foreign.ups.load() == 0u || foreign.leaves.load() == 0u); ++attempt)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (IsWindow(popupHwnd) == FALSE)
+            driverFailure = "a contact's end on a foreign window does not dismiss the menu";
+    });
+    const std::optional<int> result = ContextMenu::Show(ownerWindow.Hwnd(), menuAnchor, items, ownerWindow.Host().GetTheme());
+    driver.join();
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(! result.has_value(), "the menu returns no command");
+    Require(foreign.ups.load() == 1u && foreign.leaves.load() == 1u,
+            "W5.8 review 4 M3: the contact's lift and leave reach the foreign window's procedure while the menu runs");
+}
+
 void TestSplitButtonContextMenuSentMouseMessagesHoverAndInvokeImmediately()
 {
     using namespace DxUi;
@@ -13168,6 +13268,7 @@ void RunMenuTests()
     runTest("TestContextMenuOwnerTouchPressDismissesAndIsEaten", TestContextMenuOwnerTouchPressDismissesAndIsEaten);
     runTest("TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop", TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop);
     runTest("TestContextMenuTouchPressOnAnotherWindowDismisses", TestContextMenuTouchPressOnAnotherWindowDismisses);
+    runTest("TestContextMenuContactEndReachesAForeignWindow", TestContextMenuContactEndReachesAForeignWindow);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.

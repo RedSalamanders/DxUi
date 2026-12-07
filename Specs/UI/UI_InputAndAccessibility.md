@@ -1236,7 +1236,9 @@ the button its press decided. The lift of a contact the window's host tracks as 
 handler opened the menu) is handed to that host silently, so the press takes no capture after the loop; a contact that
 already held a gesture ends it as a capture loss. A hovering pen's messages during the loop are eaten (no hover, no
 tooltip behind the menu). The rest of a contact whose press the loop ate reaches the host as a contact whose press it
-never saw.
+never saw. On a window of the thread that no DxUi host serves (an embedding application's window, a foreign child
+window), a contact's lift and leave still reach the window's procedure after the loop has used them, so a gesture that
+began there before the menu opened ends there too; a press there still dismisses the menu and is eaten.
 
 - **Contacts.** A host tracks each contact from its press (a pen also from its first hover move) until it lifts, leaves
   or is canceled; at most 10 at once in either host. A contact the host does not track (one beyond the 10, one whose
