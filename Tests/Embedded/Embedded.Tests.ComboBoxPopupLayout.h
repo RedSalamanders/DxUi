@@ -337,11 +337,8 @@ __declspec(noinline) inline void TestComboBoxPopupParity(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
     IncrementalParity::RunParityScript(ComboPopupScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
-    // W5.12: an Acrylic list blurs the view's own surface; content changes behind it. Open: seed 0x5EED0251 differs by one
-    // level of alpha at step 14 (two whole frames whose pyramids copied different regions), so the script runs only with
-    // DXUI_W512_ACRYLIC_PARITY=1 until that is resolved.
-    if (GetEnvironmentVariableW(L"DXUI_W512_ACRYLIC_PARITY", nullptr, 0u) != 0u)
-        IncrementalParity::RunParityScript(ComboBlurScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
+    // W5.12: an Acrylic list blurs the view's own surface; content changes behind it.
+    IncrementalParity::RunParityScript(ComboBlurScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
 }
 
 inline void Run(GraphicsFixture& gpu)

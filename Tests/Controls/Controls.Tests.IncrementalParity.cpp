@@ -274,10 +274,8 @@ void TestNativeIncrementalParityRichObjectsDetectsAWrongCarry()
 void TestNativeIncrementalParityComboPopup()
 {
     RunParityScript(ComboBoxPopupLayoutTests::ComboPopupScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
-    // W5.12: an Acrylic list blurs the view's own surface; content changes behind it. Open on the embedded host (seed
-    // 0x5EED0251, step 14, one level of alpha): runs only with DXUI_W512_ACRYLIC_PARITY=1 until that is resolved.
-    if (GetEnvironmentVariableW(L"DXUI_W512_ACRYLIC_PARITY", nullptr, 0u) != 0u)
-        RunParityScript(ComboBoxPopupLayoutTests::ComboBlurScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    // W5.12: an Acrylic list blurs the view's own surface; content changes behind it.
+    RunParityScript(ComboBoxPopupLayoutTests::ComboBlurScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
 }
 
 // W2.7: the TextField's retained multiline layout, line metrics and single-line layout against a fresh layout, on the window

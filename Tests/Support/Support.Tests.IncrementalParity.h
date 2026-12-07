@@ -511,7 +511,7 @@ public:
     DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(dark);
     theme.reducedMotion      = true;
     // Solid by default, as before W5.12 (when a blurred backdrop was a screen capture the two scenes could not share); a blurred
-    // list now blurs the view's own surface, and the "combo-popup-acrylic" script runs it (DXUI_W512_ACRYLIC_PARITY=1).
+    // list now blurs the view's own surface, and the "combo-popup-acrylic" script runs it.
     theme.overlayMaterial = DxUi::OverlayMaterial::Solid;
     return theme;
 }

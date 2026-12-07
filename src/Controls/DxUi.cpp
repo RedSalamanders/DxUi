@@ -524,7 +524,7 @@ void Detail::SurfaceBackdropCacheDeleter::operator()(SurfaceBackdropCache* cache
 size_t SurfaceBackdropCache::Entries() const noexcept
 {
     const auto present = [](const auto& object) noexcept { return object ? size_t{1u} : size_t{0u}; };
-    size_t entries     = present(context) + present(copy) + present(blurred) + present(crop) + present(blur);
+    size_t entries     = present(context) + present(copy) + present(input) + present(blurred) + present(crop) + present(blur);
     for (const auto& level : levels)
         entries += present(level);
     return entries;
@@ -532,7 +532,7 @@ size_t SurfaceBackdropCache::Entries() const noexcept
 
 uint64_t SurfaceBackdropCache::ResidentBytes() const noexcept
 {
-    uint64_t bytes = PixelBytes(copy.get()) + PixelBytes(blurred.get());
+    uint64_t bytes = PixelBytes(copy.get()) + PixelBytes(input.get()) + PixelBytes(blurred.get());
     for (const auto& level : levels)
         bytes += PixelBytes(level.get());
     return bytes;
@@ -652,6 +652,7 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
         stale.copy.reset();
         for (auto& level : stale.levels)
             level.reset();
+        stale.input.reset();
         stale.blurred.reset();
         stale.crop.reset();
         stale.blur.reset();
@@ -768,15 +769,24 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
     if (! level)
         return false;
     const LONG left = (pane.extentPx.left - cache.builtPx.left) / factor, top = (pane.extentPx.top - cache.builtPx.top) / factor;
-    const LONG right            = CeilDiv(pane.extentPx.right - cache.builtPx.left, factor);
-    const LONG bottom           = CeilDiv(pane.extentPx.bottom - cache.builtPx.top, factor);
-    ID2D1Bitmap1* const blurred = EnsureBackdropScratch(context,
-                                                        cache.blurred,
-                                                        UINT32(right - left),
-                                                        UINT32(bottom - top),
-                                                        D2D1_BITMAP_OPTIONS_TARGET,
-                                                        DXGI_FORMAT_B8G8R8A8_UNORM,
-                                                        D2D1_ALPHA_MODE_PREMULTIPLIED);
+    const LONG right  = CeilDiv(pane.extentPx.right - cache.builtPx.left, factor);
+    const LONG bottom = CeilDiv(pane.extentPx.bottom - cache.builtPx.top, factor);
+    const UINT32 inputWidth = UINT32(right - left), inputHeight = UINT32(bottom - top);
+    // The blur reads the extent's level pixels copied exactly (CopyFromBitmap) to the origin of a scratch of their own, so its
+    // input bytes, size and coordinates depend on the extent alone: Direct2D's Gaussian read the level at an offset and from a
+    // bitmap size that depended on what the pyramid had copied, and two whole frames that copied different regions differed
+    // by a level of alpha (the parity script "combo-popup-acrylic").
+    const D2D1_PIXEL_FORMAT levelFormat = level->GetPixelFormat();
+    ID2D1Bitmap1* const input =
+        EnsureBackdropScratch(context, cache.input, inputWidth, inputHeight, D2D1_BITMAP_OPTIONS_NONE, levelFormat.format, levelFormat.alphaMode);
+    if (! input)
+        return false;
+    const D2D1_POINT_2U inputOrigin = D2D1::Point2U(0u, 0u);
+    const D2D1_RECT_U levelSource   = D2D1::RectU(UINT32(left), UINT32(top), UINT32(right), UINT32(bottom));
+    if (FAILED(input->CopyFromBitmap(&inputOrigin, level, &levelSource)))
+        return false;
+    ID2D1Bitmap1* const blurred = EnsureBackdropScratch(
+        context, cache.blurred, inputWidth, inputHeight, D2D1_BITMAP_OPTIONS_TARGET, DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
     if (! blurred)
         return false;
     if (! cache.crop && FAILED(CountedCreateEffect(&context, kSurfaceBackdropCropEffectId, cache.crop.put())))
@@ -786,8 +796,8 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
     if (! cache.crop || ! cache.blur)
         return false;
     // Only the extent's own pixels: what else the level holds never reaches the result.
-    cache.crop->SetInput(0u, level);
-    cache.crop->SetValue(D2D1_CROP_PROP_RECT, D2D1::Vector4F(float(left), float(top), float(right), float(bottom)));
+    cache.crop->SetInput(0u, input);
+    cache.crop->SetValue(D2D1_CROP_PROP_RECT, D2D1::Vector4F(0.0f, 0.0f, float(inputWidth), float(inputHeight)));
     cache.crop->SetValue(D2D1_CROP_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
     cache.blur->SetInputEffect(0u, cache.crop.get());
     cache.blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigmaLevel);
@@ -797,8 +807,8 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
     context.BeginDraw();
     context.SetTransform(D2D1::Matrix3x2F::Identity());
     context.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    const D2D1_POINT_2F offset = D2D1::Point2F(-float(left), -float(top));
-    const D2D1_RECT_F output   = D2D1::RectF(float(left), float(top), float(right), float(bottom));
+    const D2D1_POINT_2F offset = D2D1::Point2F(0.0f, 0.0f);
+    const D2D1_RECT_F output   = D2D1::RectF(0.0f, 0.0f, float(inputWidth), float(inputHeight));
     context.DrawImage(cache.blur.get(), &offset, &output, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
     const HRESULT hr = context.EndDraw();
     context.SetTarget(nullptr);

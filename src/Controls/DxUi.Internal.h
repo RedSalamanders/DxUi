@@ -1816,6 +1816,7 @@ struct SurfaceBackdropCache
     wil::com_ptr<ID2D1DeviceContext> context;         // the cache's own context, drawing only into the scratch bitmaps
     wil::com_ptr<ID2D1Bitmap1> copy;                  // the view's pixels of `builtPx`, at the target's format
     std::array<wil::com_ptr<ID2D1Bitmap1>, kMaxLevels> levels;
+    wil::com_ptr<ID2D1Bitmap1> input;   // one pane's extent of the smallest level, copied to its origin: the blur's input
     wil::com_ptr<ID2D1Bitmap1> blurred; // one pane's blur at the smallest level, reused pane after pane
     wil::com_ptr<ID2D1Effect> crop;
     wil::com_ptr<ID2D1Effect> blur;

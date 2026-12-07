@@ -107,8 +107,7 @@ whose name contains `cache` or `cached` that the registry does not name, so a re
 Time is the host's frozen animation clock (`DebugSetAnimationClockForTest` natively, `AdvanceAnimation` embedded). Oracle
 scenes pin `OverlayMaterial::Solid` by default (`ParityTheme`); since W5.12 a blurred in-window popup blurs the view's own
 surface, which both scenes share; the `combo-popup-acrylic` script (the `ComboBox` list under `Acrylic` over content that
-changes behind it) runs only with `DXUI_W512_ACRYLIC_PARITY=1` while its open difference (one level of alpha, seed
-`0x5EED0251`) is resolved. Other effects run at the library's own optimization mode in both scenes. The negative control injects a stale `Label` layout
+changes behind it) runs in both hosts. Other effects run at the library's own optimization mode in both scenes. The negative control injects a stale `Label` layout
 through a private test seam (`src/Support/RetainedCaches.Tests.Hooks.h`, declared in no public header) and MUST yield a
 nonzero BGRA difference at that label.
 
