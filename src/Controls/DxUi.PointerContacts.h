@@ -212,6 +212,10 @@ struct PointerContactAccess
             table->mouseConsumed = true;
         return true;
     }
+    // A window host's ConsumeMouseInput: before the mouse is consumed because a contact is pressed as primary, Windows is asked
+    // whether that contact still exists, and one whose end never reached the host is ended as a capture loss first (one
+    // query per consumed mouse message, only while a primary contact is pressed). Defined in DxUi.WindowHost.cpp.
+    [[nodiscard]] static bool ConsumeNativeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept;
     // Whether an embedded host's mouse Cancel (no contact named) is consumed: while a contact is pressed as primary the host's
     // capture is that contact's gesture, which the mouse never ends.
     [[nodiscard]] static bool ConsumeMouseCancel(ControlHost& host) noexcept

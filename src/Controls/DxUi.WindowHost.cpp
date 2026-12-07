@@ -5731,7 +5731,7 @@ try
             }
             // W5.8: the mouse never drives a primary contact's gesture, nor the rest of its own consumed press; consumed here,
             // its move never replaces or merges with a contact's pending move.
-            if (! contactFrame && PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Move, static_cast<UINT>(wp)))
+            if (! contactFrame && PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Move, static_cast<UINT>(wp)))
                 return 0;
             // W3.7: while a frame is in flight the move waits for the next paced frame, merged with any move already waiting.
             if (DeferPointerMove(wp, lp))
@@ -5811,7 +5811,7 @@ try
         {
             SetInputModality(InputModality::Pointer);
             // W5.8: a primary contact's gesture, or the rest of a consumed mouse press, consumes the middle press too.
-            if (PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
+            if (PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
             {
                 handled = true;
                 return 0;
@@ -5834,7 +5834,7 @@ try
         case WM_MBUTTONUP:
         {
             // The release reaches the control as its press did; a gesture holding the capture consumes it either way.
-            if (PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
+            if (PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
             {
                 handled = true;
                 return 0;
@@ -5862,7 +5862,7 @@ try
             SetInputModality(InputModality::Pointer);
             // W5.8: while a contact is pressed as primary the gesture is that contact's; the rest of a consumed mouse press
             // stays consumed.
-            if (! contactFrame && PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
+            if (! contactFrame && PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
                 return 0;
             const D2D1_POINT_2F point = PointFromLParam(lp);
             if (HandleTooltipInspectionPointer(msg, point))
@@ -6013,7 +6013,7 @@ try
         case WM_RBUTTONUP:
         {
             handled = true;
-            if (! contactFrame && PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
+            if (! contactFrame && PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
                 return 0;
             const D2D1_POINT_2F point = PointFromLParam(lp);
             if (HandleTooltipInspectionPointer(msg, point))
@@ -11456,6 +11456,20 @@ namespace
     return pressed ? (flags & POINTER_FLAG_INCONTACT) != 0u : (flags & POINTER_FLAG_INRANGE) != 0u;
 }
 } // namespace
+
+bool PointerContactAccess::ConsumeNativeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept
+{
+    auto* const table = host._pointerContacts.get();
+    const auto* const primary   = table && ! table->mouseConsumed ? table->PressedPrimary() : nullptr;
+    if (primary && ! PointerStillLive(primary->id, true))
+    {
+        const NativeHostCall hostCall(host);
+        host.EndPointerContact(primary->id);
+        if (! hostCall.IsAlive())
+            return true; // the host is gone: nothing more of this message
+    }
+    return ConsumeMouseInput(host, input, buttonsHeld);
+}
 
 ControlHost::ContactRoute ControlHost::TrackPointerContact(
     const PointerDetails& details, ContactEvent event, bool inContact, D2D1_POINT_2F pointDip, bool checkLiveness) noexcept

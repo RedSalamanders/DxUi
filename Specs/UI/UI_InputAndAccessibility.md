@@ -1246,8 +1246,9 @@ never saw.
   contact (the mouse, or a pointer the application cannot name): it is never tracked and acts as the mouse. A press for
   an id the host still
   holds as pressed (an end that never reached the host, or an id Windows reused) first ends the old contact as a capture
-  loss and then starts a fresh one. Before a press's role depends on another contact, a window host asks Windows whether
-  that contact still exists, and ends one Windows no longer reports.
+  loss and then starts a fresh one. Before a press's role depends on another contact, and before it consumes a mouse
+  message because a contact is pressed as primary, a window host asks Windows whether that contact still exists, and
+  ends one Windows no longer reports as a capture loss (the mouse message is then handled as usual).
 - **Roles, decided at each press.** A contact that presses while no other contact is pressed as primary and no mouse
   press holds the host's capture is the primary contact: its messages become the mouse messages promotion would have
   made (press, move, release at its point), with its details, and use the host's own capture, hover, focus, overlay

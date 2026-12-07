@@ -1764,4 +1764,20 @@ void TestPointerContactsRefusedPenHoversAgainAfterItsLift()
     Require(scene.Send(WM_POINTERUP, 2u), "the slot's finger lifts");
 }
 
+// Review 4, M3: a primary contact whose end never reached the host (Windows no longer knows it) does not consume the mouse:
+// at the next mouse message the host ends it as a capture loss, once, and the mouse's press reaches the control under it.
+void TestPointerContactsDeadPrimaryContactFreesTheMouse()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    fake.Touch(1u, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses the upper control");
+    Require(scene.host.GetCapturedControl() == scene.upper, "and holds the host's capture");
+    fake.Forget(1u); // its lift never arrives, and Windows no longer knows it
+    Require(scene.SendOther(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(60, 160)), "the mouse presses the lower control");
+    Require(scene.lowerLog.down == 1u, "W5.8 review 4 M3: the mouse's press reaches the control under it once the dead contact ended");
+    Require(scene.upperLog.captureLost == 1u, "W5.8 review 4 M3: the dead contact's control lost its capture once");
+    Require(scene.SendOther(WM_LBUTTONUP, 0u, MAKELPARAM(60, 160)), "the mouse releases");
+    Require(scene.lowerLog.up == 1u && scene.upperLog.captureLost == 1u, "the release reaches the lower control and nothing else happens");
+}
 #pragma warning(pop)
