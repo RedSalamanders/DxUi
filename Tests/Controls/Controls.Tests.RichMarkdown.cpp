@@ -1484,6 +1484,7 @@ void TestSeededRichTextAdversarialCorpus()
 void TestNativeFlowchartDeterministicGeometry()
 {
     FlowchartLayoutTests::Geometry(Require);
+    FlowchartLayoutTests::ReadableFeedbackRoutes(Require);
     FlowchartLayoutTests::NotesAvoidRoutes(Require);
 }
 void TestNativeFlowchartTrimmedStyledLabelsRemainAdmissible()

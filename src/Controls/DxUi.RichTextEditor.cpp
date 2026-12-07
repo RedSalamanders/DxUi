@@ -72,6 +72,8 @@ bool IsMarkdownHeading(RichText::MarkdownBlockKind kind) noexcept
 size_t MarkdownJoinBoundary(const RichText::SemanticDocument& document, const RichText::MarkdownNode& node, bool backwards)
 {
     auto edge = backwards ? node.block.content.first : node.block.content.last;
+    if (backwards && node.block.kind == RichText::MarkdownBlockKind::AtxHeading && node.block.content.first == node.block.content.last)
+        return edge;
     if (backwards && node.firstInline != RichText::MarkdownNoNode)
         edge = document.Syntax()->Inlines()[node.firstInline].source.first;
     const auto& map = document.Map();
@@ -7170,6 +7172,25 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                             static_cast<void>(ApplyClipboardBitmapPaste(content));
                         else
                         {
+                            if (_state->markdownRendering && _state->mode == RichText::ViewMode::Rich && ! _state->sourceEditing &&
+                                selection.Start() == selection.End() && content.text.contains(L'\t'))
+                            {
+                                if (const auto* geometry = LayoutIsCurrent(host) ? _state->layout.SemanticGeometry() : nullptr)
+                                {
+                                    const auto syntax = GetMarkdownSyntax();
+                                    const auto cell   = geometry->SourceSyntaxNode(selection.caret, _state->sourceCaretSite);
+                                    if (syntax && cell < syntax->Nodes().size() && syntax->Nodes()[cell].block.kind == RichText::MarkdownBlockKind::TableCell)
+                                    {
+                                        RichText::MarkdownCommandRequest request;
+                                        request.command          = RichText::MarkdownCommand::SetTableCell;
+                                        request.targetCell       = cell;
+                                        request.tableInputFormat = RichText::MarkdownTableInputFormat::Tsv;
+                                        request.text             = content.text;
+                                        static_cast<void>(ExecuteMarkdownCommand(request));
+                                        return true;
+                                    }
+                                }
+                            }
                             std::wstring replacement(0u, L' ');
                             bool stalePaste        = false;
                             const bool transformed = TryPrepareClipboardPaste(content, replacement, &stalePaste);

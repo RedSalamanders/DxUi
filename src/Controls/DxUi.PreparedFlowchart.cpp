@@ -117,7 +117,7 @@ void DrawCrossings(
     std::size_t count{};
     for (const auto& other : routes)
     {
-        if (&other == &edge || ! other.separateCrossings || other.style != FlowchartLineStyle::Solid)
+        if (&other == &edge || (! other.separateCrossings && ! other.bridgeCrossings) || other.style != FlowchartLineStyle::Solid)
             continue;
         for (std::size_t segment = 1u; segment < other.path.size() && count < crossings.size(); ++segment)
         {
@@ -168,7 +168,7 @@ wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory,
     for (std::size_t index = 1u; index < count; ++index)
     {
         const auto prior = points[index - 1u], corner = points[index];
-        if (edge.separateCrossings && edge.style == FlowchartLineStyle::Solid)
+        if ((edge.separateCrossings || edge.bridgeCrossings) && edge.style == FlowchartLineStyle::Solid)
             DrawCrossings(*sink.get(), prior, corner, edge, routes);
         if (rounded && index + 1u < count)
         {
@@ -992,8 +992,12 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                                              : edge.diamond[2u];
                                 (authored.markerAtStart ? route.front() : route.back()) = markerBase;
                             }
-                            state.edgePaths[work.cursor] =
-                                OpenPath(state.drawing.get(), route, edge, state.geometry->edges, state.roundConnectors || edge.separateCrossings, _result);
+                            state.edgePaths[work.cursor] = OpenPath(state.drawing.get(),
+                                                                    route,
+                                                                    edge,
+                                                                    state.geometry->edges,
+                                                                    state.roundConnectors || edge.separateCrossings || edge.bridgeCrossings,
+                                                                    _result);
                         }
                     }
                     ++work.cursor;

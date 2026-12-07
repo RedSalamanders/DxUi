@@ -122,6 +122,20 @@ choice and the connector geometry as starting points for the routing work.
   independent assertions and normalized native captures. Keep state/class/ER marker placement qualified
   where they share the path planner.
 
+### Annotated flowchart feedback, 2026-12-07
+
+The F01 regression exercises level decision branches, separate opposing ports at Open document
+and Analyze Markdown, a dedicated pending loop, a direct complete path and a straight recovery
+approach when the node faces overlap. The F02 regression checks separate arrivals at Complete,
+independent retry direction and the clearance of the shorter forward label corridors. The shared
+model keeps small rounded turns and uses a bridge at proper crossings. F04 is the reference for
+straight connections and small rounded elbows.
+
+The preparation step reserves bounded port storage before layout starts. The exact feedback
+graphs go through the geometry regression. The cyclic allocation fixture requires each layout
+step to honor its work budget without allocating. RedTilde owns the before and after captures and
+the gallery check.
+
 ## 3. Publish a common diagram representation
 
 - [ ] Expose owner-checked hit and visual bounds for a currently acknowledged native diagram, plus an
@@ -166,12 +180,19 @@ choice and the connector geometry as starting points for the routing work.
     on RedTilde's pinned library and passes with the shared boundary fix. It exercises immediate
     repeat input, ATX and Setext titles, a quoted heading with closing hashes, an emptied title,
     a literal hash, Source mode, and exact Undo and Redo.
+  - [x] TestRichMarkdownEnterAfterHeading covers prepared empty headings, trailing
+    ATX hashes, a quoted Setext title, native input, exact line endings, and Undo and Redo.
+    RedTilde's hidden Compose and Split replay exposed the prepared empty-title Backspace case.
 - [ ] Extend existing heading lookup, table commands and menu or popup primitives only for demonstrated
   gaps. Test duplicate/Unicode/encoded heading fragments and stale target rejection. For tables, carry
   revision-local cell identities and affinity through wrap and padding; validate any new range, move or
   paste transaction, and verify Table/Grid UI Automation identity and navigation. For popup fixes, test
   actual invoker bounds, keyboard and IME handling, DPI and narrow windows across supported hosts.
   RedTilde determines the style list, table surfaces, focus destinations and localized actions.
+  - [x] A collapsed caret in a current Rich table can paste tab-separated text as one rectangular
+    edit. The planner preserves surrounding source and alignment, materializes only affected padded
+    cells, and refuses malformed, ragged and out-of-bounds blocks. The native clipboard regression
+    checks the normal shortcut, exact source, caret, Undo and Redo with private clipboard data.
 
 ## Validation and adoption
 

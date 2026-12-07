@@ -1896,15 +1896,21 @@ template <typename Check, typename Measure, typename Arm> void NumberedSequenceA
     NumberedSequenceAllocationOrigin(target, std::forward<Arm>(arm));
 }
 
-template <typename Arm> __declspec(noinline) void CompactRoutingAllocationOrigin(NativeFlowchartLayout& layout, Arm&& arm)
+template <typename Arm>
+__declspec(noinline) void CompactRoutingAllocationOrigin(NativeFlowchartLayout& layout,
+                                                         const std::shared_ptr<const FlowchartModel>& graph,
+                                                         std::span<const FlowchartSize> nodes,
+                                                         std::span<const FlowchartSize> edges,
+                                                         std::size_t existingRequests,
+                                                         Arm&& arm)
 {
     const DxUi::Failure::Scope failureScope;
-    arm();
-    static_cast<void>(layout.Advance(1u));
+    arm(existingRequests);
+    static_cast<void>(layout.Begin(graph, nodes, edges));
 }
 
-// With no cardinalities the bounded endpoint-slot object is first allocated
-// by Corridors. Begin reserves the published-plan vectors before this census.
+// The control uses the same publication storage without shared flowchart ports.
+// Its census identifies the first additional allocation during admission.
 template <typename Check, typename Measure, typename Arm> void CompactRoutingAllocationChild(Check&& check, Measure&& measure, Arm&& arm)
 {
     const auto graph = FlowchartLayoutTests::Graph(L"flowchart TD;A-->B;A-->C");
@@ -1912,27 +1918,18 @@ template <typename Check, typename Measure, typename Arm> void CompactRoutingAll
               graph->edges[1u].label.empty(),
           "compact-route injection fixture has a simple unlabelled fan-out");
     const std::vector<FlowchartSize> nodes(graph->nodes.size(), {16.0, 12.0}), edges(graph->edges.size());
+    const auto control = FlowchartLayoutTests::Graph(L"classDiagram\nA --> B\nA --> C\n");
+    check(control && control->outcome == FlowchartOutcome::Prepared && control->nodes.size() == nodes.size() && control->edges.size() == edges.size(),
+          "the control admits the same number of nodes and edges");
+    NativeFlowchartLayout controlLayout;
+    const auto existingRequests = measure([&] { check(controlLayout.Begin(control, nodes, edges) == SourceResult::Success, "control admission"); });
     NativeFlowchartLayout census;
-    check(census.Begin(graph, nodes, edges) == SourceResult::Success, "compact-route census begins");
-    std::size_t allocationTurn{};
-    for (std::size_t turn = 1u; census.HasPendingPreparation() && turn < 20000u; ++turn)
-    {
-        MarkdownAdvance progress{};
-        const auto requests = measure([&] { progress = census.Advance(1u); });
-        check(progress.workUnits == 1u, "compact-route census advances one work event");
-        if (requests)
-        {
-            check(requests == 1u && progress.status == MarkdownPreparationStatus::Pending, "compact endpoint slots are one staging allocation");
-            allocationTurn = turn;
-            break;
-        }
-    }
-    check(allocationTurn != 0u, "compact-route census reaches endpoint-slot allocation");
+    const auto compactRequests = measure([&] { check(census.Begin(graph, nodes, edges) == SourceResult::Success, "compact route admission"); });
+    check(existingRequests > 0u && compactRequests > existingRequests && compactRequests < 32u, "admission reserves bounded compact port storage");
+    const auto workRequests = measure([&] { static_cast<void>(FlowchartLayoutTests::Complete(census, check)); });
+    check(workRequests == 0u, "incremental compact routing allocates nothing after admission");
     NativeFlowchartLayout target;
-    check(target.Begin(graph, nodes, edges) == SourceResult::Success, "compact-route target begins");
-    for (std::size_t turn = 1u; turn < allocationTurn; ++turn)
-        check(target.Advance(1u).status == MarkdownPreparationStatus::Pending, "compact-route target reaches observed allocation turn");
-    CompactRoutingAllocationOrigin(target, std::forward<Arm>(arm));
+    CompactRoutingAllocationOrigin(target, graph, nodes, edges, existingRequests, std::forward<Arm>(arm));
 }
 
 template <typename Check> inline void SequenceRaster(Check&& check)

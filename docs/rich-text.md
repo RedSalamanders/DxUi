@@ -1610,9 +1610,14 @@ in `MarkdownCommandRequest::text`, set `command` to `InsertTable`, and select
 `tableInputFormat` TSV or CSV. The first record is the header and short rows are
 padded. Quoted fields support embedded delimiters, line endings and doubled
 quotes. Malformed or oversized input is rejected before editing. Quoted CRLF and
-CR normalize to LF in the resulting cell text. The exact
-prepared command state includes both format and payload. Ordinary paste keeps
-its existing behavior.
+CR normalize to LF in the resulting cell text. The exact prepared command state
+includes both format and payload.
+
+In Rich view, place the caret in the top-left target cell and press Ctrl+V to
+paste tab-separated cells. The block must have the same number of columns on
+every row and fit within the table. Pasted fields are literal text, and one Undo
+restores the original cells and caret. Applications can request the same edit
+through SetTableCell with a TSV or CSV input format.
 
 Table commands admit at most 64 columns, 256 body rows and 4,096 declared cells,
 within the existing 64 Ki UTF-16 source cap. `targetCell` is an optional index in

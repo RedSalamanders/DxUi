@@ -2163,6 +2163,7 @@ __declspec(noinline) static int RunFunctionalTests()
             TestNativeFlowchartAllocationFailureAtomicity(true);
             TestNativeFlowchartLayoutAllocationFailureAtomicity(true);
             TestPreparedFlowchartAllocationFailures(true);
+            Check(DxUiFailureTests::ExpectFatalChild(L"embedded-compact-route-allocation"), "compact routing staging allocation fails at its own origin");
             TestSemanticDiagramAllocationFailures(true);
             TestScopedSemanticSourceAllocationFailures(true);
         }
@@ -3904,7 +3905,7 @@ template <bool Sequence> static void EmbeddedPreparedFlowchartTargetChild()
         operation();
         return allocations - before;
     };
-    const auto arm = []() noexcept { failAllocationAfter = 0u; };
+    const auto arm = [](std::size_t skip = 0u) noexcept { failAllocationAfter = skip; };
     if constexpr (Sequence)
         PreparedFlowchartTests::NumberedSequenceAllocationChild(Check, measure, arm);
     else
