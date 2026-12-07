@@ -421,8 +421,8 @@ inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
     view.Frame();
     const int withChevron = settle();
     const bool meaningful = springFrames * 16 < 240;
-    std::cout << "  whole notch: spring alone " << springFrames << " frames (back " << backFrames << "), with the turning chevron scrolled away "
-              << withChevron << " frames; the chevron outlasts the spring: " << (meaningful ? "yes" : "no") << "\n";
+    std::cout << "  whole notch: spring alone " << springFrames << " frames (back " << backFrames << "), with the turning chevron scrolled away " << withChevron
+              << " frames; the chevron outlasts the spring: " << (meaningful ? "yes" : "no") << "\n";
     Check(view.View().GetAnimationRequest().kind == Kind::None && withChevron <= springFrames + 1,
           "W3.4 with a whole notch: a chevron the spring scrolled away keeps no frames beyond the spring's");
     std::cout << "PASS Tree chevrons out of view need no ticks with a whole notch\n";

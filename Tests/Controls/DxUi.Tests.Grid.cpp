@@ -3037,11 +3037,12 @@ void TestGroupedGridFlingFrameWalksNoGroup()
         walks += work.Delta().lists.gridGroupWalks;
         rebuilds += work.Delta().lists.gridGroupLayoutRebuilds + work.Delta().lists.gridCollectOrderedGroups;
     }
-    std::cout << std::format("W5.7 L9 grouped fling (10,000 groups): {:.2f} group walks, {:.2f} group collections and {:.1f} us per Grid::Tick frame over {} frames\n",
-                             static_cast<double>(walks) / kFrames,
-                             static_cast<double>(rebuilds) / kFrames,
-                             elapsedUs / kFrames,
-                             kFrames);
+    std::cout << std::format(
+        "W5.7 L9 grouped fling (10,000 groups): {:.2f} group walks, {:.2f} group collections and {:.1f} us per Grid::Tick frame over {} frames\n",
+        static_cast<double>(walks) / kFrames,
+        static_cast<double>(rebuilds) / kFrames,
+        elapsedUs / kFrames,
+        kFrames);
     Require(GridOffsetDip(*grid) > atLift + 100.0, "the grid flings on over the measured frames");
     Require(walks == 0u, std::format("W5.7 review L9: a fling frame walks no group ({} walks over {} frames)", walks, kFrames).c_str());
 

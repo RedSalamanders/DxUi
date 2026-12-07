@@ -478,10 +478,10 @@ void TestScrollFeelPanelWheelSpringRunsOnTheHostsFrames()
         asking = scene.host.DebugAnimationTickForTest(tickMs);
         path.push_back(scene.scroll->GetScrollOffset());
     }
-    const float rested = scene.scroll->GetScrollOffset();
-    const bool inFlight =
-        std::ranges::any_of(path, [&](float offset) { return offset > start && offset < rested; }) && path.size() > 2u && start < rested;
-    Require(inFlight, std::format("the host's frames show the content between its start {:.3f} and its rest {:.3f} ({} frames)", start, rested, path.size()).c_str());
+    const float rested  = scene.scroll->GetScrollOffset();
+    const bool inFlight = std::ranges::any_of(path, [&](float offset) { return offset > start && offset < rested; }) && path.size() > 2u && start < rested;
+    Require(inFlight,
+            std::format("the host's frames show the content between its start {:.3f} and its rest {:.3f} ({} frames)", start, rested, path.size()).c_str());
     Require(! asking && rested > 0.0f && DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) == rested,
             "at rest the content stands where the notch led and the host asks for nothing");
 }

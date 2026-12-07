@@ -1285,7 +1285,7 @@ void TestTreeWheelSpringRunsOnTheHostsFrames()
     ApplyWheelScrollLinesForTest(host, 3u);
     uint64_t tickMs = 1'000u;
     host.DebugSetAnimationClockForTest(tickMs);
-    const auto restore = wil::scope_exit([&]
+    const auto restore                      = wil::scope_exit([&]
     {
         ApplyWheelScrollLinesForTest(host, std::nullopt);
         host.DebugSetAnimationClockForTest(std::nullopt);

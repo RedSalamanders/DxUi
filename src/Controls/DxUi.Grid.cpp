@@ -8455,7 +8455,7 @@ double Grid::AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip,
     GroupLayoutCache& layout = _groupLayoutCache;
     const bool memo          = IsCachedGroupLayout(groups) && layout.rowCount == rowCount;
     const bool remembered    = memo && layout.alignedExtentValid && layout.alignedFromRawDip == rawExtentDip && layout.alignedRowHeightDip == _rowHeightDip &&
-                            layout.alignedHeaderDip == _groupHeaderHeightDip;
+                               layout.alignedHeaderDip == _groupHeaderHeightDip;
     if (remembered && ! VerifyingDataPaths())
     {
         return layout.alignedExtentDip;
