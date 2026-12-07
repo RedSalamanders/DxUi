@@ -277,6 +277,12 @@ struct ScrollFeelAccess final
     // Where the panel's content is drawn: the offset the rubber band moves past the range. Geometry (painting, hit testing,
     // popup placement, accessibility bounds) reads this; ScrollPanel::GetScrollOffset reports the offset inside the range.
     [[nodiscard]] static float DrawnScrollOffset(const ScrollPanel& panel) noexcept;
+    // W5.7 re-review M-a: a scroller that leaves its host, is hidden or is disabled (itself or through an ancestor) ends its
+    // pan, pending or started, at once and without animation, and lands an overscroll (a pan's, a bounce's) inside its range:
+    // the capture that carried the pan is dropped later without telling it. EndGesture handles `control` alone (a subtree
+    // that leaves its host reaches each of its controls through Control::PropagateHost); EndGesturesIn walks `subtree`.
+    static void EndGesture(Control& control, ControlHost& host) noexcept;
+    static void EndGesturesIn(Control& subtree, ControlHost& host) noexcept;
 };
 // Whether a scroller with `room` can move its content by a drag that changes the offset by `offsetDelta` (any movement when
 // the delta is 0).

@@ -1383,9 +1383,12 @@ reports the `double` offset.
 - **A pan ends inside the range.** A key pressed during a pan or a pending pan ends it: the content lands inside its range
   at once (no spring, no fling), and the key then acts as usual. A pan whose pointer capture went away without a
   capture-loss callback (another window or the application took it) is dropped at the scroller's next press, which the
-  scroller then handles as a fresh press: the content rests inside its range. A scroller removed or hidden mid-pan hears
-  `OnCaptureLost` and ends its pan the same way. A pending pan whose press no longer owns the pointer when the press
-  returns (a child's handler let the contact go) takes no capture.
+  scroller then handles as a fresh press: the content rests inside its range. A `Grid`, `Tree` or `ScrollPanel` that
+  leaves its host, is hidden or is disabled (itself or through an ancestor) while a pan is pending or started, or while
+  it is drawn overscrolled (a pan's or a bounce's rubber band), ends that pan at the change, at once and without
+  animation: its content lands inside its range, it asks for no frame, its pan is no held gesture, a later move of a
+  pointer with the same id pans nothing, and a later wheel notch runs the spring. A pending pan whose press no longer
+  owns the pointer when the press returns (a child's handler let the contact go) takes no capture.
 - **Vertical only.** A touch or pen pan moves the vertical axis only. A contact that leaves the slop sideways (more
   horizontally than vertically) on a `Grid` or `Tree` row is neither a pan nor a tap: the deferred press is dropped and
   nothing is selected. A `RichTextEditor` is not panned by touch; inside a `ScrollPanel`, a vertical touch drag on a text

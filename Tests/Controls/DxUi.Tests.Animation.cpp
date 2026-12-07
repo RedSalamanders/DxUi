@@ -1919,6 +1919,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelNativeTapSelectsAGridRow);
     DXUI_RUN_TEST(TestScrollFeelPanelWheelSpringRunsOnTheHostsFrames);
     DXUI_RUN_TEST(TestScrollFeelPanChainsToTheOuterPanelAtTheBound);
+    DXUI_RUN_TEST(TestScrollFeelScrollerLeavingMidPanEndsThePan);
+    DXUI_RUN_TEST(TestScrollFeelPanelHiddenInABounceRestsInItsRange);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);

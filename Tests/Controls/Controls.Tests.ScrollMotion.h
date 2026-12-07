@@ -29,3 +29,5 @@ void TestScrollFeelPanelDetachedInABounceRestsInItsRange();
 void TestScrollFeelNativeTapSelectsAGridRow();
 void TestScrollFeelPanelWheelSpringRunsOnTheHostsFrames();
 void TestScrollFeelPanChainsToTheOuterPanelAtTheBound();
+void TestScrollFeelScrollerLeavingMidPanEndsThePan();
+void TestScrollFeelPanelHiddenInABounceRestsInItsRange();

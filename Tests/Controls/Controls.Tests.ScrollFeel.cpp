@@ -15,6 +15,8 @@
 #include <cmath>
 #include <format>
 #include <memory>
+#include <optional>
+#include <string>
 
 // Scenes are owned in place and never copied. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -561,5 +563,292 @@ void TestScrollFeelPopupWheelLinesCarryTheirRemainder()
     Require(DxUi::Detail::TakeWheelLines(remainder, 100.0f, 1u) == 0 && remainder == 100.0f, "a reversal starts over: the kept part is not owed upward");
     Require(DxUi::Detail::TakeWheelLines(remainder, 100.0f, 2u) == -3 && remainder == 20.0f,
             "and 200 units up at two lines (60 units an item) move three items up, 20 kept");
+}
+
+namespace
+{
+// A flat tree of 500 computed items.
+class FlatTreeModel final : public DxUi::ITreeModel
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 500u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& outItem) const override
+    {
+        outItem.id   = visibleIndex + 1u;
+        outItem.text = L"Item";
+    }
+    [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept override
+    {
+        if (itemId == 0u || itemId > 500u)
+            return std::nullopt;
+        return static_cast<size_t>(itemId - 1u);
+    }
+};
+
+enum class ScrollerKind : uint8_t
+{
+    Panel,
+    Grid,
+    Tree,
+};
+
+// A host without a window, motion on, whose root panel holds one 300 x 200 scroller at its top left: a ScrollPanel over
+// 1000 DIP, a Grid of 200 rows or a Tree of 500 items.
+class ScrollerScene final
+{
+public:
+    explicit ScrollerScene(ScrollerKind scrollerKind) : kind(scrollerKind)
+    {
+        auto theme          = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion = false;
+        host.SetTheme(theme);
+        auto rootPanel = std::make_unique<DxUi::Panel>();
+        switch (kind)
+        {
+            case ScrollerKind::Panel:
+            {
+                auto* panel = rootPanel->AddChild<DxUi::ScrollPanel>();
+                panel->SetContentHeight(1'000.0f);
+                scroller = panel;
+                break;
+            }
+            case ScrollerKind::Grid:
+            {
+                auto* grid = rootPanel->AddChild<DxUi::Grid>();
+                grid->SetRowHeightDip(24.0f);
+                grid->SetHeaderHeightDip(32.0f);
+                grid->SetModel(&gridModel);
+                scroller = grid;
+                break;
+            }
+            case ScrollerKind::Tree:
+            {
+                auto* tree = rootPanel->AddChild<DxUi::Tree>();
+                tree->SetModel(&treeModel);
+                scroller = tree;
+                break;
+            }
+        }
+        scroller->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+        host.SetRoot(std::move(rootPanel));
+        host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 240.0f));
+        host.DebugSetAnimationClockForTest(tickMs);
+    }
+    ScrollerScene(const ScrollerScene&)            = delete;
+    ScrollerScene& operator=(const ScrollerScene&) = delete;
+    ScrollerScene(ScrollerScene&&)                 = delete;
+    ScrollerScene& operator=(ScrollerScene&&)      = delete;
+    ~ScrollerScene()
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    }
+
+    void Send(UINT message, UINT32 id)
+    {
+        bool handled = false;
+        static_cast<void>(host.HandleMessage(nullptr, message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0, handled));
+    }
+    // Where the content is drawn (the rubber band's overscroll included).
+    [[nodiscard]] double Drawn() const noexcept
+    {
+        switch (kind)
+        {
+            case ScrollerKind::Panel: return DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*static_cast<const DxUi::ScrollPanel*>(scroller));
+            case ScrollerKind::Grid: return static_cast<const DxUi::Grid*>(scroller)->DebugGetVerticalScrollOffsetDip();
+            case ScrollerKind::Tree: return static_cast<const DxUi::Tree*>(scroller)->DebugGetVerticalScrollOffsetDip();
+        }
+        return 0.0;
+    }
+    [[nodiscard]] DxUi::Detail::ScrollFeelAccess::VerticalRoom Room() const noexcept
+    {
+        switch (kind)
+        {
+            case ScrollerKind::Panel: return DxUi::Detail::ScrollFeelAccess::GetVerticalRoom(*static_cast<const DxUi::ScrollPanel*>(scroller));
+            case ScrollerKind::Grid: return DxUi::Detail::ScrollFeelAccess::GetVerticalRoom(*static_cast<const DxUi::Grid*>(scroller));
+            case ScrollerKind::Tree: return DxUi::Detail::ScrollFeelAccess::GetVerticalRoom(*static_cast<const DxUi::Tree*>(scroller));
+        }
+        return {};
+    }
+    [[nodiscard]] bool InRange() const noexcept
+    {
+        const double drawn = Drawn();
+        return drawn >= 0.0 && drawn <= Room().maximum;
+    }
+    // One host frame, 16 ms later: whether the host asks for another.
+    bool Frame()
+    {
+        tickMs += 16u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        return host.DebugAnimationTickForTest(tickMs);
+    }
+    [[nodiscard]] const char* Name() const noexcept
+    {
+        switch (kind)
+        {
+            case ScrollerKind::Panel: return "ScrollPanel";
+            case ScrollerKind::Grid: return "Grid";
+            case ScrollerKind::Tree: return "Tree";
+        }
+        return "";
+    }
+
+    ScrollerKind kind;
+    DxUi::WindowHost host;
+    MultiRowGridModel gridModel{200u};
+    FlatTreeModel treeModel;
+    DxUi::Control* scroller = nullptr;
+    uint64_t tickMs         = 50'000u;
+};
+
+enum class LeaveKind : uint8_t
+{
+    HideSelf,
+    HideAncestor,
+    Remove,
+    DisableSelf,
+    DisableAncestor,
+};
+
+[[nodiscard]] const char* LeaveName(LeaveKind leave) noexcept
+{
+    switch (leave)
+    {
+        case LeaveKind::HideSelf: return "hidden";
+        case LeaveKind::HideAncestor: return "hidden through its parent";
+        case LeaveKind::Remove: return "removed";
+        case LeaveKind::DisableSelf: return "disabled";
+        case LeaveKind::DisableAncestor: return "disabled through its parent";
+    }
+    return "";
+}
+} // namespace
+
+// W5.7 re-review M-a: a Grid, a Tree or a ScrollPanel hidden, removed or disabled (itself or through an ancestor) in the
+// middle of a touch pan that pulls it past its top ends that pan at once: shown, added or enabled again, its first frame
+// draws the content inside its range and the host asks for no frame; its pan is no held gesture; a pen hovering with the
+// contact's pointer id pans nothing; and a wheel notch runs the spring (the axis was not left panning).
+void TestScrollFeelScrollerLeavingMidPanEndsThePan()
+{
+    for (const ScrollerKind kind : {ScrollerKind::Panel, ScrollerKind::Grid, ScrollerKind::Tree})
+    {
+        for (const LeaveKind leave : {LeaveKind::HideSelf, LeaveKind::HideAncestor, LeaveKind::Remove, LeaveKind::DisableSelf, LeaveKind::DisableAncestor})
+        {
+            ScrollerScene scene(kind);
+            FakePointers fake;
+            const std::string what = std::format("{} {} mid-pan", scene.Name(), LeaveName(leave));
+            constexpr UINT32 kId   = 7u;
+            fake.SetTimeMs(10'000u);
+            fake.Touch(kId, POINT{60, 100}, kTouchDown);
+            scene.Send(WM_POINTERDOWN, kId);
+            DWORD at = 10'000u;
+            for (const LONG y : {110, 130, 150, 170})
+            {
+                at += 100u;
+                fake.SetTimeMs(at);
+                fake.Touch(kId, POINT{60, y}, kTouchMove);
+                scene.Send(WM_POINTERUPDATE, kId);
+            }
+            Require(scene.Drawn() < -1.0, std::format("{}: the pan pulls the content past its top (drawn {:.3f})", what, scene.Drawn()).c_str());
+            Require(DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller), std::format("{}: the started pan is a held gesture", what).c_str());
+
+            auto* root = static_cast<DxUi::Panel*>(scene.host.GetRoot());
+            switch (leave)
+            {
+                case LeaveKind::HideSelf: scene.scroller->SetVisible(false); break;
+                case LeaveKind::HideAncestor: root->SetVisible(false); break;
+                case LeaveKind::DisableSelf: scene.scroller->SetEnabled(false); break;
+                case LeaveKind::DisableAncestor: root->SetEnabled(false); break;
+                case LeaveKind::Remove:
+                {
+                    std::unique_ptr<DxUi::Control> taken = root->TakeChild(0u);
+                    Require(taken.get() == scene.scroller, "the scroller leaves its host");
+                    Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
+                            std::format("W5.7 re-review M-a: {}: its pan is no held gesture once it left", what).c_str());
+                    scene.host.SetRoot(std::move(taken)); // and comes back, as the root this time
+                    scene.scroller->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+                    break;
+                }
+            }
+            if (leave != LeaveKind::Remove)
+            {
+                Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
+                        std::format("W5.7 re-review M-a: {}: its pan is no held gesture while it is out of use", what).c_str());
+                switch (leave)
+                {
+                    case LeaveKind::HideSelf: scene.scroller->SetVisible(true); break;
+                    case LeaveKind::HideAncestor: root->SetVisible(true); break;
+                    case LeaveKind::DisableSelf: scene.scroller->SetEnabled(true); break;
+                    case LeaveKind::DisableAncestor: root->SetEnabled(true); break;
+                    case LeaveKind::Remove: break;
+                }
+            }
+            const bool asked = scene.Frame();
+            Require(scene.InRange(),
+                    std::format("W5.7 re-review M-a: {}: the first frame after it is back draws the content inside its range (drawn {:.3f})", what, scene.Drawn())
+                        .c_str());
+            Require(! asked && ! scene.Frame(), std::format("W5.7 re-review M-a: {}: at rest the host asks for no frame", what).c_str());
+            Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
+                    std::format("W5.7 re-review M-a: {}: its pan is no held gesture afterwards", what).c_str());
+
+            // A pen hovering with the contact's pointer id pans nothing.
+            const double before = scene.Drawn();
+            fake.Pen(kId, POINT{60, 100}, kPenHover);
+            scene.Send(WM_POINTERUPDATE, kId);
+            fake.Pen(kId, POINT{60, 40}, kPenHover);
+            scene.Send(WM_POINTERUPDATE, kId);
+            Require(scene.Drawn() == before,
+                    std::format("W5.7 re-review M-a: {}: a pen hovering with the contact's id pans nothing (drawn {:.3f}, was {:.3f})", what, scene.Drawn(), before)
+                        .c_str());
+            fake.Pen(kId, POINT{60, 40}, kPenLeave);
+            scene.Send(WM_POINTERLEAVE, kId);
+
+            // A wheel notch runs the spring.
+            const double start = scene.Drawn();
+            static_cast<void>(scene.scroller->OnMouseWheel(scene.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u));
+            const bool springs = scene.Frame();
+            Require(springs && scene.Drawn() > start,
+                    std::format("W5.7 re-review M-a: {}: a wheel notch afterwards runs the spring (asked {}, drawn {:.3f} from {:.3f})",
+                                what,
+                                springs,
+                                scene.Drawn(),
+                                start)
+                        .c_str());
+            bool asking = true;
+            for (int frame = 0; frame < 200 && asking; ++frame)
+                asking = scene.Frame();
+            Require(! asking && scene.InRange(), std::format("{}: the spring lands", what).c_str());
+        }
+    }
+}
+
+// W5.7 re-review (L7, not checked by the review): a ScrollPanel hidden while it bounces back from an overscroll rests inside
+// its range when it is shown again, and the host asks for no frame.
+void TestScrollFeelPanelHiddenInABounceRestsInItsRange()
+{
+    ScrollerScene scene(ScrollerKind::Panel);
+    FakePointers fake;
+    // A slow pull down past the top (samples 100 ms apart: no fling), lifted: the content springs back from the overscroll.
+    fake.SetTimeMs(10'000u);
+    fake.Touch(8u, POINT{60, 100}, kTouchDown);
+    scene.Send(WM_POINTERDOWN, 8u);
+    fake.SetTimeMs(10'100u);
+    fake.Touch(8u, POINT{60, 110}, kTouchMove);
+    scene.Send(WM_POINTERUPDATE, 8u);
+    fake.SetTimeMs(10'200u);
+    fake.Touch(8u, POINT{60, 170}, kTouchMove);
+    scene.Send(WM_POINTERUPDATE, 8u);
+    fake.Touch(8u, POINT{60, 170}, kTouchUp);
+    scene.Send(WM_POINTERUP, 8u);
+    static_cast<void>(scene.Frame());
+    Require(scene.Drawn() < -1.0, std::format("the content is still drawn past the top while it bounces back (drawn {:.3f})", scene.Drawn()).c_str());
+    scene.scroller->SetVisible(false);
+    static_cast<void>(scene.Frame());
+    scene.scroller->SetVisible(true);
+    const bool asked = scene.Frame();
+    Require(scene.InRange(), std::format("W5.7 re-review: a panel hidden in a bounce is drawn inside its range when shown (drawn {:.3f})", scene.Drawn()).c_str());
+    Require(! asked && ! scene.Frame(), "and the host asks for no frame");
 }
 #pragma warning(pop)

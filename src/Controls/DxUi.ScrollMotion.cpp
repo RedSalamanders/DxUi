@@ -586,6 +586,80 @@ float ScrollFeelAccess::DrawnScrollOffset(const ScrollPanel& panel) noexcept
 {
     return panel._scrollOffsetDip;
 }
+namespace
+{
+// A pan pending or started, or content drawn past its range (a pan's or a bounce's overscroll).
+[[nodiscard]] bool HasGestureToEnd(const ScrollFeel* feel) noexcept
+{
+    if (! feel)
+        return false;
+    const ScrollAxisMotion::Phase phase = feel->vertical.GetPhase();
+    return feel->pan.IsActive() || phase == ScrollAxisMotion::Phase::Pan || phase == ScrollAxisMotion::Phase::Bounce || feel->verticalDrawn < 0.0 ||
+           feel->verticalDrawn > feel->vertical.Maximum();
+}
+} // namespace
+
+void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
+{
+    const uint64_t nowUs                = host.GetAnimationTickMs() * 1'000u;
+    const AccessibilityControlKind kind = ControlModelQueryAccess::AccessibilityKind(control);
+    const std::weak_ptr<int> lifetime   = GetControlLifetimeToken(control);
+    if (kind == AccessibilityControlKind::ScrollPanel)
+    {
+        auto& panel = static_cast<ScrollPanel&>(control);
+        if (! HasGestureToEnd(panel._scrollFeel.get()))
+            return;
+        ScrollFeel& feel = *panel._scrollFeel;
+        if (feel.pan.IsActive())
+            feel.pan.Reset();
+        const D2D1_RECT_F bounds = panel.GetBounds();
+        SyncScrollAxis(feel.vertical,
+                       feel.verticalDrawn,
+                       static_cast<double>(panel._scrollOffsetDip),
+                       static_cast<double>(panel.GetScrollableExtent()),
+                       static_cast<double>((std::max)(0.0f, bounds.bottom - bounds.top)));
+        feel.vertical.Stop(nowUs);
+        panel.ApplyScrollMotion(host, nowUs);
+    }
+    else if (kind == AccessibilityControlKind::Grid)
+    {
+        auto& grid = static_cast<Grid&>(control);
+        if (! HasGestureToEnd(grid._scrollFeel.get()))
+            return;
+        if (grid._scrollFeel->pan.IsActive())
+            grid._scrollFeel->pan.Reset();
+        grid.SyncScrollMotion();
+        if (lifetime.expired() || ! grid._scrollFeel)
+            return;
+        grid._scrollFeel->vertical.Stop(nowUs);
+        grid.ApplyScrollMotion(host, nowUs);
+    }
+    else if (kind == AccessibilityControlKind::Tree)
+    {
+        auto& tree = static_cast<Tree&>(control);
+        if (! HasGestureToEnd(tree._scrollFeel.get()))
+            return;
+        if (tree._scrollFeel->pan.IsActive())
+            tree._scrollFeel->pan.Reset();
+        tree.SyncScrollMotion();
+        if (lifetime.expired() || ! tree._scrollFeel)
+            return;
+        tree._scrollFeel->vertical.Stop(nowUs);
+        tree.ApplyScrollMotion(host, nowUs);
+    }
+}
+
+void ScrollFeelAccess::EndGesturesIn(Control& subtree, ControlHost& host) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(subtree);
+    EndGesture(subtree, host);
+    for (size_t index = 0u; ! lifetime.expired() && index < subtree.GetLogicalChildCount(); ++index)
+    {
+        if (Control* const child = subtree.GetLogicalChild(index))
+            EndGesturesIn(*child, host);
+    }
+}
+
 ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const RichTextEditor& editor) noexcept
 {
     const auto info = editor.GetScrollInfo();

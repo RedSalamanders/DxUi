@@ -1719,6 +1719,10 @@ void Control::SetVisible(bool visible) noexcept
             }
             if (ControlHost* const host = GetHost())
             {
+                // W5.7 re-review M-a: a scroller hidden here, or below it, ends its pan and lands any overscroll at once.
+                Detail::ScrollFeelAccess::EndGesturesIn(*this, *host);
+                if (lifetime.expired() || GetHost() != host)
+                    return;
                 // A hidden control (and everything below it) keeps its frame-schedule request without being ticked or
                 // waking anything; the request leaves the wake computation here.
                 host->OnFrameScheduleChanged();
@@ -1772,6 +1776,13 @@ void Control::SetEnabled(bool enabled) noexcept
         if (lifetime.expired())
         {
             return;
+        }
+        if (ControlHost* const host = GetHost(); host && ! enabled)
+        {
+            // W5.7 re-review M-a: a scroller disabled here, or below it, ends its pan and lands any overscroll at once.
+            Detail::ScrollFeelAccess::EndGesturesIn(*this, *host);
+            if (lifetime.expired())
+                return;
         }
         RequestInvalidate();
         if (lifetime.expired())
@@ -4438,6 +4449,13 @@ void Control::PropagateHost(ControlHost* host) noexcept
     _measureCache.reset();
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ControlHost* const previousHost   = _host;
+    if (previousHost)
+    {
+        // W5.7 re-review M-a: a scroller leaving its host ends its pan and lands any overscroll at once.
+        Detail::ScrollFeelAccess::EndGesture(*this, *previousHost);
+        if (lifetime.expired() || _host != previousHost)
+            return;
+    }
     if (previousHost && _visualPreparationEnabled)
     {
         CancelVisualContentPreparation();
