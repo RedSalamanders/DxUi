@@ -1,5 +1,5 @@
 // Touch and pen contacts on the WindowHost (plan W5.8). The rule: Specs/UI/UI_InputAndAccessibility.md, "Touch and pen
-// contacts". Every pointer message is sent with SendMessageW to the host's own non-activating test window, or handed to a
+// contacts". Every pointer message is handed to the window procedure of the host's own non-activating test window, or to a
 // host without a window; the pointer seam's test reader stands in for GetPointerInfo. Nothing here injects input, takes
 // focus or moves the pointer.
 #include "Controls.Tests.PointerContacts.h"
@@ -151,7 +151,7 @@ public:
     }
     LRESULT Send(UINT message, UINT32 id)
     {
-        return SendMessageW(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0);
+        return DeliverPointerMessageForTest(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0);
     }
 
     AttachedHostWindow window;
@@ -274,7 +274,7 @@ void TestPointerContactsFx9NativeTouchDragLeavesNoMessageToWindows()
     const auto send = [&](UINT message, UINT32 id)
     {
         const POINT point = screenPoint(0.0f, 0.0f);
-        return SendMessageW(
+        return DeliverPointerMessageForTest(
             window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), MAKELPARAM(static_cast<short>(point.x), static_cast<short>(point.y)));
     };
     // The window's own count of the pointer messages that entered its procedure (review 2 point 7): when the host's counter
@@ -1114,7 +1114,7 @@ void TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents()
 
     // The same with a touch contact.
     FakePointers fake;
-    const auto send = [&](UINT message, UINT32 id) { static_cast<void>(SendMessageW(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0)); };
+    const auto send = [&](UINT message, UINT32 id) { static_cast<void>(DeliverPointerMessageForTest(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0)); };
     reset();
     fake.Touch(1u, screen(40.0f, 20.0f), kTouchDown);
     send(WM_POINTERDOWN, 1u);
@@ -1175,7 +1175,7 @@ public:
     }
     LRESULT Send(UINT message, UINT32 id)
     {
-        return SendMessageW(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0);
+        return DeliverPointerMessageForTest(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0);
     }
     LRESULT Mouse(UINT message, WPARAM keys, float xDip, float yDip)
     {

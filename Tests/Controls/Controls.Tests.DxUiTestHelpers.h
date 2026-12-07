@@ -1477,6 +1477,13 @@ template <typename Sequence> [[nodiscard]] ForegroundRunResult RunWhileForegroun
     return run.held;
 }
 
+// Hands a WM_POINTER* message to the window's own procedure. SendMessageW refuses a pointer message on the same thread whenever
+// a WH_CALLWNDPROC(RET) hook is installed (other desktop software installs one at times), and PostMessageW always refuses it.
+inline LRESULT DeliverPointerMessageForTest(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    return CallWindowProcW(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)), hwnd, message, wParam, lParam);
+}
+
 // Delivers to `window` what Windows sends when another application's window takes the foreground from it, in the order
 // Windows sends it, so a test reproduces the takeover without a second application. `thiefThreadId` is the thread of
 // the window that took the foreground.
