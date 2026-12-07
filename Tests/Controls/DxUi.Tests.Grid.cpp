@@ -2660,12 +2660,11 @@ void TestGridPressThatStopsAFlingActivatesNothing()
     EnableMotionForTest(host);
     uint64_t tickMs = 1'000u;
     host.DebugSetAnimationClockForTest(tickMs);
-    const auto restore = wil::scope_exit(
-        [&]
-        {
-            host.DebugSetAnimationClockForTest(std::nullopt);
-            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
-        });
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
 
     StartGridFling(fixture, tickMs, 3u);
     const double caught = GridOffsetDip(grid);
@@ -2696,12 +2695,11 @@ void TestGridContactCatchesABounceWhereItIs()
     EnableMotionForTest(host);
     uint64_t tickMs = 1'000u;
     host.DebugSetAnimationClockForTest(tickMs);
-    const auto restore = wil::scope_exit(
-        [&]
-        {
-            host.DebugSetAnimationClockForTest(std::nullopt);
-            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
-        });
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
 
     SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
     static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
@@ -2745,12 +2743,11 @@ void TestGridKeyDuringAPanEndsIt()
     DxUi::Grid& grid       = *fixture.grid;
     EnableMotionForTest(host);
     host.DebugSetAnimationClockForTest(1'000u);
-    const auto restore = wil::scope_exit(
-        [&]
-        {
-            host.DebugSetAnimationClockForTest(std::nullopt);
-            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
-        });
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
     Require(grid.RequestSelectRow(0u, 0u), "row 0 is selected and focused");
     SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
     static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
@@ -2782,12 +2779,11 @@ void TestGridDetachedMidPanTakesTheNextPress()
     DxUi::WindowHost& host = fixture.host;
     DxUi::Grid* grid       = fixture.grid;
     host.DebugSetAnimationClockForTest(1'000u);
-    const auto restore = wil::scope_exit(
-        [&]
-        {
-            host.DebugSetAnimationClockForTest(std::nullopt);
-            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
-        });
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
     SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
     static_cast<void>(grid->OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
     host.CaptureMouse(grid);
@@ -2851,12 +2847,11 @@ void TestGridSidewaysSwipeIsNoTap()
     DxUi::WindowHost& host = fixture.host;
     DxUi::Grid& grid       = *fixture.grid;
     host.DebugSetAnimationClockForTest(1'000u);
-    const auto restore = wil::scope_exit(
-        [&]
-        {
-            host.DebugSetAnimationClockForTest(std::nullopt);
-            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
-        });
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
     SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'000'000u);
     static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
     host.CaptureMouse(&grid);
@@ -2927,8 +2922,7 @@ void TestGridPanTakeoverDropsHoverAndTooltip()
     host.CaptureMouse(&grid);
     SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'020'000u);
     static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 72.0f), 0u));
-    Require(! grid.DebugGetHoveredRow().has_value() && ! host.HasTooltip(),
-            "W5.7 review L2: the pan takeover drops the hovered row and the tooltip");
+    Require(! grid.DebugGetHoveredRow().has_value() && ! host.HasTooltip(), "W5.7 review L2: the pan takeover drops the hovered row and the tooltip");
     SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'030'000u);
     static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 72.0f), false, 0u));
     host.ReleaseMouseCapture();
@@ -2943,12 +2937,11 @@ void TestGridReportsNoOverscroll()
     DxUi::Grid& grid       = *fixture.grid;
     EnableMotionForTest(host);
     host.DebugSetAnimationClockForTest(1'000u);
-    const auto restore = wil::scope_exit(
-        [&]
-        {
-            host.DebugSetAnimationClockForTest(std::nullopt);
-            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
-        });
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
     SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
     static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
     host.CaptureMouse(&grid);

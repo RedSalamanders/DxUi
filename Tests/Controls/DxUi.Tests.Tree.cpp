@@ -1183,7 +1183,8 @@ void TestTreeDetachedMidPanTakesTheNextPress()
     Require(under.has_value(), "a row is under the mouse press");
     static_cast<void>(scene.tree->OnMouseDown(scene.host, D2D1::Point2F(40.0f, 60.0f), false, 0u));
     static_cast<void>(scene.tree->OnMouseUp(scene.host, D2D1::Point2F(40.0f, 60.0f), false, 0u));
-    Require(scene.tree->GetSelectedItemId().value_or(0u) == *under + 1u, "W5.7 review H2: the stale pan is dropped and the mouse press selects the row under it");
+    Require(scene.tree->GetSelectedItemId().value_or(0u) == *under + 1u,
+            "W5.7 review H2: the stale pan is dropped and the mouse press selects the row under it");
 }
 
 // W5.7 review M3: a tap that stops a fling selects nothing.
@@ -1238,12 +1239,11 @@ void TestTreeReorderDropFollowsTheWheelSpring()
     EnableMotionForTest(host);
     ApplyWheelScrollLinesForTest(host, 3u);
     host.DebugSetAnimationClockForTest(1'000u);
-    const auto restore = wil::scope_exit(
-        [&]
-        {
-            ApplyWheelScrollLinesForTest(host, std::nullopt);
-            host.DebugSetAnimationClockForTest(std::nullopt);
-        });
+    const auto restore                     = wil::scope_exit([&]
+    {
+        ApplyWheelScrollLinesForTest(host, std::nullopt);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
     const std::optional<D2D1_RECT_F> first = tree->GetVisibleItemHitRect(1u);
     const std::optional<D2D1_RECT_F> third = tree->GetVisibleItemHitRect(3u);
     Require(first.has_value() && third.has_value(), "rows 1 and 3 are on screen");

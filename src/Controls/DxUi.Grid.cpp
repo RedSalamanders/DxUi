@@ -6846,7 +6846,7 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
                 return true;
         }
     }
-    const IGridModel* const model     = _model;
+    const IGridModel* const model = _model;
     GridModelQueryGuard guard(*this, lifetime, model);
     size_t rowCount = 0u;
     if (! model || ! TryControlCallback([&] { rowCount = model->GetRowCount(); }) || ! guard.IsCurrent() || rowCount == 0u)

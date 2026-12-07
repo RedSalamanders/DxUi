@@ -12998,8 +12998,8 @@ void ScrollPanel::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
             const AttestedInvalidation declared(GetHost());
             RequestInvalidate();
         }
-        const float extent        = GetScrollableExtent();
-        const bool reportedMoved  = ReportedScrollOffset(_scrollOffsetDip, extent) != ReportedScrollOffset(previousOffset, extent);
+        const float extent       = GetScrollableExtent();
+        const bool reportedMoved = ReportedScrollOffset(_scrollOffsetDip, extent) != ReportedScrollOffset(previousOffset, extent);
         if (! NotifyScrollChanged(previousOffset, reportedMoved) || lifetime.expired())
             return;
     }
@@ -13054,7 +13054,7 @@ void ScrollPanel::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool righ
     }
     const bool mayPan = Detail::PressMayPan(details, rightButton, true) && _internalScrollbarEnabled && GetScrollableExtent() > 0.0f &&
                         PointInRect(GetViewportRect(), point) && ! (UsesInternalScrollbar() && PointInRect(GetScrollbarTrackRect(), point));
-    bool caught = false;
+    bool caught       = false;
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
     {
         // A press stops a moving panel where it is drawn. A contact that may pan catches it: the content holds, overscroll

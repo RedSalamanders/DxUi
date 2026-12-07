@@ -276,7 +276,8 @@ struct ScrollFeelAccess final
     [[nodiscard]] static VerticalRoom GetVerticalRoom(const RichTextEditor& editor) noexcept;
     // Where the panel's content is drawn: the offset the rubber band moves past the range. Geometry (painting, hit testing,
     // popup placement, accessibility bounds) reads this; ScrollPanel::GetScrollOffset reports the offset inside the range.
-    [[nodiscard]] static float DrawnScrollOffset(const ScrollPanel& panel) noexcept;};
+    [[nodiscard]] static float DrawnScrollOffset(const ScrollPanel& panel) noexcept;
+};
 // Whether a scroller with `room` can move its content by a drag that changes the offset by `offsetDelta` (any movement when
 // the delta is 0).
 [[nodiscard]] bool CanScrollToward(const ScrollFeelAccess::VerticalRoom& room, double offsetDelta) noexcept;
@@ -296,8 +297,7 @@ void SyncScrollAxis(ScrollAxisMotion& axis, double& drawn, double offset, double
 // else does not keep it. A scroller at its bound in the drag's direction (`offsetDelta`, the change of offset the drag asks
 // for) keeps it only when the enclosing scroller cannot move that way either (`outerCanMove`): the drag chains outward at
 // the bound, as the wheel does.
-[[nodiscard]] bool ControlKeepsDragAlong(
-    const Control& control, ScrollPanAxis axis, double offsetDelta, PointerDevice device, bool outerCanMove) noexcept;
+[[nodiscard]] bool ControlKeepsDragAlong(const Control& control, ScrollPanAxis axis, double offsetDelta, PointerDevice device, bool outerCanMove) noexcept;
 
 // ---- Edge fades (UI_ThemeAndTypography.md, ThemePalette::scrollEdgeFadeDip) ---------------------------------------------
 

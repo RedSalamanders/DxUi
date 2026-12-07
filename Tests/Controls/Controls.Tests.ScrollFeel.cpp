@@ -297,19 +297,18 @@ void TestScrollFeelTapThatStopsAFlingReachesNoChild()
     uint64_t tickMs = 50'000u;
     scene.host.DebugSetAnimationClockForTest(tickMs);
     const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
-    scene.TouchDrag(
-        fake,
-        12u,
-        POINT{100, 190},
-        {POINT{100, 182}, POINT{100, 174}, POINT{100, 166}, POINT{100, 158}, POINT{100, 150}, POINT{100, 142}, POINT{100, 134}, POINT{100, 126}},
-        10'000u);
+    scene.TouchDrag(fake,
+                    12u,
+                    POINT{100, 190},
+                    {POINT{100, 182}, POINT{100, 174}, POINT{100, 166}, POINT{100, 158}, POINT{100, 150}, POINT{100, 142}, POINT{100, 134}, POINT{100, 126}},
+                    10'000u);
     scene.TouchLift(fake, 12u);
     tickMs += 50u;
     scene.host.DebugSetAnimationClockForTest(tickMs);
     static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
-    const float caught  = scene.scroll->GetScrollOffset();
-    const size_t downs  = scene.log.down;
-    const size_t ups    = scene.log.up;
+    const float caught   = scene.scroll->GetScrollOffset();
+    const size_t downs   = scene.log.down;
+    const size_t ups     = scene.log.up;
     const size_t doubles = scene.log.doubleClick;
     fake.SetTimeMs(20'000u);
     fake.Touch(13u, POINT{100, 100}, kTouchDown);
@@ -362,9 +361,10 @@ void TestScrollFeelPanelReportsNoOverscroll()
     scene.host.DebugSetAnimationClockForTest(50'000u);
     const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
     scene.TouchDrag(fake, 14u, POINT{100, 110}, {POINT{100, 120}, POINT{100, 180}}, 10'000u);
-    Require(scene.scroll->GetScrollOffset() == 0.0f && lowest == 0.0f,
-            std::format("W5.7 review M7: a pan down at the top reports offset 0 (observed {:.3f}, lowest callback {:.3f})", scene.scroll->GetScrollOffset(), lowest)
-                .c_str());
+    Require(
+        scene.scroll->GetScrollOffset() == 0.0f && lowest == 0.0f,
+        std::format("W5.7 review M7: a pan down at the top reports offset 0 (observed {:.3f}, lowest callback {:.3f})", scene.scroll->GetScrollOffset(), lowest)
+            .c_str());
     Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) < 0.0f, "while the content is drawn past the top edge");
     scene.TouchLift(fake, 14u);
 }
@@ -393,7 +393,9 @@ void TestScrollFeelPanChainsToTheOuterPanelAtTheBound()
     scene.TouchLift(fake, 15u);
     scene.TouchDrag(fake, 13u, POINT{100, 150}, {POINT{100, 140}, POINT{100, 110}}, 2'000u);
     Require(inner->GetScrollOffset() == 30.0f && scene.scroll->GetScrollOffset() == 70.0f,
-            std::format("a drag up the inner panel can follow is the inner panel's (inner {:.1f}, outer {:.1f})", inner->GetScrollOffset(), scene.scroll->GetScrollOffset())
+            std::format("a drag up the inner panel can follow is the inner panel's (inner {:.1f}, outer {:.1f})",
+                        inner->GetScrollOffset(),
+                        scene.scroll->GetScrollOffset())
                 .c_str());
     scene.TouchLift(fake, 13u);
 }
@@ -409,6 +411,7 @@ void TestScrollFeelPopupWheelLinesCarryTheirRemainder()
     Require(DxUi::Detail::TakeWheelLines(remainder, -120.0f, 3u) == 3, "a whole notch moves the system's three lines");
     Require(DxUi::Detail::TakeWheelLines(remainder, -200.0f, 1u) == 1 && remainder == -80.0f, "one whole notch of 200 units at one line, 80 kept");
     Require(DxUi::Detail::TakeWheelLines(remainder, 100.0f, 1u) == 0 && remainder == 100.0f, "a reversal starts over: the kept part is not owed upward");
-    Require(DxUi::Detail::TakeWheelLines(remainder, 100.0f, 2u) == -3 && remainder == 20.0f, "and 200 units up at two lines (60 units an item) move three items up, 20 kept");
+    Require(DxUi::Detail::TakeWheelLines(remainder, 100.0f, 2u) == -3 && remainder == 20.0f,
+            "and 200 units up at two lines (60 units an item) move three items up, 20 kept");
 }
 #pragma warning(pop)
