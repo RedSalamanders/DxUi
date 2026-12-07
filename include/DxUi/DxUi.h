@@ -613,9 +613,11 @@ struct PointerDetails
     bool barrel    = false; // the pen's barrel button is pressed (at the press: the contact's secondary button, both hosts)
     bool inverted  = false; // the pen's eraser end
     // When the sample was taken, in microseconds on any steady clock of the application's choosing (only differences are
-    // read: a fling's release velocity, plan W5.7); 0 when not given, and the host then stamps the event with its own clock
-    // (QueryPerformanceCounter) when it dispatches it. A native host fills it from the pointer sample (POINTER_INFO's
-    // performance count, else its dwTime). An embedded application fills it for every event of a contact or for none.
+    // read: a fling's release velocity, plan W5.7); 0 when not given, and the host then stamps the event when it dispatches
+    // it: a native host from its own counter (QueryPerformanceCounter), an embedded host from the application's clock (its
+    // animation clock, the one AdvanceAnimation is given; it reads no clock of its own). A native host fills it from the
+    // pointer sample (POINTER_INFO's performance count, else its dwTime). An embedded application fills it for every event of
+    // a contact or for none.
     uint64_t timeUs = 0u;
 };
 
