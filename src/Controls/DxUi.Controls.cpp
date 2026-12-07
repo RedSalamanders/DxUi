@@ -11892,7 +11892,8 @@ bool HeldPressAccess::PressIsHeldGesture(const Control* control) noexcept
         if (const auto* const tree = dynamic_cast<const Tree*>(control))
             return tree->_dragVerticalThumb;
         if (const auto* const field = dynamic_cast<const TextField*>(control))
-            return field->_passwordRevealInteraction.pressed; // the password shows while the reveal button is held
+            // The password shows while a pointer holds the reveal button (a key holding it is no pointer press).
+            return field->_passwordRevealInteraction.pressed && ! field->_passwordRevealInteraction.keyboardFocused;
         if (const auto* const combo = dynamic_cast<const ComboBox*>(control))
             return combo->_dragPopupScrollbar;
         if (const auto* const editor = dynamic_cast<const RichTextEditor*>(control))
