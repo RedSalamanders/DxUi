@@ -115,6 +115,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
 #include "Embedded.Tests.IncrementalPublication.h"
 #include "Embedded.Tests.MotionValueFx11.h"
+#include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
 #include "Embedded.Tests.RenderEffects.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
@@ -2590,6 +2591,14 @@ __declspec(noinline) static int RunFunctionalTests()
         RenderEffectsTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.6 alone: page transitions drawn from content, their gate and their oracle script.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-page-transitions")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "page transitions WARP device");
+        PageTransitionTests::RunAll(gpu);
+        return 0;
+    }
     // W3.4: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-unseen-motion-cost")
     {
@@ -2929,6 +2938,7 @@ __declspec(noinline) static int RunFunctionalTests()
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();
     RenderEffectsTests::RunAll(gpu);
+    PageTransitionTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);

@@ -271,7 +271,9 @@ the next visible sized `Prepare` allocates one surface and re-rasterizes the con
 reuses, and 256 configured text formats; at preparation start a cache above its bound releases what neither of the last
 two preparations used). `retainedTextLayouts` and `retainedTextLayoutUnits` report the text layouts controls keep between
 frames and the UTF-16 units they shape; `retainedBitmaps` and `retainedBitmapBytes` report kept bitmaps and decoded
-images other than the surface. These are counted when you call `GetStatistics`, so query them outside your frame
+images other than the surface; `pageSnapshotBytes` reports the part of them a `PageHost` transition holds (its
+snapshots of the outgoing page and the connected element, at most 16 MiB per `PageHost`, 0 outside a transition;
+`DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`). These are counted when you call `GetStatistics`, so query them outside your frame
 loop's hot path; hiding a view returns a Grid's layouts and the surface. `DXUI_HAS_RETAINED_RESOURCE_STATISTICS` marks
 headers that have these fields. A Grid's single-line cells draw from the glyph runs captured from their layouts and keep
 no layout, so `retainedTextLayouts` does not count them; `retainedGlyphRunCells` does (`DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`

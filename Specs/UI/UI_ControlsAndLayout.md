@@ -352,6 +352,78 @@ form-presentation pointer, which now lives beside it).
   room and backdrop, and a `MenuBar` item's menu anchor. UI Automation's scopes use the same box. Known gap: the positions
   a `ScrollPanel` forwards to its children are not yet mapped through their effects.
 
+### Page transitions
+
+`PageHost::SetPage(page, connectedAnimationKey)` on a host with motion starts a page transition drawn from the pages'
+content (performance and motion plan W5.6; `src/Controls/DxUi.PageTransition.cpp`). The incoming page's progress runs on
+`curve.page` (250 ms): it fades in from opacity 0 and slides in from 24 DIP toward the trailing side; the outgoing page fades
+out and moves 12 DIP toward the leading side. When `connectedAnimationKey` names a control in both pages (the source in the
+outgoing page, the target in the incoming one), that element flies from the source's rectangle to the target's on
+`spring.spatial` while the source's picture cross-fades (`curve.fade`) into the target's live paint, drawn at the same
+moving rectangle. The transition ends when its last motion lands (a connected flight outlasts the page's 250 ms).
+
+- **Snapshots.** At the transition's first painted frame the `PageHost` renders the outgoing page into one bitmap and, with a
+  connected element, the source into a second: premultiplied BGRA at the frame's DPI, covering the whole device pixels
+  under the page's bounds (or the source's) at the screen's sub-pixel phase, the page's own pixels over transparent, on a
+  device context of the `PageHost`'s own (made once from the frame's device, so no clip or layer of the frame applies).
+  From then on the outgoing page is drawn from its bitmap with `DrawBitmap` opacity (nearest neighbour while its pixels
+  fall one to one on device pixels, linear while it is between pixels): it is not painted and not ticked again. The page
+  object is kept, and detached and destroyed once, at the end as before. The snapshots are released when the transition
+  ends, when the `PageHost` leaves its host and when the device they were made on is lost or replaced.
+- **The first frame equals the live one.** At progress 0 the picture drawn from the snapshots equals, on WARP, the live
+  paint it replaces within 1 level per channel on every pixel, and the pixels that differ at all are partially covered
+  ones (antialiased shape edges and glyph edges); a fully covered pixel is identical. The tolerance comes from the
+  compositing order: a snapshot holds the page drawn over transparent pixels and is then drawn over what is behind it,
+  where the live paint blends each edge onto the backdrop directly, and the two round an edge's partial coverage
+  differently by at most 1 level, which is not visible. Text antialiasing, rendering parameters and pixel alignment are
+  the frame's. The source's snapshot is drawn at whole device pixels vertically in every frame; the outgoing page moves
+  horizontally only. A snapshot's text is grayscale where the frame's is ClearType (the native window host's default on
+  its opaque swap chain; the composition swap chain and the embedded host draw grayscale): Direct2D draws text inside a
+  layer grayscale, so a page in transition was never drawn in ClearType, before W5.6 (each page under a layer in every
+  frame) or after it (the fading page's layer). On such a host the reference of this rule is the transition's live path
+  at the same progress, the page painted under its layer, and the snapshot meets the rule against it. A source whose
+  ancestors below its page are not all `Panel`s, or that a transform above it turns or scales, does not fly: the
+  transition is a plain one, as when the key matches nothing.
+- **Incoming page.** Painted live under `PushLayer(parameters, nullptr)` (Direct2D's pooled layer) while its opacity is
+  below 1, under an axis-aligned clip to the `PageHost`'s bounds once opaque. No layer resource is created in any frame
+  and no layout runs during the transition. A page the transition paints live (an outgoing page that did not fit the
+  budget, or under a transform that turns or scales it) is drawn the same way.
+- **The connected element is never visible twice.** While it flies, the incoming page's paint leaves the target's subtree
+  out (and a live outgoing page leaves the source out); the `PageHost` paints the target at the moving rectangle under a
+  paint-time transform (the map from its laid-out rectangle to the moving one) and opacity of its own. The target's own
+  render effects (`SetRenderTransform`, `SetOpacity`, `SetClip`) are never written and compose inside that transform.
+  The accent rectangle drawn before W5.6 is gone.
+- **Budget.** Both bitmaps of a `PageHost` count against 16 MiB (`kPageSnapshotBudgetBytes`, until W9.8's cap replaces
+  it): an outgoing page whose snapshot would not fit (a 4K page is 31.6 MiB) is painted live at full quality for its
+  transition. The bytes held are reported by `EmbeddedStatistics::pageSnapshotBytes` (also in `retainedBitmaps` and
+  `retainedBitmapBytes`); the bytes made are counted in the work counter `memory.pageSnapshotBytes`.
+- **Retarget.** `SetPage` during a transition that has painted starts from what is shown. At the next paint the
+  interrupted transition as it shows then (its outgoing picture or live outgoing page, the interrupted incoming page, its
+  connected element) is always rendered into one bitmap, the composite, which becomes the outgoing picture and keeps
+  moving with the interrupted incoming page's own motion: its position and velocity carry on, so nothing jumps or
+  disappears (the picture of the frame after equals the frame before within 2 levels per channel: the composite holds the
+  faded pages blended over transparent pixels in 8 bits and is blended again, so a translucent pixel rounds once more). The
+  interrupted transition's outgoing page is
+  detached and destroyed once: at once when it was drawn from its snapshot, after the composite is made (at the next
+  tick, outside paint) when it was painted live. When the full-size composite does not fit the budget, it is made at the
+  largest scale that fits: after a retarget on a view larger than the budget allows, the fading content is shown at a
+  reduced resolution. When no composite can be made at all (a transform that turns or scales the `PageHost`, a bitmap
+  that cannot be created), the transition lands at once on the incoming page. A second retarget during the first does
+  the same. A retarget starts no new flight. `SetPage` before the transition painted anything replaces the incoming page
+  only.
+- **Size, DPI, device.** A change of the `PageHost`'s bounds or of the DPI, or a device lost or replaced, during a
+  transition makes the snapshots wrong: the transition lands at once on the incoming page (the next frame shows it at
+  rest, the next tick ends the transition), never a stretched or stale picture.
+- **Reduced motion.** The transition takes one of three forms, one parameter of it: remove (`theme.reducedMotion`, today's
+  only reduced form) lands at once and makes no snapshot; reduce (a cross-fade in place: no offset and no flight; selected
+  by the reduced-motion policy of W5.14, reachable today only through a diagnostics seam) and full (above).
+- **Paint regions and input.** While a transition runs the `PageHost`'s reach is unbounded (below), so each of its frames
+  repaints the whole view; the transition's end repaints it too. A `PageHost` in transition hits nothing, and the
+  transition lasts until its last motion lands: with a connected element, hit testing returns to the page when the flight
+  lands (`spring.spatial` outlasts the 250 ms page curve), not when the page curve does, so a click never reaches the target
+  while it is still drawn away from its laid-out place. UI Automation
+  rectangles during the flight are the laid-out ones (the target's included): the transition moves pixels only.
+
 ## Painted extent
 
 A host repaints and culls each control by its painted extent: its bounds plus its reach, `Control::GetPaintOverhang`, the
@@ -407,7 +479,9 @@ before the declaration existed paints exactly as before, a library panel below i
 children anywhere but the frame's target must not declare: a subclass of a library panel that redirects them is
 undeclared by default and stays correct, and declaring it would let its children be culled against a clip that does not
 apply to them. The library itself draws child controls only into the frame's target (a `PageHost` transition draws its
-pages through a layer and a translation on that target, which culling maps through the world transform). A `PageHost`
+pages through a layer and a translation on that target, which culling maps through the world transform), except a
+`PageHost`'s transition snapshots, which it renders on a context of its own with the paint clip unbounded, so nothing is
+culled in them ("Page transitions", above). A `PageHost`
 paints and overlays its pages under the same rules as a panel's children: nothing below an undeclared page is culled.
 
 Overlay content is what a control draws in the overlay pass (`PaintOverlay`): the children of a `PopupLayer` and an open

@@ -454,7 +454,8 @@ snapshot, delta and receipt.
   `ID2D1Device::ClearResources` calls (the native stack's trim and `GraphicsDevice::ClearCachedResources`);
   `immediateContextFlushes` counts each `Flush` DxUi issues on a D3D11 immediate context it owns (a `ClearState` goes with it,
   except for the `Flush` that submits a released chain's destruction where the trim is skipped). An
-  embedded view never adds to `deviceTrims` or `immediateContextFlushes`.
+  embedded view never adds to `deviceTrims` or `immediateContextFlushes`. `pageSnapshotBytes` counts the pixel bytes of
+  the `PageHost` transition snapshots made (`W5.6`, [page transition snapshots](#page-transition-snapshots)).
 
 Destruction is observed only by a test-owned `ResourceLifetimeTracker`, in storage the test supplies: while installed on
 a thread it holds one extra reference to each resource the helpers create there, and `Sweep` counts and releases those
@@ -2043,6 +2044,32 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   the pass after a whole pass that drew no pane, at device loss and surface release, and by the registry.
 - Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame
   makes no bitmap, effect or context.
+
+### Page transition snapshots
+
+A `PageHost` transition (plan item `W5.6`; Specs/UI/UI_ControlsAndLayout.md, "Page transitions") holds at most two bitmaps:
+the outgoing page and, with a connected element, its source, both premultiplied BGRA at device scale (4 bytes per device
+pixel of the rectangle they cover), made at the transition's first painted frame on one device context the `PageHost`
+keeps across transitions (released on detach and when the device changes). After that frame a transition creates no layer,
+bitmap or context and its ticks and paints allocate nothing (`FX11` page slide at 30, 60, 144 and 240 Hz: 0 `CreateLayer`
+per animated frame after the first; `FX11`'s step counts also hold its `Tree`'s repaint, since the view repaints whole while
+a transition runs, 14 allocations per frame in Release, which are the `Tree`'s); the incoming page uses Direct2D's pooled
+layer (`PushLayer(parameters, nullptr)`).
+
+- **Budget.** 16 MiB per `PageHost` for both bitmaps together (`kPageSnapshotBudgetBytes` in
+  `src/Controls/DxUi.PageTransition.h`, a private constant that the `W9.8` cap replaces). The source is snapshotted first;
+  an outgoing page whose bytes would not fit beside it is not snapshotted and is painted live for its transition (at full
+  quality, under the pooled layer): a 4K page (3840 x 2160, 31.6 MiB) never is, a 1920 x 1080 page (7.9 MiB) is. The composite of a retarget covers the `PageHost`'s bounds and is always made:
+  when its full-size picture would not fit, at the largest scale whose bytes fit (a bitmap of a lower DPI, drawn
+  stretched with linear interpolation), so the budget holds after it; while it is rendered, the interrupted transition's
+  own bitmaps are still held, and they are released at once after it.
+- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s hold now (0 outside a
+  transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work counter
+  `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike).
+- **Lifetime.** Released when the transition ends (its last motion lands, or it lands at once on a size, DPI or device
+  change), when the `PageHost` leaves its host, and when the device they were made on is lost or replaced. A retarget
+  replaces the outgoing bitmap with one picture of what was shown (the old ones go at that paint), so a chain of retargets
+  holds no more than one transition does.
 
 ### Retained native device stack
 

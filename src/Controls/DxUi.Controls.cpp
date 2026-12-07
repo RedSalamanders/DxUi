@@ -1,4 +1,5 @@
 #include "DxUi.Internal.h"
+#include "DxUi.PageTransition.h"
 #include "DxUi.RetainedCaches.h"
 #include "DxUi.ScrollMotion.h"
 
@@ -380,18 +381,6 @@ constexpr float kSliderTouchHaloRingWidthDip = 2.0f;
     return (std::clamp)(value, 0.0f, 1.0f);
 }
 
-[[nodiscard]] float Lerp(float from, float to, float t) noexcept
-{
-    return from + ((to - from) * ClampUnit(t));
-}
-
-[[nodiscard]] D2D1_RECT_F LerpRect(const D2D1_RECT_F& from, const D2D1_RECT_F& to, float t) noexcept
-{
-    const float clamped = ClampUnit(t);
-    return D2D1::RectF(
-        Lerp(from.left, to.left, clamped), Lerp(from.top, to.top, clamped), Lerp(from.right, to.right, clamped), Lerp(from.bottom, to.bottom, clamped));
-}
-
 // The motion core's solver (W5.1): Newton with a bisection fallback, to within 1e-9 of the input progress.
 [[nodiscard]] float EvaluateCubicBezier(float x1, float y1, float x2, float y2, float t) noexcept
 {
@@ -422,13 +411,6 @@ constexpr float kSliderTouchHaloRingWidthDip = 2.0f;
     }
 
     return nullptr;
-}
-
-[[nodiscard]] float ResolveConnectedOverlayCornerRadius(const D2D1_RECT_F& rect) noexcept
-{
-    const float widthDip  = (std::max)(0.0f, rect.right - rect.left);
-    const float heightDip = (std::max)(0.0f, rect.bottom - rect.top);
-    return (std::clamp)((std::min)(widthDip, heightDip) * 0.18f, 4.0f, 10.0f);
 }
 
 [[nodiscard]] wil::com_ptr<IDWriteTextLayout> CreateTooltipTextLayout(
@@ -1665,7 +1647,7 @@ void Panel::Paint(ControlHost& host) const
     const auto paintChild = [&host, cull, &transform](const Control& child)
     {
         ++Detail::Work().frame.treeVisitsPaint;
-        if (child.IsVisible())
+        if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
             D2D1_RECT_F extent{};
             if (cull && PaintExtentAccess::Extent(host, child, extent) && PaintExtentAccess::MissesClip(host, transform, extent))
@@ -1707,7 +1689,7 @@ void Panel::PaintOverlay(ControlHost& host) const
                               GetLifetimeToken(),
                               [&host](const Control& child)
     {
-        if (child.IsVisible())
+        if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
             // W4.10: below an undeclared control the overlay pass culls nothing either (it may draw its overlay anywhere).
             const PaintExtentAccess::OverlayScope overlay(host, child);
@@ -1781,13 +1763,13 @@ const Control* Panel::HitTestOverlay(D2D1_POINT_2F point) const
 
 void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnimationKey)
 {
-    const auto invalidateGeometry                    = ControlModelQueryAccess::InvalidateGeometry(*this);
-    const std::weak_ptr<int> ownerLifetime           = GetLifetimeToken();
-    Control* const expectedCurrent                   = _currentPage.get();
-    Control* expectedOutgoing                        = _outgoingPage.get();
-    const std::weak_ptr<int> expectedCurrentLifetime = expectedCurrent ? GetControlLifetimeToken(*expectedCurrent) : std::weak_ptr<int>{};
-    std::weak_ptr<int> expectedOutgoingLifetime      = expectedOutgoing ? GetControlLifetimeToken(*expectedOutgoing) : std::weak_ptr<int>{};
-    const auto rolesUnchanged = [this, expectedCurrent, &expectedOutgoing, &expectedCurrentLifetime, &expectedOutgoingLifetime]() noexcept
+    const auto invalidateGeometry               = ControlModelQueryAccess::InvalidateGeometry(*this);
+    const std::weak_ptr<int> ownerLifetime      = GetLifetimeToken();
+    Control* expectedCurrent                    = _currentPage.get();
+    Control* expectedOutgoing                   = _outgoingPage.get();
+    std::weak_ptr<int> expectedCurrentLifetime  = expectedCurrent ? GetControlLifetimeToken(*expectedCurrent) : std::weak_ptr<int>{};
+    std::weak_ptr<int> expectedOutgoingLifetime = expectedOutgoing ? GetControlLifetimeToken(*expectedOutgoing) : std::weak_ptr<int>{};
+    const auto rolesUnchanged                   = [this, &expectedCurrent, &expectedOutgoing, &expectedCurrentLifetime, &expectedOutgoingLifetime]() noexcept
     {
         return _currentPage.get() == expectedCurrent && _outgoingPage.get() == expectedOutgoing &&
                (expectedCurrent == nullptr || ! expectedCurrentLifetime.expired()) && (expectedOutgoing == nullptr || ! expectedOutgoingLifetime.expired());
@@ -1838,7 +1820,8 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     }
 
     ControlHost* const host = GetHost();
-    const bool animate      = host && _currentPage && page && ! host->GetTheme().reducedMotion;
+    // W5.6: "remove" lands at once and makes no snapshot; "reduce" and "full" animate (DxUi.PageTransition.h).
+    const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove;
     if (! animate)
     {
         if (_outgoingPage)
@@ -1883,7 +1866,39 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         return;
     }
 
-    if (_outgoingPage)
+    // W5.6: a SetPage during a transition that has painted starts from what it shows (the next paint renders it into the
+    // outgoing snapshot); one before any of it was painted replaces only the incoming page, which was never shown.
+    const bool interrupted     = _transition.active && _outgoingPage;
+    const bool retarget        = interrupted && TransitionPainted();
+    const bool replaceIncoming = interrupted && ! retarget;
+    if (replaceIncoming)
+    {
+        Control* const current = _currentPage.get();
+        current->PropagateHost(nullptr);
+        if (ownerLifetime.expired())
+        {
+            return;
+        }
+        if (_currentPage.get() != current || ! rolesUnchanged())
+        {
+            return;
+        }
+        _currentPage.reset();
+        expectedCurrent = nullptr;
+        expectedCurrentLifetime.reset();
+    }
+    else if (retarget && ! PageTransitionAccess::OutgoingFromSnapshot(*this))
+    {
+        // W5.6: the outgoing page shown live goes into the composite of the next paint: kept until then (rule 6).
+        if (_retiredPage && (! ReleaseRetiredPage() || ! rolesUnchanged()))
+        {
+            return;
+        }
+        _retiredPage     = std::move(_outgoingPage);
+        expectedOutgoing = nullptr;
+        expectedOutgoingLifetime.reset();
+    }
+    else if (_outgoingPage)
     {
         Control* const outgoing = _outgoingPage.get();
         outgoing->PropagateHost(nullptr);
@@ -1906,7 +1921,8 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     }
 
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing
-    _outgoingPage                     = std::move(_currentPage);
+    if (! replaceIncoming)
+        _outgoingPage = std::move(_currentPage);
     _currentPage                      = std::move(page);
     _transition.active                = true;
     _transition.startTickMs           = host->GetAnimationTickMs();
@@ -1919,18 +1935,14 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     _transition.debugFrozenProgress = 1.0f;
 #endif
 
+    const Control* source = nullptr;
+    const Control* target = nullptr;
     if (! connectedAnimationKey.empty() && _outgoingPage && _currentPage)
     {
-        if (const Control* const source = FindConnectedAnimationControl(_outgoingPage.get(), connectedAnimationKey))
-        {
-            if (const Control* const target = FindConnectedAnimationControl(_currentPage.get(), connectedAnimationKey))
-            {
-                _transition.sourceRectDip         = source->GetBounds();
-                _transition.targetRectDip         = target->GetBounds();
-                _transition.hasConnectedAnimation = true;
-            }
-        }
+        source = FindConnectedAnimationControl(_outgoingPage.get(), connectedAnimationKey);
+        target = source ? FindConnectedAnimationControl(_currentPage.get(), connectedAnimationKey) : nullptr;
     }
+    StartTransitionMotion(*host, source, target, retarget, replaceIncoming);
 
     host->RequestAnimation(*this);
     if (! ownerLifetime.expired() && GetHost() == host)
@@ -1952,80 +1964,15 @@ bool PageHost::HasActiveTransition() const noexcept
     return _transition.active;
 }
 
-void PageHost::PaintPage(ControlHost& host, const Control* page, float opacity, float offsetXDip) const
-{
-    auto* dc = host.GetDeviceContext();
-    if (! dc || ! page || ! page->IsVisible())
-    {
-        return;
-    }
-
-    D2D1_MATRIX_3X2_F previousTransform{};
-    dc->GetTransform(&previousTransform);
-    auto restoreTransform = wil::scope_exit([dc, previousTransform] { dc->SetTransform(previousTransform); });
-    wil::com_ptr<ID2D1Layer> layer;
-    if (FAILED(CountedCreateLayer(dc, layer.addressof())) || ! layer)
-    {
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-        Detail::NotePaintDispatch();
-        const PaintExtentAccess::PaintingScope painting(host, *page);
-        if (! painting.SkipsPaint())
-            page->Paint(host);
-        return;
-    }
-
-    const D2D1_RECT_F clipRect                   = GetBounds();
-    const D2D1_LAYER_PARAMETERS1 layerParameters = D2D1::LayerParameters1(
-        clipRect, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), ClampUnit(opacity), nullptr, D2D1_LAYER_OPTIONS1_NONE);
-    dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-    dc->PushLayer(layerParameters, layer.get());
-    auto restoreLayer = wil::scope_exit([dc] { dc->PopLayer(); });
-    Detail::NotePaintDispatch();
-    const PaintExtentAccess::PaintingScope painting(host, *page);
-    if (! painting.SkipsPaint())
-        page->Paint(host);
-}
-
-PageHostDebugState PageHost::ResolveDebugState(const ThemePalette& theme, uint64_t /*nowTickMs*/) const noexcept
-{
-    PageHostDebugState state{};
-    state.active                 = _transition.active;
-    state.hasConnectedAnimation  = _transition.hasConnectedAnimation;
-    state.startTickMs            = _transition.startTickMs;
-    float resolvedLinearProgress = _transition.active && ! theme.reducedMotion ? ClampUnit(_transition.linearProgress) : 1.0f;
-#if DXUI_ENABLE_DIAGNOSTICS
-    if (_transition.active && _transition.debugFrozen)
-    {
-        resolvedLinearProgress = ClampUnit(_transition.debugFrozenProgress);
-    }
-#endif
-    state.linearProgress         = resolvedLinearProgress;
-    state.easedPageProgress      = theme.reducedMotion ? 1.0f : EvaluateEasing(EasingCurve::FastDecelerate, state.linearProgress);
-    state.easedConnectedProgress = theme.reducedMotion ? 1.0f : EvaluateEasing(EasingCurve::PointToPoint, state.linearProgress);
-    state.incomingOpacity        = _transition.active ? state.easedPageProgress : 1.0f;
-    state.outgoingOpacity        = _transition.active ? (1.0f - state.easedPageProgress) : 0.0f;
-    state.incomingOffsetXDip     = _transition.active ? Lerp(kIncomingOffsetXDip, 0.0f, state.easedPageProgress) : 0.0f;
-    state.outgoingOffsetXDip     = _transition.active ? Lerp(0.0f, kOutgoingOffsetXDip, state.easedPageProgress) : 0.0f;
-    state.currentConnectedRectDip =
-        _transition.hasConnectedAnimation ? LerpRect(_transition.sourceRectDip, _transition.targetRectDip, state.easedConnectedProgress) : D2D1::RectF();
-
-    return state;
-}
-
 void PageHost::Paint(ControlHost& host) const
 {
-    const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
-    Control* const current                    = _currentPage.get();
-    Control* const outgoing                   = _outgoingPage.get();
-    const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
-    const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    Control* const current = _currentPage.get();
     if (! current)
     {
         return;
     }
 
-    const auto state = ResolveDebugState(host.GetTheme(), 0u);
-    if (! state.active)
+    if (! _transition.active)
     {
         Detail::NotePaintDispatch();
         // W4.10: a page paints under its own painting scope, as a panel's child does: below an undeclared page nothing is culled.
@@ -2045,116 +1992,28 @@ void PageHost::Paint(ControlHost& host) const
     }
 
     Debug::Perf::Scope transitionPaintPerf(L"dxui.animation.page_transition.paint");
-    transitionPaintPerf.SetValue0(static_cast<uint64_t>(state.linearProgress * 1000.0f));
+    transitionPaintPerf.SetValue0(static_cast<uint64_t>(_transition.linearProgress * 1000.0f));
     transitionPaintPerf.SetValue1(_transition.hasConnectedAnimation ? 1u : 0u);
-
-    if (outgoing)
-    {
-        PaintPage(host, outgoing, state.outgoingOpacity, state.outgoingOffsetXDip);
-        if (ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host) || currentLifetime.expired() || _currentPage.get() != current ||
-            outgoingLifetime.expired() || _outgoingPage.get() != outgoing || ! _transition.active)
-        {
-            return;
-        }
-    }
-    if (! ownerLifetime.expired() && PaintTreeAccess::IsCurrent(host) && ! currentLifetime.expired() && _currentPage.get() == current)
-    {
-        PaintPage(host, current, state.incomingOpacity, state.incomingOffsetXDip);
-    }
+    // W5.6: the outgoing page from its snapshot, the incoming page live, the connected element at its moving rectangle.
+    PaintTransition(host);
 }
 
 void PageHost::PaintOverlay(ControlHost& host) const
 {
-    const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
-    Control* const current                    = _currentPage.get();
-    Control* const outgoing                   = _outgoingPage.get();
-    const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
-    const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    Control* const current = _currentPage.get();
     if (! current)
     {
         return;
     }
 
-    const auto state = ResolveDebugState(host.GetTheme(), 0u);
-    auto* dc         = host.GetDeviceContext();
-    if (! state.active)
+    if (! _transition.active)
     {
         const PaintExtentAccess::OverlayScope overlay(host, *current);
         current->PaintOverlay(host);
         return;
     }
-
-    bool pagesStillCurrent   = true;
-    const auto validatePages = [&]() noexcept
-    {
-        pagesStillCurrent = ! ownerLifetime.expired() && PaintTreeAccess::IsCurrent(host) && ! currentLifetime.expired() && _currentPage.get() == current;
-        if (outgoing)
-        {
-            pagesStillCurrent = pagesStillCurrent && ! outgoingLifetime.expired() && _outgoingPage.get() == outgoing && _transition.active;
-        }
-        return pagesStillCurrent;
-    };
-
-    const auto paintOverlayLayer = [&](const Control* page, float opacity, float offsetXDip)
-    {
-        if (! dc || ! page || ! page->IsVisible())
-        {
-            return;
-        }
-
-        if (! validatePages())
-            return;
-        D2D1_MATRIX_3X2_F previousTransform{};
-        dc->GetTransform(&previousTransform);
-        auto restoreTransform = wil::scope_exit([dc, previousTransform] { dc->SetTransform(previousTransform); });
-        wil::com_ptr<ID2D1Layer> layer;
-        if (FAILED(CountedCreateLayer(dc, layer.addressof())) || ! layer)
-        {
-            dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-            const PaintExtentAccess::OverlayScope overlay(host, *page);
-            page->PaintOverlay(host);
-            static_cast<void>(validatePages());
-            return;
-        }
-
-        const D2D1_LAYER_PARAMETERS1 layerParameters =
-            D2D1::LayerParameters1(GetBounds(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), ClampUnit(opacity));
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-        dc->PushLayer(layerParameters, layer.get());
-        auto restoreLayer = wil::scope_exit([dc] { dc->PopLayer(); });
-        const PaintExtentAccess::OverlayScope overlay(host, *page);
-        page->PaintOverlay(host);
-        static_cast<void>(validatePages());
-    };
-
-    if (outgoing)
-    {
-        paintOverlayLayer(outgoing, state.outgoingOpacity, state.outgoingOffsetXDip);
-        if (! validatePages())
-            return;
-    }
-    paintOverlayLayer(current, state.incomingOpacity, state.incomingOffsetXDip);
-    if (! validatePages())
-        return;
-
-    if (! dc || ! _transition.hasConnectedAnimation)
-    {
-        return;
-    }
-
-    const D2D1_RECT_F animatedRect = state.currentConnectedRectDip;
-    if (animatedRect.right <= animatedRect.left || animatedRect.bottom <= animatedRect.top)
-    {
-        return;
-    }
-
-    Debug::Perf::Scope connectedPaintPerf(L"dxui.animation.connected_overlay.paint");
-    connectedPaintPerf.SetValue0(static_cast<uint64_t>(state.easedConnectedProgress * 1000.0f));
-
-    const ThemePalette& theme = host.GetTheme();
-    const D2D1_COLOR_F fill   = D2D1::ColorF(theme.accent.r, theme.accent.g, theme.accent.b, theme.highContrast ? 0.20f : 0.12f);
-    const D2D1_COLOR_F stroke = D2D1::ColorF(theme.accent.r, theme.accent.g, theme.accent.b, theme.highContrast ? 0.90f : 0.65f);
-    DrawRoundedRect(host, animatedRect, fill, stroke, ResolveConnectedOverlayCornerRadius(animatedRect));
+    // W5.6: the overlay content of the pages painted live, at their offsets and opacities (a snapshot holds its page's).
+    PaintTransitionOverlay(host);
 }
 
 bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -2176,8 +2035,9 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
         }
     }
+    // W5.6: an outgoing page drawn from its snapshot is not ticked.
     if (walkPages && outgoing && outgoing != current && ! outgoingLifetime.expired() && (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing) &&
-        outgoing->IsVisible())
+        outgoing->IsVisible() && ! PageTransitionAccess::OutgoingFromSnapshot(*this))
     {
         ++Detail::Work().frame.treeVisitsTick;
         keepTicking = RenderEffectsAccess::Tick(*outgoing, host, nowTickMs) || keepTicking;
@@ -2191,7 +2051,12 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         return false;
     }
-    if (host.GetTheme().reducedMotion)
+    // W5.6: the page a retarget kept is detached once its composite exists (outside paint, its callbacks run once).
+    if (RetiredPageReleasable() && ! ReleaseRetiredPage())
+    {
+        return false;
+    }
+    if (Detail::ResolvePageTransitionMode(host) == Detail::PageTransitionMode::Remove)
     {
         if (_transition.active)
         {
@@ -2223,9 +2088,9 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     }
 #endif
 
-    const uint64_t elapsedMs   = ElapsedTickMs(_transition.startTickMs, nowTickMs);
-    _transition.linearProgress = ClampUnit(static_cast<float>(elapsedMs) / static_cast<float>(kPageTransitionDurationMs));
-    if (_transition.linearProgress >= 1.0f)
+    // W5.6: the transition ends when its last motion lands (curve.page for the pages, spring.spatial and curve.fade for the
+    // connected element), or at once when its snapshots no longer match (size, DPI, device).
+    if (! AdvanceTransitionMotion(host, nowTickMs))
     {
         if (! FinishTransition())
         {
@@ -2413,11 +2278,26 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
     if (outgoing && outgoing != current && ! outgoingLifetime.expired() && (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing))
     {
         outgoing->PropagateHost(host);
+        if (ownerLifetime.expired())
+        {
+            return;
+        }
+    }
+    // W5.6: detached mid-flight, the transition ends (its snapshots and their context belong to the host's device).
+    if (! host)
+    {
+        if (_transition.active && ! FinishTransition())
+        {
+            return;
+        }
+        _transitionState.reset();
     }
 }
 
 void PageHost::OnBoundsChanged() noexcept
 {
+    // W5.6: a size change makes the snapshots wrong: the transition lands at once.
+    RequestTransitionLanding();
     SyncChildBounds();
 }
 
@@ -2507,6 +2387,7 @@ void PageHost::OnHostDpiChanged(ControlHost& host) noexcept
     Control* const outgoing                   = _outgoingPage.get();
     const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
     const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    RequestTransitionLanding(); // W5.6: snapshots made at the old DPI no longer match
     Control::OnHostDpiChanged(host);
     if (ownerLifetime.expired())
     {
@@ -3359,10 +3240,16 @@ bool PageHost::FinishTransition() noexcept
     _transition.debugFrozen         = false;
     _transition.debugFrozenProgress = 1.0f;
 #endif
+    ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
     auto outgoing = std::move(_outgoingPage);
+    auto retired  = std::move(_retiredPage); // W5.6: a retarget's page kept for its composite
     if (outgoing)
     {
         outgoing->PropagateHost(nullptr);
+    }
+    if (retired)
+    {
+        retired->PropagateHost(nullptr);
     }
     return ! ownerLifetime.expired();
 }

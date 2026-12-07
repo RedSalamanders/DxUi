@@ -1712,6 +1712,14 @@ struct PageHostDebugState
     float incomingOffsetXDip            = 0.0f;
     float outgoingOffsetXDip            = 0.0f;
     D2D1_RECT_F currentConnectedRectDip = D2D1::RectF();
+    // W5.6: the connected element's cross-fade (0: the source snapshot, 1: the target's live paint), the horizontal velocity
+    // of the outgoing page's content and of the incoming page (DIPs per second), whether the outgoing page is drawn from its
+    // snapshot, and the pixel bytes of the transition's snapshots.
+    float connectedFadeProgress    = 1.0f;
+    float outgoingVelocityXDipPerS = 0.0f;
+    float incomingVelocityXDipPerS = 0.0f;
+    bool outgoingFromSnapshot      = false;
+    uint64_t snapshotBytes         = 0u;
 };
 
 struct WindowHostBitmapCapture
@@ -2482,6 +2490,16 @@ private:
 };
 #pragma warning(pop)
 
+namespace Detail
+{
+// W5.6: a PageHost's transition snapshots, motions and connected flight (src/Controls/DxUi.PageTransition.cpp).
+struct PageTransitionState;
+struct PageTransitionStateDeleter final
+{
+    void operator()(PageTransitionState* state) const noexcept;
+};
+} // namespace Detail
+
 class PageHost final : public Control
 {
 public:
@@ -2539,7 +2557,21 @@ private:
     void SyncChildBounds() noexcept;
     [[nodiscard]] bool FinishTransition() noexcept;
     [[nodiscard]] PageHostDebugState ResolveDebugState(const ThemePalette& theme, uint64_t nowTickMs) const noexcept;
-    void PaintPage(ControlHost& host, const Control* page, float opacity, float offsetXDip) const;
+    // W5.6 (src/Controls/DxUi.PageTransition.cpp): the motions of a transition that starts now, the frame drawn from them, the
+    // snapshots it draws from and the end of a transition that can no longer be drawn from them (size, DPI, device, detach).
+    void StartTransitionMotion(ControlHost& host, const Control* source, const Control* target, bool retarget, bool replaceIncoming);
+    void PaintTransition(ControlHost& host) const;
+    void PaintTransitionOverlay(ControlHost& host) const;
+    [[nodiscard]] bool AdvanceTransitionMotion(ControlHost& host, uint64_t nowTickMs) noexcept;
+    void ReleaseTransitionSnapshots() noexcept;
+    void RequestTransitionLanding() noexcept;
+    [[nodiscard]] bool TransitionPainted() const noexcept;
+    // Detaches and frees the page a retarget kept for its composite (false when a callback retired the PageHost).
+    [[nodiscard]] bool ReleaseRetiredPage() noexcept;
+    [[nodiscard]] bool RetiredPageReleasable() const noexcept;
+    // Exchanges the host's device context and paint-clip flag with `context` and `clipBounded` (a snapshot renders on its own
+    // context, under no clip of the frame) and back.
+    static void SwapHostPaintContext(ControlHost& host, wil::com_ptr_nothrow<ID2D1DeviceContext>& context, bool& clipBounded) noexcept;
 
     static constexpr uint64_t kPageTransitionDurationMs = 250u;
     static constexpr float kIncomingOffsetXDip          = 24.0f;
@@ -2547,9 +2579,14 @@ private:
 
     std::unique_ptr<Control> _currentPage;
     std::unique_ptr<Control> _outgoingPage;
+    // W5.6: a retarget's previous outgoing page that was painted live, kept (attached, neither ticked nor hit) until the
+    // composite of what the interrupted transition showed is made from it, then detached outside paint.
+    std::unique_ptr<Control> _retiredPage;
     friend struct RetainedCacheAccess;
+    friend struct PageTransitionAccess;
     bool _childBoundsPending = false;
     TransitionState _transition;
+    std::unique_ptr<Detail::PageTransitionState, Detail::PageTransitionStateDeleter> _transitionState;
 };
 
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.

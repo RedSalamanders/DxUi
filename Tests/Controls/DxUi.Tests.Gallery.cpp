@@ -1,5 +1,6 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.PreparedFlowchart.h"
 
 #include <DxUi/RichImage.h>
@@ -866,12 +867,29 @@ struct GalleryScene
     Grid* grid                         = nullptr;
     RichTextEditor* presentationEditor = nullptr;
     RichTextEditor* svgEditor          = nullptr; // its picture is completed by the harness after the first preparation (W7.7)
-    size_t presentationLinkOffset      = 0u;
-    size_t presentationMatchOffset     = 0u;
+    PageHost* pageHost                 = nullptr; // W5.6: captured in a transition frozen at progress 0.5
+    D2D1_RECT_F pageHostContent{};
+    size_t presentationLinkOffset  = 0u;
+    size_t presentationMatchOffset = 0u;
     std::optional<D2D1_POINT_2F> tooltipOrigin;
     std::vector<GalleryTileRecord> tiles;
     float heightDip = 1.0f;
 };
+
+// A page of the PageHost tile: a caption and a button that is the connected element of the W5.6 transition, at the leading
+// side of the first page and the trailing side of the second.
+[[nodiscard]] std::unique_ptr<Panel> BuildGalleryTransitionPage(const D2D1_RECT_F& content, bool second)
+{
+    auto page   = std::make_unique<Panel>();
+    auto* label = page->AddChild<Label>(second ? L"Second page" : L"Page content");
+    label->SetBounds(D2D1::RectF(content.left + 8.0f, content.top + 4.0f, content.right - 8.0f, content.top + 28.0f));
+    auto* hero = page->AddChild<Button>(L"Open");
+    hero->SetPrimary(true);
+    hero->SetConnectedAnimationKey(L"hero");
+    hero->SetBounds(second ? D2D1::RectF(content.right - 96.0f, content.bottom - 36.0f, content.right - 8.0f, content.bottom - 6.0f)
+                           : D2D1::RectF(content.left + 8.0f, content.top + 34.0f, content.left + 84.0f, content.top + 62.0f));
+    return page;
+}
 
 void AddSectionHeader(GalleryScene& scene, const GalleryTheme& theme)
 {
@@ -1541,11 +1559,10 @@ void AddComboItems(ComboBox& combo)
         const Tile tile = flow.Next(*scene.root, L"PageHost / Transition");
         auto* pageHost  = scene.root->AddChild<PageHost>();
         pageHost->SetBounds(tile.content);
-        auto page   = std::make_unique<Panel>();
-        auto* label = page->AddChild<Label>(L"Page content");
-        label->SetAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        label->SetBounds(tile.content);
-        pageHost->SetPage(std::move(page));
+        pageHost->SetPage(BuildGalleryTransitionPage(tile.content, false));
+        // W5.6: the capture replaces this page with a second one and freezes the transition half way (CaptureThemeSection).
+        scene.pageHost        = pageHost;
+        scene.pageHostContent = tile.content;
     }
     {
         const Tile tile = flow.Next(*scene.root, L"PopupLayer / Overlay");
@@ -1730,6 +1747,18 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
         Require(PostMessageW(window.Hwnd(), WM_MOUSELEAVE, 0, 0) != FALSE, "gallery posts a native leave to its owned window");
         window.PumpMessages(100u);
         Require(! window.Host().HasTooltip(), "owned-window mouse leave clears the interleaved tooltip before gallery preparation");
+    }
+
+    // W5.6: the PageHost tile shows its transition at frozen progress 0.5 (the outgoing page fading out to the leading side,
+    // the incoming page fading in, the connected button half way). The gallery's themes reduce motion, which removes page
+    // transitions: the diagnostics seam selects the full transition for this capture only.
+    Detail::SetPageTransitionModeForTest(Detail::PageTransitionMode::Full);
+    const auto restoreTransitionMode = wil::scope_exit([]() noexcept { Detail::SetPageTransitionModeForTest(std::nullopt); });
+    if (scene.pageHost)
+    {
+        scene.pageHost->SetPage(BuildGalleryTransitionPage(scene.pageHostContent, true), L"hero");
+        Require(scene.pageHost->HasActiveTransition(), "gallery PageHost tile starts its transition");
+        scene.pageHost->DebugFreezeTransitionProgress(0.5f);
     }
 
     RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);

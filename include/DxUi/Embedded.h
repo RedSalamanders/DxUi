@@ -145,6 +145,9 @@ struct EmbeddedStatistics
     // Retained Direct2D bitmaps and decoded images, the cached surface excluded, and their pixel bytes.
     uint64_t retainedBitmaps     = 0;
     uint64_t retainedBitmapBytes = 0;
+    // Pixel bytes of the snapshots PageHost transitions hold (the outgoing page and the connected source, W5.6); also counted
+    // in retainedBitmaps and retainedBitmapBytes. 0 when no PageHost is in a transition.
+    uint64_t pageSnapshotBytes = 0;
     // Every registered retained cache of the view, its controls and its tooltip, summed, also counted by GetStatistics:
     // live entries, and resident bytes, which are the heap storage DxUi holds for those caches (container storage by
     // capacity, heap strings, bitmap pixels; never the private storage of DirectWrite and Direct2D objects, and nothing for
@@ -161,6 +164,8 @@ struct EmbeddedStatistics
 #define DXUI_HAS_RETAINED_CACHE_STATISTICS 1
 // Header capability: EmbeddedStatistics reports the Grid cells drawn from captured glyph runs.
 #define DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS 1
+// Header capability: EmbeddedStatistics reports the bytes of PageHost transition snapshots (pageSnapshotBytes).
+#define DXUI_HAS_PAGE_SNAPSHOT_STATISTICS 1
 
 // When the view next needs the application's clock (API revision 6). DxUi owns no timer and no worker: the application
 // reads the request, decides when to call AdvanceAnimation, and calls it then (docs/hosting.md, "Input, DPI and animation").

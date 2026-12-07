@@ -1,0 +1,13 @@
+- Draw `PageHost` page transitions from the pages' content instead of an accent rectangle (plan item W5.6): the outgoing
+  page fades out from one snapshot taken at the transition's first frame, the incoming page fades and slides in live, and
+  the control named by `SetPage`'s connected key flies from its old rectangle to its new one on `spring.spatial`, its old
+  picture cross-fading into its new live paint, so it is never shown twice. No layer resource is created in any transition
+  frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first, and the first frame equals
+  the live paint on WARP within 1 level on antialiased edges only. Text in a transition stays grayscale in a ClearType
+  window, as it was before (Direct2D draws text inside a layer grayscale). Snapshots take at most 16 MiB per `PageHost`
+  (until the W9.8 cap): a larger page (a 4K page is 31.6 MiB) is painted live for its transition instead, and the bytes
+  held are reported in the new `EmbeddedStatistics::pageSnapshotBytes`. A `SetPage` during a transition continues from
+  what is shown, with the interrupted page's position and velocity; on a view larger than the budget allows, the fading
+  content is then shown at a reduced resolution. A size, DPI or device change during a transition lands it at once on the
+  incoming page. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages
+  receive input again only then.

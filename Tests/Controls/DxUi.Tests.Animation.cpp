@@ -1458,9 +1458,10 @@ void TestPageHostPageTransitionAnimatesAndSettles()
     Require(midState.incomingOffsetXDip > 0.0f, "page host transition keeps an in-flight entrance offset");
     Require(midState.outgoingOffsetXDip < 0.0f, "page host transition moves the outgoing page toward the trailing edge");
 
-    Require(pageHost->Tick(host, startState.startTickMs + 320u), "page host completion tick requests a final repaint");
+    // W5.6: the connected element flies on spring.spatial, which lands after the pages' curve.page: the transition ends with it.
+    Require(pageHost->Tick(host, startState.startTickMs + 1000u), "page host completion tick requests a final repaint");
     Require(! pageHost->HasActiveTransition(), "page host transition settles once the duration elapses");
-    const PageHostDebugState settledState = pageHost->DebugGetTransitionState(startState.startTickMs + 320u);
+    const PageHostDebugState settledState = pageHost->DebugGetTransitionState(startState.startTickMs + 1000u);
     Require(! settledState.active, "page host debug state clears the active flag after settling");
     RequireFloatNear(settledState.incomingOpacity, 1.0f, 0.0001f, "page host leaves the incoming page fully visible after settling");
     RequireFloatNear(settledState.outgoingOpacity, 0.0f, 0.0001f, "page host removes the outgoing page after settling");

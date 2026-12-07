@@ -1,6 +1,7 @@
 #include <DxUi/Failure.h>
 
 #include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.PointerContacts.h"
 #include "Controls/DxUi.RetainedCaches.h"
 #include "Controls/DxUi.ScrollMotion.h"
@@ -2687,6 +2688,13 @@ struct RetainedResourceAccess final
             const RichText::RichImageResourceStatistics images = editor->GetImageResourceStatistics();
             stats.retainedBitmaps += images.readySources;
             stats.retainedBitmapBytes += images.decodedBytes;
+        }
+        else if (const auto* pageHost = dynamic_cast<const PageHost*>(&control)) // W5.6: the transition's snapshots
+        {
+            const uint64_t bytes = PageTransitionAccess::SnapshotBytes(*pageHost);
+            stats.pageSnapshotBytes += bytes;
+            stats.retainedBitmaps += PageTransitionAccess::SnapshotCount(*pageHost);
+            stats.retainedBitmapBytes += bytes;
         }
         for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
             if (const Control* child = control.GetLogicalChild(index))

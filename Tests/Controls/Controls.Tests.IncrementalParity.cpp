@@ -2,12 +2,14 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.DxUiTestMovedControls.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.RetainedCaches.h"
 #include "Controls/DxUi.RichLayoutOptions.h"
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Support.Tests.ComboBoxPopupLayout.h"
 #include "Support.Tests.IncrementalParity.h"
 #include "Support.Tests.LayoutScopes.h"
+#include "Support.Tests.PageTransitions.h"
 #include "Support.Tests.PaintRegions.h"
 #include "Support.Tests.PointerContacts.h"
 #include "Support.Tests.RenderEffects.h"
@@ -387,6 +389,64 @@ void TestNativeIncrementalParityRenderEffects()
     std::cout << "  native render-effects oracle: " << work.frame.renderEffectLayers << " layers, " << work.frame.renderEffectSkips << " skipped subtrees\n";
     Require(work.frame.renderEffectLayers > 0u && work.frame.renderEffectSkips > 0u,
             "W5.3: the native oracle compares frames with layers and skipped subtrees");
+}
+// W5.6: page transitions with and without a connected element, retargeted twice, on the window host (Support.Tests.PageTransitions.h).
+void TestNativeIncrementalParityPageTransition()
+{
+    RunParityScript(PageTransitionScript::Script<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+// W5.6 rule 2 on the window host, whose text is ClearType by default (HwndSwapChain, D2D1_TEXT_ANTIALIAS_MODE_DEFAULT on an
+// opaque target). Direct2D draws text inside a layer grayscale, so a transition frame never showed ClearType text, before W5.6
+// (a layer per page every frame) or after it (the fading page's layer). The reference for the snapshot is therefore the live
+// path of the transition at the same progress: the outgoing page painted live under its layer (the conductor's decision 2).
+void TestNativePageTransitionFirstFrameOnClearTypeHost()
+{
+    struct Shot
+    {
+        ParityFrame rest;
+        ParityFrame first;
+        bool fromSnapshot = false;
+    };
+    const auto shoot = [](bool liveReference)
+    {
+        if (liveReference)
+        {
+            Detail::SetPageSnapshotBudgetForTest(0u);
+            Detail::SetPageLiveLayerForTest(true);
+        }
+        const auto restore = wil::scope_exit([]() noexcept
+        {
+            Detail::SetPageSnapshotBudgetForTest(std::nullopt);
+            Detail::SetPageLiveLayerForTest(false);
+        });
+        NativeParityScene scene;
+        PageTransitionScript::BuildPageTransitionScene(scene);
+        Shot shot;
+        shot.rest   = scene.Capture(false);
+        auto* pages = static_cast<PageHost*>(scene.slots[PageTransitionScript::kPages]);
+        pages->SetPage(PageTransitionScript::MakeParityPage(1u), L"");
+        Require(pages->HasActiveTransition(), "W5.6 native rule 2: the page change starts a transition");
+        pages->DebugFreezeTransitionProgress(0.0f);
+        shot.first        = scene.Capture(false);
+        shot.fromSnapshot = pages->DebugGetTransitionState(0u).outgoingFromSnapshot;
+        return shot;
+    };
+    const Shot snapshot  = shoot(false);
+    const Shot reference = shoot(true);
+    Require(snapshot.fromSnapshot && ! reference.fromSnapshot, "W5.6 native rule 2: one run draws the outgoing page from its snapshot, the other live");
+    const auto w                                               = snapshot.first.widthPx;
+    const auto h                                               = snapshot.first.heightPx;
+    const PageTransitionScript::CoverageDifference againstLive = PageTransitionScript::CompareCoverage(reference.first.bgra, snapshot.first.bgra, w, h, false);
+    const PageTransitionScript::CoverageDifference againstRest = PageTransitionScript::CompareCoverage(snapshot.rest.bgra, snapshot.first.bgra, w, h, false);
+    const PageTransitionScript::CoverageDifference liveAgainstRest =
+        PageTransitionScript::CompareCoverage(reference.rest.bgra, reference.first.bgra, w, h, false);
+    std::cout << "  W5.6 native rule 2: snapshot against the live layered paint: " << againstLive.pixels << " pixels differ, largest "
+              << againstLive.largestChannel << ", " << againstLive.fullyCovered
+              << " fully covered; against the frame before the transition (ClearType): " << againstRest.pixels << " pixels, largest "
+              << againstRest.largestChannel << "; the live layered paint against that frame: " << liveAgainstRest.pixels << " pixels, largest "
+              << liveAgainstRest.largestChannel << '\n';
+    Require(PageTransitionScript::WithinRule2(againstLive),
+            "W5.6 native rule 2: at progress 0 the snapshot equals the live path of the transition within 1 level, on partially covered pixels only");
 }
 // The W5.3 review's cases, each a focused script (Support.Tests.RenderEffects.h), on the window host.
 void TestNativeIncrementalParityRenderEffectsScaledScroll()
@@ -885,6 +945,8 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedParentFirst);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsOverlayUnderClip);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsClockMoves);
+    DXUI_RUN_TEST(TestNativeIncrementalParityPageTransition);
+    DXUI_RUN_TEST(TestNativePageTransitionFirstFrameOnClearTypeHost);
     DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
