@@ -1229,14 +1229,20 @@ sees them and Windows promotes none of them to mouse messages. The mouse stays o
 `WM_POINTERWHEEL`, `WM_POINTERHWHEEL`, `WM_POINTERACTIVATE` and `WM_TOUCHHITTESTING` stay with `DefWindowProc`. Menu popup
 windows keep Windows' promoted mouse messages; `ComboBox` lists and tooltips are overlays in the host's window and follow
 these rules. A mouse message that Windows did promote (from another window's contact) still names its device as before.
-While a DxUi menu runs its modal loop, a touch or pen press on the owner window does what a mouse press there does (it
-dismisses the menu) and is eaten: it never reaches the controls behind the open menu, and the rest of that contact
-reaches the host as a contact whose press it never saw.
+While a DxUi menu runs its modal loop, a touch or pen contact on any window of the thread but a menu popup goes through
+the menu's router as the mouse would and is eaten, never reaching the controls behind the open menu: its press as the
+button press (outside every popup it dismisses the menu), its moves in contact as moves, and its lift as the release of
+the button its press decided. The lift of a contact the window's host tracks as pressed (a pen's barrel press whose
+handler opened the menu) is handed to that host silently, so the press takes no capture after the loop; a contact that
+already held a gesture ends it as a capture loss. A hovering pen's messages during the loop are eaten (no hover, no
+tooltip behind the menu). The rest of a contact whose press the loop ate reaches the host as a contact whose press it
+never saw.
 
 - **Contacts.** A host tracks each contact from its press (a pen also from its first hover move) until it lifts, leaves
   or is canceled; at most 10 at once in either host. A contact the host does not track (one beyond the 10, one whose
   press the host never saw, one a cancellation or reset ended while it is still down) is consumed: it reaches no control
-  and never acts as the mouse (an embedded host's `DispatchPointer` returns false for it). Pointer id 0 names no
+  and never acts as the mouse (an embedded host's `DispatchPointer` returns false for it; there a pen move carrying
+  pressure or a held button is in contact, so a pen whose `Down` never arrived never starts hovering). Pointer id 0 names no
   contact (the mouse, or a pointer the application cannot name): it is never tracked and acts as the mouse. A press for
   an id the host still
   holds as pressed (an end that never reached the host, or an id Windows reused) first ends the old contact as a capture
@@ -1255,11 +1261,17 @@ reaches the host as a contact whose press it never saw.
   a primary and a secondary contact.
 - **Separate capture.** A secondary contact hit-tests its own target and holds that control as its own capture, which
   the host revalidates through the control's lifetime token at each event. One control serves one pointer at a time: a
-  control the host's capture or a contact holds takes no second gesture. Another pointer's press on it (the mouse, the
-  primary contact or a secondary contact) is consumed, and so are that pointer's moves, release and double click there
-  (no capture, no click); another pointer's hover over it never drives its gesture. A `ScrollPanel` is one control:
-  while one pointer's gesture goes through it to a child, another pointer's press on any of its children is consumed.
-  A press whose contact lifted inside the press handler's own nested loop (a context menu) leaves no capture. While the
+  control the host's capture or a contact holds takes no second gesture. Another pointer's press on it (the mouse with
+  any button, the primary contact or a secondary contact) is consumed, and that pointer stays refused until it ends: a
+  contact's later moves, release and long press, and the mouse's moves and releases until all its buttons are up, reach
+  no control, even after the holder let go; another pointer's hover over it never drives its gesture. The mouse and the
+  primary contact share the host's capture, so while a contact is pressed as primary every mouse move, press (left,
+  right, middle, double click) and release is consumed in both hosts (the wheel is not), and the rest of a mouse press
+  consumed that way stays consumed after the contact lifts until its buttons are up; while the mouse holds the capture
+  a new contact is secondary. A consumed press forgets only its own pointer's pending double click. A `ScrollPanel` is
+  one control: while one pointer's gesture goes through it to a child, another pointer's press on any of its children is
+  consumed. A press whose contact lifted inside the press handler's own nested loop (a context menu) leaves no capture
+  and no slot, in both hosts, for a primary and for a secondary contact. While the
   host calls a secondary contact's control (and only then), `GetCapturedControl`, `CaptureMouse` and
   `ReleaseMouseCapture` act on that contact's capture slot, never on the primary gesture or the window's mouse capture;
   a message dispatched re-entrantly inside that call (a nested message loop) resolves to its own contact or to the
@@ -1285,13 +1297,14 @@ reaches the host as a contact whose press it never saw.
 - **Long press.** Handling `WM_POINTER` ends Windows' press-and-hold right click, so a window host makes its own, decided
   when the contact lifts, from the pointer samples' times (no timer): a primary touch contact that stayed within 8 DIP of
   its press, lifts at least 800 ms after it, kept its capture, and saw no other press meanwhile first cancels its press
-  (`OnCaptureLost`), then presses the secondary button at the press point and releases it unless that press ended the
-  contact (a context menu's loop that saw it lift), so a context menu opens as for a right click. The long press is
+  (`OnCaptureLost`), then presses the secondary button at the press point and releases it unless the right press's
+  handler ended the contact meanwhile (a capture change or a cancel inside its loop), so a context menu opens as for a
+  right click. The long press is
   refused, and the lift is the press's ordinary release, when the pressed control (the one holding the capture, or the
   child a `ScrollPanel` forwards the press to) declares its press a held gesture: a `Slider` set or dragged at the press
   (track or thumb), a `Splitter` drag, a `ColorPicker` drag, a scrollbar thumb drag (`ScrollPanel`, `Grid`, `Tree`,
   `RichTextEditor`, a `ComboBox` list), a `Grid` column resize or reorder drag, and a `TextField`'s password reveal
-  button. Text content (`TextField`, `RichTextEditor`), buttons and other presses keep the long press; an application's
+  button held by a pointer (a key holding it refuses nothing). Text content (`TextField`, `RichTextEditor`), buttons and other presses keep the long press; an application's
   own control cannot declare a held gesture, so it keeps it too. Nothing happens while the contact is held, so holding a
   thumb still and then dragging is an ordinary drag.
   The 800 ms and 8 DIP are DxUi's values (Windows documents neither its hold time nor its tolerance). A pen has no long
