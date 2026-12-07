@@ -1752,7 +1752,7 @@ __declspec(noinline) inline void TestPopupWindowSystemBackdrop()
     wil::unique_hwnd window(
         CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 120, 80, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
     Check(window != nullptr, "a hidden popup window for the system backdrop test");
-    const bool applied                   = DxUi::ApplyPopupWindowSystemBackdrop(window.get());
+    const bool applied                   = DxUi::ApplyPopupWindowSystemBackdrop(window.get(), false);
     DWM_SYSTEMBACKDROP_TYPE backdropType = DWMSBT_AUTO;
     DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_DEFAULT;
     const HRESULT typeRead               = DwmGetWindowAttribute(window.get(), DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, sizeof(backdropType));
@@ -1766,7 +1766,49 @@ __declspec(noinline) inline void TestPopupWindowSystemBackdrop()
     Check(applied && SUCCEEDED(typeRead) && backdropType == DWMSBT_TRANSIENTWINDOW,
           "W5.12: a menu popup window takes DWM's transient backdrop (DWMSBT_TRANSIENTWINDOW)");
     Check(SUCCEEDED(cornersRead) && corners == DWMWCP_ROUNDSMALL, "W5.12: DWM rounds the popup window's corners (DWMWCP_ROUNDSMALL)");
-    std::cout << "PASS popup window system backdrop (hidden window, read back from DWM)\n";
+    // Review M6: DWM's light or dark mode follows the theme (its backdrop tint and border do), read back on hidden windows.
+    for (const bool dark : {true, false})
+    {
+        wil::unique_hwnd themed(CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 120, 80, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        Check(themed != nullptr, "a hidden popup window for the dark mode test");
+        const bool themedApplied = DxUi::ApplyPopupWindowSystemBackdrop(themed.get(), dark);
+        BOOL darkMode            = dark ? FALSE : TRUE;
+        const HRESULT darkRead   = DwmGetWindowAttribute(themed.get(), DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
+        std::cout << std::format("  popup window, {} theme: applied {}, dark mode read 0x{:08X} = {}\n",
+                                 dark ? "dark" : "light",
+                                 themedApplied,
+                                 static_cast<uint32_t>(darkRead),
+                                 darkMode);
+        Check(themedApplied && SUCCEEDED(darkRead) && (darkMode != FALSE) == dark, "M6: DWM's dark mode on the popup window is the theme's");
+    }
+    // Review M6: a refused backdrop (forced) reports false, and the menu's material is then the Solid one, never its
+    // translucent fill over the raw desktop. The visual result is not checked here (it needs a shown window).
+    {
+        wil::unique_hwnd refused(CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 120, 80, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        DxUi::Detail::SetPopupWindowSystemBackdropFailureForTest(true);
+        const bool refusedApplied = DxUi::ApplyPopupWindowSystemBackdrop(refused.get(), true);
+        DxUi::Detail::SetPopupWindowSystemBackdropFailureForTest(false);
+        Check(! refusedApplied, "M6: a refused system backdrop reports false");
+        for (const bool dark : {true, false})
+            for (const DxUi::OverlayMaterial material : kMaterials)
+            {
+                const DxUi::PopupMaterialStyle withoutBackdrop = DxUi::ResolveMenuPopupWindowMaterialForTest(MakeTheme(material, dark), refusedApplied, false);
+                const DxUi::PopupMaterialStyle solid = DxUi::ResolveMenuPopupWindowMaterialForTest(MakeTheme(DxUi::OverlayMaterial::Solid, dark), true, false);
+                const bool same = withoutBackdrop.baseFill.r == solid.baseFill.r && withoutBackdrop.baseFill.g == solid.baseFill.g &&
+                                  withoutBackdrop.baseFill.b == solid.baseFill.b && withoutBackdrop.baseFill.a == solid.baseFill.a &&
+                                  withoutBackdrop.glazeTop.a == solid.glazeTop.a && withoutBackdrop.outerBorder.a == solid.outerBorder.a &&
+                                  withoutBackdrop.backdropOpacity == solid.backdropOpacity && withoutBackdrop.backdropBlurDip == solid.backdropBlurDip;
+                std::cout << std::format("  menu material without DWM's backdrop, {} {}: base fill alpha {:.2f} (Solid {:.2f})\n",
+                                         MaterialName(material),
+                                         dark ? "dark" : "light",
+                                         withoutBackdrop.baseFill.a,
+                                         solid.baseFill.a);
+                Check(same, "M6: without DWM's backdrop the menu popup's material is the Solid one");
+            }
+    }
+    std::cout << "PASS popup window system backdrop (hidden window, read back from DWM; dark mode; Solid when refused)\n";
 }
 
 // W5.12 receipt, not a gate: the GPU time of a frame with an open ComboBox list under Acrylic (the pyramid, the pane's blur

@@ -2002,8 +2002,10 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   whatever the overlay material, with `DWMWCP_ROUNDSMALL` corners and its frame extended into the client area, and its window
   is the surface's tight bounds: no transparent shadow margin and no window region, so DWM draws the border, the rounded
   corners and the shadow and no rectangle of backdrop shows around the surface. The surface draws no shadow of its own
-  (`PopupMaterialStyle::drawShadow` is false); its translucent fill lies over DWM's backdrop. `ContextMenuPopupDebugState`
-  reports `usesSystemBackdrop`.
+  (`PopupMaterialStyle::drawShadow` is false); its translucent fill lies over DWM's backdrop. DWM's light or dark mode
+  (`DWMWA_USE_IMMERSIVE_DARK_MODE`, which its backdrop tint and border follow) is the theme's, set on each popup window when it
+  is made (a menu session keeps its theme). When DWM refuses the backdrop, the popup's material is `Solid` (an almost opaque
+  fill), never its translucent fill over the raw desktop. `ContextMenuPopupDebugState` reports `usesSystemBackdrop`.
 - In-window and embedded overlays (the `ComboBox` list, a `PaintTransientSurface` whose backdrop holds no capture) blur the
   view's own surface as it stands in the paint pass that draws the overlay, never a picture kept from the open, so content
   that changes behind an overlay shows through it in the frame that shows the change. Once per pass the pixels under the

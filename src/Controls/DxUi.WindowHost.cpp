@@ -2487,10 +2487,24 @@ bool ControlHost::SetSystemBackdrop(BackdropType type) noexcept
     return SUCCEEDED(hr);
 }
 
-bool ApplyPopupWindowSystemBackdrop(HWND hwnd) noexcept
+namespace
 {
-    if (! hwnd)
+thread_local bool t_popupWindowSystemBackdropFails = false; // Detail::SetPopupWindowSystemBackdropFailureForTest
+}
+
+void Detail::SetPopupWindowSystemBackdropFailureForTest(bool enabled) noexcept
+{
+    t_popupWindowSystemBackdropFails = enabled;
+}
+
+bool ApplyPopupWindowSystemBackdrop(HWND hwnd, bool dark) noexcept
+{
+    if (! hwnd || t_popupWindowSystemBackdropFails)
         return false;
+    // Review M6: DWM's transient backdrop tint and its border follow the window's light or dark mode: the theme's. A popup window
+    // lives for one menu session, whose theme does not change; each window is given it when it is made.
+    const BOOL darkMode          = dark ? TRUE : FALSE;
+    const HRESULT darkModeResult = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
     // W5.12 (A1, A12): the DWM transient backdrop (Desktop Acrylic) behind the whole popup window, unconditionally on the
     // supported baseline; DWM draws the small rounded corners, the border and the shadow around the tight window. The frame is
     // extended over the whole client area (a "sheet of glass"), so nothing of the window's own covers the backdrop where the
@@ -2501,13 +2515,14 @@ bool ApplyPopupWindowSystemBackdrop(HWND hwnd) noexcept
     const HRESULT backdropResult = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
     const HRESULT cornersResult  = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
     const HRESULT frameResult    = DwmExtendFrameIntoClientArea(hwnd, &sheet);
-    if (FAILED(backdropResult) || FAILED(cornersResult) || FAILED(frameResult))
+    if (FAILED(backdropResult) || FAILED(cornersResult) || FAILED(frameResult) || FAILED(darkModeResult))
     {
-        Debug::Warning(L"DxUi::ApplyPopupWindowSystemBackdrop: hwnd=0x{:X} backdrop=0x{:08X} corners=0x{:08X} frame=0x{:08X}",
+        Debug::Warning(L"DxUi::ApplyPopupWindowSystemBackdrop: hwnd=0x{:X} backdrop=0x{:08X} corners=0x{:08X} frame=0x{:08X} darkMode=0x{:08X}",
                        reinterpret_cast<uintptr_t>(hwnd),
                        static_cast<uint32_t>(backdropResult),
                        static_cast<uint32_t>(cornersResult),
-                       static_cast<uint32_t>(frameResult));
+                       static_cast<uint32_t>(frameResult),
+                       static_cast<uint32_t>(darkModeResult));
     }
     return SUCCEEDED(backdropResult);
 }

@@ -584,7 +584,10 @@ struct MenuBackdropSnapshot
     };
 }
 
-[[nodiscard]] MenuSurfaceMaterialStyle ResolveMenuSurfaceMaterialStyle(const ThemePalette& theme, const MenuItemVisualStyle& itemStyle) noexcept
+// `forceSolid`: the Solid material whatever the theme names (W5.12: a popup window whose DWM backdrop was refused).
+[[nodiscard]] MenuSurfaceMaterialStyle ResolveMenuSurfaceMaterialStyle(const ThemePalette& theme,
+                                                                       const MenuItemVisualStyle& itemStyle,
+                                                                       bool forceSolid = false) noexcept
 {
     const D2D1_COLOR_F highlightBase = ChooseContrastingTextColor(theme.overlayBackground);
     MenuSurfaceMaterialStyle material{
@@ -607,7 +610,7 @@ struct MenuBackdropSnapshot
     };
 
     // W5.12: High Contrast draws the solid themed fill, whatever material the theme names.
-    switch (theme.highContrast ? OverlayMaterial::Solid : theme.overlayMaterial)
+    switch (theme.highContrast || forceSolid ? OverlayMaterial::Solid : theme.overlayMaterial)
     {
         case OverlayMaterial::Mica:
             material.baseFill = WithAlpha(BlendColor(theme.overlayBackground, theme.surfaceBackground, theme.dark ? 0.18f : 0.10f), theme.dark ? 0.58f : 0.62f);
@@ -655,6 +658,17 @@ struct MenuBackdropSnapshot
     }
 
     return material;
+}
+
+// The material a menu popup window paints. Its translucent fills lie over DWM's backdrop: when DWM refused it, they would lie
+// over the raw desktop (review M6).
+[[nodiscard]] MenuSurfaceMaterialStyle ResolveMenuPopupWindowMaterial(const ThemePalette& theme,
+                                                                      const MenuItemVisualStyle& itemStyle,
+                                                                      bool systemBackdrop,
+                                                                      bool appBackdropBlur) noexcept
+{
+    // A test-installed capture (DebugSetContextMenuPopupBackdropCapture) is a backdrop of its own.
+    return ResolveMenuSurfaceMaterialStyle(theme, itemStyle, ! systemBackdrop && ! appBackdropBlur);
 }
 
 [[nodiscard]] IWICImagingFactory* GetMenuIconWicFactory() noexcept
@@ -3127,7 +3141,7 @@ public:
         const float surfaceTop        = surfaceRect.top;
 
         // Background
-        const MenuSurfaceMaterialStyle material = ResolveMenuSurfaceMaterialStyle(theme, style);
+        const MenuSurfaceMaterialStyle material = ResolveMenuPopupWindowMaterial(theme, style, popup->usesSystemBackdrop, popup->usesAppBackdropBlur);
         ID2D1Bitmap1* const backdrop            = popup->usesAppBackdropBlur && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f
                                                       ? EnsureMenuBackdropBitmap(host, popup->backdropSnapshot)
                                                       : nullptr;
@@ -3968,7 +3982,7 @@ bool CreateMenuPopupWindow(MenuController& controller,
     popup->RebuildItemOffsets();
     // W5.12 (A12): the popup window takes the DWM transient backdrop and DWM's corners, border and shadow around its tight
     // bounds; nothing of the screen is captured. Its own surface draws the theme's fill over the backdrop.
-    popup->usesSystemBackdrop = ApplyPopupWindowSystemBackdrop(hwnd);
+    popup->usesSystemBackdrop = ApplyPopupWindowSystemBackdrop(hwnd, controller.theme.dark);
 
     // Compute menu size
     D2D1_SIZE_F sizeDip                  = ComputeMenuSize(items, itemCount, popup->host, &popup->acceleratorColumnWidthDip, &popup->hasSubmenuItems);
@@ -6974,6 +6988,11 @@ PopupMaterialStyle ResolveMenuPopupMaterialForTest(const ThemePalette& theme) no
     PopupMaterialStyle material = ResolveMenuSurfaceMaterialStyle(theme, ResolveMenuVisualStyle(theme));
     material.drawShadow         = true;
     return material;
+}
+
+PopupMaterialStyle ResolveMenuPopupWindowMaterialForTest(const ThemePalette& theme, bool systemBackdrop, bool appBackdropBlur) noexcept
+{
+    return ResolveMenuPopupWindowMaterial(theme, ResolveMenuVisualStyle(theme), systemBackdrop, appBackdropBlur);
 }
 
 } // namespace DxUi

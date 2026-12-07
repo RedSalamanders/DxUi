@@ -1592,9 +1592,10 @@ void DrawDropShadow(ControlHost& host,
 void NoteClipDependentEffectDraw(ControlHost& host, ID2D1DeviceContext& dc, ID2D1Effect& effect, D2D1_POINT_2F offset) noexcept;
 
 // W5.12: a native popup window (a menu popup) takes the DWM transient backdrop behind its whole window, small rounded corners
-// and the frame extended over its client area, so DWM draws its material, border and shadow. False when the backdrop was
-// refused (the popup then shows its own fill only).
-[[nodiscard]] bool ApplyPopupWindowSystemBackdrop(HWND hwnd) noexcept;
+// and the frame extended over its client area, so DWM draws its material, border and shadow; DWM's light or dark mode
+// (DWMWA_USE_IMMERSIVE_DARK_MODE, which its backdrop tint and border follow) is the theme's `dark`. False when the backdrop was
+// refused: the popup's material is then Solid (ResolveMenuPopupWindowMaterialForTest).
+[[nodiscard]] bool ApplyPopupWindowSystemBackdrop(HWND hwnd, bool dark) noexcept;
 
 // W2.4: the thread's shared native device stack (DxUi.WindowHost.cpp; Rendering_Win32Host.md, "Shared device stack") is kept
 // past its last native host or popup while an EmbeddedHost is attached on the thread. EmbeddedHost::Attach and Detach report
@@ -1778,6 +1779,9 @@ void PaintPopupMaterialSurface(ControlHost& host,
 // Tests: the material a menu popup resolves for `theme` (its surface is drawn with kPopupRoundSmallCornerRadiusDip corners),
 // with its shadow drawn (drawShadow true), as the shared surface draws it over content; the popup window itself draws none.
 [[nodiscard]] PopupMaterialStyle ResolveMenuPopupMaterialForTest(const ThemePalette& theme) noexcept;
+// The material a menu popup window paints (MenuContentControl::Paint): with DWM's backdrop (`systemBackdrop`) the theme's, without
+// it the Solid material (review M6), unless a test installed a backdrop capture (`appBackdropBlur`).
+[[nodiscard]] PopupMaterialStyle ResolveMenuPopupWindowMaterialForTest(const ThemePalette& theme, bool systemBackdrop, bool appBackdropBlur) noexcept;
 // The resources this thread has created so far (every counted kind a popup surface makes): a frame that made any draws the
 // per-paint way (DxUi.cpp, PaintPopupMaterialSurface).
 [[nodiscard]] uint64_t PopupResourceCreations() noexcept;
