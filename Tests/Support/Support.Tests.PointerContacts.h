@@ -25,6 +25,9 @@ struct ContactLog
     size_t captureLost = 0u;
     size_t hoverEnter  = 0u;
     size_t hoverLeave  = 0u;
+    size_t middleDown  = 0u;
+    size_t middleUp    = 0u;
+    size_t doubleClick = 0u;
     DxUi::PointerDetails downDetails{}; // the pointer as the latest press read it
     DxUi::PointerDetails lastDetails{}; // the pointer as the latest callback read it
     D2D1_POINT_2F lastPoint{};
@@ -71,6 +74,26 @@ public:
     bool OnMouseUp(DxUi::ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/) override
     {
         ++(rightButton ? _log->rightUp : _log->up);
+        Note(host, point);
+        return true;
+    }
+
+    bool OnMouseDoubleClick(DxUi::ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override
+    {
+        ++_log->doubleClick;
+        return OnMouseDown(host, point, rightButton, modifiers);
+    }
+
+    bool OnMouseMiddleDown(DxUi::ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/) override
+    {
+        ++_log->middleDown;
+        Note(host, point);
+        return true;
+    }
+
+    bool OnMouseMiddleUp(DxUi::ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/) override
+    {
+        ++_log->middleUp;
         Note(host, point);
         return true;
     }
