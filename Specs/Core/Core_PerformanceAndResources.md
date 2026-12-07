@@ -1280,8 +1280,9 @@ invalidates a capture. A font, typography or theme change that changes the text 
 the layout.
 
 Each draw reproduces `DrawTextLayout` with the options the cell used (`D2D1_DRAW_TEXT_OPTIONS_CLIP | ENABLE_COLOR_FONT`):
-- the baseline's y is rounded to whole device pixels through the current transform and DPI, and x is not snapped, as
-  DirectWrite's draw of a layout does;
+- the baseline's y is rounded through the current transform and DPI, and x is not snapped, as DirectWrite's draw of a
+  layout does (the rounding is the one [Retained text glyph runs](#retained-text-glyph-runs) describes: the transform's
+  translation is not scaled by the DPI);
 - each run is drawn with the measuring mode the layout gave it;
 - the layout's box is clipped with a per-primitive axis-aligned clip, which is what the CLIP option does.
 
@@ -1452,10 +1453,18 @@ private renderer of [Grid cell glyph runs](#grid-cell-glyph-runs) (`src/Controls
 capture and the same draw, generalised to any render target) and releases the layout. The entry then holds the runs
 (per run a font face, em size, unsnapped baseline, bidi level and measuring mode; per glyph its index and advance, and
 its offset only when one is not zero) and the layout's overhang, read before the release. Every later draw of the
-string replays the runs with `DrawGlyphRun` and the caller's brush: the baseline's y is rounded to whole device pixels
-through the current transform and DPI as DirectWrite's draw of a layout rounds it, and the box is clipped per primitive
-when the caller's options hold `D2D1_DRAW_TEXT_OPTIONS_CLIP`, and not clipped otherwise. The entry stores its layout or
-its runs in one tagged pointer (`Detail::RetainedTextInk`), so it keeps its 128 bytes in Release.
+string replays the runs with `DrawGlyphRun` and the caller's brush: the baseline's y is rounded through the current
+transform and DPI as DirectWrite's draw of a layout into Direct2D rounds it, and the box is clipped per primitive when the
+caller's options hold `D2D1_DRAW_TEXT_OPTIONS_CLIP`, and not clipped otherwise. DirectWrite rounds `y * scale *
+pixelsPerDip + translation`, the transform's translation not scaled by the DPI; that is not the device pixel grid where
+the translation is not a whole number of DIPs at a DPI above 96, and the shared draw (`SnapCellGlyphRunAxis`, which the
+`Grid` uses too) rounds the same way since the `W6.5` correction round. The entry stores its layout or its runs in one
+tagged pointer (`Detail::RetainedTextInk`), so it keeps its 128 bytes in Release. A released entry's runs are cleared and
+kept for the table's next capture, at most 64 (`ControlHost::_textGlyphRunSpares`, counted in the table's resident bytes
+and released with it), as the `Grid` keeps its own: a scroll step that lays out one string and releases another captures
+without allocating. In Debug builds every hit compares the format drawn with against a hash of the properties the key
+does not hash (trimming, line spacing, flow direction, tab stop, locale, family), taken from the entry's layout when it
+was made, whether the entry then holds its layout or runs; Release builds keep no such field.
 
 What keeps its layout and `DrawTextLayout`:
 - a layout that draws more than plain outline glyph runs on one line: two or more lines, an inline object (a trimming
@@ -1477,7 +1486,16 @@ On WARP the runs draw exactly what `DrawTextLayout` draws (0 differing pixels): 
 fallback, combining marks, and Devanagari and Thai fallback fonts, every alignment, a box the text fits and one it
 overflows, with `kTextDrawOptions`, `CLIP` alone and no option, at 96, 144 and 192 DPI on the embedded host
 (`TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws`, which also proves the refusals and the rebuild), and the 1,782
-cases of the equivalence oracle above at 96 to 192 DPI and with ClearType on a native window.
+cases of the equivalence oracle above at 96 to 192 DPI and with ClearType on a native window. One entry captured under
+one draw state and drawn again under another is exact too (`TestRetainedTextGlyphRunsKeepDrawingAcrossDrawStates`, 65
+frames of 10 strings, the counters proving which path drew): scales 1.25 and 2 and a fractional translation carried by
+the transform, in both orders; 96 DPI, then 144 and 192 DPI on the same host; another brush colour and opacity;
+`NO_SNAP` and a mirror, each rebuilding the layout once, which the entry keeps afterwards. Far from the origin, with the
+box 10,000, 100,000 and 1,000,000 DIP down and the transform scrolling it back, at the identity and under scale 1.25 and
+at 96 to 192 DPI, every frame is exact (`TestRetainedTextGlyphRunsDrawFarFromTheOrigin`) but one: a million DIPs out
+under scale 1.25 at 144 DPI, the 10 strings differ in 659 pixels. There one float step of the baseline is about a
+tenth of a pixel, and the float arithmetic rounds to DirectWrite's pixel but does not reproduce its last bits (no order
+of operations tried does), so the glyphs rasterize a subpixel apart; the test reports that case without requiring it.
 
 Memory, measured with `DxUi.EmbeddedTests.exe --measure-text-layout-bound FX<N> 2048 30 Warp|Hardware runs|layouts`
 (x64 Release; the live heap that releasing the table returns, the same to the byte on the RTX 5080 and on WARP and in
@@ -1485,8 +1503,9 @@ three runs): a retained string costs 434 B (FX12) to 439 B (FX5) all-in with run
 its layout: of those 434 B, 176 B are the runs and the rest is the table's entry and key share. FX12's 1,014 strings
 hold 440,647 B against 18,203,544 B, at 1080p and at 4K alike; FX5's 34 strings 14,951 B against 613,655 B. The
 process's private bytes on FX12 fall by about 20 MB on both adapters. The registry row `ControlHost._textLayoutCache`
-now counts the runs in its resident bytes. A steady frame makes no more C++ allocations than before (0 on FX12, 2 on
-FX5, with runs and with layouts). The work counters are `text.textGlyphRunCaptures`, `text.textGlyphRunRefusals`,
+now counts the runs and the spare run storage in its resident bytes. A steady frame makes no more C++ allocations than
+before (0 on FX12, 2 on FX5, with runs and with layouts), and neither does a scroll step that replaces a string
+(`TestScrollStepGlyphRunsAllocateNothingMore`; 4 more per step before the spares). The work counters are `text.textGlyphRunCaptures`, `text.textGlyphRunRefusals`,
 `text.textGlyphRunDraws` and `text.textGlyphRunRebuilds`; `Detail::SetTextGlyphRunsEnabledForTest(false)`, or
 `DXUI_TEXT_GLYPH_RUNS=0` in the embedded test program, keeps every string as its layout, as before, for same-binary
 comparisons. The CPU clause of `W6.5` (FX12 frame CPU lower by more than the `W0.2` noise floor, hardware and WARP) waits

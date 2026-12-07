@@ -86,9 +86,9 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
              [](const ControlHost& host) noexcept { return UnorderedMapBytes(host._configuredTextFormats); }},
             // ControlHost::_textLayoutCache, the retained layouts of the plain text the last paint drew (W2.1), with
             // _textLayoutCacheTypography (the revision they were made under; the test seams _debugTextLayoutCacheLimit and
-            // _debugTextLayoutCacheDisabled hold no cache): live layouts; bytes are the table and its key strings only. DirectWrite
-            // keeps the layouts' own storage, about 18 KB of heap per short string (W2.1 receipt): 1,014 entries report about
-            // 147 KB here while the process holds about 18 MB of heap for them (see kTextLayoutCacheMaxEntries).
+            // _debugTextLayoutCacheDisabled hold no cache) and _textGlyphRunSpares (W6.5): live entries; bytes are the table, its
+            // key strings, the glyph runs entries hold and the spare run storage. DirectWrite keeps the layouts' own storage, about
+            // 18 KB of heap per short string (W2.1 receipt), which the entries held as glyph runs (W6.5) have released.
             {"ControlHost._textLayoutCache",
              [](const ControlHost& host) noexcept { return TextLayoutCacheAccess::Entries(host); },
              [](ControlHost& host) noexcept { TextLayoutCacheAccess::Release(host); },

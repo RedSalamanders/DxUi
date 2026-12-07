@@ -550,6 +550,10 @@ inline constexpr size_t kTextLayoutCacheInitialEntries = 32u;
 // the bound are drawn through DrawText.
 inline constexpr size_t kTextLayoutCacheMaxEntries  = 2048u;
 inline constexpr size_t kMaxRetainedTextLayoutUnits = 4096u;
+// W6.5: the cleared glyph-run storage of released entries the table keeps for its next captures, as the Grid keeps its own
+// (kCellGlyphRunSpareLimit): a scroll frame releases about as many strings as it lays out, so a few dozen let it capture without
+// allocating; more would only hold memory (about 0.2 KB each).
+inline constexpr size_t kTextGlyphRunSpareLimit = 64u;
 struct TextLayoutCacheAccess final
 {
     // DrawHostText: the retained layout of `text` in `format` at `rect`'s size, created on a miss, or DrawText.
@@ -584,6 +588,10 @@ private:
                         D2D1_DRAW_TEXT_OPTIONS options) noexcept;
     // The absences of a completed region paint (BeginPaint, below): each place it painted over without drawing the string there.
     static void CountRegionAbsences(ControlHost& host) noexcept;
+    // W6.5: empties an entry's ink; captured runs are cleared and kept as a spare for the next capture (ControlHost::
+    // _textGlyphRunSpares, at most kTextGlyphRunSpareLimit), or freed beyond that bound.
+    static void ReleaseInk(ControlHost& host, ControlHost::RetainedTextLayout& entry) noexcept;
+    static void KeepSpare(ControlHost& host, std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs) noexcept;
 
 public:
     // A host paint: nested paints share the outer one's paint and generation. A whole paint starts a generation; a paint of a
@@ -633,8 +641,8 @@ public:
     [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
     // Of the live entries, those held as captured glyph runs, their layout released (W6.5).
     [[nodiscard]] static size_t GlyphRunEntries(const ControlHost& host) noexcept;
-    // The table's own storage: its entries, their heap strings and their captured glyph runs (DirectWrite keeps the layouts'
-    // storage).
+    // The table's own storage: its entries, their heap strings, their captured glyph runs and the spare run storage
+    // (DirectWrite keeps the layouts' storage).
     [[nodiscard]] static uint64_t ResidentBytes(const ControlHost& host) noexcept;
 };
 // Brackets one host paint of the tree (native render, embedded preparation).
