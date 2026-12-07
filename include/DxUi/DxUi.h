@@ -8950,8 +8950,9 @@ private:
     UINT _modifierState          = 0u;
     InputModality _inputModality = InputModality::Pointer;
     PointerDetails _pointerDetails{};
-    // W5.8: touch and pen contacts being tracked (allocated at the first contact), whether a primary contact's mouse message
-    // is being handled, and which capture a control's capture calls act on (every entry point sets the host's own).
+    // W5.8: touch and pen contacts being tracked (allocated at the first contact or mouse press), whether a primary contact's
+    // mouse message is being handled, and which capture a control's capture calls act on (every entry point sets the host's
+    // own).
     std::unique_ptr<PointerContacts, PointerContactsDeleter> _pointerContacts;
     enum class ContactDispatch : uint8_t
     {

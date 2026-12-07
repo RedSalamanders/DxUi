@@ -11547,7 +11547,7 @@ ControlHost::ContactRoute ControlHost::TrackPointerContact(
     if (event != ContactEvent::Down)
         return ContactRoute{contact->role, true, contact->generation}; // a pen coming into range: hover only
     // Each press decides the contact's role: primary when no other contact is pressed as primary and no mouse press holds the
-    // host's capture; a touch while a pen is in range is a resting hand.
+    // host's capture or is still held (W5.8 review 4); a touch while a pen is in range is a resting hand.
     ++table.pressSerial;
     // Each press is a contact of its own: a pen pressing again from its hover gets a new generation, so a slot key taken for an
     // earlier press never matches this one.
@@ -11565,7 +11565,7 @@ ControlHost::ContactRoute ControlHost::TrackPointerContact(
         penInRange = penInRange || (table.contacts[index].id != details.id && table.contacts[index].device == PointerDevice::Pen);
     if (details.device == PointerDevice::Touch && penInRange)
         contact->role = ContactRole::Rejected;
-    else if (table.PressedPrimary(details.id) || _capturedControl)
+    else if (table.PressedPrimary(details.id) || _capturedControl || table.mouseHeld)
         contact->role = ContactRole::Secondary;
     else
         contact->role = ContactRole::Primary;
@@ -11851,6 +11851,7 @@ void ControlHost::ResetPointerContacts(bool notify, const Control* alreadyTold) 
         return;
     // A reset also frees a mouse press that was consumed: its release may never come.
     _pointerContacts->mouseConsumed = false;
+    _pointerContacts->mouseHeld     = false;
     if (_pointerContacts->count == 0u)
         return;
     // Forget every contact first: a callback below cannot reach a contact being ended, and its capture calls act on nothing.

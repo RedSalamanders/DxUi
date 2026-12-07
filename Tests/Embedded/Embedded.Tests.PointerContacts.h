@@ -478,12 +478,27 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedMousePressInsideACon
     static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 150.0f}));
 }
 
+// Review 4, L4: a contact pressed while a mouse press a control took is still held (a middle press, which takes no capture)
+// is secondary, as when the mouse holds the capture: the mouse's release still reaches its control.
+__declspec(noinline) inline void TestPointerContactsEmbeddedContactDuringAHeldMousePressIsSecondary(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleDown, 40.0f, 150.0f, MK_MBUTTON}));
+    Check(scene.lowerLog.middleDown == 1u, "the mouse's middle press reaches the lower control");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a finger presses the upper control");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleUp, 40.0f, 150.0f}));
+    Check(scene.lowerLog.middleUp == 1u, "W5.8 review 4 L4: the held mouse press's release reaches its control though a finger went down meanwhile");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)), "the finger lifts");
+    Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "the finger's own press and lift reach its control");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedRefusedPenHoversAgainAfterItsLift(gpu);
     TestPointerContactsEmbeddedConsumedMousePressEndsAtACancelOrAReset(gpu);
     TestPointerContactsEmbeddedMousePressInsideAContactsHandlerTakesCapture(gpu);
+    TestPointerContactsEmbeddedContactDuringAHeldMousePressIsSecondary(gpu);
     TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
     TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);

@@ -1114,7 +1114,8 @@ void TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents()
 
     // The same with a touch contact.
     FakePointers fake;
-    const auto send = [&](UINT message, UINT32 id) { static_cast<void>(DeliverPointerMessageForTest(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0)); };
+    const auto send = [&](UINT message, UINT32 id)
+    { static_cast<void>(DeliverPointerMessageForTest(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0)); };
     reset();
     fake.Touch(1u, screen(40.0f, 20.0f), kTouchDown);
     send(WM_POINTERDOWN, 1u);
@@ -1779,5 +1780,22 @@ void TestPointerContactsDeadPrimaryContactFreesTheMouse()
     Require(scene.upperLog.captureLost == 1u, "W5.8 review 4 M3: the dead contact's control lost its capture once");
     Require(scene.SendOther(WM_LBUTTONUP, 0u, MAKELPARAM(60, 160)), "the mouse releases");
     Require(scene.lowerLog.up == 1u && scene.upperLog.captureLost == 1u, "the release reaches the lower control and nothing else happens");
+}
+
+// Review 4, L4: a contact pressed while a mouse press a control took is still held (a middle press, which takes no capture)
+// is secondary, as when the mouse holds the capture: the mouse's release still reaches its control.
+void TestPointerContactsContactDuringAHeldMousePressIsSecondary()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    Require(scene.SendOther(WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 160)), "the mouse's middle press reaches the lower control");
+    Require(scene.lowerLog.middleDown == 1u && scene.host.GetCapturedControl() == nullptr, "and takes no capture");
+    fake.Touch(1u, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses the upper control");
+    Require(scene.SendOther(WM_MBUTTONUP, 0u, MAKELPARAM(60, 160)), "the mouse releases its middle button");
+    Require(scene.lowerLog.middleUp == 1u, "W5.8 review 4 L4: the held mouse press's release reaches its control though a finger went down meanwhile");
+    fake.Touch(1u, POINT{50, 50}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the finger lifts");
+    Require(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "the finger's own press and lift reach its control");
 }
 #pragma warning(pop)

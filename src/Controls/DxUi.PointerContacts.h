@@ -102,6 +102,9 @@ struct ControlHost::PointerContacts
     // The mouse's press was consumed (W5.8, one pointer per control): the rest of that press (its moves, other buttons and
     // releases) is consumed until all its buttons are up.
     bool mouseConsumed = false;
+    // A mouse press is held (some button still down): a contact pressed meanwhile is secondary, as when the mouse holds the
+    // host's capture, so the mouse's release still reaches the control its press reached (a middle press takes no capture).
+    bool mouseHeld = false;
     // The pointer whose press the host's pending double click remembers (0: the mouse): a consumed press of another pointer
     // leaves it alone.
     uint32_t doubleClickOwnerId = 0u;
@@ -197,12 +200,15 @@ struct PointerContactAccess
     // Whether a mouse event (never a contact's own) is consumed before it reaches any control: while a contact is pressed as
     // primary the gesture is that contact's (the mouse's moves, presses and releases are consumed; the wheel is not asked),
     // and the rest of a mouse press that was consumed stays consumed until all its buttons are up (`buttonsHeld` carries
-    // the MK_ buttons still down after the event).
+    // the MK_ buttons still down after the event). A mouse press allocates the table, which records that it is held.
     [[nodiscard]] static bool ConsumeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept
     {
+        if (! host._pointerContacts && input == MouseInput::Down)
+            host._pointerContacts.reset(new (std::nothrow) ControlHost::PointerContacts());
         auto* const table = host._pointerContacts.get();
         if (! table)
             return false;
+        table->mouseHeld = input == MouseInput::Down || (table->mouseHeld && (buttonsHeld & Detail::kMouseButtonKeys) != 0u);
         if (table->mouseConsumed)
         {
             if (input != MouseInput::Down && (buttonsHeld & Detail::kMouseButtonKeys) == 0u)
@@ -231,6 +237,7 @@ struct PointerContactAccess
         if (! table)
             return false;
         table->mouseConsumed = false;
+        table->mouseHeld     = false;
         return table->PressedPrimary() != nullptr;
     }
     // A press refused because another pointer holds its control: a contact (`contactId`) is routed as rejected until it ends,
