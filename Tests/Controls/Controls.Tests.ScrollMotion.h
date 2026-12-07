@@ -32,3 +32,4 @@ void TestScrollFeelPanChainsToTheOuterPanelAtTheBound();
 void TestScrollFeelScrollerLeavingMidPanEndsThePan();
 void TestScrollFeelPanelHiddenInABounceRestsInItsRange();
 void TestScrollFeelSetModelDropsThePendingTap();
+void TestScrollFeelPanelReportsNoChangeThatChangedNothing();

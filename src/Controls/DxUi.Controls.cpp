@@ -11868,16 +11868,31 @@ void ScrollPanel::ClearChildren() noexcept
     Panel::ClearChildren();
 }
 
+namespace
+{
+// W5.7 re-review L-f: the offset the application last read when the panel was drawn at `drawnOffsetDip`. Content is drawn
+// past its range only through the scrolling feel, whose axis holds the range it was drawn in.
+[[nodiscard]] float PreviouslyReportedScrollOffset(float drawnOffsetDip, const Detail::ScrollFeel* feel) noexcept
+{
+    if (drawnOffsetDip < 0.0f)
+        return 0.0f;
+    if (feel && static_cast<double>(drawnOffsetDip) > feel->vertical.Maximum())
+        return static_cast<float>(feel->vertical.Maximum());
+    return drawnOffsetDip;
+}
+} // namespace
+
 void ScrollPanel::SetContentHeight(float heightDip) noexcept
 {
     if (! std::isfinite(heightDip))
     {
         return;
     }
-    const float previousOffset = _scrollOffsetDip;
-    const auto lifetime        = GetLifetimeToken();
+    const float previousOffset   = _scrollOffsetDip;
+    const float previousReported = PreviouslyReportedScrollOffset(previousOffset, _scrollFeel.get());
+    const auto lifetime          = GetLifetimeToken();
     if (Assign(_contentHeightDip, (std::max)(0.0f, heightDip), Affects::Paint, [this]() noexcept { ClampScrollOffset(); }) && ! lifetime.expired())
-        static_cast<void>(NotifyScrollChanged(previousOffset));
+        static_cast<void>(NotifyScrollChanged(previousOffset, GetScrollOffset() != previousReported));
 }
 
 void StackPanel::OnBoundsChanged() noexcept
@@ -11962,10 +11977,11 @@ void ScrollPanel::ScrollToTop() noexcept
 void ScrollPanel::OnBoundsChanged() noexcept
 {
     Panel::OnBoundsChanged();
-    const float previousOffset = _scrollOffsetDip;
+    const float previousOffset   = _scrollOffsetDip;
+    const float previousReported = PreviouslyReportedScrollOffset(previousOffset, _scrollFeel.get());
     ClampScrollOffset();
     if (_scrollOffsetDip != previousOffset)
-        static_cast<void>(NotifyScrollChanged(previousOffset));
+        static_cast<void>(NotifyScrollChanged(previousOffset, GetScrollOffset() != previousReported));
 }
 
 void ScrollPanel::SetScrollStepDip(float stepDip) noexcept

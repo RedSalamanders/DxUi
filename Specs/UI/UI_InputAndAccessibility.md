@@ -1417,8 +1417,9 @@ while such a press waits replays no tap at its release (the contact may still pa
   (`o = b * D / (c * (D - |b|))`), so the pan keeps its raw position: a reversal moves the content at once with no dead
   travel, and a pan that starts during a bounce continues from it. At the release an overscroll springs back to the edge
   with `SpringSpatial`. An overscroll is a displacement of the picture only: what the application reads is always inside
-  the range (`ScrollPanel::GetScrollOffset` and its scroll-changed callback, which is not called while only the overscroll
-  changes; `Grid::GetVisibleWorkMetrics`). Painting, hit testing, popup placement and accessibility bounds follow the
+  the range (`ScrollPanel::GetScrollOffset` and its scroll-changed callback, which is called only when the offset it
+  reports changes: not while only the overscroll changes, nor when a content height or a viewport resize only clamps an
+  overscroll; `Grid::GetVisibleWorkMetrics`). Painting, hit testing, popup placement and accessibility bounds follow the
   drawn content, and so does every anchor mapped out of a ScrollPanel (context menus, tooltips, caret, IME and
   text-service rectangles: `RenderEffectsAccess::ToHost` reads the drawn offset).
 - **Reduced motion.** A notch moves at once, a release stops where it is (no fling), a pan never overscrolls, and any motion

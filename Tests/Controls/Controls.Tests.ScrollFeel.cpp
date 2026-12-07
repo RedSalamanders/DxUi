@@ -378,6 +378,39 @@ void TestScrollFeelPanelReportsNoOverscroll()
     scene.TouchLift(fake, 14u);
 }
 
+// W5.7 re-review L-f: a ScrollPanel drawn overscrolled at its top reports offset 0; a content height or a viewport that
+// changes then clamps the drawn offset, but the reported offset was 0 and is 0, so the scroll-changed callback is not called.
+void TestScrollFeelPanelReportsNoChangeThatChangedNothing()
+{
+    PanScene scene(false);
+    FakePointers fake;
+    size_t calls = 0u;
+    scene.scroll->SetOnScrollChanged([&](float) { ++calls; });
+    scene.host.DebugSetAnimationClockForTest(50'000u);
+    const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
+    scene.TouchDrag(fake, 14u, POINT{100, 110}, {POINT{100, 120}, POINT{100, 180}}, 10'000u);
+    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) < -1.0f && calls == 0u, "the pan draws the content past the top and reports nothing");
+    scene.scroll->SetContentHeight(1'200.0f);
+    Require(scene.scroll->GetScrollOffset() == 0.0f && calls == 0u,
+            std::format("W5.7 re-review L-f: a content height changed while overscrolled reports no scroll change (offset {:.3f}, {} calls)",
+                        scene.scroll->GetScrollOffset(),
+                        calls)
+                .c_str());
+    fake.SetTimeMs(10'500u);
+    fake.Touch(14u, POINT{100, 195}, kTouchMove);
+    static_cast<void>(scene.Send(WM_POINTERUPDATE, 14u));
+    scene.lastPoint = POINT{100, 195};
+    scene.lastMs    = 10'500u;
+    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) < -1.0f, "a second pull draws the content past the top again");
+    scene.scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    Require(scene.scroll->GetScrollOffset() == 0.0f && calls == 0u,
+            std::format("W5.7 re-review L-f: a viewport resized while overscrolled reports no scroll change (offset {:.3f}, {} calls)",
+                        scene.scroll->GetScrollOffset(),
+                        calls)
+                .c_str());
+    scene.TouchLift(fake, 14u);
+}
+
 // W5.7 on W5.3: an anchor of a control inside a ScrollPanel is where the control is drawn, overscroll included. While a pan
 // pulls the content past the top, a Button's keyboard and pointer context-menu anchors move down with its picture, although
 // the offset the panel reports stays 0.
