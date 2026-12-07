@@ -3175,21 +3175,28 @@ void SemanticLinkActivation(bool embedded)
     RequireSucceeded(invoke->Invoke(), "read-only link delegates an activation intent");
     Require(calls == 1u && fixture.editor->GetSelection() == selection && fixture.controls->GetFocusControl() == focus,
             "external link activation neither edits source selection nor acquires focus");
+    std::optional<std::pair<Selection, float>> origin;
+    fixture.editor->SetOnHeadingLinkNavigated([&](Selection before, float scrollDip) { origin = std::pair{before, scrollDip}; });
     for (const auto name : {L"first", L"second"})
     {
         const auto link = std::ranges::find(document->Elements(), name, &SemanticElement::name);
         Require(link != document->Elements().end(), "local fragment link exists");
-        const auto index = static_cast<size_t>(link - document->Elements().begin());
+        const auto index  = static_cast<size_t>(link - document->Elements().begin());
+        const auto before = fixture.editor->GetSelection();
+        const auto scroll = fixture.editor->GetScrollInfo();
+        origin.reset();
         Require(fixture.editor->NavigateSemanticElement(*fixture.controls, document, index), "local heading fragment is navigable while read-only");
+        Require(origin && scroll && origin->first == before && origin->second == scroll->offsetDip, "local navigation publishes the exact origin once reached");
         const auto heading = name == std::wstring_view(L"first") ? source.find(L"Hello, World") : source.rfind(L"Hello, World");
         Require(fixture.editor->GetSelection() == Selection{heading, heading + 12u}, "duplicate heading fragments have deterministic distinct targets");
     }
     const auto bad       = std::ranges::find(document->Elements(), L"bad", &SemanticElement::name);
     const auto beforeBad = fixture.editor->GetSelection();
+    origin.reset();
     Require(bad != document->Elements().end() &&
                 ! fixture.editor->NavigateSemanticElement(*fixture.controls, document, static_cast<size_t>(bad - document->Elements().begin())) &&
                 fixture.editor->GetSelection() == beforeBad && calls == 1u && fixture.editor->GetText() == source && fixture.editor->Revision() == revision &&
-                ! fixture.editor->CanUndo(),
+                ! fixture.editor->CanUndo() && ! origin,
             "malformed fragments refuse atomically and every navigation preserves source, history and external callback count");
     fixture.editor->SetOnLinkActivated({});
     Require(invoke->Invoke() == UIA_E_ELEMENTNOTAVAILABLE, "removing the handler retires the old action provider");

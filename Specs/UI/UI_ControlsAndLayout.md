@@ -2756,6 +2756,18 @@ Native Ctrl+V uses this rectangle edit for tab-separated Unicode text at a
 collapsed caret in a current Rich table. File and bitmap paste retain their
 precedence. Other positions and the literal-paste command retain their own paste
 behavior.
+
+A drag across cells or Shift+click in the same table selects an inclusive
+rectangle. Shift+Up/Down extends by row. Shift+Left/Right extends an active
+rectangle by column or starts one on crossing a cell boundary. Cell identity
+comes from the acknowledged layout and includes empty and padded cells sharing
+source offsets. The editor paints the full cell frames, including wrapped rows.
+`GetTableCellRange` reports zero-based inclusive coordinates separately from the
+ordinary text selection. Escape clears the range and leaves the active cell caret.
+Ctrl+V or Ctrl+Shift+V over a range accepts plain TSV of the exact selected size.
+Delete or Backspace clears the contents through the same one-transaction planner.
+A rejected paste leaves the table, caret, range and history intact. Source edits,
+programmatic selection and changes to Source view retire the rectangle.
 Alt+Up/Down moves the selected physical line within its paragraph, or a whole
 adjacent sibling list item including nested contents, as one source transaction.
 Source mode moves physical lines directly. Selection follows its original text;
@@ -3558,12 +3570,15 @@ is one display-style native formula over the complete source fence; an unclosed
 fence or unsupported expression preserves its exact source with a diagnostic.
 Paired `$$` or `\[` / `\]` delimiters on their own logical lines own display
 math across intervening blank lines. An unclosed opener preserves the complete
-owned source with a diagnostic. Double-dollar text within a sentence is literal.
-The same RichMarkdown-only opener predicate MUST interrupt lazy quote/list
-continuation and a GFM table body. An opener has at most three indentation
-columns, then exactly `$$` or `\[` followed only by spaces/tabs. Missing container
-prefixes therefore end the preceding container before the display owner starts;
-table rows cannot consume its delimiter or mathematical body.
+owned source with a diagnostic. A complete logical line such as `$$x$$` also owns
+one display equation. It requires a nonblank body and exactly two dollars at each
+edge. The first unescaped closing pair must be followed only by spaces or tabs.
+Double-dollar text embedded in a sentence and same-line `\[x\]` stay literal.
+The same RichMarkdown-only display predicate MUST interrupt lazy quote/list
+continuation and a GFM table body. Both forms allow at most three indentation
+columns after the container prefix. Missing container prefixes end the preceding
+container before the display owner starts. A table cannot consume the delimiter
+or body as a row.
 The syntax snapshot represents these display owners as fenced-code leaves with
 the `$` or `[` marker respectively; semantic publication recognizes them as
 Math, and source editing addresses the complete leaf. Container termination
@@ -3914,6 +3929,10 @@ collision-resolved fragment slug and exact source/navigation ranges. Fragment re
 uses the same index as editor navigation. BuildHeadingTableOfContents generates bounded
 Markdown links with escaped labels and percent-encoded UTF-8 fragments without editing
 the document; a result exceeding the display-unit limit must return an explicit capacity refusal without publication.
+`SetOnHeadingLinkNavigated` reports the preceding selection and vertical scroll after
+a successful local heading-link navigation, including pointer and keyboard activation.
+It requires the selection and publication to remain current through callbacks. Consumers
+own storage and restoration of the origin when a document or its view changes.
 
 RichMarkdown admits a bounded presentation suffix immediately after a standalone
 image: `{width=48 height=40 align=center caption="Map overview"}`. Fields are

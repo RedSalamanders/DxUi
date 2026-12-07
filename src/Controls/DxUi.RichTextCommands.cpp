@@ -1663,7 +1663,7 @@ struct MarkdownCommandPlanner
     void Style(MarkdownTextStyle style);
     void Link(const MarkdownCommandRequest& request, bool remove);
     void Task();
-    void Table(const MarkdownCommandRequest& request);
+    void Table(const MarkdownCommandRequest& request, std::optional<MarkdownTablePasteExtent> selectedExtent);
     void MoveLine(bool up);
     void Renumber(const MarkdownCommandRequest& request);
     void Delete(std::span<const MarkdownRange> ranges);
@@ -3540,7 +3540,7 @@ void MarkdownCommandPlanner::Link(const MarkdownCommandRequest& request, bool re
     explicitSelection = true;
     plan._applicable  = true;
 }
-void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request)
+void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::optional<MarkdownTablePasteExtent> selectedExtent)
 {
     if (! IsCommandFeatureEnabled(*plan._syntax, request.command, MarkdownTextStyle::Strong, MarkdownListKind::None))
         return;
@@ -3795,7 +3795,8 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request)
         return;
     if (row == MarkdownNoNode)
         row = rows.front();
-    if (plan._before.Start() < nodes[row].block.source.first || plan._before.End() > nodes[row].block.source.last)
+    const auto selectionOwner = nodes[selectedExtent ? table : row].block.source;
+    if (plan._before.Start() < selectionOwner.first || plan._before.End() > selectionOwner.last)
         return;
     std::vector<std::size_t> cells(0u), rowCells(0u);
     for (const auto r : rows)
@@ -4075,6 +4076,11 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request)
                 if (! readDelimited(values))
                     return;
                 const auto width = values.front().size();
+                if (selectedExtent && (width != selectedExtent->columns || values.size() != selectedExtent->rows))
+                {
+                    failure = SourceResult::InvalidRange;
+                    return;
+                }
                 if (std::ranges::any_of(values, [width](const auto& fields) { return fields.size() != width; }))
                 {
                     failure = SourceResult::InvalidSource;
@@ -4601,12 +4607,13 @@ std::optional<Detail::FileReferenceContext> Detail::FileReferenceInsertionContex
     return result;
 }
 
-SourceResult TryBuildMarkdownCommand(const SourceSnapshot& source,
-                                     std::uint64_t revision,
-                                     std::shared_ptr<const MarkdownSyntax> syntax,
-                                     Selection selection,
-                                     const MarkdownCommandRequest& request,
-                                     std::optional<MarkdownCommandPlan>& output)
+static SourceResult TryBuildMarkdownCommandCore(const SourceSnapshot& source,
+                                                std::uint64_t revision,
+                                                std::shared_ptr<const MarkdownSyntax> syntax,
+                                                Selection selection,
+                                                const MarkdownCommandRequest& request,
+                                                std::optional<MarkdownCommandPlan>& output,
+                                                std::optional<Detail::MarkdownTablePasteExtent> selectedExtent)
 {
     Failure::Scope failureScope;
     if (request.text.size() > Document::MaximumUnits || request.destination.size() > Document::MaximumUnits || request.title.size() > Document::MaximumUnits)
@@ -4666,7 +4673,7 @@ SourceResult TryBuildMarkdownCommand(const SourceSnapshot& source,
         case MarkdownCommand::MoveTableRowUp:
         case MarkdownCommand::MoveTableRowDown:
         case MarkdownCommand::MoveTableColumnLeft:
-        case MarkdownCommand::MoveTableColumnRight: builder.Table(request); break;
+        case MarkdownCommand::MoveTableColumnRight: builder.Table(request, selectedExtent); break;
         default: return SourceResult::InvalidSource;
     }
     if (builder.failure != SourceResult::Success)
@@ -4677,6 +4684,31 @@ SourceResult TryBuildMarkdownCommand(const SourceSnapshot& source,
         return builder.failure;
     output = std::move(candidate);
     return SourceResult::Success;
+}
+SourceResult TryBuildMarkdownCommand(const SourceSnapshot& source,
+                                     std::uint64_t revision,
+                                     std::shared_ptr<const MarkdownSyntax> syntax,
+                                     Selection selection,
+                                     const MarkdownCommandRequest& request,
+                                     std::optional<MarkdownCommandPlan>& output)
+{
+    return TryBuildMarkdownCommandCore(source, revision, std::move(syntax), selection, request, output, std::nullopt);
+}
+SourceResult Detail::TryBuildSelectedTablePaste(const SourceSnapshot& source,
+                                                std::uint64_t revision,
+                                                std::shared_ptr<const MarkdownSyntax> syntax,
+                                                Selection selection,
+                                                std::size_t firstCell,
+                                                MarkdownTablePasteExtent extent,
+                                                std::wstring_view text,
+                                                std::optional<MarkdownCommandPlan>& output)
+{
+    MarkdownCommandRequest request;
+    request.command          = MarkdownCommand::SetTableCell;
+    request.targetCell       = firstCell;
+    request.tableInputFormat = MarkdownTableInputFormat::Tsv;
+    request.text             = text;
+    return TryBuildMarkdownCommandCore(source, revision, std::move(syntax), selection, request, output, extent);
 }
 MarkdownCommandPlan BuildMarkdownCommand(const SourceSnapshot& source,
                                          std::uint64_t revision,

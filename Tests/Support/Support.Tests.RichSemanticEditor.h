@@ -1795,6 +1795,35 @@ template <typename Prepare, typename Move, typename Key> void TitleTooltipContra
     Check(host.DebugGetPendingTooltipText().empty() && ! host.HasTooltip(), "retiring the editor clears its title tooltip");
 }
 #endif
+template <typename Prepare> void InlineBoundaryEraseContract(ControlHost& host, Prepare&& prepare)
+{
+    auto root    = std::make_unique<RichTextEditor>();
+    auto* editor = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(editor, false);
+
+    for (const auto& [open, close] : {std::pair{L"**", L"**"}, std::pair{L"`", L"`"}, std::pair{L"[", L"](#target)"}})
+        for (const UINT key : {static_cast<UINT>(VK_BACK), static_cast<UINT>(VK_DELETE)})
+        {
+            const auto prefix = std::wstring(L"Before ") + open;
+            const auto suffix = std::wstring(close) + L" after\r\n";
+            const auto source = prefix + L"ab" + suffix;
+            const auto caret  = prefix.size() + (key == VK_BACK ? 2u : 0u);
+            editor->SetText(source);
+            prepare();
+            editor->SetSelection({caret, caret});
+            const auto afterFirst = prefix + (key == VK_BACK ? L"a" : L"b") + suffix;
+            Check(editor->OnKeyDown(host, key, 0u) && editor->GetText() == afterFirst && ! editor->GetSemanticDocument(),
+                  "the first key erases one visible grapheme and leaves the next key pending");
+            Check(editor->OnKeyDown(host, key, 0u) && editor->GetText() == L"Before  after\r\n" && editor->GetSelection() == Selection{7u, 7u},
+                  "erasing the last visible grapheme before preparation also removes its owning inline delimiters");
+            Check(editor->Undo() && editor->GetText() == afterFirst && editor->Undo() && editor->GetText() == source &&
+                      editor->GetSelection() == Selection{caret, caret},
+                  "Undo restores the wrapper, each visible edit and the original caret");
+        }
+}
 template <typename Prepare> void NativeObjectSourceContract(ControlHost& host, Prepare&& prepare)
 {
     for (const std::wstring source : {L"Before $x_i^2+\\frac{1}{2}$ after.\r\n\r\n$$\r\n\\begin{bmatrix}a&b\\\\c&d\\end{bmatrix}\r\n$$\r\n",
@@ -1802,6 +1831,7 @@ template <typename Prepare> void NativeObjectSourceContract(ControlHost& host, P
                                       L"Before $a\\textcolor{blue}{+}b+\\fcolorbox{blue}{white}{hi}$ after.\r\n",
                                       L"$$\r\nx+1\\tag{Eq. 1}\r\n$$\r\n",
                                       L"$$\r\n\\tag*{A} x+1\r\n$$\r\n",
+                                      L"$$\\frac{1}{2}$$\r\n",
                                       L"```mermaid\nstateDiagram-v2\n[*] --> Ready\nReady --> Active : Begin\n```\n",
                                       L"```mermaid\nclassDiagram\nAnimal <|-- Bird\nBird : +fly()\n```\n",
                                       L"before ![fixture](image.png) after\n"})

@@ -260,4 +260,19 @@ MarkdownCommandPlan BuildMarkdownDeletion(const SourceSnapshot& source,
                                                     std::optional<MarkdownCommandPlan>& output);
 bool ApplyMarkdownCommand(Document& document, const MarkdownCommandPlan& plan);
 [[nodiscard]] SourceResult TryApplyMarkdownCommand(Document& document, const MarkdownCommandPlan& plan, bool& changed);
+namespace Detail
+{
+struct MarkdownTablePasteExtent
+{
+    std::size_t rows{}, columns{};
+};
+[[nodiscard]] SourceResult TryBuildSelectedTablePaste(const SourceSnapshot& source,
+                                                      std::uint64_t revision,
+                                                      std::shared_ptr<const MarkdownSyntax> syntax,
+                                                      Selection selection,
+                                                      std::size_t firstCell,
+                                                      MarkdownTablePasteExtent extent,
+                                                      std::wstring_view text,
+                                                      std::optional<MarkdownCommandPlan>& output);
+} // namespace Detail
 } // namespace DxUi::RichText

@@ -3668,6 +3668,11 @@ struct RichTextSourceHighlight
     bool current                                                   = false;
     bool operator==(const RichTextSourceHighlight&) const noexcept = default;
 };
+struct RichTextTableCellRange
+{
+    std::size_t table{}, firstRow{}, lastRow{}, firstColumn{}, lastColumn{};
+    bool operator==(const RichTextTableCellRange&) const = default;
+};
 struct RichTextLinkActivation
 {
     RichText::MarkdownRange source;
@@ -3872,6 +3877,8 @@ public:
     [[nodiscard]] RichText::SourceResult TrySetSelection(RichText::Selection selection);
     void SetSelection(RichText::Selection selection);
     [[nodiscard]] RichText::Selection GetSelection() const noexcept;
+    // Inclusive, zero-based bounds in the current semantic table. This is separate from the text selection.
+    [[nodiscard]] std::optional<RichTextTableCellRange> GetTableCellRange() const noexcept;
     // Logical source location, independent of visual line wrapping or footnote order.
     [[nodiscard]] std::optional<RichText::SourceLocation> GetSourceCaretLocation() const noexcept;
     [[nodiscard]] RichText::SourceResult TrySetViewMode(RichText::ViewMode mode);
@@ -3991,6 +3998,8 @@ public:
     // target and scrolls without editing history or acquiring keyboard focus.
     // Enabled read-only controls allow navigation; pending/composing ones do not.
     bool NavigateSemanticElement(ControlHost& host, const std::shared_ptr<const RichText::SemanticDocument>& expected, size_t element);
+    // On a successful local heading-link jump, report the selection and scroll offset from before the jump.
+    void SetOnHeadingLinkNavigated(std::function<void(RichText::Selection, float)> callback);
     // Ctrl+click/Ctrl+Enter/UIA request navigation. Local heading fragments
     // navigate inside the document; external destinations are delegated only.
     // The library never launches a browser, file, process or network operation.
@@ -4227,7 +4236,12 @@ private:
     void PublishScrollChanged() noexcept;
     void PublishSelectionChanged() noexcept;
     void MoveCaret(ControlHost& host, UINT key, bool extend, bool byWord);
+    bool ExtendTableCellRange(ControlHost& host, UINT key);
+    bool SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret);
+    bool ReplaceTableCellRange(std::wstring_view tsv);
+    bool ClearTableCellRange() noexcept;
     std::optional<bool> ErasePendingMarkdownHeading(ControlHost& host, RichText::Selection selection);
+    std::optional<bool> ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards);
     bool Erase(ControlHost& host, bool backwards, bool byWord, bool coalesceHistory = false);
     [[nodiscard]] size_t HitSource(ControlHost& host, D2D1_POINT_2F point) const;
     [[nodiscard]] std::optional<RichText::MarkdownRange> CaretLinkDisplayRange() const noexcept;

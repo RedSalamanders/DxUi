@@ -1,0 +1,1 @@
+- Remove emptied inline wrappers during repeated Backspace or Delete before layout catches up, and let hosts remember the selection and scroll from a successful heading-link jump.

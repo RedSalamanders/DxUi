@@ -520,12 +520,50 @@ inline void ListsAndHeadings()
                           displayCloserSyntax->SliceInBlock(owner->block.content) == L"x\n",
                       "own-line display delimiters retain the complete closed source envelope and exact body");
             }
-            for (const auto source : {std::wstring_view(L"\\[x\\]"), std::wstring_view(L"$$x$$")})
+            const auto isDisplayFence = [](const auto& node)
+            { return node.block.kind == MarkdownBlockKind::FencedCode && (node.block.fenceMarker == L'$' || node.block.fenceMarker == L'['); };
+            for (const auto& [source, body] : {std::pair{L"$$x$$", L"x"},
+                                               std::pair{L"   $$ x + 1 $$ \t\r\n", L" x + 1 "},
+                                               std::pair{L"> $$x$$\n", L"x"},
+                                               std::pair{L"- $$x$$\n", L"x"},
+                                               std::pair{LR"($$\text{\$10}$$)", LR"(\text{\$10})"}})
+            {
+                Document sameLine{std::wstring(source)};
+                const auto syntax = Parse(sameLine, profile);
+                const auto owner  = std::ranges::find_if(syntax->Nodes(), isDisplayFence);
+                Check(owner != syntax->Nodes().end() && owner->block.closed && owner->block.source == MarkdownRange{0u, std::wstring_view(source).size()} &&
+                          syntax->SliceInBlock(owner->block.content) == body,
+                      "same-line display retains the entire source range and exactly its delimited body");
+            }
+            Document adjacentDisplay(L"$$x$$\r\n$$y$$\n\n| X |\n| --- |\n| 1 |\n$$z$$\n");
+            const auto adjacentSyntax = Parse(adjacentDisplay, profile);
+            Check(std::ranges::count_if(adjacentSyntax->Nodes(), isDisplayFence) == 3 &&
+                      std::ranges::count_if(adjacentSyntax->Nodes(), [](const auto& node) { return node.block.kind == MarkdownBlockKind::Table; }) == 1,
+                  "adjacent display lines stay separate and a standalone display ends table rows");
+            for (const auto* source : {L"\\[x\\]",
+                                       L"$$x$$ after",
+                                       L"before $$x$$",
+                                       L"$$x$$ and $$y$$",
+                                       L"$$x\\$$",
+                                       L"\\$\\$x$$",
+                                       L"$$  $$",
+                                       L"$$$$",
+                                       L"$$x$$$",
+                                       L"    $$x$$",
+                                       L"`$$x$$`",
+                                       L"```\n$$x$$\n```"})
             {
                 Document inlineDisplay{std::wstring(source)};
                 const auto syntax = Parse(inlineDisplay, profile);
-                Check(std::ranges::none_of(syntax->Inlines(), [](const auto& node) { return node.kind == MarkdownInlineKind::Math; }),
-                      "display delimiters sharing a content line do not become inline math");
+                Check(std::ranges::none_of(syntax->Nodes(), isDisplayFence) &&
+                          std::ranges::none_of(syntax->Inlines(), [](const auto& node) { return node.kind == MarkdownInlineKind::Math; }),
+                      "prose, fully escaped openers, code, blank bodies and a trailing dollar stay literal");
+            }
+            for (const auto* source : {L"\\$$x$$", L"$$$x$$"})
+            {
+                Document prefix{std::wstring(source)};
+                const auto syntax = Parse(prefix, profile);
+                Check(std::ranges::none_of(syntax->Nodes(), isDisplayFence), "partially escaped and extended openers cannot own the logical line as a display");
             }
             for (const auto length : {std::size_t{1u}, MathMaximumSourceUnits + 1u})
             {

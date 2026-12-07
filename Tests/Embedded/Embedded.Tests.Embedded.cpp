@@ -2728,6 +2728,8 @@ __declspec(noinline) static int RunFunctionalTests()
                 view.Controls(), [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded image work metric"); });
             RichSemanticEditorTests::NativeObjectSourceContract(view.Controls(),
                                                                 [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "shared embedded object contract"); });
+            RichSemanticEditorTests::InlineBoundaryEraseContract(view.Controls(),
+                                                                 [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded inline boundary"); });
             RichSemanticEditorTests::PendingSourceWindowTransport(view.Controls());
             RichSemanticEditorTests::PendingRichSourceWindowTransport(view.Controls());
             RichSemanticEditorTests::UrlOnSelectionPaste(view.Controls(), [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "URL paste"); });
