@@ -245,6 +245,107 @@ __declspec(noinline) inline void TestFx5GlyphRunSteadyFramesAllocateNothingMore(
     std::cout << "PASS FX5 glyph-run steady frames\n";
 }
 
+// A list scrolled one row a frame: each whole frame draws one new string, through DrawHostText, and its end releases the
+// string that left.
+class ScrollingRows final : public DxUi::Control
+{
+public:
+    static constexpr size_t kRows = 12u;
+    size_t first                  = 0u;
+
+    ScrollingRows()                                = default;
+    ScrollingRows(const ScrollingRows&)            = delete;
+    ScrollingRows& operator=(const ScrollingRows&) = delete;
+    ScrollingRows(ScrollingRows&&)                 = delete;
+    ScrollingRows& operator=(ScrollingRows&&)      = delete;
+    ~ScrollingRows() override                      = default;
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc    = host.GetDeviceContext();
+        auto* const brush               = host.GetSolidBrush(host.GetTheme().text);
+        IDWriteTextFormat* const format = host.GetTextFormat(DxUi::FontRole::Body);
+        if (! dc || ! brush || ! format)
+            return;
+        std::array<wchar_t, 64> buffer{};
+        for (size_t row = 0u; row < kRows; ++row)
+        {
+            const int length = swprintf_s(buffer.data(), buffer.size(), L"Scrolled row %zu of the list", first + row);
+            if (length <= 0)
+                return;
+            const float top = static_cast<float>(row) * 20.0f;
+            DxUi::DrawHostText(host,
+                               dc,
+                               std::wstring_view(buffer.data(), static_cast<size_t>(length)),
+                               format,
+                               D2D1::RectF(4.0f, top, 300.0f, top + 18.0f),
+                               brush,
+                               DxUi::kTextDrawOptions);
+        }
+    }
+};
+
+// W6.5: the C++ allocations of a scroll step's preparation (the W0.1 instrument): one string laid out and one released per frame.
+// Held as glyph runs, the new string's runs reuse the storage of a released entry, so the step allocates no more than with
+// every string held as its layout.
+__declspec(noinline) inline void TestScrollStepGlyphRunsAllocateNothingMore(GraphicsFixture& gpu)
+{
+    const bool switchBefore = DxUi::Detail::TextGlyphRunsEnabled();
+    const auto restore      = wil::scope_exit([switchBefore] { DxUi::Detail::SetTextGlyphRunsEnabledForTest(switchBefore); });
+    struct Steps
+    {
+        size_t allocations = 0u; // the largest of the measured steps
+        uint64_t misses    = 0u;
+        uint64_t captures  = 0u;
+        uint64_t runDraws  = 0u;
+    };
+    constexpr size_t kSettlingSteps = 4u, kMeasuredSteps = 12u;
+    const auto measure = [&](bool glyphRuns)
+    {
+        DxUi::Detail::SetTextGlyphRunsEnabledForTest(glyphRuns);
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "scroll step graphics device");
+        DxUi::EmbeddedHost view;
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "scroll step view");
+        auto owner          = std::make_unique<ScrollingRows>();
+        ScrollingRows& rows = *owner;
+        view.Controls().SetRoot(std::move(owner));
+        Steps steps;
+        for (size_t step = 0u; step < kSettlingSteps + kMeasuredSteps; ++step)
+        {
+            ++rows.first;
+            view.Controls().Invalidate();
+            const DxUi::Detail::WorkCounterScope scope;
+            allocations            = 0u;
+            countAllocations       = true;
+            const HRESULT prepared = view.Prepare(320u, 260u);
+            countAllocations       = false;
+            const size_t counted   = allocations;
+            Hr(prepared, "scroll step preparation");
+            gpu.Bind();
+            Hr(view.Composite(gpu.context.get(), gpu.Viewport()), "scroll step composition");
+            if (step < kSettlingSteps)
+                continue;
+            const DxUi::Detail::WorkCounters work = scope.Delta();
+            steps.allocations                     = (std::max)(steps.allocations, counted);
+            steps.misses += work.text.textLayoutCacheMisses;
+            steps.captures += work.text.textGlyphRunCaptures;
+            steps.runDraws += work.text.textGlyphRunDraws;
+        }
+        view.Detach();
+        return steps;
+    };
+    const Steps layouts = measure(false);
+    const Steps runs    = measure(true);
+    std::cout << "  Scroll step (one string in, one out, " << kMeasuredSteps << " steps): largest C++ allocations per preparation " << layouts.allocations
+              << " with layouts, " << runs.allocations << " with glyph runs; " << runs.captures << " captures, " << runs.runDraws << " run draws\n";
+    Check(layouts.misses == kMeasuredSteps && runs.misses == kMeasuredSteps, "each scroll step lays out one new string");
+    Check(runs.captures == kMeasuredSteps && runs.runDraws == kMeasuredSteps * ScrollingRows::kRows,
+          "each scroll step captures its new string and draws every row from runs");
+    Check(runs.allocations <= layouts.allocations, "a scroll step's capture reuses released run storage: no C++ allocation beyond the layouts' (W0.1)");
+    std::cout << "PASS scroll step glyph runs\n";
+}
+
 __declspec(noinline) inline void TestLabelMeasureAllocatesNothing(GraphicsFixture& gpu)
 {
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
@@ -419,6 +520,7 @@ inline void Run(GraphicsFixture& gpu)
 {
     TestFx5RetainedTextLayoutGate();
     TestFx5GlyphRunSteadyFramesAllocateNothingMore();
+    TestScrollStepGlyphRunsAllocateNothingMore(gpu);
     TestLabelMeasureAllocatesNothing(gpu);
 }
 } // namespace RetainedTextLayoutTests

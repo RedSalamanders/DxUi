@@ -45,7 +45,8 @@ struct CellGlyphRun
 
 // The runs of one cell: the first inline (most cells have one), any others in `more`, and every run's glyph data in one
 // byte vector, so a cell holds at most two heap blocks besides this object. Clear releases the font faces and keeps the
-// storage, so a released entry's next value captures without allocating.
+// storage, so a released entry's next value captures without allocating; the Grid and the host's text table keep the
+// storage of released entries as bounded spares for their next captures.
 struct CellGlyphRuns
 {
     CellGlyphRun first;
@@ -276,8 +277,8 @@ private:
 }
 
 // How the draw snaps a run's baseline and clips to the layout's box. The defaults reproduce DrawTextLayout with
-// D2D1_DRAW_TEXT_OPTIONS_CLIP exactly (W9.4 receipt): DirectWrite's draw of a layout rounds the baseline's y to whole
-// device pixels through the transform and the DPI, leaving x unsnapped, and the CLIP option is a per-primitive
+// D2D1_DRAW_TEXT_OPTIONS_CLIP exactly (W9.4 receipt): DirectWrite's draw of a layout rounds the baseline's y through the
+// transform and the DPI (SnapCellGlyphRunAxis), leaving x unsnapped, and the CLIP option is a per-primitive
 // (antialiased) axis-aligned clip of the box. The other forms are kept for the pixel comparison tests only.
 enum class CellGlyphRunSnap : uint8_t
 {
@@ -297,11 +298,18 @@ struct CellGlyphRunDrawOptions
     CellGlyphRunClip clip = CellGlyphRunClip::PerPrimitive;
 };
 
-// Rounds a DIP coordinate to the device pixel grid along one axis of an axis-aligned transform.
+// Rounds a DIP coordinate along one axis of an axis-aligned transform as DirectWrite's draw of a layout into Direct2D does.
+// Direct2D reports the world transform and the DPI as pixels per DIP, and DirectWrite scales the coordinate by both but adds
+// the transform's translation unscaled: it rounds dip * scale * pixelsPerDip + translation. Where the translation is not a
+// whole number of DIPs at a DPI above 96, that differs from rounding the device position (dip * scale + translation) *
+// pixelsPerDip, and so does the baseline (W6.5 fix round; measured with a snapping renderer and by the host's pixel tests).
+// The arithmetic is float, as DirectWrite's, but DirectWrite's order of operations is not known: about a million DIPs from the
+// origin under a scale, where one float step is a tenth of a pixel, the baseline can differ from DirectWrite's in its last
+// bits and the glyphs then rasterize a subpixel apart (Core_PerformanceAndResources.md, "Retained text glyph runs").
 [[nodiscard]] inline float SnapCellGlyphRunAxis(float dip, float scale, float translation, float pixelsPerDip) noexcept
 {
-    const float device = (dip * scale + translation) * pixelsPerDip;
-    return ((std::floor(device + 0.5f) / pixelsPerDip) - translation) / scale;
+    const float toPixels = scale * pixelsPerDip;
+    return (std::floor(dip * toPixels + translation + 0.5f) - translation) / toPixels;
 }
 
 // Draws the runs with their layout's origin at `origin`. false (nothing drawn): the transform is not axis-aligned, which

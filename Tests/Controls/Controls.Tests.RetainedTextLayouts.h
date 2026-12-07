@@ -11,6 +11,16 @@ void TestRetainedTextLayoutsDrawWhatDrawTextDraws();
 // DrawText and to the table's layouts; a colour emoji, two lines and a trimming sign are refused and keep their layouts; a
 // rotated or mirrored first draw is not captured; an entry held as runs drawn under a rotation rebuilds its layout once.
 void TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws();
+// W6.5: one host, one entry held as runs drawn again under another draw state, each frame byte-identical (WARP) to DrawTextLayout
+// in that state and its counters proving which path drew: captured at the identity and drawn under scales 1.25 and 2 and a
+// fractional translation the transform carries, and the reverse; captured at 96 DPI and drawn at 144 and 192 DPI (the table is
+// kept across the DPI change); another brush colour and opacity; NO_SNAP and a mirror (the layout rebuilt once, then kept).
+void TestRetainedTextGlyphRunsKeepDrawingAcrossDrawStates();
+// W6.5: the same comparison with the box 10,000, 100,000 and 1,000,000 DIP down and the transform scrolling it back (as a
+// scrolled list draws), at the identity and under scale 1.25, at 96, 144 and 192 DPI: created there, and scrolled there. Every
+// frame exact but those a million DIPs out under the scale, which are reported (the baseline's float arithmetic matches
+// DirectWrite's pixel there but not always its last bits).
+void TestRetainedTextGlyphRunsDrawFarFromTheOrigin();
 void TestRetainedTextLayoutsKeyBoundAndLifetime();
 void TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint();
 // W9.5: a region paint releases the strings it painted over and did not draw, on the embedded host and on a window host (WARP):

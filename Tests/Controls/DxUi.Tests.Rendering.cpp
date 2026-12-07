@@ -3304,6 +3304,8 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestTextRenderingRetainedLayoutsKeepComplexUiPixels);
     DXUI_RUN_TEST(TestRetainedTextLayoutsDrawWhatDrawTextDraws);
     DXUI_RUN_TEST(TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws);
+    DXUI_RUN_TEST(TestRetainedTextGlyphRunsKeepDrawingAcrossDrawStates);
+    DXUI_RUN_TEST(TestRetainedTextGlyphRunsDrawFarFromTheOrigin);
     DXUI_RUN_TEST(TestRetainedTextLayoutsKeyBoundAndLifetime);
     DXUI_RUN_TEST(TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint);
     DXUI_RUN_TEST(TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion);

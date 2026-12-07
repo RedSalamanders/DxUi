@@ -773,6 +773,377 @@ void TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws()
     }
 }
 
+// ---- W6.5: one entry held as runs, drawn again under another draw state ----------------------------------------------------
+namespace
+{
+// A draw state of the state sheet: a transform in each cell's own coordinates (about the cell's origin), a scroll (the box moved
+// down by `scrollY` DIPs and the transform moving it back up, as a scrolled list draws), the brush's colour and opacity, and the
+// draw options.
+struct InkState
+{
+    std::string_view name;
+    D2D1_MATRIX_3X2_F cellTransform = D2D1::Matrix3x2F::Identity();
+    float scrollY                   = 0.0f;
+    D2D1_COLOR_F colour             = D2D1::ColorF(0.05f, 0.07f, 0.11f, 1.0f);
+    float opacity                   = 1.0f;
+    D2D1_DRAW_TEXT_OPTIONS options  = kTextDrawOptions;
+};
+
+constexpr float kStateCellWidthDip  = 260.0f;
+constexpr float kStateCellHeightDip = 72.0f;
+constexpr size_t kStateColumns      = 2u;
+constexpr size_t kStateRows         = 5u;
+// The largest view (192 DPI): every DPI draws into the same pixels, so one host keeps its table across a DPI change.
+constexpr UINT kStateWidthPx  = static_cast<UINT>(kStateCellWidthDip * kStateColumns * 2.0f);
+constexpr UINT kStateHeightPx = static_cast<UINT>(kStateCellHeightDip * kStateRows * 2.0f);
+
+// Each script of the gate twice: in a box it fits and in one it overflows, each its own key (every width differs).
+struct StateCase
+{
+    RunScript script;
+    DWRITE_TEXT_ALIGNMENT alignment;
+    D2D1_RECT_F box; // relative to the cell origin
+};
+
+std::vector<StateCase> BuildStateCases()
+{
+    std::vector<StateCase> cases;
+    float unique = 0.0f;
+    for (const RunScript& script : kRunScripts)
+        for (const float boxWidth : {110.0f, 46.0f})
+        {
+            const float left     = 7.0f + 0.37f * unique - std::floor(0.37f * unique);
+            const float top      = 9.0f + 0.61f * unique - std::floor(0.61f * unique);
+            const float width    = boxWidth + 0.125f * unique;
+            const auto alignment = kAlignments[static_cast<size_t>(unique) % kAlignments.size()];
+            unique += 1.0f;
+            cases.push_back(StateCase{script, alignment, D2D1::RectF(left, top, left + width, top + 22.0f)});
+        }
+    return cases;
+}
+
+class StateSheet final : public Control
+{
+public:
+    StateSheet()                             = default;
+    StateSheet(const StateSheet&)            = delete;
+    StateSheet& operator=(const StateSheet&) = delete;
+    StateSheet(StateSheet&&)                 = delete;
+    StateSheet& operator=(StateSheet&&)      = delete;
+    ~StateSheet() override                   = default;
+
+    std::span<const StateCase> cases;
+    InkState state;
+
+    void Paint(ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        wil::com_ptr<ID2D1SolidColorBrush> brush;
+        if (FAILED(dc->CreateSolidColorBrush(state.colour, D2D1::BrushProperties(state.opacity), brush.put())))
+            return;
+        for (size_t index = 0u; index < cases.size() && index < kStateColumns * kStateRows; ++index)
+        {
+            const StateCase& value = cases[index];
+            const float left       = static_cast<float>(index % kStateColumns) * kStateCellWidthDip;
+            const float top        = static_cast<float>(index / kStateColumns) * kStateCellHeightDip;
+            const D2D1_RECT_F cell = D2D1::RectF(left, top, left + kStateCellWidthDip, top + kStateCellHeightDip);
+            // By origin and size: the box keeps its size (the entry's key) however far it is scrolled.
+            const D2D1_POINT_2F origin = D2D1::Point2F(left + value.box.left, top + state.scrollY + value.box.top);
+            const D2D1_SIZE_F size     = D2D1::SizeF(value.box.right - value.box.left, value.box.bottom - value.box.top);
+            auto* const format =
+                host.GetTextFormat(FontRole::Body, value.alignment, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(value.script.flow));
+            dc->PushAxisAlignedClip(cell, D2D1_ANTIALIAS_MODE_ALIASED);
+            D2D1_MATRIX_3X2_F previous{};
+            dc->GetTransform(&previous);
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -state.scrollY) * D2D1::Matrix3x2F::Translation(-left, -top) * state.cellTransform *
+                             D2D1::Matrix3x2F::Translation(left, top) * previous);
+            if (format)
+                DrawHostText(host, dc, value.script.text, format, origin, size, brush.get(), state.options);
+            dc->SetTransform(previous);
+            dc->PopAxisAlignedClip();
+        }
+    }
+};
+
+// One embedded host on WARP whose view keeps its pixels at every DPI, with the state sheet as its root.
+struct StateScene
+{
+    GraphicsFixture gpu;
+    EmbeddedHost view;
+    StateSheet* sheet = nullptr;
+    std::vector<StateCase> cases;
+
+    StateScene()
+    {
+        cases      = BuildStateCases();
+        gpu.width  = kStateWidthPx;
+        gpu.height = kStateHeightPx;
+        RequireSucceeded(gpu.Create(), "state sheet WARP device");
+        std::shared_ptr<GraphicsDevice> graphics;
+        RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), graphics), "state sheet graphics device");
+        RequireSucceeded(view.Attach(std::move(graphics), StoppedTestClock()), "state sheet view attaches");
+        auto theme          = MakeDefaultThemePalette(true);
+        theme.reducedMotion = true;
+        view.Controls().SetTheme(theme);
+        auto owner   = std::make_unique<StateSheet>();
+        sheet        = owner.get();
+        sheet->cases = cases;
+        view.Controls().SetRoot(std::move(owner));
+    }
+    StateScene(const StateScene&)            = delete;
+    StateScene& operator=(const StateScene&) = delete;
+    StateScene(StateScene&&)                 = delete;
+    StateScene& operator=(StateScene&&)      = delete;
+    ~StateScene()
+    {
+        view.Detach();
+    }
+
+    std::vector<uint8_t> Frame(const InkState& state, float dpi, Detail::WorkCounters& work)
+    {
+        sheet->state = state;
+        view.MarkDirty();
+        {
+            const Detail::WorkCounterScope scope;
+            RequireSucceeded(view.Prepare(kStateWidthPx, kStateHeightPx, dpi), "state sheet preparation");
+            work = scope.Delta();
+        }
+        gpu.Bind();
+        RequireSucceeded(view.Composite(gpu.context.get(), gpu.Viewport()), "state sheet composition");
+        std::vector<uint8_t> pixels;
+        RequireSucceeded(gpu.Read(pixels), "state sheet readback");
+        return pixels;
+    }
+    // A frame through DrawText: it leaves the table empty.
+    void Empty(float dpi)
+    {
+        Detail::WorkCounters work{};
+        view.Controls().DebugSetTextLayoutCacheEnabledForTest(false);
+        static_cast<void>(Frame(InkState{}, dpi, work));
+        view.Controls().DebugSetTextLayoutCacheEnabledForTest(true);
+        Require(view.Controls().DebugGetTextLayoutCacheEntries() == 0u, "a frame through DrawText leaves the table empty");
+    }
+    // What DrawTextLayout draws in `state`: every string laid out fresh and held as its layout.
+    std::vector<uint8_t> Reference(const InkState& state, float dpi)
+    {
+        Empty(dpi);
+        Detail::SetTextGlyphRunsEnabledForTest(false);
+        Detail::WorkCounters work{};
+        std::vector<uint8_t> pixels = Frame(state, dpi, work);
+        Detail::SetTextGlyphRunsEnabledForTest(true);
+        Require(work.text.textLayoutCacheMisses == cases.size() && work.text.textGlyphRunDraws == 0u && work.text.textGlyphRunCaptures == 0u,
+                "the reference draws every string with its layout");
+        Empty(dpi);
+        return pixels;
+    }
+};
+
+size_t DifferingPixels(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) noexcept
+{
+    size_t count = 0u;
+    for (size_t offset = 0u; offset + 4u <= a.size() && offset + 4u <= b.size(); offset += 4u)
+        if (std::memcmp(a.data() + offset, b.data() + offset, 4u) != 0)
+            ++count;
+    return count + (a.size() != b.size() ? 1u : 0u);
+}
+
+// How the frame of a step must have drawn its strings.
+enum class StepPath : uint8_t
+{
+    Captured,  // every string missed, was laid out once, captured and drawn from runs
+    Runs,      // every string hit and drew from its runs
+    Rebuilt,   // every string hit, had its layout rebuilt once and drew it
+    KeptLayout // every string hit and drew the layout rebuilt before
+};
+
+[[nodiscard]] const char* NameOf(StepPath path) noexcept
+{
+    switch (path)
+    {
+        case StepPath::Captured: return "captured";
+        case StepPath::Runs: return "runs";
+        case StepPath::Rebuilt: return "rebuilt";
+        case StepPath::KeptLayout: return "kept layout";
+    }
+    return "?";
+}
+
+struct StateStep
+{
+    InkState state;
+    float dpi;
+    StepPath path;
+};
+
+struct StateTotals
+{
+    size_t comparisons = 0u;
+    size_t differing   = 0u;
+};
+
+// Draws `steps` in order on one host, starting from an empty table, and compares each frame with DrawTextLayout's drawing of the
+// same state at the same DPI; the counters prove which path drew.
+void RunStateSequence(StateScene& scene, std::string_view sequence, std::span<const StateStep> steps, StateTotals& totals)
+{
+    std::vector<std::vector<uint8_t>> references;
+    for (const StateStep& step : steps)
+        references.push_back(scene.Reference(step.state, step.dpi));
+    scene.Empty(steps.front().dpi);
+    const size_t count = scene.cases.size();
+    for (size_t index = 0u; index < steps.size(); ++index)
+    {
+        const StateStep& step = steps[index];
+        Detail::WorkCounters work{};
+        const std::vector<uint8_t> pixels = scene.Frame(step.state, step.dpi, work);
+        const auto& text                  = work.text;
+        const uint64_t created            = work.resources.textLayout.created;
+        bool pathHeld                     = false;
+        switch (step.path)
+        {
+            case StepPath::Captured:
+                pathHeld = text.textLayoutCacheMisses == count && text.textGlyphRunCaptures == count && text.textGlyphRunRefusals == 0u &&
+                           text.textGlyphRunDraws == count && text.textGlyphRunRebuilds == 0u && created == count;
+                break;
+            case StepPath::Runs:
+                pathHeld = text.textLayoutCacheHits == count && text.textGlyphRunDraws == count && text.textGlyphRunCaptures == 0u &&
+                           text.textGlyphRunRebuilds == 0u && created == 0u;
+                break;
+            case StepPath::Rebuilt:
+                pathHeld = text.textLayoutCacheHits == count && text.textGlyphRunDraws == 0u && text.textGlyphRunCaptures == 0u &&
+                           text.textGlyphRunRebuilds == count && created == count;
+                break;
+            case StepPath::KeptLayout:
+                pathHeld = text.textLayoutCacheHits == count && text.textGlyphRunDraws == 0u && text.textGlyphRunCaptures == 0u &&
+                           text.textGlyphRunRebuilds == 0u && created == 0u;
+                break;
+        }
+        const size_t differing = DifferingPixels(references[index], pixels);
+        std::cerr << std::format("    [W6.5] {}: step {} ({}, {} DPI, {}): {} differing pixels against DrawTextLayout; hits {}, misses {}, captures {}, "
+                                 "run draws {}, rebuilds {}, layouts created {}\n",
+                                 sequence,
+                                 index,
+                                 step.state.name,
+                                 step.dpi,
+                                 NameOf(step.path),
+                                 differing,
+                                 text.textLayoutCacheHits,
+                                 text.textLayoutCacheMisses,
+                                 text.textGlyphRunCaptures,
+                                 text.textGlyphRunDraws,
+                                 text.textGlyphRunRebuilds,
+                                 created);
+        Require(pathHeld, "each step draws its strings through the path it names");
+        ++totals.comparisons;
+        totals.differing += differing;
+    }
+}
+
+const InkState kIdentityState{"identity"};
+} // namespace
+
+void TestRetainedTextGlyphRunsKeepDrawingAcrossDrawStates()
+{
+    const bool switchBefore = Detail::TextGlyphRunsEnabled();
+    const auto restore      = wil::scope_exit([switchBefore] { Detail::SetTextGlyphRunsEnabledForTest(switchBefore); });
+    Detail::SetTextGlyphRunsEnabledForTest(true);
+    StateScene scene;
+    const InkState scale125{"scale 1.25", D2D1::Matrix3x2F::Scale(1.25f, 1.25f)};
+    const InkState scale2{"scale 2", D2D1::Matrix3x2F::Scale(2.0f, 2.0f)};
+    const InkState fractional{"translation 0.37, 0.61 by the transform", D2D1::Matrix3x2F::Translation(0.37f, 0.61f)};
+    const InkState fractionalScaled{"scale 1.25 and translation 0.3, 0.45", D2D1::Matrix3x2F::Scale(1.25f, 1.25f) * D2D1::Matrix3x2F::Translation(0.3f, 0.45f)};
+    InkState otherColour{"another colour"};
+    otherColour.colour = D2D1::ColorF(0.75f, 0.12f, 0.31f, 1.0f);
+    InkState otherOpacity{"opacity 0.45"};
+    otherOpacity.opacity = 0.45f;
+    InkState noSnap{"NO_SNAP"};
+    noSnap.options = static_cast<D2D1_DRAW_TEXT_OPTIONS>(kTextDrawOptions | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+    const InkState mirrored{"mirrored", D2D1::Matrix3x2F::Scale(-1.0f, 1.0f, D2D1::Point2F(kStateCellWidthDip * 0.5f, 0.0f))};
+
+    StateTotals totals;
+    for (const float dpi : {96.0f, 144.0f, 192.0f})
+    {
+        // a. Captured at the identity, drawn under scales and a fractional translation the transform carries; and the reverse.
+        const std::array identityThenScaled{StateStep{kIdentityState, dpi, StepPath::Captured},
+                                            StateStep{scale125, dpi, StepPath::Runs},
+                                            StateStep{scale2, dpi, StepPath::Runs},
+                                            StateStep{fractional, dpi, StepPath::Runs},
+                                            StateStep{fractionalScaled, dpi, StepPath::Runs},
+                                            StateStep{kIdentityState, dpi, StepPath::Runs}};
+        RunStateSequence(scene, std::format("a. identity, then scaled and translated ({} DPI)", dpi), identityThenScaled, totals);
+        const std::array scaledThenIdentity{StateStep{scale125, dpi, StepPath::Captured}, StateStep{kIdentityState, dpi, StepPath::Runs}};
+        RunStateSequence(scene, std::format("a. scale 1.25, then identity ({} DPI)", dpi), scaledThenIdentity, totals);
+        const std::array scale2ThenFractional{StateStep{scale2, dpi, StepPath::Captured}, StateStep{fractional, dpi, StepPath::Runs}};
+        RunStateSequence(scene, std::format("a. scale 2, then translated ({} DPI)", dpi), scale2ThenFractional, totals);
+        // c. Another brush colour, another opacity.
+        const std::array brushes{
+            StateStep{kIdentityState, dpi, StepPath::Captured}, StateStep{otherColour, dpi, StepPath::Runs}, StateStep{otherOpacity, dpi, StepPath::Runs}};
+        RunStateSequence(scene, std::format("c. other brushes ({} DPI)", dpi), brushes, totals);
+        // d. NO_SNAP rebuilds the layout once, which the entry keeps when snapping comes back.
+        const std::array snapping{StateStep{kIdentityState, dpi, StepPath::Captured},
+                                  StateStep{noSnap, dpi, StepPath::Rebuilt},
+                                  StateStep{kIdentityState, dpi, StepPath::KeptLayout},
+                                  StateStep{noSnap, dpi, StepPath::KeptLayout}};
+        RunStateSequence(scene, std::format("d. NO_SNAP, then snapped ({} DPI)", dpi), snapping, totals);
+        // e. A mirror rebuilds the layout once, which the entry keeps at the identity.
+        const std::array mirror{StateStep{kIdentityState, dpi, StepPath::Captured},
+                                StateStep{mirrored, dpi, StepPath::Rebuilt},
+                                StateStep{kIdentityState, dpi, StepPath::KeptLayout}};
+        RunStateSequence(scene, std::format("e. mirrored, then identity ({} DPI)", dpi), mirror, totals);
+    }
+    // b. Captured at 96 DPI, drawn at 144 and 192 DPI on the same host (the table is kept across the DPI change), and back.
+    const std::array dpis{StateStep{kIdentityState, 96.0f, StepPath::Captured},
+                          StateStep{kIdentityState, 144.0f, StepPath::Runs},
+                          StateStep{kIdentityState, 192.0f, StepPath::Runs},
+                          StateStep{scale125, 144.0f, StepPath::Runs},
+                          StateStep{kIdentityState, 96.0f, StepPath::Runs}};
+    RunStateSequence(scene, "b. 96 DPI, then 144 and 192 DPI", dpis, totals);
+    std::cerr << std::format("    [W6.5] draw states: {} frames of {} strings compared with DrawTextLayout, {} differing pixels\n",
+                             totals.comparisons,
+                             scene.cases.size(),
+                             totals.differing);
+    Require(totals.differing == 0u, "an entry held as runs draws what DrawTextLayout draws under every later draw state");
+}
+
+void TestRetainedTextGlyphRunsDrawFarFromTheOrigin()
+{
+    const bool switchBefore = Detail::TextGlyphRunsEnabled();
+    const auto restore      = wil::scope_exit([switchBefore] { Detail::SetTextGlyphRunsEnabledForTest(switchBefore); });
+    Detail::SetTextGlyphRunsEnabledForTest(true);
+    StateScene scene;
+    // The baseline's float arithmetic matches DirectWrite's pixel but not always its last bits (SnapCellGlyphRunAxis): a
+    // million DIPs out under a scale, one float step is a tenth of a pixel and glyphs can rasterize a subpixel apart. Those
+    // frames are counted apart and reported; every other frame must be exact.
+    StateTotals totals, millionScaled;
+    for (const float dpi : {96.0f, 144.0f, 192.0f})
+        for (const float offset : {10'000.0f, 100'000.0f, 1'000'000.0f})
+            for (const bool scaled : {false, true})
+            {
+                StateTotals& sum = offset >= 1'000'000.0f && scaled ? millionScaled : totals;
+                InkState distant{scaled ? "scrolled under scale 1.25" : "scrolled"};
+                distant.scrollY = offset;
+                if (scaled)
+                    distant.cellTransform = D2D1::Matrix3x2F::Scale(1.25f, 1.25f);
+                InkState home{scaled ? "scale 1.25" : "identity"};
+                home.cellTransform = distant.cellTransform;
+                // Created far from the origin, then retained there; and captured at the origin, then scrolled far.
+                const std::array created{StateStep{distant, dpi, StepPath::Captured}, StateStep{distant, dpi, StepPath::Runs}};
+                const std::array scrolled{StateStep{home, dpi, StepPath::Captured}, StateStep{distant, dpi, StepPath::Runs}};
+                // The key holds the box's size, not its place: the boxes at the origin and far from it are the same entries.
+                RunStateSequence(scene, std::format("far {} DIP, {} ({} DPI), created there", offset, distant.name, dpi), created, sum);
+                RunStateSequence(scene, std::format("far {} DIP, {} ({} DPI), scrolled there", offset, distant.name, dpi), scrolled, sum);
+            }
+    std::cerr << std::format("    [W6.5] far from the origin: {} frames of {} strings compared with DrawTextLayout, {} differing pixels; a million DIPs out "
+                             "under scale 1.25 (the known float limit, not required): {} frames, {} differing pixels\n",
+                             totals.comparisons,
+                             scene.cases.size(),
+                             totals.differing,
+                             millionScaled.comparisons,
+                             millionScaled.differing);
+    Require(totals.differing == 0u, "glyph runs drawn far from the origin draw what DrawTextLayout draws");
+}
+
 namespace
 {
 // Draws a list of strings, one per row, each at the same box size.

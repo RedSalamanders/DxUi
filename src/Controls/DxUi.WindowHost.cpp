@@ -7560,31 +7560,45 @@ void ControlHost::TrimCaches(bool fullFrame) noexcept
 #if defined(_DEBUG)
 namespace
 {
-// Whether `format` still has the properties the retained `layout` was created with, those the key does not hash included.
-[[nodiscard]] bool RetainedLayoutMatchesFormat(IDWriteTextLayout& layout, IDWriteTextFormat& format) noexcept
+// A hash of the properties of `format` that the retained table's key does not hash. A layout answers with the properties of the
+// format it was made from, so the hash taken from an entry's new layout is compared with the format of every later hit
+// (RetainedTextLayout::debugFormatHash), whether the entry then holds its layout or glyph runs (W6.5).
+[[nodiscard]] uint64_t RetainedFormatHash(IDWriteTextFormat& format) noexcept
 {
-    DWRITE_TRIMMING layoutTrimming{}, formatTrimming{};
-    wil::com_ptr<IDWriteInlineObject> layoutSign, formatSign;
-    DWRITE_LINE_SPACING_METHOD layoutMethod{}, formatMethod{};
-    float layoutSpacing = 0.0f, layoutBaseline = 0.0f, formatSpacing = 0.0f, formatBaseline = 0.0f;
-    std::array<wchar_t, 128> layoutName{}, formatName{};
-    if (FAILED(layout.GetTrimming(&layoutTrimming, layoutSign.put())) || FAILED(format.GetTrimming(&formatTrimming, formatSign.put())) ||
-        FAILED(layout.GetLineSpacing(&layoutMethod, &layoutSpacing, &layoutBaseline)) ||
-        FAILED(format.GetLineSpacing(&formatMethod, &formatSpacing, &formatBaseline)))
-        return true; // nothing to compare
-    if (layoutTrimming.granularity != formatTrimming.granularity || layoutTrimming.delimiter != formatTrimming.delimiter ||
-        layoutTrimming.delimiterCount != formatTrimming.delimiterCount || layoutSign.get() != formatSign.get() || layoutMethod != formatMethod ||
-        layoutSpacing != formatSpacing || layoutBaseline != formatBaseline || layout.GetFlowDirection() != format.GetFlowDirection() ||
-        layout.GetIncrementalTabStop() != format.GetIncrementalTabStop())
-        return false;
-    if (SUCCEEDED(layout.GetLocaleName(layoutName.data(), static_cast<UINT32>(layoutName.size()))) &&
-        SUCCEEDED(format.GetLocaleName(formatName.data(), static_cast<UINT32>(formatName.size()))) && std::wstring_view(layoutName.data()) != formatName.data())
-        return false;
-    if (SUCCEEDED(layout.GetFontFamilyName(layoutName.data(), static_cast<UINT32>(layoutName.size()))) &&
-        SUCCEEDED(format.GetFontFamilyName(formatName.data(), static_cast<UINT32>(formatName.size()))) &&
-        std::wstring_view(layoutName.data()) != formatName.data())
-        return false;
-    return true;
+    uint64_t hash   = 0xCBF29CE484222325ull;
+    const auto feed = [&hash](const void* data, size_t bytes) noexcept
+    {
+        const auto* const at = static_cast<const unsigned char*>(data);
+        for (size_t index = 0u; index < bytes; ++index)
+            hash = (hash ^ at[index]) * 0x100000001B3ull;
+    };
+    DWRITE_TRIMMING trimming{};
+    wil::com_ptr<IDWriteInlineObject> sign;
+    if (SUCCEEDED(format.GetTrimming(&trimming, sign.put())))
+    {
+        feed(&trimming, sizeof(trimming));
+        const auto signAddress = reinterpret_cast<uintptr_t>(sign.get());
+        feed(&signAddress, sizeof(signAddress));
+    }
+    DWRITE_LINE_SPACING_METHOD method{};
+    float spacing = 0.0f, baseline = 0.0f;
+    if (SUCCEEDED(format.GetLineSpacing(&method, &spacing, &baseline)))
+    {
+        feed(&method, sizeof(method));
+        feed(&spacing, sizeof(spacing));
+        feed(&baseline, sizeof(baseline));
+    }
+    const DWRITE_FLOW_DIRECTION flow = format.GetFlowDirection();
+    const float tabStop              = format.GetIncrementalTabStop();
+    feed(&flow, sizeof(flow));
+    feed(&tabStop, sizeof(tabStop));
+    std::array<wchar_t, 128> name{};
+    if (SUCCEEDED(format.GetLocaleName(name.data(), static_cast<UINT32>(name.size()))))
+        feed(name.data(), std::wstring_view(name.data()).size() * sizeof(wchar_t));
+    name.fill(L'\0');
+    if (SUCCEEDED(format.GetFontFamilyName(name.data(), static_cast<UINT32>(name.size()))))
+        feed(name.data(), std::wstring_view(name.data()).size() * sizeof(wchar_t));
+    return hash;
 }
 } // namespace
 #endif
@@ -7932,6 +7946,7 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
                     return;
                 }
                 ++Detail::Work().text.textGlyphRunRebuilds;
+                ReleaseInk(host, entry);
                 entry.ink.SetLayout(std::move(rebuilt));
             }
             target->DrawTextLayout(origin, entry.ink.Layout(), brush, options);
@@ -7949,9 +7964,8 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         {
 #if defined(_DEBUG)
             // Host text formats are immutable once created: the key holds a format by identity and hashes only some of its
-            // properties. A layout keeps every property of the format it was made from, so a hit compares the rest.
-            // An entry held as glyph runs has no layout to compare (W6.5).
-            if (IDWriteTextLayout* const layout = entry.ink.Layout(); layout && ! RetainedLayoutMatchesFormat(*layout, *format))
+            // properties. The entry kept a hash of the rest from its layout when it was made, so a hit compares them.
+            if (entry.debugFormatHash != RetainedFormatHash(*format))
                 Debug::Error(L"DxUi::ControlHost: a text format changed after a retained layout was made from it; host formats must not change.");
 #endif
             ++Detail::Work().text.textLayoutCacheHits;
@@ -7997,19 +8011,37 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         ReserveTextStorage(entry.text, text.size());
         entry.text.assign(text);
         entry.format = format;
+#if defined(_DEBUG)
+        entry.debugFormatHash = RetainedFormatHash(*layout);
+#endif
+        ReleaseInk(host, entry); // the way this string takes may still hold an evicted string's runs
         entry.ink.SetLayout(std::move(layout));
         // W6.5: a layout that draws nothing but plain outline glyph runs on one line is kept as those runs, about 6 bytes a
         // glyph, and released (about 18 KB of DirectWrite storage). A layout that draws more (an underline, an inline object
         // such as a trimming sign, a colour or bitmap font, sideways text, several lines) is refused and kept; so is one first
-        // drawn where the runs cannot reproduce the draw. The test seam keeps every layout.
+        // drawn where the runs cannot reproduce the draw. The test seam keeps every layout. The runs' storage is a released
+        // entry's when the table keeps one (TextLayoutCacheAccess::ReleaseInk), so a scroll step captures without allocating.
         if (g_textGlyphRuns && runsDrawThis())
         {
             ++Detail::Work().text.textGlyphRunCaptures;
-            std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs(new Detail::CellGlyphRuns());
+            auto& spares = host._textGlyphRunSpares;
+            if (spares.capacity() == 0u)
+                spares.reserve(kTextGlyphRunSpareLimit);
+            std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs;
+            if (! spares.empty())
+            {
+                runs = std::move(spares.back());
+                spares.pop_back();
+            }
+            else
+                runs.reset(new Detail::CellGlyphRuns());
             if (Detail::CaptureCellGlyphRuns(*entry.ink.Layout(), *runs, text.size()))
                 entry.ink.SetGlyphRuns(std::move(runs));
             else
+            {
                 ++Detail::Work().text.textGlyphRunRefusals;
+                KeepSpare(host, std::move(runs));
+            }
         }
         entry.keyHash          = keyHash;
         entry.lastUse          = generation;
@@ -8095,9 +8127,9 @@ void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
     EndTextLayoutPaint(host._textLayoutCache,
                        host._textLayoutPaintGeneration,
                        kTextLayoutCacheInitialEntries,
-                       [](ControlHost::RetainedTextLayout& entry) noexcept
+                       [&host](ControlHost::RetainedTextLayout& entry) noexcept
     {
-        entry.ink.Reset();
+        ReleaseInk(host, entry);
         entry.format.reset();
         // A whole paint that does not draw a string shows it nowhere: a later miss of it is not a region's early release.
         entry.releasedByRegion = false;
@@ -8143,7 +8175,7 @@ void TextLayoutCacheAccess::CountRegionAbsences(ControlHost& host) noexcept
             const bool secondDropped = secondPlaced && secondAbsences >= kTextLayoutRegionAbsences;
             if (firstDropped && (! secondPlaced || secondDropped) && ! drawn)
             {
-                entry.ink.Reset();
+                ReleaseInk(host, entry);
                 entry.format.reset();
                 entry.releasedByRegion = true;
                 ++released;
@@ -8175,6 +8207,24 @@ void TextLayoutCacheAccess::Release(ControlHost& host) noexcept
     static_assert(sizeof(ControlHost::RetainedTextLayout) == 128u);
 #endif
     std::vector<ControlHost::RetainedTextLayout>().swap(host._textLayoutCache);
+    decltype(host._textGlyphRunSpares)().swap(host._textGlyphRunSpares);
+}
+
+void TextLayoutCacheAccess::KeepSpare(ControlHost& host, std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs) noexcept
+{
+    if (! runs)
+        return;
+    runs->Clear();
+    // The spares' storage is reserved at the first capture, so keeping one never allocates; beyond the bound the runs are freed.
+    auto& spares = host._textGlyphRunSpares;
+    if (spares.size() < spares.capacity())
+        spares.push_back(std::move(runs));
+}
+
+void TextLayoutCacheAccess::ReleaseInk(ControlHost& host, ControlHost::RetainedTextLayout& entry) noexcept
+{
+    KeepSpare(host, entry.ink.TakeGlyphRuns());
+    entry.ink.Reset();
 }
 
 size_t TextLayoutCacheAccess::Entries(const ControlHost& host) noexcept
@@ -8196,6 +8246,10 @@ uint64_t TextLayoutCacheAccess::ResidentBytes(const ControlHost& host) noexcept
         if (const Detail::CellGlyphRuns* const runs = entry.ink.GlyphRuns())
             bytes += runs->ResidentBytes();
     }
+    // The spare run storage released entries left for the next captures.
+    bytes += uint64_t(host._textGlyphRunSpares.capacity()) * sizeof(void*);
+    for (const auto& spare : host._textGlyphRunSpares)
+        bytes += spare->ResidentBytes();
     return bytes;
 }
 

@@ -1519,6 +1519,13 @@ public:
         if (runs)
             _bits = reinterpret_cast<uintptr_t>(runs.release()) | kGlyphRunsTag;
     }
+    // Gives up the captured runs, leaving the entry empty; null, with nothing changed, when it holds a layout or nothing.
+    [[nodiscard]] std::unique_ptr<CellGlyphRuns, CellGlyphRunsDeleter> TakeGlyphRuns() noexcept
+    {
+        if ((_bits & kGlyphRunsTag) == 0u)
+            return {};
+        return std::unique_ptr<CellGlyphRuns, CellGlyphRunsDeleter>(reinterpret_cast<CellGlyphRuns*>(std::exchange(_bits, uintptr_t{0u}) & ~kGlyphRunsTag));
+    }
     void Reset() noexcept
     {
         const uintptr_t bits = std::exchange(_bits, uintptr_t{0u});
@@ -8518,7 +8525,13 @@ private:
         uint8_t regionAbsences = 0u;    // region paints in a row that painted over drawnPx without drawing it there (dropped at 2)
         // Which places the last paint drew it at, whether its last draw showed no ink, whether secondPx is a union, and the region
         // paints in a row that painted over secondPx without drawing it there (TextLayoutCacheAccess, DxUi.WindowHost.cpp).
-        uint8_t placeFlags                                           = 0u;
+        uint8_t placeFlags = 0u;
+#if defined(_DEBUG)
+        // Debug builds only: a hash of the properties of the format the entry was laid out with that its key does not hash
+        // (trimming, line spacing, flow direction, tab stop, locale, family). Every hit compares it with the format drawn
+        // with, which must not have changed; it serves entries held as glyph runs, which keep no layout to compare (W6.5).
+        uint64_t debugFormatHash = 0u;
+#endif
         RetainedTextLayout() noexcept                                = default;
         RetainedTextLayout(const RetainedTextLayout&)                = delete;
         RetainedTextLayout& operator=(const RetainedTextLayout&)     = delete;
@@ -8533,6 +8546,9 @@ private:
     };
     friend struct TextLayoutCacheAccess;
     mutable std::vector<RetainedTextLayout> _textLayoutCache;
+    // W6.5: the cleared glyph-run storage of released entries, kept (bounded) for the table's next captures; counted in the
+    // table's resident bytes and released with it.
+    mutable std::vector<std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter>> _textGlyphRunSpares;
     uint64_t _textLayoutPaintGeneration = 1u;
     uint64_t _textLayoutCacheTypography = 0u;    // the typography revision the table's layouts were made under
     uint32_t _textLayoutPaintDepth      = 0u;    // host paints in progress; the table serves only inside one
