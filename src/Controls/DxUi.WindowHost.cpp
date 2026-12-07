@@ -3409,12 +3409,6 @@ void PaintExtentAccess::NoteTimeDependentPaint(const ControlHost& host) noexcept
         animating = animating || (request.control == control && ! request.lifetime.expired());
     if (! animating)
         return;
-    // W5.3: the extent below reads the clock again (a render effect samples it); that read is this same note.
-    static thread_local bool noting = false;
-    if (noting)
-        return;
-    noting                = true;
-    const auto stopNoting = wil::scope_exit([]() noexcept { noting = false; });
     RECT px{0, 0, static_cast<LONG>(host._widthPx), static_cast<LONG>(host._heightPx)};
     if (D2D1_RECT_F extent{}; ViewExtent(host, *control, false, extent))
     {
@@ -9985,9 +9979,12 @@ try
             _d2dContext->Clear(clearColor);
             if (_root)
             {
-                Detail::NotePaintDispatch();
                 const PaintExtentAccess::PaintingScope painting(*this, *_root);
-                _root->Paint(*this);
+                if (! painting.SkipsPaint()) // W5.3: a root at opacity 0 paints nothing, as any control
+                {
+                    Detail::NotePaintDispatch();
+                    _root->Paint(*this);
+                }
             }
             if (_initialRootChildBatchFrame == &initialBatchFrame)
             {

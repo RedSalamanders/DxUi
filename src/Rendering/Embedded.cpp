@@ -1284,10 +1284,13 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             PaintExtentAccess::SetClip(_host, clipDip);
             if (_host._root)
             {
-                Detail::NotePaintDispatch();
                 {
                     const PaintExtentAccess::PaintingScope painting(_host, *_host._root);
-                    _host._root->Paint(_host);
+                    if (! painting.SkipsPaint()) // W5.3: a root at opacity 0 paints nothing, as any control
+                    {
+                        Detail::NotePaintDispatch();
+                        _host._root->Paint(_host);
+                    }
                 }
                 if (! treeStillCurrent())
                     return false;
