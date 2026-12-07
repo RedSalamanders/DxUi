@@ -12355,11 +12355,27 @@ bool ScrollPanel::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, boo
 
 bool ScrollPanel::OnMouseTripleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
-    return DispatchPress(host, point, rightButton, modifiers, 3u);
+    // W5.7 re-review L-b: the third press stops a moving panel as the first two do.
+    const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+    ArmScrollPan(host, point, rightButton);
+    if (selfLifetime.expired())
+        return true;
+    const bool caught  = _scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::PendingWithoutTap;
+    const bool handled = ! caught && DispatchPress(host, point, rightButton, modifiers, 3u);
+    if (selfLifetime.expired())
+        return handled;
+    AfterScrollPanPress(host);
+    return handled || (_scrollFeel && _scrollFeel->pan.IsPending());
 }
 
 bool ScrollPanel::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
+    // W5.7 re-review L-b: a middle press stops a moving panel where it is drawn (it never pans: armed as a press that
+    // cannot), then acts as usual.
+    const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+    ArmScrollPan(host, point, true);
+    if (selfLifetime.expired())
+        return true;
     return DispatchPress(host, point, false, modifiers, 4u);
 }
 

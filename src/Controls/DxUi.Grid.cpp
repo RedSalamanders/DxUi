@@ -6210,6 +6210,17 @@ void Grid::OnCaptureLost(ControlHost& host)
     }
 }
 
+bool Grid::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
+{
+    const Failure::Scope outerFailureScope;
+    // W5.7 re-review L-b: a middle press stops a moving list where it is drawn (armed as a press that never pans).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(ArmScrollPan(host, point, true, modifiers));
+    if (lifetime.expired())
+        return true;
+    return Control::OnMouseMiddleDown(host, point, modifiers);
+}
+
 bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;

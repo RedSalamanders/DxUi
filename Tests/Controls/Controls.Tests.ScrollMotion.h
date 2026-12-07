@@ -33,3 +33,4 @@ void TestScrollFeelScrollerLeavingMidPanEndsThePan();
 void TestScrollFeelPanelHiddenInABounceRestsInItsRange();
 void TestScrollFeelSetModelDropsThePendingTap();
 void TestScrollFeelPanelReportsNoChangeThatChangedNothing();
+void TestScrollFeelEveryMousePressStopsAMovingList();

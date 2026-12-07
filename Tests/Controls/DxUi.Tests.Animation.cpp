@@ -1923,6 +1923,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelPanelHiddenInABounceRestsInItsRange);
     DXUI_RUN_TEST(TestScrollFeelSetModelDropsThePendingTap);
     DXUI_RUN_TEST(TestScrollFeelPanelReportsNoChangeThatChangedNothing);
+    DXUI_RUN_TEST(TestScrollFeelEveryMousePressStopsAMovingList);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);

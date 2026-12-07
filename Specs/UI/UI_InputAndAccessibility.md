@@ -1380,7 +1380,8 @@ while such a press waits replays no tap at its release (the contact may still pa
 - **A press on moving content.** A contact pressed while the content moves (a fling or a bounce) catches it where it is
   drawn, overscroll included (no snap to the edge), and activates nothing: `Grid` and `Tree` replay no tap at its
   release, and `ScrollPanel` does not dispatch the press to its child. A pan from there continues from that position. A
-  mouse press, and a press on a scroll bar (its thumb included), stops the motion where it is and then acts as usual.
+  mouse press of any button (left, right or middle; each press of a double or triple click), and a press on a scroll bar
+  (its thumb included), stops the motion where it is and then acts as usual.
 - **A pan ends inside the range.** A key pressed during a pan or a pending pan ends it: the content lands inside its range
   at once (no spring, no fling), and the key then acts as usual. A pan whose pointer capture went away without a
   capture-loss callback (another window or the application took it) is dropped at the scroller's next press, which the

@@ -926,4 +926,65 @@ void TestScrollFeelSetModelDropsThePendingTap()
         }
     }
 }
+
+// W5.7 re-review L-b: every mouse press stops a moving list where it is drawn, a middle press and the third press of a
+// triple click included, in a ScrollPanel, a Grid and a Tree, during a wheel spring and during a fling.
+void TestScrollFeelEveryMousePressStopsAMovingList()
+{
+    for (const ScrollerKind kind : {ScrollerKind::Panel, ScrollerKind::Grid, ScrollerKind::Tree})
+    {
+        for (const bool fling : {false, true})
+        {
+            for (const bool middle : {true, false})
+            {
+                ScrollerScene scene(kind);
+                FakePointers fake;
+                const std::string what =
+                    std::format("{}: a {} press during a {}", scene.Name(), middle ? "middle" : "triple-click", fling ? "fling" : "wheel spring");
+                if (fling)
+                {
+                    DWORD at = 10'000u;
+                    fake.SetTimeMs(at);
+                    fake.Touch(10u, POINT{60, 190}, kTouchDown);
+                    scene.Send(WM_POINTERDOWN, 10u);
+                    for (LONG y = 182; y >= 126; y -= 8)
+                    {
+                        at += 8u;
+                        fake.SetTimeMs(at);
+                        fake.Touch(10u, POINT{60, y}, kTouchMove);
+                        scene.Send(WM_POINTERUPDATE, 10u);
+                    }
+                    fake.Touch(10u, POINT{60, 126}, kTouchUp);
+                    scene.Send(WM_POINTERUP, 10u);
+                }
+                else
+                {
+                    Require(scene.scroller->OnMouseWheel(scene.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u),
+                            "a notch is handled");
+                }
+                Require(scene.Frame(), std::format("{}: the list moves", what).c_str());
+                scene.host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+                if (middle)
+                    static_cast<void>(scene.scroller->OnMouseMiddleDown(scene.host, D2D1::Point2F(60.0f, 100.0f), 0u));
+                else
+                    static_cast<void>(scene.scroller->OnMouseTripleClick(scene.host, D2D1::Point2F(60.0f, 100.0f), false, 0u));
+                const double stopped = scene.Drawn();
+                const bool asked     = scene.Frame();
+                Require(! asked && scene.Drawn() == stopped && scene.InRange(),
+                        std::format("W5.7 re-review L-b: {} stops the list where it is drawn (asked {}, drawn {:.3f}, stopped at {:.3f})",
+                                    what,
+                                    asked,
+                                    scene.Drawn(),
+                                    stopped)
+                            .c_str());
+                if (middle)
+                    static_cast<void>(scene.scroller->OnMouseMiddleUp(scene.host, D2D1::Point2F(60.0f, 100.0f), 0u));
+                else
+                    static_cast<void>(scene.scroller->OnMouseUp(scene.host, D2D1::Point2F(60.0f, 100.0f), false, 0u));
+                if (scene.host.GetCapturedControl())
+                    scene.host.ReleaseMouseCapture();
+            }
+        }
+    }
+}
 #pragma warning(pop)
