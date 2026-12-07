@@ -2230,6 +2230,11 @@ HRESULT EmbeddedHost::ReadTextInput(EmbeddedTextInputSnapshot& snapshot) noexcep
         {
             snapshot.caretBoundsDip    = control->GetTextInputCaretRect(_host, snapshot.state.caretIndex);
             snapshot.viewportBoundsDip = control->GetTextInputViewportRect();
+            // W5.3: view-local, where the control is shown (its and its ancestors' render effects and scroll offsets).
+            if (snapshot.caretBoundsDip)
+                snapshot.caretBoundsDip = RenderEffectsAccess::MapRectOut(*control, *snapshot.caretBoundsDip);
+            if (snapshot.viewportBoundsDip)
+                snapshot.viewportBoundsDip = RenderEffectsAccess::MapRectOut(*control, *snapshot.viewportBoundsDip);
         }
         snapshot.revision = _textInputRevision + _state->revision;
         snapshot.focusId  = _host._nativeTextInputFocusId;
@@ -2494,7 +2499,9 @@ HRESULT EmbeddedHost::HitTestTextInput(uint64_t revision, D2D1_POINT_2F point, s
         return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     if (! InputIsCoherent(false))
         return S_FALSE;
-    const auto hit = _host.GetFocusControl()->TryHitTestTextInputPoint(_host, point);
+    Control* const focused = _host.GetFocusControl();
+    // W5.3: a view-local point in the control's own coordinates.
+    const auto hit = focused->TryHitTestTextInputPoint(_host, RenderEffectsAccess::MapPointIn(*focused, point));
     if (! hit || *hit > snapshot.state.text.size())
         return S_FALSE;
     index = *hit;
@@ -2515,11 +2522,14 @@ HRESULT EmbeddedHost::GetTextInputRangeBounds(uint64_t revision, size_t start, s
         return E_INVALIDARG;
     if (! InputIsCoherent(false) || ! snapshot.viewportBoundsDip)
         return S_FALSE;
-    const auto viewport   = *snapshot.viewportBoundsDip;
-    bool found            = false;
-    clipped               = false;
-    const auto accumulate = [&](const D2D1_RECT_F& rect) noexcept
+    const auto viewport          = *snapshot.viewportBoundsDip;
+    bool found                   = false;
+    clipped                      = false;
+    const Control* const focused = _host.GetFocusControl();
+    const auto accumulate        = [&](const D2D1_RECT_F& own) noexcept
     {
+        // W5.3: the snapshot's viewport is view-local as shown; so is each rectangle.
+        const D2D1_RECT_F rect = RenderEffectsAccess::MapRectOut(*focused, own);
         const D2D1_RECT_F visible{(std::max)(rect.left, viewport.left),
                                   (std::max)(rect.top, viewport.top),
                                   (std::min)(rect.right, viewport.right),

@@ -5,5 +5,10 @@
   as one group (a layer with no layer object, so nothing is created per frame); opacity 0 draws nothing (`PopupLayer` content inside is drawn at full opacity) but is still hit;
   the clip limits hits. Hit testing goes through the inverse transform, the paint region and culling follow the
   transformed extent, and UI Automation reports the box of the transformed bounds. A control without effects stores and
-  pays nothing; `sizeof(Control)` is unchanged. Known gaps: pointer event positions, caret and IME rectangles, tooltips,
-  `ComboBox` popups and context menus are not mapped through a transform.
+  pays nothing; `sizeof(Control)` is unchanged. Pointer positions reach a control in its own coordinates, and what is
+  placed in the host from it is placed where the control is shown: context menus (from a right click or the keyboard),
+  tooltips, the caret and IME rectangles, the text extents of the TSF and embedded text services and the embedded text
+  hit test,
+  `ComboBox` popups and `MenuBar` menu anchors. The caret, IME and text-service rectangles of a control inside a scrolled
+  `ScrollPanel` now follow its scroll offset as well. Known gap: positions a `ScrollPanel` forwards to its children are
+  not yet mapped through their effects.

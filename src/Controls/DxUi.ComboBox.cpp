@@ -2529,13 +2529,8 @@ void ComboBox::CapturePopupBackdrop(ControlHost& host) noexcept
     }
 
     UpdatePopupLayout(&host);
-    D2D1_RECT_F popup = SnapRectToPixel(host, GetPopupBounds());
-    if (const auto* scrollParent = FindContainingScrollPanel(&host, *this))
-    {
-        const float scrollOffset = scrollParent->GetScrollOffset();
-        popup.top -= scrollOffset;
-        popup.bottom -= scrollOffset;
-    }
+    // Where the popup is shown: under the scroll offsets and render effects above it (W5.3).
+    const D2D1_RECT_F popup = RenderEffectsAccess::MapRectOut(*this, SnapRectToPixel(host, GetPopupBounds()));
     if (popup.right <= popup.left || popup.bottom <= popup.top)
     {
         return;
@@ -2576,14 +2571,14 @@ void ComboBox::UpdatePopupLayout(const ControlHost* host) const noexcept
         clientBounds = host->GetClientBoundsDip();
         if (const auto* scrollParent = FindContainingScrollPanel(host, *this))
         {
-            const D2D1_RECT_F scrollBounds  = scrollParent->GetBounds();
-            const D2D1_RECT_F visibleBounds = D2D1::RectF((std::max)(clientBounds.left, scrollBounds.left),
-                                                          (std::max)(clientBounds.top, scrollBounds.top),
-                                                          (std::min)(clientBounds.right, scrollBounds.right),
-                                                          (std::min)(clientBounds.bottom, scrollBounds.bottom));
-            const float scrollOffset        = scrollParent->GetScrollOffset();
-            clientBounds = D2D1::RectF(visibleBounds.left, visibleBounds.top + scrollOffset, visibleBounds.right, visibleBounds.bottom + scrollOffset);
+            const D2D1_RECT_F scrollBounds = RenderEffectsAccess::MapRectOut(*scrollParent, scrollParent->GetBounds());
+            clientBounds                   = D2D1::RectF((std::max)(clientBounds.left, scrollBounds.left),
+                                                         (std::max)(clientBounds.top, scrollBounds.top),
+                                                         (std::min)(clientBounds.right, scrollBounds.right),
+                                                         (std::min)(clientBounds.bottom, scrollBounds.bottom));
         }
+        // W5.3: the room the popup has, from where the ComboBox is shown, in its own coordinates (its popup is drawn there).
+        clientBounds = RenderEffectsAccess::MapRectIn(*this, clientBounds);
     }
     const bool clientUsable     = clientBounds.right > clientBounds.left && clientBounds.bottom > clientBounds.top;
     const float contentWidthDip = placed && clientUsable ? ComputePopupContentWidthDip(host) : 0.0f;

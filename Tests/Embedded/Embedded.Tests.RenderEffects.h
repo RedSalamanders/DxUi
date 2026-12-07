@@ -1100,6 +1100,7 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestRootAtOpacityZeroPaintsNothing", &TestRootAtOpacityZeroPaintsNothing},
         {"TestBracedClipPicksTheRectangle", &TestBracedClipPicksTheRectangle},
         {"TestPointerPositionsUnderEffects", &TestPointerPositionsUnderEffects},
+        {"TestAnchorsFollowTheEffects", &TestAnchorsFollowTheEffects},
     };
     // DXUI_RENDER_EFFECTS_TEST=<name> runs that test alone (with --test-render-effects), to replay one.
     char* only        = nullptr;

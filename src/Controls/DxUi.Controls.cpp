@@ -8879,7 +8879,7 @@ bool MenuBar::ActivateItem(ControlHost& host, size_t index, bool keyboardInvocat
 
     _selectedIndex             = index;
     _hoveredIndex              = index;
-    const D2D1_RECT_F itemRect = GetItemRect(host, index);
+    const D2D1_RECT_F itemRect = RenderEffectsAccess::MapRectOut(*this, GetItemRect(host, index)); // W5.3: as shown
     const POINT screenPoint    = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.left, itemRect.bottom));
     Debug::Info(
         L"DxUi::MenuTrace MenuBar activate hwnd={:#x} capture={:#x} index={} keyboard={} anchor=({}, {}) itemRectDip=({:.1f},{:.1f},{:.1f},{:.1f}) label='{}'",
@@ -8922,15 +8922,16 @@ bool MenuBar::TryGetItemScreenRect(const ControlHost& host, size_t index, RECT& 
         return false;
     }
 
-    const D2D1_RECT_F itemRect = GetItemRect(host, index);
-    if (itemRect.right <= itemRect.left || itemRect.bottom <= itemRect.top)
+    const D2D1_RECT_F ownRect = GetItemRect(host, index);
+    if (ownRect.right <= ownRect.left || ownRect.bottom <= ownRect.top)
     {
         return false;
     }
 
-    const POINT topLeft     = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.left, itemRect.top));
-    const POINT bottomRight = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.right, itemRect.bottom));
-    rectPx                  = RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+    const D2D1_RECT_F itemRect = RenderEffectsAccess::MapRectOut(*this, ownRect); // W5.3: as shown
+    const POINT topLeft        = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.left, itemRect.top));
+    const POINT bottomRight    = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.right, itemRect.bottom));
+    rectPx                     = RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
     return true;
 }
 

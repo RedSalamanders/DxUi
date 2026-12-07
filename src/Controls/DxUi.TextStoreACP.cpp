@@ -614,7 +614,7 @@ public:
             return TS_E_NOLAYOUT;
         }
 
-        *prc       = DipRectToScreenRect(*_host, rectDip.value());
+        *prc       = DipRectToScreenRect(*_host, RenderEffectsAccess::MapRectOut(*control, rectDip.value())); // W5.3: as shown
         *pfClipped = clipped ? TRUE : FALSE;
         return S_OK;
     }
@@ -624,17 +624,19 @@ public:
     }
     HRESULT GetScreenRect(RECT* prc) const noexcept override
     {
-        if (! GetLiveControl())
+        const Control* const control = GetLiveControl();
+        if (! control)
         {
             return TS_E_INVALIDPOS;
         }
 
-        const D2D1_RECT_F bounds = ResolveTextViewportBounds();
-        if (! IsTextStoreLayoutAvailable(bounds))
+        const D2D1_RECT_F viewport = ResolveTextViewportBounds();
+        if (! IsTextStoreLayoutAvailable(viewport))
         {
             *prc = RECT{};
             return TS_E_NOLAYOUT;
         }
+        const D2D1_RECT_F bounds = RenderEffectsAccess::MapRectOut(*control, viewport); // W5.3: as shown
         POINT topLeft{static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.left))), static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.top)))};
         POINT bottomRight{static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.right))),
                           static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.bottom)))};

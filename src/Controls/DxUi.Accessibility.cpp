@@ -3841,26 +3841,6 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-// `rect` under `transform`: translated exactly while it is a translation (every scope without render effects), else the box
-// of its four transformed corners (W5.3).
-[[nodiscard]] D2D1_RECT_F TransformAccessibilityRect(const D2D1_RECT_F& rect, const D2D1_MATRIX_3X2_F& transform) noexcept
-{
-    if (transform._11 == 1.0f && transform._12 == 0.0f && transform._21 == 0.0f && transform._22 == 1.0f)
-        return D2D1::RectF(rect.left + transform._31, rect.top + transform._32, rect.right + transform._31, rect.bottom + transform._32);
-    const auto map = [&](float x, float y) noexcept
-    { return D2D1::Point2F(x * transform._11 + y * transform._21 + transform._31, x * transform._12 + y * transform._22 + transform._32); };
-    const D2D1_POINT_2F corners[] = {map(rect.left, rect.top), map(rect.right, rect.top), map(rect.left, rect.bottom), map(rect.right, rect.bottom)};
-    D2D1_RECT_F box               = D2D1::RectF(corners[0].x, corners[0].y, corners[0].x, corners[0].y);
-    for (const D2D1_POINT_2F& corner : corners)
-    {
-        box.left   = (std::min)(box.left, corner.x);
-        box.top    = (std::min)(box.top, corner.y);
-        box.right  = (std::max)(box.right, corner.x);
-        box.bottom = (std::max)(box.bottom, corner.y);
-    }
-    return box;
-}
-
 [[nodiscard]] std::optional<D2D1_RECT_F> IntersectAccessibilityRects(const D2D1_RECT_F& left, const D2D1_RECT_F& right) noexcept
 {
     const D2D1_RECT_F intersection = D2D1::RectF(
@@ -3874,7 +3854,8 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
 
 [[nodiscard]] std::optional<D2D1_RECT_F> ApplyAccessibilityPointHitContext(const D2D1_RECT_F& rect, const AccessibilityPointHitBuildContext& context) noexcept
 {
-    const D2D1_RECT_F translated = TransformAccessibilityRect(rect, context.transformDip);
+    // Translated exactly while the scope is a translation (every scope without render effects), else the box (W5.3).
+    const D2D1_RECT_F translated = RenderEffectsAccess::BoxOf(rect, context.transformDip);
     if (! IsNonEmptyAccessibilityRect(translated))
     {
         return std::nullopt;
@@ -3985,7 +3966,7 @@ std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapsh
         if (! IsNonEmptyAccessibilityRect(sample.clipRect.rect))
             return scope;
         // The clip is in the control's own coordinates, under its transform as its paint pushes it.
-        const D2D1_RECT_F clip = TransformAccessibilityRect(sample.clipRect.rect, scope.context.transformDip);
+        const D2D1_RECT_F clip = RenderEffectsAccess::BoxOf(sample.clipRect.rect, scope.context.transformDip);
         const std::optional<D2D1_RECT_F> cut =
             outer.context.clipRectDip ? IntersectAccessibilityRects(clip, outer.context.clipRectDip.value()) : std::optional<D2D1_RECT_F>(clip);
         if (! cut || ! IsNonEmptyAccessibilityRect(clip))

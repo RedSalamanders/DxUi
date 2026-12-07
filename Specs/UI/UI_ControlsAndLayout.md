@@ -148,7 +148,7 @@ owning a forwarded gesture but does not end that gesture.
 A wheel that a ScrollPanel's children decline scrolls the panel; when its offset cannot move (it already sits at the
 bound the wheel points to, or has no extent), the panel invalidates nothing and reports the wheel unhandled, so an
 enclosing ScrollPanel, or the application, scrolls instead.
-Pointer and keyboard context anchors map back through every ancestor ScrollPanel before screen conversion,
+Pointer and keyboard context anchors map back through every ancestor ScrollPanel (and every render transform, see "Render effects") before screen conversion,
 including ancestors separated by PageHost. Tree/Grid delegate anchors use that same mapping.
 
 Controls retain state independently of GPU resources. Buttons, toggles, sliders, selectors and text fields are shared
@@ -339,11 +339,15 @@ form-presentation pointer, which now lives beside it).
   (scrolled out, or moved off the view) are held and land at their settle time with one tick, and are where the clock
   puts them when shown again. An opacity never makes a control unseen (a subtree fading in from 0 is not held), and
   neither does a non-invertible transform that is moving.
-- Not mapped (known gaps): pointer events are delivered in the target's untransformed coordinates (`PointerEvent` positions
-  of a control under a transform are not mapped into its space, so a turned Slider or text field reads positions as if it
-  were not turned); the caret and IME rectangles a text control reports to the text services, its tooltip anchor, a
-  `ComboBox` popup's placement and a context menu's anchor use untransformed bounds. A render transform on a text-input
-  control or a control that opens a popup is therefore presentation only for now.
+- Positions and anchors: a pointer position reaches its target in the target's own coordinates, through the inverse
+  transforms of the target and its ancestors. Whatever a control places in the host from its own coordinates is placed
+  where it is shown, through one mapping (the transforms of the control and its ancestors and the scroll offsets of the
+  ScrollPanels on the way; clips and opacity ignored), a rectangle as the box of its four mapped corners: a context menu
+  opened by a right click at the clicked point, one opened from the keyboard at the reading-order start of the control's
+  rectangle as shown, a tooltip at the pointer, the caret and IME composition rectangles and the text extents reported to
+  TSF and to an embedded host's text service (and an embedded text hit test's point, mapped in), a `ComboBox` popup's
+  room and backdrop, and a `MenuBar` item's menu anchor. UI Automation's scopes use the same box. Known gap: the positions
+  a `ScrollPanel` forwards to its children are not yet mapped through their effects.
 
 ## Painted extent
 
