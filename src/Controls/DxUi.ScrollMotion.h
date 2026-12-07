@@ -65,9 +65,11 @@ inline constexpr size_t kScrollVelocitySamples    = 8u;
 // every scroller: notches times the system's wheel-line count (ResolveWheelScrollLineCount) items or lines.
 // WheelNotches::Take on a remainder the scroller keeps itself (a public class's private member, a popup's record).
 [[nodiscard]] int TakeWheelNotches(float& remainder, float wheelDelta) noexcept;
-// The distance a wheel delta scrolls a scroller that moves by whole notches (a menu popup): the notches TakeWheelNotches
-// completes, times lineCount lines of lineDip, positive toward the content's end; 0 until a notch completes.
-[[nodiscard]] double NotchScrollDip(float& remainder, float wheelDelta, size_t lineCount, double lineDip) noexcept;
+// The whole lines a wheel delta scrolls a scroller whose position is a whole item (a ComboBox list), positive toward the
+// content's end: a notch is lineCount lines, so a precision touchpad's fractions move a line as soon as they add up to
+// WHEEL_DELTA / lineCount, not a whole notch (W5.7 review point 14). The rest is kept in `remainder` (wheel units); a turn
+// the other way starts over.
+[[nodiscard]] int64_t TakeWheelLines(float& remainder, float wheelDelta, size_t lineCount) noexcept;
 
 class WheelNotches final
 {
@@ -187,8 +189,13 @@ public:
 
 // ---- Touch and pen pan (UI_InputAndAccessibility.md, "Scrolling feel") ------------------------------------------------
 
-// The pointer clock PointerDetails::timeUs is stamped with when an event carries none: QueryPerformanceCounter in microseconds.
+// The pointer clock a window host stamps PointerDetails::timeUs with when an event carries none: QueryPerformanceCounter in
+// microseconds.
 [[nodiscard]] uint64_t PointerClockNowUs() noexcept;
+// The stamp `host` gives an event that carries no sample time: a window host's pointer clock (above); an embedded host's
+// application clock (its animation clock, in microseconds), since an embedded host reads no clock of its own. Never 0 (0
+// means "not given").
+[[nodiscard]] uint64_t PointerClockNowUs(const ControlHost& host) noexcept;
 [[nodiscard]] uint64_t PerformanceCountToUs(uint64_t performanceCount) noexcept;
 
 enum class ScrollPanAxis : uint8_t
@@ -206,19 +213,31 @@ struct ScrollPan final
     {
         None,
         Pending, // pressed; the press went to the child (ScrollPanel) or waits for the release (Grid, Tree: a tap)
+        // Pressed, and its release activates nothing: the press caught a moving list (a fling, a bounce, a wheel spring; it
+        // reached no child), or the contact left the slop along an axis the scroller cannot pan (Grid, Tree: a sideways swipe is
+        // no tap). It still becomes a pan once it passes the slop along the axis the scroller pans.
+        PendingWithoutTap,
         Panning,
+        ReplayingTap, // Grid, Tree: a tap's deferred press is being replayed at its release; no pan arms meanwhile
     };
     State state             = State::None;
-    ScrollPanAxis axis      = ScrollPanAxis::None;
     uint32_t pointerId      = 0u;
     float originX           = 0.0f;
     float originY           = 0.0f;
     float lastX             = 0.0f;
     float lastY             = 0.0f;
-    unsigned pressModifiers = 0u; // Grid, Tree: the keys of the press replayed at a tap's release
-    bool penPan             = false;
+    unsigned pressModifiers = 0u;    // Grid, Tree: the keys of the press replayed at a tap's release
     bool doubleClick        = false; // Grid, Tree: the deferred press was a double-click (a double tap), replayed as one
 
+    // A contact is down and the pan has not ended: pressed (either pending state) or panning.
+    [[nodiscard]] bool IsActive() const noexcept
+    {
+        return state == State::Pending || state == State::PendingWithoutTap || state == State::Panning;
+    }
+    [[nodiscard]] bool IsPending() const noexcept
+    {
+        return state == State::Pending || state == State::PendingWithoutTap;
+    }
     void Reset() noexcept
     {
         *this = ScrollPan{};
@@ -244,11 +263,22 @@ using ScrollFeelPtr = std::unique_ptr<ScrollFeel, ScrollFeelDeleter>;
 // What the pan's arbitration and the tests read of a scroller's private state.
 struct ScrollFeelAccess final
 {
-    [[nodiscard]] static bool CanScrollVertically(const Grid& grid) noexcept;
-    [[nodiscard]] static bool CanScrollVertically(const Tree& tree) noexcept;
-    [[nodiscard]] static bool CanScrollVertically(const ScrollPanel& panel) noexcept;
-    [[nodiscard]] static bool CanScrollVertically(const RichTextEditor& editor) noexcept;
-};
+    // The vertical range a scroller can scroll (maximum 0 when it cannot) and where it rests in it, clamped into the range.
+    struct VerticalRoom
+    {
+        double offset  = 0.0;
+        double maximum = 0.0;
+    };
+    [[nodiscard]] static VerticalRoom GetVerticalRoom(const Grid& grid) noexcept;
+    [[nodiscard]] static VerticalRoom GetVerticalRoom(const Tree& tree) noexcept;
+    [[nodiscard]] static VerticalRoom GetVerticalRoom(const ScrollPanel& panel) noexcept;
+    [[nodiscard]] static VerticalRoom GetVerticalRoom(const RichTextEditor& editor) noexcept;
+    // Where the panel's content is drawn: the offset the rubber band moves past the range. Geometry (painting, hit testing,
+    // popup placement, accessibility bounds) reads this; ScrollPanel::GetScrollOffset reports the offset inside the range.
+    [[nodiscard]] static float DrawnScrollOffset(const ScrollPanel& panel) noexcept;};
+// Whether a scroller with `room` can move its content by a drag that changes the offset by `offsetDelta` (any movement when
+// the delta is 0).
+[[nodiscard]] bool CanScrollToward(const ScrollFeelAccess::VerticalRoom& room, double offsetDelta) noexcept;
 
 // Brings an axis up to date with its scroller before an input or a frame: the range, and an offset moved by anything other
 // than this motion (which stops it there).
@@ -261,9 +291,12 @@ void SyncScrollAxis(ScrollAxisMotion& axis, double& drawn, double offset, double
 [[nodiscard]] ScrollPanAxis CrossedPanSlop(const ScrollPan& pan, float x, float y, bool canHorizontal, bool canVertical) noexcept;
 // Whether `control` keeps a drag along `axis` that a contact started on it, so an enclosing scroller does not take it as a
 // pan: a Slider along its own orientation, a Splitter along its axis, a scroller that can scroll that axis itself (it pans
-// it), and for a pen any text control (a pen drag selects text). The library's exact classes answer; anything else does not
-// keep it.
-[[nodiscard]] bool ControlKeepsDragAlong(const Control& control, ScrollPanAxis axis, PointerDevice device) noexcept;
+// it), and for a pen any text control (a pen drag selects text). The library's classes and their subclasses answer; anything
+// else does not keep it. A scroller at its bound in the drag's direction (`offsetDelta`, the change of offset the drag asks
+// for) keeps it only when the enclosing scroller cannot move that way either (`outerCanMove`): the drag chains outward at
+// the bound, as the wheel does.
+[[nodiscard]] bool ControlKeepsDragAlong(
+    const Control& control, ScrollPanAxis axis, double offsetDelta, PointerDevice device, bool outerCanMove) noexcept;
 
 // ---- Edge fades (UI_ThemeAndTypography.md, ThemePalette::scrollEdgeFadeDip) ---------------------------------------------
 

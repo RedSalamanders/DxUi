@@ -42,7 +42,7 @@ constexpr size_t kCellGlyphRunSpareLimit = 64u;
 
 constexpr float kHeaderResizeHitDip          = 4.0f;
 constexpr float kHeaderReorderStartDip       = 6.0f;
-constexpr float kVisibleBoundaryEpsilonDip   = 0.001f;
+constexpr double kVisibleBoundaryEpsilonDip  = 0.001;
 constexpr uint64_t kSpinnerFrameDurationMs   = 120u;
 constexpr uint64_t kMarqueeCycleDurationMs   = 1400u;
 constexpr float kMarqueeBandFraction         = 0.32f;
@@ -179,17 +179,18 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-[[nodiscard]] size_t ResolveVisibleRowStartOffset(float offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
+// W5.7: content offsets in double, so a row boundary beyond 2^24 DIP (and the epsilon at it) is not rounded away.
+[[nodiscard]] size_t ResolveVisibleRowStartOffset(double offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
 {
-    const float safeRowHeightDip = std::max(1.0f, rowHeightDip);
-    const float normalizedOffset = std::max(0.0f, offsetDip) + kVisibleBoundaryEpsilonDip;
+    const double safeRowHeightDip = static_cast<double>(std::max(1.0f, rowHeightDip));
+    const double normalizedOffset = std::max(0.0, offsetDip) + kVisibleBoundaryEpsilonDip;
     return std::min(maxRowCount, static_cast<size_t>(std::floor(normalizedOffset / safeRowHeightDip)));
 }
 
-[[nodiscard]] size_t ResolveVisibleRowEndOffset(float offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
+[[nodiscard]] size_t ResolveVisibleRowEndOffset(double offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
 {
-    const float safeRowHeightDip = std::max(1.0f, rowHeightDip);
-    const float normalizedOffset = std::max(0.0f, offsetDip - kVisibleBoundaryEpsilonDip);
+    const double safeRowHeightDip = static_cast<double>(std::max(1.0f, rowHeightDip));
+    const double normalizedOffset = std::max(0.0, offsetDip - kVisibleBoundaryEpsilonDip);
     return std::min(maxRowCount, static_cast<size_t>(std::ceil(normalizedOffset / safeRowHeightDip)));
 }
 
@@ -2433,10 +2434,13 @@ GridVisibleWorkMetrics Grid::GetVisibleWorkMetrics() const
             }
         }
     }
-    metrics.verticalScrollDip       = static_cast<float>(_verticalScrollDip);
-    metrics.verticalScrollOffsetDip = _verticalScrollDip;
+    // The application reads the offset inside the range: the rubber band past an edge is a picture displacement (W5.7 review M7).
+    const double verticalExtent     = GetVerticalScrollableExtent();
+    const double reportedOffset     = verticalExtent > 0.0 ? std::clamp(_verticalScrollDip, 0.0, verticalExtent) : 0.0;
+    metrics.verticalScrollDip       = static_cast<float>(reportedOffset);
+    metrics.verticalScrollOffsetDip = reportedOffset;
     metrics.horizontalScrollDip     = _horizontalScrollDip;
-    metrics.hasVerticalScrollbar    = GetVerticalScrollableExtent() > 0.0;
+    metrics.hasVerticalScrollbar    = verticalExtent > 0.0;
     if (! guard.IsCurrent())
     {
         return {};
@@ -5235,6 +5239,11 @@ void Grid::DebugSetScrollOffsets(float verticalScrollDip, float horizontalScroll
     ClampScrollOffsets();
 }
 
+double Grid::DebugGetVerticalScrollOffsetDip() const noexcept
+{
+    return _verticalScrollDip; // the drawn offset, past the range while the rubber band shows it
+}
+
 void Grid::DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept
 {
     // A pixel offset, kept as given (no row normalization), so tests can place a far row exactly.
@@ -6407,7 +6416,7 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
 bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (! rightButton && _scrollFeel && _scrollFeel->pan.state != Detail::ScrollPan::State::None)
+    if (! rightButton && _scrollFeel && _scrollFeel->pan.IsActive())
     {
         const D2D1_POINT_2F pressPoint{_scrollFeel->pan.originX, _scrollFeel->pan.originY};
         const UINT pressModifiers            = _scrollFeel->pan.pressModifiers;
@@ -6421,14 +6430,15 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         if (finished == 2)
         {
             // A tap: its press, deferred until now, is replayed at its own point and keys, then released as any press.
-            _replayingTapPress = true;
+            Detail::EnsureScrollFeel(_scrollFeel).pan.state = Detail::ScrollPan::State::ReplayingTap;
             static_cast<void>(pressWasDoubleClick ? OnMouseDoubleClick(host, pressPoint, false, pressModifiers)
                                                   : OnMouseDown(host, pressPoint, false, pressModifiers));
             if (tapLifetime.expired())
             {
                 return true;
             }
-            _replayingTapPress = false;
+            if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
+                _scrollFeel->pan.Reset();
         }
     }
     static_cast<void>(modifiers);
@@ -6650,33 +6660,41 @@ void Grid::SyncScrollMotion() noexcept
 bool Grid::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept
 {
     const Failure::Scope outerFailureScope;
-    if (_replayingTapPress)
+    if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
         return false;
-    const PointerDetails& details = host.GetPointerDetails();
-    if (_scrollFeel && _scrollFeel->pan.state != Detail::ScrollPan::State::None)
-        return true; // one contact pans at a time: another press meanwhile is ignored (no pinch, W5.7)
+    const PointerDetails& details     = host.GetPointerDetails();
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (details.device != PointerDevice::Mouse && _scrollFeel && _scrollFeel->vertical.IsMoving())
+    const uint64_t nowUs              = host.GetAnimationTickMs() * 1'000u;
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
     {
-        // A contact catches a fling or a spring where it is.
+        if (ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+            return true; // one contact pans at a time: another press meanwhile is ignored (no pinch, W5.7)
+        // The capture that carried the pan ended without telling the grid: that pan is over, and the list rests in its range.
+        _scrollFeel->pan.Reset();
         SyncScrollMotion();
         if (lifetime.expired() || ! _scrollFeel)
             return true;
-        const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
         _scrollFeel->vertical.Stop(nowUs);
         ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return true;
     }
-    if (! Detail::PressMayPan(details, rightButton, true))
-        return false;
+    bool mayPan = Detail::PressMayPan(details, rightButton, true);
     try
     {
         const GridModelQueryGuard guard(*this, lifetime, _model);
-        const double extent = GetVerticalScrollableExtent();
-        if (! guard.IsCurrent() || extent <= 0.0)
+        const double extent = mayPan ? GetVerticalScrollableExtent() : 0.0;
+        if (! guard.IsCurrent())
             return false;
-        const HitInfo hit = HitTestPoint(MakePointDip(point));
-        if (! guard.IsCurrent() || (hit.zone != HitZone::Cell && hit.zone != HitZone::GroupHeader))
-            return false;
+        if (extent <= 0.0)
+            mayPan = false;
+        if (mayPan)
+        {
+            const HitInfo hit = HitTestPoint(MakePointDip(point));
+            if (! guard.IsCurrent())
+                return false;
+            mayPan = hit.zone == HitZone::Cell || hit.zone == HitZone::GroupHeader;
+        }
     }
     catch (const std::bad_alloc&)
     {
@@ -6686,10 +6704,30 @@ bool Grid::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton
     {
         Failure::FailUnexpected();
     }
+    bool caught = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // A press stops a moving list where it is drawn. A contact that may pan catches it: the content holds, overscroll
+        // included, a pan from there continues through the rubber band, and the press activates nothing. Any other press
+        // (the mouse, a scroll bar thumb) stops it in range and goes on as usual.
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        if (mayPan)
+            _scrollFeel->vertical.BeginPan(nowUs);
+        else
+            _scrollFeel->vertical.Stop(nowUs);
+        caught = mayPan;
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return true;
+    }
+    if (! mayPan)
+        return false;
     // The press waits for its release (a tap replays it) or becomes a pan past the slop, so a pan selects nothing.
     Detail::ScrollPan& pan = Detail::EnsureScrollFeel(_scrollFeel).pan;
     pan.Reset();
-    pan.state          = Detail::ScrollPan::State::Pending;
+    pan.state          = caught ? Detail::ScrollPan::State::PendingWithoutTap : Detail::ScrollPan::State::Pending;
     pan.pointerId      = details.id;
     pan.originX        = point.x;
     pan.originY        = point.y;
@@ -6701,22 +6739,25 @@ bool Grid::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton
 
 bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
-    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
         return false;
     const PointerDetails& details = host.GetPointerDetails();
     if (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId)
         return false;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (_scrollFeel->pan.state == Detail::ScrollPan::State::Pending)
+    if (_scrollFeel->pan.IsPending())
     {
-        if (Detail::CrossedPanSlop(_scrollFeel->pan, point.x, point.y, false, true) != Detail::ScrollPanAxis::Vertical)
-            return true; // the deferred press has no move
+        // The deferred press has no move. Past the slop sideways (the grid pans only vertically) it is no tap any more.
+        const Detail::ScrollPanAxis crossed = Detail::CrossedPanSlop(_scrollFeel->pan, point.x, point.y, true, true);
+        if (crossed == Detail::ScrollPanAxis::Horizontal)
+            _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
+        if (crossed != Detail::ScrollPanAxis::Vertical)
+            return true;
         SyncScrollMotion();
         if (lifetime.expired() || ! _scrollFeel)
             return true;
         Detail::ScrollPan& pan = _scrollFeel->pan;
         pan.state              = Detail::ScrollPan::State::Panning;
-        pan.axis               = Detail::ScrollPanAxis::Vertical;
         pan.lastX              = point.x;
         pan.lastY              = point.y;
         _scrollFeel->vertical.BeginPan(host.GetAnimationTickMs() * 1'000u);
@@ -6735,20 +6776,23 @@ bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
 
 int Grid::FinishScrollPan(ControlHost& host, bool lifted) noexcept
 {
-    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
         return 0;
     const PointerDetails& details = host.GetPointerDetails();
     if (lifted && (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId))
         return 0;
-    const bool panning = _scrollFeel->pan.state == Detail::ScrollPan::State::Panning;
+    const Detail::ScrollPan::State state = _scrollFeel->pan.state;
     _scrollFeel->pan.Reset();
-    if (! panning)
-        return lifted ? 2 : 1;
+    // Only a started pan flings; a press that caught a moving list springs back from any overscroll it holds.
     const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
     const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
-    _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(), nowUs, policy, lifted, policy.ShouldAnimate());
+    _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
+                                 nowUs,
+                                 policy,
+                                 lifted && state == Detail::ScrollPan::State::Panning,
+                                 policy.ShouldAnimate());
     ApplyScrollMotion(host, nowUs);
-    return 1;
+    return lifted && state == Detail::ScrollPan::State::Pending ? 2 : 1;
 }
 bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
@@ -6769,13 +6813,24 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             case VK_SPACE: break;
             default: return false;
         }
-    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.state != Detail::ScrollPan::State::None))
-    {
-        // W5.7: keys move at once; a wheel spring or a fling in flight stops where it is drawn.
-        _scrollFeel->vertical.Snap(_verticalScrollDip);
-        _scrollFeel->pan.Reset();
-    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.IsActive()))
+    {
+        // W5.7: keys move at once; a wheel spring, a fling or a pan stops where it is drawn, inside the range (the pan's
+        // contact moves nothing after it).
+        _scrollFeel->pan.Reset();
+        SyncScrollMotion();
+        if (lifetime.expired())
+            return true;
+        if (_scrollFeel)
+        {
+            const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+            _scrollFeel->vertical.Stop(nowUs);
+            ApplyScrollMotion(host, nowUs);
+            if (lifetime.expired())
+                return true;
+        }
+    }
     const IGridModel* const model     = _model;
     GridModelQueryGuard guard(*this, lifetime, model);
     size_t rowCount = 0u;
@@ -8592,8 +8647,8 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
 
         const double visibleTopDip    = std::max(sectionTopDip, viewportTopDip);
         const double visibleBottomDip = std::min(sectionBottomDip, viewportBottomDip);
-        const size_t beginRowOffset   = ResolveVisibleRowStartOffset(static_cast<float>(visibleTopDip - sectionTopDip), _rowHeightDip, sectionRowCount);
-        const size_t endRowOffset     = ResolveVisibleRowEndOffset(static_cast<float>(visibleBottomDip - sectionTopDip), _rowHeightDip, sectionRowCount);
+        const size_t beginRowOffset   = ResolveVisibleRowStartOffset(visibleTopDip - sectionTopDip, _rowHeightDip, sectionRowCount);
+        const size_t endRowOffset     = ResolveVisibleRowEndOffset(visibleBottomDip - sectionTopDip, _rowHeightDip, sectionRowCount);
         for (size_t rowOffset = beginRowOffset; rowOffset < endRowOffset; ++rowOffset)
         {
             const size_t rowIndex = startRowIndex + rowOffset;

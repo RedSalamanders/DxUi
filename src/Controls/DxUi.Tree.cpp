@@ -622,6 +622,7 @@ std::optional<TreeDrop> Tree::ResolveReorderDrop(D2D1_POINT_2F point, size_t& ta
 void Tree::UpdateReorderDrop(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
     const Failure::Scope outerFailureScope;
+    _reorderPointer = point;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     size_t targetIndex                 = 0u;
     const std::optional<TreeDrop> drop = ResolveReorderDrop(point, targetIndex);
@@ -2261,7 +2262,7 @@ bool Tree::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
 bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
 {
     const Failure::Scope outerFailureScope;
-    if (! rightButton && _scrollFeel && _scrollFeel->pan.state != Detail::ScrollPan::State::None)
+    if (! rightButton && _scrollFeel && _scrollFeel->pan.IsActive())
     {
         const D2D1_POINT_2F pressPoint{_scrollFeel->pan.originX, _scrollFeel->pan.originY};
         const UINT pressModifiers            = _scrollFeel->pan.pressModifiers;
@@ -2275,14 +2276,15 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         if (finished == 2)
         {
             // A tap: its press, deferred until now, is replayed at its own point and keys, then released as any press.
-            _replayingTapPress = true;
+            Detail::EnsureScrollFeel(_scrollFeel).pan.state = Detail::ScrollPan::State::ReplayingTap;
             static_cast<void>(pressWasDoubleClick ? OnMouseDoubleClick(host, pressPoint, false, pressModifiers)
                                                   : OnMouseDown(host, pressPoint, false, pressModifiers));
             if (tapLifetime.expired())
             {
                 return true;
             }
-            _replayingTapPress = false;
+            if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
+                _scrollFeel->pan.Reset();
         }
     }
     TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
@@ -2486,8 +2488,19 @@ void Tree::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
         // The rows on screen are the Tree's UI Automation rows: marked as this Tree's scroll (W8.3), so the repaint is a declared
         // one and the next publication, at once, re-reads this one record instead of building the whole window.
         NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
-        const AttestedInvalidation declared(&host);
-        Invalidate(host);
+        {
+            const AttestedInvalidation declared(&host);
+            Invalidate(host);
+        }
+        if (IsReorderDragging())
+        {
+            // The spring moves rows under a still pointer at every frame: the drop indicator follows the row now beneath it
+            // (W5.7 review M4), as the release would resolve it there.
+            const std::weak_ptr<int> lifetime = GetLifetimeToken();
+            UpdateReorderDrop(host, _reorderPointer);
+            if (lifetime.expired())
+                return;
+        }
     }
     if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
     {
@@ -2515,37 +2528,65 @@ void Tree::SyncScrollMotion() noexcept
 bool Tree::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept
 {
     const Failure::Scope outerFailureScope;
-    if (_replayingTapPress)
+    if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
         return false;
-    if (_scrollFeel && _scrollFeel->pan.state != Detail::ScrollPan::State::None)
-        return true; // one contact pans at a time: another press meanwhile is ignored (no pinch, W5.7)
     const PointerDetails& details     = host.GetPointerDetails();
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (details.device != PointerDevice::Mouse && _scrollFeel && _scrollFeel->vertical.IsMoving())
+    const uint64_t nowUs              = host.GetAnimationTickMs() * 1'000u;
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
     {
-        // A contact catches a fling or a spring where it is.
+        if (ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+            return true; // one contact pans at a time: another press meanwhile is ignored (no pinch, W5.7)
+        // The capture that carried the pan ended without telling the tree: that pan is over, and the list rests in its range.
+        _scrollFeel->pan.Reset();
         SyncScrollMotion();
         if (lifetime.expired() || ! _scrollFeel)
             return true;
-        const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
         _scrollFeel->vertical.Stop(nowUs);
         ApplyScrollMotion(host, nowUs);
         if (lifetime.expired())
             return true;
     }
-    if (! Detail::PressMayPan(details, rightButton, true))
-        return false;
-    const TreeModelQueryGuard guard(*this, lifetime, _model);
-    const double extent = GetVerticalScrollableExtent();
-    if (! guard.IsCurrent() || extent <= 0.0)
-        return false;
-    const HitInfo hit = HitTestPoint(host, MakePointDip(point));
-    if (! guard.IsCurrent() || (hit.zone != HitZone::Item && hit.zone != HitZone::Expander))
+    bool mayPan = Detail::PressMayPan(details, rightButton, true);
+    if (mayPan)
+    {
+        const TreeModelQueryGuard guard(*this, lifetime, _model);
+        const double extent = GetVerticalScrollableExtent();
+        if (! guard.IsCurrent())
+            return false;
+        mayPan = extent > 0.0;
+        if (mayPan)
+        {
+            const HitInfo hit = HitTestPoint(host, MakePointDip(point));
+            if (! guard.IsCurrent())
+                return false;
+            mayPan = hit.zone == HitZone::Item || hit.zone == HitZone::Expander;
+        }
+    }
+    bool caught = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // A press stops a moving list where it is drawn. A contact that may pan catches it: the content holds, overscroll
+        // included, a pan from there continues through the rubber band, and the press activates nothing. Any other press
+        // (the mouse, a scroll bar thumb) stops it in range and goes on as usual.
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        if (mayPan)
+            _scrollFeel->vertical.BeginPan(nowUs);
+        else
+            _scrollFeel->vertical.Stop(nowUs);
+        caught = mayPan;
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return true;
+    }
+    if (! mayPan)
         return false;
     // The press waits for its release (a tap replays it) or becomes a pan past the slop, so a pan selects nothing.
     Detail::ScrollPan& pan = Detail::EnsureScrollFeel(_scrollFeel).pan;
     pan.Reset();
-    pan.state          = Detail::ScrollPan::State::Pending;
+    pan.state          = caught ? Detail::ScrollPan::State::PendingWithoutTap : Detail::ScrollPan::State::Pending;
     pan.pointerId      = details.id;
     pan.originX        = point.x;
     pan.originY        = point.y;
@@ -2557,22 +2598,26 @@ bool Tree::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton
 
 bool Tree::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
-    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
         return false;
     const PointerDetails& details = host.GetPointerDetails();
     if (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId)
         return false;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (_scrollFeel->pan.state == Detail::ScrollPan::State::Pending)
+    if (_scrollFeel->pan.IsPending())
     {
-        if (Detail::CrossedPanSlop(_scrollFeel->pan, point.x, point.y, false, true) != Detail::ScrollPanAxis::Vertical)
-            return true; // the deferred press has no move
+        // The deferred press has no move. Past the slop sideways (the tree pans only vertically; a touch drag never reorders
+        // rows) it is no tap any more.
+        const Detail::ScrollPanAxis crossed = Detail::CrossedPanSlop(_scrollFeel->pan, point.x, point.y, true, true);
+        if (crossed == Detail::ScrollPanAxis::Horizontal)
+            _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
+        if (crossed != Detail::ScrollPanAxis::Vertical)
+            return true;
         SyncScrollMotion();
         if (lifetime.expired() || ! _scrollFeel)
             return true;
         Detail::ScrollPan& pan = _scrollFeel->pan;
         pan.state              = Detail::ScrollPan::State::Panning;
-        pan.axis               = Detail::ScrollPanAxis::Vertical;
         pan.lastX              = point.x;
         pan.lastY              = point.y;
         _scrollFeel->vertical.BeginPan(host.GetAnimationTickMs() * 1'000u);
@@ -2592,29 +2637,44 @@ bool Tree::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
 
 int Tree::FinishScrollPan(ControlHost& host, bool lifted) noexcept
 {
-    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
         return 0;
     const PointerDetails& details = host.GetPointerDetails();
     if (lifted && (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId))
         return 0;
-    const bool panning = _scrollFeel->pan.state == Detail::ScrollPan::State::Panning;
+    const Detail::ScrollPan::State state = _scrollFeel->pan.state;
     _scrollFeel->pan.Reset();
-    if (! panning)
-        return lifted ? 2 : 1;
+    // Only a started pan flings; a press that caught a moving list springs back from any overscroll it holds.
     const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
     const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
-    _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(), nowUs, policy, lifted, policy.ShouldAnimate());
+    _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
+                                 nowUs,
+                                 policy,
+                                 lifted && state == Detail::ScrollPan::State::Panning,
+                                 policy.ShouldAnimate());
     ApplyScrollMotion(host, nowUs);
-    return 1;
+    return lifted && state == Detail::ScrollPan::State::Pending ? 2 : 1;
 }
 bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.state != Detail::ScrollPan::State::None))
+    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.IsActive()))
     {
-        // W5.7: keys move at once; a wheel spring or a fling in flight stops where it is drawn.
-        _scrollFeel->vertical.Snap(_verticalScrollDip);
+        // W5.7: keys move at once; a wheel spring, a fling or a pan stops where it is drawn, inside the range (the pan's
+        // contact moves nothing after it).
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         _scrollFeel->pan.Reset();
+        SyncScrollMotion();
+        if (lifetime.expired())
+            return true;
+        if (_scrollFeel)
+        {
+            const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+            _scrollFeel->vertical.Stop(nowUs);
+            ApplyScrollMotion(host, nowUs);
+            if (lifetime.expired())
+                return true;
+        }
     }
     if (virtualKey == VK_ESCAPE && (_rowGesture != RowPointerGestureKind::None || _singleClickInvokeItemId.has_value()))
     {

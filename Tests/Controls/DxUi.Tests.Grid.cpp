@@ -2455,7 +2455,7 @@ void TestGridWheelScrollsTheUsersLinesPerNotch()
 // W5.7: the offset a grid draws, in full precision.
 [[nodiscard]] double GridOffsetDip(const DxUi::Grid& grid)
 {
-    return grid.GetVisibleWorkMetrics().verticalScrollOffsetDip;
+    return grid.DebugGetVerticalScrollOffsetDip(); // the drawn offset: the metrics report it clamped into the range (M7)
 }
 
 // The pointer of the events a test dispatches straight to a control: a contact of `device` with `id`, sampled at timeUs.
@@ -2541,6 +2541,7 @@ void TestGridTouchPanFollowsTheContactAndATapSelects()
 
     SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'000'000u);
     static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    host.CaptureMouse(&grid); // as the host captures a handled press: the pan's capture (W5.7 review H2 drops a pan without one)
     SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'008'000u);
     static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 145.0f), 0u));
     Require(GridOffsetDip(grid) == 0.0 && ! grid.GetPrimarySelectedRow().has_value(), "a contact within the 8 DIP slop neither scrolls nor selects");
@@ -2557,6 +2558,7 @@ void TestGridTouchPanFollowsTheContactAndATapSelects()
     Require(GridOffsetDip(grid) == 40.0, "a second finger is ignored");
     SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'032'000u);
     static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    host.ReleaseMouseCapture();
     Require(! grid.GetPrimarySelectedRow().has_value(), "a pan selects nothing");
     Require(! DxUi::HeldPressAccess::PressIsHeldGesture(&grid), "and after its lift no gesture is held");
     SettleScrollMotionForTest(host, grid); // under reduced motion (the test theme) a fling stops at the lift
@@ -2617,6 +2619,295 @@ void TestGridTouchFlingDecaysAndRestsWithoutFrames()
     // x(inf) = x0 + v0 * tau = 80 + 1000 * 0.325; the stop at 10 DIP/s leaves at most 10 * 0.325 short.
     Require(rested > atLift + 300.0 && rested <= atLift + 325.0 + 1e-6, std::format("the fling travels v0 * tau (observed {:.3f})", rested - atLift).c_str());
     Require(! grid.Tick(host, tickMs + 10'016u) && GridOffsetDip(grid) == rested, "at rest a tick moves nothing and asks for no frame");
+}
+
+namespace
+{
+// A 1000 DIP/s upward touch release on the fixture's grid (as in the fling test above); returns with the fling in flight at
+// `tickMs`, the host's animation clock.
+void StartGridFling(WheelGridFixture& fixture, uint64_t& tickMs, uint32_t contactId)
+{
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    float y                = 250.0f;
+    const uint64_t baseUs  = tickMs * 1'000u;
+    SetTestContact(host, DxUi::PointerDevice::Touch, contactId, baseUs);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, y), false, 0u));
+    host.CaptureMouse(&grid); // as the host captures a handled press
+    for (uint64_t sample = 1u; sample <= 12u; ++sample)
+    {
+        y -= 8.0f;
+        tickMs += 8u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        SetTestContact(host, DxUi::PointerDevice::Touch, contactId, baseUs + (sample * 8'000u));
+        static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, y), 0u));
+    }
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, y), false, 0u));
+    host.ReleaseMouseCapture();
+    tickMs += 16u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    static_cast<void>(grid.Tick(host, tickMs));
+}
+} // namespace
+
+// W5.7 review M3 and L3: a press that stops a moving list activates nothing. A tap during a fling stops it where it is drawn
+// and selects no row; a mouse press stops it too (the list does not slide on under the pointer).
+void TestGridPressThatStopsAFlingActivatesNothing()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    EnableMotionForTest(host);
+    uint64_t tickMs = 1'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit(
+        [&]
+        {
+            host.DebugSetAnimationClockForTest(std::nullopt);
+            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+        });
+
+    StartGridFling(fixture, tickMs, 3u);
+    const double caught = GridOffsetDip(grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 4u, (tickMs * 1'000u) + 1u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    Require(GridOffsetDip(grid) == caught, "a contact catches the fling where it is drawn");
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    Require(! grid.GetPrimarySelectedRow().has_value(), "W5.7 review M3: the tap that stopped the fling selects nothing");
+    Require(! grid.Tick(host, tickMs + 100u) && GridOffsetDip(grid) == caught, "and the list rests where it was caught");
+
+    tickMs += 200u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    StartGridFling(fixture, tickMs, 5u);
+    const double stopped = GridOffsetDip(grid);
+    host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    Require(! grid.Tick(host, tickMs + 100u) && GridOffsetDip(grid) == stopped, "W5.7 review L3: a mouse press stops the fling");
+}
+
+// W5.7 review M2: a contact that goes down during a bounce catches the content where it is, overscroll included, and a pan
+// from there continues through the rubber band's inverse (no snap to the edge).
+void TestGridContactCatchesABounceWhereItIs()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    EnableMotionForTest(host);
+    uint64_t tickMs = 1'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit(
+        [&]
+        {
+            host.DebugSetAnimationClockForTest(std::nullopt);
+            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+        });
+
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    host.CaptureMouse(&grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'100'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 110.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'200'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 210.0f), 0u));
+    Require(GridOffsetDip(grid) < 0.0, "a pan down at the top overscrolls through the rubber band");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'400'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 210.0f), false, 0u));
+    host.ReleaseMouseCapture();
+    tickMs += 50u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    Require(grid.Tick(host, tickMs), "the release springs back");
+    const double bouncing = GridOffsetDip(grid);
+    Require(bouncing < 0.0, "50 ms into the spring back the content is still overscrolled");
+
+    SetTestContact(host, DxUi::PointerDevice::Touch, 6u, 2'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    host.CaptureMouse(&grid);
+    Require(GridOffsetDip(grid) == bouncing, "W5.7 review M2: a contact catches the bounce where it is, without a snap to the edge");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 6u, 2'010'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 90.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 6u, 2'020'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 89.0f), 0u));
+    Require(GridOffsetDip(grid) > bouncing && GridOffsetDip(grid) < 0.0, "and a pan from there continues from the overscroll");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 6u, 2'030'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 89.0f), false, 0u));
+    host.ReleaseMouseCapture();
+    static_cast<void>(grid.Tick(host, tickMs + 60'000u));
+    Require(GridOffsetDip(grid) == 0.0, "the release springs back to the edge");
+}
+
+// W5.7 review M1: a key during a touch pan ends the pan properly: the list rests inside its range and the next notch
+// animates again.
+void TestGridKeyDuringAPanEndsIt()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    EnableMotionForTest(host);
+    host.DebugSetAnimationClockForTest(1'000u);
+    const auto restore = wil::scope_exit(
+        [&]
+        {
+            host.DebugSetAnimationClockForTest(std::nullopt);
+            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+        });
+    Require(grid.RequestSelectRow(0u, 0u), "row 0 is selected and focused");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    host.CaptureMouse(&grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'010'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 110.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'020'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 160.0f), 0u));
+    Require(GridOffsetDip(grid) < 0.0, "the pan overscrolls at the top");
+    host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    static_cast<void>(grid.OnKeyDown(host, VK_DOWN, 0u));
+    Require(GridOffsetDip(grid) >= 0.0, "W5.7 review M1: a key ends the pan inside the range");
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'030'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 160.0f), false, 0u));
+    host.ReleaseMouseCapture();
+    host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    Require(grid.OnMouseWheel(host, D2D1::Point2F(20.0f, 80.0f), -120.0f, 0u), "a notch after it is handled");
+    Require(grid.Tick(host, host.GetAnimationTickMs() + 16u), "W5.7 review M1: and springs again (the axis left the pan)");
+}
+
+// W5.7 review H2: a grid whose pan lost its capture without a capture-loss callback takes the next press: the stale pan is
+// dropped and the list rests inside its range. (Taking the grid out of the tree is not such a case: Panel::TakeChild cancels
+// the capture with OnCaptureLost while the grid is still attached, which ends the pan; the first half checks that, and a
+// hidden or disabled grid is told too.) The silent case left is a capture ended by another party, here
+// ControlHost::ReleaseMouseCapture called while the grid pans.
+void TestGridDetachedMidPanTakesTheNextPress()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid* grid       = fixture.grid;
+    host.DebugSetAnimationClockForTest(1'000u);
+    const auto restore = wil::scope_exit(
+        [&]
+        {
+            host.DebugSetAnimationClockForTest(std::nullopt);
+            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+        });
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
+    static_cast<void>(grid->OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    host.CaptureMouse(grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'010'000u);
+    static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(20.0f, 110.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'020'000u);
+    static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(20.0f, 160.0f), 0u));
+    Require(GridOffsetDip(*grid) < 0.0, "the pan overscrolls at the top");
+    std::unique_ptr<DxUi::Control> taken = static_cast<DxUi::Panel*>(host.GetRoot())->TakeChild(0u);
+    Require(taken.get() == grid && host.GetCapturedControl() == nullptr, "the grid leaves the tree mid-pan; the host forgets its capture");
+    host.SetRoot(std::move(taken));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    static_cast<void>(grid->OnMouseDown(host, D2D1::Point2F(20.0f, 32.0f + 24.0f + 12.0f), false, 0u));
+    static_cast<void>(grid->OnMouseUp(host, D2D1::Point2F(20.0f, 32.0f + 24.0f + 12.0f), false, 0u));
+    Require(GridOffsetDip(*grid) == 0.0, "a grid taken out mid-pan heard its capture lost: the pan ended inside the range");
+    Require(grid->GetPrimarySelectedRow().value_or(99u) == 1u, "and the mouse press selects the row under it");
+
+    SetTestContact(host, DxUi::PointerDevice::Touch, 4u, 2'000'000u);
+    static_cast<void>(grid->OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    host.CaptureMouse(grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 4u, 2'010'000u);
+    static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(20.0f, 110.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 4u, 2'020'000u);
+    static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(20.0f, 160.0f), 0u));
+    Require(GridOffsetDip(*grid) < 0.0, "a second pan overscrolls at the top");
+    host.ReleaseMouseCapture(); // another party ends the capture without telling the grid
+    host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    static_cast<void>(grid->OnMouseDown(host, D2D1::Point2F(20.0f, 32.0f + 48.0f + 12.0f), false, 0u));
+    static_cast<void>(grid->OnMouseUp(host, D2D1::Point2F(20.0f, 32.0f + 48.0f + 12.0f), false, 0u));
+    Require(GridOffsetDip(*grid) == 0.0, "W5.7 review H2: the stale pan is dropped and the list rests inside its range");
+    Require(grid->GetPrimarySelectedRow().value_or(99u) == 2u, "W5.7 review H2: and the mouse press selects the row under it");
+}
+
+// W5.7 review M5: no narrowing to float before a row is chosen. One DIP before the boundary of row 800000 (past 2^24 DIP)
+// row 799999 still shows its last DIP.
+void TestGridKeepsTheRowAtAFarBoundary()
+{
+    DxUi::WindowHost host;
+    MultiRowGridModel model{1'000'000u};
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    grid->SetRowHeightDip(24.0f);
+    grid->SetHeaderHeightDip(32.0f);
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    grid->DebugSetVerticalScrollOffset((800'000.0 * 24.0) - 1.0);
+    const std::optional<D2D1_RECT_F> row = grid->GetVisibleRowRect(799'999u);
+    Require(row.has_value(), "W5.7 review M5: row 799999 keeps its last DIP on screen at offset 800000 * 24 - 1");
+    const std::optional<D2D1_RECT_F> next = grid->GetVisibleRowRect(800'000u);
+    Require(next.has_value() && next->top == 33.0f, "and row 800000 starts 1 DIP below the body's top");
+}
+
+// W5.7 review point 13: a contact that leaves the slop sideways (the grid pans only vertically) is no tap: nothing is
+// selected at its release, and nothing scrolls.
+void TestGridSidewaysSwipeIsNoTap()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    host.DebugSetAnimationClockForTest(1'000u);
+    const auto restore = wil::scope_exit(
+        [&]
+        {
+            host.DebugSetAnimationClockForTest(std::nullopt);
+            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+        });
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 150.0f), false, 0u));
+    host.CaptureMouse(&grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'010'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(80.0f, 151.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 7u, 1'020'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(80.0f, 151.0f), false, 0u));
+    host.ReleaseMouseCapture();
+    Require(! grid.GetPrimarySelectedRow().has_value(), "W5.7 review point 13: a sideways swipe selects nothing at its release");
+    Require(GridOffsetDip(grid) == 0.0, "and scrolls nothing");
+}
+
+// W5.7 review M7: what the application reads of a grid (its visible-work metrics) stays inside the range while a pan shows
+// an overscroll; only the picture is displaced (row 0 is drawn below the header).
+void TestGridReportsNoOverscroll()
+{
+    WheelGridFixture fixture;
+    DxUi::WindowHost& host = fixture.host;
+    DxUi::Grid& grid       = *fixture.grid;
+    EnableMotionForTest(host);
+    host.DebugSetAnimationClockForTest(1'000u);
+    const auto restore = wil::scope_exit(
+        [&]
+        {
+            host.DebugSetAnimationClockForTest(std::nullopt);
+            host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+        });
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'000'000u);
+    static_cast<void>(grid.OnMouseDown(host, D2D1::Point2F(20.0f, 100.0f), false, 0u));
+    host.CaptureMouse(&grid);
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'010'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 110.0f), 0u));
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'020'000u);
+    static_cast<void>(grid.OnMouseMove(host, D2D1::Point2F(20.0f, 160.0f), 0u));
+    const std::optional<D2D1_RECT_F> first = grid.GetVisibleRowRect(0u);
+    Require(first.has_value() && first->top > 32.0f, "the pan down at the top shows an overscroll: row 0 is drawn below the header");
+    const DxUi::GridVisibleWorkMetrics metrics = grid.GetVisibleWorkMetrics();
+    Require(metrics.verticalScrollOffsetDip == 0.0 && metrics.verticalScrollDip == 0.0f,
+            std::format("W5.7 review M7: the grid reports offset 0 during the overscroll (observed {:.3f})", metrics.verticalScrollOffsetDip).c_str());
+    SetTestContact(host, DxUi::PointerDevice::Touch, 3u, 1'030'000u);
+    static_cast<void>(grid.OnMouseUp(host, D2D1::Point2F(20.0f, 160.0f), false, 0u));
+    host.ReleaseMouseCapture();
+}
+
+// W5.7 review M8: the full-precision offset was appended to GridVisibleWorkMetrics, so positional initialisation of the
+// fields before it keeps its meaning.
+void TestGridVisibleWorkMetricsKeepTheirOrder()
+{
+    const DxUi::GridVisibleWorkMetrics metrics{1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9.0f, 10.0f, true, true};
+    Require(metrics.hasVerticalScrollbar && metrics.hasHorizontalScrollbar && metrics.verticalScrollOffsetDip == 0.0,
+            "W5.7 review M8: the two scroll bar flags still follow the float offsets; the double offset comes last");
 }
 
 // Ctrl+Shift+click follows the Windows list convention: it adds the visible rows from the anchor to the clicked row to
@@ -5811,6 +6102,14 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridKeepsExactRowsBeyondFloatPrecision);
     DXUI_RUN_TEST(TestGridTouchPanFollowsTheContactAndATapSelects);
     DXUI_RUN_TEST(TestGridTouchFlingDecaysAndRestsWithoutFrames);
+    DXUI_RUN_TEST(TestGridPressThatStopsAFlingActivatesNothing);
+    DXUI_RUN_TEST(TestGridContactCatchesABounceWhereItIs);
+    DXUI_RUN_TEST(TestGridKeyDuringAPanEndsIt);
+    DXUI_RUN_TEST(TestGridDetachedMidPanTakesTheNextPress);
+    DXUI_RUN_TEST(TestGridKeepsTheRowAtAFarBoundary);
+    DXUI_RUN_TEST(TestGridSidewaysSwipeIsNoTap);
+    DXUI_RUN_TEST(TestGridReportsNoOverscroll);
+    DXUI_RUN_TEST(TestGridVisibleWorkMetricsKeepTheirOrder);
     DXUI_RUN_TEST(TestGridCtrlShiftClickAddsTheAnchorRangeToTheSelection);
     DXUI_RUN_TEST(TestGroupedGridLongRunScrollKeepsVisibleRowRects);
     DXUI_RUN_TEST(TestScrollPanelForwardsCapturedChildGridScrollbarDrag);

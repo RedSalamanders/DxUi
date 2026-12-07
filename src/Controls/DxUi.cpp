@@ -2,6 +2,7 @@
 
 #include "DxUi.Internal.h"
 #include "DxUi.RenderEffects.h"
+#include "DxUi.ScrollMotion.h"
 
 #include <algorithm>
 #include <array>
@@ -2192,7 +2193,7 @@ bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& cont
     bool unbounded   = ! OwnExtent(host, control, rect);
     bool overlay     = kind == PaintKind::PopupLayer;
     // A ScrollPanel's content is drawn translated by its offset: its overlay content (below) is mapped by it.
-    const float offset = kind == PaintKind::ScrollPanel ? static_cast<const ScrollPanel&>(control).GetScrollOffset() : 0.0f;
+    const float offset = kind == PaintKind::ScrollPanel ? Detail::ScrollFeelAccess::DrawnScrollOffset(static_cast<const ScrollPanel&>(control)) : 0.0f;
     // W5.3: whether the subtree holds render effects (Panel::HitTest tests its children outside its bounds only then). An
     // unbounded subtree still finds it out, from its children's own cached extents.
     bool effects = false;
@@ -2247,7 +2248,7 @@ bool PaintExtentAccess::MapToView(const ControlHost& host, const Control* ancest
             case PaintKind::ScrollPanel:
             {
                 const auto* scroll = static_cast<const ScrollPanel*>(ancestor);
-                const float offset = scroll->GetScrollOffset();
+                const float offset = Detail::ScrollFeelAccess::DrawnScrollOffset(*scroll);
                 rect.top -= offset;
                 rect.bottom -= offset;
                 if (! overlay)
@@ -2538,7 +2539,7 @@ void PaintExtentAccess::ScrollMoved(const ScrollPanel& panel, float previousOffs
     }
     if (! overlay)
         return;
-    for (const float offset : {previousOffset, panel.GetScrollOffset()})
+    for (const float offset : {previousOffset, Detail::ScrollFeelAccess::DrawnScrollOffset(panel)})
     {
         D2D1_RECT_F rect = D2D1::RectF(content.left, content.top - offset, content.right, content.bottom - offset);
         if (! MapToView(*host, panel._parent, true, rect))

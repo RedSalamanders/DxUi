@@ -6,6 +6,7 @@
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichEditorAccessibilityAccess.h"
 #include "DxUi.RichSemanticGeometry.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.TextWindow.h"
 #include "Support/Diagnostics.h"
 #include "Support/LiveResourceCount.h"
@@ -3914,7 +3915,7 @@ std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapsh
 {
     AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = false};
     // The content offset by the scroll, then taken through the outer transform: a translation stays exactly the old sum.
-    const float offset         = panel.GetScrollOffset();
+    const float offset         = Detail::ScrollFeelAccess::DrawnScrollOffset(panel);
     scope.context.transformDip = outer.context.transformDip;
     scope.context.transformDip._31 -= offset * outer.context.transformDip._21;
     scope.context.transformDip._32 -= offset * outer.context.transformDip._22;

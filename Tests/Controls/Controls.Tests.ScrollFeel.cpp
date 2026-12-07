@@ -11,6 +11,7 @@
 
 #include <DxUi/ThemeColors.h>
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <memory>
@@ -261,16 +262,153 @@ void TestScrollFeelEdgeFadeIsAThemeToken()
     Require(DxUi::MakeThemePalette(colors).scrollEdgeFadeDip == 0.0f, "High Contrast draws no fade");
 }
 
-// Menu popups and ComboBox popups share only the notch accumulation (their position models are W10.1's): a fraction of a
-// notch waits for the rest, a notch scrolls the system's lines, and a turn the other way starts over.
-void TestScrollFeelMenuNotchesCarryTheirRemainder()
+// W5.7 review H1: a child whose press gives the contact away (here its handler captures the pointer and sees the contact
+// lift, as a nested loop that eats the lift does) leaves the panel without a capture and without a pending pan, so a later drag still pans.
+void TestScrollFeelPanelTakesNoCaptureAfterThePressLetGo()
+{
+    PanScene scene;
+    FakePointers fake;
+    fake.SetTimeMs(1'000u);
+    scene.log.onDown = [&](DxUi::ControlHost& host)
+    {
+        // The child holds the pointer itself while its nested loop runs, so the lift reaches it and not the panel.
+        host.CaptureMouse(scene.probe);
+        fake.Touch(4u, POINT{50, 80}, kTouchUp);
+        static_cast<void>(scene.Send(WM_POINTERUP, 4u));
+    };
+    fake.Touch(4u, POINT{50, 80}, kTouchDown);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 4u));
+    scene.log.onDown = nullptr;
+    Require(scene.log.down == 1u, "the child takes the press");
+    Require(scene.host.GetCapturedControl() == nullptr, "W5.7 review H1: the panel takes no capture once its child's press let the contact go");
+    Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroll), "and holds no gesture");
+    scene.TouchDrag(fake, 5u, POINT{100, 150}, {POINT{100, 140}, POINT{100, 100}}, 2'000u);
+    Require(scene.scroll->GetScrollOffset() == 40.0f, "W5.7 review H1: no pan is left pending, so a later drag pans");
+    scene.TouchLift(fake, 5u);
+}
+
+// W5.7 review M3 and M2: a tap that stops a fling reaches no child (neither its press nor its release), and the content
+// stays where the tap caught it.
+void TestScrollFeelTapThatStopsAFlingReachesNoChild()
+{
+    PanScene scene(false);
+    scene.probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 600.0f));
+    FakePointers fake;
+    uint64_t tickMs = 50'000u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
+    scene.TouchDrag(
+        fake,
+        12u,
+        POINT{100, 190},
+        {POINT{100, 182}, POINT{100, 174}, POINT{100, 166}, POINT{100, 158}, POINT{100, 150}, POINT{100, 142}, POINT{100, 134}, POINT{100, 126}},
+        10'000u);
+    scene.TouchLift(fake, 12u);
+    tickMs += 50u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
+    const float caught  = scene.scroll->GetScrollOffset();
+    const size_t downs  = scene.log.down;
+    const size_t ups    = scene.log.up;
+    const size_t doubles = scene.log.doubleClick;
+    fake.SetTimeMs(20'000u);
+    fake.Touch(13u, POINT{100, 100}, kTouchDown);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 13u));
+    Require(scene.log.down == downs && scene.log.doubleClick == doubles, "W5.7 review M3: the press that stops a fling reaches no child");
+    Require(scene.scroll->GetScrollOffset() == caught, "the contact catches the fling where it is drawn");
+    fake.SetTimeMs(20'050u);
+    fake.Touch(13u, POINT{100, 100}, kTouchUp);
+    static_cast<void>(scene.Send(WM_POINTERUP, 13u));
+    Require(scene.log.up == ups, "and neither does its release");
+    tickMs += 100u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
+    Require(scene.scroll->GetScrollOffset() == caught && scene.host.GetCapturedControl() == nullptr, "the content rests where the tap caught it");
+}
+
+// W5.7 review M6: the controls that keep their own drag keep it in subclasses too: an application's ScrollPanel nested in a
+// panel pans itself, and a pen on a TextField subclass selects text.
+namespace
+{
+class ScrollPanelSubclass final : public DxUi::ScrollPanel
+{
+};
+class TextFieldSubclass final : public DxUi::TextField
+{
+};
+} // namespace
+
+void TestScrollFeelSubclassesKeepTheirDrag()
+{
+    PanScene scene;
+    auto* inner = scene.scroll->AddChild<ScrollPanelSubclass>();
+    inner->SetBounds(D2D1::RectF(0.0f, 300.0f, 200.0f, 400.0f));
+    inner->SetContentHeight(500.0f);
+    Require(DxUi::Detail::ControlKeepsDragAlong(*inner, DxUi::Detail::ScrollPanAxis::Vertical, 10.0, DxUi::PointerDevice::Touch, true),
+            "W5.7 review M6: a ScrollPanel subclass that can scroll keeps a vertical drag");
+    auto* field = scene.scroll->AddChild<TextFieldSubclass>();
+    Require(DxUi::Detail::ControlKeepsDragAlong(*field, DxUi::Detail::ScrollPanAxis::Vertical, 10.0, DxUi::PointerDevice::Pen, true),
+            "W5.7 review M6: a pen keeps its drag on a TextField subclass (it selects text)");
+}
+
+// W5.7 review M7: what the application reads of a ScrollPanel stays inside its range while the rubber band shows an
+// overscroll: GetScrollOffset and the scroll-changed callback.
+void TestScrollFeelPanelReportsNoOverscroll()
+{
+    PanScene scene(false);
+    FakePointers fake;
+    float lowest = 0.0f;
+    scene.scroll->SetOnScrollChanged([&](float offset) { lowest = (std::min)(lowest, offset); });
+    scene.host.DebugSetAnimationClockForTest(50'000u);
+    const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
+    scene.TouchDrag(fake, 14u, POINT{100, 110}, {POINT{100, 120}, POINT{100, 180}}, 10'000u);
+    Require(scene.scroll->GetScrollOffset() == 0.0f && lowest == 0.0f,
+            std::format("W5.7 review M7: a pan down at the top reports offset 0 (observed {:.3f}, lowest callback {:.3f})", scene.scroll->GetScrollOffset(), lowest)
+                .c_str());
+    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) < 0.0f, "while the content is drawn past the top edge");
+    scene.TouchLift(fake, 14u);
+}
+
+// W5.7 review point 11: a pan chains at the bound, as the wheel does. A drag on an inner panel that cannot move in its
+// direction goes to the outer panel that can; a drag the inner panel can follow stays the inner panel's.
+void TestScrollFeelPanChainsToTheOuterPanelAtTheBound()
+{
+    ContactLog innerLogStorage; // outlives the scene, whose probe writes to it
+    PanScene scene;
+    FakePointers fake;
+    auto* inner = scene.scroll->AddChild<DxUi::ScrollPanel>();
+    inner->SetBounds(D2D1::RectF(0.0f, 120.0f, 200.0f, 280.0f));
+    inner->SetContentHeight(500.0f);
+    // The inner panel's content: a child that takes the press, as a list row would.
+    inner->AddChild<ContactProbe>(innerLogStorage)->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 500.0f));
+    scene.scroll->SetScrollOffset(100.0f);
+    // Samples 200 ms apart: the lift flings nothing, so the second press finds the outer panel at rest (a press on moving
+    // content would only catch it).
+    scene.TouchDrag(fake, 15u, POINT{100, 60}, {POINT{100, 70}, POINT{100, 100}}, 1'000u, 200u);
+    Require(inner->GetScrollOffset() == 0.0f && scene.scroll->GetScrollOffset() == 70.0f,
+            std::format("W5.7 review point 11: a drag down on an inner panel at its top pans the outer panel (inner {:.1f}, outer {:.1f})",
+                        inner->GetScrollOffset(),
+                        scene.scroll->GetScrollOffset())
+                .c_str());
+    scene.TouchLift(fake, 15u);
+    scene.TouchDrag(fake, 13u, POINT{100, 150}, {POINT{100, 140}, POINT{100, 110}}, 2'000u);
+    Require(inner->GetScrollOffset() == 30.0f && scene.scroll->GetScrollOffset() == 70.0f,
+            std::format("a drag up the inner panel can follow is the inner panel's (inner {:.1f}, outer {:.1f})", inner->GetScrollOffset(), scene.scroll->GetScrollOffset())
+                .c_str());
+    scene.TouchLift(fake, 13u);
+}
+
+// A ComboBox list keeps a whole item as its position (W10.1's): a notch is the system's lines of items, and a touchpad's
+// fractions move an item as soon as they add up to one item's share of a notch (W5.7 review point 14), not a whole notch.
+// A turn the other way starts over.
+void TestScrollFeelPopupWheelLinesCarryTheirRemainder()
 {
     float remainder = 0.0f;
-    Require(DxUi::Detail::NotchScrollDip(remainder, -60.0f, 3u, 20.0) == 0.0, "half a notch scrolls nothing yet");
-    Require(DxUi::Detail::NotchScrollDip(remainder, -60.0f, 3u, 20.0) == 60.0, "the second half completes a notch: three 20 DIP items down");
-    Require(DxUi::Detail::NotchScrollDip(remainder, -200.0f, 1u, 20.0) == 20.0 && remainder == -80.0f, "one whole notch of 200 units, 80 kept");
-    Require(DxUi::Detail::NotchScrollDip(remainder, 100.0f, 1u, 20.0) == 0.0 && remainder == 100.0f,
-            "a reversal starts over: the kept part is not owed upward");
-    Require(DxUi::Detail::NotchScrollDip(remainder, 100.0f, 2u, 20.0) == -40.0 && remainder == 80.0f, "and an upward notch scrolls up");
+    Require(DxUi::Detail::TakeWheelLines(remainder, -20.0f, 3u) == 0 && remainder == -20.0f, "half an item's share (40 units) moves nothing yet");
+    Require(DxUi::Detail::TakeWheelLines(remainder, -20.0f, 3u) == 1 && remainder == 0.0f, "the second half moves one item down");
+    Require(DxUi::Detail::TakeWheelLines(remainder, -120.0f, 3u) == 3, "a whole notch moves the system's three lines");
+    Require(DxUi::Detail::TakeWheelLines(remainder, -200.0f, 1u) == 1 && remainder == -80.0f, "one whole notch of 200 units at one line, 80 kept");
+    Require(DxUi::Detail::TakeWheelLines(remainder, 100.0f, 1u) == 0 && remainder == 100.0f, "a reversal starts over: the kept part is not owed upward");
+    Require(DxUi::Detail::TakeWheelLines(remainder, 100.0f, 2u) == -3 && remainder == 20.0f, "and 200 units up at two lines (60 units an item) move three items up, 20 kept");
 }
 #pragma warning(pop)

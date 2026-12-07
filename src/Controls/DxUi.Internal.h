@@ -112,6 +112,10 @@ struct ControlCaptureAccess
     {
         return host.HoldsAnyPointerCapture(&control);
     }
+    // Whether any capture may carry `control`'s gesture: one held by the control or by a control that contains it (a
+    // ScrollPanel holds the capture of the child whose press it forwards).
+    // (Defined after ControlModelQueryAccess, whose LogicalParent it walks.)
+    [[nodiscard]] static bool CaptureCarriesGestureOf(const ControlHost& host, const Control& control) noexcept;
     // Ends the capture that carries `control`'s gesture without telling it (as ReleaseMouseCapture): a contact's slot when one
     // carries it, else the host's capture when that is `control` itself.
     static void ReleaseCaptureOf(ControlHost& host, const Control& control) noexcept
@@ -313,6 +317,16 @@ struct ControlModelQueryAccess
         return owner.GetHost();
     }
 };
+
+inline bool ControlCaptureAccess::CaptureCarriesGestureOf(const ControlHost& host, const Control& control) noexcept
+{
+    for (const Control* walk = &control; walk; walk = ControlModelQueryAccess::LogicalParent(*walk))
+    {
+        if (host.HoldsAnyPointerCapture(walk))
+            return true;
+    }
+    return false;
+}
 
 // Shared by model reads and delegate dispatch. The revision also rejects replacing a model and restoring its pointer.
 template <typename Owner, typename Model> class BorrowedControlModelGuard final

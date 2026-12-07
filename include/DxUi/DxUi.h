@@ -799,10 +799,11 @@ struct GridVisibleWorkMetrics
     uint64_t visibleBadgeCellCount      = 0;
     float verticalScrollDip             = 0.0f;
     float horizontalScrollDip           = 0.0f;
-    // The vertical offset in full precision (W5.7): verticalScrollDip rounds it to a float beyond 2^24 DIP.
+    bool hasVerticalScrollbar           = false;
+    bool hasHorizontalScrollbar         = false;
+    // The vertical offset in full precision (W5.7): verticalScrollDip rounds it to a float beyond 2^24 DIP. Last, so positional
+    // initialisation of the fields before it keeps its meaning.
     double verticalScrollOffsetDip = 0.0;
-    bool hasVerticalScrollbar      = false;
-    bool hasHorizontalScrollbar    = false;
 };
 
 struct GridDebugRowVisualState
@@ -4961,7 +4962,7 @@ private:
     size_t _caretIndex = 0u;
     std::optional<size_t> _selectionAnchorIndex;
     size_t _popupScrollIndex                   = 0u;
-    float _popupWheelRemainder                 = 0.0f; // the part of a wheel notch turned so far (W5.7)
+    float _popupWheelRemainder                 = 0.0f; // the part of an item's wheel share turned so far (W5.7)
     uint64_t _lastTypeaheadTickMs              = 0u;
     mutable float _editableHorizontalScrollDip = 0.0f;
     // As TextField::_caretInkDip (W4.7).
@@ -5657,7 +5658,7 @@ private:
     [[nodiscard]] D2D1_RECT_F GetScrollbarThumbRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetScrollbarThumbHitRect() const noexcept;
     void ClampScrollOffset() noexcept;
-    [[nodiscard]] bool NotifyScrollChanged(float previousOffsetDip) noexcept;
+    [[nodiscard]] bool NotifyScrollChanged(float previousOffsetDip, bool reportChange = true) noexcept;
     [[nodiscard]] D2D1_POINT_2F ToContentSpace(D2D1_POINT_2F viewportPoint) const noexcept;
     Control* FindChildAtContent(D2D1_POINT_2F contentPoint);
     Control* FindOverlayChildAtContent(D2D1_POINT_2F contentPoint);
@@ -5895,6 +5896,11 @@ public:
     // The vertical offset in full precision (W5.7), for content beyond 2^24 DIP, and a pixel offset placed as given (clamped).
     [[nodiscard]] double DebugGetVerticalScrollOffsetDip() const noexcept;
     void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
+    // The drop a reorder drag shows now (the row and place its indicator marks), if any.
+    [[nodiscard]] std::optional<TreeDrop> DebugGetReorderDrop() const noexcept
+    {
+        return _reorderDrop;
+    }
     [[nodiscard]] size_t DebugGetTooltipGeometryCount() const noexcept
     {
         return _debugTooltipGeometryCount;
@@ -6020,7 +6026,6 @@ private:
     [[nodiscard]] bool ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept;
     // 0: not the pan's contact; 1: the pan ended; 2: a tap, whose press the caller replays before its release.
     [[nodiscard]] int FinishScrollPan(ControlHost& host, bool lifted) noexcept;
-    bool _replayingTapPress = false;
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbHitRect() const noexcept;
     // A declared scrollbar repaint, marking the scroll when the offset moved (W8.3).
@@ -6223,6 +6228,8 @@ private:
     size_t _reorderSubtreeEnd  = 0u;
     size_t _reorderDropIndex   = 0u;
     D2D1_POINT_2F _reorderPress{};
+    // Where the pointer last placed the drop: a scroll that moves rows under a still pointer re-resolves the drop there.
+    D2D1_POINT_2F _reorderPointer{};
     std::optional<TreeDrop> _reorderDrop;
 };
 #pragma warning(pop)
@@ -6375,6 +6382,8 @@ public:
     [[nodiscard]] GridDebugPointerState DebugGetPointerState() const noexcept;
     void DebugSetScrollOffsets(float verticalScrollDip, float horizontalScrollDip) noexcept;
     // The vertical offset in full precision (W5.7), for content beyond 2^24 DIP; clamped as DebugSetScrollOffsets clamps.
+    // The getter reads the drawn offset (past the range while the rubber band shows it).
+    [[nodiscard]] double DebugGetVerticalScrollOffsetDip() const noexcept;
     void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
     struct GridDebugTextLayoutStatistics
     {
@@ -6735,7 +6744,6 @@ private:
     [[nodiscard]] bool ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept;
     // 0: not the pan's contact; 1: the pan ended; 2: a tap, whose press the caller replays before its release.
     [[nodiscard]] int FinishScrollPan(ControlHost& host, bool lifted) noexcept;
-    bool _replayingTapPress = false;
     std::optional<float> _effectiveRowHeightDip;
     FontRole _cellTextFontRole = FontRole::Body;
     float _iconSizeDip         = 18.0f;

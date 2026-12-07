@@ -4,6 +4,7 @@
 // stamped, a touch pan follows the contact exactly and flings from the application's times, and once the fling settles the
 // view asks for no advance and prepares nothing (FX9: 0 frames at rest after the settle). Included once, from
 // Embedded.Tests.Embedded.cpp (GraphicsFixture, Check, Hr, StoppedTestClock, AnimationRequested).
+#include <algorithm>
 #include <memory>
 
 namespace EmbeddedScrollFeel
@@ -89,8 +90,34 @@ __declspec(noinline) inline void TestScrollFeelEmbeddedPanFlingsOnTheApplication
     Check(scene.view.Controls().GetPointerDetails().timeUs != 0u, "an event without a sample time is stamped by the host");
 }
 
+// W5.7 review point 12: the embedded host reads no clock of its own. An event without a sample time is stamped from the
+// application's clock (the embedded animation clock), so a pan dispatched at one application instant has no velocity and
+// does not fling.
+__declspec(noinline) inline void TestScrollFeelEmbeddedUnstampedEventsUseTheApplicationsClock(GraphicsFixture& gpu)
+{
+    PanScene scene(gpu.device.get());
+    uint64_t appMs = 1'000u;
+    for (int discovery = 0; discovery < 4 && AnimationRequested(scene.view.GetAnimationRequest()); ++discovery)
+        static_cast<void>(scene.view.AdvanceAnimation(appMs += 16u));
+    float y = 190.0f;
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 100.0f, y, 0u), "an unstamped touch press on the panel is handled");
+    const uint64_t applicationUs = scene.view.Controls().GetAnimationTickMs() * 1'000u;
+    Check(scene.view.Controls().GetPointerDetails().timeUs == (std::max<uint64_t>)(applicationUs, 1u),
+          "W5.7 review point 12: an event without a sample time carries the application's clock, not the host's own");
+    for (int sample = 0; sample < 8; ++sample)
+    {
+        y -= 8.0f;
+        static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 100.0f, y, 0u));
+    }
+    Check(scene.scroll->GetScrollOffset() == 48.0f, "the unstamped pan follows the contact");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 100.0f, y, 0u), "the lift is handled");
+    Check(! AnimationRequested(scene.view.GetAnimationRequest()),
+          "W5.7 review point 12: samples at one application instant have no velocity: the lift does not fling");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestScrollFeelEmbeddedPanFlingsOnTheApplicationsTimesAndRests(gpu);
+    TestScrollFeelEmbeddedUnstampedEventsUseTheApplicationsClock(gpu);
 }
 } // namespace EmbeddedScrollFeel

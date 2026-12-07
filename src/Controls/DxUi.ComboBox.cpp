@@ -1180,19 +1180,15 @@ bool ComboBox::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelD
         return false;
     }
 
-    // W5.7: the wheel's notches accumulate as in every scroller (a precision touchpad's fractions add up to a notch), and a
-    // notch scrolls the user's wheel lines in items (one screen at a time: the items the list shows). The list's position
-    // stays a whole item (left to W10.1).
-    const int notches = Detail::TakeWheelNotches(_popupWheelRemainder, wheelDelta);
-    if (notches != 0)
+    // W5.7: a notch scrolls the user's wheel lines in items (one screen at a time: the items the list shows). The list's
+    // position stays a whole item (left to W10.1); a precision touchpad's fractions move an item as soon as they add up to
+    // one item's share of a notch (W5.7 review point 14).
+    const size_t lines  = ResolveWheelScrollLineCount((std::max<size_t>)(1u, GetPopupVisibleItemCount()));
+    const int64_t items = Detail::TakeWheelLines(_popupWheelRemainder, wheelDelta, lines);
+    if (items != 0)
     {
-        const size_t lines  = ResolveWheelScrollLineCount((std::max<size_t>)(1u, GetPopupVisibleItemCount()));
-        const int64_t items = -static_cast<int64_t>(notches) * static_cast<int64_t>((std::min<size_t>)(lines, 1'000'000u));
-        if (items != 0)
-        {
-            ScrollPopupBy(static_cast<int>((std::clamp<int64_t>)(items, -1'000'000, 1'000'000)), &host);
-            Invalidate(host);
-        }
+        ScrollPopupBy(static_cast<int>(items), &host);
+        Invalidate(host);
     }
     return true;
 }

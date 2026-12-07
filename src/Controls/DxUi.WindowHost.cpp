@@ -11328,15 +11328,16 @@ void ControlHost::SetInputModality(InputModality modality) noexcept
 
 void ControlHost::SetPointerDevice(PointerDevice device) noexcept
 {
-    _pointerDetails = PointerDetails{.device = device, .timeUs = Detail::PointerClockNowUs()};
+    _pointerDetails = PointerDetails{.device = device, .timeUs = Detail::PointerClockNowUs(*this)};
 }
 
 void ControlHost::SetPointerDetails(const PointerDetails& details) noexcept
 {
     _pointerDetails = details;
-    // W5.7: an event without a sample time is stamped at dispatch, so a fling always has times to fit.
+    // W5.7: an event without a sample time is stamped at dispatch, so a fling always has times to fit: a window host from the
+    // pointer clock, an embedded host from the application's clock (it reads no clock of its own).
     if (_pointerDetails.timeUs == 0u)
-        _pointerDetails.timeUs = Detail::PointerClockNowUs();
+        _pointerDetails.timeUs = Detail::PointerClockNowUs(*this);
 }
 
 // W5.8 pointer input (UI_InputAndAccessibility.md, "Touch and pen contacts").

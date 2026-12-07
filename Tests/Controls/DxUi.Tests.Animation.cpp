@@ -1908,7 +1908,12 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelHostStampsTheContactTime);
     DXUI_RUN_TEST(TestScrollFeelFlingSurvivesTheScrollerLeaving);
     DXUI_RUN_TEST(TestScrollFeelEdgeFadeIsAThemeToken);
-    DXUI_RUN_TEST(TestScrollFeelMenuNotchesCarryTheirRemainder);
+    DXUI_RUN_TEST(TestScrollFeelPopupWheelLinesCarryTheirRemainder);
+    DXUI_RUN_TEST(TestScrollFeelPanelTakesNoCaptureAfterThePressLetGo);
+    DXUI_RUN_TEST(TestScrollFeelTapThatStopsAFlingReachesNoChild);
+    DXUI_RUN_TEST(TestScrollFeelSubclassesKeepTheirDrag);
+    DXUI_RUN_TEST(TestScrollFeelPanelReportsNoOverscroll);
+    DXUI_RUN_TEST(TestScrollFeelPanChainsToTheOuterPanelAtTheBound);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);

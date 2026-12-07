@@ -3,6 +3,7 @@
 #include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.PointerContacts.h"
 #include "Controls/DxUi.RetainedCaches.h"
+#include "Controls/DxUi.ScrollMotion.h"
 #include "Controls/DxUi.TextEditHistory.h"
 #include "Support/Diagnostics.h"
 #include "Support/NativeRendering.h"
@@ -746,7 +747,7 @@ void Detail::DescribeControlAt(const Control& control, D2D1_POINT_2F point, std:
     path += path.empty() ? "" : " > ";
     path += typeid(control).name();
     if (const auto* scroll = dynamic_cast<const ScrollPanel*>(&control))
-        point.y += scroll->GetScrollOffset();
+        point.y += Detail::ScrollFeelAccess::DrawnScrollOffset(*scroll);
     for (size_t index = control.GetLogicalChildCount(); index-- > 0u;)
         if (const Control* child = control.GetLogicalChild(index))
         {

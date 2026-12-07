@@ -835,6 +835,29 @@ void TestComboBoxPopupWheelScrollsTheUsersLinesAndAccumulatesFractions()
     Require(combo.OnMouseDown(host, firstVisibleItemPoint, false, 0), "a click selects the first visible item");
     Require(combo.GetSelectedIndex().value_or(0u) == 3u, "two half notches make one notch of three lines: three items scrolled");
 }
+
+// W5.7 review point 14: a precision touchpad keeps the granularity it had before the notches accumulated (one item for any
+// delta, before W5.7): each item's share of a notch scrolls that item at once, so 40 units of a three-line notch move one item.
+void TestComboBoxPopupTouchpadScrollsAnItemPerLineShare()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    ComboBox combo;
+    combo.SetBounds(D2D1::RectF(0.0f, 0.0f, 180.0f, 28.0f));
+    std::vector<ComboBox::Item> items;
+    for (size_t index = 0; index < 20u; ++index)
+        items.push_back(ComboBox::Item{std::format(L"v{}", index), std::format(L"Item {:02}", index)});
+    combo.SetItems(std::move(items));
+    Require(combo.OnMouseDown(host, D2D1::Point2F(172.0f, 12.0f), false, 0), "the long combo popup opens");
+
+    const D2D1_POINT_2F firstVisibleItemPoint = D2D1::Point2F(16.0f, 42.0f);
+    ApplyWheelScrollLinesForTest(host, 3u);
+    const auto restoreLines = wil::scope_exit([&] { ApplyWheelScrollLinesForTest(host, std::nullopt); });
+    static_cast<void>(combo.OnMouseWheel(host, firstVisibleItemPoint, -40.0f, 0));
+    Require(combo.OnMouseDown(host, firstVisibleItemPoint, false, 0), "a click selects the first visible item");
+    Require(combo.GetSelectedIndex().value_or(0u) == 1u, "W5.7 review point 14: a third of a three-line notch scrolls one item at once");
+}
 void TestComboBoxTypeaheadSelectsMatchingItem()
 {
     using namespace DxUi;
@@ -1552,6 +1575,7 @@ void RunComboBoxTests()
     DXUI_RUN_TEST(TestComboBoxPopupScrollbarThumbGutterDragThroughWindowHost);
     DXUI_RUN_TEST(TestComboBoxPopupCapsVisibleItemsAndScrolls);
     DXUI_RUN_TEST(TestComboBoxPopupWheelScrollsTheUsersLinesAndAccumulatesFractions);
+    DXUI_RUN_TEST(TestComboBoxPopupTouchpadScrollsAnItemPerLineShare);
     DXUI_RUN_TEST(TestComboBoxTypeaheadSelectsMatchingItem);
     DXUI_RUN_TEST(TestComboBoxEightItemsAllFitInDefaultPopup);
     DXUI_RUN_TEST(TestComboBoxSetMaxVisibleItemsAllowsLargerPopup);

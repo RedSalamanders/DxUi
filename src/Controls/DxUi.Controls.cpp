@@ -12027,9 +12027,21 @@ float ScrollPanel::GetContentHeight() const noexcept
     return _contentHeightDip;
 }
 
+namespace
+{
+// What the application reads of a scroll offset: inside [0, extent] always. The rubber band moves the drawn content past
+// the range; that is a picture displacement, never a scroll position (W5.7 review M7).
+[[nodiscard]] float ReportedScrollOffset(float offsetDip, float extent) noexcept
+{
+    if (! std::isfinite(extent) || ! (extent > 0.0f) || ! std::isfinite(offsetDip))
+        return 0.0f;
+    return (std::clamp)(offsetDip, 0.0f, extent);
+}
+} // namespace
+
 float ScrollPanel::GetScrollOffset() const noexcept
 {
-    return _scrollOffsetDip;
+    return ReportedScrollOffset(_scrollOffsetDip, GetScrollableExtent());
 }
 
 void ScrollPanel::SetScrollOffset(float offsetDip) noexcept
@@ -12190,7 +12202,7 @@ void ScrollPanel::ClampScrollOffset() noexcept
     _scrollOffsetDip   = (! std::isfinite(extent) || extent <= 0.0f) ? 0.0f : (std::clamp)(_scrollOffsetDip, 0.0f, extent);
 }
 
-bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip) noexcept
+bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip, bool reportChange) noexcept
 {
     // Every offset change comes here: content moved under a still pointer (an open popup of a scrolled child included).
     if (_scrollOffsetDip != previousOffsetDip)
@@ -12200,12 +12212,15 @@ bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip) noexcept
         PaintExtentAccess::ScrollMoved(*this, previousOffsetDip);
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (_scrollOffsetDip != previousOffsetDip && _onScrollChanged)
+    // The application hears of the offset inside the range only: a rubber band past an edge changes the picture, not it
+    // (the motion passes `reportChange` false then).
+    const float reported = ReportedScrollOffset(_scrollOffsetDip, GetScrollableExtent());
+    if (_scrollOffsetDip != previousOffsetDip && reportChange && _onScrollChanged)
     {
         const auto onScrollChanged = _onScrollChanged;
         // The scroll has committed; a standard application exception stops this
         // continuation without escaping the noexcept setter/input boundary.
-        if (! TryControlCallback([&] { (*onScrollChanged)(_scrollOffsetDip); }))
+        if (! TryControlCallback([&] { (*onScrollChanged)(reported); }))
             return false;
     }
     return ! lifetime.expired();
@@ -12409,11 +12424,13 @@ bool ScrollPanel::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool right
     ArmScrollPan(host, point, rightButton);
     if (selfLifetime.expired())
         return true;
-    const bool handled = DispatchPress(host, point, rightButton, modifiers, 1u);
+    // A contact that caught the moving content activates nothing: its press reaches no child.
+    const bool caught  = _scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::PendingWithoutTap;
+    const bool handled = ! caught && DispatchPress(host, point, rightButton, modifiers, 1u);
     if (selfLifetime.expired())
         return handled;
     AfterScrollPanPress(host);
-    return handled || (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::Pending);
+    return handled || (_scrollFeel && _scrollFeel->pan.IsPending());
 }
 
 bool ScrollPanel::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
@@ -12425,11 +12442,12 @@ bool ScrollPanel::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, boo
     ArmScrollPan(host, point, rightButton);
     if (selfLifetime.expired())
         return true;
-    const bool handled = DispatchPress(host, point, rightButton, modifiers, 2u);
+    const bool caught  = _scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::PendingWithoutTap;
+    const bool handled = ! caught && DispatchPress(host, point, rightButton, modifiers, 2u);
     if (selfLifetime.expired())
         return handled;
     AfterScrollPanPress(host);
-    return handled || (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::Pending);
+    return handled || (_scrollFeel && _scrollFeel->pan.IsPending());
 }
 
 bool ScrollPanel::OnMouseTripleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
@@ -12980,7 +12998,9 @@ void ScrollPanel::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
             const AttestedInvalidation declared(GetHost());
             RequestInvalidate();
         }
-        if (! NotifyScrollChanged(previousOffset) || lifetime.expired())
+        const float extent        = GetScrollableExtent();
+        const bool reportedMoved  = ReportedScrollOffset(_scrollOffsetDip, extent) != ReportedScrollOffset(previousOffset, extent);
+        if (! NotifyScrollChanged(previousOffset, reportedMoved) || lifetime.expired())
             return;
     }
     if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
@@ -13008,30 +13028,53 @@ bool ScrollPanel::WheelScrollMotion(ControlHost& host, float wheelDelta) noexcep
 
 void ScrollPanel::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton) noexcept
 {
-    const PointerDetails& details = host.GetPointerDetails();
-    if (_scrollFeel && _scrollFeel->pan.state != Detail::ScrollPan::State::None)
-        return; // a pan in progress: a second button or contact changes nothing
-    if (details.device != PointerDevice::Mouse && _scrollFeel && _scrollFeel->vertical.IsMoving())
+    const PointerDetails& details     = host.GetPointerDetails();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const uint64_t nowUs              = ScrollClockUs(host);
+    const auto sync                   = [this]() noexcept
     {
-        // A contact catches a fling or a spring where it is.
         const D2D1_RECT_F bounds = GetBounds();
         Detail::SyncScrollAxis(_scrollFeel->vertical,
                                _scrollFeel->verticalDrawn,
                                static_cast<double>(_scrollOffsetDip),
                                static_cast<double>(GetScrollableExtent()),
                                (std::max)(0.0f, bounds.bottom - bounds.top));
-        _scrollFeel->vertical.Stop(ScrollClockUs(host));
-        const std::weak_ptr<int> lifetime = GetLifetimeToken();
-        ApplyScrollMotion(host, ScrollClockUs(host));
+    };
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
+    {
+        if (ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+            return; // a pan in progress: a second button or contact changes nothing
+        // The capture that carried the pan ended without telling the panel: that pan is over, and the content rests in range.
+        _scrollFeel->pan.Reset();
+        sync();
+        _scrollFeel->vertical.Stop(nowUs);
+        ApplyScrollMotion(host, nowUs);
         if (lifetime.expired())
             return;
     }
-    if (! Detail::PressMayPan(details, rightButton, true) || ! _internalScrollbarEnabled || GetScrollableExtent() <= 0.0f ||
-        ! PointInRect(GetViewportRect(), point))
+    const bool mayPan = Detail::PressMayPan(details, rightButton, true) && _internalScrollbarEnabled && GetScrollableExtent() > 0.0f &&
+                        PointInRect(GetViewportRect(), point) && ! (UsesInternalScrollbar() && PointInRect(GetScrollbarTrackRect(), point));
+    bool caught = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // A press stops a moving panel where it is drawn. A contact that may pan catches it: the content holds, overscroll
+        // included, a pan from there continues through the rubber band, and the press reaches no child. Any other press (the
+        // mouse, the scroll bar) stops it in range and goes on as usual.
+        sync();
+        if (mayPan)
+            _scrollFeel->vertical.BeginPan(nowUs);
+        else
+            _scrollFeel->vertical.Stop(nowUs);
+        caught = mayPan;
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return;
+    }
+    if (! mayPan)
         return;
     Detail::ScrollPan& pan = Detail::EnsureScrollFeel(_scrollFeel).pan;
     pan.Reset();
-    pan.state     = Detail::ScrollPan::State::Pending;
+    pan.state     = caught ? Detail::ScrollPan::State::PendingWithoutTap : Detail::ScrollPan::State::Pending;
     pan.pointerId = details.id;
     pan.originX = pan.lastX = point.x;
     pan.originY = pan.lastY = point.y;
@@ -13039,21 +13082,29 @@ void ScrollPanel::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool righ
 
 void ScrollPanel::AfterScrollPanPress(ControlHost& host) noexcept
 {
-    if (! _scrollFeel || _scrollFeel->pan.state != Detail::ScrollPan::State::Pending)
+    if (! _scrollFeel || ! _scrollFeel->pan.IsPending())
         return;
     if (_dragThumb)
     {
-        _scrollFeel->pan.Reset(); // the press took the scroll bar's thumb
+        static_cast<void>(FinishScrollPan(host, false)); // the press took the scroll bar's thumb
         return;
     }
-    // Nothing under the contact took the press: the panel holds the contact so it can pan.
-    if (! _innerCapturedChild && host.GetCapturedControl() != this)
-        host.CaptureMouse(this);
+    if (_innerCapturedChild || host.GetCapturedControl() == this)
+        return;
+    // Nothing under the contact took the press: the panel holds the contact so it can pan. A press that no longer owns the
+    // pointer (a child's handler let the contact go: another window took the capture, or a nested loop ate the lift) leaves
+    // nothing to hold: the pending pan ends and no capture is taken.
+    if (! PressStillOwnsPointer(host, false))
+    {
+        static_cast<void>(FinishScrollPan(host, false));
+        return;
+    }
+    host.CaptureMouse(this);
 }
 
 bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
-    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
         return false;
     Detail::ScrollFeel& feel      = *_scrollFeel;
     Detail::ScrollPan& pan        = feel.pan;
@@ -13062,18 +13113,22 @@ bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noex
         return false; // another pointer: a second contact is ignored by the pan
     const D2D1_RECT_F bounds = GetBounds();
     const float viewportDip  = (std::max)(0.0f, bounds.bottom - bounds.top);
-    if (pan.state == Detail::ScrollPan::State::Pending)
+    if (pan.IsPending())
     {
         if (_dragThumb)
         {
-            pan.Reset();
+            static_cast<void>(FinishScrollPan(host, false));
             return false;
         }
         const Detail::ScrollPanAxis axis = Detail::CrossedPanSlop(pan, point.x, point.y, false, _internalScrollbarEnabled && GetScrollableExtent() > 0.0f);
         if (axis == Detail::ScrollPanAxis::None)
             return false; // still a press of the child
         Control* const child = LiveInnerCaptured();
-        if (child && Detail::ControlKeepsDragAlong(*child, axis, details.device))
+        // Dragging down asks for a smaller offset. A nested scroller at its bound in that direction hands the drag to this
+        // panel when this panel can move that way (the drag chains outward, as the wheel does).
+        const double offsetDelta = static_cast<double>(pan.originY) - static_cast<double>(point.y);
+        const bool canMove       = Detail::CanScrollToward(Detail::ScrollFeelAccess::GetVerticalRoom(*this), offsetDelta);
+        if (child && Detail::ControlKeepsDragAlong(*child, axis, offsetDelta, details.device, canMove))
         {
             pan.Reset(); // the child's own drag along that axis
             return false;
@@ -13081,7 +13136,6 @@ bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noex
         // The panel takes the gesture: the pressed child loses its capture (no click follows) and the content follows the
         // contact from here.
         pan.state = Detail::ScrollPan::State::Panning;
-        pan.axis  = axis;
         pan.lastX = point.x;
         pan.lastY = point.y;
         Detail::SyncScrollAxis(
@@ -13095,7 +13149,9 @@ bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noex
             if (selfLifetime.expired())
                 return true;
         }
-        if (host.GetCapturedControl() != this)
+        // An enclosing panel that holds the capture and forwards the gesture here keeps it: taking it from that panel would
+        // read there as a gesture ended without a capture-loss callback.
+        if (! HostCaptureCarriesGesture(host))
             host.CaptureMouse(this);
         return true;
     }
@@ -13110,19 +13166,23 @@ bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noex
 
 bool ScrollPanel::FinishScrollPan(ControlHost& host, bool lifted) noexcept
 {
-    if (! _scrollFeel || _scrollFeel->pan.state == Detail::ScrollPan::State::None)
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
         return false;
     Detail::ScrollFeel& feel      = *_scrollFeel;
     const PointerDetails& details = host.GetPointerDetails();
     if (lifted && (details.device == PointerDevice::Mouse || details.id != feel.pan.pointerId))
         return false;
-    const bool panning = feel.pan.state == Detail::ScrollPan::State::Panning;
+    const Detail::ScrollPan::State state = feel.pan.state;
     feel.pan.Reset();
-    if (! panning)
+    if (state == Detail::ScrollPan::State::Pending)
         return false; // a press that never panned: the child's release follows as usual
+    // A started pan flings; a press that caught the moving content (it reached no child) springs back from any overscroll.
     const MotionPolicy policy = ScrollMotionPolicy(host);
-    feel.vertical.EndPan(
-        lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(), ScrollClockUs(host), policy, lifted, policy.ShouldAnimate());
+    feel.vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
+                         ScrollClockUs(host),
+                         policy,
+                         lifted && state == Detail::ScrollPan::State::Panning,
+                         policy.ShouldAnimate());
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (lifted && host.GetCapturedControl() == this)
         host.ReleaseMouseCapture();

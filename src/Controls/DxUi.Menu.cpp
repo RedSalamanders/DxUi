@@ -2,7 +2,6 @@
 
 #include "DxUi.Internal.h"
 #include "DxUi.PointerContacts.h"
-#include "DxUi.ScrollMotion.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1013,7 +1012,6 @@ struct MenuPopup
     FlowDirection flowDirection       = FlowDirection::LeftToRight;
     bool mouseInsideMenu              = false;
     float scrollOffsetDip             = 0.0f;
-    float wheelRemainder              = 0.0f; // the part of a wheel notch turned so far (W5.7)
     bool draggingScrollbarThumb       = false;
     float scrollbarDragOffsetDip      = 0.0f;
     ScrollbarHotPart scrollbarHotPart = ScrollbarHotPart::None;
@@ -5196,17 +5194,12 @@ void TraceMenuPointerRoute(MenuController& controller,
     {
         if (targetPopup && targetPopup->NeedsScrollbar())
         {
-            // W5.7: the wheel's notches accumulate as in every scroller, and a notch scrolls the user's wheel lines of items (one
-            // screen at a time: the items the popup shows). The offset's model is unchanged (left to W10.1).
+            // A notch scrolls one item and a fraction of a notch its share of one, at once (a precision touchpad keeps every
+            // pixel). The menu's offset model is left to W10.1 (W5.7 review point 14).
             const float previousScrollOffsetDip = targetPopup->scrollOffsetDip;
             const short wheelDelta              = GET_WHEEL_DELTA_WPARAM(event.wParam);
-            const float itemHeightDip           = ResolveMenuItemHeightDip(targetPopup->host.GetTheme());
-            const D2D1_RECT_F viewport          = targetPopup->GetViewportRect();
-            const size_t pageItems =
-                itemHeightDip > 0.0f ? (std::max<size_t>)(1u, static_cast<size_t>(std::floor((std::max)(0.0f, viewport.bottom - viewport.top) / itemHeightDip)))
-                                     : 1u;
-            targetPopup->scrollOffsetDip += static_cast<float>(
-                Detail::NotchScrollDip(targetPopup->wheelRemainder, static_cast<float>(wheelDelta), ResolveWheelScrollLineCount(pageItems), itemHeightDip));
+            const float steps                   = static_cast<float>(wheelDelta) / static_cast<float>(WHEEL_DELTA);
+            targetPopup->scrollOffsetDip -= steps * ResolveMenuItemHeightDip(targetPopup->host.GetTheme());
             targetPopup->ClampScrollOffset();
             if (targetPopup->scrollOffsetDip != previousScrollOffsetDip)
             {

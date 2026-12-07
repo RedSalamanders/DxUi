@@ -57,6 +57,14 @@ uint64_t PointerClockNowUs() noexcept
     return us == 0u ? 1u : us; // 0 means "not given"
 }
 
+uint64_t PointerClockNowUs(const ControlHost& host) noexcept
+{
+    if (! host.IsEmbedded())
+        return PointerClockNowUs();
+    const uint64_t ms = host.GetAnimationTickMs();
+    return ms == 0u ? 1u : (ms >= UINT64_MAX / 1'000u ? UINT64_MAX : ms * 1'000u);
+}
+
 ScrollFeel& EnsureScrollFeel(ScrollFeelPtr& feel)
 {
     if (! feel)
@@ -101,33 +109,46 @@ ScrollPanAxis CrossedPanSlop(const ScrollPan& pan, float x, float y, bool canHor
     return dy >= dx ? ScrollPanAxis::Vertical : ScrollPanAxis::Horizontal;
 }
 
-bool ControlKeepsDragAlong(const Control& control, ScrollPanAxis axis, PointerDevice device) noexcept
+bool ControlKeepsDragAlong(const Control& control, ScrollPanAxis axis, double offsetDelta, PointerDevice device, bool outerCanMove) noexcept
 {
-    const std::type_info& type = typeid(control);
-    if (type == typeid(Slider))
+    // The library's classes and every subclass of them (an application's ScrollPanel or TextField keeps its drag too).
+    if (const auto* const slider = dynamic_cast<const Slider*>(&control))
     {
-        const bool vertical = static_cast<const Slider&>(control).GetOrientation() == SliderOrientation::Vertical;
+        const bool vertical = slider->GetOrientation() == SliderOrientation::Vertical;
         return vertical == (axis == ScrollPanAxis::Vertical);
     }
-    if (type == typeid(Splitter))
+    if (const auto* const splitter = dynamic_cast<const Splitter*>(&control))
     {
         // A vertical bar is dragged sideways, a horizontal one up and down.
-        const bool dragsVertically = static_cast<const Splitter&>(control).GetOrientation() == SplitterOrientation::Horizontal;
+        const bool dragsVertically = splitter->GetOrientation() == SplitterOrientation::Horizontal;
         return dragsVertically == (axis == ScrollPanAxis::Vertical);
     }
-    if (device == PointerDevice::Pen && (type == typeid(TextField) || type == typeid(RichTextEditor) || type == typeid(ComboBox)))
+    if (device == PointerDevice::Pen &&
+        (dynamic_cast<const TextField*>(&control) || dynamic_cast<const RichTextEditor*>(&control) || dynamic_cast<const ComboBox*>(&control)))
         return true; // a pen drag selects text, as the mouse does
     if (axis != ScrollPanAxis::Vertical)
         return false;
-    if (type == typeid(Grid))
-        return ScrollFeelAccess::CanScrollVertically(static_cast<const Grid&>(control));
-    if (type == typeid(Tree))
-        return ScrollFeelAccess::CanScrollVertically(static_cast<const Tree&>(control));
-    if (type == typeid(ScrollPanel))
-        return ScrollFeelAccess::CanScrollVertically(static_cast<const ScrollPanel&>(control));
-    if (type == typeid(RichTextEditor))
-        return ScrollFeelAccess::CanScrollVertically(static_cast<const RichTextEditor&>(control));
-    return false;
+    ScrollFeelAccess::VerticalRoom room;
+    if (const auto* const grid = dynamic_cast<const Grid*>(&control))
+        room = ScrollFeelAccess::GetVerticalRoom(*grid);
+    else if (const auto* const tree = dynamic_cast<const Tree*>(&control))
+        room = ScrollFeelAccess::GetVerticalRoom(*tree);
+    else if (const auto* const panel = dynamic_cast<const ScrollPanel*>(&control))
+        room = ScrollFeelAccess::GetVerticalRoom(*panel);
+    else if (const auto* const editor = dynamic_cast<const RichTextEditor*>(&control))
+        room = ScrollFeelAccess::GetVerticalRoom(*editor);
+    if (! (room.maximum > 0.0))
+        return false;
+    // A nested scroller keeps the drag it can follow. At its bound it chains, as the wheel does: the drag goes to the enclosing
+    // scroller when that one can move, and stays (to rubber-band) when nothing outside can.
+    return CanScrollToward(room, offsetDelta) || ! outerCanMove;
+}
+
+bool CanScrollToward(const ScrollFeelAccess::VerticalRoom& room, double offsetDelta) noexcept
+{
+    if (! (room.maximum > 0.0))
+        return false;
+    return offsetDelta > 0.0 ? room.offset < room.maximum : (offsetDelta < 0.0 ? room.offset > 0.0 : true);
 }
 
 bool IsFractionalWheelDelta(float wheelDelta) noexcept
@@ -157,12 +178,21 @@ int TakeWheelNotches(float& remainder, float wheelDelta) noexcept
     return static_cast<int>((std::clamp)(notches, -1'000'000.0f, 1'000'000.0f));
 }
 
-double NotchScrollDip(float& remainder, float wheelDelta, size_t lineCount, double lineDip) noexcept
+int64_t TakeWheelLines(float& remainder, float wheelDelta, size_t lineCount) noexcept
 {
-    const int notches = TakeWheelNotches(remainder, wheelDelta);
-    if (notches == 0 || lineCount == 0u || ! std::isfinite(lineDip) || lineDip <= 0.0)
-        return 0.0;
-    return -static_cast<double>(notches) * static_cast<double>(lineCount) * lineDip;
+    if (! std::isfinite(wheelDelta) || wheelDelta == 0.0f || lineCount == 0u)
+        return 0;
+    if (! std::isfinite(remainder))
+        remainder = 0.0f;
+    // A turn the other way starts over: the part of a line turned before it is not owed to the new direction.
+    if ((wheelDelta > 0.0f) != (remainder > 0.0f) && remainder != 0.0f)
+        remainder = 0.0f;
+    const double lines   = (std::min)(static_cast<double>(lineCount), 1'000'000.0);
+    const double perLine = static_cast<double>(WHEEL_DELTA) / lines; // the wheel units of one line
+    const double total   = static_cast<double>(remainder) + static_cast<double>(wheelDelta);
+    const double whole   = std::trunc(total / perLine);
+    remainder            = static_cast<float>(total - (whole * perLine));
+    return static_cast<int64_t>((std::clamp)(-whole, -1'000'000.0, 1'000'000.0));
 }
 int WheelNotches::Take(float wheelDelta) noexcept
 {
@@ -501,12 +531,22 @@ bool ScrollAxisMotion::Advance(uint64_t nowUs, const MotionPolicy& policy) noexc
     Land(Clamp(Target()));
     return false;
 }
-bool ScrollFeelAccess::CanScrollVertically(const Grid& grid) noexcept
+namespace
+{
+ScrollFeelAccess::VerticalRoom MakeVerticalRoom(double offset, double maximum) noexcept
+{
+    if (! std::isfinite(maximum) || ! (maximum > 0.0))
+        return {};
+    return {std::isfinite(offset) ? std::clamp(offset, 0.0, maximum) : 0.0, maximum};
+}
+} // namespace
+
+ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const Grid& grid) noexcept
 {
     const Failure::Scope failureScope;
     try
     {
-        return grid.GetVerticalScrollableExtent() > 0.0;
+        return MakeVerticalRoom(grid._verticalScrollDip, grid.GetVerticalScrollableExtent());
     }
     catch (const std::exception&)
     {
@@ -514,20 +554,28 @@ bool ScrollFeelAccess::CanScrollVertically(const Grid& grid) noexcept
     }
 }
 
-bool ScrollFeelAccess::CanScrollVertically(const Tree& tree) noexcept
+ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const Tree& tree) noexcept
 {
-    return tree.GetVerticalScrollableExtent() > 0.0;
+    return MakeVerticalRoom(tree._verticalScrollDip, tree.GetVerticalScrollableExtent());
 }
 
-bool ScrollFeelAccess::CanScrollVertically(const ScrollPanel& panel) noexcept
+ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const ScrollPanel& panel) noexcept
 {
-    return panel._internalScrollbarEnabled && panel.GetScrollableExtent() > 0.0f;
+    if (! panel._internalScrollbarEnabled)
+        return {};
+    return MakeVerticalRoom(panel._scrollOffsetDip, panel.GetScrollableExtent());
 }
 
-bool ScrollFeelAccess::CanScrollVertically(const RichTextEditor& editor) noexcept
+float ScrollFeelAccess::DrawnScrollOffset(const ScrollPanel& panel) noexcept
+{
+    return panel._scrollOffsetDip;
+}
+ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const RichTextEditor& editor) noexcept
 {
     const auto info = editor.GetScrollInfo();
-    return info && info->contentHeightDip > info->viewportHeightDip;
+    if (! info)
+        return {};
+    return MakeVerticalRoom(info->offsetDip, static_cast<double>(info->contentHeightDip) - info->viewportHeightDip);
 }
 
 void PaintScrollEdgeFades(ControlHost& host, const D2D1_RECT_F& viewport, const D2D1_COLOR_F& background, float fadeDip, double offset, double maximum) noexcept
