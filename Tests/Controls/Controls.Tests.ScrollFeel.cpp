@@ -359,6 +359,63 @@ void TestScrollFeelSubclassesKeepTheirDrag()
             "W5.7 review M6: a pen keeps its drag on a TextField subclass (it selects text)");
 }
 
+// W5.7 re-review, point 14 (a): the same through the controls. A TextField subclass inside a ScrollPanel that scrolls up and
+// down: a horizontal touch drag on it stays with the field (its moves and release, no capture lost, the panel still), while a
+// vertical one on the same field is the panel's pan (so the scene can take a drag at all).
+namespace
+{
+class CountingTextField final : public DxUi::TextField
+{
+public:
+    bool OnMouseMove(DxUi::ControlHost& host, D2D1_POINT_2F point, UINT modifiers) override
+    {
+        ++moves;
+        return DxUi::TextField::OnMouseMove(host, point, modifiers);
+    }
+    bool OnMouseUp(DxUi::ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override
+    {
+        ++ups;
+        return DxUi::TextField::OnMouseUp(host, point, rightButton, modifiers);
+    }
+    void OnCaptureLost(DxUi::ControlHost& host) override
+    {
+        ++captureLost;
+        DxUi::TextField::OnCaptureLost(host);
+    }
+
+    size_t moves       = 0u;
+    size_t ups         = 0u;
+    size_t captureLost = 0u;
+};
+} // namespace
+
+void TestScrollFeelTextFieldSubclassKeepsAHorizontalTouchDrag()
+{
+    PanScene scene;
+    auto* field = scene.scroll->AddChild<CountingTextField>();
+    field->SetBounds(D2D1::RectF(10.0f, 120.0f, 210.0f, 150.0f));
+    field->SetText(L"A line of text wider than the field it is typed in, so a drag along it has somewhere to go");
+    FakePointers fake;
+    scene.TouchDrag(fake, 9u, POINT{60, 135}, {POINT{75, 136}, POINT{95, 134}, POINT{120, 135}, POINT{150, 136}}, 1'000u);
+    // (The panel holds the host's capture while a touch press may still become its pan, and forwards the press to the field.)
+    Require(field->captureLost == 0u,
+            std::format("point 14 (a): a horizontal touch drag on a TextField subclass stays with the field (capture lost {})", field->captureLost).c_str());
+    Require(field->moves == 4u && scene.scroll->GetScrollOffset() == 0.0f,
+            std::format("the field sees every move of it and the panel does not scroll (moves {}, offset {:.3f})", field->moves, scene.scroll->GetScrollOffset())
+                .c_str());
+    scene.TouchLift(fake, 9u);
+    Require(field->ups == 1u && field->captureLost == 0u && scene.host.GetCapturedControl() == nullptr, "and the field sees its release");
+
+    scene.TouchDrag(fake, 10u, POINT{60, 140}, {POINT{60, 130}, POINT{60, 110}, POINT{60, 90}}, 2'000u);
+    Require(field->captureLost == 1u && scene.scroll->GetScrollOffset() > 0.0f,
+            std::format("a vertical touch drag on the same field is the panel's pan (capture lost {}, offset {:.3f})",
+                        field->captureLost,
+                        scene.scroll->GetScrollOffset())
+                .c_str());
+    scene.TouchLift(fake, 10u);
+    Require(field->ups == 1u, "and the field sees no release of it");
+}
+
 // W5.7 review M7: what the application reads of a ScrollPanel stays inside its range while the rubber band shows an
 // overscroll: GetScrollOffset and the scroll-changed callback.
 void TestScrollFeelPanelReportsNoOverscroll()
@@ -581,6 +638,69 @@ void TestScrollFeelPanChainsToTheOuterPanelAtTheBound()
                         scene.scroll->GetScrollOffset())
                 .c_str());
     scene.TouchLift(fake, 13u);
+}
+
+// W5.7 re-review, point 14 (b): the same with full motion. At the bound the drag goes to the outer panel while that one can
+// move; when no outer scroller can move either, the inner panel keeps the drag and rubber-bands (drawn past its top, the
+// outer panel still), then springs back to its top after the lift.
+void TestScrollFeelPanAtTheBoundRubberBandsWhenNothingOuterMoves()
+{
+    ContactLog innerLogStorage; // outlives the scene, whose probe writes to it
+    PanScene scene(false);
+    FakePointers fake;
+    uint64_t tickMs = 50'000u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
+    auto* inner = scene.scroll->AddChild<DxUi::ScrollPanel>();
+    inner->SetBounds(D2D1::RectF(0.0f, 120.0f, 200.0f, 280.0f));
+    inner->SetContentHeight(500.0f);
+    inner->AddChild<ContactProbe>(innerLogStorage)->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 500.0f));
+    scene.scroll->SetScrollOffset(100.0f);
+    scene.TouchDrag(fake, 15u, POINT{100, 60}, {POINT{100, 70}, POINT{100, 100}}, 1'000u, 200u);
+    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner) == 0.0f && DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) == 70.0f,
+            std::format("with motion, a drag down on an inner panel at its top pans the outer panel that can move (inner drawn {:.1f}, outer drawn {:.1f})",
+                        DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner),
+                        DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll))
+                .c_str());
+    scene.TouchLift(fake, 15u);
+    tickMs += 2'000u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
+
+    scene.scroll->SetScrollOffset(0.0f);
+    tickMs += 2'000u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
+    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) == 0.0f && DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner) == 0.0f &&
+                ! scene.host.GetCapturedControl(),
+            std::format("both panels rest at their tops (outer drawn {:.3f}, inner drawn {:.3f})",
+                        DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll),
+                        DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner))
+                .c_str());
+    // The inner panel is at 120..280 of the outer content, now drawn there: the press lands on it.
+    scene.TouchDrag(fake, 14u, POINT{100, 140}, {POINT{100, 150}, POINT{100, 180}}, 5'000u, 200u);
+    const float innerDrawn = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner);
+    const float outerDrawn = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll);
+    Require(innerDrawn < -1.0f && outerDrawn == 0.0f,
+            std::format("point 14 (b): when no outer scroller can move, the inner panel keeps the drag and rubber-bands (inner drawn {:.3f}, outer drawn {:.3f}; "
+                        "inner child downs {}, moves {}, capture lost {})",
+                        innerDrawn,
+                        outerDrawn,
+                        innerLogStorage.down,
+                        innerLogStorage.move,
+                        innerLogStorage.captureLost)
+                .c_str());
+    Require(innerDrawn > -40.0f, std::format("the rubber band resists: less than the 40 DIP the contact moved ({:.3f})", innerDrawn).c_str());
+    Require(inner->GetScrollOffset() == 0.0f, "what the application reads stays at the top");
+    scene.TouchLift(fake, 14u);
+    for (int frame = 0; frame < 200 && DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner) != 0.0f; ++frame)
+    {
+        tickMs += 16u;
+        scene.host.DebugSetAnimationClockForTest(tickMs);
+        static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
+    }
+    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner) == 0.0f && DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) == 0.0f,
+            "after the lift the inner panel springs back to its top, the outer one never moved");
 }
 
 // A ComboBox list keeps a whole item as its position (W10.1's): a notch is the system's lines of items, and a touchpad's
