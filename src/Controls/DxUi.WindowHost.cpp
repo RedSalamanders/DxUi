@@ -814,7 +814,26 @@ thread_local bool failNextAccessibilityRegistrationForTest = false;
     const auto& hosts = GetAttachedWindowHosts();
     return std::ranges::find(hosts, host, &WindowHostAttachment::host) != hosts.end();
 }
+} // namespace
 
+std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept
+{
+    ControlHost* host = nullptr;
+    {
+        const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+        for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+            if (attachment.hwnd == hwnd && attachment.ownerThreadId == GetCurrentThreadId())
+                host = attachment.host;
+    }
+    if (! host)
+        return std::nullopt;
+    const std::optional<bool> secondButton = PointerContactAccess::PressedContactSecondButton(*host, pointerId);
+    PointerContactAccess::ContactLiftedElsewhere(*host, pointerId);
+    return secondButton;
+}
+
+namespace
+{
 [[nodiscard]] uint64_t NextNativeAttachmentRevision() noexcept
 {
     thread_local uint64_t revision = 0u;
@@ -1635,6 +1654,10 @@ bool IsControlEffectivelyInteractive(const Control* root, const Control* target)
 
 bool PressStillOwnsPointer(const ControlHost& host, bool rightButton) noexcept
 {
+    // A contact that lifted in a nested loop its handler ran owns nothing, in either host (W5.8).
+    const std::optional<bool> contactPressed = PointerContactAccess::DispatchedContactPressed(host);
+    if (contactPressed && ! *contactPressed)
+        return false;
     const HWND hwnd = host.GetHwnd();
     if (! hwnd || host.IsEmbedded())
     {
@@ -1645,10 +1668,10 @@ bool PressStillOwnsPointer(const ControlHost& host, bool rightButton) noexcept
         return false;
     }
     // A touch or pen contact the host handles as WM_POINTER (W5.8) sets no mouse button state: its press still owns the pointer
-    // while the contact is tracked and pressed. One that lifted in a nested loop its handler ran (a context menu) does not.
-    if (const std::optional<bool> pressed = PointerContactAccess::DispatchedContactPressed(host))
+    // while the contact is tracked and pressed (checked above).
+    if (contactPressed)
     {
-        return *pressed;
+        return true;
     }
     // The thread's button state advances as its loops read pointer messages. Either button covers swapped buttons.
     return ! rightButton || GetKeyState(VK_RBUTTON) < 0 || GetKeyState(VK_LBUTTON) < 0;
@@ -3953,6 +3976,8 @@ void ControlHost::RememberPointerButtonDown(Control* target, UINT buttonDownMess
     _pendingPointerDoubleClick.pointPx     = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     _pendingPointerDoubleClick.tickMs      = GetTickCount64();
     _pendingPointerDoubleClick.doubleClick = false;
+    if (_pointerContacts)
+        _pointerContacts->doubleClickOwnerId = _pointerDetails.id; // W5.8: the pointer whose click this is
 }
 
 bool ControlHost::ShouldTreatPointerDownAsDoubleClick(Control* target, D2D1_POINT_2F pointDip) const noexcept
@@ -3993,6 +4018,8 @@ void ControlHost::RememberPointerDownDip(Control* target, D2D1_POINT_2F pointDip
         POINT{static_cast<LONG>(std::lround(DipsToPixels(pointDip.x))), static_cast<LONG>(std::lround(DipsToPixels(pointDip.y)))};
     _pendingPointerDoubleClick.tickMs      = GetTickCount64();
     _pendingPointerDoubleClick.doubleClick = false;
+    if (_pointerContacts)
+        _pointerContacts->doubleClickOwnerId = _pointerDetails.id; // W5.8: the pointer whose click this is
 }
 
 HWND ControlHost::GetHwnd() const noexcept
@@ -5123,7 +5150,7 @@ try
     bool contactFrame                   = _contactDispatch == ContactDispatch::PrimaryNext;
     _contactDispatch                    = contactFrame ? ContactDispatch::Primary : ContactDispatch::None;
     // The contact whose event is dispatched: none for any message but a primary contact's own (a mouse message pumped inside a
-    // contact's handler is the mouse's); the long press's own release keeps its contact.
+    // contact's handler is the mouse's); a synthetic frame (the long press's press and release) keeps the value its caller set.
     const ContactCaptureKey outerDispatched =
         _pointerContacts ? std::exchange(_pointerContacts->dispatched, contactFrame ? _pointerContacts->dispatched : ContactCaptureKey{}) : ContactCaptureKey{};
     const auto endContactFrame = wil::scope_exit([&]() noexcept
@@ -5139,7 +5166,12 @@ try
         _contactCaptureScope = outerCaptureScope;
         if (pointerPlan.route != PointerMessageRoute::Mouse)
             return;
+        // The frames FinishPrimaryContactMessage sends (the long press) are the contact's own: they dispatch its key.
+        if (_pointerContacts)
+            _pointerContacts->dispatched = ContactCaptureKey{pointerPlan.details.id, pointerPlan.generation};
         FinishPrimaryContactMessage(hwnd, pointerPlan);
+        if (hostCall.IsAlive() && _pointerContacts)
+            _pointerContacts->dispatched = outerDispatched;
     });
     if (msg >= WM_POINTERUPDATE && msg <= WM_POINTERCAPTURECHANGED)
     {
@@ -5666,6 +5698,10 @@ try
                 UpdateHover(point, 0u);
                 return 0;
             }
+            // W5.8: the mouse never drives a primary contact's gesture, nor the rest of its own consumed press; consumed here,
+            // its move never replaces or merges with a contact's pending move.
+            if (! contactFrame && PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Move, static_cast<UINT>(wp)))
+                return 0;
             // W3.7: while a frame is in flight the move waits for the next paced frame, merged with any move already waiting.
             if (DeferPointerMove(wp, lp))
                 return 0;
@@ -5743,9 +5779,22 @@ try
         case WM_MBUTTONDOWN:
         {
             SetInputModality(InputModality::Pointer);
+            // W5.8: a primary contact's gesture, or the rest of a consumed mouse press, consumes the middle press too.
+            if (PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
+            {
+                handled = true;
+                return 0;
+            }
             const auto point = PointFromLParam(lp);
             Control* target  = _capturedControl ? _capturedControl : HitTestControl(point);
-            handled          = target && target->OnMouseMiddleDown(*this, point, static_cast<UINT>(wp));
+            // One control serves one pointer at a time (W5.8): a middle press on a control a contact's slot holds is consumed.
+            if (! _capturedControl && HoldsAnyPointerCapture(target))
+            {
+                PointerContactAccess::ConsumePress(*this, 0u);
+                handled = true;
+                return 0;
+            }
+            handled = target && target->OnMouseMiddleDown(*this, point, static_cast<UINT>(wp));
             if (handled)
                 return 0;
             break;
@@ -5753,8 +5802,18 @@ try
         case WM_MBUTTONUP:
         {
             // The release reaches the control as its press did; a gesture holding the capture consumes it either way.
-            const auto point          = PointFromLParam(lp);
-            Control* const target     = _capturedControl ? _capturedControl : HitTestControl(point);
+            if (PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
+            {
+                handled = true;
+                return 0;
+            }
+            const auto point      = PointFromLParam(lp);
+            Control* const target = _capturedControl ? _capturedControl : HitTestControl(point);
+            if (! _capturedControl && HoldsAnyPointerCapture(target))
+            {
+                handled = true; // W5.8: a release over a control another pointer holds is not its own
+                return 0;
+            }
             const bool controlHandled = target && target->OnMouseMiddleUp(*this, point, static_cast<UINT>(wp));
             handled                   = controlHandled || _capturedControl != nullptr;
             if (handled)
@@ -5768,6 +5827,10 @@ try
         {
             handled = true;
             SetInputModality(InputModality::Pointer);
+            // W5.8: while a contact is pressed as primary the gesture is that contact's; the rest of a consumed mouse press
+            // stays consumed.
+            if (! contactFrame && PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
+                return 0;
             const D2D1_POINT_2F point = PointFromLParam(lp);
             if (HandleTooltipInspectionPointer(msg, point))
                 return 0;
@@ -5799,7 +5862,8 @@ try
             // contact's capture slot holds is consumed, and so is the rest of that pointer's gesture there (no capture is taken).
             if (! pressInGesture && HoldsAnyPointerCapture(target))
             {
-                ClearPendingPointerDoubleClick();
+                // The refused pointer stays refused until it ends (a contact: rejected; the mouse: until its buttons are up).
+                PointerContactAccess::ConsumePress(*this, contactFrame && _pointerContacts ? _pointerContacts->dispatched.id : 0u);
                 return 0;
             }
             const bool rightButton = msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK;
@@ -5913,7 +5977,9 @@ try
         case WM_LBUTTONUP:
         case WM_RBUTTONUP:
         {
-            handled                   = true;
+            handled = true;
+            if (! contactFrame && PointerContactAccess::ConsumeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
+                return 0;
             const D2D1_POINT_2F point = PointFromLParam(lp);
             if (HandleTooltipInspectionPointer(msg, point))
                 return 0;
@@ -11608,9 +11674,13 @@ bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1
             target = HitTestControl(pointDip);
             if (! target)
                 return false;
-            // One control, one contact: a control the mouse or another contact holds takes no second gesture.
+            // One control, one contact: a control the mouse or another contact holds takes no second gesture, and the refused
+            // contact stays refused until it ends.
             if (HoldsAnyPointerCapture(target))
+            {
+                PointerContactAccess::ConsumePress(*this, id);
                 return true;
+            }
             break;
         case ContactEvent::Move:
         case ContactEvent::Up:
@@ -11675,8 +11745,9 @@ bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1
     contact = _pointerContacts ? _pointerContacts->Find(key) : nullptr;
     if (! contact)
         return handled;
-    // A handled press holds its control for the contact, as the host captures a handled mouse press.
-    if (event == ContactEvent::Down && handled && ! contact->LiveCaptured())
+    // A handled press holds its control for the contact, as the host captures a handled mouse press; a contact that lifted in
+    // a nested loop its handler ran (a pen hovering on) holds nothing.
+    if (event == ContactEvent::Down && handled && ! contact->LiveCaptured() && contact->phase != PointerContacts::Contact::Phase::InRange)
     {
         if (Control* const live = RevalidateInteractiveDispatchedControl(targetLife, _root.get(), target); live && ! HoldsAnyPointerCapture(live))
         {

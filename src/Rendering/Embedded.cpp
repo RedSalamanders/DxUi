@@ -1695,13 +1695,32 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 case PointerAction::MiddleUp: break;
             }
         }
+        // W5.8: while a contact is pressed as primary the gesture is that contact's: the mouse's moves, presses and releases
+        // are consumed (the wheel is not), and so is the rest of a mouse press that was consumed, until its release. An
+        // application's mouse moves need not carry their buttons, so only a release ends a consumed press here.
+        if (! contactEvent && (event.action == PointerAction::Down || event.action == PointerAction::MiddleDown || event.action == PointerAction::Move ||
+                               event.action == PointerAction::Up || event.action == PointerAction::MiddleUp))
+        {
+            using MouseInput            = PointerContactAccess::MouseInput;
+            const MouseInput mouseInput = event.action == PointerAction::Move                                                ? MouseInput::Move
+                                          : event.action == PointerAction::Down || event.action == PointerAction::MiddleDown ? MouseInput::Down
+                                                                                                                             : MouseInput::Up;
+            const UINT buttonsHeld      = mouseInput == MouseInput::Move ? Detail::kMouseButtonKeys : event.modifiers;
+            if (PointerContactAccess::ConsumeMouseInput(_host, mouseInput, buttonsHeld))
+                return true;
+        }
         ControlHost::ContactRoute contactRoute{};
         bool contactInContact = event.action == PointerAction::Down;
         if (contactEvent)
         {
-            if (event.action == PointerAction::Move && _host._pointerContacts)
-                if (const auto* contact = _host._pointerContacts->Find(event.pointer.id))
-                    contactInContact = contact->phase != Contact::Phase::InRange;
+            if (event.action == PointerAction::Move)
+            {
+                // A contact the host does not track is in contact when its pen presses or holds a button: such a pen (one whose
+                // Down never arrived) never starts hovering.
+                const auto* contact = _host._pointerContacts ? _host._pointerContacts->Find(event.pointer.id) : nullptr;
+                contactInContact =
+                    contact ? contact->phase != Contact::Phase::InRange : event.pointer.pressure > 0.0f || (event.modifiers & (MK_LBUTTON | MK_RBUTTON)) != 0u;
+            }
             // The application's pointer ids need not be Windows': the host cannot ask Windows whether a contact still exists.
             contactRoute = _host.TrackPointerContact(event.pointer, *contactEvent, contactInContact, point, false);
             if (! InputIsCoherent(true))
@@ -1801,12 +1820,25 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         // One control serves one pointer at a time (W5.8): the mouse's or a new primary contact's press, move or release on a
         // control a contact's capture slot holds is consumed.
         if (! _host._capturedControl && _host.HoldsAnyPointerCapture(target) &&
-            (event.action == PointerAction::Down || event.action == PointerAction::Move || event.action == PointerAction::Up))
+            (event.action == PointerAction::Down || event.action == PointerAction::Move || event.action == PointerAction::Up ||
+             event.action == PointerAction::MiddleDown || event.action == PointerAction::MiddleUp))
         {
-            if (event.action == PointerAction::Down)
-                _host.ClearPendingPointerDoubleClick();
+            // The refused pointer stays refused until it ends (a contact: rejected; the mouse: until its release).
+            if (event.action == PointerAction::Down || event.action == PointerAction::MiddleDown)
+                PointerContactAccess::ConsumePress(_host, tracked ? event.pointer.id : 0u);
             return true;
         }
+        // The primary contact's event names its contact while its control is called: a press whose contact lifted in a nested
+        // loop the handler ran takes no capture (W5.8).
+        ControlHost::PointerContacts* const dispatchTable = tracked ? _host._pointerContacts.get() : nullptr;
+        const ControlHost::ContactCaptureKey outerDispatched =
+            dispatchTable ? std::exchange(dispatchTable->dispatched, ControlHost::ContactCaptureKey{event.pointer.id, contactRoute.generation})
+                          : ControlHost::ContactCaptureKey{};
+        const auto restoreDispatched = wil::scope_exit([&]() noexcept
+        {
+            if (dispatchTable && _host._pointerContacts.get() == dispatchTable)
+                dispatchTable->dispatched = outerDispatched;
+        });
         // A capture that ended another way (a control's own release, a cancellation) holds no buttons.
         auto& captureButtons = _state->captureButtons;
         if (! _host._capturedControl)
@@ -1847,7 +1879,8 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                                                              : target->OnMouseDown(_host, point, secondButton, modifiers);
                 Control* const live          = (! lifetime.expired() && target->GetHost() == &_host) ? target : nullptr;
                 // Like the native host, capture a handled press after the callback; the callback may remove its control.
-                if (handled && live && ! _host.IsTooltipInspectionActive())
+                const std::optional<bool> contactPressed = PointerContactAccess::DispatchedContactPressed(_host);
+                if (handled && live && ! _host.IsTooltipInspectionActive() && (! contactPressed || *contactPressed))
                 {
                     _host.CaptureMouse(live);
                     if (_state && _host._capturedControl)

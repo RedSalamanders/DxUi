@@ -2017,6 +2017,10 @@ struct AssignAccess
 // popup that took capture): capturing then would strand a gesture with no button down, or close the popup. Window-less
 // and embedded hosts, whose input the application delivers, keep capturing.
 [[nodiscard]] bool PressStillOwnsPointer(const ControlHost& host, bool rightButton) noexcept;
+// W5.8: a DxUi menu's modal loop routed the lift of touch or pen contact `pointerId` on window `hwnd` itself. The window's
+// host on this thread learns it silently (no control sees it). Returns whether the contact pressed the secondary button, or
+// nothing when that host does not track it as pressed (its press went to the menu too).
+std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept;
 
 inline constexpr PCWSTR kNativeAccessibilityTargetProperty = L"DxUi.ControlHost";
 // Exact attached HWND lookup for library-owned modal loops; never routes child/foreign window input.
