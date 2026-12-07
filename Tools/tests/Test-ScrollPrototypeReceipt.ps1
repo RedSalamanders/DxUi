@@ -94,6 +94,15 @@ Invoke-FixtureCase 'a raw directory without the run record is never judged' {
     Assert-True (@($receipt['notJudgedReasons'] | Where-Object { $_ -like 'no run record*' }).Count -eq 1) "the missing record is named: $(@($receipt['notJudgedReasons']) -join '; ')"
 }
 
+Invoke-FixtureCase 'a judged run that stopped before its last report is not judged' {
+    param($fixture)
+    $raw = New-RawDirectory $fixture (New-RunRecord)
+    Remove-Item -LiteralPath (Join-Path $raw 'window-c-composition-fx9-round1.json')
+    $receipt = Invoke-Summary $raw
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-Contains @($receipt['notJudgedReasons']) '4 of 5 window runs of the fx9 step' 'the missing run is named'
+}
+
 Invoke-FixtureCase 'a rebuilt receipt never overwrites an existing one' {
     param($fixture)
     $raw = New-RawDirectory $fixture (New-RunRecord)

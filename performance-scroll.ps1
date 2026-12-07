@@ -77,13 +77,16 @@ function Write-W010Json([string] $Path, [object] $Value) {
 }
 
 # A value at a dotted path of a report, or the default when any part is missing (reports of older runners lack newer fields).
+# An array comes back as one array, never unrolled: a list of one display stays a list, an empty list is not $null. Do not wrap
+# the result in @() (that would nest it).
 function Get-W010Field([object] $Data, [string] $Path, [object] $Default = $null) {
     $value = $Data
     foreach ($key in $Path.Split('.')) {
-        if ($value -isnot [Collections.IDictionary] -or -not $value.Contains($key)) { return $Default }
+        if ($value -isnot [Collections.IDictionary] -or -not $value.Contains($key)) { $value = $null; break }
         $value = $value[$key]
     }
-    if ($null -eq $value) { return $Default }
+    if ($null -eq $value) { $value = $Default }
+    if ($value -is [Array]) { return , $value }
     return $value
 }
 
@@ -218,11 +221,27 @@ function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
     }
 
     $judged = $null -ne $record -and (Get-W010Field $record 'mode') -eq 'judged'
-    $notJudged = if ($judged) { @() } else { @($(if ($null -eq $record) { 'no run record of the checks in the raw directory' } else { 'dry run' })) + @(Get-W010Field $record 'refusals' @()) }
+    # A list, never "if (...) { @() } else { ... }": an empty array does not survive an if used as an expression (it becomes $null,
+    # and $null.Count throws under strict mode; that ended the judged run of 7 December 2026 before it wrote the receipt).
+    $notJudged = [Collections.Generic.List[string]]::new()
+    if ($null -eq $record) { $notJudged.Add('no run record of the checks in the raw directory') }
+    elseif (-not $judged) { $notJudged.Add('dry run') }
+    foreach ($refusal in (Get-W010Field $record 'refusals' @())) { if ($refusal) { $notJudged.Add([string]$refusal) } }
     $notComposed = @($windowRuns | Where-Object { -not $_.composed })
-    if ($notComposed.Count) { $notJudged += "$($notComposed.Count) window runs were not composed at $targetHz Hz" }
-    if ($pixelCheck['run'] -and -not $pixelCheck['passed']) { $notJudged += 'the pixel check failed' }
-    $isJudged = $judged -and -not $notJudged.Count
+    if ($notComposed.Count) { $notJudged.Add("$($notComposed.Count) window runs were not composed at $targetHz Hz") }
+    if ($pixelCheck['run'] -and -not $pixelCheck['passed']) { $notJudged.Add('the pixel check failed') }
+    if ($null -ne $record) {
+        # A directory left by a run that stopped early holds fewer reports than its record asked for.
+        if (-not $pixelCheck['run'] -and -not $pixelCheck['skipped']) { $notJudged.Add('the pixel check left no result') }
+        $expected = [ordered]@{ fx9 = 5 * $runsPerCase; large = $(if (Get-W010Field $record 'skipLargeStep' $false) { 0 } else { 5 }) }
+        foreach ($step in $expected.Keys) {
+            $found = @($windowRuns | Where-Object { $_.step -eq $step }).Count
+            if ($found -ne $expected[$step]) { $notJudged.Add("$found of $($expected[$step]) window runs of the $step step") }
+        }
+        $expectedEmbedded = if (Get-W010Field $record 'skipEmbedded' $false) { 0 } else { 2 * $runsPerCase }
+        if ($embeddedRuns.Count -ne $expectedEmbedded) { $notJudged.Add("$($embeddedRuns.Count) of $expectedEmbedded embedded runs") }
+    }
+    $isJudged = $judged -and $notJudged.Count -eq 0
     # The decision rule's inputs (plan W0.10): which variants held 0 missed frames (G6) in every run of FX9's step.
     $zeroMissed = [ordered]@{}
     foreach ($case in $windowCases) {
