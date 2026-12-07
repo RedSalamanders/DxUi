@@ -19,10 +19,13 @@ struct Control::RenderEffects final
     // The animation clock (microseconds) of the frame whose pixels are on screen: a change or a moving frame repaints the
     // subtree's extent under the effects sampled then, before the new one.
     uint64_t shownUs = 0u;
-    // The clip's geometry at its target, made only for a rounded clip or one under a rotating transform, when the target
-    // changes (never per frame: a moving clip maps it through the layer's mask transform). Device independent.
+    // The clip's geometry for its target, made only for a rounded clip or one under a rotating transform, when the target
+    // changes (never per frame: a moving clip maps it through the layer's mask transform). Device independent. Its shape is
+    // the target's, except a dimension the target collapses to zero: that one is taken from the clip when the geometry was made,
+    // so a clip closing to an empty one is masked by a shape it can be scaled from.
     wil::com_ptr_nothrow<ID2D1RoundedRectangleGeometry> clipGeometry;
     D2D1_ROUNDED_RECT clipGeometryRect{};
+    D2D1_ROUNDED_RECT clipGeometryShape{};
     const ID2D1Factory* clipGeometryFactory = nullptr; // compared only: a geometry is used with targets of its own factory
 };
 } // namespace DxUi

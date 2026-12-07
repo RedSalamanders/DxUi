@@ -3980,6 +3980,10 @@ std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapsh
         return scope;
     if (sample.clip)
     {
+        // An empty or inverted clip shows nothing, as its paint skips it: checked before the transform, whose box of an inverted
+        // rectangle would be a normal one.
+        if (! IsNonEmptyAccessibilityRect(sample.clipRect.rect))
+            return scope;
         // The clip is in the control's own coordinates, under its transform as its paint pushes it.
         const D2D1_RECT_F clip = TransformAccessibilityRect(sample.clipRect.rect, scope.context.transformDip);
         const std::optional<D2D1_RECT_F> cut =

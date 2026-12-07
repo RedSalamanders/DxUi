@@ -1028,6 +1028,9 @@ struct PaintExtentAccess final
     [[nodiscard]] static bool Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
     // The same before the control's own render effects, in its own coordinates (a panel's cached subtree extent).
     [[nodiscard]] static bool LocalExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
+    // W5.3: a PopupLayer, or a panel whose subtree holds one (read after LocalExtent): its subtree extent is mapped as overlay
+    // content, which no clip or opacity of the effects above it cuts.
+    [[nodiscard]] static bool HoldsOverlay(const Control& control) noexcept;
     // W5.3: the control's subtree extent under its render effects sampled at `nowUs` (the instant of the frame on screen),
     // mapped to the view and added to the region (or the region marked full). Requests no frame.
     static void AddEffectExtentAt(ControlHost& host, const Control& control, uint64_t nowUs) noexcept;
