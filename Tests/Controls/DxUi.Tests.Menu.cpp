@@ -5,6 +5,7 @@
 #include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.PointerInput.h"
 #include "Controls/DxUiNativeMenuInterop.h"
+#include "Support.Tests.PointerContacts.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/PostedPayload.h"
 #include "Support/WorkCounters.h"
@@ -2383,6 +2384,63 @@ void TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss()
 
     Require(driverFailure.empty(), driverFailure.c_str());
     Require(! result.has_value(), "outside-dismissed split-button-style popup returns no command");
+}
+
+// W5.8 review 2, finding 2: while a DxUi menu runs its modal loop, a touch press on the owner window does what a mouse press
+// there does (it dismisses the menu) and is eaten: the control behind the menu never sees it. The pointer id is made up and
+// answered by the pointer seam's test reader on this thread; the press is posted to the owner, as Windows posts it.
+void TestContextMenuOwnerTouchPressDismissesAndIsEaten()
+{
+    using namespace DxUi;
+
+    AttachedHostWindow ownerWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for owner touch dismissal");
+        return;
+    }
+    PointerContactsTest::ContactLog behindLog;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<PointerContactsTest::ContactProbe>(behindLog)->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 260.0f));
+    ownerWindow.Host().SetRoot(std::move(root));
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Touch One", .enabled = true, .commandId = 4151},
+        {.text = L"Touch Two", .enabled = true, .commandId = 4152},
+    };
+    ownerWindow.PumpMessages();
+    const POINT menuAnchor = ClientScreenPointForTest(ownerWindow.Hwnd(), 24, 60, "owner touch menu anchor converts to screen coordinates");
+    PointerContactsTest::FakePointers fake;
+
+    std::string driverFailure;
+    std::thread driver([&]
+    {
+        const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+        const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+        const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Touch One");
+        if (! popupHwnd)
+        {
+            driverFailure = "the owned DxUi context menu opens";
+            return;
+        }
+        POINT outsidePoint = ownerWindow.Host().DipPointToScreenPoint(D2D1::Point2F(32.0f, 196.0f));
+        RECT popupRect{};
+        if (GetWindowRect(popupHwnd, &popupRect) != FALSE && PtInRect(&popupRect, outsidePoint) != FALSE)
+            outsidePoint = ownerWindow.Host().DipPointToScreenPoint(D2D1::Point2F(388.0f, 196.0f));
+        fake.Touch(21u, outsidePoint, PointerContactsTest::kTouchDown);
+        static_cast<void>(PostMessageW(
+            ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(21u, 0u), MAKELPARAM(static_cast<short>(outsidePoint.x), static_cast<short>(outsidePoint.y))));
+        if (! WaitForWindowDestroyed(popupHwnd))
+            driverFailure = "a touch press on the owner window dismisses the menu, as a mouse press there does";
+    });
+
+    const std::optional<int> result = ContextMenu::Show(ownerWindow.Hwnd(), menuAnchor, items, ownerWindow.Host().GetTheme());
+    driver.join();
+    ownerWindow.PumpMessages();
+
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(! result.has_value(), "the touch-dismissed menu returns no command");
+    Require(behindLog.down == 0u && behindLog.rightDown == 0u && behindLog.up == 0u, "the touch press is eaten: the control behind the menu never sees it");
 }
 
 void TestSplitButtonContextMenuSentMouseMessagesHoverAndInvokeImmediately()
@@ -13000,6 +13058,7 @@ void RunMenuTests()
     runTest("TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials", TestMenuPopupKeepsSystemBackdropDisabledForAppRenderedMaterials);
     runTest("TestMenuAcrylicBackdropScenarioEmitsMetrics", TestMenuAcrylicBackdropScenarioEmitsMetrics);
     runTest("TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss", TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss);
+    runTest("TestContextMenuOwnerTouchPressDismissesAndIsEaten", TestContextMenuOwnerTouchPressDismissesAndIsEaten);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.
