@@ -2389,9 +2389,25 @@ void TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss()
     Require(! result.has_value(), "outside-dismissed split-button-style popup returns no command");
 }
 
+namespace
+{
+// W5.8 review 4: hands a pointer message to the menu loop as a message it retrieves, through the diagnostics seam (Windows
+// refuses to post a WM_POINTER* message). The caller clears what no loop took (DebugClearMenuLoopMessagesForTest).
+[[nodiscard]] bool PostPointerMessageToMenuLoop(HWND hwnd, UINT message, UINT32 id, POINT screenPoint) noexcept
+{
+    MSG queued{};
+    queued.hwnd    = hwnd;
+    queued.message = message;
+    queued.wParam  = MAKEWPARAM(static_cast<WORD>(id), 0u);
+    queued.lParam  = MAKELPARAM(static_cast<short>(screenPoint.x), static_cast<short>(screenPoint.y));
+    queued.pt      = screenPoint;
+    return DxUi::DebugPostMenuLoopMessageForTest(queued);
+}
+} // namespace
+
 // W5.8 review 2, finding 2: while a DxUi menu runs its modal loop, a touch press on the owner window does what a mouse press
 // there does (it dismisses the menu) and is eaten: the control behind the menu never sees it. The pointer id is made up and
-// answered by the pointer seam's test reader on this thread; the press is posted to the owner, as Windows posts it.
+// answered by the pointer seam's test reader on this thread; the press reaches the loop as a message it retrieves.
 // W5.8 review 3, M5 (a) and (b): a pen's barrel press whose handler opens a context menu, and that lifts while the menu's
 // loop runs: its moves in contact and its lift go to the menu's router and reach no control behind the menu, a hovering pen
 // over the owner meanwhile drives no hover there, and after the loop the host knows the pen lifted (it holds no capture and
@@ -2423,6 +2439,7 @@ void TestContextMenuOwnerTouchPressDismissesAndIsEaten()
     ownerWindow.PumpMessages();
     const POINT menuAnchor = ClientScreenPointForTest(ownerWindow.Hwnd(), 24, 60, "owner touch menu anchor converts to screen coordinates");
     PointerContactsTest::FakePointers fake;
+    const auto clearReplay = wil::scope_exit([]() noexcept { DxUi::DebugClearMenuLoopMessagesForTest(); });
 
     std::string driverFailure;
     std::thread driver([&]
@@ -2440,8 +2457,11 @@ void TestContextMenuOwnerTouchPressDismissesAndIsEaten()
         if (GetWindowRect(popupHwnd, &popupRect) != FALSE && PtInRect(&popupRect, outsidePoint) != FALSE)
             outsidePoint = ownerWindow.Host().DipPointToScreenPoint(D2D1::Point2F(388.0f, 196.0f));
         fake.Touch(21u, outsidePoint, PointerContactsTest::kTouchDown);
-        static_cast<void>(PostMessageW(
-            ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(21u, 0u), MAKELPARAM(static_cast<short>(outsidePoint.x), static_cast<short>(outsidePoint.y))));
+        if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERDOWN, 21u, outsidePoint))
+        {
+            driverFailure = "the touch press is queued for the menu loop";
+            return;
+        }
         if (! WaitForWindowDestroyed(popupHwnd))
             driverFailure = "a touch press on the owner window dismisses the menu, as a mouse press there does";
     });
@@ -2479,6 +2499,7 @@ void TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop()
     };
     const POINT pressPoint = host.DipPointToScreenPoint(D2D1::Point2F(32.0f, 196.0f));
     FakePointers fake;
+    const auto clearReplay = wil::scope_exit([]() noexcept { DxUi::DebugClearMenuLoopMessagesForTest(); });
     std::optional<int> result;
     std::string driverFailure;
     size_t movesBefore = 0u;
@@ -2498,8 +2519,8 @@ void TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop()
             }
             const auto post = [&](UINT message)
             {
-                static_cast<void>(PostMessageW(
-                    ownerWindow.Hwnd(), message, MAKEWPARAM(4u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+                if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), message, 4u, pressPoint))
+                    driverFailure = "the pen's messages are queued for the menu loop";
             };
             const POINT moved{pressPoint.x + 6, pressPoint.y};
             fake.Pen(4u, moved, kPenMove, 300u, 0, 0, PEN_FLAG_BARREL);
@@ -2514,8 +2535,8 @@ void TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop()
         driver.join();
     };
     fake.Pen(4u, pressPoint, kPenDown, 300u, 0, 0, PEN_FLAG_BARREL);
-    static_cast<void>(
-        SendMessageW(ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(4u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+    static_cast<void>(DeliverPointerMessageForTest(
+        ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(4u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
     ownerWindow.PumpMessages();
 
     Require(driverFailure.empty(), driverFailure.c_str());
@@ -2552,6 +2573,7 @@ void TestContextMenuTouchPressOnAnotherWindowDismisses()
     };
     const POINT menuAnchor = ClientScreenPointForTest(ownerWindow.Hwnd(), 24, 60, "menu anchor converts to screen coordinates");
     PointerContactsTest::FakePointers fake;
+    const auto clearReplay = wil::scope_exit([]() noexcept { DxUi::DebugClearMenuLoopMessagesForTest(); });
     std::string driverFailure;
     std::thread driver([&]
     {
@@ -2565,8 +2587,11 @@ void TestContextMenuTouchPressOnAnotherWindowDismisses()
         }
         const POINT point = otherWindow.Host().DipPointToScreenPoint(D2D1::Point2F(40.0f, 40.0f));
         fake.Touch(22u, point, PointerContactsTest::kTouchDown);
-        static_cast<void>(
-            PostMessageW(otherWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(22u, 0u), MAKELPARAM(static_cast<short>(point.x), static_cast<short>(point.y))));
+        if (! PostPointerMessageToMenuLoop(otherWindow.Hwnd(), WM_POINTERDOWN, 22u, point))
+        {
+            driverFailure = "the touch press is queued for the menu loop";
+            return;
+        }
         if (! WaitForWindowDestroyed(popupHwnd))
             driverFailure = "a touch press on another window of the thread dismisses the menu, as a mouse press there does";
     });

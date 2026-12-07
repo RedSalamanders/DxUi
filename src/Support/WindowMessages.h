@@ -1,4 +1,5 @@
 #pragma once
+#include <DxUi/Configuration.h>
 #include <windows.h>
 
 // DxUi's private window messages. Each one is registered by name with RegisterWindowMessageW, so its value lies in
@@ -173,6 +174,16 @@ struct RegisteredMessage final
     static const RegisteredMessage message = Register(L"RedSalamanders.DxUi.MenuPopup.DebugGetItemLayout.v1");
     return message;
 }
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// Tests only: posted to a window of a menu's thread by DebugPostMenuLoopMessageForTest. The menu's modal loop, when it
+// retrieves it, handles the message the test queued instead (Windows refuses to post a WM_POINTER* message).
+[[nodiscard]] inline RegisteredMessage MenuLoopDebugReplay() noexcept
+{
+    static const RegisteredMessage message = Register(L"RedSalamanders.DxUi.MenuLoop.DebugReplay.v1");
+    return message;
+}
+#endif
 
 // Posted by TextInputServices to the application window it is attached to, to grant its coalesced deferred TSF lock;
 // wParam is the service's dispatch cookie.

@@ -2169,6 +2169,15 @@ struct AssignAccess
 // host on this thread learns it silently (no control sees it). Returns whether the contact pressed the secondary button, or
 // nothing when that host does not track it as pressed (its press went to the menu too).
 std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Tests only (W5.8): queues `message` and posts the replay message (WndMsg::MenuLoopDebugReplay) to `message.hwnd`. A DxUi
+// menu's modal loop that retrieves a replay message handles the oldest queued message instead, as if it had retrieved it:
+// Windows refuses to post a WM_POINTER* message, so this is how a test shows what the loop does with one it retrieves.
+// Any thread. False when the queue (8 messages) is full or the post fails. A message time of 0 takes the replay's time.
+[[nodiscard]] bool DebugPostMenuLoopMessageForTest(const MSG& message) noexcept;
+// Forgets the queued messages that no loop took.
+void DebugClearMenuLoopMessagesForTest() noexcept;
+#endif
 
 inline constexpr PCWSTR kNativeAccessibilityTargetProperty = L"DxUi.ControlHost";
 // Exact attached HWND lookup for library-owned modal loops; never routes child/foreign window input.

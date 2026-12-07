@@ -4,6 +4,7 @@
 #include "DxUi.PointerContacts.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1464,6 +1465,38 @@ struct MenuController
 #if DXUI_ENABLE_DIAGNOSTICS
 std::atomic<ContextMenuModalLoopPeekHook> g_menuModalLoopPeekHook{nullptr};
 std::atomic<void*> g_menuModalLoopPeekHookContext{nullptr};
+
+// DebugPostMenuLoopMessageForTest's messages, oldest first: a fixed ring, so neither side allocates.
+struct MenuLoopReplayQueue
+{
+    MenuLoopReplayQueue()                                      = default;
+    MenuLoopReplayQueue(const MenuLoopReplayQueue&)            = delete;
+    MenuLoopReplayQueue(MenuLoopReplayQueue&&)                 = delete;
+    MenuLoopReplayQueue& operator=(const MenuLoopReplayQueue&) = delete;
+    MenuLoopReplayQueue& operator=(MenuLoopReplayQueue&&)      = delete;
+    ~MenuLoopReplayQueue()                                     = default;
+
+    std::mutex lock;
+    std::array<MSG, 8u> messages{};
+    size_t first = 0u;
+    size_t count = 0u;
+};
+MenuLoopReplayQueue g_menuLoopReplay;
+
+// The loop retrieved a replay message: `msg` becomes the oldest queued message. False when none is queued.
+[[nodiscard]] bool TakeMenuLoopReplayMessage(MSG& msg) noexcept
+{
+    const std::scoped_lock lock(g_menuLoopReplay.lock);
+    if (g_menuLoopReplay.count == 0u)
+        return false;
+    MSG queued             = g_menuLoopReplay.messages[g_menuLoopReplay.first];
+    g_menuLoopReplay.first = (g_menuLoopReplay.first + 1u) % g_menuLoopReplay.messages.size();
+    --g_menuLoopReplay.count;
+    if (queued.time == 0u)
+        queued.time = msg.time;
+    msg = queued;
+    return true;
+}
 #endif
 
 // Removes the first `message` queued for a popup of the chain, root first. PeekMessageW first runs the handlers of messages
@@ -5963,6 +5996,11 @@ void RunMenuModalLoop(MenuController& controller)
             continue;
         }
 
+#if DXUI_ENABLE_DIAGNOSTICS
+        // Tests only: the oldest message a test queued stands in for the replay message that announced it.
+        if (WndMsg::MenuLoopDebugReplay().Matches(msg.message) && ! TakeMenuLoopReplayMessage(msg))
+            continue;
+#endif
         if (msg.message == WM_QUIT)
         {
             flushRepeatedMessageTrace();
@@ -6589,6 +6627,34 @@ void DebugSetContextMenuStateProbeStallForTest(HANDLE enteredEvent, HANDLE relea
 void DebugFailContextMenuDescriptionPreparationForTest(size_t rowIndexPlusOne) noexcept
 {
     g_menuDescriptionPreparationFailureRowPlusOne.store(rowIndexPlusOne, std::memory_order_release);
+}
+
+bool DebugPostMenuLoopMessageForTest(const MSG& message) noexcept
+{
+    const WndMsg::RegisteredMessage replay = WndMsg::MenuLoopDebugReplay();
+    if (! replay || ! message.hwnd)
+        return false;
+    {
+        const std::scoped_lock lock(g_menuLoopReplay.lock);
+        if (g_menuLoopReplay.count == g_menuLoopReplay.messages.size())
+            return false;
+        g_menuLoopReplay.messages[(g_menuLoopReplay.first + g_menuLoopReplay.count) % g_menuLoopReplay.messages.size()] = message;
+        ++g_menuLoopReplay.count;
+    }
+    // Posting a registered message is never refused for being a pointer message; a failed post takes back its message.
+    if (PostMessageW(message.hwnd, replay.value, 0u, 0) != FALSE)
+        return true;
+    const std::scoped_lock lock(g_menuLoopReplay.lock);
+    if (g_menuLoopReplay.count != 0u)
+        --g_menuLoopReplay.count;
+    return false;
+}
+
+void DebugClearMenuLoopMessagesForTest() noexcept
+{
+    const std::scoped_lock lock(g_menuLoopReplay.lock);
+    g_menuLoopReplay.first = 0u;
+    g_menuLoopReplay.count = 0u;
 }
 
 void DebugSetContextMenuModalLoopPeekHookForTest(ContextMenuModalLoopPeekHook hook, void* context) noexcept
