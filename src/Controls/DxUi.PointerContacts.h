@@ -99,6 +99,12 @@ struct ControlHost::PointerContacts
     // The contact whose event the host is dispatching to a control now (none: the mouse, or no pointer event): a press handler
     // asks whether that contact is still pressed before its control takes the capture (PressStillOwnsPointer).
     ContactCaptureKey dispatched{};
+    // The mouse's press was consumed (W5.8, one pointer per control): the rest of that press (its moves, other buttons and
+    // releases) is consumed until all its buttons are up.
+    bool mouseConsumed = false;
+    // The pointer whose press the host's pending double click remembers (0: the mouse): a consumed press of another pointer
+    // leaves it alone.
+    uint32_t doubleClickOwnerId = 0u;
 
     [[nodiscard]] Contact* Find(uint32_t id) noexcept
     {
@@ -172,6 +178,85 @@ struct PointerContactAccess
                 return contact.generation == table->dispatched.generation && contact.phase != ControlHost::PointerContacts::Contact::Phase::InRange;
         }
         return false;
+    }
+
+    enum class MouseInput : uint8_t
+    {
+        Move,
+        Down,
+        Up,
+    };
+    // Whether a mouse event (never a contact's own) is consumed before it reaches any control: while a contact is pressed as
+    // primary the gesture is that contact's (the mouse's moves, presses and releases are consumed; the wheel is not asked),
+    // and the rest of a mouse press that was consumed stays consumed until all its buttons are up (`buttonsHeld` carries
+    // the MK_ buttons still down after the event).
+    [[nodiscard]] static bool ConsumeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept
+    {
+        auto* const table = host._pointerContacts.get();
+        if (! table)
+            return false;
+        if (table->mouseConsumed)
+        {
+            if (input != MouseInput::Down && (buttonsHeld & Detail::kMouseButtonKeys) == 0u)
+            {
+                table->mouseConsumed = false;
+                return input == MouseInput::Up; // a move with no button held: its release was lost, the mouse is free again
+            }
+            return true;
+        }
+        if (! table->PressedPrimary())
+            return false;
+        if (input == MouseInput::Down)
+            table->mouseConsumed = true;
+        return true;
+    }
+    // A press refused because another pointer holds its control: a contact (`contactId`) is routed as rejected until it ends,
+    // the mouse (0) is consumed until its buttons are up. Only that pointer's own pending double click is forgotten.
+    static void ConsumePress(ControlHost& host, uint32_t contactId) noexcept
+    {
+        auto* const table = host._pointerContacts.get();
+        if (! table)
+            return;
+        if (contactId == 0u)
+            table->mouseConsumed = true;
+        else if (auto* const contact = table->Find(contactId))
+            contact->role = ControlHost::ContactRole::Rejected;
+        if (table->doubleClickOwnerId == contactId)
+            host.ClearPendingPointerDoubleClick();
+    }
+    // Whether pressed contact `id` presses the secondary button (decided at its press); nothing when it is not pressed here.
+    [[nodiscard]] static std::optional<bool> PressedContactSecondButton(ControlHost& host, uint32_t id) noexcept
+    {
+        const auto* const contact = host._pointerContacts ? host._pointerContacts->Find(id) : nullptr;
+        if (! contact || contact->phase == ControlHost::PointerContacts::Contact::Phase::InRange)
+            return std::nullopt;
+        return contact->secondButton;
+    }
+    // A DxUi menu's modal loop took this contact's lift on its owner (no control behind the menu sees it): the table learns
+    // it silently, so a press handler that ran the loop takes no capture for it afterwards. A contact that already held a
+    // gesture (a slot, or the host's capture its press took) ends it as a capture loss instead.
+    static void ContactLiftedElsewhere(ControlHost& host, uint32_t id) noexcept
+    {
+        using Contact          = ControlHost::PointerContacts::Contact;
+        auto* const table      = host._pointerContacts.get();
+        Contact* const contact = table ? table->Find(id) : nullptr;
+        if (! contact || contact->phase == Contact::Phase::InRange)
+            return;
+        if (contact->LiveCaptured() || (contact->pressCapture && host._capturedControl == contact->pressCapture))
+        {
+            host.EndPointerContact(id);
+            return;
+        }
+        if (table->hoverOwnerId == id)
+            table->hoverOwnerId = 0u;
+        if (contact->device != PointerDevice::Pen)
+        {
+            table->Remove(id);
+            return;
+        }
+        contact->phase    = Contact::Phase::InRange; // a pen that lifts hovers on
+        contact->captured = nullptr;
+        contact->capturedLifetime.reset();
     }
 };
 } // namespace DxUi

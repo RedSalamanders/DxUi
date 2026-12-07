@@ -6192,24 +6192,41 @@ void RunMenuModalLoop(MenuController& controller)
             continue;
         }
 
-        // W5.8: the owner's host handles touch and pen itself, so Windows no longer promotes a press on the owner to the mouse
-        // press this loop routes. A touch or pen press there goes through the router as that mouse press would have (outside
-        // every popup it dismisses the menu) and is eaten, never reaching the controls behind the menu; the rest of that
-        // contact reaches the host untracked and is consumed there.
-        if (msg.message == WM_POINTERDOWN && msg.hwnd == controller.ownerHwnd)
+        // W5.8: a window host handles touch and pen itself, so Windows no longer promotes a contact on a window of this thread
+        // to the mouse messages this loop routes. While the loop runs, a touch or pen contact on any window but a popup goes
+        // through the router as the mouse would (a press outside every popup dismisses the menu) and is eaten, never reaching
+        // the controls behind the menu: its press as the button press, its moves in contact as moves, and its lift as the
+        // button release, after which the window's host learns silently that the contact lifted (a press handler that ran
+        // this loop then takes no capture for it). A hovering pen's messages are eaten: no hover and no tooltip behind the
+        // menu. The rest of a contact whose press the loop ate reaches the host untracked and is consumed there.
+        if ((msg.message == WM_POINTERDOWN || msg.message == WM_POINTERUPDATE || msg.message == WM_POINTERUP || msg.message == WM_POINTERENTER ||
+             msg.message == WM_POINTERLEAVE) &&
+            msg.hwnd != nullptr)
         {
+            const UINT32 pointerId = GET_POINTERID_WPARAM(msg.wParam);
             Detail::PointerSample sample;
-            if (Detail::ReadPointerSample(GET_POINTERID_WPARAM(msg.wParam), sample) && (sample.type == PT_TOUCH || sample.type == PT_PEN))
+            if (Detail::ReadPointerSample(pointerId, sample) && (sample.type == PT_TOUCH || sample.type == PT_PEN))
             {
-                const bool barrel = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
+                const bool inContact = (sample.info.pointerFlags & POINTER_FLAG_INCONTACT) != 0u;
+                if (msg.message == WM_POINTERENTER || msg.message == WM_POINTERLEAVE || (msg.message == WM_POINTERUPDATE && ! inContact))
+                    continue;
+                bool secondButton = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
+                if (msg.message == WM_POINTERUP)
+                    secondButton = TakeMenuLoopContactLift(msg.hwnd, pointerId).value_or(secondButton);
+                const MenuPointerKind kind = msg.message == WM_POINTERDOWN ? (secondButton ? MenuPointerKind::RightDown : MenuPointerKind::LeftDown)
+                                             : msg.message == WM_POINTERUP ? (secondButton ? MenuPointerKind::RightUp : MenuPointerKind::LeftUp)
+                                                                           : MenuPointerKind::Move;
+                const UINT buttons         = msg.message == WM_POINTERUP ? 0u : (secondButton ? static_cast<UINT>(MK_RBUTTON) : static_cast<UINT>(MK_LBUTTON));
+                POINT client               = sample.info.ptPixelLocation;
+                static_cast<void>(ScreenToClient(msg.hwnd, &client)); // as a mouse message's lParam
                 const MenuPointerEvent event{
                     .source               = MenuInputSource::ModalMessage,
-                    .kind                 = barrel ? MenuPointerKind::RightDown : MenuPointerKind::LeftDown,
+                    .kind                 = kind,
                     .hwnd                 = msg.hwnd,
                     .screenPoint          = sample.info.ptPixelLocation,
                     .messageTime          = msg.time,
-                    .wParam               = static_cast<WPARAM>(barrel ? MK_RBUTTON : MK_LBUTTON),
-                    .lParam               = MAKELPARAM(static_cast<short>(sample.info.ptPixelLocation.x), static_cast<short>(sample.info.ptPixelLocation.y)),
+                    .wParam               = static_cast<WPARAM>(buttons),
+                    .lParam               = MAKELPARAM(static_cast<short>(client.x), static_cast<short>(client.y)),
                     .mayInvoke            = true,
                     .mayDismiss           = true,
                     .maySwitchRoot        = false,
