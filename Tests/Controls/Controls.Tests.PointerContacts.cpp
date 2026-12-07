@@ -1736,4 +1736,32 @@ void TestPointerContactsHeldGesturesOfEveryKind()
     Require(field->GetPasswordRevealState() == DxUi::PasswordRevealState::Visible, "Space held on the reveal button shows the password");
     Require(! DxUi::HeldPressAccess::PressIsHeldGesture(field), "W5.8 review 3: a key holding the reveal button is no held pointer press");
 }
+
+// Review 4, M2: a pen whose press was refused (a secondary contact's slot holds the control) is refused only until it lifts:
+// hovering on afterwards it gives the host's hover again, and the hover it gave before its press moves on.
+void TestPointerContactsRefusedPenHoversAgainAfterItsLift()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    fake.Touch(1u, POINT{220, 300}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses an empty part of the window");
+    fake.Touch(2u, POINT{50, 150}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 2u), "a second finger's slot holds the lower control");
+    fake.Touch(1u, POINT{220, 300}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the first finger lifts");
+    fake.Pen(5u, POINT{60, 160}, kPenHover);
+    Require(scene.Send(WM_POINTERUPDATE, 5u), "a pen hovers over the lower control");
+    fake.Pen(5u, POINT{60, 160}, kPenDown, 300u);
+    Require(scene.Send(WM_POINTERDOWN, 5u), "the pen presses the lower control: refused");
+    fake.Pen(5u, POINT{60, 160}, kPenUp);
+    Require(scene.Send(WM_POINTERUP, 5u), "and lifts");
+    Require(scene.lowerLog.down == 1u && scene.lowerLog.up == 0u, "the refused press and its lift reached no control");
+    fake.Pen(5u, POINT{60, 40}, kPenHover);
+    Require(scene.Send(WM_POINTERUPDATE, 5u), "the pen hovers over the upper control");
+    Require(scene.upperLog.hoverEnter == 1u && scene.lowerLog.hoverEnter == scene.lowerLog.hoverLeave,
+            "W5.8 review 4 M2: a refused pen hovers normally again after its lift, and its earlier hover is cleared");
+    fake.Touch(2u, POINT{50, 150}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 2u), "the slot's finger lifts");
+}
+
 #pragma warning(pop)

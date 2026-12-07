@@ -415,9 +415,29 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedMouseCancelKeepsAPri
     Check(scene.Dispatch(DxUi::PointerAction::Up, 20.0f, grabY, ContactScene::Touch(1u)), "the finger lifts");
 }
 
+// Review 4, M2: a pen whose press was refused is refused only until it lifts: hovering on afterwards it gives the host's hover
+// again, and the hover it gave before its press moves on.
+__declspec(noinline) inline void TestPointerContactsEmbeddedRefusedPenHoversAgainAfterItsLift(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    HoldLowerWithASecondary(scene, 1u, 2u);
+    const DxUi::PointerDetails pen{.device = DxUi::PointerDevice::Pen, .id = 6u};
+    const DxUi::PointerDetails pressed{.device = DxUi::PointerDevice::Pen, .id = 6u, .pressure = 0.3f};
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 60.0f, 160.0f, pen));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 60.0f, 160.0f, pressed));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 60.0f, 160.0f, pen));
+    Check(scene.lowerLog.down == 1u && scene.lowerLog.up == 0u, "the refused pen press and its lift reach no control");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 60.0f, 40.0f, pen));
+    Check(scene.upperLog.hoverEnter == 1u && scene.lowerLog.hoverEnter == scene.lowerLog.hoverLeave,
+          "W5.8 review 4 M2: a refused pen hovers normally again after its lift, and its earlier hover is cleared");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Leave, 60.0f, 40.0f, pen));
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, ContactScene::Touch(2u)), "the slot's finger lifts");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(gpu);
+    TestPointerContactsEmbeddedRefusedPenHoversAgainAfterItsLift(gpu);
     TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
     TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);

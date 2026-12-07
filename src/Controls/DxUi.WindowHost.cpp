@@ -11608,9 +11608,11 @@ void ControlHost::FinishPointerContact(uint32_t id, ContactEvent event) noexcept
     auto* const contact = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
     if (! contact)
         return;
-    // A pen that lifts stays in range, hovering, until it leaves.
+    // A pen that lifts stays in range, hovering, until it leaves; a refused press stays refused only until its lift, so the
+    // hovering pen's role is primary again (its next press is decided afresh).
     if (event == ContactEvent::Up && contact->device == PointerDevice::Pen)
     {
+        contact->role         = ContactRole::Primary;
         contact->phase        = PointerContacts::Contact::Phase::InRange;
         contact->secondButton = false;
         contact->captured     = nullptr;

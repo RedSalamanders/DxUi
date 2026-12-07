@@ -1252,7 +1252,7 @@ never saw.
   press holds the host's capture is the primary contact: its messages become the mouse messages promotion would have
   made (press, move, release at its point), with its details, and use the host's own capture, hover, focus, overlay
   dismissal, click counting and the mouse's control callbacks. Any other press is secondary. A pen that lifts keeps
-  hovering; its next press is decided afresh. A hovering pen gives the host's hover only while no primary contact is
+  hovering, as any hovering pen, even when its press was refused; its next press is decided afresh. A hovering pen gives the host's hover only while no primary contact is
   pressed and no capture is held. A contact does not move the cursor, so the host arms no mouse-leave tracking for it.
 - **Button and keys.** A contact's button is decided at its press: the pen's barrel button makes it the secondary
   button, in both hosts and both roles, and the contact keeps that button for its moves and its release whatever the

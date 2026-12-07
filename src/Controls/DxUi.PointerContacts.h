@@ -146,7 +146,7 @@ struct PointerContactAccess
     {
         return host._pointerContacts ? host._pointerContacts->count : 0u;
     }
-    // The captured control of secondary contact `id`, or the host's capture for its primary contact.
+    // The captured control of secondary contact `id`, or the host's capture for its primary contact; none for a hovering pen.
     [[nodiscard]] static Control* ContactCapture(const ControlHost& host, uint32_t id) noexcept
     {
         if (! host._pointerContacts)
@@ -154,6 +154,8 @@ struct PointerContactAccess
         for (size_t index = 0u; index < host._pointerContacts->count; ++index)
         {
             const auto& contact = host._pointerContacts->contacts[index];
+            if (contact.id == id && contact.phase == ControlHost::PointerContacts::Contact::Phase::InRange)
+                return nullptr;
             if (contact.id == id)
                 return contact.role == ControlHost::ContactRole::Primary ? host._capturedControl : contact.LiveCaptured();
         }
@@ -261,7 +263,8 @@ struct PointerContactAccess
             table->Remove(id);
             return;
         }
-        contact->phase    = Contact::Phase::InRange; // a pen that lifts hovers on
+        contact->role     = ControlHost::ContactRole::Primary; // a pen that lifts hovers on, refused no longer
+        contact->phase    = Contact::Phase::InRange;
         contact->captured = nullptr;
         contact->capturedLifetime.reset();
     }
