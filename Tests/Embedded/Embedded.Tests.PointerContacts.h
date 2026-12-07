@@ -232,8 +232,77 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedButtonIsDecidedAtThe
           "W5.8 finding 8: a secondary contact's keys are built as a primary contact's");
 }
 
+// Review 2, finding 6: a contact the host does not track reaches no control and never falls into the mouse path: the 11th
+// contact while ten are down, and a finger still down after a Cancel that named it ended its contact.
+__declspec(noinline) inline void TestPointerContactsEmbeddedUntrackedContactReachesNoControl(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    for (uint32_t id = 1u; id <= 10u; ++id)
+        static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 260.0f, 10.0f * static_cast<float>(id), ContactScene::Touch(id)));
+    Check(DxUi::PointerContactAccess::TrackedContacts(host) == 10u, "ten contacts are down on the empty part of the scene");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(11u)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 50.0f, 40.0f, ContactScene::Touch(11u)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 50.0f, 40.0f, ContactScene::Touch(11u)));
+    Check(scene.upperLog.down == 0u && scene.upperLog.move == 0u && scene.upperLog.up == 0u,
+          "W5.8 review 2 finding 6: the 11th contact reaches no control (it never falls into the mouse path)");
+    Check(DxUi::PointerContactAccess::TrackedContacts(host) == 10u && host.GetCapturedControl() == nullptr, "and the host tracks at most ten");
+    for (uint32_t id = 1u; id <= 10u; ++id)
+        static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 260.0f, 10.0f * static_cast<float>(id), ContactScene::Touch(id)));
+    Check(DxUi::PointerContactAccess::TrackedContacts(host) == 0u, "the ten lift");
+
+    // A Cancel naming the contact ends it while the finger is still down: its later events are untracked.
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(12u)), "a finger presses the upper control");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Cancel, 40.0f, 40.0f, ContactScene::Touch(12u)));
+    Check(scene.upperLog.down == 1u && scene.upperLog.captureLost == 1u && host.GetCapturedControl() == nullptr, "the Cancel ends its press");
+    const size_t upperMoves = scene.upperLog.move;
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 44.0f, 150.0f, ContactScene::Touch(12u)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 44.0f, 150.0f, ContactScene::Touch(12u)));
+    Check(scene.upperLog.move == upperMoves && scene.upperLog.up == 0u && scene.lowerLog.move == 0u && scene.lowerLog.up == 0u &&
+              scene.lowerLog.hoverEnter == 0u,
+          "W5.8 review 2 finding 6: the finger's events after the reset reach no control, as the mouse or otherwise");
+    Check(DxUi::PointerContactAccess::TrackedContacts(host) == 0u, "and nothing is tracked");
+}
+
+// Review 2, findings 4 and 5, embedded: one control serves one pointer at a time. The mouse's press, moves and release on a
+// control a secondary contact holds are consumed (no second gesture, no click), and a mouse hover over a Slider a contact
+// drags never drives it.
+__declspec(noinline) inline void TestPointerContactsEmbeddedMouseOnAControlAContactHolds(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a first finger presses the upper control");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, ContactScene::Touch(2u)), "a second finger presses the lower control");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)), "the first finger lifts");
+    Check(DxUi::PointerContactAccess::ContactCapture(host, 2u) == scene.lower && host.GetCapturedControl() == nullptr, "the second finger holds its slot");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 60.0f, 160.0f}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Move, 70.0f, 160.0f}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 70.0f, 160.0f}));
+    Check(scene.lowerLog.down == 1u && scene.lowerLog.up == 0u && scene.lowerLog.move == 0u,
+          "W5.8 review 2 finding 4: the mouse's press, move and release on the held control are consumed");
+    Check(host.GetCapturedControl() == nullptr && DxUi::PointerContactAccess::ContactCapture(host, 2u) == scene.lower, "and the finger keeps its gesture");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, ContactScene::Touch(2u)), "the finger lifts");
+    Check(scene.lowerLog.up == 1u && scene.lowerLog.downDetails.device == DxUi::PointerDevice::Touch, "as its own click");
+
+    // A mouse hover over a Slider a secondary contact drags.
+    const D2D1_RECT_F thumb = scene.second->DebugGetThumbRect();
+    const float grabX       = (thumb.left + thumb.right) * 0.5f;
+    const float grabY       = (thumb.top + thumb.bottom) * 0.5f;
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(3u)), "a finger presses the upper control");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, grabX, grabY, ContactScene::Touch(4u)), "another grabs the second Slider");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(3u)), "the first finger lifts");
+    const double held = scene.second->GetValue();
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Move, 200.0f, grabY}));
+    Check(scene.second->GetValue() == held, "W5.8 review 2 finding 5: a mouse hover over the Slider the finger drags never drives it");
+    Check(scene.Dispatch(DxUi::PointerAction::Move, 20.0f, grabY, ContactScene::Touch(4u)), "the finger drags");
+    Check(scene.second->GetValue() < held, "and only the finger moves it");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 20.0f, grabY, ContactScene::Touch(4u)), "and lifts");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
+    TestPointerContactsEmbeddedUntrackedContactReachesNoControl(gpu);
+    TestPointerContactsEmbeddedMouseOnAControlAContactHolds(gpu);
     TestPointerContactsEmbeddedDispatchRoundTripsIdentityAndKind(gpu);
     TestPointerContactsEmbeddedTwoContactsKeepSeparateCapture(gpu);
     TestPointerContactsEmbeddedTouchUnderAHoveringPenIsRejected(gpu);

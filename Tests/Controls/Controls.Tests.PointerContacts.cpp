@@ -275,10 +275,22 @@ void TestPointerContactsFx9NativeTouchDragLeavesNoMessageToWindows()
         return SendMessageW(
             window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), MAKELPARAM(static_cast<short>(point.x), static_cast<short>(point.y)));
     };
+    // The window's own count of the pointer messages that entered its procedure (review 2 point 7): when the host's counter
+    // differs, the message says which side is short.
+    size_t pointerEntries = 0u;
+    window.SetMessageObserver(
+        [](void* context, UINT message, WPARAM, LPARAM) noexcept
+    {
+        if ((message >= WM_POINTERUPDATE && message <= WM_POINTERLEAVE) || message == WM_POINTERCAPTURECHANGED)
+            ++*static_cast<size_t*>(context);
+        return false;
+    },
+        &pointerEntries);
     FakePointers fake;
-    const float x   = bounds.left + 120.0f;
-    const float y   = (bounds.top + bounds.bottom) * 0.5f;
-    const UINT32 id = 3u;
+    const float x            = bounds.left + 120.0f;
+    const float y            = (bounds.top + bounds.bottom) * 0.5f;
+    const UINT32 id          = 3u;
+    const size_t readsBefore = fake.Reads();
     const WorkCounterScope scope;
     fake.Touch(id, screenPoint(x, y), POINTER_FLAG_INRANGE | POINTER_FLAG_PRIMARY | POINTER_FLAG_CONFIDENCE);
     static_cast<void>(send(WM_POINTERENTER, id));
@@ -295,10 +307,17 @@ void TestPointerContactsFx9NativeTouchDragLeavesNoMessageToWindows()
     fake.Touch(id, screenPoint(x, y + 60.0f), POINTER_FLAG_PRIMARY | POINTER_FLAG_CONFIDENCE);
     static_cast<void>(send(WM_POINTERLEAVE, id));
     RenderPending(window);
-    const auto delta = scope.Delta();
+    const auto delta        = scope.Delta();
+    const size_t readsAfter = fake.Reads();
+    window.SetMessageObserver(nullptr, nullptr);
     std::cout << "    [W5.8] FX9 window touch drag: " << delta.frame.pointerContactMessages << " contact messages, " << delta.frame.promotedMouseMessages
               << " promoted mouse messages, " << leftToApplication << " left to the application\n";
-    Require(delta.frame.pointerContactMessages == 10u, "the host handles all ten pointer messages of the drag");
+    const std::string counts = std::format("{} pointer messages entered the window, the host counted {}, the seam was read {} times",
+                                           pointerEntries,
+                                           delta.frame.pointerContactMessages,
+                                           readsAfter - readsBefore);
+    Require(pointerEntries == 10u, ("the window receives the ten pointer messages of the drag: " + counts).c_str());
+    Require(delta.frame.pointerContactMessages == pointerEntries, ("the host counts each pointer message the window received: " + counts).c_str());
     Require(leftToApplication == 0u, "none is left to the window's application handler or DefWindowProc");
     Require(delta.frame.promotedMouseMessages == 0u, "secondary: no promoted mouse message reached the host");
     Require(grid->GetPrimarySelectedRow().has_value(), "and the Grid received the contact's press");
@@ -1116,5 +1135,382 @@ void TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents()
     Require(! mouseSlider.empty(), "the mouse drag raised UI Automation events");
     Require(touchButton == mouseButton, "W5.8 gate: a touch press on the Button raises the mouse press's UI Automation events");
     Require(touchSlider == mouseSlider, "W5.8 gate: a touch drag on the Slider raises the mouse drag's UI Automation events");
+}
+
+namespace
+{
+// A non-activating test window with a probe above a ScrollPanel that holds two probes (review 2): pointer messages carry
+// screen points, mouse messages client pixels.
+class WindowScrollScene final
+{
+public:
+    WindowScrollScene()
+    {
+        auto& host          = window.Host();
+        auto theme          = host.GetTheme();
+        theme.reducedMotion = true;
+        host.SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        upper     = root->AddChild<ContactProbe>(upperLog);
+        upper->SetBounds(D2D1::RectF(0.0f, 0.0f, 120.0f, 60.0f));
+        scroll = root->AddChild<DxUi::ScrollPanel>();
+        scroll->SetBounds(D2D1::RectF(0.0f, 80.0f, 200.0f, 200.0f));
+        first = scroll->AddChild<ContactProbe>(firstLog);
+        first->SetBounds(D2D1::RectF(10.0f, 90.0f, 110.0f, 130.0f));
+        second = scroll->AddChild<ContactProbe>(secondLog);
+        second->SetBounds(D2D1::RectF(10.0f, 140.0f, 110.0f, 180.0f));
+        host.SetRoot(std::move(root));
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        window.PumpMessages();
+    }
+    [[nodiscard]] POINT Screen(float xDip, float yDip)
+    {
+        POINT point{static_cast<LONG>(std::lround(window.Host().DipsToPixels(xDip))), static_cast<LONG>(std::lround(window.Host().DipsToPixels(yDip)))};
+        static_cast<void>(ClientToScreen(window.Hwnd(), &point));
+        return point;
+    }
+    LRESULT Send(UINT message, UINT32 id)
+    {
+        return SendMessageW(window.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0);
+    }
+    LRESULT Mouse(UINT message, WPARAM keys, float xDip, float yDip)
+    {
+        auto& host = window.Host();
+        return SendMessageW(window.Hwnd(),
+                            message,
+                            keys,
+                            MAKELPARAM(static_cast<short>(std::lround(host.DipsToPixels(xDip))), static_cast<short>(std::lround(host.DipsToPixels(yDip)))));
+    }
+
+    AttachedHostWindow window;
+    ContactLog upperLog;
+    ContactLog firstLog;
+    ContactLog secondLog;
+    ContactProbe* upper       = nullptr;
+    DxUi::ScrollPanel* scroll = nullptr;
+    ContactProbe* first       = nullptr;
+    ContactProbe* second      = nullptr;
+};
+
+// A host without a window holding a Slider and a probe (review 2).
+class SliderScene final
+{
+public:
+    SliderScene()
+    {
+        auto theme          = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion = true;
+        host.SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        probe     = root->AddChild<ContactProbe>(probeLog);
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 60.0f));
+        slider = root->AddChild<DxUi::Slider>();
+        slider->SetBounds(D2D1::RectF(0.0f, 80.0f, 220.0f, 128.0f));
+        slider->SetValue(50.0);
+        host.SetRoot(std::move(root));
+        host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 140.0f));
+    }
+    bool Send(UINT message, UINT32 id)
+    {
+        bool handled = false;
+        static_cast<void>(host.HandleMessage(nullptr, message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0, handled));
+        return handled;
+    }
+    bool SendOther(UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        bool handled = false;
+        static_cast<void>(host.HandleMessage(nullptr, message, wParam, lParam, handled));
+        return handled;
+    }
+    [[nodiscard]] POINT ThumbCentre() const
+    {
+        const D2D1_RECT_F thumb = slider->DebugGetThumbRect();
+        return POINT{static_cast<LONG>((thumb.left + thumb.right) * 0.5f), static_cast<LONG>((thumb.top + thumb.bottom) * 0.5f)};
+    }
+
+    DxUi::WindowHost host;
+    ContactLog probeLog;
+    ContactProbe* probe  = nullptr;
+    DxUi::Slider* slider = nullptr;
+};
+} // namespace
+
+// Review 2, findings 1 and 7: a press handler whose nested loop saw its own contact lift (a context menu's loop) leaves no
+// capture behind: the press asks whether the contact it dispatches is still tracked and pressed. For a touch, for a pen with
+// its barrel button, and for a pen that pressed again inside the loop (a new press of the same id: a new generation), whose
+// new press keeps the capture it took.
+void TestPointerContactsPressThatLiftedInANestedLoopTakesNoCapture()
+{
+    {
+        WindowProbeScene scene;
+        const HWND hwnd = scene.window.Hwnd();
+        auto& host      = scene.window.Host();
+        FakePointers fake;
+        scene.upperLog.onDown = [&](DxUi::ControlHost&)
+        {
+            fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchUp);
+            static_cast<void>(scene.Send(WM_POINTERUP, 1u));
+        };
+        fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchDown);
+        static_cast<void>(scene.Send(WM_POINTERDOWN, 1u));
+        scene.upperLog.onDown = nullptr;
+        Require(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "a finger presses and lifts inside its press handler's loop");
+        Require(host.GetCapturedControl() == nullptr && GetCapture() != hwnd,
+                "W5.8 review 2 finding 1: the press of a contact that lifted in a nested loop takes no capture and no SetCapture");
+        Require(DxUi::PointerContactAccess::TrackedContacts(host) == 0u, "and nothing is tracked");
+    }
+    {
+        WindowProbeScene scene;
+        const HWND hwnd = scene.window.Hwnd();
+        auto& host      = scene.window.Host();
+        FakePointers fake;
+        scene.upperLog.onDown = [&](DxUi::ControlHost&)
+        {
+            fake.Pen(4u, scene.Screen(30.0f, 20.0f), kPenUp, 0u, 0, 0, PEN_FLAG_BARREL);
+            static_cast<void>(scene.Send(WM_POINTERUP, 4u));
+        };
+        fake.Pen(4u, scene.Screen(30.0f, 20.0f), kPenDown, 300u, 0, 0, PEN_FLAG_BARREL);
+        static_cast<void>(scene.Send(WM_POINTERDOWN, 4u));
+        scene.upperLog.onDown = nullptr;
+        Require(scene.upperLog.rightDown == 1u && scene.upperLog.rightUp == 1u, "a pen presses with its barrel button and lifts inside the loop");
+        Require(host.GetCapturedControl() == nullptr && GetCapture() != hwnd, "W5.8 review 2 finding 1: a lifted pen's press takes no capture");
+        fake.Pen(4u, scene.Screen(30.0f, 20.0f), kPenLeave);
+        static_cast<void>(scene.Send(WM_POINTERLEAVE, 4u));
+    }
+    {
+        WindowProbeScene scene;
+        const HWND hwnd = scene.window.Hwnd();
+        auto& host      = scene.window.Host();
+        FakePointers fake;
+        scene.upperLog.onDown = [&](DxUi::ControlHost&)
+        {
+            scene.upperLog.onDown = nullptr;
+            fake.Pen(4u, scene.Screen(30.0f, 20.0f), kPenUp);
+            static_cast<void>(scene.Send(WM_POINTERUP, 4u));
+            fake.Pen(4u, scene.Screen(30.0f, 100.0f), kPenDown, 300u);
+            static_cast<void>(scene.Send(WM_POINTERDOWN, 4u));
+        };
+        fake.Pen(4u, scene.Screen(30.0f, 20.0f), kPenDown, 300u);
+        static_cast<void>(scene.Send(WM_POINTERDOWN, 4u));
+        Require(scene.lowerLog.down == 1u, "the pen lifts and presses the lower control inside the loop");
+        Require(host.GetCapturedControl() == scene.lower && scene.lowerLog.captureLost == 0u && GetCapture() == hwnd,
+                "W5.8 review 2 findings 1 and 7: the earlier press takes nothing from the pen's new press");
+        fake.Pen(4u, scene.Screen(30.0f, 100.0f), kPenUp);
+        static_cast<void>(scene.Send(WM_POINTERUP, 4u));
+        Require(scene.lowerLog.up == 1u && host.GetCapturedControl() == nullptr && GetCapture() != hwnd, "the new press ends as its own click");
+        fake.Pen(4u, scene.Screen(30.0f, 100.0f), kPenLeave);
+        static_cast<void>(scene.Send(WM_POINTERLEAVE, 4u));
+    }
+}
+
+// Review 2, finding 8: a secondary pen's barrel press on a ScrollPanel child takes the forwarded gesture (no GetKeyState for a
+// contact): the pen's move outside the child and its release still reach that child.
+void TestPointerContactsSecondaryPenBarrelPressThroughAScrollPanel()
+{
+    WindowScrollScene scene;
+    auto& host = scene.window.Host();
+    FakePointers fake;
+    fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchDown);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 1u));
+    Require(host.GetCapturedControl() == scene.upper, "a finger holds the upper control");
+    fake.Pen(4u, scene.Screen(30.0f, 100.0f), kPenDown, 300u, 0, 0, PEN_FLAG_BARREL);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 4u));
+    Require(scene.firstLog.rightDown == 1u && DxUi::PointerContactAccess::ContactCapture(host, 4u) == scene.scroll,
+            "a secondary pen presses a ScrollPanel child with its barrel button");
+    fake.Pen(4u, scene.Screen(160.0f, 190.0f), kPenMove, 300u, 0, 0, PEN_FLAG_BARREL);
+    static_cast<void>(scene.Send(WM_POINTERUPDATE, 4u));
+    Require(scene.firstLog.move == 1u && scene.secondLog.move == 0u,
+            "W5.8 review 2 finding 8: the panel forwards the pen's move outside the child to the child that took the press");
+    fake.Pen(4u, scene.Screen(160.0f, 190.0f), kPenUp, 0u, 0, 0, PEN_FLAG_BARREL);
+    static_cast<void>(scene.Send(WM_POINTERUP, 4u));
+    Require(scene.firstLog.rightUp == 1u, "and its release");
+    fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchUp);
+    static_cast<void>(scene.Send(WM_POINTERUP, 1u));
+    fake.Pen(4u, scene.Screen(160.0f, 190.0f), kPenLeave);
+    static_cast<void>(scene.Send(WM_POINTERLEAVE, 4u));
+}
+
+// Review 2, finding 3: the long press is refused when the pressed control declares its press a held gesture. A finger that
+// sets a Slider at the press (on its track) and holds still past the hold time lifts as an ordinary release: the Slider keeps
+// the value, and is not told it lost its capture. A probe held the same way still gets the long press.
+void TestPointerContactsHeldGestureRefusesTheLongPress()
+{
+    SliderScene scene;
+    FakePointers fake;
+    const LONG y = scene.ThumbCentre().y;
+    fake.SetTimeMs(5000u);
+    fake.Touch(1u, POINT{200, y}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses the Slider's track");
+    const double set = scene.slider->GetValue();
+    Require(set > 80.0, "which sets the Slider at the press");
+    fake.SetTimeMs(5000u + 1500u);
+    fake.Touch(1u, POINT{200, y + 1}, kTouchMove);
+    Require(scene.Send(WM_POINTERUPDATE, 1u), "the finger holds still past the hold time");
+    fake.Touch(1u, POINT{200, y + 1}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "and lifts");
+    Require(scene.slider->GetValue() == set, "W5.8 review 2 finding 3: a held Slider press lifts as an ordinary release and keeps its value");
+    Require(scene.host.GetCapturedControl() == nullptr && DxUi::PointerContactAccess::TrackedContacts(scene.host) == 0u, "nothing is held after it");
+
+    // The thumb, held and lifted.
+    const POINT thumb = scene.ThumbCentre();
+    fake.SetTimeMs(10000u);
+    fake.Touch(2u, thumb, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 2u), "a finger grabs the thumb");
+    fake.SetTimeMs(10000u + 1500u);
+    fake.Touch(2u, thumb, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 2u), "and lifts after the hold time");
+    Require(scene.slider->GetValue() == set, "W5.8 review 2 finding 3: a held thumb keeps its value");
+
+    // The probe declares nothing: it gets the long press.
+    fake.SetTimeMs(20000u);
+    fake.Touch(3u, POINT{50, 30}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 3u), "a finger presses the probe");
+    fake.SetTimeMs(20000u + 1500u);
+    fake.Touch(3u, POINT{50, 30}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 3u), "and lifts after the hold time");
+    Require(scene.probeLog.rightDown == 1u && scene.probeLog.rightUp == 1u && scene.probeLog.up == 0u,
+            "a control that declares no held gesture gets the long press");
+}
+
+// A long press on a real non-activating window: the contact's own press ends as a capture loss, the secondary-button click
+// follows at the press point, and the window holds no capture afterwards.
+void TestPointerContactsLongPressOnANonActivatingWindow()
+{
+    WindowProbeScene scene;
+    const HWND hwnd = scene.window.Hwnd();
+    auto& host      = scene.window.Host();
+    FakePointers fake;
+    fake.SetTimeMs(3000u);
+    fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchDown);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 1u));
+    Require(GetCapture() == hwnd && host.GetCapturedControl() == scene.upper, "a finger presses the upper control and the window captures");
+    fake.SetTimeMs(3000u + 1500u);
+    fake.Touch(1u, scene.Screen(31.0f, 20.0f), kTouchUp);
+    static_cast<void>(scene.Send(WM_POINTERUP, 1u));
+    Require(scene.upperLog.captureLost == 1u && scene.upperLog.up == 0u, "the long press cancels the contact's own press");
+    Require(scene.upperLog.rightDown == 1u && scene.upperLog.rightUp == 1u, "and clicks the secondary button");
+    RequireFloatNear(scene.upperLog.lastPoint.x, 30.0f, 0.75f, "at the press point");
+    Require(host.GetCapturedControl() == nullptr && GetCapture() != hwnd && DxUi::PointerContactAccess::TrackedContacts(host) == 0u,
+            "the window holds no capture after it");
+}
+
+// Review 2, findings 4 and 5: one control serves one pointer at a time. A mouse press, its moves and its release on a control
+// a contact's slot holds are consumed (no second gesture, no click), and so is a new primary contact's press there; a mouse
+// hover over a Slider a contact drags never drives it.
+void TestPointerContactsMouseOnAControlATouchHolds()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    fake.Touch(1u, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a first finger presses the upper control");
+    fake.Touch(2u, POINT{50, 150}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 2u), "a second finger presses the lower control");
+    fake.Touch(1u, POINT{50, 50}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the first finger lifts");
+    Require(DxUi::PointerContactAccess::ContactCapture(scene.host, 2u) == scene.lower && scene.host.GetCapturedControl() == nullptr,
+            "the second finger holds the lower control's slot");
+    static_cast<void>(scene.SendOther(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(60, 160)));
+    static_cast<void>(scene.SendOther(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(70, 160)));
+    static_cast<void>(scene.SendOther(WM_LBUTTONUP, 0u, MAKELPARAM(70, 160)));
+    static_cast<void>(scene.SendOther(WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(70, 160)));
+    static_cast<void>(scene.SendOther(WM_LBUTTONUP, 0u, MAKELPARAM(70, 160)));
+    Require(scene.lowerLog.down == 1u && scene.lowerLog.up == 0u && scene.lowerLog.move == 0u,
+            "W5.8 review 2 finding 4: the mouse's press, move, release and double click on the held control are consumed");
+    Require(scene.host.GetCapturedControl() == nullptr && DxUi::PointerContactAccess::ContactCapture(scene.host, 2u) == scene.lower,
+            "the mouse takes no capture, and the finger keeps its gesture");
+    fake.Touch(3u, POINT{60, 170}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 3u), "a new primary finger presses the held control");
+    fake.Touch(3u, POINT{60, 170}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 3u), "and lifts");
+    Require(scene.lowerLog.down == 1u && scene.lowerLog.up == 0u, "W5.8 review 2 finding 4: it is consumed too");
+    fake.Touch(2u, POINT{50, 150}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 2u), "the second finger lifts");
+    Require(scene.lowerLog.up == 1u && scene.lowerLog.lastDetails.id == 2u, "as its own click");
+
+    // A mouse hover over a Slider a secondary contact drags.
+    SliderScene sliders;
+    const POINT grab = sliders.ThumbCentre();
+    fake.Touch(5u, POINT{50, 30}, kTouchDown);
+    Require(sliders.Send(WM_POINTERDOWN, 5u), "a finger presses the probe");
+    fake.Touch(6u, grab, kTouchDown);
+    Require(sliders.Send(WM_POINTERDOWN, 6u), "another grabs the Slider's thumb");
+    fake.Touch(5u, POINT{50, 30}, kTouchUp);
+    Require(sliders.Send(WM_POINTERUP, 5u), "the first finger lifts");
+    const double held = sliders.slider->GetValue();
+    static_cast<void>(sliders.SendOther(WM_MOUSEMOVE, 0u, MAKELPARAM(200, grab.y)));
+    Require(sliders.slider->GetValue() == held, "W5.8 review 2 finding 5: a mouse hover over the Slider the finger drags never drives it");
+    fake.Touch(6u, POINT{20, grab.y}, kTouchMove);
+    Require(sliders.Send(WM_POINTERUPDATE, 6u), "the finger drags");
+    Require(sliders.slider->GetValue() < held, "and only the finger moves it");
+    fake.Touch(6u, POINT{20, grab.y}, kTouchUp);
+    Require(sliders.Send(WM_POINTERUP, 6u), "and lifts");
+}
+
+// Review 2, findings 4 and 5 through a ScrollPanel: the panel serves one pointer at a time. While a finger's gesture goes
+// through it to one child, a mouse press on its other child is consumed and ends nothing, and a mouse hover over the panel
+// drives neither child; the finger's moves and release still reach its child.
+void TestPointerContactsScrollPanelUnderTwoPointers()
+{
+    WindowScrollScene scene;
+    auto& host = scene.window.Host();
+    FakePointers fake;
+    fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchDown);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 1u));
+    fake.Touch(2u, scene.Screen(30.0f, 100.0f), kTouchDown);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 2u));
+    fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchUp);
+    static_cast<void>(scene.Send(WM_POINTERUP, 1u));
+    Require(scene.firstLog.down == 1u && DxUi::PointerContactAccess::ContactCapture(host, 2u) == scene.scroll && host.GetCapturedControl() == nullptr,
+            "a secondary finger's gesture goes through the ScrollPanel to its first child");
+    static_cast<void>(scene.Mouse(WM_MOUSEMOVE, 0u, 60.0f, 160.0f));
+    static_cast<void>(scene.Mouse(WM_LBUTTONDOWN, MK_LBUTTON, 60.0f, 160.0f));
+    static_cast<void>(scene.Mouse(WM_MOUSEMOVE, MK_LBUTTON, 70.0f, 165.0f));
+    static_cast<void>(scene.Mouse(WM_LBUTTONUP, 0u, 70.0f, 165.0f));
+    Require(scene.secondLog.down == 0u && scene.secondLog.up == 0u, "W5.8 review 2 finding 4: the mouse's press on the panel's other child is consumed");
+    Require(scene.firstLog.captureLost == 0u && scene.firstLog.move == 0u && scene.secondLog.move == 0u,
+            "W5.8 review 2 finding 5: it ends nothing, and the mouse's moves drive neither child");
+    Require(host.GetCapturedControl() == nullptr, "the mouse takes no capture");
+    fake.Touch(2u, scene.Screen(40.0f, 105.0f), kTouchMove);
+    static_cast<void>(scene.Send(WM_POINTERUPDATE, 2u));
+    fake.Touch(2u, scene.Screen(40.0f, 105.0f), kTouchUp);
+    static_cast<void>(scene.Send(WM_POINTERUP, 2u));
+    Require(scene.firstLog.move == 1u && scene.firstLog.up == 1u && scene.firstLog.captureLost == 0u, "the finger's move and release reach its child");
+}
+
+// Review 2, finding 9: a contact that ends without a leave (Windows moved its capture) ends the hover it gave.
+void TestPointerContactsEndedContactEndsItsHover()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    fake.Touch(1u, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses the upper control");
+    fake.Touch(1u, POINT{60, 50}, kTouchMove);
+    Require(scene.Send(WM_POINTERUPDATE, 1u), "and drags in it");
+    Require(scene.upperLog.hoverEnter == 1u && scene.upperLog.hoverLeave == 0u, "the contact hovers its control");
+    Require(scene.Send(WM_POINTERCAPTURECHANGED, 1u), "Windows moves the contact's capture away");
+    Require(scene.upperLog.captureLost == 1u, "the contact ends as a capture loss");
+    Require(scene.upperLog.hoverLeave == 1u, "W5.8 review 2 finding 9: and the hover it gave ends with it");
+}
+
+// Review 2, finding 2: the rest of a contact whose press the host never saw (a DxUi menu's modal loop ate it) is consumed as
+// untracked: no press, no move, no hover, no click and no long press.
+void TestPointerContactsContactWithoutAPressReachesNoControl()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    fake.SetTimeMs(1000u);
+    fake.Touch(9u, POINT{50, 50}, kTouchMove);
+    Require(scene.Send(WM_POINTERUPDATE, 9u), "the host handles a move of a finger whose press it never saw");
+    fake.SetTimeMs(1000u + 2000u);
+    fake.Touch(9u, POINT{50, 50}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 9u), "and its lift after the hold time");
+    fake.Pen(4u, POINT{50, 150}, kPenMove, 300u);
+    Require(scene.Send(WM_POINTERUPDATE, 4u), "and a pen's move in contact whose press it never saw");
+    fake.Pen(4u, POINT{50, 150}, kPenUp);
+    Require(scene.Send(WM_POINTERUP, 4u), "and its lift");
+    Require(scene.upperLog.down == 0u && scene.upperLog.move == 0u && scene.upperLog.up == 0u && scene.upperLog.rightDown == 0u &&
+                scene.upperLog.hoverEnter == 0u && scene.lowerLog.down == 0u && scene.lowerLog.move == 0u && scene.lowerLog.up == 0u,
+            "W5.8 review 2 finding 2: neither reaches a control: no press, move, hover, click or long press");
+    Require(scene.host.GetCapturedControl() == nullptr, "and nothing is held");
 }
 #pragma warning(pop)

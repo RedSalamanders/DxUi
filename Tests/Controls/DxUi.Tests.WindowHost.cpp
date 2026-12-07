@@ -8400,6 +8400,14 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPointerContactsControlsSeeContactCapturesOutsideAPointerEvent);
     DXUI_RUN_TEST(TestPointerContactsOnANonActivatingWindow);
     DXUI_RUN_TEST(TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents);
+    DXUI_RUN_TEST(TestPointerContactsPressThatLiftedInANestedLoopTakesNoCapture);
+    DXUI_RUN_TEST(TestPointerContactsSecondaryPenBarrelPressThroughAScrollPanel);
+    DXUI_RUN_TEST(TestPointerContactsHeldGestureRefusesTheLongPress);
+    DXUI_RUN_TEST(TestPointerContactsLongPressOnANonActivatingWindow);
+    DXUI_RUN_TEST(TestPointerContactsMouseOnAControlATouchHolds);
+    DXUI_RUN_TEST(TestPointerContactsScrollPanelUnderTwoPointers);
+    DXUI_RUN_TEST(TestPointerContactsEndedContactEndsItsHover);
+    DXUI_RUN_TEST(TestPointerContactsContactWithoutAPressReachesNoControl);
     DXUI_RUN_TEST(TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLoss);
     DXUI_RUN_TEST(TestDxUiTypographyMapsFontRolesToSegoeUiVariableFamilies);
     DXUI_RUN_TEST(TestWindowHostKeyboardInputMarksFocusVisible);
