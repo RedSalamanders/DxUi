@@ -523,26 +523,36 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
 }
 
 // A scratch bitmap of the cache's (96 DPI, so a DIP is a pixel) at least `width` by `height`, with power-of-two sides (see
-// BackdropSide), kept while it is large enough.
+// BackdropSide), kept while it is large enough. Never more than `maxBytes`: a request over it is refused (nullptr, the pane is
+// the Solid surface), and a bitmap that grows takes the larger of what it held and what is asked only while that stays within
+// `maxBytes`, else exactly what is asked (review M3: a landscape copy then a portrait one never makes their square).
 [[nodiscard]] ID2D1Bitmap1* EnsureBackdropScratch(ID2D1DeviceContext& context,
                                                   wil::com_ptr<ID2D1Bitmap1>& bitmap,
                                                   UINT32 width,
                                                   UINT32 height,
                                                   D2D1_BITMAP_OPTIONS options,
                                                   DXGI_FORMAT format,
-                                                  D2D1_ALPHA_MODE alpha) noexcept
+                                                  D2D1_ALPHA_MODE alpha,
+                                                  uint64_t maxBytes) noexcept
 {
     width  = BackdropSide(LONG(width));
     height = BackdropSide(LONG(height));
+    if (uint64_t(width) * height * 4u > maxBytes)
+        return nullptr;
     if (bitmap)
     {
         const D2D1_SIZE_U size              = bitmap->GetPixelSize();
         const D2D1_PIXEL_FORMAT pixelFormat = bitmap->GetPixelFormat();
         if (size.width >= width && size.height >= height && pixelFormat.format == format && pixelFormat.alphaMode == alpha)
             return bitmap.get();
-        // Grows to the larger of what it held and what is asked, so alternating sizes do not make it again and again.
-        width  = (std::max)(width, size.width);
-        height = (std::max)(height, size.height);
+        // Grows to the larger of what it held and what is asked, so alternating sizes do not make it again and again, unless
+        // that exceeds the bound.
+        const UINT32 grownWidth = (std::max)(width, size.width), grownHeight = (std::max)(height, size.height);
+        if (uint64_t(grownWidth) * grownHeight * 4u <= maxBytes)
+        {
+            width  = grownWidth;
+            height = grownHeight;
+        }
         bitmap.reset();
     }
     const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(options, D2D1::PixelFormat(format, alpha), 96.0f, 96.0f);
@@ -619,8 +629,8 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     const UINT32 width          = UINT32(CeilDiv(LONG(copiedWidth), LONG(factor)) * LONG(factor));
     const UINT32 height         = UINT32(CeilDiv(LONG(copiedHeight), LONG(factor)) * LONG(factor));
     ID2D1DeviceContext& context = *cache.context;
-    ID2D1Bitmap1* const copy =
-        EnsureBackdropScratch(context, cache.copy, width, height, D2D1_BITMAP_OPTIONS_TARGET, targetFormat.format, targetFormat.alphaMode);
+    ID2D1Bitmap1* const copy    = EnsureBackdropScratch(
+        context, cache.copy, width, height, D2D1_BITMAP_OPTIONS_TARGET, targetFormat.format, targetFormat.alphaMode, SurfaceBackdropCache::kMaxCopyBytes);
     if (! copy)
         return false;
     if (width != copiedWidth || height != copiedHeight)
@@ -659,7 +669,8 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
                                     UINT32(heights[levelCount + 1u]),
                                     D2D1_BITMAP_OPTIONS_TARGET,
                                     DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    D2D1_ALPHA_MODE_PREMULTIPLIED))
+                                    D2D1_ALPHA_MODE_PREMULTIPLIED,
+                                    SurfaceBackdropCache::kMaxCopyBytes >> (2u * (levelCount + 1u))))
             return false;
     }
     if (levelCount > 0u)
@@ -709,16 +720,28 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     // bitmap size that depended on what the pyramid had copied, and two whole frames that copied different regions differed
     // by a level of alpha (the parity script "combo-popup-acrylic").
     const D2D1_PIXEL_FORMAT levelFormat = level->GetPixelFormat();
-    ID2D1Bitmap1* const input =
-        EnsureBackdropScratch(context, cache.input, inputWidth, inputHeight, D2D1_BITMAP_OPTIONS_NONE, levelFormat.format, levelFormat.alphaMode);
+    ID2D1Bitmap1* const input           = EnsureBackdropScratch(context,
+                                                                cache.input,
+                                                                inputWidth,
+                                                                inputHeight,
+                                                                D2D1_BITMAP_OPTIONS_NONE,
+                                                                levelFormat.format,
+                                                                levelFormat.alphaMode,
+                                                                SurfaceBackdropCache::kMaxPaneBytes);
     if (! input)
         return false;
     const D2D1_POINT_2U inputOrigin = D2D1::Point2U(0u, 0u);
     const D2D1_RECT_U levelSource   = D2D1::RectU(UINT32(left), UINT32(top), UINT32(right), UINT32(bottom));
     if (FAILED(input->CopyFromBitmap(&inputOrigin, level, &levelSource)))
         return false;
-    ID2D1Bitmap1* const blurred = EnsureBackdropScratch(
-        context, cache.blurred, inputWidth, inputHeight, D2D1_BITMAP_OPTIONS_TARGET, DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    ID2D1Bitmap1* const blurred = EnsureBackdropScratch(context,
+                                                        cache.blurred,
+                                                        inputWidth,
+                                                        inputHeight,
+                                                        D2D1_BITMAP_OPTIONS_TARGET,
+                                                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                        D2D1_ALPHA_MODE_PREMULTIPLIED,
+                                                        SurfaceBackdropCache::kMaxPaneBytes);
     if (! blurred)
         return false;
     if (! cache.crop && FAILED(CountedCreateEffect(&context, kSurfaceBackdropCropEffectId, cache.crop.put())))
@@ -816,20 +839,9 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
     if (! cache->built || overDrawn || cache->builtFactor != factor || ! BackdropEncloses(cache->builtPx, pane.extentPx))
     {
         // The first pane of a pass copies, with its own extent, those the previous pass requested that this pass may read too,
-        // so disjoint panes share one pyramid.
+        // so disjoint panes share one pyramid. Without history (the first pass that draws panes) it copies its own extent only
+        // (review M3: a small pane never holds a copy of the whole view); disjoint panes of that pass build one each.
         RECT region = pane.extentPx;
-        // Without history (the first pass that draws panes), the first pane copies the whole pass area when the bound allows,
-        // so the panes after it in this pass need no build of their own either.
-        if (! overDrawn && ! cache->built && cache->previousCount == 0u)
-        {
-            const RECT area = host._paintAreaBounded ? host._paintAreaPx : RECT{0, 0, width, height};
-            const RECT whole{(std::max)(floorTo(area.left), 0L),
-                             (std::max)(floorTo(area.top), 0L),
-                             (std::min)(ceilTo(area.right), width),
-                             (std::min)(ceilTo(area.bottom), height)};
-            if (BackdropEncloses(whole, pane.extentPx) && BackdropBytes(whole) <= SurfaceBackdropCache::kMaxCopyBytes)
-                region = whole;
-        }
         if (! overDrawn)
         {
             for (size_t index = 0u; index < cache->previousCount; ++index)

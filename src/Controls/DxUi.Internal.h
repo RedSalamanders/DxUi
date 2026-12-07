@@ -1809,11 +1809,15 @@ void PaintPopupBackdropLayer(ControlHost& host,
 struct SurfaceBackdropCache
 {
     // Bound of the copy of the view (ControlHost::_surfaceBackdropCache): beyond it a pane copies only its own read extent, and
-    // a pane whose extent alone exceeds it draws no blur. The levels add at most a third of the copy, the blurred scratch a
-    // sixty-fourth (factor 8) to the whole copy (factor 1) of one extent.
-    static constexpr uint64_t kMaxCopyBytes = 16u * 1024u * 1024u;
-    static constexpr uint32_t kMaxLevels    = 3u; // a factor of at most 8
-    static constexpr size_t kPanes          = 4u; // read extents remembered per pass (more merge into the last)
+    // a pane whose extent alone exceeds it draws no blur. Every scratch bitmap has its own bound, enforced where it is made
+    // (EnsureBackdropScratch refuses a larger one and never grows past it): the copy kMaxCopyBytes, level k (half, quarter,
+    // eighth) kMaxCopyBytes / 4^(k+1) (together under a third), the blur's input and its result kMaxPaneBytes each. So the row's
+    // resident bytes stay under kMaxResidentBytes, 7/3 of kMaxCopyBytes (review M3).
+    static constexpr uint64_t kMaxCopyBytes     = 16u * 1024u * 1024u;
+    static constexpr uint64_t kMaxPaneBytes     = kMaxCopyBytes / 2u;
+    static constexpr uint64_t kMaxResidentBytes = kMaxCopyBytes * 7u / 3u;
+    static constexpr uint32_t kMaxLevels        = 3u; // a factor of at most 8
+    static constexpr size_t kPanes              = 4u; // read extents remembered per pass (more merge into the last)
 
     wil::com_ptr<ID2D1Device> device;                 // every object below was made on it
     const ID2D1DeviceContext* frameContext = nullptr; // the frame's context the copy was read for (identity only)

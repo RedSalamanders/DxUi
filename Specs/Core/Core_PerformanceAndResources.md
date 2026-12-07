@@ -2011,8 +2011,9 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   blur's deviation at the smallest level stays at least two pixels); each pane then blurs the smallest level over its own
   read extent (its box and the blur's reach, on the factor's grid), cropped to it with a hard border, and draws the result
   scaled up inside its rounded clip at the material's backdrop opacity. Disjoint panes share the pyramid: the first pane of
-  a pass copies the union of its extent and the extents the previous pass requested (the whole pass area when there is no
-  previous pass), within the bound. A pane reuses a copy only if nothing was painted inside its read extent since the
+  a pass copies the union of its extent and the extents the previous pass requested, within the bound; with no previous
+  pass it copies its own extent only (a small pane never holds a copy of the whole view), so disjoint panes in the first
+  pass that draws them build one pyramid each. A pane reuses a copy only if nothing was painted inside its read extent since the
   copy was taken: while a copy exists in a pass, one bounding box of everything painted after it is kept (the extents of
   the controls whose paint ends after it, the whole view for overlay content and for a control without a bounded declared
   extent, and the earlier panes' own drawing, shadow included); a pane whose read extent meets that box, or lies outside
@@ -2035,12 +2036,18 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
 - A control's render transform (W5.3) moves and scales the pane's box; the blur's deviation scales with it. Overlay content
   is never faded or clipped by its control's opacity or clip.
 - Retained scratch: `ControlHost::_surfaceBackdropCache` (registry row `ControlHost._surfaceBackdropCache`) holds the copy,
-  the levels, the blurred scratch, the crop and blur effects and the context. Scratch bitmaps have power-of-two sides (so a
+  the levels, the blur's input (one pane's extent of the smallest level) and its result, the crop and blur effects and the
+  context. Scratch bitmaps have power-of-two sides (so a
   linear sample at exactly half scale weighs its four pixels exactly, wherever they lie), and the region a level halves is
-  padded with transparent pixels to a multiple of the factor. The copy's bitmap is bounded at 16 MiB
-  (`SurfaceBackdropCache::kMaxCopyBytes`, counted at its power-of-two size): beyond it a pane copies only its own extent, and a pane whose extent alone exceeds
-  it draws no blur (it is the `Solid` surface). The levels add at most a third of the copy and the blurred scratch at most the copy, so the row's
-  resident bytes stay at or below 7/3 of 16 MiB. The scratch only grows while panes are drawn; it is released at the start of
+  padded with transparent pixels to a multiple of the factor. Each scratch bitmap has its own bound, counted at its
+  power-of-two size and enforced where it is made: the copy 16 MiB (`SurfaceBackdropCache::kMaxCopyBytes`), the level at
+  half, quarter and eighth scale a quarter, a sixteenth and a sixty-fourth of that, the blur's input and its result 8 MiB
+  each (`kMaxPaneBytes`). A bitmap asked larger than its bound is not made, and a bitmap that grows takes the larger of
+  what it held and what is asked only while that stays within its bound, else exactly what is asked (a landscape copy then
+  a portrait one never makes their square). So the row's resident bytes stay below 7/3 of 16 MiB
+  (`kMaxResidentBytes`, about 37.3 MiB). A pane whose extent alone exceeds the copy's bound, or whose blur at its factor
+  would exceed `kMaxPaneBytes` (only at a factor of 1, a deviation under 4 device pixels, over an extent above 8 MiB), draws
+  no blur (it is the `Solid` surface); beyond the copy's bound a pane copies only its own extent. The scratch only grows while panes are drawn; it is released at the start of
   the pass after a whole pass that drew no pane, at device loss and surface release, and by the registry.
 - Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame
   makes no bitmap, effect or context.

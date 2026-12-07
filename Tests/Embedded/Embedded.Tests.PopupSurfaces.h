@@ -1211,8 +1211,17 @@ __declspec(noinline) inline void TestSurfaceBackdropDisjointPanesBuildOnePyramid
             WorkCounterScope firstScope;
             Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes first frame");
             const uint64_t firstBuilds = firstScope.Delta().popups.backdropPyramidBuilds;
+            // Review M3 (developer's decision): without history the first frame copies each pane's own extent, never the whole
+            // view, so two disjoint panes build twice in it; from the next frame on they share one build. That second frame copies
+            // the union of both extents, larger than either copy of the first, so its scratch is made once more; the third frame
+            // is the steady one.
             if (! overlapping)
-                Check(firstBuilds == 1u, "W5.12 gate: the first frame of two disjoint panes builds one pyramid too");
+                Check(firstBuilds == 2u, "M3: the first frame of two disjoint panes copies each pane's own extent (two builds)");
+            view.Controls().Invalidate();
+            WorkCounterScope secondScope;
+            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes second frame");
+            if (! overlapping)
+                Check(secondScope.Delta().popups.backdropPyramidBuilds == 1u, "W5.12 gate: from the second frame disjoint panes share one build");
             view.Controls().Invalidate();
             const WorkCounterScope scope;
             Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes frame");
@@ -1307,7 +1316,7 @@ __declspec(noinline) inline void TestSurfaceBackdropUnderTransform(GraphicsFixtu
 // the list closes (the first whole frame without a pane notes it; the next releases).
 __declspec(noinline) inline void TestSurfaceBackdropScratchBound(GraphicsFixture& gpu)
 {
-    constexpr uint64_t kBound = DxUi::SurfaceBackdropCache::kMaxCopyBytes * 7u / 3u;
+    constexpr uint64_t kBound = DxUi::SurfaceBackdropCache::kMaxResidentBytes;
     for (const UINT dpi : kDpis)
     {
         ComboView combo(gpu.device.get(), DxUi::OverlayMaterial::Acrylic, dpi);
@@ -1327,7 +1336,68 @@ __declspec(noinline) inline void TestSurfaceBackdropScratchBound(GraphicsFixture
         static_cast<void>(combo.Frame(false));
         Check(SurfaceBackdropRow(combo.view.Controls()) == 0u, "W5.12: the scratch is released after the list closes");
     }
-    std::cout << "PASS surface backdrop scratch: counted, bounded, dropped by the registry, released after the list closes\n";
+    // Review M3: large views. One pane in a view at 96 DPI, moved frame after frame: a small pane in a 1920 by 1080 view copies
+    // what it reads, not the whole view; in a 4K view a landscape pane, then a portrait one, then landscape again (the scratch
+    // never takes the square of both), then a pane whose read extent alone exceeds the bound (no blur, nothing over the bound).
+    struct Step
+    {
+        const char* name;
+        D2D1_RECT_F rect;
+        bool blurs;
+    };
+    struct Large
+    {
+        D2D1_SIZE_U viewPx;
+        std::vector<Step> steps;
+    };
+    const std::array<Large, 2u> larges{Large{D2D1::SizeU(1920u, 1080u), {Step{"a small pane", D2D1::RectF(100.0f, 100.0f, 300.0f, 250.0f), true}}},
+                                       Large{D2D1::SizeU(3840u, 2160u),
+                                             {Step{"landscape", D2D1::RectF(100.0f, 100.0f, 3700.0f, 700.0f), true},
+                                              Step{"portrait", D2D1::RectF(1500.0f, 100.0f, 2100.0f, 2060.0f), true},
+                                              Step{"landscape again", D2D1::RectF(100.0f, 1300.0f, 3700.0f, 1900.0f), true},
+                                              Step{"over the bound", D2D1::RectF(40.0f, 40.0f, 3800.0f, 2120.0f), false}}}};
+    for (const Large& large : larges)
+    {
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "large scratch graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "large scratch view");
+        const DxUi::ThemePalette theme = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
+        view.Controls().SetTheme(theme);
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* probe = root->AddChild<PopupSurfaceProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(large.viewPx.width), static_cast<float>(large.viewPx.height)));
+        probe->material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
+        probe->liveBackdrop = true;
+        view.Controls().SetRoot(std::move(root));
+        for (const Step& step : large.steps)
+        {
+            probe->rect = step.rect;
+            view.Controls().Invalidate();
+            const WorkCounterScope scope;
+            Hr(view.Prepare(large.viewPx.width, large.viewPx.height, 96.0f), "large scratch frame");
+            const WorkCounters work = scope.Delta();
+            uint64_t bytes          = 0u;
+            static_cast<void>(SurfaceBackdropRow(view.Controls(), &bytes));
+            std::cout << std::format("  surface backdrop scratch, {}x{} view, {}: {} blur(s), {} copied pixels, {} bytes (bound {})\n",
+                                     large.viewPx.width,
+                                     large.viewPx.height,
+                                     step.name,
+                                     work.popups.backdropSurfaceBlurs,
+                                     work.popups.backdropPyramidPixels,
+                                     bytes,
+                                     kBound);
+            Check(bytes <= kBound, "M3: the scratch stays within its stated bound in a large view, whatever the panes' shapes");
+            Check((work.popups.backdropSurfaceBlurs == 1u) == step.blurs, "M3: a pane blurs when its extent is within the bound, not when it exceeds it");
+            if (large.viewPx.width == 1920u)
+                Check(work.popups.backdropPyramidPixels * 4u < uint64_t(large.viewPx.width) * large.viewPx.height &&
+                          bytes < DxUi::SurfaceBackdropCache::kMaxCopyBytes / 4u,
+                      "M3: the first blurred frame copies what the pane reads, not the whole view");
+        }
+        view.Detach();
+    }
+    std::cout << "PASS surface backdrop scratch: counted, bounded (also in large views and after a change of shape), dropped by the "
+                 "registry, released after the list closes\n";
 }
 
 // A PaintTransientSurface backdrop without a capture blurs the view's surface, and follows the content under it.
