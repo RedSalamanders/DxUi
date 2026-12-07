@@ -24,8 +24,13 @@ runs at 120 Hz, the build is x64 Release on a clean tree and the hardware adapte
 whose runs show the window was not composed at 120 Hz (frame statistics missing, a compositor clock other than 120 Hz, an
 occluded or failed present) or whose pixel check failed. -DryRun runs the same path on the machine as it is and marks every
 number "not judged".
+The run writes its record of these checks (run-record.json) into its raw directory before it measures anything, and every child's
+report beside it; the receipt is built from that directory alone. -SummarizeFrom <raw directory> rebuilds a receipt from such a
+directory without measuring (receipt.rebuilt.json beside the raw directory, or in -ReceiptDirectory): it is labelled rebuilt from
+raw reports and is never judged unless the directory holds the run record of a judged run.
 .EXAMPLE ./performance-scroll.ps1                       # the judged run (about 9 minutes after the build)
 .EXAMPLE ./performance-scroll.ps1 -DryRun -SkipBuild -Runs 2
+.EXAMPLE ./performance-scroll.ps1 -SummarizeFrom .build/w0-10/judged-20261207T082707Z/raw
 #>
 [CmdletBinding()]
 param(
@@ -40,7 +45,8 @@ param(
     [switch] $SkipPixels,
     [switch] $SkipLargeStep,
     [switch] $SkipEmbedded,
-    [switch] $SkipBuild
+    [switch] $SkipBuild,
+    [string] $SummarizeFrom = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -49,6 +55,244 @@ Import-Module (Join-Path $PSScriptRoot 'Tools/PerformanceFixtures.psm1') -Force
 $culture = [Globalization.CultureInfo]::InvariantCulture
 $targetHz = 120
 $budgetUs = 1.0e6 / $targetHz
+$windowCases = @(
+    [ordered]@{ id = 'a-hwnd'; variant = 'a'; prototype = ''; presentation = 'hwnd' }
+    [ordered]@{ id = 'b-hwnd'; variant = 'b'; prototype = 'band'; presentation = 'hwnd' }
+    [ordered]@{ id = 'a-composition'; variant = 'a'; prototype = ''; presentation = 'composition' }
+    [ordered]@{ id = 'b-composition'; variant = 'b'; prototype = 'band'; presentation = 'composition' }
+    [ordered]@{ id = 'c-composition'; variant = 'c'; prototype = 'layer'; presentation = 'composition' }
+)
+
+# ---- Summary stage: everything below reads the raw directory only, so a receipt can be rebuilt from it (-SummarizeFrom). ----
+
+function Get-Median([double[]] $Values) { if (-not $Values.Count) { return $null }; $s = @($Values | Sort-Object); $n = $s.Count; if ($n % 2) { return $s[($n - 1) / 2] }; return ($s[$n / 2 - 1] + $s[$n / 2]) / 2.0 }
+
+function Read-W010Json([string] $Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    return Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json -AsHashtable -Depth 30
+}
+
+function Write-W010Json([string] $Path, [object] $Value) {
+    [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $Value -Depth 30).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+}
+
+# A value at a dotted path of a report, or the default when any part is missing (reports of older runners lack newer fields).
+function Get-W010Field([object] $Data, [string] $Path, [object] $Default = $null) {
+    $value = $Data
+    foreach ($key in $Path.Split('.')) {
+        if ($value -isnot [Collections.IDictionary] -or -not $value.Contains($key)) { return $Default }
+        $value = $value[$key]
+    }
+    if ($null -eq $value) { return $Default }
+    return $value
+}
+
+function ConvertTo-W010WindowEntry([string] $ReportPath, [Collections.IDictionary] $Case, [string] $Step, [int] $Round, [object] $Observations) {
+    $data = Read-W010Json $ReportPath
+    $frames = [int64](Get-W010Field $data 'frames' 0)
+    # Evidence that DWM composed the window at the display's rate.
+    $composedReasons = [Collections.Generic.List[string]]::new()
+    $refreshHz = [double](Get-W010Field $data 'refreshHzFromStatistics' 0.0)
+    if (-not (Get-W010Field $data 'statistics.available' $false)) { $composedReasons.Add('no frame statistics') }
+    if ([Math]::Abs($refreshHz - $targetHz) -gt 0.5) { $composedReasons.Add("compositor clock $refreshHz Hz") }
+    $occluded = [int64](Get-W010Field $data 'presents.occluded' 0); if ($occluded -ne 0) { $composedReasons.Add("$occluded occluded presents") }
+    $failed = [int64](Get-W010Field $data 'presents.failed' 0); if ($failed -ne 0) { $composedReasons.Add("$failed failed presents") }
+    $displayed = [int64](Get-W010Field $data 'displayedPresents' 0)
+    if ($displayed -lt [int64]($frames * 0.5)) { $composedReasons.Add("only $displayed of $frames presents displayed") }
+    if ((Get-W010Field $data 'adapter.software' $false) -and ([string](Get-W010Field $data 'adapter.requested' '')) -like 'hardware*') { $composedReasons.Add('rendered on a software adapter') }
+    $field = { param([string] $Path) [double](Get-W010Field $data $Path 0.0) }
+    $entry = [ordered]@{ case = $Case.id; variant = $Case.variant; presentation = (Get-W010Field $data 'presentation' $Case.presentation); step = $Step; round = $Round
+        sequence = (Get-W010Field $Observations 'sequence')
+        missedFrames = [int64](Get-W010Field $data 'missedFrames' 0); refreshes = [int64](Get-W010Field $data 'refreshes' 0); displayedPresents = $displayed
+        refreshHz = $refreshHz; latePresentIntervals = [int64](Get-W010Field $data 'presents.intervalsOverOneAndAHalfPeriods' 0)
+        uiCyclesMedian = (& $field 'uiThread.cyclesPerFrameMedian'); uiCyclesP95 = (& $field 'uiThread.cyclesPerFrameP95')
+        uiCpuMsMedian = (& $field 'uiThread.cpuMsPerFrameMedian'); uiCpuMsP95 = (& $field 'uiThread.cpuMsPerFrameP95')
+        threadCpuSeconds = (& $field 'uiThread.threadCpuSeconds'); elapsedSeconds = (& $field 'elapsedSeconds')
+        privateBytes = [int64](Get-W010Field $data 'memory.privateBytes' 0); workingSetBytes = [int64](Get-W010Field $data 'memory.workingSetBytes' 0)
+        videoLocalBytes = [int64](Get-W010Field $data 'memory.videoLocalBytes' 0); videoNonLocalBytes = [int64](Get-W010Field $data 'memory.videoNonLocalBytes' 0)
+        layerBytesEstimate = [int64](Get-W010Field $data 'memory.layerBytesEstimate' 0); prototypeScrollFrames = [int64](Get-W010Field $data 'prototypeStatistics.scrollFrames' 0)
+        prototypeWholeFrames = [int64](Get-W010Field $data 'prototypeStatistics.wholeFrames' 0); prototypeFallbacks = [int64](Get-W010Field $data 'prototypeStatistics.fallbacks' 0)
+        renderUsMedian = (& $field 'hostFrame.renderUsMedian'); presentUsMedian = (& $field 'hostFrame.presentUsMedian')
+        # The window host's frame.pixelsPainted counter counts what each frame painted into the swap chain: since W4.9/W4.10 a
+        # prototype frame is a region frame and is counted as its rectangles. The layer's own draws are not in it; they are in
+        # the prototype's bandPixels (with the rectangles), reported beside it.
+        pixelsPaintedPerFrame = (& $field 'hostFrame.pixelsPaintedPerFrame')
+        prototypeBandPixelsPerFrame = $(if ($frames) { (& $field 'prototypeStatistics.bandPixels') / $frames } else { 0.0 })
+        accessibilitySnapshotBuilds = [int64](Get-W010Field $data 'hostFrame.accessibilitySnapshotBuilds' 0)
+        layerBuilds = [int64](Get-W010Field $data 'prototypeStatistics.layerBuilds' 0); presentFailuresPrototype = [int64](Get-W010Field $data 'prototypeStatistics.presentFailures' 0)
+        composed = -not $composedReasons.Count; notComposedReasons = @($composedReasons); hostBusyPercentBefore = (Get-W010Field $Observations 'hostBusyPercentBefore')
+        adapter = (Get-W010Field $data 'adapter'); report = (Split-Path -Leaf $ReportPath); reportSha256 = (Get-FileHash -LiteralPath $ReportPath -Algorithm SHA256).Hash }
+    return $entry
+}
+
+function Format-W010WindowLine([Collections.IDictionary] $Entry) {
+    return ("  {0,-14} {1,-5} round {2}: missed {3,4} of {4} refreshes at {5:N2} Hz, UI {6:N3} ms median / {7:N3} ms p95, render {10:N0} us, present {11:N0} us, scroll frames {8}{9}" -f `
+        $Entry.case, $Entry.step, $Entry.round, $Entry.missedFrames, $Entry.refreshes, $Entry.refreshHz, $Entry.uiCpuMsMedian, $Entry.uiCpuMsP95, $Entry.prototypeScrollFrames,
+        $(if (-not $Entry.composed) { " NOT COMPOSED: $($Entry.notComposedReasons -join ', ')" } else { '' }), $Entry.renderUsMedian, $Entry.presentUsMedian)
+}
+
+function ConvertTo-W010EmbeddedEntry([string] $ReportPath, [string] $Variant, [int] $Round, [object] $Observations) {
+    $data = Read-W010Json $ReportPath
+    $s = $data['samples']
+    $over = 0; $count = [int]$s['frames']
+    for ($i = 0; $i -lt $count; $i++) {
+        $gpu = if ($s['gpuValid'][$i]) { [double]$s['gpuPrepareUs'][$i] + [double]$s['gpuCompositeUs'][$i] } else { 0.0 }
+        if ([double]$s['submitUs'][$i] -gt $budgetUs -or $gpu -gt $budgetUs) { $over++ }
+    }
+    $log = [IO.Path]::ChangeExtension($ReportPath, '.log')
+    $logLines = if (Test-Path -LiteralPath $log -PathType Leaf) { [IO.File]::ReadAllLines($log) } else { [string[]]@() }
+    return [ordered]@{ variant = $Variant; round = $Round; sequence = (Get-W010Field $Observations 'sequence'); frames = $count; framesOverBudget = $over
+        budgetMs = [Math]::Round($budgetUs / 1000.0, 3); proxy = 'a frame whose CPU submission (prepare and composite) or GPU time exceeds 8.33 ms; not missed frames'
+        prepareCyclesMedian = Get-Median @($s['prepareCycles'] | ForEach-Object { [double]$_ }); compositeCyclesMedian = Get-Median @($s['compositeCycles'] | ForEach-Object { [double]$_ })
+        submitUsMedian = Get-Median @($s['submitUs'] | ForEach-Object { [double]$_ }); gpuPrepareUsMedian = Get-Median @($s['gpuPrepareUs'] | ForEach-Object { [double]$_ })
+        adapter = $data['adapter']; report = (Split-Path -Leaf $ReportPath); reportSha256 = (Get-FileHash -LiteralPath $ReportPath -Algorithm SHA256).Hash
+        prototypeLine = @($logLines | Where-Object { $_ -match '\[W0\.10\]' }) -join ' ' }
+}
+
+function Format-W010EmbeddedLine([Collections.IDictionary] $Entry) {
+    return ("  embedded {0} round {1}: {2} of {3} frames over budget, prepare cycles median {4:N0}, submit {5:N0} us median" -f `
+        $Entry.variant, $Entry.round, $Entry.framesOverBudget, $Entry.frames, $Entry.prepareCyclesMedian, $Entry.submitUsMedian)
+}
+
+function Get-W010PixelCheck([string] $RawDirectory, [bool] $Skipped) {
+    $log = Join-Path $RawDirectory 'pixels.log'
+    if (-not (Test-Path -LiteralPath $log -PathType Leaf)) { return [ordered]@{ run = $false; skipped = $Skipped } }
+    $exitCode = Get-W010Field (Read-W010Json (Join-Path $RawDirectory 'pixels.result.json')) 'exitCode'
+    $lines = @([IO.File]::ReadAllLines($log) | Where-Object { $_ -match '\[W0\.10\]|CAPABILITY SKIP|FAILED|SKIPPED' })
+    return [ordered]@{ run = $true
+        exitCode = $exitCode
+        passed = $null -ne $exitCode -and [int]$exitCode -eq 0 -and -not @($lines | Where-Object { $_ -match 'FAILED|differing pixels in' }).Count
+        cases = @($lines | Where-Object { $_ -match '\[W0\.10\] pixels ' } | ForEach-Object { ($_ -replace '^\s*\[W0\.10\] pixels ', '').Trim() })
+        notes = @($lines | Where-Object { $_ -notmatch '\[W0\.10\] pixels ' } | ForEach-Object { $_.Trim() })
+        log = $log }
+}
+
+function Get-W010Summary([object[]] $Entries, [string[]] $Fields) {
+    $summary = [ordered]@{ runs = $Entries.Count }
+    foreach ($field in $Fields) {
+        $values = @($Entries | ForEach-Object { [double]$_[$field] })
+        $summary[$field] = [ordered]@{ median = Get-Median $values; min = ($values | Measure-Object -Minimum).Minimum; max = ($values | Measure-Object -Maximum).Maximum; values = $values }
+    }
+    return $summary
+}
+
+# The receipt, from the raw directory alone: the run record of the checks (run-record.json, written before anything is measured),
+# the pixel check's log and exit code, and one report per child run with the runner's observations beside it.
+function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
+    $record = Read-W010Json (Join-Path $RawDirectory 'run-record.json')
+    $windowRuns = [Collections.Generic.List[object]]::new()
+    foreach ($file in @(Get-ChildItem -LiteralPath $RawDirectory -Filter 'window-*.json' -File)) {
+        if ($file.Name -notmatch '^window-(?<case>[abc]-(?:hwnd|composition))-(?<step>fx9|large)-round(?<round>\d+)\.json$') { continue }
+        $caseId = $Matches['case']; $step = $Matches['step']; $round = [int]$Matches['round']
+        $case = @($windowCases | Where-Object { $_.id -eq $caseId })[0]
+        $observations = Read-W010Json (Join-Path $RawDirectory "$($file.BaseName).host.json")
+        $windowRuns.Add((ConvertTo-W010WindowEntry $file.FullName $case $step $round $observations))
+    }
+    $caseIndex = @{}; for ($i = 0; $i -lt $windowCases.Count; $i++) { $caseIndex[$windowCases[$i].id] = $i }
+    $windowRuns = @($windowRuns | Sort-Object @{ Expression = { if ($_.step -eq 'fx9') { 0 } else { 1 } } }, @{ Expression = { $_.round } },
+        @{ Expression = { if ($null -ne $_.sequence) { [int]$_.sequence } else { [int]$caseIndex[$_.case] } } })
+    $embeddedRuns = [Collections.Generic.List[object]]::new()
+    foreach ($file in @(Get-ChildItem -LiteralPath $RawDirectory -Filter 'embedded-*.json' -File)) {
+        if ($file.Name -notmatch '^embedded-(?<variant>[ab])-round(?<round>\d+)\.json$') { continue }
+        $variant = $Matches['variant']; $round = [int]$Matches['round']
+        $observations = Read-W010Json (Join-Path $RawDirectory "$($file.BaseName).host.json")
+        $embeddedRuns.Add((ConvertTo-W010EmbeddedEntry $file.FullName $variant $round $observations))
+    }
+    $embeddedRuns = @($embeddedRuns | Sort-Object @{ Expression = { $_.round } }, @{ Expression = { $_.variant } })
+    $runsPerCase = [int](Get-W010Field $record 'runs' 0)
+    $framesPerRun = [int](Get-W010Field $record 'frames' 0)
+    if (-not $framesPerRun -and $windowRuns.Count) { $framesPerRun = [int](Get-W010Field (Read-W010Json (Join-Path $RawDirectory $windowRuns[0].report)) 'frames' 0) }
+    $pixelCheck = Get-W010PixelCheck $RawDirectory ([bool](Get-W010Field $record 'skipPixels' $false))
+
+    $windowFields = @('missedFrames','latePresentIntervals','uiCpuMsMedian','uiCpuMsP95','uiCyclesMedian','renderUsMedian','presentUsMedian','pixelsPaintedPerFrame','prototypeBandPixelsPerFrame','accessibilitySnapshotBuilds','privateBytes','workingSetBytes','videoLocalBytes','videoNonLocalBytes','layerBytesEstimate','prototypeScrollFrames')
+    $summaries = [ordered]@{}
+    foreach ($case in $windowCases) {
+        foreach ($step in @('fx9','large')) {
+            $entries = @($windowRuns | Where-Object { $_.case -eq $case.id -and $_.step -eq $step })
+            if ($entries.Count) { $summaries["$($case.id)-$step"] = Get-W010Summary $entries $windowFields }
+        }
+    }
+    foreach ($variant in @('a','b')) {
+        $entries = @($embeddedRuns | Where-Object { $_.variant -eq $variant })
+        if ($entries.Count) { $summaries["embedded-$variant"] = Get-W010Summary $entries @('framesOverBudget','prepareCyclesMedian','compositeCyclesMedian','submitUsMedian') }
+    }
+
+    $judged = $null -ne $record -and (Get-W010Field $record 'mode') -eq 'judged'
+    $notJudged = if ($judged) { @() } else { @($(if ($null -eq $record) { 'no run record of the checks in the raw directory' } else { 'dry run' })) + @(Get-W010Field $record 'refusals' @()) }
+    $notComposed = @($windowRuns | Where-Object { -not $_.composed })
+    if ($notComposed.Count) { $notJudged += "$($notComposed.Count) window runs were not composed at $targetHz Hz" }
+    if ($pixelCheck['run'] -and -not $pixelCheck['passed']) { $notJudged += 'the pixel check failed' }
+    $isJudged = $judged -and -not $notJudged.Count
+    # The decision rule's inputs (plan W0.10): which variants held 0 missed frames (G6) in every run of FX9's step.
+    $zeroMissed = [ordered]@{}
+    foreach ($case in $windowCases) {
+        $entries = @($windowRuns | Where-Object { $_.case -eq $case.id -and $_.step -eq 'fx9' })
+        if ($entries.Count) { $zeroMissed[$case.id] = -not @($entries | Where-Object { $_.missedFrames -ne 0 }).Count }
+    }
+
+    return [ordered]@{
+        schema = 1; item = 'W0.10'; method = 'dxui-w010-scroll-receipt-v1'
+        judged = $isJudged
+        label = "$(if ($isJudged) { 'judged' } else { 'not judged' })$(if ($Rebuilt) { ', rebuilt from raw reports' } else { '' })"
+        rebuiltFromRawReports = $Rebuilt
+        notJudgedReasons = $notJudged
+        runRecord = $(if ($null -ne $record) { 'run-record.json' } else { $null })
+        scenario = "FX9 default variant (1280x720 at 96 DPI, 100,000-row Grid beside a 10,000-row Tree), warm-up and hover phases, then the grid phase: $framesPerRun frames, one wheel notch (72 px) per paced frame at the display's rate; a whole repaint (a), the band through Present1's scroll rectangle (b) and a DirectComposition layer (c)"
+        source = (Get-W010Field $record 'source')
+        buildProfile = (Get-W010Field $record 'buildProfile')
+        executablesSha256 = (Get-W010Field $record 'executablesSha256')
+        adapterRequested = (Get-W010Field $record 'adapterRequested')
+        adapter = $(if ($windowRuns.Count) { $windowRuns[0].adapter } else { $null })
+        displays = (Get-W010Field $record 'displays')
+        displayRefreshHzRequired = $targetHz
+        powerScheme = (Get-W010Field $record 'powerScheme')
+        highPerformance = (Get-W010Field $record 'highPerformance')
+        os = (Get-W010Field $record 'os')
+        window = 'non-activating test window off every monitor at the bottom of the z-order (W0.6 capture placement; W3.6 hardware test windows sit there too)'
+        presentationModes = @('HwndSwapChain','CompositionSwapChain')
+        runsPerCase = $runsPerCase; framesPerRun = $framesPerRun
+        measured = [ordered]@{
+            missedFrames = 'DXGI frame statistics of the swap chain: PresentRefreshCount delta less PresentCount delta between the first and last displayed present of the run (W3.6 hardware test reads the same statistics); the W0.8 trace records each present beside it'
+            uiThreadCpu = 'QueryThreadCycleTime around input, render and present of each frame (W0.2 clock), converted to ms at the measured time-stamp counter rate'
+            memory = 'private bytes and working set (GetProcessMemoryInfo), local and non-local video memory (IDXGIAdapter3::QueryVideoMemoryInfo, W0.3), layer bytes estimated from the drawn and kept area of the virtual surface'
+            embedded = 'W0.2 frame timing method on FX9 grid phase; frames over the 8.33 ms budget, a stated proxy: the embedded host has no swap chain and sees no vertical blank'
+        }
+        pixelCheck = $pixelCheck
+        cases = $summaries
+        zeroMissedFramesInEveryRun = $zeroMissed
+        decisionRule = 'Plan W0.10 gate: if (b) gives 0 missed frames (G6), W4.9 carries the scroll rectangle and W5.9 serves transforms and opacity, not scrolling. If only (c) does, W5.9 adds scroll layers under a developer-approved surface budget (W9.8) and W4.9 does not add the scroll rectangle. If (a) already does, neither adds scroll-specific work. The large step is outside the gate.'
+        windowRuns = $windowRuns
+        embeddedRuns = $embeddedRuns
+        rawDirectory = $RawDirectory
+    }
+}
+
+function Write-W010Receipt([Collections.IDictionary] $Receipt, [string] $Path) {
+    if (Test-Path -LiteralPath $Path) { throw "Preserve the existing W0.10 receipt: $Path" }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    Write-W010Json $Path $Receipt
+    Write-Host ("Receipt ({0}): {1}" -f $Receipt.label, $Path)
+    foreach ($key in $Receipt.cases.Keys) {
+        $s = $Receipt.cases[$key]
+        if ($s.Contains('missedFrames')) {
+            Write-Host ("  {0,-22} missed median {1} (min {2}, max {3}); UI {4:N3} ms median; private {5:N1} MB; video local {6:N1} MB [{7}]" -f $key, $s.missedFrames.median, $s.missedFrames.min, $s.missedFrames.max,
+                $s.uiCpuMsMedian.median, ($s.privateBytes.median / 1MB), ($s.videoLocalBytes.median / 1MB), $Receipt.label)
+        } else {
+            Write-Host ("  {0,-22} frames over budget median {1} (min {2}, max {3}) [{4}, proxy]" -f $key, $s.framesOverBudget.median, $s.framesOverBudget.min, $s.framesOverBudget.max, $Receipt.label)
+        }
+    }
+}
+
+if ($SummarizeFrom) {
+    $rawDirectory = [IO.Path]::GetFullPath($SummarizeFrom)
+    if (-not (Test-Path -LiteralPath $rawDirectory -PathType Container)) { throw "No raw directory at $rawDirectory" }
+    $receipt = New-W010Receipt $rawDirectory $true
+    $directory = if ($ReceiptDirectory) { [IO.Path]::GetFullPath($ReceiptDirectory) } else { Split-Path -Parent $rawDirectory }
+    Write-W010Receipt $receipt (Join-Path $directory 'receipt.rebuilt.json')
+    return
+}
+
+# ---- Measurement. ----
 
 Write-Host @"
 W0.10 scroll prototype measurement. A judged run needs, and this script checks the first five and never changes any:
@@ -70,17 +314,16 @@ $displays = @(Get-PerformanceFixtureDisplayRecord)
 $displayAt120 = @($displays | Where-Object { $_['refreshRateHz'] -eq $targetHz }).Count -gt 0
 $commit = @(& git -C $PSScriptRoot rev-parse HEAD)[0].Trim()
 $dirty = [bool]@(& git -C $PSScriptRoot status --porcelain).Count
-$refusals = @()
-if (-not $highPerformance) { $refusals += "the High performance power scheme (active: $($powerScheme.text); this script never switches it)" }
-if (-not $displayAt120) { $refusals += "a display at $targetHz Hz (found: $(@($displays | ForEach-Object { "$($_['name']) $($_['refreshRateHz']) Hz" }) -join ', '); this script never changes it)" }
-if ($Configuration -ne 'Release' -or $Platform -ne 'x64') { $refusals += 'an x64 Release build' }
-if ($Adapter -ne 'Hardware') { $refusals += 'the hardware adapter (WARP is for pixels only)' }
-if ($Runs -lt 5 -or $Frames -lt 1200) { $refusals += 'at least 5 runs of at least 1200 frames' }
-if ($dirty) { $refusals += 'a clean tree (the receipt names its source commit)' }
-if ($SkipPixels) { $refusals += 'the pixel check (-SkipPixels skips it)' }
+$refusals = [Collections.Generic.List[string]]::new()
+if (-not $highPerformance) { $refusals.Add("the High performance power scheme (active: $($powerScheme.text); this script never switches it)") }
+if (-not $displayAt120) { $refusals.Add("a display at $targetHz Hz (found: $(@($displays | ForEach-Object { "$($_['name']) $($_['refreshRateHz']) Hz" }) -join ', '); this script never changes it)") }
+if ($Configuration -ne 'Release' -or $Platform -ne 'x64') { $refusals.Add('an x64 Release build') }
+if ($Adapter -ne 'Hardware') { $refusals.Add('the hardware adapter (WARP is for pixels only)') }
+if ($Runs -lt 5 -or $Frames -lt 1200) { $refusals.Add('at least 5 runs of at least 1200 frames') }
+if ($dirty) { $refusals.Add('a clean tree (the receipt names its source commit)') }
+if ($SkipPixels) { $refusals.Add('the pixel check (-SkipPixels skips it)') }
 $judged = -not $DryRun
 if ($judged -and $refusals.Count) { throw "A judged W0.10 run requires $($refusals -join '; '). Use -DryRun to run the pipeline with every number marked not judged." }
-$notJudged = if ($judged) { @() } else { @('dry run') + $refusals }
 Write-Host ("Mode: {0}. Power scheme: {1}. Displays: {2}. Source {3}{4}." -f $(if ($judged) { 'judged' } else { 'DRY RUN, every number not judged' }), $powerScheme.text,
     (@($displays | ForEach-Object { "$($_['name']) $($_['refreshRateHz']) Hz" }) -join ', '), $commit, $(if ($dirty) { ' (uncommitted changes)' } else { '' }))
 $perRun = [double]$Frames / $targetHz + 5.0
@@ -98,6 +341,17 @@ if (Test-Path -LiteralPath $receiptPath) { throw "Preserve the existing W0.10 re
 $raw = Join-Path $OutputDirectory 'raw'
 New-Item -ItemType Directory -Force -Path $raw | Out-Null
 
+# The record of the checks, written before anything is built or measured so that a later failure loses nothing; -SummarizeFrom
+# judges a rebuilt receipt only with it.
+$recordPath = Join-Path $raw 'run-record.json'
+$record = [ordered]@{ schema = 1; kind = 'dxui-w010-run-record'; mode = $(if ($judged) { 'judged' } else { 'dry run' }); refusals = @($refusals)
+    startedUtc = [DateTime]::UtcNow.ToString('o', $culture); command = $MyInvocation.Line
+    source = [ordered]@{ commit = $commit; dirty = $dirty }; buildProfile = "$Platform $Configuration"; adapterRequested = $Adapter
+    powerScheme = $powerScheme; highPerformance = $highPerformance; displays = $displays; os = Get-PerformanceFixtureOsRecord
+    runs = $Runs; frames = $Frames; skipPixels = [bool]$SkipPixels; skipLargeStep = [bool]$SkipLargeStep; skipEmbedded = [bool]$SkipEmbedded; skipBuild = [bool]$SkipBuild
+    executablesSha256 = $null }
+Write-W010Json $recordPath $record
+
 if (-not $SkipBuild) {
     $global:LASTEXITCODE = 0
     & (Join-Path $PSScriptRoot 'build.ps1') -Configuration $Configuration -Platform $Platform
@@ -107,7 +361,8 @@ $bin = Join-Path $PSScriptRoot ".build/$Platform/$Configuration"
 $controlTests = Join-Path $bin 'DxUi.ControlTests.exe'
 $embeddedTests = Join-Path $bin 'DxUi.EmbeddedTests.exe'
 foreach ($path in @($controlTests, $embeddedTests)) { if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path; build first." } }
-$executables = [ordered]@{ controlTests = (Get-FileHash -LiteralPath $controlTests -Algorithm SHA256).Hash; embeddedTests = (Get-FileHash -LiteralPath $embeddedTests -Algorithm SHA256).Hash }
+$record['executablesSha256'] = [ordered]@{ controlTests = (Get-FileHash -LiteralPath $controlTests -Algorithm SHA256).Hash; embeddedTests = (Get-FileHash -LiteralPath $embeddedTests -Algorithm SHA256).Hash }
+Write-W010Json $recordPath $record
 
 # One child process with the given environment; the variables are removed again whatever happens.
 function Invoke-W010Child([string] $Executable, [string[]] $Arguments, [hashtable] $Environment, [string] $LogPath) {
@@ -116,16 +371,14 @@ function Invoke-W010Child([string] $Executable, [string[]] $Arguments, [hashtabl
     try {
         foreach ($key in $Environment.Keys) { [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key], 'Process') }
         $global:LASTEXITCODE = 0
-        $output = & $Executable @Arguments 2>&1 | ForEach-Object { "$_" }
+        $output = @(& $Executable @Arguments 2>&1 | ForEach-Object { "$_" })
         $code = $LASTEXITCODE
-        [IO.File]::WriteAllLines($LogPath, [string[]]@($output), [Text.UTF8Encoding]::new($false))
-        return [pscustomobject]@{ ExitCode = $code; Output = @($output) }
+        [IO.File]::WriteAllLines($LogPath, [string[]]$output, [Text.UTF8Encoding]::new($false))
+        return [pscustomobject]@{ ExitCode = $code; Output = $output }
     } finally {
         foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
 }
-
-function Get-Median([double[]] $Values) { if (-not $Values.Count) { return $null }; $s = @($Values | Sort-Object); $n = $s.Count; if ($n % 2) { return $s[($n - 1) / 2] }; return ($s[$n / 2 - 1] + $s[$n / 2]) / 2.0 }
 
 function Get-HostBusyPercent {
     $sample = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
@@ -134,82 +387,39 @@ function Get-HostBusyPercent {
 }
 
 # 1. Pixels.
-$pixelCheck = [ordered]@{ run = -not $SkipPixels }
 if (-not $SkipPixels) {
     Write-Host 'Pixel check: (b) and (c) against a whole repaint after every step, WARP and hardware, each mode ...'
-    $log = Join-Path $raw 'pixels.log'
-    $result = Invoke-W010Child $controlTests @('--no-activate','--suite=WindowHost','--test=TestScrollPrototypePresentedImageEqualsWholeRepaint','--test-timeout=900') @{ DXUI_W010_PIXELS = '1' } $log
-    $lines = @($result.Output | Where-Object { $_ -match '\[W0\.10\]|CAPABILITY SKIP|FAILED|SKIPPED' })
-    $pixelCheck['exitCode'] = $result.ExitCode
-    $pixelCheck['passed'] = $result.ExitCode -eq 0 -and -not @($lines | Where-Object { $_ -match 'FAILED|differing pixels in' }).Count
-    $pixelCheck['cases'] = @($lines | Where-Object { $_ -match '\[W0\.10\] pixels ' } | ForEach-Object { ($_ -replace '^\s*\[W0\.10\] pixels ', '').Trim() })
-    $pixelCheck['notes'] = @($lines | Where-Object { $_ -notmatch '\[W0\.10\] pixels ' } | ForEach-Object { $_.Trim() })
-    $pixelCheck['log'] = $log
+    $result = Invoke-W010Child $controlTests @('--no-activate','--suite=WindowHost','--test=TestScrollPrototypePresentedImageEqualsWholeRepaint','--test-timeout=900') @{ DXUI_W010_PIXELS = '1' } (Join-Path $raw 'pixels.log')
+    Write-W010Json (Join-Path $raw 'pixels.result.json') ([ordered]@{ exitCode = $result.ExitCode })
+    $pixelCheck = Get-W010PixelCheck $raw $false
     Write-Host ("  pixel check {0} (exit {1}); {2}" -f $(if ($pixelCheck['passed']) { 'passed' } else { 'FAILED' }), $result.ExitCode, ($pixelCheck['cases'] -join ' | '))
 }
 
 # 2. Window-host matrix.
-$windowCases = @(
-    [ordered]@{ id = 'a-hwnd'; variant = 'a'; prototype = ''; presentation = 'hwnd' }
-    [ordered]@{ id = 'b-hwnd'; variant = 'b'; prototype = 'band'; presentation = 'hwnd' }
-    [ordered]@{ id = 'a-composition'; variant = 'a'; prototype = ''; presentation = 'composition' }
-    [ordered]@{ id = 'b-composition'; variant = 'b'; prototype = 'band'; presentation = 'composition' }
-    [ordered]@{ id = 'c-composition'; variant = 'c'; prototype = 'layer'; presentation = 'composition' }
-)
-$windowRuns = [Collections.Generic.List[object]]::new()
+$script:sequence = 0
 function Invoke-WindowRun([Collections.IDictionary] $Case, [int] $Round, [string] $Step) {
     $name = "window-$($Case.id)-$Step-round$Round"
     $report = Join-Path $raw "$name.json"
     $environment = @{ DXUI_W010_RUN = $report; DXUI_W010_PRESENTATION = $Case.presentation; DXUI_W010_ADAPTER = $Adapter.ToLowerInvariant(); DXUI_W010_STEP = $Step; DXUI_W010_FRAMES = [string]$Frames }
     if ($Case.prototype) { $environment['DXUI_SCROLL_PROTOTYPE'] = $Case.prototype }
-    $busyBefore = Get-HostBusyPercent
+    $observations = [ordered]@{ sequence = ++$script:sequence; hostBusyPercentBefore = Get-HostBusyPercent }
     $result = Invoke-W010Child $controlTests @('--no-activate','--suite=WindowHost','--test=TestScrollPrototypeTimedRun','--test-timeout=900') $environment (Join-Path $raw "$name.log")
+    $observations['exitCode'] = $result.ExitCode
+    Write-W010Json (Join-Path $raw "$name.host.json") $observations
     if ($result.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw "W0.10 run $name failed (exit $($result.ExitCode)); see $(Join-Path $raw "$name.log")" }
-    $data = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json -AsHashtable -Depth 20
-    # Evidence that DWM composed the window at the display's rate.
-    $composedReasons = @()
-    if (-not $data['statistics']['available']) { $composedReasons += 'no frame statistics' }
-    if ([Math]::Abs([double]$data['refreshHzFromStatistics'] - $targetHz) -gt 0.5) { $composedReasons += "compositor clock $([double]$data['refreshHzFromStatistics']) Hz" }
-    if ($data['presents']['occluded'] -ne 0) { $composedReasons += "$($data['presents']['occluded']) occluded presents" }
-    if ($data['presents']['failed'] -ne 0) { $composedReasons += "$($data['presents']['failed']) failed presents" }
-    if ([int64]$data['displayedPresents'] -lt [int64]($Frames * 0.5)) { $composedReasons += "only $($data['displayedPresents']) of $Frames presents displayed" }
-    if ($data['adapter']['software'] -and $Adapter -eq 'Hardware') { $composedReasons += 'rendered on a software adapter' }
-    $entry = [ordered]@{ case = $Case.id; variant = $Case.variant; presentation = $data['presentation']; step = $Step; round = $Round
-        missedFrames = [int64]$data['missedFrames']; refreshes = [int64]$data['refreshes']; displayedPresents = [int64]$data['displayedPresents']
-        refreshHz = [double]$data['refreshHzFromStatistics']; latePresentIntervals = [int64]$data['presents']['intervalsOverOneAndAHalfPeriods']
-        uiCyclesMedian = [double]$data['uiThread']['cyclesPerFrameMedian']; uiCyclesP95 = [double]$data['uiThread']['cyclesPerFrameP95']
-        uiCpuMsMedian = [double]$data['uiThread']['cpuMsPerFrameMedian']; uiCpuMsP95 = [double]$data['uiThread']['cpuMsPerFrameP95']
-        threadCpuSeconds = [double]$data['uiThread']['threadCpuSeconds']; elapsedSeconds = [double]$data['elapsedSeconds']
-        privateBytes = [int64]$data['memory']['privateBytes']; workingSetBytes = [int64]$data['memory']['workingSetBytes']
-        videoLocalBytes = [int64]$data['memory']['videoLocalBytes']; videoNonLocalBytes = [int64]$data['memory']['videoNonLocalBytes']
-        layerBytesEstimate = [int64]$data['memory']['layerBytesEstimate']; prototypeScrollFrames = [int64]$data['prototypeStatistics']['scrollFrames']
-        prototypeWholeFrames = [int64]$data['prototypeStatistics']['wholeFrames']; prototypeFallbacks = [int64]$data['prototypeStatistics']['fallbacks']
-        renderUsMedian = [double]$data['hostFrame']['renderUsMedian']; presentUsMedian = [double]$data['hostFrame']['presentUsMedian']
-        # The window host's frame.pixelsPainted counter counts what each frame painted into the swap chain: since W4.9/W4.10 a
-        # prototype frame is a region frame and is counted as its rectangles. The layer's own draws are not in it; they are in
-        # the prototype's bandPixels (with the rectangles), reported beside it.
-        pixelsPaintedPerFrame = [double]$data['hostFrame']['pixelsPaintedPerFrame']; prototypeBandPixelsPerFrame = [double]$data['prototypeStatistics']['bandPixels'] / $Frames
-        accessibilitySnapshotBuilds = [int64]$data['hostFrame']['accessibilitySnapshotBuilds']
-        layerBuilds = [int64]$data['prototypeStatistics']['layerBuilds']; presentFailuresPrototype = [int64]$data['prototypeStatistics']['presentFailures']
-        composed = -not $composedReasons.Count; notComposedReasons = $composedReasons; hostBusyPercentBefore = $busyBefore
-        adapter = $data['adapter']; report = (Split-Path -Leaf $report); reportSha256 = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash }
-    Write-Host ("  {0,-14} {1,-5} round {2}: missed {3,4} of {4} refreshes at {5:N2} Hz, UI {6:N3} ms median / {7:N3} ms p95, render {10:N0} us, present {11:N0} us, scroll frames {8}{9}" -f `
-        $Case.id, $Step, $Round, $entry.missedFrames, $entry.refreshes, $entry.refreshHz, $entry.uiCpuMsMedian, $entry.uiCpuMsP95, $entry.prototypeScrollFrames,
-        $(if ($composedReasons.Count) { " NOT COMPOSED: $($composedReasons -join ', ')" } else { '' }), $entry.renderUsMedian, $entry.presentUsMedian)
-    return $entry
+    Write-Host (Format-W010WindowLine (ConvertTo-W010WindowEntry $report $Case $Step $Round $observations))
 }
 Write-Host "Window host: $Runs rounds of $($windowCases.Count) cases, $Frames frames each ..."
 for ($round = 1; $round -le $Runs; $round++) {
     $offset = ($round - 1) % $windowCases.Count
-    for ($index = 0; $index -lt $windowCases.Count; $index++) { $windowRuns.Add((Invoke-WindowRun $windowCases[($index + $offset) % $windowCases.Count] $round 'fx9')) }
+    for ($index = 0; $index -lt $windowCases.Count; $index++) { Invoke-WindowRun $windowCases[($index + $offset) % $windowCases.Count] $round 'fx9' }
 }
 if (-not $SkipLargeStep) {
     Write-Host 'Window host, outside the gate: one run per case of ten notches per frame (more than the viewport) ...'
-    foreach ($case in $windowCases) { $windowRuns.Add((Invoke-WindowRun $case 1 'large')) }
+    foreach ($case in $windowCases) { Invoke-WindowRun $case 1 'large' }
 }
 
 # 3. Embedded host: W0.2's timing method on FX9's grid phase.
-$embeddedRuns = [Collections.Generic.List[object]]::new()
 if (-not $SkipEmbedded) {
     Write-Host "Embedded host: $Runs rounds of a and b through --timing-method ..."
     for ($round = 1; $round -le $Runs; $round++) {
@@ -217,103 +427,18 @@ if (-not $SkipEmbedded) {
             $name = "embedded-$variant-round$round"
             $report = Join-Path $raw "$name.json"
             $environment = @{}; if ($variant -eq 'b') { $environment['DXUI_SCROLL_PROTOTYPE'] = 'band' }
+            $observations = [ordered]@{ sequence = ++$script:sequence }
             $result = Invoke-W010Child $embeddedTests @('--timing-method', $report, 'FX9', 'Dirty', $Adapter, 'auto', [string]$Frames, '2000') $environment (Join-Path $raw "$name.log")
+            $observations['exitCode'] = $result.ExitCode
+            Write-W010Json (Join-Path $raw "$name.host.json") $observations
             if ($result.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw "W0.10 embedded run $name failed (exit $($result.ExitCode)); see $(Join-Path $raw "$name.log")" }
-            $data = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json -AsHashtable -Depth 20
-            $s = $data['samples']
-            $over = 0; $count = [int]$s['frames']
-            for ($i = 0; $i -lt $count; $i++) {
-                $gpu = if ($s['gpuValid'][$i]) { [double]$s['gpuPrepareUs'][$i] + [double]$s['gpuCompositeUs'][$i] } else { 0.0 }
-                if ([double]$s['submitUs'][$i] -gt $budgetUs -or $gpu -gt $budgetUs) { $over++ }
-            }
-            $entry = [ordered]@{ variant = $variant; round = $round; frames = $count; framesOverBudget = $over
-                budgetMs = [Math]::Round($budgetUs / 1000.0, 3); proxy = 'a frame whose CPU submission (prepare and composite) or GPU time exceeds 8.33 ms; not missed frames'
-                prepareCyclesMedian = Get-Median @($s['prepareCycles'] | ForEach-Object { [double]$_ }); compositeCyclesMedian = Get-Median @($s['compositeCycles'] | ForEach-Object { [double]$_ })
-                submitUsMedian = Get-Median @($s['submitUs'] | ForEach-Object { [double]$_ }); gpuPrepareUsMedian = Get-Median @($s['gpuPrepareUs'] | ForEach-Object { [double]$_ })
-                adapter = $data['adapter']; report = (Split-Path -Leaf $report); reportSha256 = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash
-                prototypeLine = @($result.Output | Where-Object { $_ -match '\[W0\.10\]' }) -join ' ' }
-            Write-Host ("  embedded {0} round {1}: {2} of {3} frames over budget, prepare cycles median {4:N0}, submit {5:N0} us median" -f $variant, $round, $over, $count, $entry.prepareCyclesMedian, $entry.submitUsMedian)
-            $embeddedRuns.Add($entry)
+            Write-Host (Format-W010EmbeddedLine (ConvertTo-W010EmbeddedEntry $report $variant $round $observations))
         }
     }
 }
 
-# 4. Summary per case.
-function Get-Summary([object[]] $Entries, [string[]] $Fields) {
-    $summary = [ordered]@{ runs = $Entries.Count }
-    foreach ($field in $Fields) {
-        $values = @($Entries | ForEach-Object { [double]$_[$field] })
-        $summary[$field] = [ordered]@{ median = Get-Median $values; min = ($values | Measure-Object -Minimum).Minimum; max = ($values | Measure-Object -Maximum).Maximum; values = $values }
-    }
-    return $summary
-}
-$windowFields = @('missedFrames','uiCpuMsMedian','uiCpuMsP95','uiCyclesMedian','renderUsMedian','presentUsMedian','pixelsPaintedPerFrame','prototypeBandPixelsPerFrame','accessibilitySnapshotBuilds','privateBytes','workingSetBytes','videoLocalBytes','videoNonLocalBytes','layerBytesEstimate','prototypeScrollFrames')
-$summaries = [ordered]@{}
-foreach ($case in $windowCases) {
-    foreach ($step in @('fx9','large')) {
-        $entries = @($windowRuns | Where-Object { $_.case -eq $case.id -and $_.step -eq $step })
-        if ($entries.Count) { $summaries["$($case.id)-$step"] = Get-Summary $entries $windowFields }
-    }
-}
-foreach ($variant in @('a','b')) {
-    $entries = @($embeddedRuns | Where-Object { $_.variant -eq $variant })
-    if ($entries.Count) { $summaries["embedded-$variant"] = Get-Summary $entries @('framesOverBudget','prepareCyclesMedian','compositeCyclesMedian','submitUsMedian') }
-}
-$notComposed = @($windowRuns | Where-Object { -not $_.composed })
-if ($judged -and $notComposed.Count) { $notJudged += "$($notComposed.Count) window runs were not composed at $targetHz Hz" }
-if ($judged -and $pixelCheck['run'] -and -not $pixelCheck['passed']) { $notJudged += 'the pixel check failed' }
-$isJudged = $judged -and -not $notJudged.Count
-# The decision rule's inputs (plan W0.10): which variants held 0 missed frames (G6) in every run of FX9's step.
-$zeroMissed = [ordered]@{}
-foreach ($case in $windowCases) {
-    $entries = @($windowRuns | Where-Object { $_.case -eq $case.id -and $_.step -eq 'fx9' })
-    if ($entries.Count) { $zeroMissed[$case.id] = -not @($entries | Where-Object { $_.missedFrames -ne 0 }).Count }
-}
-
-$receipt = [ordered]@{
-    schema = 1; item = 'W0.10'; method = 'dxui-w010-scroll-receipt-v1'
-    judged = $isJudged
-    label = $(if ($isJudged) { 'judged' } else { 'not judged' })
-    notJudgedReasons = $notJudged
-    scenario = "FX9 default variant (1280x720 at 96 DPI, 100,000-row Grid beside a 10,000-row Tree), warm-up and hover phases, then the grid phase: $Frames frames, one wheel notch (72 px) per paced frame at the display's rate; a whole repaint (a), the band through Present1's scroll rectangle (b) and a DirectComposition layer (c)"
-    source = [ordered]@{ commit = $commit; dirty = $dirty }
-    buildProfile = "$Platform $Configuration"
-    executablesSha256 = $executables
-    adapterRequested = $Adapter
-    adapter = $(if ($windowRuns.Count) { $windowRuns[0].adapter } else { $null })
-    displays = $displays
-    displayRefreshHzRequired = $targetHz
-    powerScheme = $powerScheme
-    highPerformance = $highPerformance
-    os = Get-PerformanceFixtureOsRecord
-    window = 'non-activating test window off every monitor at the bottom of the z-order (W0.6 capture placement; W3.6 hardware test windows sit there too)'
-    presentationModes = @('HwndSwapChain','CompositionSwapChain')
-    runsPerCase = $Runs; framesPerRun = $Frames
-    measured = [ordered]@{
-        missedFrames = 'DXGI frame statistics of the swap chain: PresentRefreshCount delta less PresentCount delta between the first and last displayed present of the run (W3.6 hardware test reads the same statistics); the W0.8 trace records each present beside it'
-        uiThreadCpu = 'QueryThreadCycleTime around input, render and present of each frame (W0.2 clock), converted to ms at the measured time-stamp counter rate'
-        memory = 'private bytes and working set (GetProcessMemoryInfo), local and non-local video memory (IDXGIAdapter3::QueryVideoMemoryInfo, W0.3), layer bytes estimated from the drawn and kept area of the virtual surface'
-        embedded = 'W0.2 frame timing method on FX9 grid phase; frames over the 8.33 ms budget, a stated proxy: the embedded host has no swap chain and sees no vertical blank'
-    }
-    pixelCheck = $pixelCheck
-    cases = $summaries
-    zeroMissedFramesInEveryRun = $zeroMissed
-    decisionRule = 'Plan W0.10 gate: if (b) gives 0 missed frames (G6), W4.9 carries the scroll rectangle and W5.9 serves transforms and opacity, not scrolling. If only (c) does, W5.9 adds scroll layers under a developer-approved surface budget (W9.8) and W4.9 does not add the scroll rectangle. If (a) already does, neither adds scroll-specific work. The large step is outside the gate.'
-    windowRuns = $windowRuns
-    embeddedRuns = $embeddedRuns
-    rawDirectory = $raw
-}
-if ($judged -and -not $isJudged) { $receiptPath = Join-Path $OutputDirectory 'receipt.not-judged.json'; $ReceiptDirectory = $OutputDirectory }
-New-Item -ItemType Directory -Force -Path $ReceiptDirectory | Out-Null
-[IO.File]::WriteAllText($receiptPath, (ConvertTo-Json -InputObject $receipt -Depth 30).Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
-Write-Host ("Receipt ({0}): {1}" -f $receipt.label, $receiptPath)
-foreach ($key in $summaries.Keys) {
-    $s = $summaries[$key]
-    if ($s.Contains('missedFrames')) {
-        Write-Host ("  {0,-22} missed median {1} (min {2}, max {3}); UI {4:N3} ms median; private {5:N1} MB; video local {6:N1} MB [{7}]" -f $key, $s.missedFrames.median, $s.missedFrames.min, $s.missedFrames.max,
-            $s.uiCpuMsMedian.median, ($s.privateBytes.median / 1MB), ($s.videoLocalBytes.median / 1MB), $receipt.label)
-    } else {
-        Write-Host ("  {0,-22} frames over budget median {1} (min {2}, max {3}) [{4}, proxy]" -f $key, $s.framesOverBudget.median, $s.framesOverBudget.min, $s.framesOverBudget.max, $receipt.label)
-    }
-}
-if ($judged -and -not $isJudged) { throw "The run did not qualify for a verdict: $($notJudged -join '; '). The receipt is written and labelled not judged." }
+# 4. The receipt, from the raw directory.
+$receipt = New-W010Receipt $raw $false
+if ($judged -and -not $receipt.judged) { $receiptPath = Join-Path $OutputDirectory 'receipt.not-judged.json' }
+Write-W010Receipt $receipt $receiptPath
+if ($judged -and -not $receipt.judged) { throw "The run did not qualify for a verdict: $($receipt.notJudgedReasons -join '; '). The receipt is written and labelled not judged." }

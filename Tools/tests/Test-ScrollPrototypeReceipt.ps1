@@ -1,0 +1,104 @@
+<# .SYNOPSIS Proves the summary stage of performance-scroll.ps1 (plan W0.10) on small canned raw reports, without measuring: a clean
+judged run is judged, a run with one case not composed and a dry run are not, a directory without the runner's record of the checks
+is never judged, and zeroMissedFramesInEveryRun follows the reports. No native build is needed. #>
+[CmdletBinding()] param()
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$runner = Join-Path $root 'performance-scroll.ps1'
+Import-Module (Join-Path $PSScriptRoot 'TestSupport.psm1') -Force
+
+$cases = @('a-hwnd', 'b-hwnd', 'a-composition', 'b-composition', 'c-composition')
+
+function New-WindowReport([string] $Case, [int64] $Missed = 0, [double] $RefreshHz = 120.0, [int] $Frames = 100) {
+    $presentation = if ($Case -like '*-hwnd') { 'HwndSwapChain' } else { 'CompositionSwapChain' }
+    return [ordered]@{ schema = 1; item = 'W0.10'; method = 'dxui-w010-scroll-run-v1'; fixture = 'FX9'; frames = $Frames; elapsedSeconds = $Frames / $RefreshHz
+        presentation = $presentation
+        adapter = [ordered]@{ description = 'Canned adapter'; vendorId = 1; deviceId = 2; software = $false; driverVersion = '1.0'; requested = 'hardware (the default adapter)' }
+        statistics = [ordered]@{ available = $true; failures = 0 }
+        refreshHzFromStatistics = $RefreshHz; displayedPresents = $Frames; refreshes = $Frames + $Missed; missedFrames = $Missed; framesWithoutPresent = 0
+        presents = [ordered]@{ traced = $Frames; overflow = 0; ok = $Frames; occluded = 0; otherStatus = 0; failed = 0; intervalsOverOneAndAHalfPeriods = $Missed }
+        hostFrame = [ordered]@{ renderUsMedian = 900.0; presentUsMedian = 100.0; pixelsPaintedPerFrame = 1000.0; accessibilitySnapshotBuilds = 0 }
+        uiThread = [ordered]@{ cyclesPerFrameMedian = 1.0e6; cyclesPerFrameP95 = 2.0e6; cpuMsPerFrameMedian = 0.5; cpuMsPerFrameP95 = 1.0; threadCpuSeconds = 0.4 }
+        memory = [ordered]@{ privateBytes = 100MB; workingSetBytes = 120MB; videoLocalBytes = 50MB; videoNonLocalBytes = 1MB; layerBytesEstimate = 0 }
+        prototypeStatistics = [ordered]@{ scrollFrames = $(if ($Case -like 'a-*') { 0 } else { $Frames }); wholeFrames = 0; fallbacks = 0; presentFailures = 0; bandPixels = 0; layerBuilds = 0 } }
+}
+
+function New-RunRecord([string] $Mode = 'judged', [string[]] $Refusals = @()) {
+    return [ordered]@{ schema = 1; kind = 'dxui-w010-run-record'; mode = $Mode; refusals = @($Refusals); source = [ordered]@{ commit = ('a' * 40); dirty = $false }
+        buildProfile = 'x64 Release'; adapterRequested = 'Hardware'; highPerformance = $true; runs = 1; frames = 100
+        skipPixels = $false; skipLargeStep = $true; skipEmbedded = $true; executablesSha256 = [ordered]@{ controlTests = ('A' * 64); embeddedTests = ('B' * 64) } }
+}
+
+# One round of the five window cases, the pixel check passed, and the run record unless -NoRecord.
+function New-RawDirectory([string] $Root, [Collections.IDictionary] $Record, [hashtable] $Missed = @{}, [string] $NotComposedCase = '') {
+    $raw = Join-Path $Root 'raw'
+    New-Item -ItemType Directory -Force -Path $raw | Out-Null
+    if ($null -ne $Record) { Set-FixtureJson $raw 'run-record.json' $Record }
+    Set-FixtureFile $raw 'pixels.log' "    [W0.10] pixels band hwnd warp: 12 steps equal`n    [W0.10] pixels layer composition warp: 12 steps equal`n"
+    Set-FixtureJson $raw 'pixels.result.json' ([ordered]@{ exitCode = 0 })
+    foreach ($case in $cases) {
+        $caseMissed = if ($Missed.ContainsKey($case)) { [int64]$Missed[$case] } else { 0 }
+        $hz = if ($case -eq $NotComposedCase) { 60.0 } else { 120.0 }
+        Set-FixtureJson $raw "window-$case-fx9-round1.json" (New-WindowReport $case $caseMissed $hz)
+    }
+    return $raw
+}
+
+function Invoke-Summary([string] $Raw) {
+    $out = Join-Path (Split-Path -Parent $Raw) 'receipt'
+    & $runner -SummarizeFrom $Raw -ReceiptDirectory $out 6>$null | Out-Null
+    return Get-FixtureJson $out 'receipt.rebuilt.json'
+}
+
+Invoke-FixtureCase 'a clean judged run rebuilds as judged, every case with zero missed frames' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord))
+    Assert-Equal $true $receipt['judged'] 'judged'
+    Assert-Equal 'judged, rebuilt from raw reports' $receipt['label'] 'label'
+    Assert-Equal 0 @($receipt['notJudgedReasons']).Count "no reasons: $(@($receipt['notJudgedReasons']) -join '; ')"
+    foreach ($case in $cases) { Assert-Equal $true $receipt['zeroMissedFramesInEveryRun'][$case] "$case held zero missed frames" }
+    Assert-Equal 5 @($receipt['windowRuns']).Count 'five window runs'
+    Assert-Equal $true $receipt['pixelCheck']['passed'] 'the pixel check passed'
+}
+
+Invoke-FixtureCase 'a judged run with one case not composed is not judged and says why' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord) -Missed @{ 'a-hwnd' = 3 } -NotComposedCase 'b-composition')
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-Equal 'not judged, rebuilt from raw reports' $receipt['label'] 'label'
+    Assert-Equal 1 @($receipt['notJudgedReasons']).Count "one reason: $(@($receipt['notJudgedReasons']) -join '; ')"
+    Assert-True (@($receipt['notJudgedReasons'])[0] -like '1 window runs were not composed at 120 Hz*') 'the reason names the run not composed'
+    Assert-Equal $false $receipt['zeroMissedFramesInEveryRun']['a-hwnd'] 'a-hwnd missed frames'
+    Assert-Equal $true $receipt['zeroMissedFramesInEveryRun']['b-hwnd'] 'b-hwnd held zero'
+    $run = @($receipt['windowRuns'] | Where-Object { $_['case'] -eq 'b-composition' })[0]
+    Assert-True (-not $run['composed'] -and @($run['notComposedReasons'])[0] -like 'compositor clock 60*') 'the run carries its reason'
+}
+
+Invoke-FixtureCase 'a dry run is not judged and lists the dry run and its refusals' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord 'dry run' @('the High performance power scheme (active: Balanced; this script never switches it)')))
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-Equal 'not judged, rebuilt from raw reports' $receipt['label'] 'label'
+    Assert-Equal 2 @($receipt['notJudgedReasons']).Count "two reasons: $(@($receipt['notJudgedReasons']) -join '; ')"
+    Assert-Equal 'dry run' @($receipt['notJudgedReasons'])[0] 'the dry run first'
+    Assert-True (@($receipt['notJudgedReasons'])[1] -like 'the High performance power scheme*') 'then the refusal'
+    foreach ($case in $cases) { Assert-Equal $true $receipt['zeroMissedFramesInEveryRun'][$case] "$case held zero missed frames" }
+}
+
+Invoke-FixtureCase 'a raw directory without the run record is never judged' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture $null)
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-Equal 'not judged, rebuilt from raw reports' $receipt['label'] 'label'
+    Assert-True (@($receipt['notJudgedReasons'] | Where-Object { $_ -like 'no run record*' }).Count -eq 1) "the missing record is named: $(@($receipt['notJudgedReasons']) -join '; ')"
+}
+
+Invoke-FixtureCase 'a rebuilt receipt never overwrites an existing one' {
+    param($fixture)
+    $raw = New-RawDirectory $fixture (New-RunRecord)
+    $null = Invoke-Summary $raw
+    Assert-Throws { Invoke-Summary $raw } 'the second rebuild refuses'
+}
+
+Complete-TestRun 'Test-ScrollPrototypeReceipt'
