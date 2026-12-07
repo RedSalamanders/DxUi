@@ -77,7 +77,7 @@ also skips body rows its clip misses; `main`'s Grid still paints every visible r
 
 | Field | Method |
 | --- | --- |
-| Missed frames (window host) | DXGI frame statistics of the swap chain read after every present (`WindowHost::DebugGetPresentStatisticsForTest`, as `W3.6`'s hardware test does): `PresentRefreshCount` delta less `PresentCount` delta between the first and the last displayed present of the run. The `W0.8` trace's present records are kept beside them (present results; intervals over 1.5 refresh periods). |
+| Missed frames (window host) | DXGI frame statistics of the swap chain read after every present (`WindowHost::DebugGetPresentStatisticsForTest`, as `W3.6`'s hardware test does): `PresentRefreshCount` delta less `PresentCount` delta between two displayed presents of the grid phase: the first sample whose displayed present lies past the phase's first 8 presents (the swap chain's queue at its steady depth) and the phase's final present, read after it retired; the frame count is the presents between them (method `dxui-w010-missed-v2`, `TestScrollPrototypeMissedFrameWindow`). The first judged run (7 December 2026) took its first sample while the preamble's last present was still the one displayed, so every run counted the idle refreshes before the phase (3 at least) and 0 was unreachable; its reports are never judged. The `W0.8` trace's present records are kept beside them (present results; intervals over 1.5 refresh periods, `latePresentIntervals`, in every run, summary and console line). |
 | Composition evidence | Each run records the compositor clock measured from `SyncRefreshCount` and `SyncQPCTime`, the present results (occluded, failed) and the presents displayed; the runner refuses to judge a run that was not composed at 120 Hz. |
 | Frames over budget (embedded host) | The embedded host has no swap chain and sees no vertical blank, so missed frames cannot be measured there. A frame is over budget when its CPU submission (prepare and composite) or its GPU time exceeds 8.33 ms. This is a stated proxy, never missed frames. |
 | UI-thread CPU | `QueryThreadCycleTime` around input, render and present of each frame (the wait for the frame credit excluded), median and 95th percentile, converted to ms at the measured time-stamp counter rate; beside it the host's own render and Present wall times (`DxUi::SetFrameMetricSink`), pixels painted per frame (`frame.pixelsPainted`, plus the prototype's own `bandPixels`, which include the layer's draws) and accessibility snapshot builds; embedded: the method's preparation and composition cycles. |
@@ -167,6 +167,12 @@ adapter; at least 5 runs of 1,200 frames; the pixel check not skipped. It refuse
 composed at 120 Hz (statistics missing, another compositor clock, an occluded or failed present, fewer than half the presents
 displayed, a software adapter) or the pixel check failed; such a receipt is written as `receipt.not-judged.json` under
 `.build/w0-10/`. It never switches the power scheme or a display mode.
+
+Before it builds or measures anything it writes its record of these checks, `run-record.json`, into its raw directory, and every
+child's report and the runner's observations of it (`*.host.json`) beside it; the receipt is built from that directory alone.
+`./performance-scroll.ps1 -SummarizeFrom <raw directory>` rebuilds a receipt (`receipt.rebuilt.json`) from such a directory without
+measuring; it is labelled rebuilt from raw reports and is judged only when the directory holds the record of a judged run and
+every report it asked for.
 
 What it shows on the desktop: nothing the person sees or touches. Each case is a fresh `DxUi.ControlTests.exe --no-activate`
 process (or `DxUi.EmbeddedTests.exe --timing-method`, which creates no window). The test windows are top-level

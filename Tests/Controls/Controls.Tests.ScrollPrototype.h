@@ -9,6 +9,10 @@
 // the prototype supports, read through the W0.6 presented-image capture.
 void TestScrollPrototypePresentedImageEqualsWholeRepaint();
 
+// The timed run's missed-frame count from canned frame statistics shaped like the judged run of 7 December 2026: both samples lie in
+// the grid phase after its queue settled, so a run without a late frame reports 0. No window, always runs.
+void TestScrollPrototypeMissedFrameWindow();
+
 // DXUI_W010_RUN=<report.json>: one timed run of FX9's grid phase on a window host, one wheel notch (or, with DXUI_W010_STEP=large,
 // more than the viewport) per paced frame, with the prototype DXUI_SCROLL_PROTOTYPE selected (unset: whole repaint, as today).
 // DXUI_W010_PRESENTATION=hwnd|composition, DXUI_W010_ADAPTER=hardware|warp, DXUI_W010_FRAMES=<count> (default 1200).

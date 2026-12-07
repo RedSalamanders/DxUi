@@ -546,6 +546,55 @@ struct VideoMemory
     return memory;
 }
 
+// One frame-statistics sample of the timed run, read after a frame: the swap chain's present-call count and its last displayed present.
+struct PresentSample
+{
+    UINT presentCallCount    = 0u; // IDXGISwapChain::GetLastPresentCount
+    UINT presentCount        = 0u; // DXGI_FRAME_STATISTICS::PresentCount: the last present displayed
+    UINT presentRefreshCount = 0u; // DXGI_FRAME_STATISTICS::PresentRefreshCount: the vertical blank it was displayed at
+    UINT syncRefreshCount    = 0u;
+    int64_t syncQpcTime      = 0;
+};
+
+struct MissedFrameWindow
+{
+    bool valid = false;
+    PresentSample first{};
+    PresentSample last{};
+    int64_t presents  = 0; // presents displayed after the first sample's, up to the last sample's
+    int64_t refreshes = 0; // vertical blanks between the two displayed presents
+    int64_t missed    = 0; // refreshes - presents: blanks that showed no new frame of the grid phase
+};
+
+// The presents of the grid phase let through before the first sample: the swap chain's queue has reached its steady depth by then.
+constexpr UINT kMissedFrameSettlePresents = 8u;
+
+// Both samples lie inside the measured grid phase. The first is the first sample whose displayed present is a present of the grid phase
+// past its first kMissedFrameSettlePresents (baselinePresentCount: the present-call count before the phase's first frame); before the
+// repair it was the first sample of all, whose displayed present was still the preamble's, so the count took in the idle blanks before
+// the phase (3 in every judged run of 7 December 2026). The last is the last sample, read after the phase's last present retired.
+[[nodiscard]] MissedFrameWindow SelectMissedFrameWindow(const std::vector<PresentSample>& samples, UINT baselinePresentCount) noexcept
+{
+    MissedFrameWindow window{};
+    for (const PresentSample& sample : samples)
+    {
+        if (! window.valid)
+        {
+            if (sample.presentCount <= baselinePresentCount + kMissedFrameSettlePresents)
+                continue;
+            window.valid = true;
+            window.first = sample;
+        }
+        window.last = sample;
+    }
+    if (! window.valid)
+        return window;
+    window.presents  = static_cast<int64_t>(window.last.presentCount) - static_cast<int64_t>(window.first.presentCount);
+    window.refreshes = static_cast<int64_t>(window.last.presentRefreshCount) - static_cast<int64_t>(window.first.presentRefreshCount);
+    window.missed    = window.refreshes - window.presents;
+    return window;
+}
+
 void RunTimed(const std::filesystem::path& output)
 {
     const std::wstring presentation = EnvironmentValue(L"DXUI_W010_PRESENTATION");
@@ -593,9 +642,16 @@ void RunTimed(const std::filesystem::path& output)
     cycles.reserve(frames);
     stepUs.reserve(frames);
     std::vector<int32_t> statuses;
-    UINT firstCount = 0u, lastCount = 0u;
-    DXGI_FRAME_STATISTICS firstStats{}, lastStats{};
-    bool haveFirst            = false;
+    // The present-call count before the grid phase: its presents are the ones after it (SelectMissedFrameWindow).
+    UINT baselinePresentCount = 0u;
+    {
+        DXGI_FRAME_STATISTICS preamble{};
+        static_cast<void>(host.DebugGetPresentStatisticsForTest(baselinePresentCount, preamble));
+    }
+    std::vector<PresentSample> presentSamples;
+    presentSamples.reserve(frames + 8u);
+    const auto sampleOf = [](UINT count, const DXGI_FRAME_STATISTICS& stats) noexcept
+    { return PresentSample{count, stats.PresentCount, stats.PresentRefreshCount, stats.SyncRefreshCount, stats.SyncQPCTime.QuadPart}; };
     size_t statisticsFailures = 0u, framesWithoutPresent = 0u;
     const auto before           = DxUi::Detail::GetScrollPrototypeStatisticsForTest();
     const uint64_t qpcFrequency = []
@@ -663,14 +719,7 @@ void RunTimed(const std::filesystem::path& output)
                 ++statisticsFailures;
                 continue;
             }
-            if (! haveFirst)
-            {
-                haveFirst  = true;
-                firstCount = count;
-                firstStats = stats;
-            }
-            lastCount = count;
-            lastStats = stats;
+            presentSamples.push_back(sampleOf(count, stats));
         }
     }
     // The last presents retire; their statistics close the run.
@@ -679,11 +728,8 @@ void RunTimed(const std::filesystem::path& output)
         static_cast<void>(DwmFlush());
         UINT count = 0u;
         DXGI_FRAME_STATISTICS stats{};
-        if (haveFirst && host.DebugGetPresentStatisticsForTest(count, stats) && stats.PresentCount != 0u)
-        {
-            lastCount = count;
-            lastStats = stats;
-        }
+        if (host.DebugGetPresentStatisticsForTest(count, stats) && stats.PresentCount != 0u)
+            presentSamples.push_back(sampleOf(count, stats));
     }
     const uint64_t qpc1   = Qpc();
     const uint64_t ticks1 = NativeWorkTests::ReadCallTicks();
@@ -699,11 +745,16 @@ void RunTimed(const std::filesystem::path& output)
     static_cast<void>(GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&processMemory), sizeof(processMemory)));
     const VideoMemory video = QueryHostVideoMemory(host);
 
-    // Missed frames: refreshes that passed between the first and last displayed present of the run, less the presents displayed.
-    const int64_t presentDelta     = haveFirst ? static_cast<int64_t>(lastStats.PresentCount) - static_cast<int64_t>(firstStats.PresentCount) : 0;
-    const int64_t refreshDelta     = haveFirst ? static_cast<int64_t>(lastStats.PresentRefreshCount) - static_cast<int64_t>(firstStats.PresentRefreshCount) : 0;
-    const int64_t syncRefreshDelta = haveFirst ? static_cast<int64_t>(lastStats.SyncRefreshCount) - static_cast<int64_t>(firstStats.SyncRefreshCount) : 0;
-    const int64_t syncQpcDelta     = haveFirst ? lastStats.SyncQPCTime.QuadPart - firstStats.SyncQPCTime.QuadPart : 0;
+    // Missed frames: the vertical blanks between two displayed presents of the grid phase, both past its settling presents, less the
+    // presents displayed between them (SelectMissedFrameWindow).
+    const MissedFrameWindow missedWindow = SelectMissedFrameWindow(presentSamples, baselinePresentCount);
+    const bool haveFirst                 = missedWindow.valid;
+    const PresentSample& firstSample     = missedWindow.first;
+    const PresentSample& lastSample      = missedWindow.last;
+    const int64_t presentDelta           = missedWindow.presents;
+    const int64_t refreshDelta           = missedWindow.refreshes;
+    const int64_t syncRefreshDelta = haveFirst ? static_cast<int64_t>(lastSample.syncRefreshCount) - static_cast<int64_t>(firstSample.syncRefreshCount) : 0;
+    const int64_t syncQpcDelta     = haveFirst ? lastSample.syncQpcTime - firstSample.syncQpcTime : 0;
     const double refreshHz         = syncQpcDelta > 0 && syncRefreshDelta > 0
                                          ? static_cast<double>(syncRefreshDelta) * static_cast<double>(qpcFrequency) / static_cast<double>(syncQpcDelta)
                                          : 0.0;
@@ -755,18 +806,21 @@ void RunTimed(const std::filesystem::path& output)
     json += std::format(",\"pacedChain\":{},\"frames\":{},\"elapsedSeconds\":{}", pacedChain, frames, elapsedSeconds);
     json += std::format(",\"statistics\":{{\"available\":{},\"failures\":{},\"firstPresentCount\":{},\"lastPresentCount\":{},\"firstPresentRefreshCount\":{},"
                         "\"lastPresentRefreshCount\":{},\"syncRefreshDelta\":{},\"syncQpcDelta\":{},\"qpcFrequency\":{},\"firstPresentCallCount\":{},"
-                        "\"lastPresentCallCount\":{}}}",
+                        "\"lastPresentCallCount\":{},\"baselinePresentCount\":{},\"settlePresents\":{},\"samples\":{}}}",
                         haveFirst,
                         statisticsFailures,
-                        firstStats.PresentCount,
-                        lastStats.PresentCount,
-                        firstStats.PresentRefreshCount,
-                        lastStats.PresentRefreshCount,
+                        firstSample.presentCount,
+                        lastSample.presentCount,
+                        firstSample.presentRefreshCount,
+                        lastSample.presentRefreshCount,
                         syncRefreshDelta,
                         syncQpcDelta,
                         qpcFrequency,
-                        firstCount,
-                        lastCount);
+                        firstSample.presentCallCount,
+                        lastSample.presentCallCount,
+                        baselinePresentCount,
+                        kMissedFrameSettlePresents,
+                        presentSamples.size());
     const uint64_t snapshotBuilds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - snapshotsBefore;
     const double renderUsMedian = Percentile(renderUs, 0.5), renderUsP95 = Percentile(renderUs, 0.95);
     const double presentUsMedian = Percentile(presentUs, 0.5), presentUsP95 = Percentile(presentUs, 0.95);
@@ -779,11 +833,13 @@ void RunTimed(const std::filesystem::path& output)
                         presentUsP95,
                         static_cast<double>(pixelsPainted) / static_cast<double>(frames),
                         snapshotBuilds);
-    json += std::format(",\"refreshHzFromStatistics\":{},\"displayedPresents\":{},\"refreshes\":{},\"missedFrames\":{},\"framesWithoutPresent\":{}",
+    json += std::format(",\"refreshHzFromStatistics\":{},\"displayedPresents\":{},\"refreshes\":{},\"missedFrames\":{},\"missedFramesMethod\":\"{}\","
+                        "\"framesWithoutPresent\":{}",
                         refreshHz,
                         presentDelta,
                         refreshDelta,
                         refreshDelta - presentDelta,
+                        "dxui-w010-missed-v2 (both samples in the grid phase, past its first 8 presents)",
                         framesWithoutPresent);
     json += std::format(
         ",\"presents\":{{\"traced\":{},\"overflow\":{},\"ok\":{},\"occluded\":{},\"otherStatus\":{},\"failed\":{},\"intervalsOverOneAndAHalfPeriods\":{}}}",
@@ -830,8 +886,8 @@ void RunTimed(const std::filesystem::path& output)
     out.close();
     Require(bool(out), "the W0.10 run report is written");
     const std::string summary =
-        std::format("    [W0.10] {} {} {}: {} frames in {:.2f} s, missed {} ({} refreshes, {} displayed), {:.1f} Hz, UI cycles median {:.0f}, "
-                    "scroll frames {}, report {}\n",
+        std::format("    [W0.10] {} {} {}: {} frames in {:.2f} s, missed {} ({} refreshes, {} displayed; late present intervals in the trace {}), {:.1f} Hz, "
+                    "UI cycles median {:.0f}, scroll frames {}, report {}\n",
                     prototypeName,
                     composition ? "composition" : "hwnd",
                     adapter.description,
@@ -840,6 +896,7 @@ void RunTimed(const std::filesystem::path& output)
                     refreshDelta - presentDelta,
                     refreshDelta,
                     presentDelta,
+                    latePresents,
                     refreshHz,
                     cyclesMedian,
                     after.scrollFrames - before.scrollFrames,
@@ -882,6 +939,50 @@ void TestScrollPrototypePresentedImageEqualsWholeRepaint()
         if (outcome == PixelOutcome::NoHardwareAdapter)
             std::cout << "    [CAPABILITY SKIP] W0.10 hardware case: no hardware adapter\n";
     }
+}
+
+void TestScrollPrototypeMissedFrameWindow()
+{
+    // The judged run of 7 December 2026, window-b-hwnd-fx9-round2.json: 1,200 frames, no late present interval in the trace, firstPresentCount
+    // 4, lastPresentCount 1204, firstPresentRefreshCount 49718, lastPresentRefreshCount 50921, missed 3. The preamble's last present is 4
+    // (the call count before the grid phase); its presents are 5 to 1204, the displayed present lags two calls, and the four DwmFlush
+    // calls before the loop leave four blanks between present 4 and present 5. Every later present is one blank after the one before.
+    constexpr UINT baseline = 4u, frames = 1200u, preambleRefresh = 49718u;
+    const auto samplesOf = [&](UINT lateFrom)
+    {
+        const auto refreshOf = [&](UINT present)
+        {
+            if (present <= baseline)
+                return preambleRefresh;
+            return preambleRefresh + 4u + (present - baseline - 1u) + (lateFrom != 0u && present >= lateFrom ? 1u : 0u);
+        };
+        std::vector<PresentSample> samples;
+        for (UINT step = 0u; step < frames + 4u; ++step)
+        {
+            const UINT calls     = baseline + std::min(step + 1u, frames);
+            const UINT displayed = step >= frames ? calls : calls >= baseline + 3u ? calls - 2u : baseline;
+            samples.push_back(PresentSample{calls, displayed, refreshOf(displayed), 0u, 0});
+        }
+        return samples;
+    };
+    const auto clean = samplesOf(0u);
+    Require(clean.front().presentCount == baseline && clean.back().presentCount == baseline + frames &&
+                static_cast<int64_t>(clean.back().presentRefreshCount) - static_cast<int64_t>(clean.front().presentRefreshCount) == 1203,
+            "the canned samples reproduce the judged run's statistics (1203 refreshes from present 4 to present 1204)");
+    const MissedFrameWindow window = SelectMissedFrameWindow(clean, baseline);
+    std::cout << "    [W0.10] missed-frame window: presents " << window.first.presentCount << " to " << window.last.presentCount << ", " << window.refreshes
+              << " refreshes, " << window.presents << " presents, missed " << window.missed << '\n';
+    Require(window.valid && window.first.presentCount > baseline + kMissedFrameSettlePresents, "the first sample is a present of the grid phase after the queue settled");
+    Require(window.last.presentCount == baseline + frames, "the last sample is the grid phase's last present");
+    Require(window.presents == static_cast<int64_t>(window.last.presentCount) - static_cast<int64_t>(window.first.presentCount),
+            "the frame count is the presents between the two samples");
+    Require(window.missed == 0, "a run with no late frame reports 0 missed frames");
+
+    const MissedFrameWindow late = SelectMissedFrameWindow(samplesOf(600u), baseline);
+    Require(late.valid && late.missed == 1, "one present displayed a blank late is one missed frame");
+
+    std::vector<PresentSample> preambleOnly(8u, PresentSample{baseline, baseline, preambleRefresh, 0u, 0});
+    Require(! SelectMissedFrameWindow(preambleOnly, baseline).valid, "samples that show only the preamble's present measure nothing");
 }
 
 void TestScrollPrototypeTimedRun()

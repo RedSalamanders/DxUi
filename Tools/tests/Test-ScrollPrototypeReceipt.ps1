@@ -17,6 +17,7 @@ function New-WindowReport([string] $Case, [int64] $Missed = 0, [double] $Refresh
         adapter = [ordered]@{ description = 'Canned adapter'; vendorId = 1; deviceId = 2; software = $false; driverVersion = '1.0'; requested = 'hardware (the default adapter)' }
         statistics = [ordered]@{ available = $true; failures = 0 }
         refreshHzFromStatistics = $RefreshHz; displayedPresents = $Frames; refreshes = $Frames + $Missed; missedFrames = $Missed; framesWithoutPresent = 0
+        missedFramesMethod = 'dxui-w010-missed-v2 (both samples in the grid phase, past its first 8 presents)'
         presents = [ordered]@{ traced = $Frames; overflow = 0; ok = $Frames; occluded = 0; otherStatus = 0; failed = 0; intervalsOverOneAndAHalfPeriods = $Missed }
         hostFrame = [ordered]@{ renderUsMedian = 900.0; presentUsMedian = 100.0; pixelsPaintedPerFrame = 1000.0; accessibilitySnapshotBuilds = 0 }
         uiThread = [ordered]@{ cyclesPerFrameMedian = 1.0e6; cyclesPerFrameP95 = 2.0e6; cpuMsPerFrameMedian = 0.5; cpuMsPerFrameP95 = 1.0; threadCpuSeconds = 0.4 }
@@ -101,6 +102,19 @@ Invoke-FixtureCase 'a judged run that stopped before its last report is not judg
     $receipt = Invoke-Summary $raw
     Assert-Equal $false $receipt['judged'] 'not judged'
     Assert-Contains @($receipt['notJudgedReasons']) '4 of 5 window runs of the fx9 step' 'the missing run is named'
+}
+
+Invoke-FixtureCase 'reports that counted missed frames from a sample before the grid phase are not judged' {
+    param($fixture)
+    $raw = New-RawDirectory $fixture (New-RunRecord)
+    $path = Join-Path $raw 'window-a-hwnd-fx9-round1.json'
+    $report = Get-FixtureJson $raw 'window-a-hwnd-fx9-round1.json'
+    $report.Remove('missedFramesMethod')
+    Set-FixtureJson $raw (Split-Path -Leaf $path) $report
+    $receipt = Invoke-Summary $raw
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-True (@($receipt['notJudgedReasons'] | Where-Object { $_ -like '1 window runs counted missed frames from a sample before the grid phase*' }).Count -eq 1) "the old method is named: $(@($receipt['notJudgedReasons']) -join '; ')"
+    Assert-True ($receipt['measured']['missedFrames'] -like '*dxui-w010-missed-v2*') 'the receipt states the method'
 }
 
 Invoke-FixtureCase 'a rebuilt receipt never overwrites an existing one' {

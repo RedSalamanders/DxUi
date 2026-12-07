@@ -12,8 +12,9 @@ the window-host matrix (a, b in HwndSwapChain; a, b, c in CompositionSwapChain),
 running TestScrollPrototypeTimedRun for -Frames paced frames of FX9's grid phase (one wheel notch per frame, the order rotated
 each round); one run per case of a step larger than the viewport (outside the gate: it shows that (b) falls back and is never
 worse than (a)); -Runs rounds of the embedded host, a and b, through W0.2's DxUi.EmbeddedTests.exe --timing-method on FX9's
-grid phase. Missed frames come from DXGI frame statistics of the swap chain (refreshes between the first and the last displayed
-present of the run, less the presents displayed), with the W0.8 trace's present records beside them; the embedded host has no
+grid phase. Missed frames come from DXGI frame statistics of the swap chain (the refreshes between two displayed presents of the grid
+phase, the first past its first 8 presents and the last its final present, less the presents displayed between them), with the
+W0.8 trace's late present intervals beside them; the embedded host has no
 swap chain, so it reports frames over the 8.33 ms budget, a stated proxy, never missed frames. UI-thread CPU is
 QueryThreadCycleTime per frame (W0.2's clock), memory is private bytes, working set and IDXGIAdapter3::QueryVideoMemoryInfo
 (W0.3's method), plus the prototype's own surface bytes.
@@ -106,7 +107,9 @@ function ConvertTo-W010WindowEntry([string] $ReportPath, [Collections.IDictionar
     $field = { param([string] $Path) [double](Get-W010Field $data $Path 0.0) }
     $entry = [ordered]@{ case = $Case.id; variant = $Case.variant; presentation = (Get-W010Field $data 'presentation' $Case.presentation); step = $Step; round = $Round
         sequence = (Get-W010Field $Observations 'sequence')
-        missedFrames = [int64](Get-W010Field $data 'missedFrames' 0); refreshes = [int64](Get-W010Field $data 'refreshes' 0); displayedPresents = $displayed
+        missedFrames = [int64](Get-W010Field $data 'missedFrames' 0)
+        # Reports written before the repair of 7 December 2026 carry no method: their first sample was the preamble's present.
+        missedFramesMethod = [string](Get-W010Field $data 'missedFramesMethod' 'v1 (first sample before the grid phase)'); refreshes = [int64](Get-W010Field $data 'refreshes' 0); displayedPresents = $displayed
         refreshHz = $refreshHz; latePresentIntervals = [int64](Get-W010Field $data 'presents.intervalsOverOneAndAHalfPeriods' 0)
         uiCyclesMedian = (& $field 'uiThread.cyclesPerFrameMedian'); uiCyclesP95 = (& $field 'uiThread.cyclesPerFrameP95')
         uiCpuMsMedian = (& $field 'uiThread.cpuMsPerFrameMedian'); uiCpuMsP95 = (& $field 'uiThread.cpuMsPerFrameP95')
@@ -129,9 +132,9 @@ function ConvertTo-W010WindowEntry([string] $ReportPath, [Collections.IDictionar
 }
 
 function Format-W010WindowLine([Collections.IDictionary] $Entry) {
-    return ("  {0,-14} {1,-5} round {2}: missed {3,4} of {4} refreshes at {5:N2} Hz, UI {6:N3} ms median / {7:N3} ms p95, render {10:N0} us, present {11:N0} us, scroll frames {8}{9}" -f `
+    return ("  {0,-14} {1,-5} round {2}: missed {3,4} of {4} refreshes at {5:N2} Hz (late present intervals {12}), UI {6:N3} ms median / {7:N3} ms p95, render {10:N0} us, present {11:N0} us, scroll frames {8}{9}" -f `
         $Entry.case, $Entry.step, $Entry.round, $Entry.missedFrames, $Entry.refreshes, $Entry.refreshHz, $Entry.uiCpuMsMedian, $Entry.uiCpuMsP95, $Entry.prototypeScrollFrames,
-        $(if (-not $Entry.composed) { " NOT COMPOSED: $($Entry.notComposedReasons -join ', ')" } else { '' }), $Entry.renderUsMedian, $Entry.presentUsMedian)
+        $(if (-not $Entry.composed) { " NOT COMPOSED: $($Entry.notComposedReasons -join ', ')" } else { '' }), $Entry.renderUsMedian, $Entry.presentUsMedian, $Entry.latePresentIntervals)
 }
 
 function ConvertTo-W010EmbeddedEntry([string] $ReportPath, [string] $Variant, [int] $Round, [object] $Observations) {
@@ -230,6 +233,8 @@ function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
     $notComposed = @($windowRuns | Where-Object { -not $_.composed })
     if ($notComposed.Count) { $notJudged.Add("$($notComposed.Count) window runs were not composed at $targetHz Hz") }
     if ($pixelCheck['run'] -and -not $pixelCheck['passed']) { $notJudged.Add('the pixel check failed') }
+    $oldMethod = @($windowRuns | Where-Object { $_.missedFramesMethod -notlike 'dxui-w010-missed-v2*' })
+    if ($oldMethod.Count) { $notJudged.Add("$($oldMethod.Count) window runs counted missed frames from a sample before the grid phase (reports older than dxui-w010-missed-v2)") }
     if ($null -ne $record) {
         # A directory left by a run that stopped early holds fewer reports than its record asked for.
         if (-not $pixelCheck['run'] -and -not $pixelCheck['skipped']) { $notJudged.Add('the pixel check left no result') }
@@ -250,7 +255,7 @@ function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
     }
 
     return [ordered]@{
-        schema = 1; item = 'W0.10'; method = 'dxui-w010-scroll-receipt-v1'
+        schema = 1; item = 'W0.10'; method = 'dxui-w010-scroll-receipt-v2'
         judged = $isJudged
         label = "$(if ($isJudged) { 'judged' } else { 'not judged' })$(if ($Rebuilt) { ', rebuilt from raw reports' } else { '' })"
         rebuiltFromRawReports = $Rebuilt
@@ -271,7 +276,7 @@ function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
         presentationModes = @('HwndSwapChain','CompositionSwapChain')
         runsPerCase = $runsPerCase; framesPerRun = $framesPerRun
         measured = [ordered]@{
-            missedFrames = 'DXGI frame statistics of the swap chain: PresentRefreshCount delta less PresentCount delta between the first and last displayed present of the run (W3.6 hardware test reads the same statistics); the W0.8 trace records each present beside it'
+            missedFrames = 'DXGI frame statistics of the swap chain (method dxui-w010-missed-v2), read after every frame of the grid phase and after its last present retired: PresentRefreshCount delta less PresentCount delta between two displayed presents of the grid phase, the first the first sample whose displayed present lies past the phase''s first 8 presents (the swap chain queue at its steady depth; before 7 December 2026 the first sample still showed the preamble''s present and the count took in about 3 idle refreshes), the last the phase''s final present; the frame count is the presents between the two samples. A run without a late frame reports 0. The W0.8 trace''s count of present intervals over 1.5 refresh periods (latePresentIntervals, whole phase) stands beside it in every run and summary'
             uiThreadCpu = 'QueryThreadCycleTime around input, render and present of each frame (W0.2 clock), converted to ms at the measured time-stamp counter rate'
             memory = 'private bytes and working set (GetProcessMemoryInfo), local and non-local video memory (IDXGIAdapter3::QueryVideoMemoryInfo, W0.3), layer bytes estimated from the drawn and kept area of the virtual surface'
             embedded = 'W0.2 frame timing method on FX9 grid phase; frames over the 8.33 ms budget, a stated proxy: the embedded host has no swap chain and sees no vertical blank'
@@ -294,8 +299,8 @@ function Write-W010Receipt([Collections.IDictionary] $Receipt, [string] $Path) {
     foreach ($key in $Receipt.cases.Keys) {
         $s = $Receipt.cases[$key]
         if ($s.Contains('missedFrames')) {
-            Write-Host ("  {0,-22} missed median {1} (min {2}, max {3}); UI {4:N3} ms median; private {5:N1} MB; video local {6:N1} MB [{7}]" -f $key, $s.missedFrames.median, $s.missedFrames.min, $s.missedFrames.max,
-                $s.uiCpuMsMedian.median, ($s.privateBytes.median / 1MB), ($s.videoLocalBytes.median / 1MB), $Receipt.label)
+            Write-Host ("  {0,-22} missed median {1} (min {2}, max {3}); late present intervals median {8} (max {9}); UI {4:N3} ms median; private {5:N1} MB; video local {6:N1} MB [{7}]" -f $key, $s.missedFrames.median, $s.missedFrames.min, $s.missedFrames.max,
+                $s.uiCpuMsMedian.median, ($s.privateBytes.median / 1MB), ($s.videoLocalBytes.median / 1MB), $Receipt.label, $s.latePresentIntervals.median, $s.latePresentIntervals.max)
         } else {
             Write-Host ("  {0,-22} frames over budget median {1} (min {2}, max {3}) [{4}, proxy]" -f $key, $s.framesOverBudget.median, $s.framesOverBudget.min, $s.framesOverBudget.max, $Receipt.label)
         }

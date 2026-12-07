@@ -8307,6 +8307,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPresentationModeComparisonOnWarp);
     DXUI_RUN_TEST(TestPresentationModeComparisonOnHardware);
     DXUI_RUN_TEST(TestScrollPrototypePresentedImageEqualsWholeRepaint);
+    DXUI_RUN_TEST(TestScrollPrototypeMissedFrameWindow);
     DXUI_RUN_TEST(TestScrollPrototypeTimedRun);
     DXUI_RUN_TEST(TestFramePacingWaitableSemanticsOnWarp);
     DXUI_RUN_TEST(TestFramePacingIdleArmsNothing);
