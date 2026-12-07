@@ -130,7 +130,10 @@ template <typename Scene> void StepRenderEffects(Scene& scene, Rng& rng, size_t 
             scene.Advance(30u);
             return;
         case 7u:
-            NoteStep("scroll the clipped button");
+            // The offset applies in the panel's own coordinates, under its scale (review H2): the clips, scrolls and steps that
+            // follow move content the region maps there.
+            NoteStep("scale the ScrollPanel 1.25 and scroll the clipped button");
+            scroll->SetRenderTransform(D2D1::Matrix3x2F::Scale(1.25f, 1.25f));
             scroll->SetScrollOffset(40.0f);
             return;
         case 8u:
@@ -209,5 +212,314 @@ inline constexpr std::array<uint64_t, 2u> kRenderEffectsSeeds{0x5EED0530A1u, 0x5
 template <typename Scene> [[nodiscard]] ParityScript<Scene> Script()
 {
     return {"render-effects", kRenderEffectsSeeds, 40u, &BuildRenderEffectsScene<Scene>, &StepRenderEffects<Scene>};
+}
+
+// ---- Focused scripts (the W5.3 review's cases): fixed steps, one seed, each its own test in both suites ----------------------
+
+enum FocusedSlot : size_t
+{
+    kFocusedRoot,
+    kFirst,  // the script's main control
+    kSecond, // a second control (a child, a neighbour, the content)
+    kThird,
+    kFocusedSlotCount,
+};
+static_assert(kFocusedSlotCount <= kParitySlots);
+
+template <typename Scene> [[nodiscard]] std::unique_ptr<DxUi::Panel> BeginFocusedScene(Scene& scene)
+{
+    if constexpr (requires { scene.ShowWithoutActivation(); })
+        scene.ShowWithoutActivation();
+    DxUi::ThemePalette theme = ParityTheme(false);
+    theme.reducedMotion      = false;
+    scene.Host().SetTheme(theme);
+    auto root                 = std::make_unique<DxUi::Panel>();
+    scene.slots[kFocusedRoot] = root.get();
+    return root;
+}
+
+inline constexpr std::array<uint64_t, 1u> kFocusedSeeds{0x5EED0530C3u};
+
+// Review H2: a ScrollPanel scaled (its own effect) and scrolled: its content is drawn where the region, hit testing and UI
+// Automation map it, the offset applied in the panel's own coordinates.
+template <typename Scene> void BuildScaledScroll(Scene& scene)
+{
+    std::unique_ptr<DxUi::Panel> root = BeginFocusedScene(scene);
+    auto* scroll                      = root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(120.0f, 100.0f, 420.0f, 380.0f));
+    auto* button = scroll->AddChild<DxUi::Button>(L"Scrolled content");
+    button->SetBounds(D2D1::RectF(140.0f, 220.0f, 360.0f, 260.0f));
+    auto* label = scroll->AddChild<DxUi::Label>(L"Below");
+    label->SetBounds(D2D1::RectF(140.0f, 300.0f, 360.0f, 324.0f));
+    scroll->SetContentHeight(900.0f);
+    scene.slots[kFirst]  = scroll;
+    scene.slots[kSecond] = button;
+    scene.slots[kThird]  = label;
+    scene.SetRoot(std::move(root));
+}
+template <typename Scene> void StepScaledScroll(Scene& scene, Rng&, size_t step)
+{
+    auto* scroll = static_cast<DxUi::ScrollPanel*>(scene.slots[kFirst]);
+    auto* button = static_cast<DxUi::Button*>(scene.slots[kSecond]);
+    auto* label  = static_cast<DxUi::Label*>(scene.slots[kThird]);
+    switch (step)
+    {
+        case 1u:
+            NoteStep("scale the ScrollPanel 1.5 about its centre");
+            scroll->SetRenderTransform(D2D1::Matrix3x2F::Scale(1.5f, 1.5f));
+            return;
+        case 2u:
+            NoteStep("scroll it by 60");
+            scroll->SetScrollOffset(60.0f);
+            return;
+        case 3u:
+            NoteStep("the scrolled content changes (its region is mapped through the offset and the scale)");
+            button->SetText(L"Changed while scrolled");
+            label->SetText(L"Below, changed");
+            return;
+        case 4u:
+            NoteStep("scroll it by 130");
+            scroll->SetScrollOffset(130.0f);
+            return;
+        case 5u:
+            NoteStep("the content changes again");
+            button->SetText(L"Again");
+            return;
+        default:
+            NoteStep("scale 0.75");
+            scroll->SetRenderTransform(D2D1::Matrix3x2F::Scale(0.75f, 0.75f));
+            label->SetText(L"Scaled down");
+            return;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> ScaledScrollScript()
+{
+    return {"render-effects-scaled-scroll", kFocusedSeeds, 6u, &BuildScaledScroll<Scene>, &StepScaledScroll<Scene>};
+}
+
+// Review M3: a stated control (a Button) sliding in from off the view, and one whose clip opens from empty. Held while unseen,
+// they would show nothing until they land; the fresh scene, which holds nothing, shows every frame of the motion.
+template <typename Scene> void BuildSlideIn(Scene& scene)
+{
+    std::unique_ptr<DxUi::Panel> root = BeginFocusedScene(scene);
+    auto* slide                       = root->AddChild<DxUi::Button>(L"Slides in");
+    auto* reveal                      = root->AddChild<DxUi::Button>(L"Clip opens");
+    slide->SetBounds(D2D1::RectF(40.0f, 40.0f, 240.0f, 80.0f));
+    reveal->SetBounds(D2D1::RectF(40.0f, 120.0f, 240.0f, 160.0f));
+    scene.slots[kFirst]  = slide;
+    scene.slots[kSecond] = reveal;
+    scene.SetRoot(std::move(root));
+}
+template <typename Scene> void StepSlideIn(Scene& scene, Rng&, size_t step)
+{
+    auto* slide  = scene.slots[kFirst];
+    auto* reveal = scene.slots[kSecond];
+    switch (step)
+    {
+        case 1u:
+            NoteStep("off the view and clipped empty, at once");
+            slide->SetRenderTransform(D2D1::Matrix3x2F::Translation(-700.0f, 0.0f));
+            reveal->SetClip(D2D1::RectF(0.0f, 0.0f, 0.0f, 40.0f));
+            return;
+        case 2u:
+            NoteStep("slide in and open the clip, animated");
+            slide->SetRenderTransform(D2D1::Matrix3x2F::Identity(), DxUi::PropertyMotion::SpringSpatial);
+            reveal->SetClip(D2D1::RectF(0.0f, 0.0f, 200.0f, 40.0f), DxUi::PropertyMotion::SpringControl);
+            scene.Advance(16u);
+            return;
+        case 6u:
+            NoteStep("both land");
+            scene.Advance(900u);
+            return;
+        default:
+            NoteStep("the motion in flight");
+            scene.Advance(24u);
+            return;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> SlideInScript()
+{
+    return {"render-effects-slide-in", kFocusedSeeds, 6u, &BuildSlideIn<Scene>, &StepSlideIn<Scene>};
+}
+
+// Review M4: a card turning while its child slides, both moving at once; `childFirst` makes the child's request (its
+// assignment) come before the card's, so the child ticks first in every frame, or the reverse.
+template <typename Scene> void BuildNested(Scene& scene)
+{
+    std::unique_ptr<DxUi::Panel> root = BeginFocusedScene(scene);
+    auto* card                        = root->AddChild<DxUi::CardPanel>();
+    auto* child                       = card->AddChild<DxUi::Button>(L"Nested child");
+    auto* beside                      = root->AddChild<DxUi::Label>(L"Beside");
+    card->SetBounds(D2D1::RectF(160.0f, 120.0f, 420.0f, 300.0f));
+    child->SetBounds(D2D1::RectF(340.0f, 140.0f, 410.0f, 160.0f));
+    beside->SetBounds(D2D1::RectF(40.0f, 400.0f, 200.0f, 424.0f));
+    scene.slots[kFirst]  = card;
+    scene.slots[kSecond] = child;
+    scene.slots[kThird]  = beside;
+    scene.SetRoot(std::move(root));
+}
+template <bool childFirst, typename Scene> void StepNested(Scene& scene, Rng&, size_t step)
+{
+    auto* card      = scene.slots[kFirst];
+    auto* child     = scene.slots[kSecond];
+    using Motion    = DxUi::PropertyMotion;
+    const auto both = [&](const D2D1_MATRIX_3X2_F& cardTo, const D2D1_MATRIX_3X2_F& childTo)
+    {
+        if constexpr (childFirst)
+        {
+            child->SetRenderTransform(childTo, Motion::SpringSpatial);
+            card->SetRenderTransform(cardTo, Motion::SpringSpatial);
+        }
+        else
+        {
+            card->SetRenderTransform(cardTo, Motion::SpringSpatial);
+            child->SetRenderTransform(childTo, Motion::SpringSpatial);
+        }
+    };
+    switch (step)
+    {
+        case 1u:
+            NoteStep("the child stands out to the right of its card, at once");
+            child->SetRenderTransform(D2D1::Matrix3x2F::Translation(220.0f, 0.0f));
+            return;
+        case 2u:
+            // The child moves back toward the card while the card moves up: the pixels on screen (the card's old place applied
+            // to the child's old place) lie outside both the card's old subtree box (which holds the child's new place) and
+            // the child's old box under the card's new place.
+            NoteStep(childFirst ? "the child slides back, then the card rises (child ticks first)"
+                                : "the card rises, then the child slides back (card ticks first)");
+            both(D2D1::Matrix3x2F::Translation(0.0f, -100.0f), D2D1::Matrix3x2F::Identity());
+            scene.Advance(16u);
+            return;
+        case 6u:
+            NoteStep("both move again, the card turning, retargeted in flight");
+            both(D2D1::Matrix3x2F::Rotation(-15.0f) * D2D1::Matrix3x2F::Translation(0.0f, 100.0f), D2D1::Matrix3x2F::Translation(220.0f, 0.0f));
+            scene.Advance(16u);
+            return;
+        case 9u:
+            NoteStep("both land");
+            scene.Advance(900u);
+            return;
+        default:
+            NoteStep("nested motion in flight");
+            scene.Advance(60u);
+            return;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> NestedChildFirstScript()
+{
+    return {"render-effects-nested-child-first", kFocusedSeeds, 9u, &BuildNested<Scene>, &StepNested<true, Scene>};
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> NestedParentFirstScript()
+{
+    return {"render-effects-nested-parent-first", kFocusedSeeds, 9u, &BuildNested<Scene>, &StepNested<false, Scene>};
+}
+
+// Review M5: a clipped card holding a PopupLayer whose content lies outside the clip. The overlay pass draws that content
+// unclipped, at full opacity, under the card's transform: when the transform changes, its old and new pixels repaint, also
+// while the card is at opacity 0.
+template <typename Scene> void BuildOverlayUnderClip(Scene& scene)
+{
+    std::unique_ptr<DxUi::Panel> root = BeginFocusedScene(scene);
+    auto* card                        = root->AddChild<DxUi::CardPanel>();
+    auto* layer                       = card->AddChild<DxUi::PopupLayer>();
+    auto* inner                       = layer->AddChild<DxUi::Button>(L"Overlay outside the clip");
+    card->SetBounds(D2D1::RectF(40.0f, 60.0f, 220.0f, 220.0f));
+    layer->SetBounds(D2D1::RectF(240.0f, 80.0f, 460.0f, 130.0f));
+    inner->SetBounds(D2D1::RectF(240.0f, 80.0f, 460.0f, 130.0f));
+    card->SetClip(D2D1::RectF(0.0f, 0.0f, 120.0f, 120.0f));
+    scene.slots[kFirst]  = card;
+    scene.slots[kSecond] = inner;
+    scene.SetRoot(std::move(root));
+}
+template <typename Scene> void StepOverlayUnderClip(Scene& scene, Rng&, size_t step)
+{
+    auto* card = scene.slots[kFirst];
+    switch (step)
+    {
+        case 1u:
+            NoteStep("move the clipped card down at once (its overlay content too)");
+            card->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 120.0f));
+            return;
+        case 2u:
+            NoteStep("move it right, animated");
+            card->SetRenderTransform(D2D1::Matrix3x2F::Translation(60.0f, 40.0f), DxUi::PropertyMotion::SpringControl);
+            scene.Advance(16u);
+            return;
+        case 3u:
+            NoteStep("in flight");
+            scene.Advance(30u);
+            return;
+        case 4u:
+            NoteStep("the card at opacity 0 (its overlay content still shows)");
+            scene.Advance(900u);
+            card->SetOpacity(0.0f);
+            return;
+        case 5u:
+            NoteStep("the transparent card moves");
+            card->SetRenderTransform(D2D1::Matrix3x2F::Translation(-20.0f, 200.0f));
+            return;
+        case 6u:
+            NoteStep("the clip narrows to nothing, the card moves back");
+            card->SetOpacity(1.0f);
+            card->SetClip(D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f));
+            card->SetRenderTransform(D2D1::Matrix3x2F::Identity());
+            return;
+        default:
+            NoteStep("the clip cleared");
+            card->ClearClip();
+            return;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> OverlayUnderClipScript()
+{
+    return {"render-effects-overlay-under-clip", kFocusedSeeds, 7u, &BuildOverlayUnderClip<Scene>, &StepOverlayUnderClip<Scene>};
+}
+
+// Review question (a): the clock moves between the tick that built the region and the frame that paints (an embedded
+// application's clock read by the preparation, a native frame painted outside a wake). The paint draws the effects the
+// region was built for, wherever the clock has gone.
+template <typename Scene> void BuildClockMoves(Scene& scene)
+{
+    std::unique_ptr<DxUi::Panel> root = BeginFocusedScene(scene);
+    auto* slide                       = root->AddChild<DxUi::Button>(L"Moving");
+    auto* neighbor                    = root->AddChild<DxUi::Button>(L"Neighbor");
+    slide->SetBounds(D2D1::RectF(40.0f, 200.0f, 200.0f, 240.0f));
+    neighbor->SetBounds(D2D1::RectF(240.0f, 320.0f, 400.0f, 360.0f));
+    scene.slots[kFirst]  = slide;
+    scene.slots[kSecond] = neighbor;
+    scene.SetRoot(std::move(root));
+}
+template <typename Scene> void StepClockMoves(Scene& scene, Rng&, size_t step)
+{
+    auto* slide    = scene.slots[kFirst];
+    auto* neighbor = static_cast<DxUi::Button*>(scene.slots[kSecond]);
+    switch (step)
+    {
+        case 1u:
+            NoteStep("slide and fade, animated, one tick");
+            slide->SetRenderTransform(D2D1::Matrix3x2F::Translation(400.0f, 60.0f) * D2D1::Matrix3x2F::Rotation(10.0f), DxUi::PropertyMotion::SpringSpatial);
+            slide->SetOpacity(0.3f, DxUi::PropertyMotion::CurveFade);
+            scene.Advance(16u);
+            return;
+        case 2u:
+        case 4u:
+            NoteStep("the clock moves 40 ms; the frame paints with no tick");
+            scene.MoveClockWithoutTick(40u);
+            return;
+        case 5u:
+            NoteStep("the clock moves 30 ms; a neighbour repaints, with no tick");
+            scene.MoveClockWithoutTick(30u);
+            neighbor->SetText(L"Neighbor changed");
+            return;
+        default:
+            NoteStep("one tick");
+            scene.Advance(16u);
+            return;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> ClockMovesScript()
+{
+    return {"render-effects-clock-moves", kFocusedSeeds, 7u, &BuildClockMoves<Scene>, &StepClockMoves<Scene>};
 }
 } // namespace RenderEffectsScript
