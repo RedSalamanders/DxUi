@@ -12293,8 +12293,8 @@ void ScrollPanel::Paint(ControlHost& host) const
     PaintExtentAccess::IntersectClip(host, oldTransform, viewport);
 
     // Apply scroll transform
-    auto scrollTransform = oldTransform;
-    scrollTransform._32 -= _scrollOffsetDip;
+    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
+    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
     dc->SetTransform(scrollTransform);
     auto restoreDrawingState = wil::scope_exit([dc, oldTransform, pushClip]
     {
@@ -12336,8 +12336,8 @@ void ScrollPanel::PaintOverlay(ControlHost& host) const
 
     D2D1_MATRIX_3X2_F oldTransform;
     dc->GetTransform(&oldTransform);
-    auto scrollTransform = oldTransform;
-    scrollTransform._32 -= _scrollOffsetDip;
+    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
+    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
     dc->SetTransform(scrollTransform);
     const auto restoreDrawingState = wil::scope_exit([dc, oldTransform] { dc->SetTransform(oldTransform); });
 
