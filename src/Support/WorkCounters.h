@@ -156,6 +156,7 @@
     X(lists, gridCollectOrderedGroups)  /* Grid collections of the model's groups (every GetGroup, sorted and sanitized). */                                   \
     X(lists, gridColumnDescRebuilds)    /* Grid column-description cache fills: one GetColumn per column. */                                                   \
     X(lists, gridGetColumnCalls)        /* IGridModel::GetColumn calls a Grid made, those of the cache fills included. */                                      \
+    X(lists, gridGroupWalks)            /* Grid walks over every ordered group for its scroll extent or an offset's row boundary (W5.7 review L9). */          \
     X(lists, gridGroupLayoutRebuilds)   /* Grid group-layout cache fills: one collection and its collapsed-row prefix. */                                      \
     X(lists, gridSelectionCopies)       /* Copies of a Grid's whole ordered selection (Ctrl+C, a Ctrl+Shift range, data-path verification). */                 \
     X(lists, treeExpansionRecordCopies) /* Tree row records copied to start an expand or collapse animation (copy, not the model's read). */                   \

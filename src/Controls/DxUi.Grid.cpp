@@ -1633,6 +1633,7 @@ std::span<const GridGroupDesc> Grid::ResolveOrderedGroups() const
 
     ++Detail::Work().lists.gridGroupLayoutRebuilds;
     cache.valid                       = false;
+    cache.alignedExtentValid          = false;
     std::vector<GridGroupDesc> groups = CollectOrderedGroups(model, &guard);
     if (! guard.IsCurrent())
     {
@@ -8368,6 +8369,8 @@ double Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const n
     }
     else
     {
+        if (! groups.empty())
+            ++Detail::Work().lists.gridGroupWalks;
         for (const GridGroupDesc& group : groups)
         {
             if (group.collapsed)
@@ -8448,6 +8451,15 @@ double Grid::AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip,
     {
         return 0.0;
     }
+    // W5.7 review L9: the cached group layout keeps the answer for its groups, so a fling or pan frame walks no group.
+    GroupLayoutCache& layout = _groupLayoutCache;
+    const bool memo          = IsCachedGroupLayout(groups) && layout.rowCount == rowCount;
+    const bool remembered    = memo && layout.alignedExtentValid && layout.alignedFromRawDip == rawExtentDip && layout.alignedRowHeightDip == _rowHeightDip &&
+                            layout.alignedHeaderDip == _groupHeaderHeightDip;
+    if (remembered && ! VerifyingDataPaths())
+    {
+        return layout.alignedExtentDip;
+    }
     double sectionTopDip    = 0.0;
     size_t nextUngroupedRow = 0u;
     std::optional<double> nextBoundaryDip;
@@ -8480,6 +8492,8 @@ double Grid::AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip,
         sectionTopDip += static_cast<double>(rowCountInSection) * safeRowHeightDip;
     };
 
+    if (! groups.empty())
+        ++Detail::Work().lists.gridGroupWalks;
     for (const GridGroupDesc& group : groups)
     {
         if (group.startRowIndex > nextUngroupedRow)
@@ -8506,7 +8520,20 @@ double Grid::AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip,
         consumeRows(rowCount - nextUngroupedRow);
     }
 
-    return nextBoundaryDip.value_or(rawExtentDip);
+    const double aligned = nextBoundaryDip.value_or(rawExtentDip);
+    if (remembered && aligned != layout.alignedExtentDip)
+    {
+        ReportDataPathMismatch(L"the remembered scroll extent differs from the groups' extent");
+    }
+    if (memo)
+    {
+        layout.alignedFromRawDip   = rawExtentDip;
+        layout.alignedExtentDip    = aligned;
+        layout.alignedRowHeightDip = _rowHeightDip;
+        layout.alignedHeaderDip    = _groupHeaderHeightDip;
+        layout.alignedExtentValid  = true;
+    }
+    return aligned;
 }
 
 double Grid::NormalizeVerticalScrollOffset(double offsetDip, std::span<const GridGroupDesc> groups) const noexcept
@@ -8555,6 +8582,8 @@ double Grid::NormalizeVerticalScrollOffset(double offsetDip, std::span<const Gri
         sectionTopDip += static_cast<double>(rowCountInSection) * safeRowHeightDip;
     };
 
+    if (! groups.empty())
+        ++Detail::Work().lists.gridGroupWalks;
     for (const GridGroupDesc& group : groups)
     {
         if (group.startRowIndex > nextUngroupedRow)

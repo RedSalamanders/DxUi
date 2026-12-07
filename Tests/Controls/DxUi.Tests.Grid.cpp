@@ -2928,6 +2928,90 @@ void TestGridPanTakeoverDropsHoverAndTooltip()
     host.ReleaseMouseCapture();
 }
 
+// W5.7 review L9: a fling frame on a grouped grid of 10,000 groups walks no group. The scroll extent (aligned to a visible
+// item's boundary) depends only on the groups, the rows, the row and header heights and the viewport, so it is computed once
+// and kept until one of those changes; a frame then costs the same with ten groups or ten thousand.
+void TestGroupedGridFlingFrameWalksNoGroup()
+{
+    DxUi::WindowHost host;
+    GroupedGridModel model{30'000u};
+    std::vector<GroupedGridModel::Group> groups;
+    groups.reserve(10'000u);
+    for (size_t group = 0u; group < 10'000u; ++group)
+        groups.push_back({.stableId = 1'000u + group, .title = L"Group", .startRowIndex = group * 3u, .rowCount = 3u, .collapsed = (group % 7u) == 3u});
+    model.SetGroups(std::move(groups));
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    grid->SetRowHeightDip(24.0f);
+    grid->SetHeaderHeightDip(32.0f);
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 272.0f));
+    EnableMotionForTest(host);
+    uint64_t tickMs = 1'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
+
+    // A 1000 DIP/s upward release, as in TestGridTouchFlingDecaysAndRestsWithoutFrames.
+    float y               = 250.0f;
+    const uint64_t baseUs = tickMs * 1'000u;
+    SetTestContact(host, DxUi::PointerDevice::Touch, 4u, baseUs);
+    static_cast<void>(grid->OnMouseDown(host, D2D1::Point2F(20.0f, y), false, 0u));
+    host.CaptureMouse(grid);
+    for (uint64_t sample = 1u; sample <= 12u; ++sample)
+    {
+        y -= 8.0f;
+        tickMs += 8u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        SetTestContact(host, DxUi::PointerDevice::Touch, 4u, baseUs + (sample * 8'000u));
+        static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(20.0f, y), 0u));
+    }
+    static_cast<void>(grid->OnMouseUp(host, D2D1::Point2F(20.0f, y), false, 0u));
+    host.ReleaseMouseCapture();
+    const double atLift = GridOffsetDip(*grid);
+
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The suite verifies every cached path against its uncached computation (a whole walk and group collection each): the
+    // frames are measured as an application runs them, without it.
+    const DxUi::Grid::DataPathVerification verification = DxUi::Grid::DebugGetDataPathVerification();
+    DxUi::Grid::DebugSetDataPathVerification(DxUi::Grid::DataPathVerification::Off);
+    const auto restoreVerification = wil::scope_exit([verification] { DxUi::Grid::DebugSetDataPathVerification(verification); });
+#endif
+    constexpr int kFrames = 20;
+    uint64_t walks        = 0u;
+    uint64_t rebuilds     = 0u;
+    double elapsedUs      = 0.0;
+    for (int frame = 0; frame < kFrames; ++frame)
+    {
+        tickMs += 16u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        const DxUi::Detail::WorkCounterScope work;
+        const auto started = std::chrono::steady_clock::now();
+        static_cast<void>(grid->Tick(host, tickMs));
+        elapsedUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+        walks += work.Delta().lists.gridGroupWalks;
+        rebuilds += work.Delta().lists.gridGroupLayoutRebuilds + work.Delta().lists.gridCollectOrderedGroups;
+    }
+    std::cout << std::format("W5.7 L9 grouped fling (10,000 groups): {:.2f} group walks, {:.2f} group collections and {:.1f} us per Grid::Tick frame over {} frames\n",
+                             static_cast<double>(walks) / kFrames,
+                             static_cast<double>(rebuilds) / kFrames,
+                             elapsedUs / kFrames,
+                             kFrames);
+    Require(GridOffsetDip(*grid) > atLift + 100.0, "the grid flings on over the measured frames");
+    Require(walks == 0u, std::format("W5.7 review L9: a fling frame walks no group ({} walks over {} frames)", walks, kFrames).c_str());
+
+    // What the extent depends on still reaches it: collapsing every group shortens it at once.
+    model.SetGroups({{.stableId = 1u, .title = L"All", .startRowIndex = 0u, .rowCount = 30'000u, .collapsed = true}});
+    grid->NotifyDataChanged();
+    static_cast<void>(grid->Tick(host, tickMs + 60'000u));
+    Require(GridOffsetDip(*grid) == 0.0, "a model change that leaves nothing to scroll lands the grid at its top");
+}
+
 // W5.7 review M7: what the application reads of a grid (its visible-work metrics) stays inside the range while a pan shows
 // an overscroll; only the picture is displaced (row 0 is drawn below the header).
 void TestGridReportsNoOverscroll()
@@ -6166,6 +6250,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridDetachedMidPanTakesTheNextPress);
     DXUI_RUN_TEST(TestGridKeepsTheRowAtAFarBoundary);
     DXUI_RUN_TEST(TestGridSidewaysSwipeIsNoTap);
+    DXUI_RUN_TEST(TestGroupedGridFlingFrameWalksNoGroup);
     DXUI_RUN_TEST(TestGridReportsNoOverscroll);
     DXUI_RUN_TEST(TestGridPanTakeoverDropsHoverAndTooltip);
     DXUI_RUN_TEST(TestGridVisibleWorkMetricsKeepTheirOrder);

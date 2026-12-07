@@ -6692,6 +6692,13 @@ private:
         size_t modelGroupCount = 0u;
         uint64_t revision      = 0u;
         bool valid             = false;
+        // The scroll extent aligned to a visible item's boundary for these groups (W5.7 review L9: a fling frame walks no
+        // group), keyed on what else it reads: the raw extent (the body and the viewport) and the row and header heights.
+        double alignedFromRawDip   = 0.0;
+        double alignedExtentDip    = 0.0;
+        float alignedRowHeightDip  = 0.0f;
+        float alignedHeaderDip     = 0.0f;
+        bool alignedExtentValid    = false;
     };
     struct ColumnDescCache
     {
