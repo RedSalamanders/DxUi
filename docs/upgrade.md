@@ -256,7 +256,8 @@ in its client area, so Windows no longer promotes those contacts to mouse messag
 window procedure watched the promoted `WM_LBUTTONDOWN` of a touch after `HandleMessage` left it unhandled no longer
 sees it; read `WM_POINTER*` in your window procedure before you forward it. Windows' press-and-hold right click is replaced by the host's own
 long press: a touch that stays within 8 DIP and lifts at least 800 ms after its press clicks the secondary button when it
-lifts (nothing happens while it is held); a pen's long press is no right click; the mouse, the touchpad, menu popups and non-client pointer messages are unchanged.
+lifts (nothing happens while it is held), except on a control whose press is a held gesture (a `Slider`, a `Splitter`,
+a scrollbar thumb), where the lift is an ordinary release; a pen's long press is no right click; the mouse, the touchpad, menu popups and non-client pointer messages are unchanged.
 `ControlHost` gains data members, so rebuild every module against the same headers and library.
 
 ## API 5

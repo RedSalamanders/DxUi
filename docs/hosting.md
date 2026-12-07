@@ -133,7 +133,9 @@ also set `pointer.id` to `GET_POINTERID_WPARAM(wParam)` and, for a pen, its pres
 tilt and barrel button: two contacts down at once then keep separate capture, `Cancel` or `Leave` with an id ends that
 contact only, a `Cancel` naming no contact leaves a second contact's gesture alone, and a touch while your pen is in range
 is rejected (see [touch and pen contacts](../Specs/UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)). Pointer id 0
-names no contact: it is never tracked and acts as the mouse. The embedded host has no long press.
+names no contact: it is never tracked and acts as the mouse. The host tracks at most 10 contacts at once; an event of a
+contact it does not track (one beyond the 10, one whose `Down` it never received, one a `Cancel` ended) reaches no
+control and `DispatchPointer` returns false for it. The embedded host has no long press.
 A native window host does this itself: it handles `WM_POINTER*` for touch and pen in its client area, so Windows promotes
 none of them to mouse messages, and turns a touch held still for 800 ms into a right click when it lifts. Pass MiddleDown/MiddleUp too: the release reaches the control
 (`OnMouseMiddleUp`), and a captured primary drag that the control let a middle press join keeps its capture until the
