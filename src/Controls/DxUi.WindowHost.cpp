@@ -835,6 +835,12 @@ bool IsThreadWindowHost(HWND hwnd) noexcept
     return hwnd && FindThreadWindowHost(hwnd) != nullptr;
 }
 
+uint32_t MenuLoopOpeningContact(HWND ownerHwnd) noexcept
+{
+    ControlHost* const host = ownerHwnd ? FindThreadWindowHost(ownerHwnd) : nullptr;
+    return host ? PointerContactAccess::DispatchedContactId(*host) : 0u;
+}
+
 std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept
 {
     ControlHost* const host = FindThreadWindowHost(hwnd);

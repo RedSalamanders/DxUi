@@ -2171,6 +2171,9 @@ struct AssignAccess
 std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept;
 // Whether `hwnd` is the window of a DxUi window host on this thread.
 [[nodiscard]] bool IsThreadWindowHost(HWND hwnd) noexcept;
+// The touch or pen contact whose press handler opens a DxUi menu on `ownerHwnd` (the contact the owner's host is
+// dispatching now), or 0 (the mouse, the keyboard, or no host of this thread).
+[[nodiscard]] uint32_t MenuLoopOpeningContact(HWND ownerHwnd) noexcept;
 #if DXUI_ENABLE_DIAGNOSTICS
 // Tests only (W5.8): queues `message` and posts the replay message (WndMsg::MenuLoopDebugReplay) to `message.hwnd`. A DxUi
 // menu's modal loop that retrieves a replay message handles the oldest queued message instead, as if it had retrieved it:

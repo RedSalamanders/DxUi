@@ -182,6 +182,12 @@ struct PointerContactAccess
         return false;
     }
 
+    // The contact whose event the host is dispatching now (0: none, or the mouse's).
+    [[nodiscard]] static uint32_t DispatchedContactId(const ControlHost& host) noexcept
+    {
+        return host._pointerContacts ? host._pointerContacts->dispatched.id : 0u;
+    }
+
     enum class MouseInput : uint8_t
     {
         Move,

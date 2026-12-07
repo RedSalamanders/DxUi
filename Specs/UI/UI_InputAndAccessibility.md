@@ -1232,8 +1232,11 @@ these rules. A mouse message that Windows did promote (from another window's con
 While a DxUi menu runs its modal loop, a touch or pen contact on any window of the thread but a menu popup goes through
 the menu's router as the mouse would and is eaten, never reaching the controls behind the open menu: its press as the
 button press (outside every popup it dismisses the menu), its moves in contact as moves, and its lift as the release of
-the button its press decided. The lift of a contact the window's host tracks as pressed (a pen's barrel press whose
-handler opened the menu) is handed to that host silently, so the press takes no capture after the loop; a contact that
+the button its press decided. Only the lift of the contact whose press opened the menu (the contact its owner's host was
+dispatching when the menu opened), or of a contact whose press the loop routed, is such a release and may be the ignored
+initial release; another contact that was already down when the menu opened only ends its own gesture at its lift. The
+lift of a contact the window's host tracks as pressed (a pen's barrel press whose handler opened the menu) is handed to
+that host silently, so the press takes no capture after the loop; a contact that
 already held a gesture ends it as a capture loss. A hovering pen's messages during the loop are eaten (no hover, no
 tooltip behind the menu). The rest of a contact whose press the loop ate reaches the host as a contact whose press it
 never saw. On a window of the thread that no DxUi host serves (an embedding application's window, a foreign child

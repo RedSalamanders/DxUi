@@ -2703,6 +2703,89 @@ void TestContextMenuContactEndReachesAForeignWindow()
             "W5.8 review 4 M3: the contact's lift and leave reach the foreign window's procedure while the menu runs");
 }
 
+// W5.8 review 4, L3: only the lift of the contact whose press opened the menu may use up the menu's "ignore the initial left
+// release": another finger that was down before the menu opened and lifts first ends its own gesture only, is not routed as a
+// release, and leaves the opening finger's lift over a row ignored. Needs the interactive desktop.
+void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
+{
+    using namespace DxUi;
+    using namespace PointerContactsTest;
+
+    AttachedHostWindow ownerWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for two contacts lifting inside the menu loop");
+        return;
+    }
+    auto& host = ownerWindow.Host();
+    ContactLog upperLog;
+    ContactLog lowerLog;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<ContactProbe>(upperLog)->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 120.0f));
+    auto* const lower = root->AddChild<ContactProbe>(lowerLog);
+    lower->SetBounds(D2D1::RectF(0.0f, 130.0f, 420.0f, 260.0f));
+    host.SetRoot(std::move(root));
+    ownerWindow.PumpMessages();
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Initial One", .enabled = true, .commandId = 4191},
+        {.text = L"Initial Two", .enabled = true, .commandId = 4192},
+    };
+    const POINT lowerPoint = host.DipPointToScreenPoint(D2D1::Point2F(40.0f, 200.0f));
+    const POINT upperPoint = host.DipPointToScreenPoint(D2D1::Point2F(40.0f, 40.0f));
+    const auto deliver     = [&](UINT message, UINT32 id, POINT point)
+    {
+        static_cast<void>(DeliverPointerMessageForTest(
+            ownerWindow.Hwnd(), message, MAKEWPARAM(static_cast<WORD>(id), 0u), MAKELPARAM(static_cast<short>(point.x), static_cast<short>(point.y))));
+    };
+    FakePointers fake;
+    const auto clearReplay = wil::scope_exit([]() noexcept { DebugClearMenuLoopMessagesForTest(); });
+    fake.Touch(2u, lowerPoint, kTouchDown);
+    deliver(WM_POINTERDOWN, 2u, lowerPoint);
+    Require(host.GetCapturedControl() == lower, "a first finger holds the lower control as the primary contact");
+    std::optional<int> result;
+    std::string driverFailure;
+    upperLog.onDown = [&](ControlHost&)
+    {
+        upperLog.onDown = nullptr;
+        std::thread driver([&]
+        {
+            const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+            const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+            const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Initial One");
+            RECT popupRect{};
+            if (! popupHwnd || GetWindowRect(popupHwnd, &popupRect) == FALSE)
+            {
+                driverFailure = "the second finger's press handler opens the menu";
+                return;
+            }
+            fake.Touch(2u, lowerPoint, kTouchUp);
+            const POINT overRow{(popupRect.left + popupRect.right) / 2, (popupRect.top + popupRect.bottom) / 2};
+            fake.Touch(1u, overRow, kTouchUp);
+            if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 2u, lowerPoint) ||
+                ! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 1u, overRow))
+            {
+                driverFailure = "the two lifts are queued for the menu loop";
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        });
+        ContextMenuSessionCallbacks callbacks{};
+        callbacks.ignoreInitialLeftButtonUp = true;
+        result                              = ContextMenu::Show(ownerWindow.Hwnd(), upperPoint, items, host.GetTheme(), callbacks);
+        driver.join();
+    };
+    fake.Touch(1u, upperPoint, kTouchDown);
+    deliver(WM_POINTERDOWN, 1u, upperPoint);
+    ownerWindow.PumpMessages();
+
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(upperLog.down == 1u, "the second finger's press reached the upper control and opened the menu");
+    Require(! result.has_value(), "W5.8 review 4 L3: the opening finger's lift over a row is the ignored initial release, whichever finger lifted first");
+    Require(lowerLog.up == 0u && lowerLog.captureLost == 1u && PointerContactAccess::TrackedContacts(host) == 0u,
+            "W5.8 review 4 L3: the first finger's lift ended its own gesture only, as a capture loss");
+}
+
 void TestSplitButtonContextMenuSentMouseMessagesHoverAndInvokeImmediately()
 {
     using namespace DxUi;
@@ -13269,6 +13352,7 @@ void RunMenuTests()
     runTest("TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop", TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop);
     runTest("TestContextMenuTouchPressOnAnotherWindowDismisses", TestContextMenuTouchPressOnAnotherWindowDismisses);
     runTest("TestContextMenuContactEndReachesAForeignWindow", TestContextMenuContactEndReachesAForeignWindow);
+    runTest("TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease", TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.

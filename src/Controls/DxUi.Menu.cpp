@@ -1371,7 +1371,11 @@ struct MenuController
     bool ignoreInitialRightButtonUp = false;
     bool leftButtonDownInPopup      = false;
     bool rightButtonDownInPopup     = false;
-    bool cursorChosen               = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
+    // W5.8: the touch or pen contacts whose lift the modal loop routes as a button release: the one whose press opened the
+    // menu, and the latest one the loop routed a press for. Any other contact's lift only ends its own gesture.
+    uint32_t openingContactId = 0u;
+    uint32_t loopContactId    = 0u;
+    bool cursorChosen = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
     std::optional<POINT> cursorForwardPoint;
     std::optional<POINT> lastPointerScreenPoint;
     std::optional<POINT> lastRootSwitchPointerScreenPoint;
@@ -5870,6 +5874,8 @@ void RunMenuModalLoop(MenuController& controller)
     controller.ignoreInitialRightButtonUp = controller.sessionCallbacks.ignoreInitialRightButtonUp || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     controller.leftButtonDownInPopup      = false;
     controller.rightButtonDownInPopup     = false;
+    controller.openingContactId           = MenuLoopOpeningContact(controller.ownerHwnd);
+    controller.loopContactId              = 0u;
     DXUI_MENU_TRACE(L"DxUi::MenuTrace Popup loop-initial-up-filter left={} right={} asyncLeft={} asyncRight={}",
                     controller.ignoreInitialLeftButtonUp ? L"true" : L"false",
                     controller.ignoreInitialRightButtonUp ? L"true" : L"false",
@@ -6123,6 +6129,18 @@ void RunMenuModalLoop(MenuController& controller)
                         DispatchMessageW(&msg);
                     continue;
                 }
+                // W5.8 review 4: only the lift of the contact whose press opened the menu, or of one whose press this loop
+                // routed, is a button release here (it may use up the ignored initial release). Another contact that was down
+                // before the menu opened ends its own gesture at its lift and is not routed.
+                if (msg.message == WM_POINTERUP && pointerId != controller.openingContactId && pointerId != controller.loopContactId)
+                {
+                    static_cast<void>(TakeMenuLoopContactLift(msg.hwnd, pointerId));
+                    if (foreignWindow && IsWindow(msg.hwnd) != FALSE)
+                        DispatchMessageW(&msg);
+                    continue;
+                }
+                if (msg.message == WM_POINTERDOWN)
+                    controller.loopContactId = pointerId;
                 bool secondButton = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
                 if (msg.message == WM_POINTERUP)
                     secondButton = TakeMenuLoopContactLift(msg.hwnd, pointerId).value_or(secondButton);
