@@ -18,7 +18,8 @@
 //   rubber band is invertible the raw position is recovered from any displayed overscroll, so a pan that begins during a
 //   bounce continues from it and a reversal moves the content at once (no dead travel).
 // - Fling: EndPan fits the release velocity (least squares over the samples of the last kScrollVelocityWindowUs, at most
-//   kScrollVelocitySamples, the release instant included) and decays it exponentially with kScrollFlingTimeConstantSeconds
+//   kScrollVelocitySamples, the release instant included; none after a hold of kScrollFlingHoldUs before the release) and
+//   decays it exponentially with kScrollFlingTimeConstantSeconds
 //   until its speed falls to kScrollFlingStopVelocity. A fling that reaches an edge ends there; with the rubber band it
 //   bounces: a SpringSpatial motion from the edge, launched with the speed the fling had there, back to the edge.
 // - Bounce: a release while overscrolled springs back to the edge with SpringSpatial.
@@ -52,6 +53,8 @@ inline constexpr double kScrollRubberBandCoefficient = 0.55;
 // The release velocity's window and sample count.
 inline constexpr uint64_t kScrollVelocityWindowUs = 100'000u;
 inline constexpr size_t kScrollVelocitySamples    = 8u;
+// A contact that stood still this long before it lifts was held: the release flings nothing, whatever moved before it.
+inline constexpr uint64_t kScrollFlingHoldUs = 45'000u;
 
 // Whether a wheel delta is a fraction of a notch: a precision touchpad or a high-resolution wheel, which scrolls pixel-exact
 // and at once. A whole multiple of WHEEL_DELTA is a notch (or several), which the spring animates.
@@ -244,15 +247,13 @@ struct ScrollPan final
     }
 };
 
-// A scroller's scrolling feel, allocated on its first wheel notch or contact: the motion of each axis, the offsets the
-// motion last wrote (an offset the scroller finds different was moved by something else: keys, a thumb, the application,
-// which stops the motion), and the pan.
+// A scroller's scrolling feel, allocated on its first wheel notch or contact: the vertical axis's motion (the only axis that
+// scrolls with feel), the offset the motion last wrote (an offset the scroller finds different was moved by something
+// else: keys, a thumb, the application, which stops the motion), and the pan.
 struct ScrollFeel final
 {
     ScrollAxisMotion vertical;
-    ScrollAxisMotion horizontal;
-    double verticalDrawn   = 0.0;
-    double horizontalDrawn = 0.0;
+    double verticalDrawn = 0.0;
     ScrollPan pan;
 };
 

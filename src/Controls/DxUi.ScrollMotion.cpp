@@ -464,7 +464,23 @@ void ScrollAxisMotion::EndPan(uint64_t releaseUs, uint64_t nowUs, const MotionPo
         raws[count]  = _sampleRaw[index];
         ++count;
     }
-    _releaseVelocity   = LeastSquaresVelocity(times.data(), raws.data(), count);
+    _releaseVelocity = LeastSquaresVelocity(times.data(), raws.data(), count);
+    // A contact held still before it lifts flings nothing: the fit above still sees the motion that ended the hold ago.
+    // The hold starts at the oldest sample of the run that ends at the release position.
+    if (_sampleCount != 0u)
+    {
+        const size_t newestIndex = (_sampleNext + kScrollVelocitySamples - 1u) % kScrollVelocitySamples;
+        uint64_t stillSinceUs    = _sampleUs[newestIndex];
+        for (size_t back = 1u; back < _sampleCount; ++back)
+        {
+            const size_t index = (_sampleNext + kScrollVelocitySamples - 1u - back) % kScrollVelocitySamples;
+            if (_sampleRaw[index] != _sampleRaw[newestIndex])
+                break;
+            stillSinceUs = _sampleUs[index];
+        }
+        if (_sampleUs[newestIndex] >= stillSinceUs + kScrollFlingHoldUs)
+            _releaseVelocity = 0.0;
+    }
     const double value = _value;
     if (value < 0.0 || value > _maximum)
     {

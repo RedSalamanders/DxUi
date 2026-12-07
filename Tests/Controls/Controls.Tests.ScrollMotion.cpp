@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <iostream>
 
 namespace
@@ -134,6 +135,22 @@ void TestScrollReleaseVelocityIsTheLeastSquaresSlope()
     const uint64_t last = PanSteady(stopped, Ms(0u), 10u, 30.0, true);
     stopped.EndPan(last + Ms(150u), Ms(10'000u), kAnimate, true, true);
     Require(stopped.ReleaseVelocity() == 0.0 && stopped.GetPhase() == Phase::Rest, "a contact that stood still lifts without a fling");
+
+    // W5.7 review L1: a hold of 60 ms (inside the 100 ms window, so the fit still sees the fast stretch) flings nothing.
+    ScrollAxisMotion held;
+    held.SetRange(100'000.0, 600.0);
+    held.Snap(5'000.0);
+    const uint64_t heldLast = PanSteady(held, Ms(0u), 10u, 30.0, true);
+    held.EndPan(heldLast + Ms(60u), Ms(10'000u), kAnimate, true, true);
+    Require(held.ReleaseVelocity() == 0.0 && held.GetPhase() == Phase::Rest,
+            std::format("W5.7 review L1: a contact held still 60 ms before it lifts flings nothing (velocity {:.1f})", held.ReleaseVelocity()).c_str());
+    // A lift right after the movement still flings.
+    ScrollAxisMotion quick;
+    quick.SetRange(100'000.0, 600.0);
+    quick.Snap(5'000.0);
+    const uint64_t quickLast = PanSteady(quick, Ms(0u), 10u, 30.0, true);
+    quick.EndPan(quickLast + Ms(8u), Ms(10'000u), kAnimate, true, true);
+    Require(quick.GetPhase() == Phase::Fling, "a lift 8 ms after the last move flings");
     std::cout << "PASS scroll release velocity is the least-squares slope (1264.2857 DIP/s)\n";
 }
 

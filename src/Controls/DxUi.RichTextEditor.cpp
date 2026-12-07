@@ -798,7 +798,8 @@ struct RichTextEditor::State
     float layoutWidth = 0;
     float scrollDip   = 0;
     // The wheel's spring along the vertical offset (W5.7, "Scrolling feel"); verticalDrawn is the offset it last wrote.
-    Detail::ScrollFeel scrollFeel;
+    // Allocated on the first wheel notch, as in every scroller: an editor never scrolled by the wheel holds none.
+    Detail::ScrollFeelPtr scrollFeel;
     // The ink the last Paint drew for the caret, or would draw while it is hidden (control coordinates); unknown until a Paint
     // computes it and after one that does not (W4.7).
     D2D1_RECT_F caretInkDip{};
@@ -6411,26 +6412,26 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     auto& state    = *_state;
     bool scrolling = false;
-    if (state.scrollFeel.vertical.IsMoving())
+    if (state.scrollFeel && state.scrollFeel->vertical.IsMoving())
     {
         // W5.7: the wheel's spring. An offset something else set (a key, the scroll bar, the application) stops it there.
         const auto info = GetScrollInfo();
         if (! info)
-            state.scrollFeel.vertical.Snap(state.scrollFeel.verticalDrawn);
+            state.scrollFeel->vertical.Snap(state.scrollFeel->verticalDrawn);
         else
         {
-            Detail::SyncScrollAxis(state.scrollFeel.vertical,
-                                   state.scrollFeel.verticalDrawn,
+            Detail::SyncScrollAxis(state.scrollFeel->vertical,
+                                   state.scrollFeel->verticalDrawn,
                                    static_cast<double>(info->offsetDip),
                                    static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
                                    static_cast<double>(info->viewportHeightDip));
             const uint64_t nowUs = nowTickMs * 1'000u;
-            state.scrollFeel.vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+            state.scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
             const auto lifetime = GetLifetimeToken();
             ApplyWheelScrollMotion(host, nowUs);
             if (lifetime.expired() || GetHost() != &host)
                 return false; // the scroll callback retired this control
-            scrolling = _state->scrollFeel.vertical.IsMoving();
+            scrolling = _state->scrollFeel && _state->scrollFeel->vertical.IsMoving();
         }
     }
     if (auto* autoScroll = std::get_if<State::MiddleAutoScrollGesture>(&state.pointerGesture); autoScroll && IsEnabled() && IsVisible())
@@ -6479,7 +6480,9 @@ void RichTextEditor::ApplyWheelScrollMotion(ControlHost& host, uint64_t nowUs) n
 {
     // The offset stays a float (UI_ControlsAndLayout.md, "RichTextEditor"); SetScrollOffsetDip notifies the application, which
     // may retire this editor: nothing of it is read after.
-    auto& feel          = _state->scrollFeel;
+    if (! _state->scrollFeel)
+        return;
+    auto& feel          = *_state->scrollFeel;
     const double value  = feel.vertical.Value(nowUs);
     const bool moving   = feel.vertical.IsMoving();
     const auto lifetime = GetLifetimeToken();
@@ -6497,8 +6500,8 @@ void RichTextEditor::ApplyWheelScrollMotion(ControlHost& host, uint64_t nowUs) n
     {
         Failure::FailUnexpected();
     }
-    if (! lifetime.expired())
-        _state->scrollFeel.verticalDrawn = static_cast<double>(_state->scrollDip);
+    if (! lifetime.expired() && _state->scrollFeel)
+        _state->scrollFeel->verticalDrawn = static_cast<double>(_state->scrollDip);
 }
 size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
 {
@@ -9176,7 +9179,7 @@ bool RichTextEditor::OnMouseWheel(ControlHost& host, D2D1_POINT_2F, float delta,
         const size_t lines     = ResolveWheelScrollLineCount(pageLines);
         if (lines == 0u)
             return false;
-        auto& feel = _state->scrollFeel;
+        auto& feel = Detail::EnsureScrollFeel(_state->scrollFeel);
         Detail::SyncScrollAxis(feel.vertical,
                                feel.verticalDrawn,
                                static_cast<double>(info->offsetDip),
