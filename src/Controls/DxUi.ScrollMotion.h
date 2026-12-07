@@ -177,6 +177,9 @@ private:
     // Where a wheel spring started: one that started overscrolled (a notch during a bounce) is drawn between that value and
     // the far bound, so the picture moves on from the overscroll instead of jumping to the edge.
     double _wheelStart = 0.0;
+    // A fling's value at its start and at each Advance since (the scroller draws what Advance leaves): a clock that goes back
+    // lands the fling there, where it was last drawn (W5.7 re-review L-d).
+    double _flingDrawn = 0.0;
     uint64_t _startUs  = 0u;
     uint64_t _endUs         = 0u; // a spring's settle instant, a fling's end
     std::array<uint64_t, kScrollVelocitySamples> _sampleUs{};

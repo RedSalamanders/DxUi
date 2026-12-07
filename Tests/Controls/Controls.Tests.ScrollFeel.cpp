@@ -927,6 +927,58 @@ void TestScrollFeelSetModelDropsThePendingTap()
     }
 }
 
+// W5.7 re-review L-d: a ScrollPanel moved in the middle of a fling to a host whose clock is behind (the clock goes back for
+// the fling) lands where it was last drawn, not at the fling's start.
+void TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn()
+{
+    PanScene scene(false);
+    FakePointers fake;
+    uint64_t tickMs = 50'000u;
+    scene.host.DebugSetAnimationClockForTest(tickMs);
+    const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
+    scene.TouchDrag(fake,
+                    12u,
+                    POINT{100, 190},
+                    {POINT{100, 182}, POINT{100, 174}, POINT{100, 166}, POINT{100, 158}, POINT{100, 150}, POINT{100, 142}, POINT{100, 134}, POINT{100, 126}},
+                    10'000u);
+    scene.TouchLift(fake, 12u);
+    const float atLift = scene.scroll->GetScrollOffset();
+    for (int frame = 0; frame < 6; ++frame)
+    {
+        tickMs += 16u;
+        scene.host.DebugSetAnimationClockForTest(tickMs);
+        static_cast<void>(scene.host.DebugAnimationTickForTest(tickMs));
+    }
+    const float drawn = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll);
+    Require(drawn > atLift + 10.0f, std::format("the fling moved the content on ({:.3f} from {:.3f})", drawn, atLift).c_str());
+
+    DxUi::WindowHost other;
+    other.SetTheme(scene.host.GetTheme());
+    other.DebugSetAnimationClockForTest(1'000u);
+    const auto restoreOther = wil::scope_exit([&] { other.DebugSetAnimationClockForTest(std::nullopt); });
+    auto& root                           = *static_cast<DxUi::Panel*>(scene.host.GetRoot());
+    std::unique_ptr<DxUi::Control> taken = root.TakeChild(0u);
+    Require(taken.get() == scene.scroll, "the flinging panel leaves its host");
+    other.SetRoot(std::move(taken));
+    scene.scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+    bool asking = true;
+    uint64_t otherMs = 1'000u;
+    for (int frame = 0; frame < 10 && asking; ++frame)
+    {
+        otherMs += 16u;
+        other.DebugSetAnimationClockForTest(otherMs);
+        asking = other.DebugAnimationTickForTest(otherMs);
+    }
+    const float landed = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll);
+    Require(! asking && landed == drawn,
+            std::format("W5.7 re-review L-d: on a clock that went back the fling lands where it was last drawn ({:.3f}), not at its start "
+                        "(observed {:.3f}, the lift was at {:.3f})",
+                        drawn,
+                        landed,
+                        atLift)
+                .c_str());
+}
+
 // W5.7 re-review L-a: every key delivered to a Grid ends its pan, a key the Grid does not handle (Escape, a letter)
 // included: the content lands inside its range at once and the contact moves nothing afterwards.
 void TestScrollFeelEveryKeyEndsAGridPan()

@@ -1904,6 +1904,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollMotionAsksNothingAtRest);
     DXUI_RUN_TEST(TestScrollWheelNotchesAccumulator);
     DXUI_RUN_TEST(TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn);
+    DXUI_RUN_TEST(TestScrollFlingOnAClockThatWentBackLandsWhereDrawn);
+    DXUI_RUN_TEST(TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn);
     DXUI_RUN_TEST(TestScrollFeelPanelPanCancelsTheChildPress);
     DXUI_RUN_TEST(TestScrollFeelVerticalSliderKeepsItsDrag);
     DXUI_RUN_TEST(TestScrollFeelPenPansAndNeitherABarrelPenNorTheMouseDoes);

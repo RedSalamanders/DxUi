@@ -372,3 +372,25 @@ void TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn()
             "a fraction during a bounce lands at the bound and moves exactly its distance from there");
     std::cout << "PASS scroll wheel during a bounce starts where the content is drawn\n";
 }
+
+// W5.7 re-review L-d: a clock that goes back in the middle of a fling (the scroller moved to another host) lands the content
+// where it was last drawn, inside the range, not at the fling's start.
+void TestScrollFlingOnAClockThatWentBackLandsWhereDrawn()
+{
+    ScrollAxisMotion motion;
+    motion.SetRange(10'000.0, 600.0);
+    motion.Snap(1'000.0);
+    const uint64_t last = PanSteady(motion, Ms(1'000u), 8u, 8.0, true); // 1000 DIP/s
+    motion.EndPan(last, Ms(2'000u), kAnimate, true, true);
+    Require(motion.GetPhase() == Phase::Fling, "the release flings");
+    Require(motion.Advance(Ms(2'100u), kAnimate), "the fling runs");
+    const double drawn = motion.Value(Ms(2'100u));
+    Require(drawn > 1'056.0 + 10.0, std::format("the fling moved the content on ({:.3f})", drawn).c_str());
+    Require(! motion.Advance(Ms(1'500u), kAnimate) && motion.GetPhase() == Phase::Rest, "a clock that went back lands the fling");
+    Require(motion.Value(Ms(1'500u)) == drawn,
+            std::format("W5.7 re-review L-d: the content lands where it was last drawn ({:.3f}), not at the fling's start (observed {:.3f})",
+                        drawn,
+                        motion.Value(Ms(1'500u)))
+                .c_str());
+    std::cout << "PASS scroll fling on a clock that went back lands where drawn\n";
+}

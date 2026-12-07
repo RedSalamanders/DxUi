@@ -503,6 +503,7 @@ void ScrollAxisMotion::EndPan(uint64_t releaseUs, uint64_t nowUs, const MotionPo
     const double end         = EvaluateDecay(value, velocity, kScrollFlingTimeConstantSeconds, stopSeconds).value;
     const double edge        = velocity > 0.0 ? _maximum : 0.0;
     _anchor                  = value;
+    _flingDrawn              = value;
     _flingVelocity           = velocity;
     _startUs                 = nowUs;
     _bounceAtEnd             = false;
@@ -534,12 +535,20 @@ bool ScrollAxisMotion::Advance(uint64_t nowUs, const MotionPolicy& policy) noexc
     if (nowUs < _startUs || ! policy.ShouldAnimate())
     {
         // A clock that went back (the control moved to another host), or reduced motion turned on: it lands now. The wheel
-        // lands on its target, a fling stops where it is, a bounce on its edge.
-        Land(_phase == Phase::Fling ? Clamp(Value(nowUs)) : Clamp(Target()));
+        // lands on its target, a fling stops where it was last drawn (on a clock that went back its value there would be its
+        // start), a bounce on its edge.
+        if (_phase == Phase::Fling)
+            Land(Clamp(nowUs < _startUs ? _flingDrawn : Value(nowUs)));
+        else
+            Land(Clamp(Target()));
         return false;
     }
     if (nowUs < _endUs)
+    {
+        if (_phase == Phase::Fling)
+            _flingDrawn = Value(nowUs);
         return true;
+    }
     if (_phase == Phase::Fling && _bounceAtEnd && _edgeVelocity != 0.0)
     {
         // The bounce starts at the instant the fling reached the edge, so it is the same at every frame rate.
