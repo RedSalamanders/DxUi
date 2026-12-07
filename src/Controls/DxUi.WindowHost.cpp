@@ -3080,6 +3080,9 @@ void ControlHost::OnFrameScheduleChanged() noexcept
             if (_embeddedPublishedWake.kind == FrameScheduleWake::Kind::None)
                 _animationTimelineRebase = true;
             _embeddedPublishedWake = wake;
+            // The wake changes nothing UI Automation reads (what moves declares its own repaint): declared, so a motion
+            // that starts from idle (a wheel notch's spring) keeps the next publication incremental (W5.7 re-review).
+            const AttestedInvalidation wakeOnly(this);
             Invalidate();
         }
         else if (wake.kind == FrameScheduleWake::Kind::None)

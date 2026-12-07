@@ -1,6 +1,7 @@
 - Scrolling feel (plan W5.7): a wheel notch in `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` animates to an
   accumulated target with the `SpringSpatial` spring instead of jumping (the exact sum of the notches however long the
-  wheel is held), and moves the user's wheel lines; a precision
+  wheel is held; in an embedded view the spring's frames publish UI Automation incrementally, the wake that starts it
+  included), and moves the user's wheel lines; a precision
   touchpad's fraction of a notch moves at once and pixel-exact. `Grid` scrolls by pixel (keys still bring the focused row
   fully into view and land on a row). A touch contact (and a pen without its barrel button) pans `ScrollPanel`, `Grid` and
   `Tree` once it moves 8 DIP along a scrollable axis, taking the gesture from the child it pressed (no click), unless that

@@ -296,7 +296,9 @@ The view owns no timer or worker; the application decides when to call. Rules:
    after nothing, `Continuous` after a deadline, an earlier deadline) through the existing `requestPreparation`
    callback, the one owner wake of the view (`WakeSchedule` of the
    [explicit state machines](../Plans/Done/ExplicitStateMachines_2026-11-10.md) catalog `1.1`): the change marks the view
-   dirty, and that wake coalesces like any other until the next `Prepare`. A request raised inside a wake is returned by
+   dirty, and that wake coalesces like any other until the next `Prepare`. The wake declares its invalidation to UI
+   Automation (it changes nothing a client reads; what moves declares its own repaint), so motion that starts from idle,
+   such as a wheel notch's spring, leaves the next publication incremental. A request raised inside a wake is returned by
    that `AdvanceAnimation` instead; a request raised while painting (an indeterminate progress bar, a busy grid) does not
    re-dirty the view inside the preparation that painted it, because it is no sooner than the one already reported.
    An application that sleeps until the last request it read is therefore never left asleep; it reads the request after

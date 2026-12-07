@@ -528,6 +528,42 @@ __declspec(noinline) inline void TestNestedScopesWithHeldGeneration()
     // publication carries its wheel scroll.
     step([&] { v.Pointer(DxUi::PointerAction::Wheel, D2D1::Point2F(150.0f, 150.0f), -119.0f); });
     step([&] { v.Pointer(DxUi::PointerAction::Wheel, D2D1::Point2F(395.0f, 20.0f), -119.0f); });
+    // W5.7 review (b): a real whole notch on each panel, whose spring runs over the frames after it. Every frame's
+    // publication carries the scroll as far as it went, still with no whole build.
+    //
+    // W5.7 re-review point 15: the notch's first animation request after the view went idle wakes the application with an
+    // invalidation; that wake changes nothing UI Automation reads, so it is declared, and the frames publish incrementally.
+    // (Undeclared, it made the next publication a whole build: the second notch, whose request found the view idle.)
+    uint64_t appMs = 20'000u;
+    for (const D2D1_POINT_2F at : {D2D1::Point2F(150.0f, 150.0f), D2D1::Point2F(395.0f, 20.0f)})
+    {
+        const float outerBefore = outer->GetScrollOffset();
+        const float innerBefore = inner->GetScrollOffset();
+        uint64_t notchBuilds    = 0u;
+        uint64_t undeclared     = 0u;
+        {
+            const DxUi::Detail::WorkCounterScope wheelWork;
+            v.Pointer(DxUi::PointerAction::Wheel, at, -120.0f);
+            static_cast<void>(v.view.AdvanceAnimation(appMs)); // the first advance after a pause sets the clock's baseline
+            undeclared += wheelWork.Delta().accessibility.undeclaredInvalidations;
+        }
+        int frames = 0;
+        for (; frames < 200 && AnimationRequested(v.view.GetAnimationRequest()); ++frames)
+        {
+            const DxUi::Detail::WorkCounterScope work;
+            static_cast<void>(v.view.AdvanceAnimation(appMs += 16u));
+            v.Prepare();
+            static_cast<void>(client.Publish());
+            notchBuilds += work.Delta().accessibility.snapshotBuilds;
+            undeclared += work.Delta().accessibility.undeclaredInvalidations;
+        }
+        std::cout << "W8.3 P1 whole notch at (" << at.x << ", " << at.y << "): " << frames << " frames, whole builds " << notchBuilds
+                  << ", undeclared invalidations " << undeclared << std::endl;
+        builds += notchBuilds;
+        Check(frames > 1 && (outer->GetScrollOffset() != outerBefore || inner->GetScrollOffset() != innerBefore),
+              "W8.3 P1 (W5.7 review b): a whole notch scrolls a panel over several published frames");
+        Check(undeclared == 0u, "W8.3 P1 (W5.7 review b): a whole notch and its spring frames declare every repaint");
+    }
     DxUi::DebugDescribeAccessibilitySnapshotForTest(held, heldAfter);
     Check(heldBefore == heldAfter, "W8.3 P1: a generation a client holds resolves its rectangles against its own scope table");
     std::cout << "W8.3 P1 nested scopes: whole builds " << builds << std::endl;
