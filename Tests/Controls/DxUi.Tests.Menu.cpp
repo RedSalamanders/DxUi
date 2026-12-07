@@ -2456,8 +2456,8 @@ void TestContextMenuOwnerTouchPressDismissesAndIsEaten()
         RECT popupRect{};
         if (GetWindowRect(popupHwnd, &popupRect) != FALSE && PtInRect(&popupRect, outsidePoint) != FALSE)
             outsidePoint = ownerWindow.Host().DipPointToScreenPoint(D2D1::Point2F(388.0f, 196.0f));
-        fake.Touch(21u, outsidePoint, PointerContactsTest::kTouchDown);
-        if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERDOWN, 21u, outsidePoint))
+        fake.Touch(11u, outsidePoint, PointerContactsTest::kTouchDown);
+        if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERDOWN, 11u, outsidePoint))
         {
             driverFailure = "the touch press is queued for the menu loop";
             return;
@@ -2586,8 +2586,8 @@ void TestContextMenuTouchPressOnAnotherWindowDismisses()
             return;
         }
         const POINT point = otherWindow.Host().DipPointToScreenPoint(D2D1::Point2F(40.0f, 40.0f));
-        fake.Touch(22u, point, PointerContactsTest::kTouchDown);
-        if (! PostPointerMessageToMenuLoop(otherWindow.Hwnd(), WM_POINTERDOWN, 22u, point))
+        fake.Touch(12u, point, PointerContactsTest::kTouchDown);
+        if (! PostPointerMessageToMenuLoop(otherWindow.Hwnd(), WM_POINTERDOWN, 12u, point))
         {
             driverFailure = "the touch press is queued for the menu loop";
             return;
