@@ -1357,11 +1357,14 @@ reports the `double` offset.
   (response 0.45 s, damping 0.78) carries the offset there. Notches in flight accumulate on the target; the spring keeps its
   value and velocity continuous when retargeted, and a notch during a fling or a bounce continues from that motion's value
   and velocity. The wheel never overscrolls: the target is clamped to `[0, maximum]`, and at an edge the wheel is not
-  handled, so an enclosing scroller may take it. A notch whose target is already at the bound chains so even while the
+  handled, so an enclosing scroller may take it. A notch during a bounce starts its spring where the content is drawn,
+  overscroll included: the picture moves continuously from there to the target (no jump to the edge), never further
+  outside the range than where that spring started and never past the other bound. A notch whose target is already at the bound chains so even while the
   spring still moves toward it.
 - **Fraction of a notch.** Any other delta (a precision touchpad, a high-resolution wheel) moves the offset at once by
   exactly `-delta / WHEEL_DELTA * lines * line`, so a run of fractions sums to the distance of their total to within float
-  rounding; during a notch's spring it shifts the whole motion (drawn value and target) by that distance.
+  rounding; during a notch's spring it shifts the whole motion (drawn value and target) by that distance. A fraction that
+  arrives during a bounce lands the content at the bound at once and applies its distance from there.
 - **Grid by pixel.** `Grid` scrolls by pixel under the wheel and a pan; an offset they placed is kept as it is through a
   resize, a refresh or a fling. Keys, the scroll bar's track and the application still land on a row boundary, and a key
   that moves the focus brings the focused row fully into view. A key or a thumb drag moves at once and stops any motion.

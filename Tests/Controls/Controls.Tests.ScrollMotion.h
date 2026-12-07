@@ -12,6 +12,7 @@ void TestScrollMotionUnderReducedMotion();
 void TestScrollWheelDuringFlingContinuesFromItsMotion();
 void TestScrollMotionAsksNothingAtRest();
 void TestScrollWheelNotchesAccumulator();
+void TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn();
 // Control level (Controls.Tests.ScrollFeel.cpp).
 void TestScrollFeelPanelPanCancelsTheChildPress();
 void TestScrollFeelVerticalSliderKeepsItsDrag();

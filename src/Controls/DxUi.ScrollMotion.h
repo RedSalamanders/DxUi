@@ -11,7 +11,8 @@
 // - Wheel: a notch retargets a SpringSpatial motion toward the accumulated target (target + notch distance, clamped to
 //   [0, maximum]); a notch in flight keeps the value and velocity continuous (MotionValue's retarget rules), a notch during a
 //   fling or a bounce continues from that motion's value and velocity. The value is clamped to [0, maximum]: the wheel never
-//   overscrolls. A fractional delta (a precision touchpad, a high-resolution wheel) moves the value at once by exactly its
+//   overscrolls; a notch during a bounce starts from the overscroll drawn and is drawn between it and the far bound, so the
+//   picture moves on from there (no jump to the edge). A fractional delta (a precision touchpad, a high-resolution wheel) moves the value at once by exactly its
 //   distance. At an edge the target does not move and Wheel returns false, so an enclosing scroller may take the wheel.
 // - Pan: BeginPan stops any motion where it is (an overscroll included); each PanBy adds the contact's movement to the raw
 //   position, and the value is the raw position inside [0, maximum] and the rubber band of the part beyond it. Since the
@@ -173,7 +174,10 @@ private:
     double _edgeVelocity    = 0.0; // the fling's speed where it reaches the edge it bounces at
     double _panRaw          = 0.0; // the pan's raw position (the rubber band's inverse of an overscroll)
     double _releaseVelocity = 0.0;
-    uint64_t _startUs       = 0u;
+    // Where a wheel spring started: one that started overscrolled (a notch during a bounce) is drawn between that value and
+    // the far bound, so the picture moves on from the overscroll instead of jumping to the edge.
+    double _wheelStart = 0.0;
+    uint64_t _startUs  = 0u;
     uint64_t _endUs         = 0u; // a spring's settle instant, a fling's end
     std::array<uint64_t, kScrollVelocitySamples> _sampleUs{};
     std::array<double, kScrollVelocitySamples> _sampleRaw{};

@@ -264,7 +264,9 @@ double ScrollAxisMotion::Value(uint64_t nowUs) const noexcept
     {
         case Phase::Rest:
         case Phase::Pan: return _value;
-        case Phase::Wheel: return Clamp(SpringValue(nowUs));
+        case Phase::Wheel:
+            // Inside the range, or between an overscroll the spring started from and the far bound (W5.7 re-review L-c).
+            return (std::clamp)(SpringValue(nowUs), (std::min)(0.0, _wheelStart), (std::max)(_maximum, _wheelStart));
         case Phase::Bounce: return SpringValue(nowUs);
         case Phase::Fling:
             if (nowUs >= _endUs)
@@ -399,8 +401,10 @@ bool ScrollAxisMotion::Wheel(double distanceDip, bool immediate, uint64_t nowUs,
             _endUs = _spring.SettleUs();
         return true;
     }
-    // From rest, a fling or a bounce: that motion's value and velocity continue into the spring.
+    // From rest, a fling or a bounce: that motion's value and velocity continue into the spring, from where the content is
+    // drawn (a bounce's overscroll included: no jump to the edge).
     const double value = Value(nowUs);
+    _wheelStart        = value;
     StartSpring(next, value, Velocity(nowUs), next, nowUs, policy, Phase::Wheel);
     return true;
 }

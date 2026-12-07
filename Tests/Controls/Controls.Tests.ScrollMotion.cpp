@@ -322,3 +322,53 @@ void TestScrollWheelNotchesAccumulator()
     Require(notches.Take(30.0f) == 0 && notches.Take(-30.0f) == 0 && notches.Remainder() == -30.0f, "a turn the other way starts over");
     std::cout << "PASS scroll wheel notches accumulator\n";
 }
+
+// W5.7 re-review L-c: a wheel notch during a bounce starts its spring where the content is drawn, overscroll included: the
+// picture does not jump to the edge. It moves continuously to the target, never further outside the range than where the
+// spring started and never past the other side. A fraction of a notch during a bounce lands at the bound and applies from there.
+void TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn()
+{
+    const auto bouncingAt = [](ScrollAxisMotion& motion, double overscroll)
+    {
+        motion.SetRange(1'000.0, 200.0);
+        motion.BeginPan(Ms(1'000u));
+        motion.PanBy(DxUi::Detail::RubberBandInverse(overscroll, 200.0, DxUi::Detail::kScrollRubberBandCoefficient), Ms(1'000u), true);
+        // Released after a hold: no fling, the overscroll springs back.
+        motion.EndPan(Ms(1'200u), Ms(1'200u), kAnimate, true, true);
+    };
+    ScrollAxisMotion motion;
+    bouncingAt(motion, -30.0);
+    const double start = motion.Value(Ms(1'200u));
+    Require(motion.GetPhase() == Phase::Bounce && std::fabs(start + 30.0) < 1e-6,
+            std::format("a bounce from 30 DIP of overscroll (drawn {:.6f})", start).c_str());
+    Require(motion.Wheel(40.0, false, Ms(1'200u), kAnimate) && motion.Target() == 40.0, "a notch during the bounce goes to the bound plus its distance");
+    double previous = start;
+    double first    = 1.0;
+    bool sampled    = false;
+    bool reached    = false;
+    for (uint64_t now = Ms(1'200u) + 16'667u; now <= Ms(3'000u); now += 16'667u)
+    {
+        static_cast<void>(motion.Advance(now, kAnimate));
+        const double value = motion.Value(now);
+        if (! sampled)
+            first = value;
+        sampled = true;
+        Require(value >= start - 1e-9 && value <= 1'000.0,
+                std::format("W5.7 re-review L-c: the picture stays between where the spring started and the far bound ({:.3f})", value).c_str());
+        if (! reached)
+            Require(value >= previous - 1e-9,
+                    std::format("W5.7 re-review L-c: it moves monotonically toward the target ({:.3f} after {:.3f})", value, previous).c_str());
+        reached  = reached || value >= 40.0 - 0.5;
+        previous = value;
+    }
+    Require(first < -20.0,
+            std::format("W5.7 re-review L-c: the first frame is within one frame's travel of the overscroll, no jump to the edge (drawn {:.3f})", first)
+                .c_str());
+    Require(motion.GetPhase() == Phase::Rest && motion.Value(Ms(3'000u)) == 40.0, "and the spring lands on the target");
+
+    ScrollAxisMotion fraction;
+    bouncingAt(fraction, -30.0);
+    Require(fraction.Wheel(5.0, true, Ms(1'200u), kAnimate) && fraction.Value(Ms(1'200u)) == 5.0 && fraction.GetPhase() == Phase::Rest,
+            "a fraction during a bounce lands at the bound and moves exactly its distance from there");
+    std::cout << "PASS scroll wheel during a bounce starts where the content is drawn\n";
+}
