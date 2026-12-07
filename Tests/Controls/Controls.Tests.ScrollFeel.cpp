@@ -400,9 +400,10 @@ void TestScrollFeelTextFieldSubclassKeepsAHorizontalTouchDrag()
     // (The panel holds the host's capture while a touch press may still become its pan, and forwards the press to the field.)
     Require(field->captureLost == 0u,
             std::format("point 14 (a): a horizontal touch drag on a TextField subclass stays with the field (capture lost {})", field->captureLost).c_str());
-    Require(field->moves == 4u && scene.scroll->GetScrollOffset() == 0.0f,
-            std::format("the field sees every move of it and the panel does not scroll (moves {}, offset {:.3f})", field->moves, scene.scroll->GetScrollOffset())
-                .c_str());
+    Require(
+        field->moves == 4u && scene.scroll->GetScrollOffset() == 0.0f,
+        std::format("the field sees every move of it and the panel does not scroll (moves {}, offset {:.3f})", field->moves, scene.scroll->GetScrollOffset())
+            .c_str());
     scene.TouchLift(fake, 9u);
     Require(field->ups == 1u && field->captureLost == 0u && scene.host.GetCapturedControl() == nullptr, "and the field sees its release");
 
@@ -446,7 +447,8 @@ void TestScrollFeelPanelReportsNoChangeThatChangedNothing()
     scene.host.DebugSetAnimationClockForTest(50'000u);
     const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
     scene.TouchDrag(fake, 14u, POINT{100, 110}, {POINT{100, 120}, POINT{100, 180}}, 10'000u);
-    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) < -1.0f && calls == 0u, "the pan draws the content past the top and reports nothing");
+    Require(DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll) < -1.0f && calls == 0u,
+            "the pan draws the content past the top and reports nothing");
     scene.scroll->SetContentHeight(1'200.0f);
     Require(scene.scroll->GetScrollOffset() == 0.0f && calls == 0u,
             std::format("W5.7 re-review L-f: a content height changed while overscrolled reports no scroll change (offset {:.3f}, {} calls)",
@@ -651,7 +653,7 @@ void TestScrollFeelPanAtTheBoundRubberBandsWhenNothingOuterMoves()
     uint64_t tickMs = 50'000u;
     scene.host.DebugSetAnimationClockForTest(tickMs);
     const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
-    auto* inner = scene.scroll->AddChild<DxUi::ScrollPanel>();
+    auto* inner             = scene.scroll->AddChild<DxUi::ScrollPanel>();
     inner->SetBounds(D2D1::RectF(0.0f, 120.0f, 200.0f, 280.0f));
     inner->SetContentHeight(500.0f);
     inner->AddChild<ContactProbe>(innerLogStorage)->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 500.0f));
@@ -681,15 +683,16 @@ void TestScrollFeelPanAtTheBoundRubberBandsWhenNothingOuterMoves()
     scene.TouchDrag(fake, 14u, POINT{100, 140}, {POINT{100, 150}, POINT{100, 180}}, 5'000u, 200u);
     const float innerDrawn = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*inner);
     const float outerDrawn = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll);
-    Require(innerDrawn < -1.0f && outerDrawn == 0.0f,
-            std::format("point 14 (b): when no outer scroller can move, the inner panel keeps the drag and rubber-bands (inner drawn {:.3f}, outer drawn {:.3f}; "
-                        "inner child downs {}, moves {}, capture lost {})",
-                        innerDrawn,
-                        outerDrawn,
-                        innerLogStorage.down,
-                        innerLogStorage.move,
-                        innerLogStorage.captureLost)
-                .c_str());
+    Require(
+        innerDrawn < -1.0f && outerDrawn == 0.0f,
+        std::format("point 14 (b): when no outer scroller can move, the inner panel keeps the drag and rubber-bands (inner drawn {:.3f}, outer drawn {:.3f}; "
+                    "inner child downs {}, moves {}, capture lost {})",
+                    innerDrawn,
+                    outerDrawn,
+                    innerLogStorage.down,
+                    innerLogStorage.move,
+                    innerLogStorage.captureLost)
+            .c_str());
     Require(innerDrawn > -40.0f, std::format("the rubber band resists: less than the 40 DIP the contact moved ({:.3f})", innerDrawn).c_str());
     Require(inner->GetScrollOffset() == 0.0f, "what the application reads stays at the top");
     scene.TouchLift(fake, 14u);
@@ -939,9 +942,10 @@ void TestScrollFeelScrollerLeavingMidPanEndsThePan()
                 }
             }
             const bool asked = scene.Frame();
-            Require(scene.InRange(),
-                    std::format("W5.7 re-review M-a: {}: the first frame after it is back draws the content inside its range (drawn {:.3f})", what, scene.Drawn())
-                        .c_str());
+            Require(
+                scene.InRange(),
+                std::format("W5.7 re-review M-a: {}: the first frame after it is back draws the content inside its range (drawn {:.3f})", what, scene.Drawn())
+                    .c_str());
             Require(! asked && ! scene.Frame(), std::format("W5.7 re-review M-a: {}: at rest the host asks for no frame", what).c_str());
             Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
                     std::format("W5.7 re-review M-a: {}: its pan is no held gesture afterwards", what).c_str());
@@ -952,9 +956,10 @@ void TestScrollFeelScrollerLeavingMidPanEndsThePan()
             scene.Send(WM_POINTERUPDATE, kId);
             fake.Pen(kId, POINT{60, 40}, kPenHover);
             scene.Send(WM_POINTERUPDATE, kId);
-            Require(scene.Drawn() == before,
-                    std::format("W5.7 re-review M-a: {}: a pen hovering with the contact's id pans nothing (drawn {:.3f}, was {:.3f})", what, scene.Drawn(), before)
-                        .c_str());
+            Require(
+                scene.Drawn() == before,
+                std::format("W5.7 re-review M-a: {}: a pen hovering with the contact's id pans nothing (drawn {:.3f}, was {:.3f})", what, scene.Drawn(), before)
+                    .c_str());
             fake.Pen(kId, POINT{60, 40}, kPenLeave);
             scene.Send(WM_POINTERLEAVE, kId);
 
@@ -1001,7 +1006,8 @@ void TestScrollFeelPanelHiddenInABounceRestsInItsRange()
     static_cast<void>(scene.Frame());
     scene.scroller->SetVisible(true);
     const bool asked = scene.Frame();
-    Require(scene.InRange(), std::format("W5.7 re-review: a panel hidden in a bounce is drawn inside its range when shown (drawn {:.3f})", scene.Drawn()).c_str());
+    Require(scene.InRange(),
+            std::format("W5.7 re-review: a panel hidden in a bounce is drawn inside its range when shown (drawn {:.3f})", scene.Drawn()).c_str());
     Require(! asked && ! scene.Frame(), "and the host asks for no frame");
 }
 
@@ -1075,13 +1081,13 @@ void TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn()
     DxUi::WindowHost other;
     other.SetTheme(scene.host.GetTheme());
     other.DebugSetAnimationClockForTest(1'000u);
-    const auto restoreOther = wil::scope_exit([&] { other.DebugSetAnimationClockForTest(std::nullopt); });
+    const auto restoreOther              = wil::scope_exit([&] { other.DebugSetAnimationClockForTest(std::nullopt); });
     auto& root                           = *static_cast<DxUi::Panel*>(scene.host.GetRoot());
     std::unique_ptr<DxUi::Control> taken = root.TakeChild(0u);
     Require(taken.get() == scene.scroll, "the flinging panel leaves its host");
     other.SetRoot(std::move(taken));
     scene.scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
-    bool asking = true;
+    bool asking      = true;
     uint64_t otherMs = 1'000u;
     for (int frame = 0; frame < 10 && asking; ++frame)
     {
@@ -1110,8 +1116,8 @@ void TestScrollFeelPressStopsARichTextEditorSpring()
     uint64_t tickMs = 1'000u;
     window.Host().DebugSetAnimationClockForTest(tickMs);
     const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
-    auto owned   = std::make_unique<DxUi::RichTextEditor>(std::wstring(500, L'\n'));
-    auto* editor = owned.get();
+    auto owned              = std::make_unique<DxUi::RichTextEditor>(std::wstring(500, L'\n'));
+    auto* editor            = owned.get();
     window.Host().SetRoot(std::move(owned));
     Require(PrepareNativeContentForTests(window.Host()), "the editor is prepared");
     Require(editor->OnMouseWheel(window.Host(), {}, -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
@@ -1266,8 +1272,7 @@ void TestScrollFeelEveryMousePressStopsAMovingList()
                 }
                 else
                 {
-                    Require(scene.scroller->OnMouseWheel(scene.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u),
-                            "a notch is handled");
+                    Require(scene.scroller->OnMouseWheel(scene.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
                 }
                 Require(scene.Frame(), std::format("{}: the list moves", what).c_str());
                 scene.host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);

@@ -12,8 +12,8 @@
 //   [0, maximum]); a notch in flight keeps the value and velocity continuous (MotionValue's retarget rules), a notch during a
 //   fling or a bounce continues from that motion's value and velocity. The value is clamped to [0, maximum]: the wheel never
 //   overscrolls; a notch during a bounce starts from the overscroll drawn and is drawn between it and the far bound, so the
-//   picture moves on from there (no jump to the edge). A fractional delta (a precision touchpad, a high-resolution wheel) moves the value at once by exactly its
-//   distance. At an edge the target does not move and Wheel returns false, so an enclosing scroller may take the wheel.
+//   picture moves on from there (no jump to the edge). A fractional delta (a precision touchpad, a high-resolution wheel) moves the value at once by exactly
+//   its distance. At an edge the target does not move and Wheel returns false, so an enclosing scroller may take the wheel.
 // - Pan: BeginPan stops any motion where it is (an overscroll included); each PanBy adds the contact's movement to the raw
 //   position, and the value is the raw position inside [0, maximum] and the rubber band of the part beyond it. Since the
 //   rubber band is invertible the raw position is recovered from any displayed overscroll, so a pan that begins during a
@@ -184,7 +184,7 @@ private:
     // lands the fling there, where it was last drawn (W5.7 re-review L-d).
     double _flingDrawn = 0.0;
     uint64_t _startUs  = 0u;
-    uint64_t _endUs         = 0u; // a spring's settle instant, a fling's end
+    uint64_t _endUs    = 0u; // a spring's settle instant, a fling's end
     std::array<uint64_t, kScrollVelocitySamples> _sampleUs{};
     std::array<double, kScrollVelocitySamples> _sampleRaw{};
     uint8_t _sampleCount = 0u;

@@ -362,9 +362,9 @@ void TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn()
         reached  = reached || value >= 40.0 - 0.5;
         previous = value;
     }
-    Require(first < -20.0,
-            std::format("W5.7 re-review L-c: the first frame is within one frame's travel of the overscroll, no jump to the edge (drawn {:.3f})", first)
-                .c_str());
+    Require(
+        first < -20.0,
+        std::format("W5.7 re-review L-c: the first frame is within one frame's travel of the overscroll, no jump to the edge (drawn {:.3f})", first).c_str());
     Require(motion.GetPhase() == Phase::Rest && motion.Value(Ms(3'000u)) == 40.0, "and the spring lands on the target");
 
     ScrollAxisMotion fraction;
@@ -417,8 +417,9 @@ void TestScrollLongHeldWheelTargetsTheExactSum()
         expected += kNotch;
     }
     Require(motion.GetPhase() == Phase::Wheel && motion.IsMoving(), "the spring is still in flight after the last notch");
-    Require(std::fabs(motion.Target() - expected) <= 1e-3,
-            std::format("W5.7 re-review L-e: the target is the exact sum of 200,000 notches within 1e-3 DIP (off by {:.6f})", motion.Target() - expected).c_str());
+    Require(
+        std::fabs(motion.Target() - expected) <= 1e-3,
+        std::format("W5.7 re-review L-e: the target is the exact sum of 200,000 notches within 1e-3 DIP (off by {:.6f})", motion.Target() - expected).c_str());
     Require(worstJump < 0.01, std::format("the drawn value is continuous through every retarget (worst jump {:.6f})", worstJump).c_str());
     RunToRest(motion, at, at + Ms(10'000u));
     Require(! motion.IsMoving() && motion.Value(at + Ms(10'000u)) == motion.Target(), "the spring lands exactly on that target");
