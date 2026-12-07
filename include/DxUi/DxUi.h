@@ -442,8 +442,10 @@ void TraceContextMenuDiagnostics(std::wstring_view eventName, std::wstring_view 
 #if DXUI_ENABLE_DIAGNOSTICS
 struct ContextMenuPopupDebugState
 {
-    bool hasScrollbar                 = false;
-    bool usesSystemBackdrop           = false;
+    bool hasScrollbar       = false;
+    bool usesSystemBackdrop = false;
+    // The library captures nothing behind a menu (W5.12): this is true only after a test installed a picture with
+    // DebugSetContextMenuPopupBackdropCapture, which the popup then blurs under its surface. Kept for source compatibility.
     bool usesAppBackdropBlur          = false;
     UINT dpi                          = USER_DEFAULT_SCREEN_DPI;
     float visibleWidthDip             = 0.0f;
@@ -540,6 +542,9 @@ void DebugSetContextMenuModalLoopPeekHookForTest(ContextMenuModalLoopPeekHook ho
 [[nodiscard]] bool DebugGetContextMenuPopupItemText(HWND hwnd, size_t itemIndex, std::wstring& outText) noexcept;
 [[nodiscard]] bool DebugGetContextMenuPopupItemLayout(HWND hwnd, size_t itemIndex, ContextMenuPopupItemLayoutDebugState& outState) noexcept;
 [[nodiscard]] bool DebugGetContextMenuPopupItemPaint(HWND hwnd, size_t itemIndex, ContextMenuPopupItemPaintDebugState& outState) noexcept;
+// Tests only. Installs `capture` as the popup's backdrop picture: the popup blurs it under its surface and reports
+// usesAppBackdropBlur. The library itself captures nothing behind a menu (W5.12); kept for source compatibility and for the
+// tests that give a popup a known picture.
 [[nodiscard]] bool DebugSetContextMenuPopupBackdropCapture(HWND hwnd, const WindowHostBitmapCapture& capture) noexcept;
 [[nodiscard]] bool DebugCaptureContextMenuPopupBitmap(HWND hwnd, WindowHostBitmapCapture& outCapture) noexcept;
 // Discards the popup host's graphics device as a lost device would, so its next paint recreates the device resources. The

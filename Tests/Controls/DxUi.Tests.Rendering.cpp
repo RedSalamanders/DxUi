@@ -127,10 +127,16 @@ public:
         RequestInvalidate();
     }
 
+    void SetSurfaceRect(const D2D1_RECT_F& rect) noexcept
+    {
+        _surface = rect;
+        RequestInvalidate();
+    }
+
     void Paint(DxUi::WindowHost& host) const override
     {
         DxUi::PaintTransientSurface(host,
-                                    D2D1::RectF(80.0f, 50.0f, 560.0f, 150.0f),
+                                    _surface,
                                     DxUi::TransientSurfaceOptions{
                                         .cornerRadiusDip = 18.0f,
                                         .drawShadow      = true,
@@ -140,7 +146,8 @@ public:
     }
 
 private:
-    bool _pressed = false;
+    bool _pressed        = false;
+    D2D1_RECT_F _surface = D2D1::RectF(80.0f, 50.0f, 560.0f, 150.0f);
     mutable DxUi::TransientSurfaceBackdrop _backdrop;
 };
 #pragma warning(pop)
@@ -1320,14 +1327,24 @@ void TestSharedTransientSurfaceRendersOrdinaryPressedAndHighContrastPolicies()
 // capture blurs the window's own surface.
 struct NativeBackdropWindow final
 {
-    NativeBackdropWindow(UINT dpi, D2D1_SIZE_F sizeDip, bool withLabel, bool darkTheme = true) : dark(darkTheme)
+    NativeBackdropWindow(UINT dpi,
+                         D2D1_SIZE_F sizeDip,
+                         bool withLabel,
+                         bool darkTheme                    = true,
+                         DxUi::OverlayMaterial overlay     = DxUi::OverlayMaterial::Acrylic,
+                         const D2D1_RECT_F& labelDip       = D2D1::RectF(100.0f, 60.0f, 540.0f, 140.0f),
+                         const D2D1_RECT_F& surfaceDip     = D2D1::RectF(80.0f, 50.0f, 560.0f, 150.0f),
+                         const D2D1_SIZE_F& probeBoundsDip = D2D1::SizeF(640.0f, 240.0f))
+        : dark(darkTheme),
+          material(overlay)
     {
         Place(dpi, sizeDip);
         auto root = std::make_unique<DxUi::Panel>();
         if (withLabel)
-            root->AddChild<DxUi::Label>(L"Content under the transient surface, blurred by it")->SetBounds(D2D1::RectF(100.0f, 60.0f, 540.0f, 140.0f));
+            root->AddChild<DxUi::Label>(L"Content under the transient surface, blurred by it")->SetBounds(labelDip);
         probe = root->AddChild<TransientSurfaceProbe>();
-        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 240.0f));
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, probeBoundsDip.width, probeBoundsDip.height));
+        probe->SetSurfaceRect(surfaceDip);
         window.Host().SetRoot(std::move(root));
     }
     ~NativeBackdropWindow()                                      = default;
@@ -1340,8 +1357,29 @@ struct NativeBackdropWindow final
         DxUiTestMoved::ConfigureHostPlace(window, dpi, dark, DxUi::Density::Standard, sizeDip);
         DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(dark);
         theme.reducedMotion      = true;
-        theme.overlayMaterial    = DxUi::OverlayMaterial::Acrylic;
+        theme.overlayMaterial    = material;
         window.Host().SetTheme(theme);
+    }
+    // Takes the DPI and size without pumping messages, so the next capture is the first frame painted at them (ConfigureHostPlace
+    // pumps, and the frame that pump paints would record fresh history before the capture).
+    void MoveWithoutPainting(UINT dpi, D2D1_SIZE_F sizeDip)
+    {
+        RECT outer{};
+        Require(GetWindowRect(window.Hwnd(), &outer) != FALSE, "the test host has an outer rectangle");
+        bool handled = false;
+        static_cast<void>(
+            window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, static_cast<WPARAM>(MAKELONG(dpi, dpi)), reinterpret_cast<LPARAM>(&outer), handled));
+        Require(handled && window.Host().GetDpi() == static_cast<float>(dpi), "the host takes the requested dpi");
+        RECT client{};
+        Require(GetWindowRect(window.Hwnd(), &outer) != FALSE && GetClientRect(window.Hwnd(), &client) != FALSE, "the test host reports its frame margins");
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        const SIZE requestedOuter{(outer.right - outer.left) - (client.right - client.left) + static_cast<LONG>(std::lround(sizeDip.width * scale)),
+                                  (outer.bottom - outer.top) - (client.bottom - client.top) + static_cast<LONG>(std::lround(sizeDip.height * scale))};
+        window.AllowOuterSizeBeyondDesktop(requestedOuter);
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, requestedOuter.cx, requestedOuter.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE,
+                "the test host accepted the requested outer size");
+        const D2D1_RECT_F clientDip = window.Host().GetClientBoundsDip();
+        Require(std::fabs(clientDip.right - sizeDip.width) < 0.01f && std::fabs(clientDip.bottom - sizeDip.height) < 0.01f, "the host took the requested size");
     }
     [[nodiscard]] DxUi::WindowHostBitmapCapture Capture(const char* context)
     {
@@ -1360,7 +1398,8 @@ struct NativeBackdropWindow final
         Require(false, "the registry has the surface backdrop row");
         return 0u;
     }
-    bool dark = true;
+    bool dark                      = true;
+    DxUi::OverlayMaterial material = DxUi::OverlayMaterial::Acrylic;
     AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
     TransientSurfaceProbe* probe = nullptr;
 };
@@ -1395,30 +1434,39 @@ void TestNativeSurfaceBackdropEdgePaddingReplicatesTheEdge()
 }
 
 // Review M1 and M2 on the native host, where the backdrop cache outlives a resize and a DPI change: a window with an open
-// blurred surface made smaller, then larger, then moved to another DPI, paints each frame exactly as a fresh window of that size
-// and DPI does.
+// blurred surface made smaller, then larger, then moved to another DPI, paints the first frame at its new size and DPI, and the
+// later ones, exactly as a fresh window of that size and DPI does. Mica, a pane well inside the window: Mica's factor is 4 at
+// 48 DPI and 8 from 55 DPI on, and the extent recorded at 48 DPI starts 4 pixels off the 8-pixel grid (M1). The stale extent of
+// the larger window reaches past the smaller one (M2); the native target clips such a copy, so M2 alone moves no pixel here.
 void TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow()
 {
-    NativeBackdropWindow host(96u, D2D1::SizeF(640.0f, 240.0f), true);
-    static_cast<void>(host.Capture("first frame"));
-    static_cast<void>(host.Capture("second frame (history recorded)"));
+    const D2D1_RECT_F surfaceDip = D2D1::RectF(304.0f, 200.0f, 600.0f, 320.0f);
+    const D2D1_RECT_F labelDip   = D2D1::RectF(290.0f, 190.0f, 640.0f, 330.0f);
+    const D2D1_SIZE_F probeDip   = D2D1::SizeF(960.0f, 520.0f);
+    const auto open              = [&](UINT dpi, D2D1_SIZE_F sizeDip)
+    { return std::make_unique<NativeBackdropWindow>(dpi, sizeDip, true, true, DxUi::OverlayMaterial::Mica, labelDip, surfaceDip, probeDip); };
+    const auto host = open(48u, D2D1::SizeF(900.0f, 500.0f));
+    static_cast<void>(host->Capture("first frame"));
+    static_cast<void>(host->Capture("second frame (history recorded)"));
     struct Place
     {
         const char* name;
         UINT dpi;
         D2D1_SIZE_F sizeDip;
     };
-    for (const Place place : {Place{"smaller", 96u, D2D1::SizeF(420.0f, 180.0f)},
-                              Place{"larger", 96u, D2D1::SizeF(700.0f, 260.0f)},
-                              Place{"at 144 DPI", 144u, D2D1::SizeF(700.0f, 260.0f)},
-                              Place{"at 120 DPI, smaller", 120u, D2D1::SizeF(500.0f, 220.0f)}})
+    for (const Place place : {Place{"smaller at 48 DPI", 48u, D2D1::SizeF(800.0f, 420.0f)},
+                              Place{"at 96 DPI (factor 4 to 8)", 96u, D2D1::SizeF(800.0f, 420.0f)},
+                              Place{"larger", 96u, D2D1::SizeF(960.0f, 520.0f)},
+                              Place{"at 144 DPI", 144u, D2D1::SizeF(960.0f, 520.0f)},
+                              Place{"at 120 DPI, smaller", 120u, D2D1::SizeF(860.0f, 460.0f)},
+                              Place{"at 48 DPI again (factor 8 to 4)", 48u, D2D1::SizeF(900.0f, 500.0f)}})
     {
-        host.Place(place.dpi, place.sizeDip);
-        const DxUi::WindowHostBitmapCapture moved = host.Capture("moved window frame");
-        static_cast<void>(host.Capture("moved window, second frame"));
-        const DxUi::WindowHostBitmapCapture steady = host.Capture("moved window, third frame");
-        NativeBackdropWindow fresh(place.dpi, place.sizeDip, true);
-        const DxUi::WindowHostBitmapCapture reference = fresh.Capture("fresh window frame");
+        host->MoveWithoutPainting(place.dpi, place.sizeDip);
+        const DxUi::WindowHostBitmapCapture moved = host->Capture("moved window frame");
+        static_cast<void>(host->Capture("moved window, second frame"));
+        const DxUi::WindowHostBitmapCapture steady    = host->Capture("moved window, third frame");
+        const auto fresh                              = open(place.dpi, place.sizeDip);
+        const DxUi::WindowHostBitmapCapture reference = fresh->Capture("fresh window frame");
         const size_t first = CountDifferingPixels(reference, moved), later = CountDifferingPixels(reference, steady);
         std::printf("  native surface backdrop %s: %zu pixel(s) differ from a fresh window in the first frame, %zu in the third\n", place.name, first, later);
         Require(first == 0u && later == 0u, "M1/M2: after a resize or DPI change the blurred surface paints as in a fresh window");
