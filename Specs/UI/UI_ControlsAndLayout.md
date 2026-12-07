@@ -246,7 +246,10 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   target at once and only routes. So does a field of a control that has not painted on its host since it joined it (W5.4):
   a state the application sets before the control's first paint there (values bound before the first frame) lands at
   once, so nothing slides on the first frame; the control counts as painted from its first paint outside the frame
-  verifier's reference paint, and joining another host clears it. The Button family's fields follow the same rule. Routing can destroy the control, or move it to another host; the wake is asked only
+  verifier's reference paint and its render effects (opacity 0, an empty clip) do not hide it, and joining another host
+  clears it. A loop (`curve.loop`, `curve.blink`) and a render effect assigned with a `PropertyMotion` move also before the
+  first paint: a loop has no end state to show, and sliding a control in from out of view, where it was never painted, is
+  what a render-effect motion is for. The Button family's fields follow the same rule. Routing can destroy the control, or move it to another host; the wake is asked only
   while it lives, of the host it has then.
 - Wakes follow the unseen-motion schedule ([Rendering_Win32Host.md](../Rendering/Rendering_Win32Host.md), "Unseen motion"):
   frames are asked through `MotionScheduleAccess::RequestMotion` with whether a field loops and the finite fields' settle

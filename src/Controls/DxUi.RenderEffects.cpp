@@ -113,7 +113,8 @@ void RenderEffectsAccess::Assign(
         control.RouteAffects(affects);
         return;
     }
-    static_cast<void>(Detail::AssignAnimated(control, field, target, TokenOf(motion), affects));
+    // A motion named by the application moves also on a control not painted yet (W5.4 review L3 is for state changes).
+    static_cast<void>(Detail::AssignAnimated(control, field, target, TokenOf(motion), affects, Detail::BeforeFirstPaint::Moves));
 }
 
 void Control::SetRenderTransform(const D2D1_MATRIX_3X2_F& transform, PropertyMotion motion) noexcept

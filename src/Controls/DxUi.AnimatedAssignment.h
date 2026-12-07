@@ -590,6 +590,16 @@ template <typename... Fields> bool RequestWake(ControlHost& host, const Control&
 }
 } // namespace AnimatedAssignmentDetail
 
+// What AssignAnimated does with a changed target on a control not yet painted on its host (W5.4 review L3). Lands: a state set
+// before the control is seen shows at once. Moves: a motion the application asked for by name (a render effect's
+// PropertyMotion, W5.3) moves as on a painted control, since sliding a control in from off the view, where it was never
+// painted, is what such a motion is for.
+enum class BeforeFirstPaint : uint8_t
+{
+    Lands,
+    Moves,
+};
+
 // Control::Assign for an animated field.
 // - An equal target (AssignEquality::Same against the field's target) is no change: it returns false and routes nothing, so a
 //   motion in flight keeps its velocity; a field in flight asks for its wake again (its request may have been dropped when
@@ -602,10 +612,15 @@ template <typename... Fields> bool RequestWake(ControlHost& host, const Control&
 //   the host for the field's next wake (RequestWake; nothing under reduced motion, where it has landed). A motion that
 //   started on a clock ahead of the host's (a control moved to a host whose clock is behind) lands first. Without a host, and
 //   on a control not yet painted on its host (W5.4, PaintExtentAccess::kPainted: a state set up before the first frame), the
-//   field takes the target at once (the probe records a landing there). Returns true. Routing can run the application's code, which may destroy the control:
+//   field takes the target at once (the probe records a landing there), unless `beforeFirstPaint` is Moves. Returns true. Routing can run the application's code, which may destroy the control:
 //   the wake is asked only while it lives.
 template <typename Field, typename Target>
-bool AssignAnimated(Control& control, Field& field, const Target& target, MotionToken token, Control::Affects affects = Control::Affects::Paint) noexcept
+bool AssignAnimated(Control& control,
+                    Field& field,
+                    const Target& target,
+                    MotionToken token,
+                    Control::Affects affects          = Control::Affects::Paint,
+                    BeforeFirstPaint beforeFirstPaint = BeforeFirstPaint::Lands) noexcept
 {
     ControlHost* const host = AssignAccess::Host(control);
     if (! IsFiniteTarget(target))
@@ -643,7 +658,8 @@ bool AssignAnimated(Control& control, Field& field, const Target& target, Motion
     // A control not yet painted on its host (W5.4): a state set before it is seen, such as values bound before the first
     // frame, lands at once with no motion. A loop has no end state to show: it starts as it would once painted (an
     // indeterminate ProgressBar set up before the first frame sweeps).
-    if (! PaintExtentAccess::HasPainted(control) && token != MotionToken::CurveLoop && token != MotionToken::CurveBlink)
+    if (beforeFirstPaint == BeforeFirstPaint::Lands && ! PaintExtentAccess::HasPainted(control) && token != MotionToken::CurveLoop &&
+        token != MotionToken::CurveBlink)
     {
         field.Snap(target);
         NoteMotion(control, &field, scalar, token, 0u, true, KindOfField<Field>());
