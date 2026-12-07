@@ -880,6 +880,12 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
     if (! cache)
         return;
     RememberBackdropRect(cache->requested, cache->requestedCount, pane.extentPx);
+    cache->requestedWidthPx  = host._widthPx;
+    cache->requestedHeightPx = host._heightPx;
+    cache->requestedScale    = scale;
+    // History recorded at another size or scale is not this view's (review M2).
+    if (cache->previousWidthPx != host._widthPx || cache->previousHeightPx != host._heightPx || cache->previousScale != scale)
+        cache->previousCount = 0u;
     // A region rectangle reads only what it repainted: a pane whose extent it does not enclose draws no blur in it (it is either
     // outside the rectangle, or the cut above makes the frame repaint whole).
     if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, pane.extentPx))
@@ -907,7 +913,14 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
         {
             for (size_t index = 0u; index < cache->previousCount; ++index)
             {
-                const RECT& other = cache->previous[index];
+                // Inside the view and on the current factor's grid (it may have been recorded under another factor; review M1).
+                const RECT& recorded = cache->previous[index];
+                const RECT other{(std::max)(floorTo(recorded.left), 0L),
+                                 (std::max)(floorTo(recorded.top), 0L),
+                                 (std::min)(ceilTo(recorded.right), width),
+                                 (std::min)(ceilTo(recorded.bottom), height)};
+                if (other.right <= other.left || other.bottom <= other.top)
+                    continue;
                 if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, other))
                     continue;
                 const RECT joined = BackdropUnion(region, other);
@@ -1009,8 +1022,11 @@ void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
         host._surfaceBackdropCache.reset();
         return;
     }
-    cache->previous       = cache->requested;
-    cache->previousCount  = cache->requestedCount;
+    cache->previous         = cache->requested;
+    cache->previousCount    = cache->requestedCount;
+    cache->previousWidthPx  = cache->requestedWidthPx;
+    cache->previousHeightPx = cache->requestedHeightPx;
+    cache->previousScale    = cache->requestedScale;
     cache->requestedCount = 0u;
     cache->passWhole      = ! host._paintAreaBounded;
 }

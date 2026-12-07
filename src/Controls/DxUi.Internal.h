@@ -1834,6 +1834,10 @@ struct SurfaceBackdropCache
     uint8_t requestedCount = 0u;
     std::array<RECT, kPanes> previous{}; // and in the previous pass: the next pass copies their union at its first pane
     uint8_t previousCount = 0u;
+    // The view's size and scale the requested (and the previous) extents were recorded under: history from another size or
+    // scale is dropped (review M2).
+    UINT32 requestedWidthPx = 0u, requestedHeightPx = 0u, previousWidthPx = 0u, previousHeightPx = 0u;
+    float requestedScale = 0.0f, previousScale = 0.0f;
     // One bounding box of everything painted since the pyramid was built (the panes' own drawing, shadow included, and the
     // extents of the controls painted after it): a later pane whose read extent meets it builds again.
     RECT paintedPx{};

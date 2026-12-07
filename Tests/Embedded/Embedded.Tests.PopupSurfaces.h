@@ -646,6 +646,79 @@ __declspec(noinline) inline void TestOpenComboBoxDpiChangeCapturesNothing(Graphi
     Check(work.popups.backdropCaptures == 0u && work.popups.backdropSurfaceBlurs != 0u,
           "W5.12: the DPI change reads no screen; the list blurs the view's surface again");
     std::cout << "PASS open ComboBox DPI change: no capture, " << work.popups.backdropSurfaceBlurs << " surface blur(s)\n";
+
+    // Review M1 and M2: the history the passes keep (the extents earlier frames requested) is never this frame's when the view
+    // changed. An open list goes from 144 to 192 DPI (Mica: factor 4 then 8) and then to a smaller view; each frame equals the
+    // frame of a fresh view opened at that DPI and size.
+    for (const DxUi::OverlayMaterial material : {DxUi::OverlayMaterial::Mica, DxUi::OverlayMaterial::Acrylic})
+    {
+        const auto prepare = [](ComboView& v, UINT dpi, UINT widthDip, UINT heightDip, WorkCounters* counters = nullptr)
+        {
+            v.view.Controls().Invalidate();
+            const WorkCounterScope counted;
+            Hr(v.view.Prepare(static_cast<UINT>(MulDiv(static_cast<int>(widthDip), static_cast<int>(dpi), 96)),
+                              static_cast<UINT>(MulDiv(static_cast<int>(heightDip), static_cast<int>(dpi), 96)),
+                              static_cast<float>(dpi)),
+               "open list at a new DPI or size");
+            if (counters)
+                *counters = counted.Delta();
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(v.view.DebugReadSurfaceForTest(surface), "open list read");
+            return std::move(surface.bgraPixels);
+        };
+        const D2D1_RECT_F field = D2D1::RectF(240.0f, 180.0f, 460.0f, 212.0f);
+        ComboView open(gpu.device.get(), material, 144u);
+        open.combo->SetBounds(field);
+        static_cast<void>(prepare(open, 144u, 760u, 640u));
+        static_cast<void>(open.combo->OnKeyDown(open.view.Controls(), VK_F4, 0u));
+        static_cast<void>(prepare(open, 144u, 760u, 640u));
+        static_cast<void>(prepare(open, 144u, 760u, 640u));
+        for (const auto& [dpi, widthDip, heightDip] : {std::tuple<UINT, UINT, UINT>{192u, 760u, 640u}, std::tuple<UINT, UINT, UINT>{192u, 560u, 520u}})
+        {
+            WorkCounters changedWork{};
+            const std::vector<uint8_t> changed = prepare(open, dpi, widthDip, heightDip, &changedWork);
+            ComboView fresh(gpu.device.get(), material, dpi);
+            fresh.combo->SetBounds(field);
+            static_cast<void>(prepare(fresh, dpi, widthDip, heightDip));
+            static_cast<void>(fresh.combo->OnKeyDown(fresh.view.Controls(), VK_F4, 0u));
+            const std::vector<uint8_t> reference = prepare(fresh, dpi, widthDip, heightDip);
+            const PixelDifference difference     = Difference(reference, changed, static_cast<UINT>(MulDiv(static_cast<int>(widthDip), static_cast<int>(dpi), 96)));
+            std::cout << std::format("  open {} list after a change to {} DPI, {} by {} DIP: {} blur(s); against a fresh view: {}\n",
+                                     MaterialName(material),
+                                     dpi,
+                                     widthDip,
+                                     heightDip,
+                                     changedWork.popups.backdropSurfaceBlurs,
+                                     Describe(difference));
+            Check(changedWork.popups.backdropSurfaceBlurs == 1u, "M1/M2: the list still blurs the surface after the change");
+            Check(difference.pixels == 0u, "M1/M2: the frame after a DPI or size change equals a fresh view at that DPI and size");
+        }
+        // The embedded host releases the cache with its surface on a size or DPI change, so the history above is already
+        // gone there. A W5.3 scale that crosses a factor threshold keeps the view and its history: the history recorded under
+        // the old factor must not set the new pyramid's origin (review M1).
+        ComboView scaled(gpu.device.get(), material, 96u);
+        scaled.combo->SetBounds(field);
+        static_cast<void>(prepare(scaled, 96u, 560u, 520u));
+        static_cast<void>(scaled.combo->OnKeyDown(scaled.view.Controls(), VK_F4, 0u));
+        static_cast<void>(prepare(scaled, 96u, 560u, 520u));
+        for (const float scale : {1.5f, 2.0f, 3.0f})
+        {
+            const D2D1_MATRIX_3X2_F transform = D2D1::Matrix3x2F::Scale(scale, scale);
+            scaled.combo->SetRenderTransform(transform);
+            // The first frame after the change: its history was recorded under the previous factor.
+            const std::vector<uint8_t> changed = prepare(scaled, 96u, 560u, 520u);
+            ComboView fresh(gpu.device.get(), material, 96u);
+            fresh.combo->SetBounds(field);
+            fresh.combo->SetRenderTransform(transform);
+            static_cast<void>(prepare(fresh, 96u, 560u, 520u));
+            static_cast<void>(fresh.combo->OnKeyDown(fresh.view.Controls(), VK_F4, 0u));
+            const std::vector<uint8_t> reference = prepare(fresh, 96u, 560u, 520u);
+            const PixelDifference difference     = Difference(reference, changed, 560u);
+            std::cout << std::format("  open {} list scaled by {}: against a fresh view: {}\n", MaterialName(material), scale, Describe(difference));
+            Check(difference.pixels == 0u, "M1: after a scale that changes the factor, the frame equals a fresh view");
+        }
+    }
+    std::cout << "PASS open ComboBox DPI and size change: the frame equals a fresh view (Mica and Acrylic, 144 then 192 DPI, then smaller)\n";
 }
 
 // W5.12, developer clause: content that changes behind an open in-window list shows through its blur in the frame that shows
