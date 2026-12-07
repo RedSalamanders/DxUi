@@ -369,6 +369,48 @@ void TestScrollFeelPanelReportsNoOverscroll()
     scene.TouchLift(fake, 14u);
 }
 
+// W5.7 on W5.3: an anchor of a control inside a ScrollPanel is where the control is drawn, overscroll included. While a pan
+// pulls the content past the top, a Button's keyboard and pointer context-menu anchors move down with its picture, although
+// the offset the panel reports stays 0.
+void TestScrollFeelAnchorsFollowTheDrawnOffset()
+{
+    PanScene scene(false);
+    FakePointers fake;
+    auto* button = scene.scroll->AddChild<DxUi::Button>(L"Menu");
+    button->SetBounds(D2D1::RectF(20.0f, 120.0f, 90.0f, 150.0f));
+    POINT anchor{-1, -1};
+    button->SetOnContextMenu([&anchor](POINT point, bool) { anchor = point; });
+    scene.host.DebugSetAnimationClockForTest(50'000u);
+    const auto restoreClock = wil::scope_exit([&] { scene.host.DebugSetAnimationClockForTest(std::nullopt); });
+    scene.TouchDrag(fake, 14u, POINT{100, 110}, {POINT{100, 120}, POINT{100, 180}}, 10'000u);
+    const float drawn = DxUi::Detail::ScrollFeelAccess::DrawnScrollOffset(*scene.scroll);
+    Require(scene.scroll->GetScrollOffset() == 0.0f && drawn < -1.0f,
+            std::format("a pan down at the top draws the content past the top edge and reports offset 0 (reported {:.3f}, drawn {:.3f})",
+                        scene.scroll->GetScrollOffset(),
+                        drawn)
+                .c_str());
+    const bool keyboard        = button->OnContextMenu(scene.host, true, D2D1::Point2F());
+    const POINT keyboardAnchor = anchor;
+    const POINT keyboardWanted = scene.host.DipPointToScreenPoint(D2D1::Point2F(36.0f, 135.0f - drawn));
+    const bool pointer         = button->OnContextMenu(scene.host, false, D2D1::Point2F(30.0f, 130.0f)); // the content's coordinates
+    const POINT pointerWanted  = scene.host.DipPointToScreenPoint(D2D1::Point2F(30.0f, 130.0f - drawn));
+    scene.TouchLift(fake, 14u);
+    Require(keyboard && keyboardAnchor.x == keyboardWanted.x && keyboardAnchor.y == keyboardWanted.y,
+            std::format("the keyboard context-menu anchor is where the button is drawn (observed ({}, {}), expected ({}, {}))",
+                        keyboardAnchor.x,
+                        keyboardAnchor.y,
+                        keyboardWanted.x,
+                        keyboardWanted.y)
+                .c_str());
+    Require(pointer && anchor.x == pointerWanted.x && anchor.y == pointerWanted.y,
+            std::format("the pointer context-menu anchor is where the point is drawn (observed ({}, {}), expected ({}, {}))",
+                        anchor.x,
+                        anchor.y,
+                        pointerWanted.x,
+                        pointerWanted.y)
+                .c_str());
+}
+
 // W5.7 review point 11: a pan chains at the bound, as the wheel does. A drag on an inner panel that cannot move in its
 // direction goes to the outer panel that can; a drag the inner panel can follow stays the inner panel's.
 void TestScrollFeelPanChainsToTheOuterPanelAtTheBound()

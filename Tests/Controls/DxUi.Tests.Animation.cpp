@@ -1913,6 +1913,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelTapThatStopsAFlingReachesNoChild);
     DXUI_RUN_TEST(TestScrollFeelSubclassesKeepTheirDrag);
     DXUI_RUN_TEST(TestScrollFeelPanelReportsNoOverscroll);
+    DXUI_RUN_TEST(TestScrollFeelAnchorsFollowTheDrawnOffset);
     DXUI_RUN_TEST(TestScrollFeelPanChainsToTheOuterPanelAtTheBound);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);

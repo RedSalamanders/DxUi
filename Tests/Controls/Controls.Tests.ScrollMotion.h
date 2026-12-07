@@ -24,4 +24,5 @@ void TestScrollFeelPanelTakesNoCaptureAfterThePressLetGo();
 void TestScrollFeelTapThatStopsAFlingReachesNoChild();
 void TestScrollFeelSubclassesKeepTheirDrag();
 void TestScrollFeelPanelReportsNoOverscroll();
+void TestScrollFeelAnchorsFollowTheDrawnOffset();
 void TestScrollFeelPanChainsToTheOuterPanelAtTheBound();

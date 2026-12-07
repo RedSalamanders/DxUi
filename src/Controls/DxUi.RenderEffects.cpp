@@ -1,4 +1,5 @@
 #include "DxUi.RenderEffects.h"
+#include "DxUi.ScrollMotion.h"
 
 #include <DxUi/Failure.h>
 
@@ -262,9 +263,10 @@ D2D1_MATRIX_3X2_F RenderEffectsAccess::ToHost(const Control& control) noexcept
         if (Has(*node))
             if (const Sample sample = Current(*node); sample.transformed)
                 toHost = toHost * *D2D1::Matrix3x2F::ReinterpretBaseType(&sample.matrix);
-        // A ScrollPanel draws its content moved up by its offset, inside its own effects.
+        // A ScrollPanel draws its content moved up by its offset, inside its own effects: the drawn offset, a rubber band's
+        // overscroll included (W5.7; GetScrollOffset reports the offset inside the range).
         if (const auto* scroll = dynamic_cast<const ScrollPanel*>(node->_parent))
-            toHost = toHost * D2D1::Matrix3x2F::Translation(0.0f, -scroll->GetScrollOffset());
+            toHost = toHost * D2D1::Matrix3x2F::Translation(0.0f, -Detail::ScrollFeelAccess::DrawnScrollOffset(*scroll));
     }
     return toHost;
 }
