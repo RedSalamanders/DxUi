@@ -8122,6 +8122,9 @@ private:
     // embedded overlays (SurfaceBackdropAccess, DxUi.Internal.h). Made at the first blurred pane, released after a whole pass
     // that drew none, and with the device.
     std::unique_ptr<SurfaceBackdropCache, Detail::SurfaceBackdropCacheDeleter> _surfaceBackdropCache;
+    // How many render-effect layers (W5.3: an opacity below 1, a rounded or rotated clip) are open on the target while a frame
+    // paints: a blurred pane painted inside one cannot read the layer's content and is the Solid surface (W5.12, review M4).
+    uint32_t _renderEffectLayersOpen = 0u;
     // The paint clip in DIPs of the target (before the world transform), bounded only while a frame paints; Panel::Paint culls
     // children whose painted extent misses it. The control whose own Paint runs and its bounds plus reach, for text that
     // escapes it (ink escape, DxUi.Internal.h).

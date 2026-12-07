@@ -782,6 +782,10 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
     // High Contrast draws the solid themed fill: nothing behind a surface shows through it.
     if (host.GetTheme().highContrast || ! (blurDip > 0.0f) || host._widthPx == 0u || host._heightPx == 0u)
         return;
+    // A render-effect layer open on the target keeps what was drawn inside it out of the target until it closes, so a copy
+    // would miss it: the pane is the Solid surface (review M4).
+    if (host._renderEffectLayersOpen != 0u)
+        return;
     D2D1_MATRIX_3X2_F transform{};
     dc.GetTransform(&transform);
     const float scale     = PaintExtentAccess::PixelScale(host);
@@ -3883,6 +3887,7 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
                                                                          D2D1_LAYER_OPTIONS1_NONE);
         dc->PushLayer(parameters, nullptr);
         pushed.layer = true;
+        ++host._renderEffectLayersOpen;
         ++Detail::Work().frame.renderEffectLayers;
     }
 }
@@ -3891,6 +3896,8 @@ void RenderEffectsAccess::Pop(ControlHost& host, const Pushed& pushed) noexcept
 {
     if (! (pushed.transform || pushed.axisClip || pushed.layer || pushed.clipNarrowed))
         return;
+    if (pushed.layer && host._renderEffectLayersOpen != 0u)
+        --host._renderEffectLayersOpen;
     if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
     {
         if (pushed.layer)

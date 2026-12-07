@@ -1665,6 +1665,49 @@ __declspec(noinline) inline void TestSurfaceBackdropUnavailableIsSolid(GraphicsF
     std::cout << "PASS surface backdrop unavailable: the overlay is the Solid surface (over the bound, failed copy; list and transient surface)\n";
 }
 
+// Review M4 (developer's decision): a pane painted while a layer of a control's render effects is open (an opacity below 1, a
+// rounded clip; W5.3) cannot read that layer's content in the target, so it is the Solid surface: a transient surface inside a
+// panel at opacity 0.9 over a label draws exactly what the Solid material draws there.
+__declspec(noinline) inline void TestSurfaceBackdropInsideALayerIsSolid(GraphicsFixture& gpu)
+{
+    const auto paint = [&](DxUi::OverlayMaterial material, WorkCounters* work)
+    {
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "layer graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "layer view");
+        view.Controls().SetTheme(MakeTheme(material, true));
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* group = root->AddChild<DxUi::Panel>();
+        group->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        group->SetOpacity(0.9f);
+        group->AddChild<DxUi::Label>(L"Content under the transient surface")->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f));
+        TransientProbe* const probe = group->AddChild<TransientProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        probe->fillBackground = false;
+        view.Controls().SetRoot(std::move(root));
+        const WorkCounterScope scope;
+        Hr(view.Prepare(320u, 200u, 96.0f), "layer frame");
+        if (work)
+            *work = scope.Delta();
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "layer read");
+        view.Detach();
+        return std::move(surface.bgraPixels);
+    };
+    WorkCounters work{};
+    const std::vector<uint8_t> acrylic = paint(DxUi::OverlayMaterial::Acrylic, &work);
+    const PixelDifference difference   = Difference(paint(DxUi::OverlayMaterial::Solid, nullptr), acrylic, 320u);
+    std::cout << std::format("  transient surface inside a panel at opacity 0.9, Acrylic: {} layer(s), {} blur(s); against Solid: {}\n",
+                             work.frame.renderEffectLayers,
+                             work.popups.backdropSurfaceBlurs,
+                             Describe(difference));
+    Check(work.frame.renderEffectLayers != 0u, "the panel at opacity 0.9 paints in a layer");
+    Check(work.popups.backdropSurfaceBlurs == 0u && work.popups.backdropPyramidBuilds == 0u, "M4: a pane inside an open layer reads no copy");
+    Check(difference.pixels == 0u, "M4: a pane inside an open layer is the Solid surface");
+    std::cout << "PASS surface backdrop inside a layer: the Solid surface\n";
+}
+
 // Developer's decision of 7 December 2026: CaptureTransientSurfaceBackdrop is kept for source compatibility and captures
 // nothing. Calling it makes no GDI capture, and a transient surface painted with its result equals one painted with a
 // backdrop that never had a capture (it blurs the view's own surface).
@@ -1840,6 +1883,7 @@ inline void Run(GraphicsFixture& gpu)
     TestTransientSurfaceBlursViewSurface(gpu);
     TestSurfaceBackdropContentPaintedAfterACopy(gpu);
     TestSurfaceBackdropUnavailableIsSolid(gpu);
+    TestSurfaceBackdropInsideALayerIsSolid(gpu);
     TestCaptureTransientSurfaceBackdropCapturesNothing(gpu);
     TestPopupWindowSystemBackdrop();
 }

@@ -2035,6 +2035,10 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   content.
 - A control's render transform (W5.3) moves and scales the pane's box; the blur's deviation scales with it. Overlay content
   is never faded or clipped by its control's opacity or clip.
+- Limit: a pane painted while a render-effect layer is open on the target (W5.3: a control at an opacity below 1, or under
+  a rounded or rotated clip, and that control's subtree) cannot read what was drawn inside the layer, which reaches the
+  target only when the layer closes. Such a pane draws no blur: it is the `Solid` surface for that paint. Overlay content
+  (the `ComboBox` list) paints outside these layers and is not affected.
 - Retained scratch: `ControlHost::_surfaceBackdropCache` (registry row `ControlHost._surfaceBackdropCache`) holds the copy,
   the levels, the blur's input (one pane's extent of the smallest level) and its result, the crop and blur effects and the
   context. Scratch bitmaps have power-of-two sides (so a
