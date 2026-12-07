@@ -676,10 +676,14 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
     return &cache;
 }
 
+thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackdropCopyFailureForTest
+
 // Copies `regionPx` of the frame's target and downsamples it `levelCount` times by half into the cache's levels.
 [[nodiscard]] bool BuildBackdropPyramid(SurfaceBackdropCache& cache, ID2D1DeviceContext& dc, const RECT& regionPx, uint32_t factor) noexcept
 {
     cache.built = false;
+    if (t_surfaceBackdropCopyFails) [[unlikely]]
+        return false;
     wil::com_ptr<ID2D1Image> targetImage;
     dc.GetTarget(targetImage.put());
     wil::com_ptr<ID2D1Bitmap1> target = targetImage.try_query<ID2D1Bitmap1>();
@@ -1303,13 +1307,34 @@ void PaintPopupMaterialSurface(ControlHost& host,
                                ID2D1Bitmap1* backdrop,
                                const D2D1_RECT_F& rect,
                                float cornerRadiusDip,
-                               const PopupMaterialStyle& material,
+                               const PopupMaterialStyle& requestedMaterial,
                                PopupShadowTarget shadowTarget,
-                               bool blurViewSurface) noexcept
+                               bool blurViewSurface,
+                               const PopupMaterialStyle* solidMaterial) noexcept
 {
     ID2D1DeviceContext* const dc = host.GetDeviceContext();
     if (! dc)
         return;
+
+    // W5.12: the view's own surface behind the popup, read before the popup draws anything (its shadow included). When the
+    // blur cannot be made (refused, failed, too large, the target not readable), the surface is the Solid material for this
+    // paint: never a translucent fill over sharp content.
+    const bool requestedBlurs = requestedMaterial.backdropOpacity > 0.0f && requestedMaterial.backdropBlurDip > 0.0f;
+    SurfaceBackdropPane livePane{};
+    const bool wantsLive = ! backdrop && blurViewSurface && requestedBlurs && ! host.GetTheme().highContrast;
+    if (wantsLive)
+        SurfaceBackdropAccess::Prepare(host, *dc, rect, requestedMaterial.backdropBlurDip, livePane);
+    const bool fallsBackToSolid = wantsLive && ! livePane.ready;
+    // A caller that names no Solid material gets its own with no backdrop and an opaque base fill.
+    PopupMaterialStyle opaqueMaterial{};
+    if (fallsBackToSolid && ! solidMaterial)
+    {
+        opaqueMaterial                 = requestedMaterial;
+        opaqueMaterial.baseFill.a      = 1.0f;
+        opaqueMaterial.backdropOpacity = 0.0f;
+        opaqueMaterial.backdropBlurDip = 0.0f;
+    }
+    const PopupMaterialStyle& material = ! fallsBackToSolid ? requestedMaterial : (solidMaterial ? *solidMaterial : opaqueMaterial);
 
     const D2D1_RECT_F shadowTargetRect   = InflateRect(rect, -material.shadowInsetDip, -material.shadowInsetDip);
     const D2D1_ROUNDED_RECT rounded      = D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip);
@@ -1317,11 +1342,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
     const D2D1_ROUNDED_RECT innerRounded = D2D1::RoundedRect(innerRect, (std::max)(0.0f, cornerRadiusDip - 1.0f), (std::max)(0.0f, cornerRadiusDip - 1.0f));
     const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
     const bool materialBlurs             = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
-    // W5.12: the view's own surface behind the popup, read before the popup draws anything (its shadow included).
-    const bool liveBackdrop = ! backdrop && blurViewSurface && materialBlurs && ! host.GetTheme().highContrast;
-    SurfaceBackdropPane livePane{};
-    if (liveBackdrop)
-        SurfaceBackdropAccess::Prepare(host, *dc, rect, material.backdropBlurDip, livePane);
+    const bool liveBackdrop              = wantsLive && ! fallsBackToSolid;
     // How far the shadow reaches beyond the surface: a later pane over it reads the surface again.
     const float shadowReachDip  = material.shadowSpreadDip * 3.0f + material.shadowYOffsetDip;
     const auto drawLiveBackdrop = [&](PopupBackdropState& clip) noexcept
@@ -1576,7 +1597,9 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
     }
     else
     {
-        switch (theme.overlayMaterial)
+        // W5.12: when the blur of the view cannot be made in this paint, the surface is the Solid material's.
+        const bool solid = liveBackdrop && ! livePane.ready;
+        switch (solid ? OverlayMaterial::Solid : theme.overlayMaterial)
         {
             case OverlayMaterial::Solid: break;
             case OverlayMaterial::Mica: fillColor.a = std::min(fillColor.a, 0.86f); break;
@@ -2634,6 +2657,10 @@ bool PaintRegionsEnabled() noexcept
 void SetPaintRegionsEnabledForTest(bool enabled) noexcept
 {
     g_paintRegionsEnabled = enabled;
+}
+void SetSurfaceBackdropCopyFailureForTest(bool enabled) noexcept
+{
+    t_surfaceBackdropCopyFails = enabled;
 }
 namespace
 {

@@ -39,6 +39,7 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace PopupSurfaceTests
@@ -1453,6 +1454,71 @@ __declspec(noinline) inline void TestSurfaceBackdropContentPaintedAfterACopy(Gra
     std::cout << "PASS surface backdrop: content painted after a copy reaches a later pane; region frame equals whole frame\n";
 }
 
+// Review H3: when the blur cannot be made, the overlay is the SOLID surface for that paint, never a translucent fill over
+// sharp content. An open ComboBox list whose read extent is over the bound (a 2400 by 2160 pixel view) and one whose copy
+// fails (a test seam), and a transient surface whose copy fails, draw exactly the pixels of the Solid material.
+__declspec(noinline) inline void TestSurfaceBackdropUnavailableIsSolid(GraphicsFixture& gpu)
+{
+    struct CopyFailure
+    {
+        explicit CopyFailure(bool on) noexcept
+        {
+            DxUi::Detail::SetSurfaceBackdropCopyFailureForTest(on);
+        }
+        ~CopyFailure()
+        {
+            DxUi::Detail::SetSurfaceBackdropCopyFailureForTest(false);
+        }
+        CopyFailure(const CopyFailure&)            = delete;
+        CopyFailure& operator=(const CopyFailure&) = delete;
+        CopyFailure(CopyFailure&&)                 = delete;
+        CopyFailure& operator=(CopyFailure&&)      = delete;
+    };
+    const auto openList = [&](DxUi::OverlayMaterial material, UINT dpi, bool failCopy, WorkCounters* work)
+    {
+        ComboView combo(gpu.device.get(), material, dpi);
+        static_cast<void>(combo.Frame(false));
+        static_cast<void>(combo.combo->OnKeyDown(combo.view.Controls(), VK_F4, 0u));
+        const CopyFailure failure(failCopy);
+        return combo.Frame(false, work);
+    };
+    for (const auto& [dpi, failCopy, name] : {std::tuple<UINT, bool, const char*>{576u, false, "an extent over the bound (576 DPI)"},
+                                              std::tuple<UINT, bool, const char*>{96u, true, "a failed copy (96 DPI)"}})
+    {
+        WorkCounters work{};
+        const std::vector<uint8_t> acrylic = openList(DxUi::OverlayMaterial::Acrylic, dpi, failCopy, &work);
+        const std::vector<uint8_t> solid   = openList(DxUi::OverlayMaterial::Solid, dpi, false, nullptr);
+        const PixelDifference difference   = Difference(solid, acrylic, static_cast<UINT>(MulDiv(400, static_cast<int>(dpi), 96)));
+        std::cout << std::format("  ComboBox list, Acrylic, {}: {} blur(s); against the Solid list: {}\n", name, work.popups.backdropSurfaceBlurs, Describe(difference));
+        Check(work.popups.backdropSurfaceBlurs == 0u, "H3: the list draws no blur when it cannot be made");
+        Check(difference.pixels == 0u, "H3: a list whose blur cannot be made draws the Solid list's pixels");
+    }
+    const auto transient = [&](DxUi::OverlayMaterial material, bool failCopy)
+    {
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "transient solid graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "transient solid view");
+        view.Controls().SetTheme(MakeTheme(material, true));
+        auto root = std::make_unique<DxUi::Panel>();
+        root->AddChild<DxUi::Label>(L"Content under the transient surface")->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f));
+        TransientProbe* const probe = root->AddChild<TransientProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        probe->fillBackground = false;
+        view.Controls().SetRoot(std::move(root));
+        const CopyFailure failure(failCopy);
+        Hr(view.Prepare(320u, 200u, 96.0f), "transient solid frame");
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "transient solid read");
+        view.Detach();
+        return std::move(surface.bgraPixels);
+    };
+    const PixelDifference transientDifference = Difference(transient(DxUi::OverlayMaterial::Solid, false), transient(DxUi::OverlayMaterial::Acrylic, true), 320u);
+    std::cout << std::format("  transient surface, Acrylic, a failed copy, against Solid: {}\n", Describe(transientDifference));
+    Check(transientDifference.pixels == 0u, "H3: a transient surface whose blur cannot be made draws the Solid surface's pixels");
+    std::cout << "PASS surface backdrop unavailable: the overlay is the Solid surface (over the bound, failed copy; list and transient surface)\n";
+}
+
 // What a menu popup window is given (W5.12), read back from DWM on a hidden, never shown window: no focus, nothing on screen.
 __declspec(noinline) inline void TestPopupWindowSystemBackdrop()
 {
@@ -1589,6 +1655,7 @@ inline void Run(GraphicsFixture& gpu)
     TestSurfaceBackdropScratchBound(gpu);
     TestTransientSurfaceBlursViewSurface(gpu);
     TestSurfaceBackdropContentPaintedAfterACopy(gpu);
+    TestSurfaceBackdropUnavailableIsSolid(gpu);
     TestPopupWindowSystemBackdrop();
 }
 } // namespace PopupSurfaceTests

@@ -1761,7 +1761,9 @@ struct PopupSurfaceCache
 // Paints the popup surface into `rect` with the host's device context. `backdrop` is a bitmap of the pixels behind the popup
 // (a test's installed picture; or null: no blur). The pixels are those of creating every object for this paint, as before W2.4.
 // `blurViewSurface` (W5.12, an in-window or embedded overlay, `backdrop` null): the backdrop is the view's own surface behind
-// the popup in this paint pass (SurfaceBackdropAccess).
+// the popup in this paint pass (SurfaceBackdropAccess). When that blur cannot be made in this paint (the pane is not ready:
+// over the bound, the copy failed, the target is not readable, a layer is open), the popup paints `solidMaterial` (the Solid
+// material of its theme) instead, or, when it is null, `material` with an opaque base fill and no backdrop.
 void PaintPopupMaterialSurface(ControlHost& host,
                                PopupSurfaceCache& cache,
                                ID2D1Bitmap1* backdrop,
@@ -1769,7 +1771,8 @@ void PaintPopupMaterialSurface(ControlHost& host,
                                float cornerRadiusDip,
                                const PopupMaterialStyle& material,
                                PopupShadowTarget shadowTarget,
-                               bool blurViewSurface = false) noexcept;
+                               bool blurViewSurface                    = false,
+                               const PopupMaterialStyle* solidMaterial = nullptr) noexcept;
 // The surface cache of the menu popup whose content control this is, or null (DxUi.Menu.cpp; the retained-cache registry).
 [[nodiscard]] PopupSurfaceCache* FindMenuPopupSurfaceCache(const Control& control) noexcept;
 // Tests: the material a menu popup resolves for `theme` (its surface is drawn with kPopupRoundSmallCornerRadiusDip corners),

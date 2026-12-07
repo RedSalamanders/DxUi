@@ -2022,6 +2022,10 @@ asks for it.
   therefore draws what the whole frame draws. A pane that reads the target before present is the case W4.9 names: a pass
   that cannot enclose the extent repaints the whole frame.
 - High Contrast draws the solid themed fill: no pyramid, no blur, the `Solid` pixels.
+- When a pane's blur cannot be made in a paint (its read extent over the bound, the copy refused or failed, a target that
+  is not a readable bitmap, a device lost in the pass), the overlay is the `Solid` material for that paint: the
+  `ComboBox` list and a `PaintTransientSurface` draw exactly the `Solid` pixels, never their translucent fill over sharp
+  content.
 - A control's render transform (W5.3) moves and scales the pane's box; the blur's deviation scales with it. Overlay content
   is never faded or clipped by its control's opacity or clip.
 - Retained scratch: `ControlHost::_surfaceBackdropCache` (registry row `ControlHost._surfaceBackdropCache`) holds the copy,
@@ -2029,7 +2033,7 @@ asks for it.
   linear sample at exactly half scale weighs its four pixels exactly, wherever they lie), and the region a level halves is
   padded with transparent pixels to a multiple of the factor. The copy's bitmap is bounded at 16 MiB
   (`SurfaceBackdropCache::kMaxCopyBytes`, counted at its power-of-two size): beyond it a pane copies only its own extent, and a pane whose extent alone exceeds
-  it draws no blur. The levels add at most a third of the copy and the blurred scratch at most the copy, so the row's
+  it draws no blur (it is the `Solid` surface). The levels add at most a third of the copy and the blurred scratch at most the copy, so the row's
   resident bytes stay at or below 7/3 of 16 MiB. The scratch only grows while panes are drawn; it is released at the start of
   the pass after a whole pass that drew no pane, at device loss and surface release, and by the registry.
 - Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame

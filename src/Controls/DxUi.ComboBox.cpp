@@ -156,7 +156,8 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
     return D2D1::ColorF(color.r, color.g, color.b, (std::clamp)(alpha, 0.0f, 1.0f));
 }
 
-[[nodiscard]] ComboBoxPopupMaterialStyle ResolveComboBoxPopupMaterialStyle(const ThemePalette& theme, const ComboBoxVisualStyle& style) noexcept
+// `forceSolid`: the Solid material whatever the theme names (W5.12: the list's surface when its blur cannot be made).
+[[nodiscard]] ComboBoxPopupMaterialStyle ResolveComboBoxPopupMaterialStyle(const ThemePalette& theme, const ComboBoxVisualStyle& style, bool forceSolid = false) noexcept
 {
     const D2D1_COLOR_F highlightBase = ChooseContrastingTextColor(style.popupFill);
     ComboBoxPopupMaterialStyle material{
@@ -176,7 +177,7 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
     };
 
     // W5.12: High Contrast draws the solid themed fill, whatever material the theme names.
-    switch (theme.highContrast ? OverlayMaterial::Solid : theme.overlayMaterial)
+    switch (theme.highContrast || forceSolid ? OverlayMaterial::Solid : theme.overlayMaterial)
     {
         case OverlayMaterial::Mica:
             material.baseFill    = WithAlpha(BlendColor(style.popupFill, theme.surfaceBackground, theme.dark ? 0.22f : 0.12f), theme.dark ? 0.70f : 0.76f);
@@ -744,9 +745,18 @@ void ComboBox::PaintOverlay(ControlHost& host) const
     }
     // Solid draws its retained shadow passes over the view. Blurred materials blur the view's own surface behind the list in this
     // paint pass (W5.12) and use a retained shadow bitmap for clip parity.
+    // When the blur cannot be made in this paint, the list is the Solid material's (rule of "Overlay backdrops").
     PopupSurfaceCache unused;
-    PaintPopupMaterialSurface(
-        host, _popupSurfaceCache ? *_popupSurfaceCache : unused, nullptr, popup, kComboBoxPopupCornerRadiusDip, material, PopupShadowTarget::OverContent, true);
+    const ComboBoxPopupMaterialStyle solidMaterial = ResolveComboBoxPopupMaterialStyle(theme, style, true);
+    PaintPopupMaterialSurface(host,
+                              _popupSurfaceCache ? *_popupSurfaceCache : unused,
+                              nullptr,
+                              popup,
+                              kComboBoxPopupCornerRadiusDip,
+                              material,
+                              PopupShadowTarget::OverContent,
+                              true,
+                              &solidMaterial);
     const std::optional<size_t> highlightedPopupIndex = GetHighlightedPopupIndex();
     const bool drawScrollbar                          = HasPopupScrollbar();
     const D2D1_RECT_F popupScrollbar                  = drawScrollbar ? GetPopupScrollbarRect() : D2D1::RectF();

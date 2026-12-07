@@ -28,6 +28,9 @@ void SetFreshPreparationForTest(bool enabled) noexcept;
 // (-CandidateEnvironment DXUI_PAINT_REGIONS=0, read by the test executables) and the oracle's reference use it. Set it on the UI
 // thread before attaching hosts, not while a frame paints.
 void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
+// W5.12: while enabled on the calling thread, every copy of the view for an overlay backdrop fails (as a refused
+// CopyFromBitmap would), so the pane is not ready and the overlay paints its Solid surface.
+void SetSurfaceBackdropCopyFailureForTest(bool enabled) noexcept;
 // W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region (on by default,
 // process-wide). Off, a region paint releases nothing and one that turns whole releases nothing either, as before W9.5: the
 // same-binary baseline of the W9.5 receipt and the negative control of its tests. Set it between paints.
