@@ -8295,6 +8295,12 @@ bool RichTextEditor::OnSelectAll(ControlHost&) noexcept
         Failure::FailUnexpected();
     }
 }
+bool HeldPressAccess::RichTextEditorPressIsHeldGesture(const RichTextEditor& editor) noexcept
+{
+    // The scrollbar thumb drag; a press on the text keeps the long press (its context menu).
+    return editor._state && editor._state->IsScrollbarDragging();
+}
+
 bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept
 {
     const Failure::Scope entryFailureScope;

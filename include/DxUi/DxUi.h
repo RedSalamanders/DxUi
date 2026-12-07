@@ -3239,6 +3239,8 @@ struct SliderChange
 #pragma warning(disable : 4625 4626 5026 5027)
 class Slider final : public Control
 {
+    friend struct HeldPressAccess;
+
 public:
     Slider();
 
@@ -3945,6 +3947,8 @@ struct RichTextEditorDebugState
 struct SharedTextInputState;
 class RichTextEditor : public Control
 {
+    friend struct HeldPressAccess;
+
 public:
     using DefaultContextMenuLabels = RichTextContextMenuLabels;
     explicit RichTextEditor(std::wstring text = std::wstring(0u, L' '));
@@ -4421,6 +4425,8 @@ private:
 #pragma warning(disable : 4625 4626)
 class TextField : public Control
 {
+    friend struct HeldPressAccess;
+
 public:
     explicit TextField(std::wstring text = {});
     ~TextField() noexcept override;
@@ -4712,6 +4718,8 @@ struct PopupSurfaceCacheDeleter
 #pragma warning(disable : 4625 4626 5026 5027)
 class ComboBox : public Control
 {
+    friend struct HeldPressAccess;
+
 public:
     struct Item
     {
@@ -5511,6 +5519,7 @@ private:
 class ScrollPanel : public Panel
 {
     friend struct ControlCaptureAccess;
+    friend struct HeldPressAccess;
 
 public:
     ScrollPanel() = default;
@@ -5732,6 +5741,8 @@ struct TreeAppearance final
 #pragma warning(disable : 4625 4626 5026 5027)
 class Tree final : public Control
 {
+    friend struct HeldPressAccess;
+
 public:
     struct TypographyOverride final
     {
@@ -6152,6 +6163,8 @@ private:
 #pragma warning(disable : 4625 4626 5026 5027)
 class Grid final : public Control
 {
+    friend struct HeldPressAccess;
+
 public:
     Grid();
 
@@ -6889,6 +6902,8 @@ struct SplitterChange
 #pragma warning(disable : 4625 4626 5026 5027)
 class Splitter final : public Control
 {
+    friend struct HeldPressAccess;
+
 public:
     static constexpr float kDefaultThicknessDip   = 6.0f;
     static constexpr float kDefaultMinimumPaneDip = 48.0f;
@@ -7093,6 +7108,8 @@ struct ColorPickerChange
 #pragma warning(disable : 4625 4626 5026 5027)
 class ColorPicker final : public Panel
 {
+    friend struct HeldPressAccess;
+
 public:
     static constexpr float kDefaultWidthDip  = 316.0f;
     static constexpr float kDefaultHeightDip = 236.0f;

@@ -134,6 +134,17 @@ struct ControlCaptureAccess
     }
 };
 
+// W5.8 (UI_InputAndAccessibility.md, "Touch and pen contacts", long press): whether `control`'s current press is itself a
+// held gesture that a still finger legitimately keeps (a value set at the press, a drag, a reveal held down), so that a touch
+// held still and lifted is that gesture's ordinary release, never a long press. Answers through a ScrollPanel's forwarding to
+// the child it carries. Library controls only: an application's control keeps the long press.
+struct HeldPressAccess
+{
+    [[nodiscard]] static bool PressIsHeldGesture(const Control* control) noexcept;
+    // Defined with RichTextEditor's private state.
+    [[nodiscard]] static bool RichTextEditorPressIsHeldGesture(const RichTextEditor& editor) noexcept;
+};
+
 // A cancellation callback can replace the tree or capture another control. Release only the cancelling control's
 // unchanged gesture, including nested ScrollPanel forwarding. Weak tokens reject address reuse after destruction. A gesture a
 // touch or pen contact's capture slot carries (W5.8) is released from that slot.
