@@ -231,6 +231,13 @@ void TestScrollFeelFlingSurvivesTheScrollerLeaving()
         else
         {
             scene.scroll->SetVisible(false);
+            // W5.7 review (d): right after hiding, not once the fling would have settled. The first frame finds the panel
+            // hidden and asks for no further frame, although the fling has about a second left to run.
+            tickMs += 16u;
+            scene.host.DebugSetAnimationClockForTest(tickMs);
+            const bool asked = scene.host.DebugAnimationTickForTest(tickMs);
+            Require(! asked && scene.host.DebugGetFrameScheduleWakeForTest().kind == 0u,
+                    "a hidden fling asks for no frame from the first frame after the hiding");
         }
         for (int frame = 0; frame < 10; ++frame)
         {
