@@ -2016,7 +2016,10 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   the controls whose paint ends after it, the whole view for overlay content and for a control without a bounded declared
   extent, and the earlier panes' own drawing, shadow included); a pane whose read extent meets that box, or lies outside
   what was copied, builds again. A pass that requests no backdrop keeps no box. So "at most one pyramid build per frame
-  across disjoint panes" holds for panes with nothing painted between them inside their read extents. Everything
+  across disjoint panes" holds for panes with nothing painted between them inside their read extents. It also does not
+  hold, and each pane builds its own pyramid, for panes whose blur factors differ (a pane never uses another pane's larger
+  factor: its picture depends on its own factor alone), for panes whose joined copy would exceed the bound, and for panes
+  in separate region rectangles of a window-host frame (each rectangle is a pass of its own). Everything
   is drawn on a Direct2D context of the cache's own into scratch bitmaps, so the frame's paint clip, layers and transform
   touch none of it.
 - Region frames: a pane's read extent is recorded as a clip-dependent drawing (W4.9), so a region rectangle that meets it
