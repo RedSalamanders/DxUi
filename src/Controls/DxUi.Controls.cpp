@@ -11862,6 +11862,46 @@ Control* ScrollPanel::LiveInnerCaptured() const noexcept
     return _innerCapturedChild;
 }
 
+bool HeldPressAccess::PressIsHeldGesture(const Control* control) noexcept
+{
+    // Through nested ScrollPanel forwarding: the panel's own scrollbar thumb drag, else the child whose press it carries.
+    for (size_t depth = 0u; control && depth < 64u; ++depth)
+    {
+        if (const auto* const panel = dynamic_cast<const ScrollPanel*>(control))
+        {
+            if (panel->_dragThumb)
+                return true;
+            Control* const child = panel->LiveInnerCaptured();
+            if (child == control)
+                return false;
+            control = child;
+            continue;
+        }
+        if (const auto* const slider = dynamic_cast<const Slider*>(control))
+            return slider->_dragging; // a track or thumb press sets the value at once and drags
+        if (const auto* const splitter = dynamic_cast<const Splitter*>(control))
+            return splitter->_dragging;
+        if (const auto* const picker = dynamic_cast<const ColorPicker*>(control))
+            return picker->_drag != ColorPicker::Drag::None;
+        if (const auto* const grid = dynamic_cast<const Grid*>(control))
+        {
+            using Kind      = Grid::GridPointerGesture::Kind;
+            const Kind kind = grid->_pointerGesture.kind;
+            return kind == Kind::ColumnResize || kind == Kind::HeaderReorderDrag || kind == Kind::VerticalThumbDrag || kind == Kind::HorizontalThumbDrag;
+        }
+        if (const auto* const tree = dynamic_cast<const Tree*>(control))
+            return tree->_dragVerticalThumb;
+        if (const auto* const field = dynamic_cast<const TextField*>(control))
+            return field->_passwordRevealInteraction.pressed; // the password shows while the reveal button is held
+        if (const auto* const combo = dynamic_cast<const ComboBox*>(control))
+            return combo->_dragPopupScrollbar;
+        if (const auto* const editor = dynamic_cast<const RichTextEditor*>(control))
+            return RichTextEditorPressIsHeldGesture(*editor);
+        return false;
+    }
+    return false;
+}
+
 bool ScrollPanel::HostCaptureCarriesGesture(const ControlHost& host) const noexcept
 {
     // Any capture carries it: the host's (the mouse, the primary contact) or a touch or pen contact's slot (W5.8), so another
