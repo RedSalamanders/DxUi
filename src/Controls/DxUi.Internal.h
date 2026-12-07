@@ -968,6 +968,24 @@ struct RenderEffectsAccess final
     // pass: the transform alone); a miss is nullptr. Without effects, the control's own HitTest unchanged.
     [[nodiscard]] static Control* HitTest(Control& control, D2D1_POINT_2F point);
     [[nodiscard]] static Control* HitTestOverlay(Control& control, D2D1_POINT_2F point);
+    // True while any control of the process holds render effects: without any, nothing below walks or maps.
+    [[nodiscard]] static bool AnyAlive() noexcept;
+    // A pointer position for `target` (W5.3): `point` in the coordinates of `above`'s content (nullptr: the host's), mapped
+    // through the inverse transforms of every control from below `above` down to and including `target`, outermost first,
+    // into the target's own untransformed coordinates. Clips are not tested (a captured control gets positions outside it).
+    // False when a transform on the way is singular: deliver nothing. No walk while no control has effects.
+    [[nodiscard]] static bool MapPointInto(const Control& target, D2D1_POINT_2F& point, const Control* above = nullptr) noexcept;
+    [[nodiscard]] static bool MapPointDown(const Control& control, const Control* above, D2D1_POINT_2F& point) noexcept;
+    // The dispatch sites' form of MapPointInto: the position for `target` (the point itself without a target), or none.
+    [[nodiscard]] static std::optional<D2D1_POINT_2F> PointFor(const Control* target, D2D1_POINT_2F point, const Control* above = nullptr) noexcept
+    {
+        if (target && ! MapPointInto(*target, point, above))
+            return std::nullopt;
+        return point;
+    }
+    // `rect` in the control's own coordinates to the host's as shown: the box of it under the transforms of the control and
+    // each ancestor (clips and opacities ignored). For anchors (caret, composition, tooltip, popup, context menu).
+    static void MapRectOut(const Control& control, D2D1_RECT_F& rect) noexcept;
     // What one paint of the control pushed on the device context (PaintExtentAccess::PaintingScope, OverlayScope).
     struct Pushed final
     {

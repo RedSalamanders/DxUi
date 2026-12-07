@@ -323,6 +323,7 @@
   "Tests/Support/Support.Tests.PreparedTreeSemanticFixture.h",
   "Tests/Support/Support.Tests.PresentedWindowCapture.h",
   "Tests/Support/Support.Tests.RenderEffects.h",
+  "Tests/Support/Support.Tests.RenderEffectsInput.h",
   "Tests/Support/Support.Tests.Revision5Shapes.h",
   "Tests/Support/Support.Tests.RichFileDrop.h",
   "Tests/Support/Support.Tests.RichImage.h",

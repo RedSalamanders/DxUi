@@ -9,7 +9,9 @@
 #include "Support.Tests.IncrementalParity.h"
 #include "Support.Tests.LayoutScopes.h"
 #include "Support.Tests.PaintRegions.h"
+#include "Support.Tests.PointerContacts.h"
 #include "Support.Tests.RenderEffects.h"
+#include "Support.Tests.RenderEffectsInput.h"
 #include "Support.Tests.TextFieldPaint.h"
 #include "Support.Tests.UnseenMotion.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
@@ -458,6 +460,94 @@ public:
         capture.bgraPixels[index] = static_cast<uint8_t>(index % 4u == 3u ? 255u : (index * 37u) % 251u);
     return capture;
 }
+// W5.3 part B (H1): the shared pointer scenes through the native window procedure (HandleMessage of a host without a window,
+// whose client point is the message's point), and one touch contact through the pointer seam.
+namespace
+{
+class NativeInputPort final
+{
+public:
+    NativeInputPort()
+    {
+        ThemePalette theme  = host.GetTheme();
+        theme.reducedMotion = true;
+        host.SetTheme(theme);
+        auto panel = std::make_unique<Panel>();
+        root       = panel.get();
+        host.SetRoot(std::move(panel));
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 400.0f));
+    }
+    NativeInputPort(const NativeInputPort&)            = delete;
+    NativeInputPort& operator=(const NativeInputPort&) = delete;
+    NativeInputPort(NativeInputPort&&)                 = delete;
+    NativeInputPort& operator=(NativeInputPort&&)      = delete;
+    ~NativeInputPort()                                 = default;
+    [[nodiscard]] Panel& Root() noexcept
+    {
+        return *root;
+    }
+    void Settle() noexcept
+    {
+    }
+    void Pointer(PointerAction action, float x, float y)
+    {
+        const LPARAM at = MAKELPARAM(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        bool handled    = false;
+        if (action == PointerAction::Down)
+        {
+            pressed = true;
+            static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, at, handled));
+        }
+        else if (action == PointerAction::Up)
+        {
+            pressed = false;
+            static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONUP, 0u, at, handled));
+        }
+        else if (action == PointerAction::Wheel)
+            static_cast<void>(host.HandleMessage(nullptr, WM_MOUSEWHEEL, MAKEWPARAM(0u, static_cast<WORD>(-120)), at, handled));
+        else
+            static_cast<void>(host.HandleMessage(nullptr, WM_MOUSEMOVE, pressed ? MK_LBUTTON : 0u, at, handled));
+    }
+    WindowHost host;
+
+private:
+    Panel* root  = nullptr;
+    bool pressed = false;
+};
+} // namespace
+
+void TestNativePointerPositionsUnderEffects()
+{
+    using namespace RenderEffectsInputTest;
+    NativeInputPort port;
+    bool all       = true;
+    const auto run = [&](const char* name, Outcome outcome)
+    {
+        std::cout << "  W5.3 H1 native " << (outcome.passed ? "ok   " : "FAIL ") << name << ": " << outcome.detail << "\n";
+        all = all && outcome.passed;
+    };
+    run("translated Button clicks", TranslatedButtonClicks(port));
+    run("scaled Button's outer ring clicks", ScaledButtonRingClicks(port));
+    run("Slider under a scaled parent follows the pointer", SliderUnderScaledParentFollows(port));
+    run("probe receives its own coordinates", ProbeReceivesItsOwnCoordinates(port));
+    // One touch contact: a probe translated by (100, 0) pressed by contact 7 at (160, 40) and released outside it.
+    auto* probe = port.Root().AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));
+    probe->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 0.0f));
+    PointerContactsTest::FakePointers fake;
+    bool handled = false;
+    fake.Touch(7u, POINT{160, 40}, PointerContactsTest::kTouchDown);
+    static_cast<void>(port.host.HandleMessage(nullptr, WM_POINTERDOWN, MAKEWPARAM(7u, 0u), 0, handled));
+    const D2D1_POINT_2F pressed = probe->last;
+    fake.Touch(7u, POINT{230, 40}, PointerContactsTest::kTouchUp);
+    static_cast<void>(port.host.HandleMessage(nullptr, WM_POINTERUP, MAKEWPARAM(7u, 0u), 0, handled));
+    std::cout << "  W5.3 H1 native touch: press (" << pressed.x << ", " << pressed.y << "), release (" << probe->last.x << ", " << probe->last.y << ")\n";
+    const bool touched = probe->downs == 1u && Near(pressed.x, 60.0f) && Near(pressed.y, 40.0f) && probe->ups == 1u && Near(probe->last.x, 130.0f);
+    port.Root().ClearChildren();
+    Require(all, "W5.3 H1 native: every pointer scene delivers the control's own coordinates");
+    Require(touched, "W5.3 H1 native: a touch contact's press and captured release are in the probe's own coordinates");
+}
+
 void TestNativeTargetSwitchInsideAnEffectLayer()
 {
     NativeParityScene scene;
@@ -780,5 +870,6 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsClockMoves);
     DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
+    DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeParityPointerInputCompletesInItsStep);
 }

@@ -19,6 +19,7 @@
 //   test per finding below them. DXUI_RENDER_EFFECTS_TEST=<name> runs one alone.
 #include "Controls/DxUi.Internal.h"
 #include "Support.Tests.RenderEffects.h"
+#include "Support.Tests.RenderEffectsInput.h"
 #include "Support/WorkCounters.h"
 
 #include <d2d1_1.h>
@@ -879,6 +880,80 @@ inline void TestBracedClipPicksTheRectangle(GraphicsFixture& gpu)
     std::cout << "PASS W5.3 a braced rectangle picks SetClip's rectangle overload\n";
 }
 
+// W5.3 part B (H1): the shared pointer scenes through EmbeddedHost::DispatchPointer.
+struct EmbeddedInputPort
+{
+    explicit EmbeddedInputPort(EffectsView& effectsView) noexcept : view(effectsView)
+    {
+    }
+    EmbeddedInputPort(const EmbeddedInputPort&)            = delete;
+    EmbeddedInputPort& operator=(const EmbeddedInputPort&) = delete;
+    EmbeddedInputPort(EmbeddedInputPort&&)                 = delete;
+    EmbeddedInputPort& operator=(EmbeddedInputPort&&)      = delete;
+    ~EmbeddedInputPort()                                   = default;
+    EffectsView& view;
+    bool pressed = false;
+    [[nodiscard]] DxUi::Panel& Root() noexcept
+    {
+        return *view.root;
+    }
+    void Settle()
+    {
+        view.Frame();
+    }
+    void Pointer(DxUi::PointerAction action, float x, float y)
+    {
+        pressed = action == DxUi::PointerAction::Down || (pressed && action != DxUi::PointerAction::Up);
+        DxUi::PointerEvent event{};
+        event.action     = action;
+        event.xPixels    = x;
+        event.yPixels    = y;
+        event.modifiers  = pressed ? MK_LBUTTON : 0u;
+        event.wheelDelta = action == DxUi::PointerAction::Wheel ? -120.0f : 0.0f;
+        static_cast<void>(view.view.DispatchPointer(event));
+    }
+};
+
+inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
+{
+    using namespace RenderEffectsInputTest;
+    EffectsView view(gpu);
+    EmbeddedInputPort port(view);
+    bool all       = true;
+    const auto run = [&](const char* name, Outcome outcome)
+    {
+        std::cout << "W5.3 H1 embedded " << (outcome.passed ? "ok   " : "FAIL ") << name << ": " << outcome.detail << "\n";
+        all = all && outcome.passed;
+    };
+    run("translated Button clicks", TranslatedButtonClicks(port));
+    run("scaled Button's outer ring clicks", ScaledButtonRingClicks(port));
+    run("Slider under a scaled parent follows the pointer", SliderUnderScaledParentFollows(port));
+    run("probe receives its own coordinates", ProbeReceivesItsOwnCoordinates(port));
+    // One touch contact: a probe translated by (100, 0) pressed and released by contact 5 at (160, 40) reads (60, 40).
+    auto* probe = view.root->AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));
+    probe->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 0.0f));
+    view.Frame();
+    DxUi::PointerEvent touch{};
+    touch.pointer.device = DxUi::PointerDevice::Touch;
+    touch.pointer.id     = 5u;
+    touch.xPixels        = 160.0f;
+    touch.yPixels        = 40.0f;
+    touch.action         = DxUi::PointerAction::Down;
+    static_cast<void>(view.view.DispatchPointer(touch));
+    const D2D1_POINT_2F pressed = probe->last;
+    touch.action                = DxUi::PointerAction::Up;
+    touch.xPixels               = 230.0f; // outside it, its capture: own (130, 40)
+    static_cast<void>(view.view.DispatchPointer(touch));
+    std::cout << "W5.3 H1 embedded touch: press (" << pressed.x << ", " << pressed.y << "), release (" << probe->last.x << ", " << probe->last.y << ")\n";
+    const bool touched = probe->downs == 1u && RenderEffectsInputTest::Near(pressed.x, 60.0f) && RenderEffectsInputTest::Near(pressed.y, 40.0f) &&
+                         probe->ups == 1u && RenderEffectsInputTest::Near(probe->last.x, 130.0f);
+    view.root->ClearChildren();
+    Check(all, "W5.3 H1 embedded: every pointer scene delivers the control's own coordinates");
+    Check(touched, "W5.3 H1 embedded: a touch contact's press and captured release are in the probe's own coordinates");
+    std::cout << "PASS W5.3 pointer positions under effects (embedded)\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     struct Entry
@@ -911,6 +986,7 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestRoundedClipCollapsesSmoothly", &TestRoundedClipCollapsesSmoothly},
         {"TestRootAtOpacityZeroPaintsNothing", &TestRootAtOpacityZeroPaintsNothing},
         {"TestBracedClipPicksTheRectangle", &TestBracedClipPicksTheRectangle},
+        {"TestPointerPositionsUnderEffects", &TestPointerPositionsUnderEffects},
     };
     // DXUI_RENDER_EFFECTS_TEST=<name> runs that test alone (with --test-render-effects), to replay one.
     char* only        = nullptr;
