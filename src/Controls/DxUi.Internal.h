@@ -1837,7 +1837,7 @@ struct SurfaceBackdropCache
     RECT builtPx{};                       // the view's pixels the pyramid holds (valid while `built`)
     uint32_t builtFactor = 0u;            // its smallest level's factor
     bool built           = false;         // built in this pass
-    bool passWhole       = false;         // this pass paints the whole view
+    bool frameRequested  = false;         // a pane asked for the backdrop in this frame (else the next frame releases the cache)
     std::array<RECT, kPanes> requested{}; // read extents requested in this pass
     uint8_t requestedCount = 0u;
     std::array<RECT, kPanes> previous{}; // and in the previous pass: the next pass copies their union at its first pane
@@ -1884,8 +1884,10 @@ struct SurfaceBackdropAccess final
     // the whole view, overlay content has no declared extent) while a pyramid of this pass exists: a later pane whose read
     // extent meets what was painted builds again. Nothing when no pyramid exists (a pass without panes pays one test).
     static void NotePainted(ControlHost& host, const Control* control) noexcept;
-    // A paint pass starts (PaintExtentAccess::SetClip): the pyramid of the last pass is stale. A whole pass after one that drew
-    // no pane releases the cache.
+    // A frame starts, whole or regional (before its first pass; never in a verifier's reference paint): after a frame in which no
+    // pane asked for the backdrop, the cache is released (review L1).
+    static void BeginFrame(ControlHost& host) noexcept;
+    // A paint pass starts (PaintExtentAccess::SetClip): the pyramid of the last pass is stale.
     static void BeginPass(ControlHost& host) noexcept;
     static void Release(ControlHost& host) noexcept;
     [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;

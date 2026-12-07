@@ -9,6 +9,7 @@
 #include "Controls.Tests.TextRenderingParams.h"
 #include "Controls.Tests.TraceProvider.h"
 #include "Controls.Tests.WorkCounters.h"
+#include "Controls/DxUi.RetainedCaches.h"
 
 #include <DxUi/FrameRuntime.h>
 #include <array>
@@ -117,6 +118,12 @@ public:
     void ClearBackdrop() noexcept
     {
         _backdrop.Reset();
+        RequestInvalidate();
+    }
+
+    void SetBackdrop(DxUi::TransientSurfaceBackdrop backdrop) noexcept
+    {
+        _backdrop = std::move(backdrop);
         RequestInvalidate();
     }
 
@@ -1307,6 +1314,145 @@ void TestSharedTransientSurfaceRendersOrdinaryPressedAndHighContrastPolicies()
     Require(CaptureAlpha(highContrastCapture, 80u, 50u) > 0u, "High Contrast shared transient surface uses a rectangular visible border");
     Require(CountVisiblePixels(ordinaryCapture) != CountVisiblePixels(highContrastCapture),
             "ordinary shadow/rounding and High Contrast solid geometry produce distinct captures");
+}
+
+// W5.12 on the native window host (HwndSwapChain on WARP, hidden, never activated): an Acrylic transient surface without a
+// capture blurs the window's own surface.
+struct NativeBackdropWindow final
+{
+    NativeBackdropWindow(UINT dpi, D2D1_SIZE_F sizeDip, bool withLabel, bool darkTheme = true) : dark(darkTheme)
+    {
+        Place(dpi, sizeDip);
+        auto root = std::make_unique<DxUi::Panel>();
+        if (withLabel)
+            root->AddChild<DxUi::Label>(L"Content under the transient surface, blurred by it")->SetBounds(D2D1::RectF(100.0f, 60.0f, 540.0f, 140.0f));
+        probe = root->AddChild<TransientSurfaceProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 240.0f));
+        window.Host().SetRoot(std::move(root));
+    }
+    ~NativeBackdropWindow()                                      = default;
+    NativeBackdropWindow(const NativeBackdropWindow&)            = delete;
+    NativeBackdropWindow& operator=(const NativeBackdropWindow&) = delete;
+    NativeBackdropWindow(NativeBackdropWindow&&)                 = delete;
+    NativeBackdropWindow& operator=(NativeBackdropWindow&&)      = delete;
+    void Place(UINT dpi, D2D1_SIZE_F sizeDip)
+    {
+        DxUiTestMoved::ConfigureHostPlace(window, dpi, dark, DxUi::Density::Standard, sizeDip);
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(dark);
+        theme.reducedMotion      = true;
+        theme.overlayMaterial    = DxUi::OverlayMaterial::Acrylic;
+        window.Host().SetTheme(theme);
+    }
+    [[nodiscard]] DxUi::WindowHostBitmapCapture Capture(const char* context)
+    {
+        window.Host().Invalidate();
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture, true), context);
+        return capture;
+    }
+    [[nodiscard]] uint64_t BackdropBytes()
+    {
+        std::vector<DxUi::RetainedCacheCount> counts;
+        DxUi::RetainedCacheAccess::Count(window.Host(), counts);
+        for (const DxUi::RetainedCacheCount& count : counts)
+            if (count.name == "ControlHost._surfaceBackdropCache")
+                return count.residentBytes;
+        Require(false, "the registry has the surface backdrop row");
+        return 0u;
+    }
+    bool dark = true;
+    AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    TransientSurfaceProbe* probe = nullptr;
+};
+
+[[nodiscard]] size_t CountDifferingPixels(const DxUi::WindowHostBitmapCapture& a, const DxUi::WindowHostBitmapCapture& b) noexcept
+{
+    if (a.widthPx != b.widthPx || a.heightPx != b.heightPx || a.bgraPixels.size() != b.bgraPixels.size())
+        return SIZE_MAX;
+    size_t differing = 0u;
+    for (size_t index = 0u; index + 3u < a.bgraPixels.size(); index += 4u)
+        differing += std::memcmp(&a.bgraPixels[index], &b.bgraPixels[index], 4u) != 0 ? 1u : 0u;
+    return differing;
+}
+
+// Review L3: the region a level halves is padded at the view's right and bottom edges to a multiple of the factor. On a target
+// that ignores alpha (the native swap chain), transparent padding read as opaque black and darkened the blur there. The padding
+// replicates the edge pixels: over a uniform window, the surface's pixel next to its right edge, 13 DIP from the window's
+// edge, equals its pixel in the middle of the same row.
+void TestNativeSurfaceBackdropEdgePaddingReplicatesTheEdge()
+{
+    // A light theme: black padding would show plainly over its light window background.
+    NativeBackdropWindow host(96u, D2D1::SizeF(573.0f, 200.0f), false, false);
+    const DxUi::WindowHostBitmapCapture capture = host.Capture("edge padding capture");
+    Require(capture.widthPx % 8u != 0u, "the window's width is not a multiple of the blur factor");
+    const uint32_t middle = CaptureBgra(capture, 320u, 100u);
+    const uint32_t edge   = CaptureBgra(capture, 556u, 100u);
+    int largest           = 0;
+    for (int shift = 0; shift < 32; shift += 8)
+        largest = (std::max)(largest, std::abs(static_cast<int>((middle >> shift) & 0xFFu) - static_cast<int>((edge >> shift) & 0xFFu)));
+    std::printf("  native surface backdrop at the right edge: middle %08X, beside the edge %08X, up to %d level(s)\n", middle, edge, largest);
+    Require(largest <= 1, "L3: the blur beside the window's right edge shows no fringe from the padding");
+}
+
+// Review M1 and M2 on the native host, where the backdrop cache outlives a resize and a DPI change: a window with an open
+// blurred surface made smaller, then larger, then moved to another DPI, paints each frame exactly as a fresh window of that size
+// and DPI does.
+void TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow()
+{
+    NativeBackdropWindow host(96u, D2D1::SizeF(640.0f, 240.0f), true);
+    static_cast<void>(host.Capture("first frame"));
+    static_cast<void>(host.Capture("second frame (history recorded)"));
+    struct Place
+    {
+        const char* name;
+        UINT dpi;
+        D2D1_SIZE_F sizeDip;
+    };
+    for (const Place place : {Place{"smaller", 96u, D2D1::SizeF(420.0f, 180.0f)},
+                              Place{"larger", 96u, D2D1::SizeF(700.0f, 260.0f)},
+                              Place{"at 144 DPI", 144u, D2D1::SizeF(700.0f, 260.0f)},
+                              Place{"at 120 DPI, smaller", 120u, D2D1::SizeF(500.0f, 220.0f)}})
+    {
+        host.Place(place.dpi, place.sizeDip);
+        const DxUi::WindowHostBitmapCapture moved = host.Capture("moved window frame");
+        static_cast<void>(host.Capture("moved window, second frame"));
+        const DxUi::WindowHostBitmapCapture steady = host.Capture("moved window, third frame");
+        NativeBackdropWindow fresh(place.dpi, place.sizeDip, true);
+        const DxUi::WindowHostBitmapCapture reference = fresh.Capture("fresh window frame");
+        const size_t first = CountDifferingPixels(reference, moved), later = CountDifferingPixels(reference, steady);
+        std::printf("  native surface backdrop %s: %zu pixel(s) differ from a fresh window in the first frame, %zu in the third\n", place.name, first, later);
+        Require(first == 0u && later == 0u, "M1/M2: after a resize or DPI change the blurred surface paints as in a fresh window");
+    }
+}
+
+// CaptureTransientSurfaceBackdrop captures nothing (developer's decision): on the native host too, a surface painted with its
+// result equals one painted with a backdrop that never had a capture.
+void TestNativeCaptureTransientSurfaceBackdropPaintsAsNoCapture()
+{
+    NativeBackdropWindow without(96u, D2D1::SizeF(640.0f, 240.0f), true);
+    const DxUi::WindowHostBitmapCapture reference = without.Capture("surface without a capture");
+    NativeBackdropWindow with(96u, D2D1::SizeF(640.0f, 240.0f), true);
+    DxUi::TransientSurfaceBackdrop captured;
+    Require(DxUi::CaptureTransientSurfaceBackdrop(RECT{0, 0, 480, 100}, captured, L"W5.12 native test") && ! captured.HasCapture(),
+            "CaptureTransientSurfaceBackdrop returns a backdrop without a capture");
+    with.probe->SetBackdrop(std::move(captured));
+    const size_t differing = CountDifferingPixels(reference, with.Capture("surface with CaptureTransientSurfaceBackdrop's result"));
+    std::printf("  native transient surface with CaptureTransientSurfaceBackdrop's result: %zu pixel(s) differ\n", differing);
+    Require(differing == 0u, "W5.12: the native surface painted with CaptureTransientSurfaceBackdrop's result equals one without a capture");
+}
+
+// Review L1: a hidden native host paints nothing, so it keeps no backdrop scratch.
+void TestNativeSurfaceBackdropReleasedWhenHidden()
+{
+    NativeBackdropWindow host(96u, D2D1::SizeF(640.0f, 240.0f), true);
+    static_cast<void>(host.Capture("frame with a blurred surface"));
+    const uint64_t before = host.BackdropBytes();
+    Require(SUCCEEDED(host.window.Host().SetNativePresentationVisible(false)), "the host is hidden");
+    const uint64_t hidden = host.BackdropBytes();
+    std::printf(
+        "  native surface backdrop scratch: %llu bytes shown, %llu hidden\n", static_cast<unsigned long long>(before), static_cast<unsigned long long>(hidden));
+    Require(before != 0u && hidden == 0u, "L1: a hidden host releases the backdrop scratch");
+    Require(SUCCEEDED(host.window.Host().SetNativePresentationVisible(true)), "the host is shown again");
 }
 
 void TestThroughputGraphBandsStayBelowHistoryLine()
@@ -3419,6 +3565,10 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestMultilineButtonPaintUsesMultipleTextRows);
 
     DXUI_RUN_TEST(TestSharedTransientSurfaceRendersOrdinaryPressedAndHighContrastPolicies);
+    DXUI_RUN_TEST(TestNativeSurfaceBackdropEdgePaddingReplicatesTheEdge);
+    DXUI_RUN_TEST(TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow);
+    DXUI_RUN_TEST(TestNativeCaptureTransientSurfaceBackdropPaintsAsNoCapture);
+    DXUI_RUN_TEST(TestNativeSurfaceBackdropReleasedWhenHidden);
     DXUI_RUN_TEST(TestThroughputGraphBandsStayBelowHistoryLine);
     DXUI_RUN_TEST(TestThroughputGraphHueChurnPerformanceScenario);
     DXUI_RUN_TEST(TestDxUiCoreControlsDarkVisualBaseline);

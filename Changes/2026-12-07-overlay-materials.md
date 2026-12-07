@@ -7,7 +7,8 @@
   paint, so content that changes behind an open list shows through it in the same frame instead of the picture taken when
   it opened. Disjoint lists share one downsampled copy per frame; region frames under a blurred list equal whole frames.
   High Contrast draws the solid themed fill, and so does an overlay whose blur cannot be made in a paint. The memory the
-  blur keeps stays below about 37 MiB per view, whatever the size and shape of the lists. DxUi makes no GDI
+  blur keeps stays below about 37 MiB per view, whatever the size and shape of the lists, and is given back after the
+  first frame that blurs nothing and when the window is minimised or hidden. DxUi makes no GDI
   capture any more. Two visible changes for applications: `CaptureTransientSurfaceBackdrop` is kept so existing code
   compiles, but it captures nothing (it returns a backdrop without a capture), so a transient surface no longer shows
   anything from outside the view, such as the desktop behind the window; and a `TransientSurfaceBackdrop` without a

@@ -779,8 +779,16 @@ public:
         if (verifySurface)
             DxUi::Detail::g_paintVerificationActive = true;
         const auto restoreVerification = wil::scope_exit([previousVerification]() noexcept { DxUi::Detail::g_paintVerificationActive = previousVerification; });
-        DxUi::PaintTransientSurface(host, D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f), DxUi::TransientSurfaceOptions{.backdrop = &backdrop});
+        if (! hidden)
+            DxUi::PaintTransientSurface(host, D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f), DxUi::TransientSurfaceOptions{.backdrop = &backdrop});
     }
+    // Stops (or resumes) drawing the surface; only the probe's own bounds are invalidated.
+    void SetHidden(bool value) noexcept
+    {
+        hidden = value;
+        RequestInvalidate();
+    }
+    bool hidden = false;
     mutable DxUi::TransientSurfaceBackdrop backdrop;
     bool clipSurface    = false;
     bool verifySurface  = false;
@@ -1665,6 +1673,56 @@ __declspec(noinline) inline void TestSurfaceBackdropUnavailableIsSolid(GraphicsF
     std::cout << "PASS surface backdrop unavailable: the overlay is the Solid surface (over the bound, failed copy; list and transient surface)\n";
 }
 
+// Review L1: the scratch is released at the start of the first frame, whole or regional, after a frame in which no pane asked
+// for it. A transient surface stops drawing (a region frame) and a label far from it changes (another region frame): no whole
+// frame follows, and the scratch is gone after the second.
+__declspec(noinline) inline void TestSurfaceBackdropReleasedAfterRegionFrames(GraphicsFixture& gpu)
+{
+    // A view large enough that the surface's read extent is a small part of it. (A ComboBox list's close repaints the whole
+    // view, which the earlier rule handled; a transient surface that stops drawing repaints only its control's region.)
+    DxUi::EmbeddedHost view;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "release graphics");
+    Hr(view.Attach(std::move(graphics), StoppedTestClock()), "release view");
+    view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+    auto root          = std::make_unique<DxUi::Panel>();
+    DxUi::Label* label = root->AddChild<DxUi::Label>(L"Content far from the surface");
+    label->SetBounds(D2D1::RectF(900.0f, 800.0f, 1180.0f, 840.0f));
+    TransientProbe* const probe = root->AddChild<TransientProbe>();
+    probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    probe->fillBackground = false;
+    view.Controls().SetRoot(std::move(root));
+    const auto frame = [&](const char* context)
+    {
+        const WorkCounterScope scope;
+        Hr(view.Prepare(1200u, 900u, 96.0f), context);
+        const WorkCounters work = scope.Delta();
+        return work.frame.paintRegionRects != 0u && work.frame.paintRegionFull == 0u;
+    };
+    static_cast<void>(frame("first frame"));
+    label->SetText(L"Content far from the surface, changed");
+    const bool warmPartial = frame("a region frame while the surface is drawn");
+    Check(SurfaceBackdropRow(view.Controls()) != 0u, "the blurred surface keeps its scratch");
+    probe->SetHidden(true);
+    const bool closePartial = frame("the frame that stops drawing the surface");
+    label->SetText(L"Different content once the surface is gone");
+    const bool labelPartial = frame("the label's region frame");
+    const size_t entries    = SurfaceBackdropRow(view.Controls());
+    std::cout << std::format("  surface backdrop after the surface stopped: earlier region frame partial {}, its frame partial {}, label frame "
+                             "partial {}, {} entries left\n",
+                             warmPartial,
+                             closePartial,
+                             labelPartial,
+                             entries);
+    // Observed: the frame that removes a blurred surface repaints the whole view (its read extent is cut by the region), so
+    // the earlier rule (release after a whole pass without a pane) released here too; this records the rule, it was not seen
+    // failing before the frame rule.
+    Check(labelPartial, "the frame after the surface stopped is a region frame");
+    Check(entries == 0u, "L1: the scratch is released at the first frame after one that drew no pane, even a region frame");
+    view.Detach();
+    std::cout << "PASS surface backdrop released after region frames\n";
+}
+
 // Review M4 (developer's decision): a pane painted while a layer of a control's render effects is open (an opacity below 1, a
 // rounded clip; W5.3) cannot read that layer's content in the target, so it is the Solid surface: a transient surface inside a
 // panel at opacity 0.9 over a label draws exactly what the Solid material draws there.
@@ -1926,6 +1984,7 @@ inline void Run(GraphicsFixture& gpu)
     TestSurfaceBackdropContentPaintedAfterACopy(gpu);
     TestSurfaceBackdropUnavailableIsSolid(gpu);
     TestSurfaceBackdropInsideALayerIsSolid(gpu);
+    TestSurfaceBackdropReleasedAfterRegionFrames(gpu);
     TestCaptureTransientSurfaceBackdropCapturesNothing(gpu);
     TestPopupWindowSystemBackdrop();
 }

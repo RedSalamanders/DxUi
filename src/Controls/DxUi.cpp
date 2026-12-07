@@ -624,7 +624,7 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     const UINT32 copiedWidth             = UINT32(regionPx.right - regionPx.left);
     const UINT32 copiedHeight            = UINT32(regionPx.bottom - regionPx.top);
     // Every level is exactly half the one above it, in whole pixels: the region a level halves is padded to the factor with
-    // transparent pixels (a region clamped to the view's edge otherwise drew a level at a fractional size, which Direct2D
+    // copies of its edge pixels (a region clamped to the view's edge otherwise drew a level at a fractional size, which Direct2D
     // draws through its antialiased path and which differed by a level from a pyramid of the same pixels at whole sizes).
     const UINT32 width          = UINT32(CeilDiv(LONG(copiedWidth), LONG(factor)) * LONG(factor));
     const UINT32 height         = UINT32(CeilDiv(LONG(copiedHeight), LONG(factor)) * LONG(factor));
@@ -633,22 +633,35 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
         context, cache.copy, width, height, D2D1_BITMAP_OPTIONS_TARGET, targetFormat.format, targetFormat.alphaMode, SurfaceBackdropCache::kMaxCopyBytes);
     if (! copy)
         return false;
-    if (width != copiedWidth || height != copiedHeight)
-    {
-        context.SetTarget(copy);
-        context.BeginDraw();
-        context.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-        const HRESULT cleared = context.EndDraw();
-        context.SetTarget(nullptr);
-        if (FAILED(cleared))
-            return false;
-    }
     // What the frame drew so far reaches the target before it is read.
     static_cast<void>(dc.Flush());
     const D2D1_POINT_2U origin = D2D1::Point2U(0u, 0u);
     const D2D1_RECT_U source   = D2D1::RectU(UINT32(regionPx.left), UINT32(regionPx.top), UINT32(regionPx.right), UINT32(regionPx.bottom));
     if (FAILED(copy->CopyFromBitmap(&origin, target.get(), &source)))
         return false;
+    // The padding (at most factor - 1 columns and rows, at the view's right and bottom edges) repeats the edge pixels: transparent
+    // padding read as opaque black on a target that ignores alpha and darkened the blur there (review L3).
+    for (UINT32 x = copiedWidth; x < width; ++x)
+    {
+        const D2D1_POINT_2U at = D2D1::Point2U(x, 0u);
+        const D2D1_RECT_U edge = D2D1::RectU(UINT32(regionPx.right) - 1u, UINT32(regionPx.top), UINT32(regionPx.right), UINT32(regionPx.bottom));
+        if (FAILED(copy->CopyFromBitmap(&at, target.get(), &edge)))
+            return false;
+    }
+    for (UINT32 y = copiedHeight; y < height; ++y)
+    {
+        const D2D1_POINT_2U at = D2D1::Point2U(0u, y);
+        const D2D1_RECT_U edge = D2D1::RectU(UINT32(regionPx.left), UINT32(regionPx.bottom) - 1u, UINT32(regionPx.right), UINT32(regionPx.bottom));
+        if (FAILED(copy->CopyFromBitmap(&at, target.get(), &edge)))
+            return false;
+        for (UINT32 x = copiedWidth; x < width; ++x)
+        {
+            const D2D1_POINT_2U corner = D2D1::Point2U(x, y);
+            const D2D1_RECT_U pixel = D2D1::RectU(UINT32(regionPx.right) - 1u, UINT32(regionPx.bottom) - 1u, UINT32(regionPx.right), UINT32(regionPx.bottom));
+            if (FAILED(copy->CopyFromBitmap(&corner, target.get(), &pixel)))
+                return false;
+        }
+    }
     auto& popups = Detail::Work().popups;
     ++popups.backdropPyramidBuilds;
     popups.backdropPyramidPixels += uint64_t(copiedWidth) * copiedHeight;
@@ -824,16 +837,31 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
             float(pane.extentPx.left) * toDip, float(pane.extentPx.top) * toDip, float(pane.extentPx.right) * toDip, float(pane.extentPx.bottom) * toDip));
     if (BackdropBytes(pane.extentPx) > SurfaceBackdropCache::kMaxCopyBytes)
         return;
-    SurfaceBackdropCache* const cache = EnsureSurfaceBackdropCache(host._surfaceBackdropCache, dc);
-    if (! cache)
-        return;
-    RememberBackdropRect(cache->requested, cache->requestedCount, pane.extentPx);
-    cache->requestedWidthPx  = host._widthPx;
-    cache->requestedHeightPx = host._heightPx;
-    cache->requestedScale    = scale;
-    // History recorded at another size or scale is not this view's (review M2).
-    if (cache->previousWidthPx != host._widthPx || cache->previousHeightPx != host._heightPx || cache->previousScale != scale)
-        cache->previousCount = 0u;
+    SurfaceBackdropCache* cache = nullptr;
+    if (Detail::g_paintVerificationActive)
+    {
+        // The frame verifier's reference paint keeps nothing (review L2): it reads with the cache the frame left, on the same
+        // context, makes none and records no extent; without one the reference pane is not ready.
+        cache = host._surfaceBackdropCache.get();
+        wil::com_ptr<ID2D1Device> device;
+        dc.GetDevice(device.put());
+        if (! cache || ! cache->context || cache->frameContext != &dc || cache->device.get() != device.get())
+            return;
+    }
+    else
+    {
+        cache = EnsureSurfaceBackdropCache(host._surfaceBackdropCache, dc);
+        if (! cache)
+            return;
+        RememberBackdropRect(cache->requested, cache->requestedCount, pane.extentPx);
+        cache->requestedWidthPx  = host._widthPx;
+        cache->requestedHeightPx = host._heightPx;
+        cache->requestedScale    = scale;
+        cache->frameRequested    = true;
+        // History recorded at another size or scale is not this view's (review M2).
+        if (cache->previousWidthPx != host._widthPx || cache->previousHeightPx != host._heightPx || cache->previousScale != scale)
+            cache->previousCount = 0u;
+    }
     // A region rectangle reads only what it repainted: a pane whose extent it does not enclose draws no blur in it (it is either
     // outside the rectangle, or the cut above makes the frame repaint whole).
     if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, pane.extentPx))
@@ -953,19 +981,26 @@ void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
     // The frame verifier's reference paints (test programs only) keep the passes' history as the frame left it.
     if (Detail::g_paintVerificationActive)
         return;
-    if (cache->passWhole && cache->requestedCount == 0u)
-    {
-        // A whole pass drew no blurred pane: nothing shows a backdrop any more.
-        host._surfaceBackdropCache.reset();
-        return;
-    }
     cache->previous         = cache->requested;
     cache->previousCount    = cache->requestedCount;
     cache->previousWidthPx  = cache->requestedWidthPx;
     cache->previousHeightPx = cache->requestedHeightPx;
     cache->previousScale    = cache->requestedScale;
     cache->requestedCount   = 0u;
-    cache->passWhole        = ! host._paintAreaBounded;
+}
+
+void SurfaceBackdropAccess::BeginFrame(ControlHost& host) noexcept
+{
+    SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
+    if (! cache || Detail::g_paintVerificationActive)
+        return;
+    if (! cache->frameRequested)
+    {
+        // The last frame, whole or regional, drew no blurred pane: nothing shows a backdrop any more (review L1).
+        host._surfaceBackdropCache.reset();
+        return;
+    }
+    cache->frameRequested = false;
 }
 
 void SurfaceBackdropAccess::Release(ControlHost& host) noexcept

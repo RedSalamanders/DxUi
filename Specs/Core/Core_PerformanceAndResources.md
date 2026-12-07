@@ -2045,7 +2045,8 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   the levels, the blur's input (one pane's extent of the smallest level) and its result, the crop and blur effects and the
   context. Scratch bitmaps have power-of-two sides (so a
   linear sample at exactly half scale weighs its four pixels exactly, wherever they lie), and the region a level halves is
-  padded with transparent pixels to a multiple of the factor. Each scratch bitmap has its own bound, counted at its
+  padded to a multiple of the factor with copies of its last column and row (transparent padding read as opaque black on a
+  target that ignores alpha, the native swap chain, and darkened the blur at the view's right and bottom edges). Each scratch bitmap has its own bound, counted at its
   power-of-two size and enforced where it is made: the copy 16 MiB (`SurfaceBackdropCache::kMaxCopyBytes`), the level at
   half, quarter and eighth scale a quarter, a sixteenth and a sixty-fourth of that, the blur's input and its result 8 MiB
   each (`kMaxPaneBytes`). A bitmap asked larger than its bound is not made, and a bitmap that grows takes the larger of
@@ -2054,7 +2055,10 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   (`kMaxResidentBytes`, about 37.3 MiB). A pane whose extent alone exceeds the copy's bound, or whose blur at its factor
   would exceed `kMaxPaneBytes` (only at a factor of 1, a deviation under 4 device pixels, over an extent above 8 MiB), draws
   no blur (it is the `Solid` surface); beyond the copy's bound a pane copies only its own extent. The scratch only grows while panes are drawn; it is released at the start of
-  the pass after a whole pass that drew no pane, at device loss and surface release, and by the registry.
+  the first frame, whole or regional, after a frame in which no pane asked for it (so a region frame that does not repaint
+  an open overlay releases it, and the overlay's next paint makes it again), when a native host is hidden or minimised, at
+  device loss and surface release, and by the registry. The frame verifier's reference paint (test programs) keeps nothing:
+  it makes no cache, records no read extent and reads with the cache the frame left.
 - Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame
   makes no bitmap, effect or context.
 

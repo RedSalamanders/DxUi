@@ -2648,6 +2648,7 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
         // text layout.
         DropPendingTooltipShowWhileHidden();
         TextLayoutCacheAccess::Release(*this);
+        SurfaceBackdropAccess::Release(*this); // nor any overlay backdrop scratch (W5.12, review L1)
         // It presents no frame now: a deferred geometry-only accessibility publication is published, not held (W8.2).
         SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
         OnFrameScheduleChanged();
@@ -5596,6 +5597,7 @@ try
             if (minimize)
             {
                 TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
+                SurfaceBackdropAccess::Release(*this); // nor any overlay backdrop scratch (W5.12, review L1)
                 _motionHostUnseen = true;              // its motion is caught up by the first frame after the restore (W3.4)
             }
             if (firstMinimize)
@@ -10097,6 +10099,7 @@ try
             if (_initialRootChildBatchFrame == &initialBatchFrame)
                 _initialRootChildBatchFrame = nullptr;
         });
+        SurfaceBackdropAccess::BeginFrame(*this); // W5.12: released after a frame that drew no blurred pane
         // Direct2D's whole-target and clipped clears can round a fractional channel differently. Use the same
         // representable BGRA8 color for both. Composition clears to transparent black.
         const D2D1_COLOR_F clearColor =
