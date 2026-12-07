@@ -927,6 +927,37 @@ void TestScrollFeelSetModelDropsThePendingTap()
     }
 }
 
+// W5.7 re-review L-a: every key delivered to a Grid ends its pan, a key the Grid does not handle (Escape, a letter)
+// included: the content lands inside its range at once and the contact moves nothing afterwards.
+void TestScrollFeelEveryKeyEndsAGridPan()
+{
+    for (const UINT key : {static_cast<UINT>(VK_ESCAPE), static_cast<UINT>('Q')})
+    {
+        ScrollerScene scene(ScrollerKind::Grid);
+        FakePointers fake;
+        fake.SetTimeMs(10'000u);
+        fake.Touch(11u, POINT{60, 100}, kTouchDown);
+        scene.Send(WM_POINTERDOWN, 11u);
+        fake.SetTimeMs(10'100u);
+        fake.Touch(11u, POINT{60, 110}, kTouchMove);
+        scene.Send(WM_POINTERUPDATE, 11u);
+        fake.SetTimeMs(10'200u);
+        fake.Touch(11u, POINT{60, 170}, kTouchMove);
+        scene.Send(WM_POINTERUPDATE, 11u);
+        Require(scene.Drawn() < -1.0, "the pan pulls the grid past its top");
+        static_cast<void>(scene.scroller->OnKeyDown(scene.host, key, 0u));
+        Require(scene.InRange() && ! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
+                std::format("W5.7 re-review L-a: key {:#x} ends the Grid's pan inside its range (drawn {:.3f})", key, scene.Drawn()).c_str());
+        const double after = scene.Drawn();
+        fake.SetTimeMs(10'300u);
+        fake.Touch(11u, POINT{60, 60}, kTouchMove);
+        scene.Send(WM_POINTERUPDATE, 11u);
+        Require(scene.Drawn() == after, std::format("and the contact moves nothing after key {:#x} (drawn {:.3f})", key, scene.Drawn()).c_str());
+        fake.Touch(11u, POINT{60, 60}, kTouchUp);
+        scene.Send(WM_POINTERUP, 11u);
+    }
+}
+
 // W5.7 re-review L-b: every mouse press stops a moving list where it is drawn, a middle press and the third press of a
 // triple click included, in a ScrollPanel, a Grid and a Tree, during a wheel spring and during a fling.
 void TestScrollFeelEveryMousePressStopsAMovingList()

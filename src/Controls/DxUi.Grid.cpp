@@ -6827,6 +6827,24 @@ int Grid::FinishScrollPan(ControlHost& host, bool lifted) noexcept
 bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.IsActive()))
+    {
+        // W5.7: keys move at once; a wheel spring, a fling or a pan stops where it is drawn, inside the range (the pan's
+        // contact moves nothing after it). Every key delivered here does, one the grid does not handle included.
+        _scrollFeel->pan.Reset();
+        SyncScrollMotion();
+        if (lifetime.expired())
+            return true;
+        if (_scrollFeel)
+        {
+            const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+            _scrollFeel->vertical.Stop(nowUs);
+            ApplyScrollMotion(host, nowUs);
+            if (lifetime.expired())
+                return true;
+        }
+    }
     const bool command = ModifiersContainCtrl(modifiers) && ! ModifiersContainAlt(modifiers) && (virtualKey == 'A' || virtualKey == 'C');
     if (! command)
         switch (virtualKey)
@@ -6843,24 +6861,6 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             case VK_SPACE: break;
             default: return false;
         }
-    const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.IsActive()))
-    {
-        // W5.7: keys move at once; a wheel spring, a fling or a pan stops where it is drawn, inside the range (the pan's
-        // contact moves nothing after it).
-        _scrollFeel->pan.Reset();
-        SyncScrollMotion();
-        if (lifetime.expired())
-            return true;
-        if (_scrollFeel)
-        {
-            const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
-            _scrollFeel->vertical.Stop(nowUs);
-            ApplyScrollMotion(host, nowUs);
-            if (lifetime.expired())
-                return true;
-        }
-    }
     const IGridModel* const model = _model;
     GridModelQueryGuard guard(*this, lifetime, model);
     size_t rowCount = 0u;
