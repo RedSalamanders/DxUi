@@ -11565,7 +11565,7 @@ ControlHost::ContactRoute ControlHost::TrackPointerContact(
         penInRange = penInRange || (table.contacts[index].id != details.id && table.contacts[index].device == PointerDevice::Pen);
     if (details.device == PointerDevice::Touch && penInRange)
         contact->role = ContactRole::Rejected;
-    else if (table.PressedPrimary(details.id) || _capturedControl || table.mouseHeld)
+    else if (table.PressedPrimary(details.id) || _capturedControl || _mouseHeld)
         contact->role = ContactRole::Secondary;
     else
         contact->role = ContactRole::Primary;
@@ -11847,11 +11847,11 @@ bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1
 
 void ControlHost::ResetPointerContacts(bool notify, const Control* alreadyTold) noexcept
 {
+    // A reset also frees a mouse press that was consumed or is held: its release may never come.
+    _mouseHeld = false;
     if (! _pointerContacts)
         return;
-    // A reset also frees a mouse press that was consumed: its release may never come.
     _pointerContacts->mouseConsumed = false;
-    _pointerContacts->mouseHeld     = false;
     if (_pointerContacts->count == 0u)
         return;
     // Forget every contact first: a callback below cannot reach a contact being ended, and its capture calls act on nothing.

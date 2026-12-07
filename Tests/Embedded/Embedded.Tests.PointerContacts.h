@@ -492,8 +492,20 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedContactDuringAHeldMo
     Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "the finger's own press and lift reach its control");
 }
 
+// A host that never sees a touch or pen contact allocates no contact table: a mouse press and release alone leave none.
+__declspec(noinline) inline void TestPointerContactsEmbeddedMouseAloneAllocatesNoContactTable(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 150.0f, MK_LBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 150.0f}));
+    Check(scene.lowerLog.down == 1u && scene.lowerLog.up == 1u, "the click reaches the lower control");
+    Check(! DxUi::PointerContactAccess::HasContactTable(scene.view.Controls()),
+          "W5.8: a mouse press and release alone leave the embedded host without a contact table");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
+    TestPointerContactsEmbeddedMouseAloneAllocatesNoContactTable(gpu);
     TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedRefusedPenHoversAgainAfterItsLift(gpu);
     TestPointerContactsEmbeddedConsumedMousePressEndsAtACancelOrAReset(gpu);

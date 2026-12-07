@@ -1260,7 +1260,7 @@ began there before the menu opened ends there too; a press there still dismisses
   point), with its details, and use the host's own capture, hover, focus, overlay dismissal, click counting and the
   mouse's control callbacks. Any other press is secondary, so a held mouse press's release still reaches its control. A
   mouse button counts as down until a mouse release leaves no button down (a window host: any mouse message with no
-  button down), a mouse `Cancel` (embedded) or a reset; the host keeps that state in its contact table, which a mouse press allocates once. A pen that lifts keeps
+  button down), a mouse `Cancel` (embedded) or a reset; the host keeps that state itself, so a host that never sees a contact allocates no contact table. A pen that lifts keeps
   hovering, as any hovering pen, even when its press was refused; its next press is decided afresh. A hovering pen gives
   the host's hover only while no primary contact is pressed and no capture is held. A contact does not move the cursor, so the host arms no mouse-leave tracking for it.
 - **Button and keys.** A contact's button is decided at its press: the pen's barrel button makes it the secondary

@@ -1798,4 +1798,14 @@ void TestPointerContactsContactDuringAHeldMousePressIsSecondary()
     Require(scene.Send(WM_POINTERUP, 1u), "the finger lifts");
     Require(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "the finger's own press and lift reach its control");
 }
+
+// A host that never sees a touch or pen contact allocates no contact table: a mouse press and release alone leave none.
+void TestPointerContactsMouseAloneAllocatesNoContactTable()
+{
+    ProbeScene scene;
+    Require(scene.SendOther(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(60, 160)), "the mouse presses the lower control");
+    Require(scene.SendOther(WM_LBUTTONUP, 0u, MAKELPARAM(60, 160)), "and releases it");
+    Require(scene.lowerLog.down == 1u && scene.lowerLog.up == 1u, "the click reaches the lower control");
+    Require(! DxUi::PointerContactAccess::HasContactTable(scene.host), "W5.8: a mouse press and release alone leave the host without a contact table");
+}
 #pragma warning(pop)

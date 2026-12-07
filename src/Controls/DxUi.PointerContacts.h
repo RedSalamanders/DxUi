@@ -102,9 +102,6 @@ struct ControlHost::PointerContacts
     // The mouse's press was consumed (W5.8, one pointer per control): the rest of that press (its moves, other buttons and
     // releases) is consumed until all its buttons are up.
     bool mouseConsumed = false;
-    // A mouse press is held (some button still down): a contact pressed meanwhile is secondary, as when the mouse holds the
-    // host's capture, so the mouse's release still reaches the control its press reached (a middle press takes no capture).
-    bool mouseHeld = false;
     // The pointer whose press the host's pending double click remembers (0: the mouse): a consumed press of another pointer
     // leaves it alone.
     uint32_t doubleClickOwnerId = 0u;
@@ -148,6 +145,11 @@ struct PointerContactAccess
     [[nodiscard]] static size_t TrackedContacts(const ControlHost& host) noexcept
     {
         return host._pointerContacts ? host._pointerContacts->count : 0u;
+    }
+    // Whether the host allocated its contact table (only a touch or pen contact allocates it).
+    [[nodiscard]] static bool HasContactTable(const ControlHost& host) noexcept
+    {
+        return host._pointerContacts != nullptr;
     }
     // The captured control of secondary contact `id`, or the host's capture for its primary contact; none for a hovering pen.
     [[nodiscard]] static Control* ContactCapture(const ControlHost& host, uint32_t id) noexcept
@@ -200,15 +202,15 @@ struct PointerContactAccess
     // Whether a mouse event (never a contact's own) is consumed before it reaches any control: while a contact is pressed as
     // primary the gesture is that contact's (the mouse's moves, presses and releases are consumed; the wheel is not asked),
     // and the rest of a mouse press that was consumed stays consumed until all its buttons are up (`buttonsHeld` carries
-    // the MK_ buttons still down after the event). A mouse press allocates the table, which records that it is held.
+    // the MK_ buttons still down after the event). The host records whether a mouse press is still held (a contact pressed
+    // meanwhile is secondary, as when the mouse holds the capture, so the mouse's release still reaches its control; a middle
+    // press takes no capture) without allocating the contact table.
     [[nodiscard]] static bool ConsumeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept
     {
-        if (! host._pointerContacts && input == MouseInput::Down)
-            host._pointerContacts.reset(new (std::nothrow) ControlHost::PointerContacts());
+        host._mouseHeld   = input == MouseInput::Down || (host._mouseHeld && (buttonsHeld & Detail::kMouseButtonKeys) != 0u);
         auto* const table = host._pointerContacts.get();
         if (! table)
             return false;
-        table->mouseHeld = input == MouseInput::Down || (table->mouseHeld && (buttonsHeld & Detail::kMouseButtonKeys) != 0u);
         if (table->mouseConsumed)
         {
             if (input != MouseInput::Down && (buttonsHeld & Detail::kMouseButtonKeys) == 0u)
@@ -233,11 +235,11 @@ struct PointerContactAccess
     // consumed (its release may never come), so the mouse is free again.
     [[nodiscard]] static bool ConsumeMouseCancel(ControlHost& host) noexcept
     {
+        host._mouseHeld   = false;
         auto* const table = host._pointerContacts.get();
         if (! table)
             return false;
         table->mouseConsumed = false;
-        table->mouseHeld     = false;
         return table->PressedPrimary() != nullptr;
     }
     // A press refused because another pointer holds its control: a contact (`contactId`) is routed as rejected until it ends,

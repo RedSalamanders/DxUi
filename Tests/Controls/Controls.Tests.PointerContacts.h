@@ -35,3 +35,4 @@ void TestPointerContactsHeldGesturesOfEveryKind();
 void TestPointerContactsRefusedPenHoversAgainAfterItsLift();
 void TestPointerContactsDeadPrimaryContactFreesTheMouse();
 void TestPointerContactsContactDuringAHeldMousePressIsSecondary();
+void TestPointerContactsMouseAloneAllocatesNoContactTable();

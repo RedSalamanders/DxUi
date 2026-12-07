@@ -8987,9 +8987,9 @@ private:
     UINT _modifierState          = 0u;
     InputModality _inputModality = InputModality::Pointer;
     PointerDetails _pointerDetails{};
-    // W5.8: touch and pen contacts being tracked (allocated at the first contact or mouse press), whether a primary contact's
-    // mouse message is being handled, and which capture a control's capture calls act on (every entry point sets the host's
-    // own).
+    // W5.8: touch and pen contacts being tracked (allocated at the first contact), whether a primary contact's mouse message
+    // is being handled, whether a mouse press is still held, and which capture a control's capture calls act on (every entry
+    // point sets the host's own).
     std::unique_ptr<PointerContacts, PointerContactsDeleter> _pointerContacts;
     enum class ContactDispatch : uint8_t
     {
@@ -8998,6 +8998,8 @@ private:
         PrimaryNext, // the next HandleMessage is a primary contact's mouse message the host made itself (a long press)
     };
     ContactDispatch _contactDispatch = ContactDispatch::None;
+    // A mouse button pressed in this host is still down: a contact pressed meanwhile is secondary (no table needed).
+    bool _mouseHeld = false;
     ContactCaptureKey _contactCaptureScope{};
     PresentationMode _presentationMode = PresentationMode::HwndSwapChain;
     bool _batchInitialRootChildren     = false;
