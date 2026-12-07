@@ -3923,11 +3923,44 @@ public:
     bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
     void OnCaptureLost(ControlHost& host) override;
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
+
+protected:
+    void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
+    // Lands the swatch's motion when it is disabled (W5.4).
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
+    // Motion (W5.4): the hover, press and focus (border and ring) progress, one spring.micro field each, defined in
+    // src/Controls/DxUi.Controls.cpp. Allocated by the first state change that moves on a host and released by the Tick that
+    // lands its last field; _motionRest always holds each field's target (bit per MotionField).
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Press,
+        Focus,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The field's progress at the host's animation clock (its target without the block).
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    // The field's target: 1 or 0.
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
+    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    void MoveMotion(MotionField field, bool on) noexcept;
+    void SetPressed(bool pressed) noexcept;
+
     std::optional<uint32_t> _swatchArgb;
     std::shared_ptr<const std::function<void()>> _onClick;
-    bool _pressed = false;
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    bool _pressed       = false;
+    uint8_t _motionRest = 0u; // W5.4: bit per MotionField, its target
 };
 #pragma warning(pop)
 
@@ -7211,18 +7244,47 @@ public:
     bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
     void OnCaptureLost(ControlHost& host) override;
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
 
 protected:
     void OnBoundsChanged() noexcept override;
     [[nodiscard]] WindowHostCursorKind ResolveCursorKind(ControlHost& host, D2D1_POINT_2F pointDip) const noexcept override;
+    void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
+    // Lands the separator's motion when it is disabled (W5.4).
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
+    // Motion (W5.4): the hover, drag (press) and focus-ring progress, one spring.micro field each, defined in
+    // src/Controls/DxUi.EditorControls.cpp. Allocated by the first state change that moves on a host and released by the
+    // Tick that lands its last field; _motionRest always holds each field's target (bit per MotionField).
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Press,
+        Focus,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The field's progress at the host's animation clock (its target without the block).
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    // The field's target: 1 or 0.
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
+    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    void MoveMotion(MotionField field, bool on) noexcept;
     void NotifyChange(SplitterChangePhase phase) noexcept;
-    bool _subtle = false;
+    bool _subtle        = false;
+    uint8_t _motionRest = 0u; // W5.4: bit per MotionField, its target
     [[nodiscard]] float Extent() const noexcept;
     [[nodiscard]] float PointerAxis(D2D1_POINT_2F point) const noexcept;
 
     std::shared_ptr<const std::function<void(SplitterChange)>> _onChange;
+    std::unique_ptr<Motion, MotionDeleter> _motion;
     SplitterOrientation _orientation = SplitterOrientation::Vertical;
     float _thicknessDip              = kDefaultThicknessDip;
     float _minimumFirstDip           = kDefaultMinimumPaneDip;
@@ -7454,6 +7516,7 @@ public:
     bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
     void OnCaptureLost(ControlHost& host) override;
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
     // Every child is one of the picker's own parts (the channel steppers, the hex field and the buttons): none can be
     // taken out or cleared.
     [[nodiscard]] std::unique_ptr<Control> TakeChild(size_t index) noexcept override;
@@ -7462,8 +7525,10 @@ public:
 protected:
     void PropagateHost(ControlHost* host) noexcept override;
     void OnBoundsChanged() noexcept override;
+    // Also lands the focus ring's motion when the picker is disabled (W5.4).
     void OnEnabledChanged(bool enabled) noexcept override;
     void OnFlowDirectionChanged() noexcept override;
+    void OnFocusChanged(ControlHost& host, bool focused) override;
 
 private:
     enum class Drag : uint8_t
@@ -7472,6 +7537,16 @@ private:
         Field,
         Hue,
     };
+    // Motion (W5.4): the focus ring's opacity, one spring.micro field, defined in src/Controls/DxUi.EditorControls.cpp.
+    // Allocated by the first focus change that moves on a host and released by the Tick that lands it; _focusShown always
+    // holds its target.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The ring's opacity at the host's animation clock (its target without the block; its target in High Contrast).
+    [[nodiscard]] float FocusRingProgress(const ControlHost& host) const noexcept;
 
     void Arrange() noexcept;
     void ApplyHsv(ControlHost* host, HsvColor hsv, bool notify) noexcept;
@@ -7496,6 +7571,8 @@ private:
     uint32_t _current = 0xFF000000u;
     Drag _drag        = Drag::None;
     bool _syncing     = false;
+    bool _focusShown  = false; // W5.4: the focus ring's target
+    std::unique_ptr<Motion, MotionDeleter> _motion;
     // Hue-independent unit-space gradients, placed by a brush transform: neither a hue change nor a layout move
     // recreates them. The retained device reference keeps a recreated device from aliasing the cached one. They
     // belong to the host being painted for, so a host change releases them (PropagateHost). The arrangement follows

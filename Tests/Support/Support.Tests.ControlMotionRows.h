@@ -163,6 +163,31 @@ template <DxUi::ButtonVariant Variant> DxUi::Control* MakeButton(DxUi::Panel& pa
     return button;
 }
 
+// The small controls' rows (W5.4): a separator under the scene's centre, a stepper's step button, a focusable swatch.
+template <bool Subtle> DxUi::Control* MakeSplitter(DxUi::Panel& parent)
+{
+    auto* const splitter = parent.AddChild<DxUi::Splitter>();
+    splitter->SetPosition(77.0f);
+    splitter->SetSubtle(Subtle);
+    return splitter;
+}
+
+template <bool Increase> DxUi::Control* MakeStepperButton(DxUi::Panel& parent)
+{
+    auto* const stepper = parent.AddChild<DxUi::NumericStepper>();
+    stepper->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+    stepper->SetMinimum(0.0);
+    stepper->SetMaximum(0.0);
+    return Increase ? static_cast<DxUi::Control*>(&stepper->IncrementButton()) : static_cast<DxUi::Control*>(&stepper->DecrementButton());
+}
+
+inline DxUi::Control* MakeFocusableSwatch(DxUi::Panel& parent)
+{
+    auto* const swatch = parent.AddChild<DxUi::ColorSwatch>(0xFF3080C0u);
+    swatch->SetFocusable(true);
+    return swatch;
+}
+
 // W5.4 review L2: the Selector and Hyperlink variants move as the other variants do.
 constexpr std::array kVariantRows{
     Row{"Selector press", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, FocusAndHover, Press},
@@ -343,6 +368,32 @@ constexpr std::array kRows{
         None,
         [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
         1u},
+    // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
+    // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
+    // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)
+    Row{"Splitter hover", MotionToken::SpringMicro, MakeSplitter<false>, None, Hover},
+    Row{"Splitter press (drag grip)", MotionToken::SpringMicro, MakeSplitter<false>, FocusAndHover, Press},
+    Row{"Splitter focus ring", MotionToken::SpringMicro, MakeSplitter<false>, KeyboardModality, Focus},
+    // A subtle separator: its handle fades in over its idle line on hover (in High Contrast it is never subtle).
+    Row{"Splitter subtle handle on hover", MotionToken::SpringMicro, MakeSplitter<true>, None, Hover},
+    // A NumericStepper's step buttons are its own Buttons (icon only): each one's hover and press move on the Button family's
+    // fields. The row's control is the step button; the stepper's range is one value, so a click changes nothing else.
+    Row{"NumericStepper increase button hover", MotionToken::SpringMicro, MakeStepperButton<true>, None, Hover},
+    Row{"NumericStepper increase button press", MotionToken::SpringMicro, MakeStepperButton<true>, FocusAndHover, Press},
+    Row{"NumericStepper decrease button hover", MotionToken::SpringMicro, MakeStepperButton<false>, None, Hover},
+    Row{"NumericStepper decrease button press", MotionToken::SpringMicro, MakeStepperButton<false>, FocusAndHover, Press},
+    // A ColorSwatch has no selected state of its own (its selection is focus, which moves its border and shows the ring); the
+    // application makes it focusable.
+    Row{"ColorSwatch hover", MotionToken::SpringMicro, MakeFocusableSwatch, None, Hover},
+    Row{"ColorSwatch press", MotionToken::SpringMicro, MakeFocusableSwatch, FocusAndHover, Press},
+    Row{"ColorSwatch focus (selection) border and ring", MotionToken::SpringMicro, MakeFocusableSwatch, KeyboardModality, Focus},
+    // A ColorPicker paints no hover, press or selection of its own (its swatches are not interactive, its selection is the
+    // markers' position; its buttons and channel steppers are Buttons and NumericSteppers): its focus ring alone moves.
+    Row{"ColorPicker focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ColorPicker>(); },
+        KeyboardModality,
+        Focus},
 };
 
 constexpr uint32_t kWidth  = 200u;

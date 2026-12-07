@@ -12043,9 +12043,133 @@ void StatusStrip::Paint(ControlHost& host) const
     }
 }
 
+namespace
+{
+// A ColorSwatch's style between two ends (W5.4), each color in the space of its ends at rest.
+[[nodiscard]] ColorSwatchVisualStyle MixColorSwatchStyleFromRest(const ColorSwatchVisualStyle& from,
+                                                                 const ColorSwatchVisualStyle& to,
+                                                                 float t,
+                                                                 const ColorSwatchVisualStyle& restFrom,
+                                                                 const ColorSwatchVisualStyle& restTo) noexcept
+{
+    ColorSwatchVisualStyle style = t < 0.5f ? from : to;
+    style.fill                   = Detail::MixMotionColor(from.fill, to.fill, t, restFrom.fill, restTo.fill);
+    style.border                 = Detail::MixMotionColor(from.border, to.border, t, restFrom.border, restTo.border);
+    style.focus                  = Detail::MixMotionColor(from.focus, to.focus, t, restFrom.focus, restTo.focus);
+    style.swatchFill             = Detail::MixMotionColor(from.swatchFill, to.swatchFill, t, restFrom.swatchFill, restTo.swatchFill);
+    style.swatchBorder           = Detail::MixMotionColor(from.swatchBorder, to.swatchBorder, t, restFrom.swatchBorder, restTo.swatchBorder);
+    style.showFocus              = from.showFocus || to.showFocus;
+    return style;
+}
+} // namespace
+
+// The ColorSwatch's motion (W5.4): one spring.micro progress per ColorSwatch::MotionField (hover, press, focus).
+struct ColorSwatch::Motion final
+{
+    std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    static_assert(static_cast<size_t>(MotionField::Count) == 3u, "Apply passes three fields");
+};
+
+void ColorSwatch::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
 ColorSwatch::ColorSwatch(std::optional<uint32_t> swatchArgb) : _swatchArgb(swatchArgb)
 {
     ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::ColorSwatch);
+}
+
+float ColorSwatch::MotionRestProgress(MotionField field) const noexcept
+{
+    return (_motionRest >> static_cast<size_t>(field)) & 1u ? 1.0f : 0.0f;
+}
+
+float ColorSwatch::MotionProgress(const ControlHost& host, MotionField field) const noexcept
+{
+    if (_motion)
+        return _motion->fields[static_cast<size_t>(field)].Value(host);
+    return MotionRestProgress(field);
+}
+
+void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const auto index                    = static_cast<size_t>(field);
+    const auto bit                      = static_cast<uint8_t>(1u << index);
+    const bool wasOn                    = (_motionRest & bit) != 0u;
+    ControlHost* const host             = GetHost();
+    // Focus lands in High Contrast, where its border and ring do not fade (Paint draws them at its target there).
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    if (! _motion)
+    {
+        // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
+        // each other field at rest on its target and this one where it was.
+        if (wasOn == on)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        for (size_t other = 0u; other < _motion->fields.size(); ++other)
+            _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
+    }
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+}
+
+void ColorSwatch::SetPressed(bool pressed) noexcept
+{
+    _pressed = pressed;
+    MoveMotion(MotionField::Press, pressed);
+}
+
+bool ColorSwatch::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    if (! _motion)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once every field has landed the block is released: _motionRest holds each field's target.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
+}
+
+void ColorSwatch::OnFocusChanged(ControlHost& host, bool focused)
+{
+    Control::OnFocusChanged(host, focused);
+    MoveMotion(MotionField::Focus, focused);
+}
+
+void ColorSwatch::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    Control::OnHoverChanged(host, hovered);
+    MoveMotion(MotionField::Hover, hovered);
+}
+
+void ColorSwatch::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps ticking on a disabled swatch: its fields land on their targets.
+    if (! enabled)
+    {
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    }
 }
 
 void ColorSwatch::SetOnClick(std::function<void()> onClick)
@@ -12065,17 +12189,47 @@ std::optional<uint32_t> ColorSwatch::GetSwatchValue() const noexcept
 
 void ColorSwatch::Paint(ControlHost& host) const
 {
-    const D2D1_RECT_F bounds           = GetBounds();
-    const ColorSwatchVisualStyle style = ResolveColorSwatchVisualStyle(
-        host.GetTheme(), IsEnabled(), IsHovered(), _pressed, HasFocus(), HasFocus() && host.IsKeyboardFocusVisible(), _swatchArgb);
+    // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
+    const ThemePalette& theme = host.GetTheme();
+    const D2D1_RECT_F bounds  = GetBounds();
+    const bool keyboardFocus  = host.IsKeyboardFocusVisible();
+    const auto resolve        = [&](bool hovered, bool pressed, bool focused) noexcept
+    { return ResolveColorSwatchVisualStyle(theme, IsEnabled(), hovered, pressed, focused, focused && keyboardFocus, _swatchArgb); };
+    // Each field's progress mixes the style resolved at its two ends, each color in the space of its ends at rest (W5.4). In
+    // High Contrast focus does not fade: its border and ring are drawn at its target.
+    const float hover     = MotionProgress(host, MotionField::Hover);
+    const float press     = MotionProgress(host, MotionField::Press);
+    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const bool hoverRest  = MotionRestProgress(MotionField::Hover) > 0.0f;
+    const bool pressRest  = MotionRestProgress(MotionField::Press) > 0.0f;
+    const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;
+    const auto atFocusEnd = [&](bool focused)
+    {
+        return Detail::ResolveMixed([&](bool hovered, bool pressed) noexcept { return resolve(hovered, pressed, focused); },
+                                    [&](bool hovered, bool pressed) noexcept { return resolve(hovered, pressed, focusRest); },
+                                    MixColorSwatchStyleFromRest,
+                                    hover,
+                                    MotionRestProgress(MotionField::Hover),
+                                    press);
+    };
+    const ColorSwatchVisualStyle style = focus <= 0.0f   ? atFocusEnd(false)
+                                         : focus >= 1.0f ? atFocusEnd(true)
+                                                         : MixColorSwatchStyleFromRest(atFocusEnd(false),
+                                                                                       atFocusEnd(true),
+                                                                                       focus,
+                                                                                       resolve(hoverRest, pressRest, false),
+                                                                                       resolve(hoverRest, pressRest, true));
     DrawRoundedRect(host, bounds, style.fill, style.border, 4.0f);
 
     const D2D1_RECT_F innerRect = InflateRect(bounds, -4.0f, -4.0f);
     DrawRoundedRect(host, innerRect, style.swatchFill, style.swatchBorder, 2.5f);
 
-    if (style.showFocus)
+    // The ring fades in and out with the focus progress (W5.4: spring.micro opacity) where focus chrome shows.
+    if ((HasFocus() || focus > 0.0f) && resolve(false, false, true).showFocus)
     {
-        PaintFocusRing(host, bounds, 4.0f);
+        PaintFocusRing(host, bounds, 4.0f, focus);
     }
 }
 
@@ -12090,7 +12244,7 @@ bool ColorSwatch::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool right
     {
         return true;
     }
-    _pressed = PointInRect(GetHitBounds(), point);
+    SetPressed(PointInRect(GetHitBounds(), point));
     Invalidate(host);
     return _pressed;
 }
@@ -12104,7 +12258,7 @@ bool ColorSwatch::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     }
 
     const bool wasPressed = _pressed;
-    _pressed              = false;
+    SetPressed(false);
     Invalidate(host);
     if (wasPressed && PointInRect(GetHitBounds(), point))
     {
@@ -12147,7 +12301,7 @@ void ColorSwatch::OnCaptureLost(ControlHost& host)
 {
     if (_pressed)
     {
-        _pressed = false;
+        SetPressed(false);
         Invalidate(host);
     }
 }
