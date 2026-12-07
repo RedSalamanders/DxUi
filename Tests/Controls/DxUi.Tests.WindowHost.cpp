@@ -8408,6 +8408,10 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPointerContactsScrollPanelUnderTwoPointers);
     DXUI_RUN_TEST(TestPointerContactsEndedContactEndsItsHover);
     DXUI_RUN_TEST(TestPointerContactsContactWithoutAPressReachesNoControl);
+    DXUI_RUN_TEST(TestPointerContactsMouseNeverDrivesAPrimaryContactsGesture);
+    DXUI_RUN_TEST(TestPointerContactsConsumedPressStaysConsumedUntilItEnds);
+    DXUI_RUN_TEST(TestPointerContactsSecondaryContactLiftedInANestedLoopHoldsNoSlot);
+    DXUI_RUN_TEST(TestPointerContactsHeldGesturesOfEveryKind);
     DXUI_RUN_TEST(TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLoss);
     DXUI_RUN_TEST(TestDxUiTypographyMapsFontRolesToSegoeUiVariableFamilies);
     DXUI_RUN_TEST(TestWindowHostKeyboardInputMarksFocusVisible);

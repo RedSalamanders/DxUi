@@ -2389,6 +2389,15 @@ void TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss()
 // W5.8 review 2, finding 2: while a DxUi menu runs its modal loop, a touch press on the owner window does what a mouse press
 // there does (it dismisses the menu) and is eaten: the control behind the menu never sees it. The pointer id is made up and
 // answered by the pointer seam's test reader on this thread; the press is posted to the owner, as Windows posts it.
+// W5.8 review 3, M5 (a) and (b): a pen's barrel press whose handler opens a context menu, and that lifts while the menu's
+// loop runs: its moves in contact and its lift go to the menu's router and reach no control behind the menu, a hovering pen
+// over the owner meanwhile drives no hover there, and after the loop the host knows the pen lifted (it holds no capture and
+// the pen is no longer pressed). Needs the interactive desktop.
+void TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop();
+// W5.8 review 3, M5 (c): a touch press on another window of the thread while the menu runs dismisses it as a mouse press
+// there does, and is eaten. Needs the interactive desktop.
+void TestContextMenuTouchPressOnAnotherWindowDismisses();
+
 void TestContextMenuOwnerTouchPressDismissesAndIsEaten()
 {
     using namespace DxUi;
@@ -2441,6 +2450,129 @@ void TestContextMenuOwnerTouchPressDismissesAndIsEaten()
     Require(driverFailure.empty(), driverFailure.c_str());
     Require(! result.has_value(), "the touch-dismissed menu returns no command");
     Require(behindLog.down == 0u && behindLog.rightDown == 0u && behindLog.up == 0u, "the touch press is eaten: the control behind the menu never sees it");
+}
+
+void TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop()
+{
+    using namespace DxUi;
+    using namespace PointerContactsTest;
+
+    AttachedHostWindow ownerWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for a pen lifting inside the menu loop");
+        return;
+    }
+    auto& host = ownerWindow.Host();
+    ContactLog behindLog;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<ContactProbe>(behindLog)->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 260.0f));
+    host.SetRoot(std::move(root));
+    ownerWindow.PumpMessages();
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Pen One", .enabled = true, .commandId = 4161},
+        {.text = L"Pen Two", .enabled = true, .commandId = 4162},
+    };
+    const POINT pressPoint = host.DipPointToScreenPoint(D2D1::Point2F(32.0f, 196.0f));
+    FakePointers fake;
+    std::optional<int> result;
+    std::string driverFailure;
+    size_t movesBefore = 0u;
+    behindLog.onDown   = [&](ControlHost&)
+    {
+        behindLog.onDown = nullptr;
+        movesBefore      = behindLog.move;
+        std::thread driver([&]
+        {
+            const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+            const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+            const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Pen One");
+            if (! popupHwnd)
+            {
+                driverFailure = "the press handler's context menu opens";
+                return;
+            }
+            const auto post = [&](UINT message)
+            {
+                static_cast<void>(PostMessageW(
+                    ownerWindow.Hwnd(), message, MAKEWPARAM(4u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+            };
+            const POINT moved{pressPoint.x + 6, pressPoint.y};
+            fake.Pen(4u, moved, kPenMove, 300u, 0, 0, PEN_FLAG_BARREL);
+            post(WM_POINTERUPDATE);
+            fake.Pen(4u, moved, kPenUp, 0u, 0, 0, PEN_FLAG_BARREL);
+            post(WM_POINTERUP);
+            fake.Pen(4u, POINT{moved.x + 8, moved.y}, kPenHover);
+            post(WM_POINTERUPDATE);
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        });
+        result = ContextMenu::Show(ownerWindow.Hwnd(), pressPoint, items, host.GetTheme());
+        driver.join();
+    };
+    fake.Pen(4u, pressPoint, kPenDown, 300u, 0, 0, PEN_FLAG_BARREL);
+    static_cast<void>(
+        SendMessageW(ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(4u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+    ownerWindow.PumpMessages();
+
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(! result.has_value(), "the menu closes without a command");
+    Require(behindLog.rightDown == 1u, "the pen's barrel press reached the control and opened the menu");
+    Require(behindLog.rightUp == 0u && behindLog.up == 0u && behindLog.move == movesBefore && behindLog.hoverEnter <= 1u,
+            "W5.8 review 3 M5: the pen's moves, lift and hover during the loop reach no control behind the menu");
+    Require(host.GetCapturedControl() == nullptr && GetCapture() != ownerWindow.Hwnd(), "after the loop the press took no capture");
+    Require(! PointerContactAccess::PressedContactSecondButton(host, 4u).has_value(), "and the host knows the pen lifted");
+}
+
+void TestContextMenuTouchPressOnAnotherWindowDismisses()
+{
+    using namespace DxUi;
+
+    AttachedHostWindow ownerWindow;
+    AttachedHostWindow otherWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    SetWindowPos(otherWindow.Hwnd(), nullptr, 600, 120, 300, 200, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for a touch press on another window");
+        return;
+    }
+    PointerContactsTest::ContactLog otherLog;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<PointerContactsTest::ContactProbe>(otherLog)->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+    otherWindow.Host().SetRoot(std::move(root));
+    ownerWindow.PumpMessages();
+    otherWindow.PumpMessages();
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Other One", .enabled = true, .commandId = 4171},
+        {.text = L"Other Two", .enabled = true, .commandId = 4172},
+    };
+    const POINT menuAnchor = ClientScreenPointForTest(ownerWindow.Hwnd(), 24, 60, "menu anchor converts to screen coordinates");
+    PointerContactsTest::FakePointers fake;
+    std::string driverFailure;
+    std::thread driver([&]
+    {
+        const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+        const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+        const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Other One");
+        if (! popupHwnd)
+        {
+            driverFailure = "the owned DxUi context menu opens";
+            return;
+        }
+        const POINT point = otherWindow.Host().DipPointToScreenPoint(D2D1::Point2F(40.0f, 40.0f));
+        fake.Touch(22u, point, PointerContactsTest::kTouchDown);
+        static_cast<void>(
+            PostMessageW(otherWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(22u, 0u), MAKELPARAM(static_cast<short>(point.x), static_cast<short>(point.y))));
+        if (! WaitForWindowDestroyed(popupHwnd))
+            driverFailure = "a touch press on another window of the thread dismisses the menu, as a mouse press there does";
+    });
+    const std::optional<int> result = ContextMenu::Show(ownerWindow.Hwnd(), menuAnchor, items, ownerWindow.Host().GetTheme());
+    driver.join();
+    otherWindow.PumpMessages();
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(! result.has_value(), "the dismissed menu returns no command");
+    Require(otherLog.down == 0u, "W5.8 review 3 M5: the touch press is eaten: the other window's control never sees it");
 }
 
 void TestSplitButtonContextMenuSentMouseMessagesHoverAndInvokeImmediately()
@@ -13059,6 +13191,8 @@ void RunMenuTests()
     runTest("TestMenuAcrylicBackdropScenarioEmitsMetrics", TestMenuAcrylicBackdropScenarioEmitsMetrics);
     runTest("TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss", TestSplitButtonContextMenuSentMouseMessagesHoverAndOutsideDismiss);
     runTest("TestContextMenuOwnerTouchPressDismissesAndIsEaten", TestContextMenuOwnerTouchPressDismissesAndIsEaten);
+    runTest("TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop", TestContextMenuPenBarrelPressLiftsInsideTheMenuLoop);
+    runTest("TestContextMenuTouchPressOnAnotherWindowDismisses", TestContextMenuTouchPressOnAnotherWindowDismisses);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.

@@ -28,3 +28,7 @@ void TestPointerContactsMouseOnAControlATouchHolds();
 void TestPointerContactsScrollPanelUnderTwoPointers();
 void TestPointerContactsEndedContactEndsItsHover();
 void TestPointerContactsContactWithoutAPressReachesNoControl();
+void TestPointerContactsMouseNeverDrivesAPrimaryContactsGesture();
+void TestPointerContactsConsumedPressStaysConsumedUntilItEnds();
+void TestPointerContactsSecondaryContactLiftedInANestedLoopHoldsNoSlot();
+void TestPointerContactsHeldGesturesOfEveryKind();

@@ -299,8 +299,94 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedMouseOnAControlACont
     Check(scene.Dispatch(DxUi::PointerAction::Up, 20.0f, grabY, ContactScene::Touch(4u)), "and lifts");
 }
 
+// Review 3, M1 and M2, embedded: a press whose contact lifted in its handler's nested loop (a context menu) takes no capture,
+// for the primary contact (the host's capture) and for a secondary contact (its slot).
+__declspec(noinline) inline void TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    scene.upperLog.onDown = [&](DxUi::ControlHost&) { static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u))); };
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a finger presses the upper control and lifts in its handler");
+    scene.upperLog.onDown = nullptr;
+    Check(host.GetCapturedControl() == nullptr && DxUi::PointerContactAccess::TrackedContacts(host) == 0u,
+          "W5.8 review 3 M2: the primary press whose contact lifted in a nested loop takes no capture");
+
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(2u)), "a finger holds the upper control");
+    const DxUi::PointerDetails pen{.device = DxUi::PointerDevice::Pen, .id = 4u, .pressure = 0.5f, .confident = true, .barrel = true};
+    DxUi::PointerDetails lifted = pen;
+    lifted.pressure             = 0.0f;
+    scene.lowerLog.onDown       = [&](DxUi::ControlHost&) { static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, lifted)); };
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, pen), "a secondary pen presses the lower control and lifts in its handler");
+    scene.lowerLog.onDown = nullptr;
+    Check(DxUi::PointerContactAccess::ContactCapture(host, 4u) == nullptr,
+          "W5.8 review 3 M1: the secondary press whose contact lifted in a nested loop holds no slot");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(2u)), "the finger lifts");
+}
+
+// Review 3, H1, M3 and M4, embedded: the mouse never drives, presses or ends a primary contact's gesture, and the rest of a
+// consumed mouse press stays consumed until its release; a refused contact stays refused after the slot that refused it is
+// freed; a middle press on a control a contact holds is consumed.
+__declspec(noinline) inline void TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    const D2D1_RECT_F thumb       = scene.second->DebugGetThumbRect();
+    const float grabX             = (thumb.left + thumb.right) * 0.5f;
+    const float grabY             = (thumb.top + thumb.bottom) * 0.5f;
+    Check(scene.Dispatch(DxUi::PointerAction::Down, grabX, grabY, ContactScene::Touch(1u)), "a finger grabs the second Slider");
+    const double held = scene.second->GetValue();
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Move, 200.0f, grabY}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 200.0f, grabY, MK_LBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleDown, 200.0f, grabY, MK_LBUTTON | MK_MBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleUp, 200.0f, grabY, MK_LBUTTON}));
+    Check(scene.second->GetValue() == held && host.GetCapturedControl() == scene.second,
+          "W5.8 review 3 H1: the mouse's moves and presses never drive nor end the finger's gesture");
+    Check(scene.Dispatch(DxUi::PointerAction::Move, 20.0f, grabY, ContactScene::Touch(1u)), "the finger drags");
+    Check(scene.second->GetValue() < held, "and still drives its Slider");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 20.0f, grabY, ContactScene::Touch(1u)), "the finger lifts");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Move, 40.0f, 40.0f, MK_LBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 40.0f}));
+    Check(scene.upperLog.move == 0u && scene.upperLog.up == 0u && scene.upperLog.down == 0u,
+          "W5.8 review 3 H1 and M3: the rest of the consumed mouse press reaches no control after the finger lifted");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, 40.0f, 40.0f, MK_LBUTTON}), "the mouse presses again");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Up, 40.0f, 40.0f}), "and releases");
+    Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "once its release came the mouse clicks again");
+
+    // A refused contact stays refused; a middle press on a held control is consumed.
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 260.0f, 10.0f, ContactScene::Touch(2u))); // an empty part of the scene
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 150.0f, ContactScene::Touch(3u)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 260.0f, 10.0f, ContactScene::Touch(2u)));
+    Check(DxUi::PointerContactAccess::ContactCapture(host, 3u) == scene.lower, "a second finger's slot holds the lower control");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleDown, 50.0f, 160.0f, MK_MBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleUp, 50.0f, 160.0f}));
+    Check(scene.lowerLog.middleDown == 0u && scene.lowerLog.middleUp == 0u, "W5.8 review 3 M4: a middle press on the held control is consumed");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Down, 60.0f, 160.0f, ContactScene::Touch(5u)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 150.0f, ContactScene::Touch(3u)));
+    const size_t ups = scene.lowerLog.up;
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Move, 70.0f, 160.0f, ContactScene::Touch(5u)));
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 70.0f, 160.0f, ContactScene::Touch(5u)));
+    Check(scene.lowerLog.up == ups && scene.lowerLog.move == 0u && scene.lowerLog.down == 1u,
+          "W5.8 review 3 M3: a refused contact's move and release never reach the control once its slot is freed");
+}
+
+// Review 3, LOW: an embedded pen whose Down the host never saw does not start hovering at its first move in contact (pressure
+// or a button held): it reaches no control.
+__declspec(noinline) inline void TestPointerContactsEmbeddedPenWithoutADownNeverHovers(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::PointerDetails pen{.device = DxUi::PointerDevice::Pen, .id = 6u, .pressure = 0.4f};
+    Check(! scene.Dispatch(DxUi::PointerAction::Move, 40.0f, 40.0f, pen), "a pressed pen's move whose Down never came is not handled");
+    Check(scene.upperLog.hoverEnter == 0u && scene.upperLog.move == 0u && DxUi::PointerContactAccess::TrackedContacts(scene.view.Controls()) == 0u,
+          "W5.8 review 3: it never starts hovering and reaches no control");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, pen));
+    Check(scene.upperLog.up == 0u, "nor does its lift");
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
+    TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
+    TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
+    TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);
     TestPointerContactsEmbeddedUntrackedContactReachesNoControl(gpu);
     TestPointerContactsEmbeddedMouseOnAControlAContactHolds(gpu);
     TestPointerContactsEmbeddedDispatchRoundTripsIdentityAndKind(gpu);
