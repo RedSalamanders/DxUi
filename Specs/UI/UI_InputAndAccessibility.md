@@ -1337,7 +1337,8 @@ reports the `double` offset.
   (response 0.45 s, damping 0.78) carries the offset there. Notches in flight accumulate on the target; the spring keeps its
   value and velocity continuous when retargeted, and a notch during a fling or a bounce continues from that motion's value
   and velocity. The wheel never overscrolls: the target is clamped to `[0, maximum]`, and at an edge the wheel is not
-  handled, so an enclosing scroller may take it.
+  handled, so an enclosing scroller may take it. A notch whose target is already at the bound chains so even while the
+  spring still moves toward it.
 - **Fraction of a notch.** Any other delta (a precision touchpad, a high-resolution wheel) moves the offset at once by
   exactly `-delta / WHEEL_DELTA * lines * line`, so a run of fractions sums to the distance of their total to within float
   rounding; during a notch's spring it shifts the whole motion (drawn value and target) by that distance.
@@ -1347,7 +1348,7 @@ reports the `double` offset.
 - **Touch and pen pan.** A primary touch contact, or a pen without its barrel button and not inverted, pressed in a
   scroller that can scroll is a pending pan. `ScrollPanel` dispatches the press to its child as before; `Grid` and `Tree`
   defer the press of a contact on a row to its release (a tap replays it there, a double tap as a double-click), so a pan
-  selects nothing. Once the contact has moved more than 8 DIP (the long press's tolerance) along an axis the scroller can
+  selects nothing; the deferral covers a `Grid` group header and a `Tree` expander as well. Once the contact has moved more than 8 DIP (the long press's tolerance) along an axis the scroller can
   scroll, the scroller takes the gesture: the child that was pressed is told it lost its capture (`OnCaptureLost`, no
   click), the scroller captures the pointer (unless an enclosing scroller that forwards the gesture already holds it), and
   the content follows the contact exactly from that point (no jump). `Grid` drops its hovered row and its tooltip then. A pan
@@ -1404,6 +1405,8 @@ reports the `double` offset.
 - **Edge fades.** `Grid` and `Tree` (with its own background) paint a fade of `ThemePalette::scrollEdgeFadeDip` (16 DIP; 0,
   none, in High Contrast) at the viewport's top and bottom over content scrolled past them, in their background colour, in 8
   solid bands from 0.85 opacity at the edge. A fade grows with the distance scrolled past its edge, full past its depth.
+  It is a wash toward the surface background painted over the content, not an alpha mask: content of another colour
+  behind a transparent scroller does not show through it.
 - **Popups.** `ComboBox` lists and menu popups keep their position models (a whole item; a menu's offset). A `ComboBox`
   list scrolls the user's wheel lines of items per notch, and a touchpad's fractions move an item as soon as they add up
   to one item's share of a notch (`WHEEL_DELTA / lines`); a turn the other way starts over. A menu popup scrolls one item
