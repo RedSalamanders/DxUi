@@ -157,7 +157,9 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
 }
 
 // `forceSolid`: the Solid material whatever the theme names (W5.12: the list's surface when its blur cannot be made).
-[[nodiscard]] ComboBoxPopupMaterialStyle ResolveComboBoxPopupMaterialStyle(const ThemePalette& theme, const ComboBoxVisualStyle& style, bool forceSolid = false) noexcept
+[[nodiscard]] ComboBoxPopupMaterialStyle ResolveComboBoxPopupMaterialStyle(const ThemePalette& theme,
+                                                                           const ComboBoxVisualStyle& style,
+                                                                           bool forceSolid = false) noexcept
 {
     const D2D1_COLOR_F highlightBase = ChooseContrastingTextColor(style.popupFill);
     ComboBoxPopupMaterialStyle material{

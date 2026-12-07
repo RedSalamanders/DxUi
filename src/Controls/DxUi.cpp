@@ -701,8 +701,8 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     if (! level)
         return false;
     const LONG left = (pane.extentPx.left - cache.builtPx.left) / factor, top = (pane.extentPx.top - cache.builtPx.top) / factor;
-    const LONG right  = CeilDiv(pane.extentPx.right - cache.builtPx.left, factor);
-    const LONG bottom = CeilDiv(pane.extentPx.bottom - cache.builtPx.top, factor);
+    const LONG right        = CeilDiv(pane.extentPx.right - cache.builtPx.left, factor);
+    const LONG bottom       = CeilDiv(pane.extentPx.bottom - cache.builtPx.top, factor);
     const UINT32 inputWidth = UINT32(right - left), inputHeight = UINT32(bottom - top);
     // The blur reads the extent's level pixels copied exactly (CopyFromBitmap) to the origin of a scratch of their own, so its
     // input bytes, size and coordinates depend on the extent alone: Direct2D's Gaussian read the level at an offset and from a
@@ -948,8 +948,8 @@ void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
     cache->previousWidthPx  = cache->requestedWidthPx;
     cache->previousHeightPx = cache->requestedHeightPx;
     cache->previousScale    = cache->requestedScale;
-    cache->requestedCount = 0u;
-    cache->passWhole      = ! host._paintAreaBounded;
+    cache->requestedCount   = 0u;
+    cache->passWhole        = ! host._paintAreaBounded;
 }
 
 void SurfaceBackdropAccess::Release(ControlHost& host) noexcept

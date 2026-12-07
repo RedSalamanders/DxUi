@@ -682,7 +682,7 @@ __declspec(noinline) inline void TestOpenComboBoxDpiChangeCapturesNothing(Graphi
             static_cast<void>(prepare(fresh, dpi, widthDip, heightDip));
             static_cast<void>(fresh.combo->OnKeyDown(fresh.view.Controls(), VK_F4, 0u));
             const std::vector<uint8_t> reference = prepare(fresh, dpi, widthDip, heightDip);
-            const PixelDifference difference     = Difference(reference, changed, static_cast<UINT>(MulDiv(static_cast<int>(widthDip), static_cast<int>(dpi), 96)));
+            const PixelDifference difference = Difference(reference, changed, static_cast<UINT>(MulDiv(static_cast<int>(widthDip), static_cast<int>(dpi), 96)));
             std::cout << std::format("  open {} list after a change to {} DPI, {} by {} DIP: {} blur(s); against a fresh view: {}\n",
                                      MaterialName(material),
                                      dpi,
@@ -1450,7 +1450,8 @@ __declspec(noinline) inline void TestSurfaceBackdropContentPaintedAfterACopy(Gra
             Check(v->combo->IsPopupOpen(), "F4 opens the list");
         }
         // Right of and below the transient surface, its shadow and its blur's drawing: the label and the list.
-        const RECT listArea{MulDiv(450, static_cast<int>(dpi), 96), MulDiv(290, static_cast<int>(dpi), 96), static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
+        const RECT listArea{
+            MulDiv(450, static_cast<int>(dpi), 96), MulDiv(290, static_cast<int>(dpi), 96), static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
         // A second whole frame: the passes now hold history (the list's extent from the frame before), so the transient
         // surface's copy encloses the list's read extent, the case where a copy could be reused.
         static_cast<void>(frame(with, true));
@@ -1562,7 +1563,8 @@ __declspec(noinline) inline void TestSurfaceBackdropUnavailableIsSolid(GraphicsF
         const std::vector<uint8_t> acrylic = openList(DxUi::OverlayMaterial::Acrylic, dpi, failCopy, &work);
         const std::vector<uint8_t> solid   = openList(DxUi::OverlayMaterial::Solid, dpi, false, nullptr);
         const PixelDifference difference   = Difference(solid, acrylic, static_cast<UINT>(MulDiv(400, static_cast<int>(dpi), 96)));
-        std::cout << std::format("  ComboBox list, Acrylic, {}: {} blur(s); against the Solid list: {}\n", name, work.popups.backdropSurfaceBlurs, Describe(difference));
+        std::cout << std::format(
+            "  ComboBox list, Acrylic, {}: {} blur(s); against the Solid list: {}\n", name, work.popups.backdropSurfaceBlurs, Describe(difference));
         Check(work.popups.backdropSurfaceBlurs == 0u, "H3: the list draws no blur when it cannot be made");
         Check(difference.pixels == 0u, "H3: a list whose blur cannot be made draws the Solid list's pixels");
     }
@@ -1586,7 +1588,8 @@ __declspec(noinline) inline void TestSurfaceBackdropUnavailableIsSolid(GraphicsF
         view.Detach();
         return std::move(surface.bgraPixels);
     };
-    const PixelDifference transientDifference = Difference(transient(DxUi::OverlayMaterial::Solid, false), transient(DxUi::OverlayMaterial::Acrylic, true), 320u);
+    const PixelDifference transientDifference =
+        Difference(transient(DxUi::OverlayMaterial::Solid, false), transient(DxUi::OverlayMaterial::Acrylic, true), 320u);
     std::cout << std::format("  transient surface, Acrylic, a failed copy, against Solid: {}\n", Describe(transientDifference));
     Check(transientDifference.pixels == 0u, "H3: a transient surface whose blur cannot be made draws the Solid surface's pixels");
     std::cout << "PASS surface backdrop unavailable: the overlay is the Solid surface (over the bound, failed copy; list and transient surface)\n";
@@ -1599,12 +1602,10 @@ __declspec(noinline) inline void TestCaptureTransientSurfaceBackdropCapturesNoth
 {
     DxUi::TransientSurfaceBackdrop captured;
     const WorkCounterScope scope;
-    const bool returned = DxUi::CaptureTransientSurfaceBackdrop(RECT{0, 0, 240, 120}, captured, L"W5.12 test");
+    const bool returned     = DxUi::CaptureTransientSurfaceBackdrop(RECT{0, 0, 240, 120}, captured, L"W5.12 test");
     const WorkCounters work = scope.Delta();
-    std::cout << std::format("  CaptureTransientSurfaceBackdrop: returned {}, {} GDI capture(s), has a capture {}\n",
-                             returned,
-                             work.popups.backdropCaptures,
-                             captured.HasCapture());
+    std::cout << std::format(
+        "  CaptureTransientSurfaceBackdrop: returned {}, {} GDI capture(s), has a capture {}\n", returned, work.popups.backdropCaptures, captured.HasCapture());
     Check(work.popups.backdropCaptures == 0u && ! captured.HasCapture(), "W5.12: CaptureTransientSurfaceBackdrop makes no GDI capture");
     const auto paint = [&](DxUi::TransientSurfaceBackdrop* source)
     {

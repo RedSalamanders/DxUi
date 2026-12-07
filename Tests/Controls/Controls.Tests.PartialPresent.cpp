@@ -983,16 +983,15 @@ struct PopupPresentedCheck
     const PresentedCaptureStatus first = DxUi::TestSupport::CapturePresentedClient(popupHwnd, last);
     if (first != PresentedCaptureStatus::Captured)
         return first;
-    return DxUi::TestSupport::WaitForPresentedFrame(
-        popupHwnd,
-        [&](const PresentedWindowImage& shown)
+    return DxUi::TestSupport::WaitForPresentedFrame(popupHwnd,
+                                                    [&](const PresentedWindowImage& shown)
     {
         const bool steady = CountDifferences(shown, last) == 0u;
         if (! steady)
             last = shown;
         return steady;
     },
-        out);
+                                                    out);
 }
 
 void PopupPresentedCheckHook(void* context, HWND popupHwnd, UINT) noexcept
@@ -1031,10 +1030,10 @@ void PopupPresentedCheckHook(void* context, HWND popupHwnd, UINT) noexcept
         static_cast<void>(UpdateWindow(popupHwnd));
         DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
         PresentedWindowImage image;
-        check.status = check.status != PresentedCaptureStatus::Captured
-                           ? check.status
-                           : DxUi::TestSupport::WaitForPresentedFrame(
-                                 popupHwnd, [&](const PresentedWindowImage& shown) { return CountDifferences(shown, check.presented) == 0u; }, image);
+        check.status       = check.status != PresentedCaptureStatus::Captured
+                                 ? check.status
+                                 : DxUi::TestSupport::WaitForPresentedFrame(
+                                       popupHwnd, [&](const PresentedWindowImage& shown) { return CountDifferences(shown, check.presented) == 0u; }, image);
         check.presentedAll = image;
         check.differences  = CountDifferences(image, check.presented);
         check.done.SetEvent();
