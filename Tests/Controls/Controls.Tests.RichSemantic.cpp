@@ -152,6 +152,46 @@ void TestRichMarkdownHeadingBackspaceBeforePreparation()
     check(ViewMode::Rich, L"\\# Title\n", L"\\# itle\n", L"\\#itle\n", 3u, 2u);
     check(ViewMode::Source, L"# Title\n", L"# itle\n", L"#itle\n", 2u, 1u);
 }
+void TestRichMarkdownEnterAfterHeading()
+{
+    using namespace DxUi::RichText;
+    AttachedHostWindow window;
+    auto& host         = window.Host();
+    auto root          = std::make_unique<DxUi::RichTextEditor>();
+    auto* const editor = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    window.Host().SetRoot(std::move(root));
+    host.SetFocusControl(editor, false);
+    const auto check =
+        [&](ViewMode mode, std::wstring_view before, size_t entry, std::wstring_view after, size_t result, std::ptrdiff_t headings, UINT key = VK_RETURN)
+    {
+        editor->SetViewMode(mode);
+        editor->SetText(std::wstring(before));
+        Require(PrepareNativeContentForTests(host), "prepare the title before Enter");
+        editor->SetSelection({entry, entry});
+        Require(editor->OnKeyDown(host, key, 0u) && (key != VK_RETURN || editor->OnChar(host, L'\r', 0u)), "the edit takes the ordinary native input route");
+        if (editor->GetText() != after)
+            std::cerr << "Enter source '" << EncodeUtf8(editor->GetText()) << "', caret " << editor->GetSelection().caret << '\n';
+        Require(editor->GetText() == after && editor->GetSelection() == Selection{result, result}, "Enter preserves the expected heading source and caret");
+        Require(PrepareNativeContentForTests(host), "publish the graphical result");
+        if (mode == ViewMode::Rich)
+        {
+            const auto semantic = editor->GetAcknowledgedSemanticDocument(host);
+            Require(semantic && std::ranges::count(semantic->Elements(), SemanticRole::Heading, &SemanticElement::role) == headings &&
+                        semantic->Map().Display().find(L'#') == std::wstring_view::npos,
+                    "the title keeps its intended graphical role without displaying delimiters");
+        }
+        Require(editor->Undo() && editor->GetText() == before && editor->GetSelection() == Selection{entry, entry} && ! editor->CanUndo(),
+                "one undo restores the entire heading source and original caret");
+        Require(editor->Redo() && editor->GetText() == after && editor->GetSelection() == Selection{result, result}, "redo replays the paragraph boundary");
+    };
+    check(ViewMode::Rich, L"# Title ###\r\nNext\r\n", 7u, L"# Title ###\r\n\r\nNext\r\n", 13u, 1u);
+    check(ViewMode::Rich, L"> Title\r\n> ----\r\n>\r\n", 7u, L"> Title\r\n> ----\r\n> \r\n>\r\n", 19u, 1u);
+    check(ViewMode::Rich, L"# \nProse\n", 2u, L"\nProse\n", 0u, 0u);
+    check(ViewMode::Rich, L"# \r\n\r\nBody\r\n", 2u, L"\r\n\r\nBody\r\n", 0u, 0u, VK_BACK);
+    check(ViewMode::Source, L"# Title ###\r\nNext\r\n", 7u, L"# Title\r\n ###\r\nNext\r\n", 9u, 0u);
+}
 } // namespace
 void RunRichSemanticTests()
 {
@@ -167,4 +207,5 @@ void RunRichSemanticTests()
     DXUI_RUN_TEST(TestRichMarkdownNativeStructuralCommands);
     DXUI_RUN_TEST(TestRichMarkdownNativeHostStructuralRouting);
     DXUI_RUN_TEST(TestRichMarkdownHeadingBackspaceBeforePreparation);
+    DXUI_RUN_TEST(TestRichMarkdownEnterAfterHeading);
 }

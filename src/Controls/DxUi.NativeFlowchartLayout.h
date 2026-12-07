@@ -52,7 +52,7 @@ struct FlowchartPlacedEdge
     std::array<FlowchartPoint, 4u> diamond{};
     FlowchartRect label;
     FlowchartRect fromCardinality, toCardinality;
-    bool hasArrow{}, hasLabel{}, openArrow{}, sequenceNote{}, separateCrossings{};
+    bool hasArrow{}, hasLabel{}, openArrow{}, sequenceNote{}, separateCrossings{}, bridgeCrossings{};
 };
 struct FlowchartPlacedGroup
 {

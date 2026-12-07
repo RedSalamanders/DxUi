@@ -133,7 +133,9 @@ struct MarkdownCommandRequest
     std::wstring_view text, destination, title;
     MarkdownAlignment tableAlignment = MarkdownAlignment::None;
     MarkdownEnterPolicy enterPolicy  = MarkdownEnterPolicy::RawNewline;
-    // InsertTable may consume a quoted delimited Unicode payload in text.
+    // InsertTable and SetTableCell can consume quoted delimited Unicode.
+    // A delimited SetTableCell updates a rectangle starting at targetCell.
+    // It admits only a rectangle fully contained by the current table.
     MarkdownTableInputFormat tableInputFormat = MarkdownTableInputFormat::Empty;
 };
 struct MarkdownCommandEdit

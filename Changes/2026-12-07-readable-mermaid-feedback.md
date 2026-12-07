@@ -1,0 +1,1 @@
+- Give Mermaid feedback arrows distinct ports, align adjacent decision branches, and draw self-loops next to their node. Route forward skips through clear corridors and use rounded turns and bridges to make dense crossings easier to trace.

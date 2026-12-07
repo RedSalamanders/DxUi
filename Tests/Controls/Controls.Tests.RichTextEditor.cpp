@@ -2138,6 +2138,57 @@ void TestRichTextNativeImageDecoder()
     RichImageTests::Core(Require);
     RichImageResourceTests::Admission(Require);
 }
+void TestRichTextEditorNativeRectangularTablePaste()
+{
+    AttachedHostWindow window;
+    auto owned   = std::make_unique<RichTextEditor>();
+    auto* editor = owned.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    window.Host().SetRoot(std::move(owned));
+    ClipboardTransportFixture clipboard(window.Hwnd(), Require);
+    constexpr std::wstring_view original = L"| A | B | C |\r\n"
+                                           L"| --- | --- | --- |\r\n"
+                                           L"| keep | one | two |\r\n"
+                                           L"| last |\r\n\r\nTail.\r\n";
+    constexpr std::wstring_view updated  = L"| A | B | C |\r\n"
+                                           L"| --- | --- | --- |\r\n"
+                                           L"| keep | x\\|\u03b1 | use&#32;\\\"quotes\\\" |\r\n"
+                                           L"| last |  | \u6f22\u5b57 |\r\n\r\nTail.\r\n";
+    editor->SetText(std::wstring(original));
+    const auto at = original.find(L"one") + 1u;
+    editor->SetSelection({at, at});
+    RenderEditor(window);
+    std::size_t notices{};
+    editor->SetOnTextChanged([&] { ++notices; });
+    const auto paste = [&](std::wstring_view payload)
+    {
+        RequireSucceeded(SystemTextClipboard().Write(window.Hwnd(), payload), "seed private Unicode clipboard data");
+        Require(editor->OnKeyDown(window.Host(), 'V', MK_CONTROL), "native Ctrl+V consumes the edit");
+    };
+    paste(L"\"x|\u03b1\"\t\"use \"\"quotes\"\"\"\r\n\t\u6f22\u5b57\r\n");
+    Require(editor->GetText() == updated && notices == 1u, "rectangle replaces literal cells and materializes padded cells in one edit");
+    const auto caret = updated.find(L"x\\|\u03b1") + 4u;
+    Require(editor->GetSelection() == Selection{caret, caret}, "the caret stays in the first pasted cell");
+    Require(editor->Undo() && editor->GetText() == original && editor->GetSelection() == Selection{at, at} && ! editor->CanUndo(),
+            "one undo restores the exact table and pre-paste caret");
+    Require(editor->Redo() && editor->GetText() == updated && editor->GetSelection() == Selection{caret, caret}, "redo restores the whole rectangle");
+    RenderEditor(window);
+    const auto revision = editor->Revision();
+    const auto before   = notices;
+    for (const auto payload : {L"a\tb\tc", L"a\tb\r\nragged", L"a\tb\r\nc\td\r\ne\tf", L"\"malformed\tb"})
+    {
+        paste(payload);
+        Require(editor->Revision() == revision && editor->GetText() == updated && editor->GetSelection() == Selection{caret, caret} && notices == before,
+                "overflowing, ragged and malformed paste are atomic refusals");
+    }
+    const auto proseEnd = updated.find(L"Tail.") + 5u;
+    editor->SetSelection({proseEnd, proseEnd});
+    RenderEditor(window);
+    paste(L"\tordinary");
+    Require(editor->GetText().ends_with(L"Tail.\tordinary\r\n"), "ordinary tabbed paste outside a table retains its literal existing behavior");
+    editor->SetOnTextChanged({});
+}
 void TestRichTextEditorNativeFileReferencePaste()
 {
     AttachedHostWindow window;
@@ -2786,6 +2837,7 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorNativeParserCapacitySourceFallback);
     DXUI_RUN_TEST(TestRichTextEditorNativeRetainedObjectSourceEditing);
     DXUI_RUN_TEST(TestRichTextEditorNativeImagePathPaste);
+    DXUI_RUN_TEST(TestRichTextEditorNativeRectangularTablePaste);
     DXUI_RUN_TEST(TestRichTextEditorNativeFileReferencePaste);
     DXUI_RUN_TEST(TestRichTextNativeImageDecoder);
     DXUI_RUN_TEST(TestRichTextEditorNativeImageResources);

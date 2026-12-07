@@ -238,9 +238,11 @@ std::optional<std::size_t> FindJoinLeaf(const MarkdownSyntax& syntax, Selection 
                                                                      nodes[best].block.source.last - nodes[best].block.source.first))
             best = node;
     }
-    if (best == MarkdownNoNode || nodes[best].lines.empty())
+    if (best == MarkdownNoNode)
         return std::nullopt;
     const auto kind = nodes[best].block.kind;
+    if (nodes[best].lines.empty() && kind != MarkdownBlockKind::AtxHeading)
+        return std::nullopt;
     if (kind != MarkdownBlockKind::Paragraph && ! (backwards && (kind == MarkdownBlockKind::AtxHeading || kind == MarkdownBlockKind::SetextHeading)))
         return std::nullopt;
     const auto visible = JoinVisibleBody(syntax, best);
@@ -777,7 +779,7 @@ static bool InspectHeading(const MarkdownSyntax& syntax, Selection selection, un
         const auto& node = nodes[i];
         const auto kind  = node.block.kind;
         if ((kind != Kind::Paragraph && kind != Kind::AtxHeading && kind != Kind::SetextHeading) || node.block.source.last < selection.Start() ||
-            node.block.source.first > end || (selection.Start() == selection.End() && i != active) || node.lines.empty())
+            node.block.source.first > end || (selection.Start() == selection.End() && i != active) || (kind != Kind::AtxHeading && node.lines.empty()))
             continue;
         for (auto parent = node.parent; parent != MarkdownNoNode; parent = nodes[parent].parent)
             if (nodes[parent].block.kind == Kind::ListItem)
@@ -808,9 +810,10 @@ static bool InspectHeading(const MarkdownSyntax& syntax, Selection selection, un
             if (! account(underline.end - underline.first, 0u))
                 return false;
         }
-        for (const auto& content : node.lines)
+        const auto lineCount = kind == Kind::AtxHeading ? 1u : node.lines.size();
+        for (std::size_t n = 0u; n < lineCount; ++n)
         {
-            const auto line = PhysicalAt(text, content.source.first);
+            const auto line = PhysicalAt(text, kind == Kind::AtxHeading ? node.block.source.first : node.lines[n].source.first);
             std::size_t start{};
             if (! CommandOuterOffset(text, nodes, i, line, start))
                 return false;
@@ -1379,10 +1382,34 @@ struct MarkdownCommandPlanner
             failure = SourceResult::InvalidSource;
             return;
         }
-        const auto first = plan._before.Start(), last = plan._before.End();
-        const auto& line = Line(first);
         if (! IsSingleLineCommandSelection(*plan._syntax, plan._before))
             return;
+        auto first = plan._before.Start(), last = plan._before.End();
+        if (first == last)
+        {
+            const auto leaf = LeafAt(first);
+            if (leaf != MarkdownNoNode)
+            {
+                const auto& node = nodes[leaf];
+                const auto kind  = node.block.kind;
+                if (kind == Kind::AtxHeading || (kind == Kind::SetextHeading && ! node.lines.empty()))
+                {
+                    const auto& title = Line(kind == Kind::AtxHeading ? node.block.source.first : node.lines.back().source.first);
+                    if (first >= std::min(node.block.content.last, title.bodyEnd) && first <= title.bodyEnd)
+                    {
+                        if (kind == Kind::AtxHeading && node.block.content.first == node.block.content.last)
+                        {
+                            Heading(0u);
+                            return;
+                        }
+                        // The following paragraph begins after the full heading,
+                        // including closing hashes or the Setext underline.
+                        first = last = kind == Kind::SetextHeading ? Line(node.lines.back().source.last).bodyEnd : title.bodyEnd;
+                    }
+                }
+            }
+        }
+        const auto& line = Line(first);
         for (const auto kind : {Kind::FencedCode, Kind::IndentedCode, Kind::HtmlBlock, Kind::FrontMatter})
         {
             const auto opaque = NodeAt(kind, first);
@@ -1546,7 +1573,7 @@ struct MarkdownCommandPlanner
                 continue;
             if (plan._before.Start() == plan._before.End() && i != active)
                 continue;
-            if (node.lines.empty())
+            if (kind != Kind::AtxHeading && node.lines.empty())
                 continue;
             const auto item = Ancestor(i, Kind::ListItem);
             if (level && item != MarkdownNoNode && nodes[item].task != MarkdownTask::None)
@@ -1577,9 +1604,10 @@ struct MarkdownCommandPlanner
                 const auto& underline = Line(node.lines.back().source.last);
                 Add(underline.first, underline.end, L"");
             }
-            for (const auto& content : node.lines)
+            const auto lineCount = kind == Kind::AtxHeading ? 1u : node.lines.size();
+            for (std::size_t n = 0u; n < lineCount; ++n)
             {
-                const auto& line = Line(content.source.first);
+                const auto& line = Line(kind == Kind::AtxHeading ? node.block.source.first : node.lines[n].source.first);
                 std::size_t start{};
                 if (! OuterOffset(i, line, start))
                 {
@@ -3516,6 +3544,139 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request)
 {
     if (! IsCommandFeatureEnabled(*plan._syntax, request.command, MarkdownTextStyle::Strong, MarkdownListKind::None))
         return;
+    const auto readDelimited = [&](std::vector<std::vector<std::wstring>>& rows)
+    {
+        if ((request.tableInputFormat != MarkdownTableInputFormat::Tsv && request.tableInputFormat != MarkdownTableInputFormat::Csv) ||
+            ! IsValidUtf16(request.text))
+        {
+            failure = SourceResult::InvalidSource;
+            return false;
+        }
+        if (request.text.size() > 64u * 1024u)
+        {
+            failure = SourceResult::CapacityExceeded;
+            return false;
+        }
+        const wchar_t separator = request.tableInputFormat == MarkdownTableInputFormat::Tsv ? L'\t' : L',';
+        std::vector<std::wstring> row(0u);
+        // Keep Debug STL proxy allocation on fallible reserve/copy paths;
+        // vector growth must not move its noexcept string/vector elements.
+        rows.reserve(257u);
+        row.reserve(64u);
+        std::wstring field(0u, L' ');
+        bool quoted = false, closed = false, atStart = true;
+        const auto finishField = [&]
+        {
+            if (row.size() == 64u)
+            {
+                failure = SourceResult::CapacityExceeded;
+                return false;
+            }
+            row.emplace_back(field);
+            field.clear();
+            closed  = false;
+            atStart = true;
+            return true;
+        };
+        const auto finishRow = [&]
+        {
+            if (! finishField())
+                return false;
+            if (rows.size() == 257u)
+            {
+                failure = SourceResult::CapacityExceeded;
+                return false;
+            }
+            rows.emplace_back(row);
+            row.clear();
+            return true;
+        };
+        for (std::size_t i = 0u; i < request.text.size(); ++i)
+        {
+            const auto ch = request.text[i];
+            if (quoted)
+            {
+                if (ch == L'"')
+                {
+                    if (i + 1u < request.text.size() && request.text[i + 1u] == L'"')
+                    {
+                        field.push_back(L'"');
+                        ++i;
+                    }
+                    else
+                    {
+                        quoted = false;
+                        closed = true;
+                    }
+                }
+                else
+                    field.push_back(ch);
+            }
+            else if (ch == separator)
+            {
+                if (! finishField())
+                    return false;
+            }
+            else if (ch == L'\r' || ch == L'\n')
+            {
+                if (! finishRow())
+                    return false;
+                if (ch == L'\r' && i + 1u < request.text.size() && request.text[i + 1u] == L'\n')
+                    ++i;
+            }
+            else if (ch == L'"' && atStart)
+            {
+                quoted  = true;
+                atStart = false;
+            }
+            else
+            {
+                if (closed || ch == L'"')
+                {
+                    failure = SourceResult::InvalidSource;
+                    return false;
+                }
+                field.push_back(ch);
+                atStart = false;
+            }
+        }
+        if (quoted)
+        {
+            failure = SourceResult::InvalidSource;
+            return false;
+        }
+        if (request.text.empty() || (request.text.back() != L'\r' && request.text.back() != L'\n'))
+        {
+            if (! finishRow())
+                return false;
+        }
+        return true;
+    };
+    const auto appendPlainCell = [](std::wstring& result, std::wstring_view field)
+    {
+        for (std::size_t at = 0u; at < field.size(); ++at)
+        {
+            const auto ch = field[at];
+            if (ch == L' ')
+                result += L"&#32;";
+            else if (ch == L'\t')
+                result += L"&#9;";
+            else if (ch == L'\r')
+            {
+                result += L"&#10;";
+                if (at + 1u < field.size() && field[at + 1u] == L'\n')
+                    ++at;
+            }
+            else if (ch == L'\n')
+                result += L"&#10;";
+            else
+            {
+                if ((ch >= L'!' && ch <= L'/') || (ch >= L':' && ch <= L'@') || (ch >= L'[' && ch <= L'`') || (ch >= L'{' && ch <= L'~'))
+                    result.push_back(L'\\');
+                result.push_back(ch);
+            }
+        }
+    };
     const auto emptyRow = [](std::size_t columns, bool delimiter)
     {
         std::wstring value = L"|";
@@ -3530,110 +3691,8 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request)
         auto bodyRows = request.tableBodyRows;
         if (request.tableInputFormat != MarkdownTableInputFormat::Empty)
         {
-            if ((request.tableInputFormat != MarkdownTableInputFormat::Tsv && request.tableInputFormat != MarkdownTableInputFormat::Csv) ||
-                ! IsValidUtf16(request.text))
-            {
-                failure = SourceResult::InvalidSource;
+            if (! readDelimited(rows))
                 return;
-            }
-            if (request.text.size() > 64u * 1024u)
-            {
-                failure = SourceResult::CapacityExceeded;
-                return;
-            }
-            const wchar_t separator = request.tableInputFormat == MarkdownTableInputFormat::Tsv ? L'\t' : L',';
-            std::vector<std::wstring> row(0u);
-            // Keep Debug STL proxy allocation on fallible reserve/copy paths;
-            // vector growth must not move its noexcept string/vector elements.
-            rows.reserve(257u);
-            row.reserve(64u);
-            std::wstring field(0u, L' ');
-            bool quoted = false, closed = false, atStart = true;
-            const auto finishField = [&]
-            {
-                if (row.size() == 64u)
-                {
-                    failure = SourceResult::CapacityExceeded;
-                    return false;
-                }
-                row.emplace_back(field);
-                field.clear();
-                closed  = false;
-                atStart = true;
-                return true;
-            };
-            const auto finishRow = [&]
-            {
-                if (! finishField())
-                    return false;
-                if (rows.size() == 257u)
-                {
-                    failure = SourceResult::CapacityExceeded;
-                    return false;
-                }
-                rows.emplace_back(row);
-                row.clear();
-                return true;
-            };
-            for (std::size_t i = 0u; i < request.text.size(); ++i)
-            {
-                const auto ch = request.text[i];
-                if (quoted)
-                {
-                    if (ch == L'"')
-                    {
-                        if (i + 1u < request.text.size() && request.text[i + 1u] == L'"')
-                        {
-                            field.push_back(L'"');
-                            ++i;
-                        }
-                        else
-                        {
-                            quoted = false;
-                            closed = true;
-                        }
-                    }
-                    else
-                        field.push_back(ch);
-                }
-                else if (ch == separator)
-                {
-                    if (! finishField())
-                        return;
-                }
-                else if (ch == L'\r' || ch == L'\n')
-                {
-                    if (! finishRow())
-                        return;
-                    if (ch == L'\r' && i + 1u < request.text.size() && request.text[i + 1u] == L'\n')
-                        ++i;
-                }
-                else if (ch == L'"' && atStart)
-                {
-                    quoted  = true;
-                    atStart = false;
-                }
-                else
-                {
-                    if (closed || ch == L'"')
-                    {
-                        failure = SourceResult::InvalidSource;
-                        return;
-                    }
-                    field.push_back(ch);
-                    atStart = false;
-                }
-            }
-            if (quoted)
-            {
-                failure = SourceResult::InvalidSource;
-                return;
-            }
-            if (request.text.empty() || (request.text.back() != L'\r' && request.text.back() != L'\n'))
-            {
-                if (! finishRow())
-                    return;
-            }
             columns = 0u;
             for (const auto& values : rows)
                 columns = (std::max)(columns, values.size());
@@ -3693,28 +3752,7 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request)
             {
                 result.push_back(L' ');
                 if (column < rows[index].size())
-                    for (std::size_t at = 0u; at < rows[index][column].size(); ++at)
-                    {
-                        const auto ch = rows[index][column][at];
-                        if (ch == L' ')
-                            result += L"&#32;";
-                        else if (ch == L'\t')
-                            result += L"&#9;";
-                        else if (ch == L'\r')
-                        {
-                            result += L"&#10;";
-                            if (at + 1u < rows[index][column].size() && rows[index][column][at + 1u] == L'\n')
-                                ++at;
-                        }
-                        else if (ch == L'\n')
-                            result += L"&#10;";
-                        else
-                        {
-                            if ((ch >= L'!' && ch <= L'/') || (ch >= L':' && ch <= L'@') || (ch >= L'[' && ch <= L'`') || (ch >= L'{' && ch <= L'~'))
-                                result.push_back(L'\\');
-                            result.push_back(ch);
-                        }
-                    }
+                    appendPlainCell(result, rows[index][column]);
                 result += L" |";
             }
             return std::wstring(result); // Keep allocation on the live scoped preparation path when NRVO is disabled.
@@ -4031,6 +4069,71 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request)
         }
         case MarkdownCommand::SetTableCell:
         {
+            if (request.tableInputFormat != MarkdownTableInputFormat::Empty)
+            {
+                std::vector<std::vector<std::wstring>> values(0u);
+                if (! readDelimited(values))
+                    return;
+                const auto width = values.front().size();
+                if (std::ranges::any_of(values, [width](const auto& fields) { return fields.size() != width; }))
+                {
+                    failure = SourceResult::InvalidSource;
+                    return;
+                }
+                if (width > columns - column || values.size() > rows.size() - rowIndex || request.tableCellCaretOffset)
+                {
+                    failure = SourceResult::InvalidRange;
+                    return;
+                }
+                std::size_t caret{}, encodedUnits{};
+                for (std::size_t y = 0u; y < values.size(); ++y)
+                {
+                    const auto rowContent = nodes[rows[rowIndex + y]].block.content;
+                    const auto slots      = MarkdownTableCells(text, rowContent, false);
+                    auto firstPadded      = columns;
+                    std::size_t firstLength{};
+                    std::wstring padded(0u, L' ');
+                    for (std::size_t x = 0u; x < width; ++x)
+                    {
+                        const auto col = column + x;
+                        std::wstring field(0u, L' ');
+                        appendPlainCell(field, values[y][x]);
+                        encodedUnits += field.size();
+                        if (encodedUnits > 64u * 1024u)
+                        {
+                            failure = SourceResult::CapacityExceeded;
+                            return;
+                        }
+                        if (col < slots.size())
+                        {
+                            const auto range = nodes[cells[(rowIndex + y) * columns + col]].block.content;
+                            Add(range.first, range.last, field);
+                            if (x == 0u && y == 0u)
+                                caret = range.first + field.size();
+                        }
+                        else
+                        {
+                            if (firstPadded == columns)
+                            {
+                                firstPadded = col;
+                                firstLength = field.size();
+                            }
+                            else
+                                padded += L" | ";
+                            padded += field;
+                        }
+                    }
+                    if (firstPadded != columns)
+                    {
+                        const auto end = appendCells(rowContent, firstPadded, padded);
+                        if (y == 0u && firstPadded == column)
+                            caret = end - padded.size() + firstLength;
+                    }
+                }
+                plan._after       = {caret, caret};
+                explicitSelection = true;
+                break;
+            }
             if (! IsValidSourceUtf16(request.text) || request.text.find_first_of(L"\r\n") != std::wstring_view::npos)
             {
                 failure = SourceResult::InvalidSource;

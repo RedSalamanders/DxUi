@@ -1,7 +1,9 @@
 #pragma once
 #include "Controls/DxUi.NativeFlowchartLayout.h"
+#include "Support.Tests.DiagramFitSamples.h"
 #include "Support.Tests.NativeFlowchartCorpus.h"
 #include <cmath>
+#include <format>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -49,6 +51,77 @@ inline std::shared_ptr<const FlowchartLayoutPlan> Place(std::shared_ptr<const Fl
 inline bool Near(double a, double b) noexcept
 {
     return std::abs(a - b) < 0.000001;
+}
+template <typename Check> inline void Invariants(const FlowchartLayoutPlan& plan, Check&& check);
+
+template <typename Check> inline void ReadableFeedbackRoutes(Check&& check)
+{
+    const auto sample = [](std::size_t index)
+    {
+        const auto fence = SemanticDiagramTests::diagramFitSamples[index];
+        const auto start = fence.find(L'\n') + 1u;
+        return Graph(fence.substr(start, fence.rfind(L"\x60\x60\x60") - start));
+    };
+    const auto nodeIndex = [](const FlowchartModel& model, std::wstring_view key)
+    { return static_cast<std::size_t>(std::ranges::find(model.nodes, key, &FlowchartNode::key) - model.nodes.begin()); };
+    const auto edgeIndex = [&](const FlowchartModel& model, std::wstring_view from, std::wstring_view to)
+    {
+        const auto source = nodeIndex(model, from), target = nodeIndex(model, to);
+        const auto edge = std::ranges::find_if(model.edges, [&](const auto& item) { return item.from == source && item.to == target; });
+        check(edge != model.edges.end(), "the authored connection is present in the parsed sample");
+        return static_cast<std::size_t>(edge - model.edges.begin());
+    };
+    const auto f01 = sample(0u);
+    const auto td  = Place(f01, check);
+    check(td->issue == FlowchartLayoutIssue::None, "the preparation and recovery diagram keeps native geometry");
+    Invariants(*td, check);
+    const auto route = [&](std::wstring_view from, std::wstring_view to) -> const FlowchartPlacedEdge& { return td->edges[edgeIndex(*f01, from, to)]; };
+    const auto& yes  = route(L"Validate", L"Decode");
+    const auto& no   = route(L"Validate", L"Reject");
+    check(Near(yes.path[2u].y, no.path[2u].y), "opposite outcomes of the same decision leave at the same level");
+    check(! Near(route(L"Start", L"Read").path.front().x, route(L"Reject", L"Start").path.back().x),
+          "the return arrow and forward departure use separate ports on Open document");
+    const auto returning = route(L"Snapshot", L"Parse").path.back().x;
+    const auto mathPort  = route(L"Parse", L"Math").path.front().x;
+    const auto graphPort = route(L"Parse", L"Graph").path.front().x;
+    const auto textPort  = route(L"Parse", L"Text").path.front().x;
+    check(returning < std::min({mathPort, graphPort, textPort}) && ! Near(mathPort, graphPort) && ! Near(graphPort, textPort) && ! Near(mathPort, textPort),
+          "the analysis return and three forward branches remain individually traceable");
+    const auto readyIndex = nodeIndex(*f01, L"Ready");
+    const auto& ready     = td->nodes[readyIndex].bounds;
+    const auto& loop      = route(L"Ready", L"Ready");
+    const auto& complete  = route(L"Ready", L"Frame");
+    check(loop.route == FlowchartRoute::Self && loop.path[2u].x > ready.x + ready.width && loop.path[2u].x < ready.x + ready.width + 32.0 &&
+              loop.path.front().y < loop.path.back().y && loop.label.x > loop.path[2u].x && loop.arrow[1u].x > loop.arrow[0u].x,
+          "pending uses a compact side loop with its own label and arrow");
+    check(std::ranges::all_of(complete.path,
+                              [&](const auto& point)
+    { return point.x >= std::min(complete.path.front().x, complete.path.back().x) && point.x <= std::max(complete.path.front().x, complete.path.back().x); }),
+          "complete takes the direct corridor to the next rank");
+    const auto& recovery  = route(L"Dirty", L"Snapshot");
+    const auto dirtyIndex = nodeIndex(*f01, L"Dirty");
+    const auto& dirty     = td->nodes[dirtyIndex].bounds;
+    const auto arrival    = recovery.path.back().x;
+    if (arrival >= dirty.x + 8.0 && arrival <= dirty.x + dirty.width - 8.0)
+        check(std::ranges::all_of(recovery.path, [&](const auto& point) { return Near(point.x, arrival); }),
+              "the recovery path remains straight when the source face admits the target port");
+
+    const auto f02 = sample(1u);
+    const auto lr  = Place(f02, check);
+    check(lr->issue == FlowchartLayoutIssue::None, "the request and retry diagram keeps native geometry");
+    Invariants(*lr, check);
+    const auto done = nodeIndex(*f02, L"Done");
+    std::vector<double> arrivals;
+    for (std::size_t i = 0u; i < f02->edges.size(); ++i)
+        if (f02->edges[i].to == done)
+            arrivals.push_back(lr->edges[i].path.back().y);
+    std::ranges::sort(arrivals);
+    check(arrivals.size() == 5u && std::ranges::adjacent_find(arrivals, Near) == arrivals.end(),
+          "the five completion paths meet the circular node through separate ports");
+    const auto retryIndex = edgeIndex(*f02, L"Backoff", L"Queue");
+    const auto& retry     = lr->edges[retryIndex];
+    check(retry.route == FlowchartRoute::Back && retry.arrow[1u].x > retry.arrow[0u].x && retry.bridgeCrossings,
+          "the exterior retry keeps a leftward arrow and supports visible crossings");
 }
 
 // An independent geometry oracle uses signed triangle areas for arbitrary
@@ -498,6 +571,27 @@ inline bool InteriorSegment(FlowchartPoint first, FlowchartPoint last, Flowchart
         return first.x > rect.x && first.x < rect.x + rect.width && std::max(first.y, last.y) > rect.y && std::min(first.y, last.y) < rect.y + rect.height;
     return first.y > rect.y && first.y < rect.y + rect.height && std::max(first.x, last.x) > rect.x && std::min(first.x, last.x) < rect.x + rect.width;
 }
+inline bool ShapeOutlineApproach(const FlowchartPlacedNode& node, FlowchartPoint port, FlowchartPoint outside) noexcept
+{
+    const auto& rect     = node.bounds;
+    const auto halfWidth = rect.width / 2.0, halfHeight = rect.height / 2.0;
+    const auto x = port.x - (rect.x + halfWidth), y = port.y - (rect.y + halfHeight);
+    const bool leaving = (Near(port.y, outside.y) && ((x < 0.0 && outside.x <= rect.x) || (x > 0.0 && outside.x >= rect.x + rect.width))) ||
+                         (Near(port.x, outside.x) && ((y < 0.0 && outside.y <= rect.y) || (y > 0.0 && outside.y >= rect.y + rect.height)));
+    if (! leaving)
+        return false;
+    const auto u = x / halfWidth, v = y / halfHeight;
+    if (node.shape == FlowchartShape::Diamond)
+        return Near(std::abs(u) + std::abs(v), 1.0);
+    if (node.shape == FlowchartShape::Ellipse || node.shape == FlowchartShape::Circle || node.shape == FlowchartShape::DoubleCircle)
+        return Near(u * u + v * v, 1.0);
+    if (node.shape != FlowchartShape::Stadium && node.shape != FlowchartShape::Rounded)
+        return false;
+    const auto radius = std::min({halfWidth, halfHeight, node.shape == FlowchartShape::Rounded ? 8.0 : halfWidth});
+    const auto dx     = x - std::clamp(x, radius - halfWidth, halfWidth - radius);
+    const auto dy     = y - std::clamp(y, radius - halfHeight, halfHeight - radius);
+    return Near(dx * dx + dy * dy, radius * radius);
+}
 template <typename Check> inline void Invariants(const FlowchartLayoutPlan& plan, Check&& check)
 {
     check(plan.issue == FlowchartLayoutIssue::None && plan.extent.width > 0.0 && plan.extent.height > 0.0 &&
@@ -564,8 +658,12 @@ template <typename Check> inline void Invariants(const FlowchartLayoutPlan& plan
             const auto first = edge.path[index - 1u], last = edge.path[index];
             check(Near(first.x, last.x) || Near(first.y, last.y), "every retained route segment is orthogonal");
             check(first.x >= 0.0 && first.y >= 0.0 && first.x <= plan.extent.width && first.y <= plan.extent.height, "routes remain inside retained bounds");
-            for (const auto& node : plan.nodes)
+            const auto samePoint = [](FlowchartPoint a, FlowchartPoint b) { return Near(a.x, b.x) && Near(a.y, b.y); };
+            if (samePoint(first, last))
+                continue;
+            for (std::size_t nodeIndex = 0u; nodeIndex < plan.nodes.size(); ++nodeIndex)
             {
+                const auto& node   = plan.nodes[nodeIndex];
                 const auto& rect   = node.bounds;
                 const auto slanted = node.shape >= FlowchartShape::Parallelogram && node.shape <= FlowchartShape::ReverseTrapezoid;
                 const auto sideGap = [&](FlowchartPoint endpoint, FlowchartPoint outer)
@@ -574,8 +672,24 @@ template <typename Check> inline void Invariants(const FlowchartLayoutPlan& plan
                            ((Near(endpoint.x, rect.x + rect.width * .125) && outer.x <= rect.x) ||
                             (Near(endpoint.x, rect.x + rect.width * .875) && outer.x >= rect.x + rect.width));
                 };
-                const bool allowed = (index == 1u && sideGap(first, last)) || (index + 1u == edge.path.size() && sideGap(last, first));
-                check(allowed || ! InteriorSegment(first, last, rect), "edge routes avoid node interiors, including skipped ranks");
+                const bool allowed = (samePoint(first, edge.path.front()) && (sideGap(first, last) || ShapeOutlineApproach(node, first, last))) ||
+                                     (samePoint(last, edge.path.back()) && (sideGap(last, first) || ShapeOutlineApproach(node, last, first)));
+                if (! allowed && InteriorSegment(first, last, rect))
+                    check(false,
+                          std::format("edge {} leg {} intersects node {} ({}); route [({:.2f},{:.2f}),({:.2f},{:.2f})] node [{:.2f},{:.2f},{:.2f},{:.2f}]",
+                                      edgeIndex,
+                                      index,
+                                      nodeIndex,
+                                      static_cast<unsigned>(node.shape),
+                                      first.x,
+                                      first.y,
+                                      last.x,
+                                      last.y,
+                                      rect.x,
+                                      rect.y,
+                                      rect.width,
+                                      rect.height)
+                              .c_str());
             }
         }
     }

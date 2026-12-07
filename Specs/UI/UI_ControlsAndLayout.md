@@ -2710,6 +2710,12 @@ opaque-code continuation retain their existing policies; Shift+Enter remains a
 hard break. The request's Enter policy is part of prepared command-state identity.
 Source view and pending-analysis fallback retain their existing raw insertion.
 
+Enter at the end of a prepared ATX or Setext heading starts the following
+editing line after the complete heading. It preserves closing hashes, underlines
+and the owning quote or list continuation. Enter and Backspace at a prepared,
+empty ATX heading both remove its owned markers in one undoable edit and keep
+the caret on that line.
+
 GFM table commands create/remove tables, insert/delete rows/columns and edit or
 navigate cells. Unaffected cell/escape/alignment/pipe/EOL spelling MUST survive.
 Header deletion promotes the first body row while retaining the delimiter row;
@@ -2738,7 +2744,18 @@ is rejected atomically. Literal cell text is encoded as Markdown, including
 numeric character references for spaces and line breaks. Quoted CRLF and CR
 normalize to LF in the resulting cell text. The same table limits
 apply to input and generated source; preparation keys the format and exact text.
-Ordinary paste is unchanged unless the application invokes this command.
+Delimited SetTableCell reuses this codec and replaces cells in a rectangle
+starting at the addressed cell. Every record must have the same width, and the
+rectangle must fit in the table's existing declared rows and columns. A paste
+materializes implied cells only inside the affected rows, preserves the header
+delimiter, unrelated cells, prefixes and line endings, and commits one undo
+transaction. The caret remains in the first pasted cell. Ragged, malformed or
+out-of-bounds blocks leave source, history and selection intact.
+
+Native Ctrl+V uses this rectangle edit for tab-separated Unicode text at a
+collapsed caret in a current Rich table. File and bitmap paste retain their
+precedence. Other positions and the literal-paste command retain their own paste
+behavior.
 Alt+Up/Down moves the selected physical line within its paragraph, or a whole
 adjacent sibling list item including nested contents, as one source transaction.
 Source mode moves physical lines directly. Selection follows its original text;
@@ -2907,6 +2924,11 @@ Compact unlabeled pipelines align available flat-side attachments for an unobstr
 connection. They retain separate ports at shared nodes. Longer paths can use a shorter port corridor
 when it clears node bounds and preserves route separation. Prepared plain flowchart connectors round
 orthogonal turns within the adjoining segments and preserve their marker endpoints.
+Plain cyclic flowcharts give forward and return edges separate ports on shared attachment faces.
+The opposed outcomes of an adjacent decision use the same bend level when they share a rank.
+Self-loops use a compact side route with two ports and an independent label. Off-center markers
+attach to the visible node outline. A labeled horizontal skip may shorten through a measured
+clear corridor. Draw a bridge at sufficiently clear perpendicular crossings of solid cyclic routes.
 
 On the owner thread, `RecordNativeDiagram` accepts the current acknowledged publication and a native
 diagram element. It records the prepared diagram at intrinsic size for same-device replay or export.
