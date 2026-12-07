@@ -127,14 +127,22 @@ function ConvertTo-W010WindowEntry([string] $ReportPath, [Collections.IDictionar
         accessibilitySnapshotBuilds = [int64](Get-W010Field $data 'hostFrame.accessibilitySnapshotBuilds' 0)
         layerBuilds = [int64](Get-W010Field $data 'prototypeStatistics.layerBuilds' 0); presentFailuresPrototype = [int64](Get-W010Field $data 'prototypeStatistics.presentFailures' 0)
         composed = -not $composedReasons.Count; notComposedReasons = @($composedReasons); hostBusyPercentBefore = (Get-W010Field $Observations 'hostBusyPercentBefore')
+        secondsSinceBoot = (Get-W010Field $Observations 'secondsSinceBoot'); processorBusyPercent = (Get-W010Field $Observations 'processorBusyPercent')
         adapter = (Get-W010Field $data 'adapter'); report = (Split-Path -Leaf $ReportPath); reportSha256 = (Get-FileHash -LiteralPath $ReportPath -Algorithm SHA256).Hash }
     return $entry
 }
 
 function Format-W010WindowLine([Collections.IDictionary] $Entry) {
-    return ("  {0,-14} {1,-5} round {2}: missed {3,4} of {4} refreshes at {5:N2} Hz (late present intervals {12}), UI {6:N3} ms median / {7:N3} ms p95, render {10:N0} us, present {11:N0} us, scroll frames {8}{9}" -f `
+    return ("  {0,-14} {1,-5} round {2}: missed {3,4} of {4} refreshes at {5:N2} Hz (late present intervals {12}), UI {6:N3} ms median / {7:N3} ms p95, render {10:N0} us, present {11:N0} us, scroll frames {8}; {13}{9}" -f `
         $Entry.case, $Entry.step, $Entry.round, $Entry.missedFrames, $Entry.refreshes, $Entry.refreshHz, $Entry.uiCpuMsMedian, $Entry.uiCpuMsP95, $Entry.prototypeScrollFrames,
-        $(if (-not $Entry.composed) { " NOT COMPOSED: $($Entry.notComposedReasons -join ', ')" } else { '' }), $Entry.renderUsMedian, $Entry.presentUsMedian, $Entry.latePresentIntervals)
+        $(if (-not $Entry.composed) { " NOT COMPOSED: $($Entry.notComposedReasons -join ', ')" } else { '' }), $Entry.renderUsMedian, $Entry.presentUsMedian, $Entry.latePresentIntervals,
+        (Format-W010Observations $Entry))
+}
+
+function Format-W010Observations([Collections.IDictionary] $Entry) {
+    $boot = if ($null -ne $Entry.secondsSinceBoot) { '{0:N0} s after boot' -f [double]$Entry.secondsSinceBoot } else { 'boot time not recorded' }
+    $busy = if ($null -ne $Entry.processorBusyPercent) { 'processors {0:N1}% busy over the run' -f [double]$Entry.processorBusyPercent } else { 'processor load not recorded' }
+    return "$boot, $busy"
 }
 
 function ConvertTo-W010EmbeddedEntry([string] $ReportPath, [string] $Variant, [int] $Round, [object] $Observations) {
@@ -152,12 +160,13 @@ function ConvertTo-W010EmbeddedEntry([string] $ReportPath, [string] $Variant, [i
         prepareCyclesMedian = Get-Median @($s['prepareCycles'] | ForEach-Object { [double]$_ }); compositeCyclesMedian = Get-Median @($s['compositeCycles'] | ForEach-Object { [double]$_ })
         submitUsMedian = Get-Median @($s['submitUs'] | ForEach-Object { [double]$_ }); gpuPrepareUsMedian = Get-Median @($s['gpuPrepareUs'] | ForEach-Object { [double]$_ })
         adapter = $data['adapter']; report = (Split-Path -Leaf $ReportPath); reportSha256 = (Get-FileHash -LiteralPath $ReportPath -Algorithm SHA256).Hash
-        prototypeLine = @($logLines | Where-Object { $_ -match '\[W0\.10\]' }) -join ' ' }
+        prototypeLine = @($logLines | Where-Object { $_ -match '\[W0\.10\]' }) -join ' '
+        secondsSinceBoot = (Get-W010Field $Observations 'secondsSinceBoot'); processorBusyPercent = (Get-W010Field $Observations 'processorBusyPercent') }
 }
 
 function Format-W010EmbeddedLine([Collections.IDictionary] $Entry) {
-    return ("  embedded {0} round {1}: {2} of {3} frames over budget, prepare cycles median {4:N0}, submit {5:N0} us median" -f `
-        $Entry.variant, $Entry.round, $Entry.framesOverBudget, $Entry.frames, $Entry.prepareCyclesMedian, $Entry.submitUsMedian)
+    return ("  embedded {0} round {1}: {2} of {3} frames over budget, prepare cycles median {4:N0}, submit {5:N0} us median; {6}" -f `
+        $Entry.variant, $Entry.round, $Entry.framesOverBudget, $Entry.frames, $Entry.prepareCyclesMedian, $Entry.submitUsMedian, (Format-W010Observations $Entry))
 }
 
 function Get-W010PixelCheck([string] $RawDirectory, [bool] $Skipped) {
@@ -281,6 +290,12 @@ function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
             memory = 'private bytes and working set (GetProcessMemoryInfo), local and non-local video memory (IDXGIAdapter3::QueryVideoMemoryInfo, W0.3), layer bytes estimated from the drawn and kept area of the virtual surface'
             embedded = 'W0.2 frame timing method on FX9 grid phase; frames over the 8.33 ms budget, a stated proxy: the embedded host has no swap chain and sees no vertical blank'
         }
+        observations = [ordered]@{
+            note = 'Recorded, never refusals: secondsSinceBoot (Environment.TickCount64) at the start and before each run, and processorBusyPercent, the whole machine''s processor load averaged over each child run (GetSystemTimes before and after it: 1 - idle / (kernel + user), across all logical processors, the measured process and DWM included); hostBusyPercentBefore is one Win32_PerfFormattedData_PerfOS_Processor sample taken before a window run'
+            secondsSinceBootAtStart = (Get-W010Field $record 'secondsSinceBoot')
+            logicalProcessors = (Get-W010Field $record 'logicalProcessors')
+            processorBusyPercentMedian = Get-Median @(@($windowRuns) + @($embeddedRuns) | Where-Object { $null -ne $_.processorBusyPercent } | ForEach-Object { [double]$_.processorBusyPercent })
+        }
         pixelCheck = $pixelCheck
         cases = $summaries
         zeroMissedFramesInEveryRun = $zeroMissed
@@ -365,11 +380,41 @@ if (Test-Path -LiteralPath $receiptPath) { throw "Preserve the existing W0.10 re
 $raw = Join-Path $OutputDirectory 'raw'
 New-Item -ItemType Directory -Force -Path $raw | Out-Null
 
+# What else could disturb a run, recorded as observations, never as refusals: the seconds since the machine started (the run of
+# 7 December 2026 began six minutes after a reboot and its first rounds were the noisiest) and the whole machine's processor load
+# over each child run (GetSystemTimes, whose kernel time includes idle: busy = 1 - idle / (kernel + user); it includes the measured
+# process itself and DWM).
+if (-not ('DxUiW010.Clock' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+namespace DxUiW010 {
+    public static class Clock {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetSystemTimes(out ulong idle, out ulong kernel, out ulong user);
+    }
+}
+'@
+}
+function Get-W010SecondsSinceBoot { return [Math]::Round([Environment]::TickCount64 / 1000.0, 1) }
+function Get-W010SystemTimes {
+    $idle = $kernel = $user = [uint64]0
+    if (-not [DxUiW010.Clock]::GetSystemTimes([ref]$idle, [ref]$kernel, [ref]$user)) { return $null }
+    return @{ idle = [double]$idle; kernel = [double]$kernel; user = [double]$user }
+}
+function Get-W010BusyPercent([object] $Before, [object] $After) {
+    if ($null -eq $Before -or $null -eq $After) { return $null }
+    $total = ($After.kernel - $Before.kernel) + ($After.user - $Before.user)
+    if ($total -le 0) { return $null }
+    return [Math]::Round(100.0 * (1.0 - ($After.idle - $Before.idle) / $total), 2)
+}
+
 # The record of the checks, written before anything is built or measured so that a later failure loses nothing; -SummarizeFrom
 # judges a rebuilt receipt only with it.
 $recordPath = Join-Path $raw 'run-record.json'
 $record = [ordered]@{ schema = 1; kind = 'dxui-w010-run-record'; mode = $(if ($judged) { 'judged' } else { 'dry run' }); refusals = @($refusals)
-    startedUtc = [DateTime]::UtcNow.ToString('o', $culture); command = $MyInvocation.Line
+    startedUtc = [DateTime]::UtcNow.ToString('o', $culture); secondsSinceBoot = Get-W010SecondsSinceBoot; logicalProcessors = [Environment]::ProcessorCount
+    command = $MyInvocation.Line
     source = [ordered]@{ commit = $commit; dirty = $dirty }; buildProfile = "$Platform $Configuration"; adapterRequested = $Adapter
     powerScheme = $powerScheme; highPerformance = $highPerformance; displays = $displays; os = Get-PerformanceFixtureOsRecord
     runs = $Runs; frames = $Frames; skipPixels = [bool]$SkipPixels; skipLargeStep = [bool]$SkipLargeStep; skipEmbedded = [bool]$SkipEmbedded; skipBuild = [bool]$SkipBuild
@@ -426,8 +471,10 @@ function Invoke-WindowRun([Collections.IDictionary] $Case, [int] $Round, [string
     $report = Join-Path $raw "$name.json"
     $environment = @{ DXUI_W010_RUN = $report; DXUI_W010_PRESENTATION = $Case.presentation; DXUI_W010_ADAPTER = $Adapter.ToLowerInvariant(); DXUI_W010_STEP = $Step; DXUI_W010_FRAMES = [string]$Frames }
     if ($Case.prototype) { $environment['DXUI_SCROLL_PROTOTYPE'] = $Case.prototype }
-    $observations = [ordered]@{ sequence = ++$script:sequence; hostBusyPercentBefore = Get-HostBusyPercent }
+    $observations = [ordered]@{ sequence = ++$script:sequence; hostBusyPercentBefore = Get-HostBusyPercent; secondsSinceBoot = Get-W010SecondsSinceBoot }
+    $times = Get-W010SystemTimes
     $result = Invoke-W010Child $controlTests @('--no-activate','--suite=WindowHost','--test=TestScrollPrototypeTimedRun','--test-timeout=900') $environment (Join-Path $raw "$name.log")
+    $observations['processorBusyPercent'] = Get-W010BusyPercent $times (Get-W010SystemTimes)
     $observations['exitCode'] = $result.ExitCode
     Write-W010Json (Join-Path $raw "$name.host.json") $observations
     if ($result.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw "W0.10 run $name failed (exit $($result.ExitCode)); see $(Join-Path $raw "$name.log")" }
@@ -451,8 +498,10 @@ if (-not $SkipEmbedded) {
             $name = "embedded-$variant-round$round"
             $report = Join-Path $raw "$name.json"
             $environment = @{}; if ($variant -eq 'b') { $environment['DXUI_SCROLL_PROTOTYPE'] = 'band' }
-            $observations = [ordered]@{ sequence = ++$script:sequence }
+            $observations = [ordered]@{ sequence = ++$script:sequence; secondsSinceBoot = Get-W010SecondsSinceBoot }
+            $times = Get-W010SystemTimes
             $result = Invoke-W010Child $embeddedTests @('--timing-method', $report, 'FX9', 'Dirty', $Adapter, 'auto', [string]$Frames, '2000') $environment (Join-Path $raw "$name.log")
+            $observations['processorBusyPercent'] = Get-W010BusyPercent $times (Get-W010SystemTimes)
             $observations['exitCode'] = $result.ExitCode
             Write-W010Json (Join-Path $raw "$name.host.json") $observations
             if ($result.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw "W0.10 embedded run $name failed (exit $($result.ExitCode)); see $(Join-Path $raw "$name.log")" }

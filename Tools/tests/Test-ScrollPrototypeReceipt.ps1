@@ -27,7 +27,7 @@ function New-WindowReport([string] $Case, [int64] $Missed = 0, [double] $Refresh
 
 function New-RunRecord([string] $Mode = 'judged', [string[]] $Refusals = @()) {
     return [ordered]@{ schema = 1; kind = 'dxui-w010-run-record'; mode = $Mode; refusals = @($Refusals); source = [ordered]@{ commit = ('a' * 40); dirty = $false }
-        buildProfile = 'x64 Release'; adapterRequested = 'Hardware'; highPerformance = $true; runs = 1; frames = 100
+        buildProfile = 'x64 Release'; adapterRequested = 'Hardware'; highPerformance = $true; runs = 1; frames = 100; secondsSinceBoot = 360.5; logicalProcessors = 32
         skipPixels = $false; skipLargeStep = $true; skipEmbedded = $true; executablesSha256 = [ordered]@{ controlTests = ('A' * 64); embeddedTests = ('B' * 64) } }
 }
 
@@ -38,7 +38,10 @@ function New-RawDirectory([string] $Root, [Collections.IDictionary] $Record, [ha
     if ($null -ne $Record) { Set-FixtureJson $raw 'run-record.json' $Record }
     Set-FixtureFile $raw 'pixels.log' "    [W0.10] pixels band hwnd warp: 12 steps equal`n    [W0.10] pixels layer composition warp: 12 steps equal`n"
     Set-FixtureJson $raw 'pixels.result.json' ([ordered]@{ exitCode = 0 })
-    foreach ($case in $cases) {
+    for ($index = 0; $index -lt $cases.Count; $index++) {
+        $case = $cases[$index]
+        Set-FixtureJson $raw "window-$case-fx9-round1.host.json" ([ordered]@{ sequence = $index + 1; hostBusyPercentBefore = 2.0; secondsSinceBoot = 400.0 + 15 * $index
+            processorBusyPercent = 3.0 + $index; exitCode = 0 })
         $caseMissed = if ($Missed.ContainsKey($case)) { [int64]$Missed[$case] } else { 0 }
         $hz = if ($case -eq $NotComposedCase) { 60.0 } else { 120.0 }
         Set-FixtureJson $raw "window-$case-fx9-round1.json" (New-WindowReport $case $caseMissed $hz)
@@ -61,6 +64,18 @@ Invoke-FixtureCase 'a clean judged run rebuilds as judged, every case with zero 
     foreach ($case in $cases) { Assert-Equal $true $receipt['zeroMissedFramesInEveryRun'][$case] "$case held zero missed frames" }
     Assert-Equal 5 @($receipt['windowRuns']).Count 'five window runs'
     Assert-Equal $true $receipt['pixelCheck']['passed'] 'the pixel check passed'
+}
+
+Invoke-FixtureCase 'the seconds since boot and the processor load are recorded per run as observations, not refusals' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord))
+    Assert-Equal $true $receipt['judged'] 'a busy or freshly started machine is still judged'
+    Assert-Equal 360.5 ([double]$receipt['observations']['secondsSinceBootAtStart']) 'seconds since boot at the start'
+    Assert-Equal 5.0 ([double]$receipt['observations']['processorBusyPercentMedian']) 'median processor load over the runs'
+    $first = @($receipt['windowRuns'])[0]
+    Assert-Equal 'a-hwnd' $first['case'] 'runs in their order'
+    Assert-Equal 400.0 ([double]$first['secondsSinceBoot']) 'seconds since boot before the run'
+    Assert-Equal 3.0 ([double]$first['processorBusyPercent']) 'processor load over the run'
 }
 
 Invoke-FixtureCase 'a judged run with one case not composed is not judged and says why' {
