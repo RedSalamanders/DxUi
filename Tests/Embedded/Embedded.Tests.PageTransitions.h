@@ -17,6 +17,7 @@
 // Built with DXUI_W56_BEFORE defined, it compiles against the library before W5.6 (only the checks that read W5.6's state are
 // left out): how each test was seen failing on the old code.
 #if ! defined(DXUI_W56_BEFORE)
+#include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.PageTransition.h"
 #endif
 #include "Support.Tests.PageTransitions.h"
@@ -24,6 +25,7 @@
 
 #include <d2d1_1.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -197,7 +199,15 @@ inline void TestFirstFrameEqualsLivePaint(GraphicsFixture& gpu)
         float y;
         float dpi;
     };
-    for (const Case place : {Case{0.0f, 0.0f, 96.0f}, Case{10.5f, 7.25f, 96.0f}, Case{0.0f, 0.0f, 144.0f}, Case{10.5f, 7.25f, 144.0f}})
+    // 100, 125, 150 and 175 % (96, 120, 144 and 168 DPI), at a whole and a fractional position.
+    for (const Case place : {Case{0.0f, 0.0f, 96.0f},
+                             Case{10.5f, 7.25f, 96.0f},
+                             Case{0.0f, 0.0f, 120.0f},
+                             Case{10.5f, 7.25f, 120.0f},
+                             Case{0.0f, 0.0f, 144.0f},
+                             Case{10.5f, 7.25f, 144.0f},
+                             Case{0.0f, 0.0f, 168.0f},
+                             Case{10.5f, 7.25f, 168.0f}})
         for (const bool connected : {false, true})
         {
             const D2D1_RECT_F bounds = D2D1::RectF(place.x, place.y, place.x + 300.0f, place.y + 180.0f);
@@ -263,13 +273,11 @@ inline void TestFx11SlideCreatesNoLayerAndAllocatesNothing()
               << " allocations; first frames: " << firstLayers << " layers, " << firstBitmaps << " bitmaps, " << snapshotBytes << " snapshot bytes\n";
     Check(frames > 0u, "W5.6 FX11: the page slide phases ran");
     Check(layers == 0u, "W5.6 FX11: a page slide creates no layer in any frame after its first");
-    // FX11's step counts include its Tree's repaint in every transition frame (the view repaints whole while a PageHost
-    // transition runs, W4.10), 14 allocations per repaint in Release: measured here, attributed by TestSlideFramesAllocateNothing.
-    std::cout << "W5.6 FX11 page slide: " << allocated << " allocations over " << frames << " frames (FX11's Tree repaints in each)\n";
+    Check(allocated == 0u, "W5.6 FX11: a page slide allocates nothing in any frame after its first");
 #if ! defined(DXUI_W56_BEFORE)
     Check(snapshotBytes > 0u, "W5.6 FX11: each slide's first frame snapshots its outgoing page");
 #endif
-    std::cout << "PASS W5.6 FX11 page slide: 0 CreateLayer per animated frame after the first\n";
+    std::cout << "PASS W5.6 FX11 page slide: 0 CreateLayer and 0 allocations per animated frame after the first\n";
 }
 
 // ---- Rule 6: retarget ---------------------------------------------------------------------------------------------------------
@@ -280,35 +288,45 @@ inline void TestRetargetKeepsPositionAndVelocity(GraphicsFixture& gpu)
     {
         PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
         view.Change(1u, connected);
-        for (size_t frame = 0u; frame < 3u; ++frame)
-            view.Advance(16u);
+        view.Advance(16u);
         for (size_t retarget = 0u; retarget < 2u; ++retarget)
         {
+            // The page content's position is sampled at two instants on each side of the retarget, 16 ms apart, from the
+            // transition's state at each tick: before, the interrupted incoming page; after, the outgoing picture holding it.
+            // Velocities are the finite differences over those 16 ms, so on each side they are the velocity 8 ms away from the
+            // retarget: their difference is the motion's own acceleration over 16 ms, which the second difference before the
+            // retarget measures. The step in velocity must be within 1.5 times that sampling error (0 within it).
+            constexpr float kStepS                = 0.016f;
+            const float x0                        = view.State().incomingOffsetXDip;
+            view.Advance(16u);
+            const float x1                        = view.State().incomingOffsetXDip;
+            view.Advance(16u);
             const DxUi::PageHostDebugState before = view.State();
+            const float x2                        = before.incomingOffsetXDip;
             const std::vector<uint8_t> shown      = view.Pixels();
-            Check(before.active && before.incomingOffsetXDip > 1.0f, "W5.6 rule 6: the incoming page is moving when SetPage interrupts it");
+            Check(before.active && x2 > 1.0f, "W5.6 rule 6: the incoming page is moving when SetPage interrupts it");
             view.Change(2u + retarget, connected);
             const DxUi::PageHostDebugState after = view.State();
+            const float y2                       = after.outgoingOffsetXDip;
             const std::vector<uint8_t> next      = view.Pixels();
-            const float step                     = std::fabs(after.outgoingOffsetXDip - before.incomingOffsetXDip);
-            const PixelDifference difference     = Compare(shown, next);
-#if ! defined(DXUI_W56_BEFORE)
-            const float velocityStep = std::fabs(after.outgoingVelocityXDipPerS - before.incomingVelocityXDipPerS);
-#else
-            const float velocityStep = 0.0f;
-#endif
-            std::cout << "W5.6 rule 6 " << (connected ? "connected" : "plain") << " retarget " << retarget + 1u << ": position " << before.incomingOffsetXDip
-                      << " -> " << after.outgoingOffsetXDip << " DIP (step " << step << "), velocity step " << velocityStep
-                      << " DIP/s; the frame after differs in " << difference.pixels << " pixels, largest channel " << difference.largestChannel << '\n';
-            Check(step <= 0.5f, "W5.6 rule 6: the picture shown does not jump more than 0.5 device pixel at a retarget");
-            Check(velocityStep <= 1.0e-3f, "W5.6 rule 6: the velocity is continuous at a retarget");
+            view.Advance(16u);
+            const float y3                   = view.State().outgoingOffsetXDip;
+            const float step                 = std::fabs(y2 - x2);
+            const float velocityBefore       = (x2 - x1) / kStepS;
+            const float velocityAfter        = (y3 - y2) / kStepS;
+            const float samplingError        = std::fabs(x2 - 2.0f * x1 + x0) / kStepS;
+            const float velocityStep         = std::fabs(velocityAfter - velocityBefore);
+            const PixelDifference difference = Compare(shown, next);
+            std::cout << "W5.6 rule 6 " << (connected ? "connected" : "plain") << " retarget " << retarget + 1u << ": page content at " << x0 << ", " << x1
+                      << ", " << x2 << " | " << y2 << ", " << y3 << " DIP (position step " << step << "); velocity " << velocityBefore << " -> "
+                      << velocityAfter << " DIP/s (step " << velocityStep << ", sampling error " << samplingError
+                      << "); the frame after differs in " << difference.pixels << " pixels, largest channel " << difference.largestChannel << '\n';
+            Check(step <= 0.5f, "W5.6 rule 6: the page content does not jump more than 0.5 device pixel at a retarget");
+            Check(velocityStep <= 1.5f * samplingError + 1.0e-3f, "W5.6 rule 6: the page content's velocity is continuous at a retarget");
             // The composite holds the faded pages blended over transparent in 8 bits and is blended again: each translucent
             // pixel may round once more than in the live frame, at most 2 levels (invisible).
             Check(difference.largestChannel <= 2, "W5.6 rule 6: the frame after a retarget shows what the frame before showed (within 2 levels)");
-            // The interrupted page keeps moving with its own motion: one frame later it has moved on, not back.
-            view.Advance(16u);
-            const DxUi::PageHostDebugState later = view.State();
-            Check(later.outgoingOffsetXDip < after.outgoingOffsetXDip, "W5.6 rule 6: the interrupted page continues toward its place");
+            Check(y3 < y2, "W5.6 rule 6: the interrupted page continues toward its place");
         }
         view.Advance(2000u);
         Check(! view.pages->HasActiveTransition(), "W5.6 rule 6: the retargeted transition lands");
@@ -597,6 +615,21 @@ inline void TestPageTransitionParity(GraphicsFixture& gpu)
     const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
     IncrementalParity::RunParityScript(
         PageTransitionScript::Script<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", "DxUi.EmbeddedTests.exe --test-page-transitions");
+    // The oracle above holds only if transition frames really take the region path: a transition frame repaints the
+    // PageHost's bounds alone, not the whole view.
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f), 640u, 400u);
+        view.Change(1u, true);
+        view.Advance(16u);
+        const DxUi::Detail::WorkCounterScope scope;
+        view.Advance(16u);
+        view.Advance(16u);
+        const auto delta = scope.Delta();
+        std::cout << "W5.6 rule 10: 2 transition frames: " << delta.frame.paintRegionFull << " whole-view repaints, " << delta.frame.paintRegionRects
+                  << " region rectangles\n";
+        Check(view.pages->HasActiveTransition() && delta.frame.paintRegionFull == 0u && delta.frame.paintRegionRects > 0u,
+              "W5.6 rule 10: a transition frame is drawn as a region frame (the PageHost's bounds), not a whole-view repaint");
+    }
     std::cout << "PASS W5.6 rule 10: page transitions in the incremental-versus-fresh oracle\n";
 }
 
@@ -660,6 +693,239 @@ inline void TestSlideFramesAllocateNothing(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 FX11 slide: the transition's frames allocate nothing (the Tree's repaint measured beside it)\n";
 }
 
+#if ! defined(DXUI_W56_BEFORE)
+[[nodiscard]] inline float LargestEdgeDifference(const D2D1_RECT_F& a, const D2D1_RECT_F& b) noexcept
+{
+    return (std::max)({std::fabs(a.left - b.left), std::fabs(a.top - b.top), std::fabs(a.right - b.right), std::fabs(a.bottom - b.bottom)});
+}
+
+// F1: an incoming page whose layout runs after SetPage (a FlexPanel, never laid out before): the flight ends at the target's
+// laid-out rectangle, and the last flight frame equals the frame at rest.
+inline void TestFlightEndsAtLaidOutTarget(GraphicsFixture& gpu)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    auto page = std::make_unique<DxUi::FlexPanel>();
+    Hr(page->SetPadding(40.0f, 60.0f, 40.0f, 20.0f), "W5.6 F1 padding");
+    Hr(page->SetGap(8.0f), "W5.6 F1 gap");
+    page->AddChild<DxUi::Label>(L"Details");
+    auto* target = page->AddChild<DxUi::Button>(L"Open");
+    target->SetPrimary(true);
+    target->SetConnectedAnimationKey(L"hero");
+    const D2D1_RECT_F unlaid = target->GetBounds();
+    view.pages->SetPage(std::move(page), L"hero");
+    view.pages->DebugFreezeTransitionProgress(1.0f);
+    const std::vector<uint8_t> last      = view.Pixels();
+    const DxUi::PageHostDebugState state = view.State();
+    const D2D1_RECT_F laid               = target->GetBounds();
+    const float off                      = LargestEdgeDifference(state.currentConnectedRectDip, laid);
+    std::cout << "W5.6 F1: target before layout (" << unlaid.left << ", " << unlaid.top << ", " << unlaid.right << ", " << unlaid.bottom << "), laid out ("
+              << laid.left << ", " << laid.top << ", " << laid.right << ", " << laid.bottom << "); the flight ends at (" << state.currentConnectedRectDip.left
+              << ", " << state.currentConnectedRectDip.top << ", " << state.currentConnectedRectDip.right << ", " << state.currentConnectedRectDip.bottom
+              << "), " << off << " DIP away\n";
+    Check(state.hasConnectedAnimation, "W5.6 F1: the element flies");
+    Check(LargestEdgeDifference(unlaid, laid) > 1.0f, "W5.6 F1: the target is laid out after SetPage (the case under test)");
+    Check(off <= 0.5f, "W5.6 F1: the flight ends at the target's laid-out rectangle");
+    view.pages->DebugUnfreezeTransitionProgress();
+    view.Advance(16u);
+    view.Advance(2000u);
+    Check(! view.pages->HasActiveTransition(), "W5.6 F1: the transition lands");
+    const std::vector<uint8_t> rest     = view.Pixels();
+    const CoverageDifference difference = CompareCoverage(rest, last, view.width, view.height);
+    std::cout << "W5.6 F1: the last flight frame differs from the frame at rest in " << difference.pixels << " pixels, largest channel "
+              << difference.largestChannel << '\n';
+    Check(WithinRule2(difference), "W5.6 F1: the last flight frame shows the element where the frame at rest does (no jump at landing)");
+    std::cout << "PASS W5.6 F1: the flight ends at the target's laid-out rectangle\n";
+}
+
+// F2: after a transition nothing of it is retained, and a device replacement right after one leaves the PageHost no
+// reference to the old device.
+inline void TestNothingRetainedAtRest(GraphicsFixture& gpu)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    view.Change(1u, true);
+    view.Advance(16u);
+    Check(DxUi::PageTransitionAccess::HoldsContext(*view.pages) && DxUi::PageTransitionAccess::SnapshotCount(*view.pages) > 0u,
+          "W5.6 F2: in flight the PageHost holds its context and snapshots");
+    view.Advance(2000u);
+    Check(! view.pages->HasActiveTransition(), "W5.6 F2: the transition lands");
+    Check(DxUi::PageTransitionAccess::SnapshotCount(*view.pages) == 0u && ! DxUi::PageTransitionAccess::HoldsContext(*view.pages),
+          "W5.6 F2: after a landed transition the PageHost holds no context and no bitmap");
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.6 F2 replacement graphics");
+    Hr(view.view.ReplaceDevice(std::move(graphics)), "W5.6 F2 replace the device");
+    view.Frame();
+    Check(! DxUi::PageTransitionAccess::HoldsContext(*view.pages), "W5.6 F2: after a device replacement the PageHost references no device");
+    std::cout << "PASS W5.6 F2: nothing of a transition is retained at rest\n";
+}
+
+// F6, F7: hidden mid-flight, and a retarget followed by a resize before a paint, both land.
+inline void TestHiddenAndRetargetResizeLand(GraphicsFixture& gpu)
+{
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        view.Change(1u, true);
+        view.Advance(16u);
+        view.pages->SetVisible(false);
+        Check(! view.pages->HasActiveTransition() && DxUi::PageTransitionAccess::SnapshotCount(*view.pages) == 0u &&
+                  ! DxUi::PageTransitionAccess::HoldsContext(*view.pages) && view.view.GetStatistics().pageSnapshotBytes == 0u,
+              "W5.6 F6: hiding the PageHost mid-flight lands the transition and releases everything");
+        view.pages->SetVisible(true);
+        view.Advance(16u);
+        Check(! view.pages->HasActiveTransition(), "W5.6 F6: shown again, the PageHost shows its page at rest");
+    }
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        view.Change(1u, true);
+        view.Advance(16u);
+        view.Change(2u, true); // a retarget: its composite is pending until the next paint
+        view.bounds = D2D1::RectF(0.0f, 0.0f, 280.0f, 170.0f);
+        view.pages->SetBounds(view.bounds);
+        const std::vector<uint8_t> landed = view.Pixels();
+        view.Advance(16u);
+        Check(! view.pages->HasActiveTransition(), "W5.6 F7: a retarget followed by a resize before a paint lands the transition");
+        const PixelDifference difference = Compare(landed, view.Pixels());
+        std::cout << "W5.6 F7: the frame after the resize differs from the page at rest in " << difference.pixels << " pixels\n";
+        Check(difference.pixels == 0u, "W5.6 F7: the frame after the resize is the incoming page at rest");
+    }
+    std::cout << "PASS W5.6 F6, F7: hidden, and a retarget then a resize, land the transition\n";
+}
+
+// F3: a page whose connected button sits in a ScrollPanel scrolled by `offset`, inside a panel at `opacity`.
+[[nodiscard]] inline std::unique_ptr<DxUi::Panel> MakeScrolledPage(const D2D1_RECT_F& b, float offset, float opacity, DxUi::Button** hero)
+{
+    auto page = std::make_unique<DxUi::Panel>();
+    page->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(b.left + 4.0f, b.top + 4.0f, b.right - 4.0f, b.bottom - 4.0f));
+    auto* scroll = page->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(b.left + 10.0f, b.top + 10.0f, b.right - 10.0f, b.top + 110.0f));
+    scroll->SetContentHeight(400.0f);
+    auto* holder = scroll->AddChild<DxUi::Panel>();
+    holder->SetBounds(D2D1::RectF(b.left + 10.0f, b.top + 10.0f, b.right - 10.0f, b.top + 410.0f));
+    holder->SetOpacity(opacity);
+    auto* button = holder->AddChild<DxUi::Button>(L"Open");
+    button->SetBounds(D2D1::RectF(b.left + 30.0f, b.top + 70.0f, b.left + 150.0f, b.top + 104.0f));
+    button->SetPrimary(true);
+    button->SetConnectedAnimationKey(L"hero");
+    *hero = button;
+    scroll->SetScrollOffset(offset);
+    return page;
+}
+
+// F3: the element flies only when its source and target are fully visible through every clip between them and their page,
+// under no faded ancestor; the flight starts where the source was drawn.
+inline void TestFlightNeedsFullVisibility(GraphicsFixture& gpu)
+{
+    struct Case
+    {
+        const char* name;
+        float offset;
+        float opacity;
+        bool flies;
+    };
+    for (const Case place : {Case{"fully in view in a scrolled ScrollPanel", 20.0f, 1.0f, true},
+                             Case{"partly scrolled out", 70.0f, 1.0f, false},
+                             Case{"under a faded panel", 20.0f, 0.5f, false}})
+    {
+        const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+        PageView view(gpu, bounds);
+        DxUi::Button* source = nullptr;
+        view.pages->SetPage(MakeScrolledPage(bounds, place.offset, place.opacity, &source));
+        view.Advance(16u);
+        view.Advance(2000u);
+        Check(! view.pages->HasActiveTransition(), "W5.6 F3: the scrolled page is shown at rest");
+        const std::vector<uint8_t> live = view.Pixels();
+        view.Change(1u, true);
+        view.pages->DebugFreezeTransitionProgress(0.0f);
+        const std::vector<uint8_t> first     = view.Pixels();
+        const DxUi::PageHostDebugState state = view.State();
+        const D2D1_RECT_F laid               = source->GetBounds();
+        const D2D1_RECT_F drawn              = D2D1::RectF(laid.left, laid.top - place.offset, laid.right, laid.bottom - place.offset);
+        const CoverageDifference difference  = CompareCoverage(live, first, view.width, view.height);
+        std::cout << "W5.6 F3 " << place.name << ": flies " << state.hasConnectedAnimation << ", starts "
+                  << (state.hasConnectedAnimation ? LargestEdgeDifference(state.currentConnectedRectDip, drawn) : 0.0f)
+                  << " DIP from where it was drawn; first frame " << difference.pixels << " pixels differ, largest channel " << difference.largestChannel << '\n';
+        Check(state.hasConnectedAnimation == place.flies, "W5.6 F3: the element flies exactly when it is fully visible under no faded ancestor");
+        if (place.flies)
+            Check(LargestEdgeDifference(state.currentConnectedRectDip, drawn) <= 0.5f, "W5.6 F3: the flight starts where the source was drawn");
+        Check(WithinRule2(difference), "W5.6 F3: the first frame equals the live frame (rule 2)");
+    }
+    std::cout << "PASS W5.6 F3: the element flies only when fully visible\n";
+}
+
+// Input during a transition: a pointer inside the PageHost hits the PageHost itself, which ignores it.
+inline void TestTransitionHitsThePageHost(GraphicsFixture& gpu)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    view.Change(1u, true);
+    view.Advance(16u);
+    Check(view.pages->HasActiveTransition(), "W5.6 input: the transition is in flight");
+    Check(DxUi::RenderEffectsAccess::HitTest(*view.pages, D2D1::Point2F(150.0f, 90.0f)) == view.pages,"W5.6 input: a pointer inside a PageHost in transition hits the PageHost itself");
+    std::cout << "PASS W5.6 input: a PageHost in transition is its own hit result\n";
+}
+
+// 0 allocations per frame after the first for a slide with a connected flight, and for the live (over-budget) path.
+inline void TestConnectedAndLiveSlidesAllocateNothing(GraphicsFixture& gpu)
+{
+    for (const bool live : {false, true})
+    {
+        if (live)
+            DxUi::Detail::SetPageSnapshotBudgetForTest(1u);
+        const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        view.Change(1u, true);
+        view.Advance(16u); // the first frame
+        Check(view.State().outgoingFromSnapshot != live, "W5.6 allocations: the outgoing page is drawn the way under test");
+        const bool wasCounting = countAllocations;
+        countAllocations       = true;
+        const size_t before    = allocations;
+        size_t frames          = 0u;
+        while (view.pages->HasActiveTransition() && frames < 100u)
+        {
+            view.Advance(16u);
+            ++frames;
+        }
+        const size_t made = allocations - before;
+        countAllocations  = wasCounting;
+        std::cout << "W5.6 allocations, connected slide " << (live ? "painted live (over the budget)" : "from snapshots") << ": " << frames
+                  << " frames after the first, " << made << " allocations\n";
+        Check(frames > 5u && ! view.pages->HasActiveTransition(), "W5.6 allocations: the slide runs and lands");
+        Check(made == 0u, "W5.6 allocations: a connected slide allocates nothing after its first frame");
+    }
+    std::cout << "PASS W5.6 allocations: connected and live slides allocate nothing after their first frame\n";
+}
+
+// The last flight frame against the frame at rest when a sibling drawn after the target overlaps it: the flight draws the
+// target over its siblings, the page at rest under the later ones. Measured; the difference lies inside the overlap.
+inline void TestSiblingOverlapAtLanding(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    PageView view(gpu, bounds);
+    DxUi::Button* target = nullptr;
+    auto page            = MakePage(bounds, 1u, &target);
+    const D2D1_RECT_F t  = target->GetBounds();
+    const D2D1_RECT_F overlap = D2D1::RectF(t.left + 20.0f, t.top + 10.0f, t.left + 70.0f, t.bottom + 20.0f);
+    page->AddChild<DxUi::CardPanel>()->SetBounds(overlap);
+    view.pages->SetPage(std::move(page), L"hero");
+    view.pages->DebugFreezeTransitionProgress(1.0f);
+    const std::vector<uint8_t> last = view.Pixels();
+    view.pages->DebugUnfreezeTransitionProgress();
+    view.Advance(16u);
+    view.Advance(2000u);
+    const std::vector<uint8_t> rest     = view.Pixels();
+    const CoverageDifference difference = CompareCoverage(rest, last, view.width, view.height);
+    std::cout << "W5.6 sibling overlap: the last flight frame differs from the frame at rest in " << difference.pixels << " pixels, largest channel "
+              << difference.largestChannel;
+    if (difference.pixels != 0u)
+        std::cout << ", within (" << difference.minX << ", " << difference.minY << ") to (" << difference.maxX << ", " << difference.maxY << "); overlap ("
+                  << overlap.left << ", " << overlap.top << ") to (" << overlap.right << ", " << overlap.bottom << ')';
+    std::cout << '\n';
+    const auto px = [](uint32_t value) noexcept { return static_cast<float>(value); };
+    Check(difference.pixels == 0u || (px(difference.minX) + 1.0f >= std::floor(overlap.left) && px(difference.maxX) <= std::ceil(overlap.right) + 1.0f &&
+                                      px(difference.minY) + 1.0f >= std::floor(overlap.top) && px(difference.maxY) <= std::ceil(t.bottom) + 1.0f),
+          "W5.6 sibling overlap: what differs at landing lies inside the overlap of the target and its later sibling");
+    std::cout << "PASS W5.6 sibling overlap at landing: measured\n";
+}
+#endif
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     char* only    = nullptr;
@@ -686,5 +952,14 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestPageTransitionParity", [&] { TestPageTransitionParity(gpu); });
     run("TestFx11SlideCreatesNoLayerAndAllocatesNothing", [] { TestFx11SlideCreatesNoLayerAndAllocatesNothing(); });
     run("TestSlideFramesAllocateNothing", [&] { TestSlideFramesAllocateNothing(gpu); });
+#if ! defined(DXUI_W56_BEFORE)
+    run("TestFlightEndsAtLaidOutTarget", [&] { TestFlightEndsAtLaidOutTarget(gpu); });
+    run("TestNothingRetainedAtRest", [&] { TestNothingRetainedAtRest(gpu); });
+    run("TestHiddenAndRetargetResizeLand", [&] { TestHiddenAndRetargetResizeLand(gpu); });
+    run("TestFlightNeedsFullVisibility", [&] { TestFlightNeedsFullVisibility(gpu); });
+    run("TestTransitionHitsThePageHost", [&] { TestTransitionHitsThePageHost(gpu); });
+    run("TestConnectedAndLiveSlidesAllocateNothing", [&] { TestConnectedAndLiveSlidesAllocateNothing(gpu); });
+    run("TestSiblingOverlapAtLanding", [&] { TestSiblingOverlapAtLanding(gpu); });
+#endif
 }
 } // namespace PageTransitionTests

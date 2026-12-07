@@ -360,7 +360,11 @@ content (performance and motion plan W5.6; `src/Controls/DxUi.PageTransition.cpp
 out and moves 12 DIP toward the leading side. When `connectedAnimationKey` names a control in both pages (the source in the
 outgoing page, the target in the incoming one), that element flies from the source's rectangle to the target's on
 `spring.spatial` while the source's picture cross-fades (`curve.fade`) into the target's live paint, drawn at the same
-moving rectangle. The transition ends when its last motion lands (a connected flight outlasts the page's 250 ms).
+moving rectangle. The transition ends when its last motion lands (a connected flight outlasts the page's 250 ms). Both
+rectangles are read from the laid-out controls at the transition's first painted frame, after layout has run (`SetPage`
+runs before the incoming page is laid out, so a layout container's children have no place yet then); the target's is read
+again at every frame, so a target that moves during the flight without a size change of the `PageHost` is followed and
+the flight ends where the target is drawn at rest.
 
 - **Snapshots.** At the transition's first painted frame the `PageHost` renders the outgoing page into one bitmap and, with a
   connected element, the source into a second: premultiplied BGRA at the frame's DPI, covering the whole device pixels

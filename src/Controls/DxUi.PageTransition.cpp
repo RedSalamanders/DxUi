@@ -800,6 +800,28 @@ struct PageTransitionAccess::Impl final
         frame.outgoing = made ? OutgoingDraw::Snapshot : OutgoingDraw::Live;
     }
 
+    // The connected rectangles read from the laid-out controls, after the frame's layout has run (SetPage runs before the incoming
+    // page's layout: a layout container arranges its children at the next preparation). The source is read at the transition's
+    // first painted frame, its picture made then; the target at every frame, so a target that moves during the flight (without a
+    // size change of the PageHost) is followed and the flight lands where the target is drawn at rest.
+    static void FollowConnectedRectangles(const PageHost& owner, PageTransitionFrame& frame) noexcept
+    {
+        if (! frame.hasFlight)
+            return;
+        const auto place = [](const Control* element, const std::weak_ptr<int>& lifetime, const Control* page, D2D1_POINT_2F& offset, D2D1_RECT_F& rect) noexcept
+        {
+            D2D1_POINT_2F parentOffset{};
+            if (! element || lifetime.expired() || ! page || ! Detail::ParentOffsetToPage(*element, *page, parentOffset))
+                return;
+            const D2D1_RECT_F bounds = element->GetBounds();
+            offset                   = parentOffset;
+            rect = D2D1::RectF(bounds.left + parentOffset.x, bounds.top + parentOffset.y, bounds.right + parentOffset.x, bounds.bottom + parentOffset.y);
+        };
+        if (frame.outgoing == OutgoingDraw::Pending)
+            place(frame.source, frame.sourceLifetime, owner._outgoingPage.get(), frame.sourceParentOffset, frame.sourceRect);
+        place(frame.target, frame.targetLifetime, owner._currentPage.get(), frame.targetParentOffset, frame.targetRect);
+    }
+
     // Whether the snapshots no longer match what the frame would draw: the PageHost's size or the DPI changed, or the host's
     // device is not the one they were made on.
     [[nodiscard]] static bool SnapshotsStale(const PageTransitionState& state, ID2D1DeviceContext& dc, const D2D1_RECT_F& bounds) noexcept
@@ -839,6 +861,11 @@ uint32_t PageTransitionAccess::SnapshotCount(const PageHost& pageHost) noexcept
         return 0u;
     const auto held = [](const PageSnapshot& shot) noexcept { return shot.bitmap ? 1u : 0u; };
     return held(state->current.outgoingShot) + held(state->current.sourceShot) + held(state->previous.outgoingShot) + held(state->previous.sourceShot);
+}
+
+bool PageTransitionAccess::HoldsContext(const PageHost& pageHost) noexcept
+{
+    return pageHost._transitionState && pageHost._transitionState->context;
 }
 
 bool PageTransitionAccess::OutgoingFromSnapshot(const PageHost& pageHost) noexcept
@@ -965,6 +992,7 @@ void PageHost::PaintTransition(ControlHost& host) const
         return;
     }
     const uint64_t nowUs = Impl::NowUs(*this, host);
+    Impl::FollowConnectedRectangles(*this, state->current);
     Impl::EnsureSnapshots(*this, host, *dc, *state, nowUs);
     if (ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host) || _currentPage.get() != current || _transitionState.get() != state)
         return;

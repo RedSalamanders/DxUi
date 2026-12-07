@@ -52,6 +52,8 @@ struct PageTransitionAccess final
     // The pixel bytes of the snapshots the PageHost holds now (0 outside a transition).
     [[nodiscard]] static uint64_t SnapshotBytes(const PageHost& pageHost) noexcept;
     [[nodiscard]] static uint32_t SnapshotCount(const PageHost& pageHost) noexcept;
+    // Whether the PageHost holds the device context its snapshots are rendered on.
+    [[nodiscard]] static bool HoldsContext(const PageHost& pageHost) noexcept;
     // Whether the transition's outgoing page is drawn from its snapshot (it is then neither painted nor ticked).
     [[nodiscard]] static bool OutgoingFromSnapshot(const PageHost& pageHost) noexcept;
     // The implementation (DxUi.PageTransition.cpp): a member of the friend, so it reads the PageHost's pages and state.
