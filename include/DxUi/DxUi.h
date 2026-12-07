@@ -3187,8 +3187,10 @@ public:
 protected:
     // More dots than the bounds hold are drawn centred on them, beyond both ends: the reach covers that row.
     [[nodiscard]] PaintOverhang GetPaintOverhang(const ControlHost& host) const noexcept override;
-    // Lands the moving selection when the indicator is disabled (W5.4).
+    // Lands the moving selection and focus ring when the indicator is disabled (W5.4).
     void OnEnabledChanged(bool enabled) noexcept override;
+    // Fades the focus ring in or out (W5.4).
+    void OnFocusChanged(ControlHost& host, bool focused) override;
 
 private:
     friend struct ControlModelQueryAccess;
@@ -3196,8 +3198,9 @@ private:
     // UI Automation reads the page as a slider's value (see docs/controls.md); a change republishes it.
     void PublishAccessibility() const noexcept;
     // Motion (W5.4): the selection position, in page units (2.0 is page 2; 2.4 is four tenths of the way from page 2 to page
-    // 3), moved under spring.spatial; defined in DxUi.Controls.cpp. Allocated when the selection first moves and released
-    // once the position lands; at rest the position is _selectedIndex.
+    // 3), moved under spring.spatial, and the focus ring's opacity under spring.micro; defined in DxUi.Controls.cpp. Allocated
+    // when the selection or the focus first moves and released once both land; at rest the position is _selectedIndex and the
+    // ring shows the focus.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {
@@ -3208,8 +3211,12 @@ private:
     // Moves the position from `from` toward _selectedIndex; at once with no motion without a host, on a hidden or disabled
     // indicator and under reduced motion.
     void MoveSelectionPosition(float from) noexcept;
-    // Lands the position on _selectedIndex at once (a page count change, a disabled indicator) and releases the block.
+    // Lands the position on _selectedIndex and the focus ring at once (a page count change, a disabled indicator) and releases
+    // the block.
     void LandSelectionPosition() noexcept;
+    // The focus ring's opacity Paint draws: the field at the host's animation clock while it moves, else the focus (and in High
+    // Contrast, where it does not fade).
+    [[nodiscard]] float GetShownFocusRing(const ControlHost& host) const noexcept;
     // Unseen motion (W3.4): the selection position's settle time, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
@@ -3432,6 +3439,8 @@ public:
 protected:
     // The hovered thumb (20 DIP) and the tick marks are not bounded by the cross size: on a short slider they pass its edges.
     [[nodiscard]] PaintOverhang GetPaintOverhang(const ControlHost& host) const noexcept override;
+    // Fades the focus ring in or out (W5.4).
+    void OnFocusChanged(ControlHost& host, bool focused) override;
 
 public:
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -3454,12 +3463,14 @@ private:
     // - Thumb: the thumb's look as one level, 0 at rest, 1 hovered, 2 pressed (dragged), 3 pressed by a touch contact (the
     //   touch halo at full size), spring.micro; its size, its colors and the halo follow it piecewise.
     // - Position: the thumb's place in the range, 0 to 1, spring.control.
+    // - Focus: the focus ring's opacity, 0 or 1, spring.micro (none in High Contrast: the ring shows and leaves at once).
     // Allocated by a change that moves on a host and released once every field is at rest; without it the slider shows its
-    // targets: _motionRest (Thumb's level) and the value itself.
+    // targets: _motionRest (Thumb's level), the value itself and its focus.
     enum class MotionField : uint8_t
     {
         Thumb,
         Position,
+        Focus,
         Count,
     };
     struct Motion;
@@ -3469,14 +3480,15 @@ private:
     };
     // The block, allocated with every field at rest on its target (allocation failure is fatal).
     Motion& EnsureMotion() noexcept;
-    // A field's target at rest: Thumb's level, the value's place.
+    // A field's target at rest: Thumb's level, the value's place, the focus (1 or 0).
     [[nodiscard]] float MotionRest(MotionField field) const noexcept;
     // A field's value at the host's animation clock (its target at rest or without a host).
     [[nodiscard]] float MotionValueOf(MotionField field) const noexcept;
     // A field's value at its last Tick, as the Debug… readers report it (the start before any Tick), as Button's do.
     [[nodiscard]] float DebugMotionValueOf(MotionField field) const noexcept;
-    // Moves the Thumb field to the level `target` under spring.micro: at once with no motion without a host, on a hidden or
-    // disabled slider or under reduced motion.
+    // Moves the Thumb field to the level `target`, or the Focus field to 1 or 0, under spring.micro: at once with no motion
+    // without a host, before the first paint on it, on a hidden or disabled slider, under reduced motion, and for focus in High
+    // Contrast.
     void MoveMotion(MotionField field, float target) noexcept;
     // Every field on the slider's state at once (a cancelled or disabled slider); releases the block.
     void SnapMotion() noexcept;
@@ -3748,8 +3760,10 @@ protected:
     void OnFlowDirectionChanged() noexcept override;
     void OnDensityChanged() noexcept override;
     void OnHostDpiChanged(ControlHost& host) noexcept override;
-    // Lands the moving selection indicator when the tab control is disabled (W5.4).
+    // Lands the moving selection indicator and focus ring when the tab control is disabled (W5.4).
     void OnEnabledChanged(bool enabled) noexcept override;
+    // Fades the focus ring in or out (W5.4).
+    void OnFocusChanged(ControlHost& host, bool focused) override;
 
 private:
     enum class HeaderPart : uint8_t
@@ -3828,8 +3842,9 @@ private:
     void UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
     // Motion (W5.4): the selection position, in tab units (2.0 is tab 2; 2.4 is four tenths of the way from tab 2 to tab 3),
-    // moved under spring.spatial; defined in DxUi.Controls.cpp. Allocated when the selection first moves and released once
-    // the position lands; at rest the position is _selectedIndex. The page under the tabs switches at once.
+    // moved under spring.spatial, and the focus ring's opacity under spring.micro; defined in DxUi.Controls.cpp. Allocated
+    // when the selection or the focus first moves and released once both land; at rest the position is _selectedIndex. The
+    // page under the tabs switches at once.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {
@@ -3843,9 +3858,12 @@ private:
     // Moves the position from `from` toward _selectedIndex; at once with no motion without a host, on a hidden or disabled
     // tab control, under reduced motion, and from or to no selection.
     void MoveSelectionPosition(std::optional<float> from) noexcept;
-    // Lands the position on _selectedIndex at once and releases the block: a structural change (tabs added, removed,
+    // Lands the position on _selectedIndex and the focus ring at once and releases the block: a structural change (tabs added, removed,
     // reordered, shown, hidden, retitled or resized; the control resized), a disabled tab control.
     void LandSelectionPosition() noexcept;
+    // The focus ring's opacity Paint draws (W5.4, spring.micro, in the same block): the field at the host's animation clock
+    // while it moves, else the focus (and in High Contrast, where it does not fade).
+    [[nodiscard]] float GetShownFocusRing(const ControlHost& host) const noexcept;
     // Unseen motion (W3.4): the selection position's settle time, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;

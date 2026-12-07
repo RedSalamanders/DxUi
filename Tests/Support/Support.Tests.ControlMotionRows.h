@@ -368,6 +368,39 @@ constexpr std::array kRows{
         None,
         [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
         1u},
+    // The focus ring's opacity (spring.micro) of Slider, PageIndicator and TabControl, under keyboard modality (the plan's row
+    // "Focus ring (PaintFocusRing)"). A PageIndicator is made focusable, as an application that lets it take focus does.
+    Row{"Slider focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+        [](Scene& scene)
+{
+    As<DxUi::Slider>(scene).SetValue(50.0);
+    KeyboardModality(scene);
+},
+        Focus},
+    Row{"PageIndicator focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const indicator = parent.AddChild<DxUi::PageIndicator>();
+    indicator->SetPageCount(5u);
+    indicator->SetFocusable(true);
+    return indicator;
+},
+        KeyboardModality,
+        Focus},
+    Row{"TabControl focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const tabs = parent.AddChild<DxUi::TabControl>();
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+    return tabs;
+},
+        KeyboardModality,
+        Focus},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
     // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)

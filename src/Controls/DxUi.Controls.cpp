@@ -6311,21 +6311,35 @@ D2D1_RECT_F ProgressBar::DebugGetIndeterminateSegmentRect(const ThemePalette& th
 }
 #endif
 
-// PageIndicator's motion (W5.4): the selection position in page units under spring.spatial. The block is released once the
-// position is at rest (_selectedIndex holds where it rests).
+// PageIndicator's motion (W5.4): the selection position in page units under spring.spatial, and the focus ring's opacity under
+// spring.micro. The block is released once both are at rest (_selectedIndex and the focus hold where they rest).
 struct PageIndicator::Motion final
 {
     Detail::AnimatedFloat position;
+    Detail::AnimatedFloat focus;
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(position);
+        return function(position, focus);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
     {
-        return function(position);
+        return function(position, focus);
     }
 };
+
+namespace
+{
+// A selection control's motion block allocated with every field at rest (W5.4): the position on `position` (spring.spatial),
+// the focus ring on `focused` (spring.micro).
+template <typename Block, typename Deleter> void EnsureSelectionMotionBlock(std::unique_ptr<Block, Deleter>& block, float position, bool focused) noexcept
+{
+    if (! Detail::EnsureMotionBlock(block))
+        return;
+    block->position = Detail::AnimatedFloat(position, Detail::MotionToken::SpringSpatial);
+    block->focus    = Detail::AnimatedFloat(focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro);
+}
+} // namespace
 
 void PageIndicator::MotionDeleter::operator()(Motion* motion) const noexcept
 {
@@ -6354,8 +6368,7 @@ void PageIndicator::MoveSelectionPosition(float from) noexcept
             Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringSpatial);
             return;
         }
-        static_cast<void>(Detail::EnsureMotionBlock(_motion));
-        _motion->position = Detail::AnimatedFloat(from, Detail::MotionToken::SpringSpatial);
+        EnsureSelectionMotionBlock(_motion, from, HasFocus());
     }
     // Retargeted in flight from its value and velocity; the selection's own change routed the repaint.
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, land, Affects::None));
@@ -6366,8 +6379,42 @@ void PageIndicator::LandSelectionPosition() noexcept
 {
     if (! _motion)
         return;
+    // The focus ring around the selected dot lands with it (its place jumps).
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
     static_cast<void>(
         Detail::MoveAnimated(*this, _motion->position, static_cast<float>(_selectedIndex), Detail::MotionToken::SpringSpatial, true, Affects::Paint));
+    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+}
+
+float PageIndicator::GetShownFocusRing(const ControlHost& host) const noexcept
+{
+    // In High Contrast the ring does not fade: drawn at its target.
+    if (! _motion || host.GetTheme().highContrast)
+        return HasFocus() ? 1.0f : 0.0f;
+    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+}
+
+void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
+{
+    // The ring fades in or out (W5.4, spring.micro), from the focus before the change: at once by the shared rules and in High
+    // Contrast.
+    const bool was = HasFocus();
+    Control::OnFocusChanged(host, focused);
+    if (was == focused)
+        return;
+    ControlHost* const current = GetHost();
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    if (! _motion)
+    {
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        EnsureSelectionMotionBlock(_motion, static_cast<float>(_selectedIndex), was);
+    }
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
     static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
 }
 
@@ -6403,7 +6450,7 @@ float PageIndicator::DebugGetShownSelectionPosition() const noexcept
 void PageIndicator::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
-    // Nothing keeps moving on a disabled indicator (W5.4).
+    // Nothing keeps moving on a disabled indicator (W5.4): the position and the focus ring land, and the block is released.
     if (! enabled)
         LandSelectionPosition();
 }
@@ -6549,7 +6596,8 @@ void PageIndicator::Paint(ControlHost& host) const
     // and falls to 0 one page away; it sizes the dot and mixes its color. At rest exactly the selected dot is emphasized.
     const float position      = std::clamp(GetShownSelectionPosition(), 0.0f, static_cast<float>(_pageCount - 1u));
     const ThemePalette& theme = host.GetTheme();
-    const TransitionBrushScope transition(host, _motion && ! _motion->position.IsAtRest(), TransitionBrushScope::NotedColors{});
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     for (uint32_t index = 0; index < _pageCount; ++index)
     {
         const float emphasis       = Detail::ClampProgress(1.0f - std::fabs(static_cast<float>(index) - position));
@@ -6560,13 +6608,14 @@ void PageIndicator::Paint(ControlHost& host) const
         FillEllipseWithColor(host, ellipse, fill);
     }
 
-    if (HasFocus() && host.IsKeyboardFocusVisible())
+    // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
+    if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
     {
         // The ring follows the moving dot: the first dot's centre plus the position's share of the row.
         const D2D1_POINT_2F first  = DotCenter(0u);
         const D2D1_POINT_2F center = D2D1::Point2F(first.x + kDotGapDip * position, first.y);
         const float pad            = kSelectedDotRadiusDip + 3.0f;
-        PaintFocusRing(host, D2D1::RectF(center.x - pad, center.y - pad, center.x + pad, center.y + pad), pad);
+        PaintFocusRing(host, D2D1::RectF(center.x - pad, center.y - pad, center.x + pad, center.y + pad), pad, focus);
     }
 }
 
@@ -7416,9 +7465,9 @@ void ThroughputGraph::OnEnabledChanged(bool enabled) noexcept
     static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
 }
 
-// Slider's motion (W5.4): the thumb's state as one level (Thumb, spring.micro), the touch halo inside it, and the thumb's place
-// (Position, spring.control). Each field's target is what the slider shows, so a state change moves one field and Paint reads
-// one field per quantity.
+// Slider's motion (W5.4): the thumb's state as one level (Thumb, spring.micro), the touch halo inside it, the thumb's place
+// (Position, spring.control) and the focus ring's opacity (Focus, spring.micro). Each field's target is what the slider shows,
+// so a state change moves one field and Paint reads one field per quantity.
 struct Slider::Motion final
 {
     std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
@@ -7426,13 +7475,13 @@ struct Slider::Motion final
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(fields[0], fields[1]);
+        return function(fields[0], fields[1], fields[2]);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
     {
-        return function(fields[0], fields[1]);
+        return function(fields[0], fields[1], fields[2]);
     }
-    static_assert(static_cast<size_t>(MotionField::Count) == 2u, "Apply passes two fields");
+    static_assert(static_cast<size_t>(MotionField::Count) == 3u, "Apply passes three fields");
 };
 
 void Slider::MotionDeleter::operator()(Motion* motion) const noexcept
@@ -7665,6 +7714,7 @@ Slider::Motion& Slider::EnsureMotion() noexcept
         _motion->fields[static_cast<size_t>(MotionField::Thumb)] = Detail::AnimatedFloat(MotionRest(MotionField::Thumb), Detail::MotionToken::SpringMicro);
         _motion->fields[static_cast<size_t>(MotionField::Position)] =
             Detail::AnimatedFloat(MotionRest(MotionField::Position), Detail::MotionToken::SpringControl);
+        _motion->fields[static_cast<size_t>(MotionField::Focus)] = Detail::AnimatedFloat(MotionRest(MotionField::Focus), Detail::MotionToken::SpringMicro);
     }
     return *_motion;
 }
@@ -7673,6 +7723,8 @@ float Slider::MotionRest(MotionField field) const noexcept
 {
     if (field == MotionField::Thumb)
         return static_cast<float>(_motionRest);
+    if (field == MotionField::Focus)
+        return HasFocus() ? 1.0f : 0.0f;
     return static_cast<float>(GetRestNormalizedValue());
 }
 
@@ -7699,10 +7751,13 @@ float Slider::DebugMotionValueOf(MotionField field) const noexcept
 
 void Slider::MoveMotion(MotionField field, float target) noexcept
 {
-    // Only the Thumb level is moved here; Position moves in SetValueInternal.
-    const bool land  = Detail::StateChangeLandsAtOnce(GetHost(), *this);
-    const float rest = MotionRest(field);
-    _motionRest      = static_cast<uint8_t>(target);
+    // The Thumb level and the Focus ring move here; Position moves in SetValueInternal. Focus is moved before the control's focus
+    // changes (OnFocusChanged), so its rest is still the focus before the change. In High Contrast the ring does not fade.
+    ControlHost* const host = GetHost();
+    const bool land         = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const float rest        = MotionRest(field);
+    if (field == MotionField::Thumb)
+        _motionRest = static_cast<uint8_t>(target);
     if (! _motion)
     {
         // No block: the slider shows its targets already. A change that lands needs none.
@@ -7733,7 +7788,16 @@ void Slider::SnapMotion() noexcept
     if (! _motion)
         return;
     _motion->fields[static_cast<size_t>(MotionField::Thumb)].Snap(MotionRest(MotionField::Thumb));
+    _motion->fields[static_cast<size_t>(MotionField::Focus)].Snap(MotionRest(MotionField::Focus));
     SnapDisplayedValue();
+}
+
+void Slider::OnFocusChanged(ControlHost& host, bool focused)
+{
+    // The ring fades in or out (W5.4): moved from the focus before the change, which Control::OnFocusChanged then records.
+    if (focused != HasFocus())
+        MoveMotion(MotionField::Focus, focused ? 1.0f : 0.0f);
+    Control::OnFocusChanged(host, focused);
 }
 
 double Slider::GetRestNormalizedValue() const noexcept
@@ -8119,9 +8183,12 @@ void Slider::Paint(ControlHost& host) const
     const float thumbRadius         = (thumb.right - thumb.left) * 0.5f;
     const D2D1_ELLIPSE thumbEllipse = D2D1::Ellipse(center, thumbRadius, thumbRadius);
     FillEllipseWithColor(host, thumbEllipse, thumbFill);
-    if (HasFocus() && host.IsKeyboardFocusVisible())
+    // The ring fades in and out with the Focus field (W5.4: spring.micro opacity) while the keyboard cue shows; in High
+    // Contrast it is drawn at its target.
+    const float focus = theme.highContrast ? MotionRest(MotionField::Focus) : Detail::ClampProgress(MotionValueOf(MotionField::Focus));
+    if ((HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
     {
-        PaintFocusRing(host, chrome, chromeRadius);
+        PaintFocusRing(host, chrome, chromeRadius, focus);
     }
 }
 
@@ -9803,20 +9870,22 @@ TabControl::TabControl()
 // the chrome at (Paint records it; the next motion frame repaints the strip from there). The block is released once the
 // position is at rest (_selectedIndex holds it). `fromTab` is the tab the motion started on, when it started exactly on one;
 // the preparation pass prepares `from`, that tab's chrome geometry, so a frame that shows the chrome there draws it as at rest.
+// `focus` is the focus ring's opacity under spring.micro (W5.4); the block is released once it is at rest too.
 struct TabControl::Motion final
 {
     Detail::AnimatedFloat position;
+    Detail::AnimatedFloat focus;
     mutable float painted = 0.0f;
     std::optional<size_t> fromTab;
     PreparedAttachedGeometry from;
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(position);
+        return function(position, focus);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
     {
-        return function(position);
+        return function(position, focus);
     }
 };
 
@@ -9886,9 +9955,8 @@ void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
             Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringSpatial);
             return;
         }
-        static_cast<void>(Detail::EnsureMotionBlock(_motion));
-        _motion->position = Detail::AnimatedFloat(from.value(), Detail::MotionToken::SpringSpatial);
-        _motion->painted  = from.value();
+        EnsureSelectionMotionBlock(_motion, from.value(), HasFocus());
+        _motion->painted = from.value();
     }
     // The tab the motion starts on, if it starts exactly on one (the chrome at rest there, or a motion that already reached it).
     const float start = from.value();
@@ -9905,6 +9973,8 @@ void TabControl::LandSelectionPosition() noexcept
     if (! _motion)
         return;
     const float target = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : _motion->position.Target();
+    // The focus ring around the chrome lands with it (its place jumps with the structure).
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint));
     static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
 }
@@ -9919,10 +9989,11 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
     if (_motion)
     {
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        const uint64_t nowUs              = Detail::AnimationClockUs(nowTickMs);
         Detail::AnimatedFloat& field      = _motion->position;
+        const bool moved                  = ! field.IsAtRest() || (! _motion->focus.IsAtRest() && _selectedIndex);
         if (! field.IsAtRest())
         {
-            const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
             if (field.StartsAfter(nowUs))
                 field.Land();
             else
@@ -9941,8 +10012,31 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
             }
             if (lifetime.expired())
                 return false;
-            more = Detail::AnimatedAssignmentDetail::RequestWake(host, *this, nowUs, field);
         }
+        // The focus ring (W5.4, spring.micro): the same steps; a frame repaints the ring around the chrome where this frame
+        // draws it, and never the page under it. Without a selection there is no ring to draw: it lands.
+        Detail::AnimatedFloat& ring = _motion->focus;
+        if (! ring.IsAtRest() && _selectedIndex)
+        {
+            if (ring.StartsAfter(nowUs))
+                ring.Land();
+            else
+                static_cast<void>(ring.Advance(nowUs, Detail::HostMotionPolicy(host)));
+            const std::optional<float> shown = GetShownSelectionPosition();
+            constexpr float reach            = kLibraryPaintReachDip + 1.0f; // the ring outside the chrome, and antialiasing
+            const D2D1_RECT_F around         = InflateRect(GetSelectionIndicatorRect(shown.value_or(0.0f)), reach, reach);
+            {
+                const AttestedInvalidation reported(&host);
+                PaintExtentAccess::InvalidateInk(host, *this, around);
+            }
+            if (lifetime.expired())
+                return false;
+        }
+        else if (! ring.IsAtRest())
+            ring.Land();
+        // One wake for both fields, after a frame that moved either: the earlier of their next instants.
+        if (moved)
+            more = Detail::AnimatedAssignmentDetail::RequestWake(host, *this, nowUs, field, ring);
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     }
     return Panel::Tick(host, nowTickMs) || more;
@@ -9961,9 +10055,43 @@ void TabControl::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& 
 void TabControl::OnEnabledChanged(bool enabled) noexcept
 {
     Panel::OnEnabledChanged(enabled);
-    // Nothing keeps moving on a disabled tab control (W5.4).
+    // Nothing keeps moving on a disabled tab control (W5.4): the position and the focus ring land, and the block is released.
     if (! enabled)
         LandSelectionPosition();
+}
+
+float TabControl::GetShownFocusRing(const ControlHost& host) const noexcept
+{
+    // In High Contrast the ring does not fade: drawn at its target.
+    if (! _motion || host.GetTheme().highContrast)
+        return HasFocus() ? 1.0f : 0.0f;
+    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+}
+
+void TabControl::OnFocusChanged(ControlHost& host, bool focused)
+{
+    // The ring fades in or out (W5.4, spring.micro), from the focus before the change: at once by the shared rules and in High
+    // Contrast. The first frame repaints the ring through the control's own paint route; Tick repaints the ring alone.
+    const bool was = HasFocus();
+    Panel::OnFocusChanged(host, focused);
+    if (was == focused)
+        return;
+    ControlHost* const current = GetHost();
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    if (! _motion)
+    {
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        const float position = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f;
+        EnsureSelectionMotionBlock(_motion, position, was);
+        _motion->painted = position;
+    }
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
+    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
 }
 
 void TabControl::RemoveTab(size_t index) noexcept
@@ -11318,7 +11446,8 @@ void TabControl::Paint(ControlHost& host) const
     }
     dc->PopAxisAlignedClip();
 
-    if (HasFocus() && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
+    // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
+    if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
     {
         // W4.10: a selected tab can lie outside the control (one long title, or more tabs than fit); its ring is clipped to the
         // control's painted extent (its bounds plus the library's 3 DIP reach, snapped outward to whole device pixels, so a ring
@@ -11332,7 +11461,8 @@ void TabControl::Paint(ControlHost& host) const
         if (clip)
             dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host, transform, InflateRect(control, kLibraryPaintReachDip, kLibraryPaintReachDip)),
                                     D2D1_ANTIALIAS_MODE_ALIASED);
-        PaintFocusRing(host, tab, 6.0f);
+        const TransitionBrushScope transition(host, _motion && ! _motion->focus.IsAtRest(), TransitionBrushScope::NotedColors{});
+        PaintFocusRing(host, tab, 6.0f, focus);
         if (clip)
             dc->PopAxisAlignedClip();
     }
